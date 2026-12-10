@@ -360,11 +360,11 @@ class TestGatingAndSettings:
             AVB: MockCrawler(_film(actors=_f(A, B, C))),
         }
 
-        async def suspect(names):
-            return dict.fromkeys(names, "suspect")
+        async def suspect(ids_by_name):
+            return {n: ("suspect", frozenset()) for n in ids_by_name}
 
-        async def confirmed(names):
-            return dict.fromkeys(names, "confirmed")
+        async def confirmed(ids_by_name):
+            return {n: ("confirmed", frozenset({"minnano"})) for n in ids_by_name}
 
         pending = await _run(crawlers, check_costar_identity=suspect)
         assert _names(pending) == [A, B]
@@ -382,3 +382,89 @@ class TestGatingAndSettings:
         result = await _run(crawlers, approved_costars=[C])
         assert _names(result) == [A, B, C]
         assert _costars(result) == {C: ("adopted", "approved")}
+
+
+class TestApprovedAndConfirmed:
+    @pytest.mark.asyncio
+    async def test_approved_costar_returns_after_rescrape_without_a_gap(self) -> None:
+        # 首刮时 C 只在 avbase 一个来源 (待审); 采纳后重刮, 前两段三个站都回来、名单没有缺口, C 仍要进名单.
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B])),
+            BUS: MockCrawler(_film(actors=[A, B])),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        first = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=[AVB])
+        assert _names(first) == [A, B] and first.costars == []  # 没有缺口, 第三段没有被叫起来
+        again = await _run(crawlers, approved_costars=[C])
+        assert _names(again) == [A, B, C]
+        assert _costars(again) == {C: ("adopted", "approved")}
+
+    @pytest.mark.asyncio
+    async def test_approved_costar_with_no_source_is_recorded_as_source_gone(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B])),
+            BUS: MockCrawler(_film(actors=[A, B])),
+            AVB: MockCrawler(_film(actors=_f(A, B))),
+        }
+        result = await _run(crawlers, approved_costars=[C])
+        assert _names(result) == [A, B]
+        assert _costars(result) == {C: ("source_gone", "approved")}
+
+    @pytest.mark.asyncio
+    async def test_archive_site_is_asked_when_an_approved_name_is_missing(self) -> None:
+        wb = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B])),
+            BUS: MockCrawler(_film(actors=[A, B])),
+            "wayback_dmm": wb,
+        }
+        result = await _run(crawlers, ["wayback_dmm"], approved_costars=[C])
+        assert wb.fetch_calls != []
+        assert _names(result) == [A, B, C]
+
+    @pytest.mark.asyncio
+    async def test_confirmed_by_another_site_counts_as_a_second_source(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            AVB: MockCrawler(_film(actors=_f(A, B))),
+        }
+
+        async def by(site):
+            async def check(ids_by_name):
+                return {n: ("confirmed", frozenset({site})) for n in ids_by_name}
+
+            return check
+
+        other = await _run(crawlers, check_costar_identity=await by("minnano"))
+        assert _names(other) == [A, B, C]
+        assert _costars(other) == {C: ("adopted", "identity_confirmed")}
+        same_site = await _run(crawlers, check_costar_identity=await by("javdb"))  # 与已列他的 javdb 是同一组, 不独立
+        assert _names(same_site) == [A, B]
+        assert _costars(same_site) == {C: ("pending", "single_source")}
+
+
+class TestNotesAreNotAliases:
+    def test_placeholder_names_do_not_link(self) -> None:
+        sources = [("javlibrary", _fa("ゆい（仮名）")), ("javbus", _fa("ゆい（仮名）"))]
+        found = find_extra_costars(_fa("ひな（仮名）"), [(k, [*a, *_fa("ひな（仮名）")]) for k, a in sources])
+        assert [e.actor.name for e in found] == ["ゆい（仮名）"]
+
+    def test_ages_do_not_link(self) -> None:
+        from amane.aggregate.actor_merge import _LinkedMatcher
+
+        matcher = _LinkedMatcher({}, [["あや（20）"], ["みゆ（20）"], ["みゆ"]])
+        assert not matcher.same("あや（20）", "みゆ（20）")
+        assert matcher.same("みゆ（20）", "みゆ")  # 本名どうしは今まで通り同一人
+
+    def test_two_people_in_one_list_are_never_linked(self) -> None:
+        # 甲（共通別名）と丙（共通別名）は同じ名単の二人: 別名が共通でも同一人にはならない.
+        from amane.aggregate.actor_merge import _LinkedMatcher
+
+        matcher = _LinkedMatcher({}, [["甲花子（さくらさん）", "丙花子（さくらさん）"], ["さくらさん"]])
+        assert not matcher.same("甲花子（さくらさん）", "丙花子（さくらさん）")
+        assert not matcher.same("甲花子", "丙花子")
+        assert not matcher.same("甲花子（さくらさん）", "さくらさん")  # 共用の別名は連ね先にならない

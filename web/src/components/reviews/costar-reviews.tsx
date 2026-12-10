@@ -16,7 +16,13 @@ import { ListPagination } from "@/components/common/list-pagination";
 import { extractErrorMessage } from "@/lib/api-error";
 
 const PAGE_SIZE = 50;
-const STATUSES = ["pending", "adopted", "revoked"] as const;
+const STATUSES = ["pending", "adopted", "sourceGone", "revoked"] as const;
+const STATUS_VALUE = {
+  pending: "pending",
+  adopted: "adopted",
+  sourceGone: "source_gone",
+  revoked: "revoked",
+} as const;
 
 /** 待审条数 (标签页徽标用). */
 export function useCostarPendingCount(): number {
@@ -35,7 +41,7 @@ export function CostarReviews() {
 
   const { data, isLoading } = useQuery(
     listCostarRecordsOptions({
-      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+      query: { status: STATUS_VALUE[status], offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
     }),
   );
   const items = data?.items ?? [];
@@ -50,9 +56,7 @@ export function CostarReviews() {
       }),
     onSettled: () =>
       queryClient.invalidateQueries({
-        queryKey: listCostarRecordsQueryKey({
-          query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
-        }),
+        queryKey: listCostarRecordsQueryKey(),
       }),
   };
   const adopt = useMutation({ ...adoptCostarRecordMutation(), ...options });

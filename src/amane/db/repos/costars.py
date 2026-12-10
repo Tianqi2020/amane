@@ -5,6 +5,8 @@ from typing import Any
 from sqlmodel import col, delete, func, select
 
 from ...crawlers.parsing import fold_number
+from ...parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ...utils.name_key import match_key
 from ...version import get_version
 from ..models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata
 from ..repo_types import _utcnow
@@ -15,8 +17,18 @@ APPROVED = "approved"
 
 
 def _protected(row: CostarRecord) -> bool:
-    """用户的决定 (撤回 / 采纳): 整组替换时保留."""
-    return row.status is CostarStatus.REVOKED or (row.status is CostarStatus.ADOPTED and row.reason == APPROVED)
+    """用户的决定 (撤回 / 采纳, 含采纳后来源已无): 整组替换时保留."""
+    return row.status is CostarStatus.REVOKED or row.reason == APPROVED
+
+
+def _keys(name: str) -> set[str]:
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    return {key for piece in (name, canonical, *aliases) if (key := match_key(piece))}
+
+
+def _same_person(a: str, b: str) -> bool:
+    """名字是不是同一个人的写法 (规范名与括号别名、繁简折叠): 用户决定过的行按它去重, 不因换了写法再多一行."""
+    return bool(_keys(a) & _keys(b))
 
 
 @dataclass(frozen=True)
@@ -33,13 +45,23 @@ class CostarsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
-            kept = {r.name for r in rows if _protected(r)}
+            kept = [r for r in rows if _protected(r)]
             drop = [r.id for r in rows if not _protected(r) and r.id is not None]
             if drop:
                 await session.exec(delete(CostarRecord).where(col(CostarRecord.id).in_(drop)))
             now = _utcnow()
             for entry in entries:
-                if entry["name"] in kept:
+                held = next((r for r in kept if _same_person(r.name, entry["name"])), None)
+                if held is not None:
+                    if entry.get("reason") == APPROVED and held.status is not CostarStatus.REVOKED:
+                        # 采纳过的行: 这次能不能补进名单 (``ADOPTED`` / ``SOURCE_GONE``) 与来源随最新一次刮削更新
+                        held.status = CostarStatus(entry["status"])
+                        held.sources = list(entry.get("sources", ()))
+                        held.groups = list(entry.get("groups", ()))
+                        held.written = dict(entry.get("written", {}))
+                        held.code_version = version
+                        held.updated_at = now
+                        session.add(held)
                     continue
                 session.add(
                     CostarRecord(
@@ -99,7 +121,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             rows = await session.exec(
                 select(col(CostarRecord.name)).where(
                     col(CostarRecord.metadata_id) == metadata_id,
-                    col(CostarRecord.status) == CostarStatus.ADOPTED,
+                    col(CostarRecord.status).in_([CostarStatus.ADOPTED, CostarStatus.SOURCE_GONE]),
                     col(CostarRecord.reason) == APPROVED,
                 )
             )
@@ -162,16 +184,17 @@ class CostarsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
-    async def costar_identity_check(self, names: Collection[str], number: str) -> dict[str, str]:
-        """候选共演在演员库里的身份核对结果 (Q108 的 ``actor_identity_records`` 与演员页作品列表), 每个名字一项:
+    async def costar_identity_check(
+        self, ids_by_name: Mapping[str, Collection[int]], number: str
+    ) -> dict[str, tuple[str, frozenset[str]]]:
+        """候选共演在演员库里的身份核对结果 (Q108 的 ``actor_identity_records`` 与演员页作品列表), 每个名字一项 (结果, 判 accepted 且作品列表里有本片的站):
 
         - ``confirmed``: 命中的演员有 ``accepted`` 的站点结果, 且那个站的作品列表里有这个番号;
         - ``suspect``: 命中的演员有判定记录, 却没有一条是 ``accepted`` (都是 suspect / foreign / held 等);
         - ``unknown``: 演员库里没有这个人 / 没有判定记录 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
-        同名多人 (命中互不相干的实体) 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
+        实体 id 由调用方给 (聚合已按名字查过一次, 这里不再查); 同名多人没有 id, 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
         """
-        entities = await self.actor_entities_with_ambiguity(names)
-        ids = sorted({i for found, _, _ in entities.values() for i in found})
+        ids = sorted({i for found in ids_by_name.values() for i in found})
         folded = fold_number(number)
         records: dict[int, list[ActorIdentityRecord]] = {}
         raws: dict[int, dict[str, Any]] = {}
@@ -186,20 +209,16 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 ).all():
                     if actor_id is not None:
                         raws[actor_id] = raw or {}
-        out: dict[str, str] = {}
-        for name in names:
-            found = entities.get(name)
-            verdict = "unknown"
-            if found is not None:
-                recs = [r for i in found[0] for r in records.get(i, ())]
-                accepted = [r for r in recs if r.status == "accepted"]
-                if any(
-                    folded
-                    in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
-                    for r in accepted
-                ):
-                    verdict = "confirmed"
-                elif recs and not accepted:
-                    verdict = "suspect"
-            out[name] = verdict
+        out: dict[str, tuple[str, frozenset[str]]] = {}
+        for name, found in ids_by_name.items():
+            recs = [r for i in found for r in records.get(i, ())]
+            accepted = [r for r in recs if r.status == "accepted"]
+            sites = frozenset(
+                r.site
+                for r in accepted
+                if folded
+                in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
+            )
+            verdict = "confirmed" if sites else "suspect" if recs and not accepted else "unknown"
+            out[name] = (verdict, sites)
         return out

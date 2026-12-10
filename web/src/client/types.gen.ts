@@ -1605,11 +1605,11 @@ export type CostarEntry = {
     /**
      * Status
      */
-    status: 'adopted' | 'pending';
+    status: 'adopted' | 'source_gone' | 'pending';
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'approved' | null;
     /**
      * Sources
      */
@@ -1655,11 +1655,11 @@ export type CostarItem = {
     /**
      * Status
      */
-    status: 'adopted' | 'pending' | 'revoked';
+    status: 'adopted' | 'source_gone' | 'pending' | 'revoked';
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'approved' | null;
     /**
      * Sources
      */
@@ -1697,7 +1697,7 @@ export type CostarListResponse = {
 /**
  * CostarStatus
  */
-export type CostarStatus = 'adopted' | 'pending' | 'revoked';
+export type CostarStatus = 'adopted' | 'source_gone' | 'pending' | 'revoked';
 
 /**
  * CropAvatarRequest

@@ -2819,6 +2819,7 @@ export const CostarEntrySchema = {
             type: 'string',
             enum: [
                 'adopted',
+                'source_gone',
                 'pending'
             ],
             title: 'Status'
@@ -2831,6 +2832,7 @@ export const CostarEntrySchema = {
                         'single_source',
                         'identity_ambiguous',
                         'identity_suspect',
+                        'identity_confirmed',
                         'approved'
                     ]
                 },
@@ -2911,6 +2913,7 @@ export const CostarItemSchema = {
             type: 'string',
             enum: [
                 'adopted',
+                'source_gone',
                 'pending',
                 'revoked'
             ],
@@ -2924,6 +2927,7 @@ export const CostarItemSchema = {
                         'single_source',
                         'identity_ambiguous',
                         'identity_suspect',
+                        'identity_confirmed',
                         'approved'
                     ]
                 },
@@ -3001,6 +3005,7 @@ export const CostarStatusSchema = {
     type: 'string',
     enum: [
         'adopted',
+        'source_gone',
         'pending',
         'revoked'
     ],

@@ -79,6 +79,7 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
         actors = {a.name: a for a in (await session.exec(select(Actor))).all()}
         ok, bad, unknown = actors["確認花子"], actors["疑惑花子"], actors["不明花子"]
         assert ok.id and bad.id and unknown.id
+        ids = {"ok": ok.id, "bad": bad.id, "unknown": unknown.id}
         ok.raw = {"avbase": {"film_numbers": ["ABC-123", "XYZ-001"]}}
         unknown.raw = {"avbase": {"film_numbers": ["XYZ-001"]}}
         session.add_all(
@@ -90,8 +91,15 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
         )
         session.add_all([ok, unknown])
         await session.commit()
-    verdicts = await repo.costar_identity_check(["確認花子", "疑惑花子", "不明花子", "没有此人"], "abc-123")
-    assert verdicts == {"確認花子": "confirmed", "疑惑花子": "suspect", "不明花子": "unknown", "没有此人": "unknown"}
+    verdicts = await repo.costar_identity_check(
+        {"確認花子": {ids["ok"]}, "疑惑花子": {ids["bad"]}, "不明花子": {ids["unknown"]}, "没有此人": set()}, "abc-123"
+    )
+    assert verdicts == {
+        "確認花子": ("confirmed", frozenset({"avbase"})),
+        "疑惑花子": ("suspect", frozenset()),
+        "不明花子": ("unknown", frozenset()),
+        "没有此人": ("unknown", frozenset()),
+    }
     _ = ActorGender  # 保持导入 (性别口径见聚合测试)
 
 
@@ -119,3 +127,25 @@ def test_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     assert "costar_records" not in inspect(engine).get_table_names()
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM metadata")).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_adopted_row_follows_the_latest_scrape_and_is_not_duplicated_by_a_new_spelling(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-125", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    row = (await repo.list_costar_records(meta.id))[0]
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+    # 重刮: 来源已无 -> 同一行改成「采纳后来源已无」; 换了写法 (括号别名) 也不新增一行
+    await repo.replace_costar_records(meta.id, [_entry("深月めい（深月）", "source_gone", "approved")])
+    rows = await repo.list_costar_records(meta.id)
+    assert [(r.name, r.status.value, r.reason) for r in rows] == [("深月めい", "source_gone", "approved")]
+    assert await repo.approved_costar_names(meta.id) == ["深月めい"]
+    # 来源又列了他 -> 回到已补入
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "adopted", "approved")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.ADOPTED
+    # 撤回的行不被采纳条目改回去
+    assert await repo.revoke_costar(meta.id, "深月めい")
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "adopted", "approved")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.REVOKED

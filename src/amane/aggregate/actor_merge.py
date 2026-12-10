@@ -4,6 +4,7 @@
 规则见 ``merge_actor_lists``; 本模块不碰数据库, 演员库的别名与性别经 ``ActorEntity`` 传入.
 """
 
+import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -342,23 +343,59 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
 NON_INDEPENDENT_SITES = frozenset({"local_nfo"})
 
 
+_NOTE_WORDS = frozenset(
+    {"仮名", "仮", "素人", "別名義", "別名", "旧名", "旧芸名", "本名", "源氏名", "通称", "自称", "推定", "不明"}
+)
+_AGE_NOTE = re.compile(r"^[0-9０-９]+(歳|才|岁|代)?$")
+MIN_ALIAS_LENGTH = 3
+"""括号别名至少这么长才拿来连人: 太短的 (``X（20）`` 的年龄、``X（仮名）`` 的注记) 是注释, 不是另一个艺名."""
+
+
+def _is_note(piece: str) -> bool:
+    """括号里的注记 (年龄、「仮名」「素人」「別名義」之类, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人."""
+    text = unicodedata.normalize("NFKC", piece).strip(" 	()（）[]【】")
+    return len(text) < MIN_ALIAS_LENGTH or text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
+
+
 class _LinkedMatcher(_Matcher):
     """共演核实用的同一人比对: 在 ``_Matcher`` 之上补三件事, 用于「名单之外的人是不是其实已在名单里」.
 
     - 繁简异体、标点与全半角按 ``utils/name_key.match_key`` 折叠 (波多野结衣 / 波多野結衣);
-    - 任一来源里的括号别名都当作同一人的证据: ``X（Y）`` 出现过, 别处单写 ``Y`` 就是 ``X`` (传递);
+    - 任一来源里的括号别名都当作同一人的证据: ``X（Y）`` 出现过, 别处单写 ``Y`` 就是 ``X`` (传递); 括号里是注记 (``_is_note``) 的不算;
     - 演员库实体 id 沿用 ``identity`` (展示名与别名命中的 id 已由查询合并).
+
+    同一份来源名单里的两个人任何情况下都不会被连成同一个人: 连接 (并查集) 若会让同一份名单里的两个不同写法落进一类就不连.
     """
 
-    def __init__(self, identity: Mapping[str, ActorEntity], names: Sequence[str]) -> None:
+    def __init__(self, identity: Mapping[str, ActorEntity], lists: Sequence[Sequence[str]]) -> None:
         super().__init__(identity)
         self._parent: dict[str, str] = {}
-        for name in names:
-            found = sorted(self._base_keys(name))
-            for other in found[1:]:
-                self._union(found[0], other)
+        self._members: dict[str, set[tuple[int, str]]] = {}
+        # 同一份名单里两个不同的人共用的键 (共同的括号别名、同一演员库实体) 不用来连人: 不然这两个人经它就成了一个.
+        self._poison: set[str] = set()
+        for names in lists:
+            owner: dict[str, str] = {}
+            for name in dict.fromkeys(names):
+                for key in self._raw_keys(name):
+                    if owner.setdefault(key, name) != name:
+                        self._poison.add(key)
+        for list_id, names in enumerate(lists):
+            for name in dict.fromkeys(names):
+                tag = (list_id, name)
+                found = sorted(self._base_keys(name))
+                for key in found:
+                    self._members.setdefault(self._root(key), set()).add(tag)
+                for other in found[1:]:
+                    self._union(found[0], other)
+
+    def pieces(self, name: str) -> list[str]:
+        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+        return [piece for piece in (name, canonical, *(a for a in aliases if not _is_note(a))) if piece]
 
     def _base_keys(self, name: str) -> frozenset[str]:
+        return frozenset(self._raw_keys(name) - self._poison)
+
+    def _raw_keys(self, name: str) -> frozenset[str]:
         pieces = self.pieces(name)
         found = {key for piece in pieces for key in (match_key(piece), gender_key(piece)) if key}
         for piece in pieces:
@@ -375,8 +412,16 @@ class _LinkedMatcher(_Matcher):
 
     def _union(self, a: str, b: str) -> None:
         ra, rb = self._root(a), self._root(b)
-        if ra != rb:
-            self._parent[rb] = ra
+        if ra == rb:
+            return
+        merged = self._members.get(ra, set()) | self._members.get(rb, set())
+        seen: dict[int, str] = {}
+        for list_id, name in merged:
+            if seen.setdefault(list_id, name) != name:
+                return  # 会把同一份名单里的两个人连成一个
+        self._parent[rb] = ra
+        self._members[ra] = merged
+        self._members.pop(rb, None)
 
     def keys(self, name: str) -> frozenset[str]:
         cached = self._keys.get(name)
@@ -421,8 +466,8 @@ def find_extra_costars(
     - ``ignore``: 不再列出的名字 (用户撤回过的补入), 按同一人比对.
     """
     usable = [(key, actors) for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
-    names = [item.name for actors in (current, *(a for _, a in usable)) for item in actors if item.name]
-    matcher = _LinkedMatcher(identity or {}, names)
+    lists = [[item.name for item in actors if item.name] for actors in (current, *(a for _, a in usable))]
+    matcher = _LinkedMatcher(identity or {}, lists)
     genders = _Genders([*usable, ("current", current)], matcher)
     ctx = _Context(usable, matcher, genders, current)
     voted = _vote_extras(ctx, current, [])
