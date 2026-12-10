@@ -2159,6 +2159,9 @@ export const scrapeActorMutation = (options?: Partial<Options<ScrapeActorData>>)
  * Translate Actor Overview
  *
  * 重新翻译该演员的简介 (不重新抓取; 跳过译文缓存). 批量请提交 ``actor_overview_translate`` 任务.
+ *
+ * 幂等: 该演员已有排队中 / 运行中的翻译任务时返回那个任务, 不重复入队.
+ * 简介为空或已锁定、大模型翻译未启用时返回 409.
  */
 export const translateActorOverviewMutation = (options?: Partial<Options<TranslateActorOverviewData>>): UseMutationOptions<TranslateActorOverviewResponse, TranslateActorOverviewError, Options<TranslateActorOverviewData>> => {
     const mutationOptions: UseMutationOptions<TranslateActorOverviewResponse, TranslateActorOverviewError, Options<TranslateActorOverviewData>> = {

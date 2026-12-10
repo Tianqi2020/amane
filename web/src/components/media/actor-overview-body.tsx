@@ -8,15 +8,18 @@ import { translateActorOverviewMutation } from "@/client/@tanstack/react-query.g
 import type { ActorResponse } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
+const FAILURE_KINDS = ["unreachable", "timeout", "http_error", "invalid_output", "other"] as const;
+
 function formatTime(value: string | null | undefined): string | null {
   if (!value) return null;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
 }
 
 /**
- * 演员简介正文: 默认显示 (译文或原文), 翻译成功时可切换看原文并列出来源与译文信息;
- * 翻译失败时给出醒目提示和「重新翻译」入口 (单个演员).
+ * 演员简介正文: `overview` 是显示值 (译文对应当前原文时为译文, 否则是原文), 原文与来源在 `overview_source`.
+ * 译文生效时可切换看原文并列出来源与译文信息; 翻译失败时给出醒目提示和「重新翻译」入口 (单个演员);
+ * 简介被锁定时不提供重新翻译.
  */
 export function ActorOverviewBody({
   actor,
@@ -28,6 +31,8 @@ export function ActorOverviewBody({
   const { t } = useTranslation(["metadata", "common"]);
   const [showOriginal, setShowOriginal] = useState(false);
   const record = actor.overview_translation;
+  const source = actor.overview_source;
+  const locked = (actor.locked_fields ?? []).includes("overview");
   const retranslate = useMutation({
     ...translateActorOverviewMutation(),
     onSuccess: () => {
@@ -42,9 +47,26 @@ export function ActorOverviewBody({
   });
   const trigger = () => retranslate.mutate({ path: { actor_id: actor.id } });
   const translated = record?.status === "ok";
-  const text = translated && showOriginal ? record.source_text : actor.overview;
-  const fetched = formatTime(record?.source_fetched_at);
+  const text = translated && showOriginal && source ? source.text : actor.overview;
+  const fetched = formatTime(source?.fetched_at);
   const translatedAt = formatTime(record?.translated_at);
+  const kind = FAILURE_KINDS.find((k) => k === record?.error_kind) ?? "other";
+  const retranslateLink = !locked && (
+    <Anchor
+      component="button"
+      type="button"
+      size="xs"
+      onClick={trigger}
+      disabled={retranslate.isPending}
+    >
+      {t("browse.overviewTranslation.retranslate")}
+    </Anchor>
+  );
+  const sourceParts = [
+    source?.site ? t("browse.overviewTranslation.sourceSite", { site: source.site }) : null,
+    source?.kind === "manual" ? t("browse.overviewTranslation.sourceManual") : null,
+    fetched ? t("browse.overviewTranslation.sourceFetched", { fetched }) : null,
+  ].filter((v): v is string => v != null);
 
   return (
     <Stack gap={6}>
@@ -57,17 +79,11 @@ export function ActorOverviewBody({
         >
           <Group gap="xs" align="center">
             <Text size="sm">
-              {t("browse.overviewTranslation.failedBody", { kind: record.error_kind ?? "other" })}
+              {t("browse.overviewTranslation.failedBody", {
+                reason: t(`browse.overviewTranslation.failureKind.${kind}`),
+              })}
             </Text>
-            <Anchor
-              component="button"
-              type="button"
-              size="sm"
-              onClick={trigger}
-              disabled={retranslate.isPending}
-            >
-              {t("browse.overviewTranslation.retranslate")}
-            </Anchor>
+            {retranslateLink}
           </Group>
         </Alert>
       )}
@@ -92,26 +108,16 @@ export function ActorOverviewBody({
                 ? t("browse.overviewTranslation.showTranslated")
                 : t("browse.overviewTranslation.showOriginal")}
             </Anchor>
-            <Anchor
-              component="button"
-              type="button"
-              size="xs"
-              onClick={trigger}
-              disabled={retranslate.isPending}
-            >
-              {t("browse.overviewTranslation.retranslate")}
-            </Anchor>
+            {retranslateLink}
           </Group>
           <Text size="xs" c="dimmed">
-            {t("browse.overviewTranslation.sourceLine", {
-              site: record.source_site ?? "?",
-              fetched: fetched ?? "?",
-            })}
-            {" · "}
-            {t("browse.overviewTranslation.modelLine", {
-              model: record.model ?? "?",
-              at: translatedAt ?? "?",
-            })}
+            {sourceParts.join(" · ")}
+            {sourceParts.length > 0 && " · "}
+            {record.model
+              ? t("browse.overviewTranslation.modelLine", { model: record.model })
+              : t("browse.overviewTranslation.convertedLine")}
+            {translatedAt &&
+              ` · ${t("browse.overviewTranslation.translatedAt", { at: translatedAt })}`}
           </Text>
         </Stack>
       )}

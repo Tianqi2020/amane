@@ -1,4 +1,4 @@
-"""ACTOR_OVERVIEW_TRANSLATE: 演员简介翻译; 原文 (第一层) 与译文 (第二层) 分层, ``Actor.overview`` 是派生显示值."""
+"""ACTOR_OVERVIEW_TRANSLATE: 演员简介翻译; 第一层原文 (``Actor.overview``) 不动, 译文是第二层, 显示值由公共函数计算."""
 
 from __future__ import annotations
 
@@ -7,32 +7,44 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 
-from amane.config import ActorScrapingConfig, HotSettings
+from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import ActorOverviewFilter, FacetKind, OverviewTranslationStatus, TaskType
-from amane.db.repo_types import ActorBrowseParams
+from amane.db.actor_overview import display_overview, overview_source, source_hash, wiki_language
+from amane.db.models import FacetKind, OverviewTranslationStatus, TaskType
 from amane.enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from amane.handlers import ActorOverviewTranslateHandler, ActorOverviewTranslatePayload, ActorScrapeHandler
-from amane.handlers.actor_overview_translate import overview_translate_followups
+from amane.handlers.actor_overview_translate import (
+    OVERVIEW_TRANSLATE_PRIORITY,
+    chinese_variant,
+    overview_translate_followups,
+    still_source_language,
+)
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-pytestmark = pytest.mark.asyncio
-
 JA = "さつき恵奈は日本のAV女優。千葉県出身。2018年にデビューした。"
 ZH = "皋月惠奈是日本AV女优。千叶县出身。2018年出道。"
+EN = "Ena Satsuki is a Japanese adult video actress born in Chiba Prefecture."
+ZH_EN = "皋月惠奈是出生于千叶县的日本AV女优。"
+WIKI_JA = "https://ja.wikipedia.org/wiki/x"
+WIKI_ZH = "https://zh.wikipedia.org/wiki/x"
+FETCHED = "2026-12-01T00:00:00+00:00"
 
 
 class FakeTranslator:
+    model_name = "m-live"
+
     def __init__(self, table: dict[str, str] | None = None, *, fail: bool = False, digest: str = "d1") -> None:
-        self.table = table or {JA: ZH}
+        self.table = table if table is not None else {JA: ZH, EN: ZH_EN}
         self.fail = fail
         self.digest = digest
         self.calls: list[tuple[str, bool]] = []
+        self.raises: Exception | None = None
 
     async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True):
         raise AssertionError("演员简介不走影片字段")
@@ -42,23 +54,39 @@ class FakeTranslator:
 
     async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
         self.calls.append((text, use_cache))
+        if self.raises is not None:
+            raise self.raises
         if self.fail:
             record_failure(MetadataField.PLOT, TranslationFailureKind.TIMEOUT)
             return None
         return self.table.get(text)
 
 
-def _hot(*, llm: bool = True) -> HotSettings:
-    return HotSettings.model_validate(
-        {
-            "llm": {"enabled": llm, "api_key": "k", "model": "m1", "translate_fields": ["plot"]},
-            "scraping": {"field_language": {"plot": "zh_cn"}},
-            "actor_scraping": {"profile_sites": ["minnano"], "image_sites": ["gfriends"], "download_images": False},
-        }
-    )
+def _hot(*, llm: bool = True, push: bool = False) -> HotSettings:
+    cfg: dict[str, object] = {
+        "llm": {"enabled": llm, "api_key": "k", "model": "m1", "translate_fields": ["plot"]},
+        "scraping": {"field_language": {"plot": "zh_cn"}},
+        "actor_scraping": {
+            "profile_sites": ["minnano"],
+            "image_sites": ["gfriends"],
+            "download_images": False,
+            "auto_push": push,
+        },
+    }
+    if push:
+        cfg["media_server"] = {"url": "http://media.local:8096", "api_key": "key"}
+    return HotSettings.model_validate(cfg)
 
 
-async def _actor(repo: Repository, name: str, overview: str | None, *, site: str = "wikipedia") -> int:
+async def _actor(
+    repo: Repository,
+    name: str,
+    overview: str | None,
+    *,
+    site: str = "wikipedia",
+    url: str | None = WIKI_JA,
+    fetched: str | None = FETCHED,
+) -> int:
     await repo.upsert_metadata(number=f"OV-{name}", actors=[name])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
     actor_id = next(a.id for a in actors if a.name == name)
@@ -66,159 +94,411 @@ async def _actor(repo: Repository, name: str, overview: str | None, *, site: str
     assert actor is not None
     actor.overview = overview
     actor.field_sources = {"overview": site}
-    actor.raw = {site: {"overview": overview, "fetched_at": "2026-12-01T00:00:00+00:00"}}
+    snapshot: dict[str, object] = {"overview": overview}
+    if url:
+        snapshot["source_url"] = url
+    if fetched:
+        snapshot["fetched_at"] = fetched
+    actor.raw = {site: snapshot}
     await repo.save_actor(actor)
     return actor_id
 
 
 async def _row(repo: Repository, actor_id: int):
-    return (await repo.get_overview_translations([actor_id])).get(actor_id)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    return (await repo.live_overview_translations([actor])).get(actor_id)
 
 
-async def _overview(repo: Repository, actor_id: int) -> str | None:
+async def _shown(repo: Repository, actor_id: int) -> str | None:
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    return display_overview(actor, await _row(repo, actor_id))
+
+
+async def _stored(repo: Repository, actor_id: int) -> str | None:
     actor = await repo.get_actor(actor_id)
     assert actor is not None
     return actor.overview
 
 
-async def test_japanese_overview_is_translated_and_original_kept(repo: Repository) -> None:
+async def _run(repo: Repository, translator: FakeTranslator | None, payload: ActorOverviewTranslatePayload, **kw):
+    return await ActorOverviewTranslateHandler(repo, _hot(**kw), translator).handle(payload)
+
+
+# ---- 三层: 原文不动, 译文另存, 显示值派生 ----
+
+
+@pytest.mark.asyncio
+async def test_japanese_overview_is_translated_original_untouched(repo: Repository) -> None:
     actor_id = await _actor(repo, "Sat", JA)
     translator = FakeTranslator()
-    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
 
-    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
 
     assert res.success and res.result is not None
     assert (res.result.translated, res.result.failed, res.result.skipped) == (1, 0, 0)
-    assert await _overview(repo, actor_id) == ZH  # 显示值是译文
+    assert await _stored(repo, actor_id) == JA  # 第一层原文原样保留, 翻译不改这一列
+    assert await _shown(repo, actor_id) == ZH  # 显示值是译文
     row = await _row(repo, actor_id)
     assert row is not None
     assert row.status is OverviewTranslationStatus.OK
-    assert row.source_text == JA  # 第一层原文原样保留
-    assert (row.source_site, row.source_fetched_at) == ("wikipedia", "2026-12-01T00:00:00+00:00")
-    assert (row.model, row.prompt_digest, row.target_lang) == ("m1", "d1", Language.ZH_CN)
+    assert row.source_hash == source_hash(JA) and row.source_lang == "ja"
+    assert (row.model, row.prompt_digest, row.target_lang) == ("m-live", "d1", Language.ZH_CN)
     assert row.translated_at is not None and row.attempts == 1
 
 
-async def test_chinese_overview_is_skipped_untouched(repo: Repository) -> None:
-    actor_id = await _actor(repo, "Zh", ZH)
+@pytest.mark.asyncio
+async def test_source_comes_from_snapshot_only_when_it_matches(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Src", JA)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    source = overview_source(actor)
+    assert source is not None
+    assert (source.kind, source.site, source.url, source.lang, source.fetched_at) == (
+        "site",
+        "wikipedia",
+        WIKI_JA,
+        "ja",
+        FETCHED,
+    )
+    # 手写: 站点快照里的简介与当前简介对不上 → 不记站点和时间
+    actor.overview = "手写的简介。"
+    await repo.save_actor(actor)
+    await repo.set_actor_locks(actor_id, [ActorField.OVERVIEW])
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    manual = overview_source(actor)
+    assert manual is not None
+    assert (manual.kind, manual.site, manual.url, manual.fetched_at) == ("manual", None, None, None)
+    # 未加锁而对不上 (合并等带来): 来源不明
+    await repo.set_actor_locks(actor_id, [])
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    unknown = overview_source(actor)
+    assert unknown is not None and (unknown.kind, unknown.site) == ("unknown", None)
+
+
+@pytest.mark.asyncio
+async def test_missing_fetched_at_is_none_not_invented(repo: Repository) -> None:
+    actor_id = await _actor(repo, "NoTime", JA, fetched=None)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    source = overview_source(actor)
+    assert source is not None and source.site == "wikipedia" and source.fetched_at is None
+
+
+def test_wiki_language_from_host() -> None:
+    assert wiki_language("https://ja.wikipedia.org/wiki/x") == "ja"
+    assert wiki_language("https://en.wikipedia.org/wiki/x") == "en"
+    assert wiki_language("https://zh.wikipedia.org/zh-cn/x") == "zh"
+    assert wiki_language("https://zh-yue.wikipedia.org/wiki/x") == "zh"
+    assert wiki_language("https://fr.wikipedia.org/wiki/x") is None
+    assert wiki_language("https://www.wikidata.org/wiki/Q1") is None
+    assert wiki_language(None) is None
+
+
+# ---- 语言判定 ----
+
+
+@pytest.mark.asyncio
+async def test_zh_wikipedia_with_kana_is_never_sent_to_llm(repo: Repository) -> None:
+    """开发库里 zh 维基有 242/254 条夹假名 (人名、作品名): 来源语言是 zh, 不能当日文送翻译."""
+    text = "皋月惠奈是日本AV女优, 代表作《さつき》系列。千叶县出身。"
+    actor_id = await _actor(repo, "ZhKana", text, url=WIKI_ZH)
     translator = FakeTranslator()
-    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
 
-    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
 
-    assert res.result is not None and res.result.skipped == 1
+    assert res.result is not None and res.result.skipped == 1 and res.result.translated == 0
     assert translator.calls == []
-    assert await _overview(repo, actor_id) == ZH
     row = await _row(repo, actor_id)
-    assert row is not None and row.status is OverviewTranslationStatus.SKIPPED
+    assert row is not None and row.status is OverviewTranslationStatus.SKIPPED and row.source_lang == "zh"
+    assert await _shown(repo, actor_id) == text
 
 
+@pytest.mark.asyncio
+async def test_unknown_source_language_falls_back_to_characters(repo: Repository) -> None:
+    ja_id = await _actor(repo, "FbJa", JA, site="minnano", url=None)
+    en_id = await _actor(repo, "FbEn", EN, site="minnano", url=None)
+    han_id = await _actor(repo, "FbHan", "日本女優", site="minnano", url=None)  # 纯汉字: 判不出, 不送翻译
+    zh_id = await _actor(repo, "FbZh", ZH, site="minnano", url=None)
+    translator = FakeTranslator()
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload())
+
+    assert res.result is not None
+    assert (res.result.translated, res.result.skipped) == (2, 2)
+    assert sorted(t for t, _ in translator.calls) == sorted([JA, EN])
+    for actor_id in (han_id, zh_id):
+        row = await _row(repo, actor_id)
+        assert row is not None and row.status is OverviewTranslationStatus.SKIPPED
+    assert await _shown(repo, ja_id) == ZH and await _shown(repo, en_id) == ZH_EN
+
+
+@pytest.mark.asyncio
+async def test_force_lang_translates_as_japanese(repo: Repository) -> None:
+    text = "皋月惠奈是日本AV女优, 代表作《さつき》系列。"
+    actor_id = await _actor(repo, "Forced", text, url=WIKI_ZH)
+    translator = FakeTranslator({text: "强制译文。"})
+    with pytest.raises(ValidationError):
+        ActorOverviewTranslatePayload(force_lang="ja")  # 必须指定演员
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force_lang="ja"))
+
+    assert res.result is not None and res.result.translated == 1
+    assert translator.calls == [(text, False)]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.source_lang == "ja"
+
+
+def test_payload_guards() -> None:
+    with pytest.raises(ValidationError):
+        ActorOverviewTranslatePayload(force=True)  # 全部重新翻译需要显式确认
+    ActorOverviewTranslatePayload(force=True, confirm_all=True)
+    with pytest.raises(ValidationError):
+        ActorOverviewTranslatePayload(actor_ids=list(range(1001)))
+    ActorOverviewTranslatePayload(actor_ids=list(range(1000)), force=True)
+
+
+@pytest.mark.asyncio
+async def test_zh_variant_conversion_for_traditional_target(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Tw", ZH, url=WIKI_ZH)
+    hot = _hot()
+    hot.scraping.field_language[MetadataField.PLOT] = Language.ZH_TW
+
+    res = await ActorOverviewTranslateHandler(repo, hot, FakeTranslator()).handle(
+        ActorOverviewTranslatePayload(actor_ids=[actor_id])
+    )
+
+    assert res.result is not None and res.result.translated == 1
+    row = await _row(repo, actor_id)
+    assert row is not None and row.prompt_digest == "zhconv" and row.model is None
+    shown = await _shown(repo, actor_id)
+    assert shown is not None and shown != ZH and "女優" in shown  # 简体转成繁体
+    assert await _stored(repo, actor_id) == ZH
+    assert chinese_variant("简体", Language.ZH_CN) == "简体"
+    assert chinese_variant("简体", Language.ZH_TW) != "简体"
+
+
+# ---- 失败与 M7 ----
+
+
+@pytest.mark.asyncio
 async def test_failure_keeps_original_and_marks_failed(repo: Repository) -> None:
     actor_id = await _actor(repo, "Fail", JA)
-    handler = ActorOverviewTranslateHandler(repo, _hot(), FakeTranslator(fail=True))
 
-    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    res = await _run(repo, FakeTranslator(fail=True), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
 
     assert res.result is not None and res.result.failed == 1
     assert res.result.failures and "timeout" in res.result.failures[0]
-    assert await _overview(repo, actor_id) == JA  # 保留原文
+    assert await _shown(repo, actor_id) == JA
     row = await _row(repo, actor_id)
     assert row is not None
     assert row.status is OverviewTranslationStatus.FAILED
-    assert row.error_kind == "timeout" and row.translated_text is None and row.source_text == JA
-    failed, total = await repo.browse_actors(ActorBrowseParams(overview_translation=ActorOverviewFilter.FAILED))
-    assert [i.id for i in failed] == [actor_id] and total == 1
+    assert row.error_kind == "timeout" and row.translated_text is None
+    assert await repo.overview_ids_by_filter("failed") == [actor_id]
 
 
+@pytest.mark.asyncio
+async def test_exception_kind_is_classified(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Boom", JA)
+    translator = FakeTranslator()
+    translator.raises = TimeoutError("slow")
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.failed == 1
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_kind == str(TranslationFailureKind.TIMEOUT)
+
+
+@pytest.mark.parametrize(
+    ("source", "lang", "output"),
+    [
+        (JA, "ja", JA),  # 与原文相同
+        (JA, "ja", "さつき恵奈は日本のAV女優です。千葉県の出身。"),  # 仍是日文
+        (EN, "en", EN + "!"),  # 英文来源但译文没有汉字
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_output_is_failed(repo: Repository, source: str, lang: str, output: str) -> None:
+    actor_id = await _actor(repo, "Inv", source, url=f"https://{lang}.wikipedia.org/wiki/x")
+
+    res = await _run(repo, FakeTranslator({source: output}), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.failed == 1
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_kind == "invalid_output" and row.translated_text is None
+    assert await _shown(repo, actor_id) == source
+
+
+def test_still_source_language() -> None:
+    assert still_source_language("さつき恵奈は女優です。", "ja")
+    assert not still_source_language(ZH, "ja")
+    assert not still_source_language("皋月惠奈是女优, 代表作《さつき》。", "ja")  # 夹少量假名人名不算
+    assert still_source_language("Ena is an actress.", "en")
+    assert not still_source_language(ZH_EN, "en")
+
+
+# ---- 补译口径、锁定、重译 ----
+
+
+@pytest.mark.asyncio
 async def test_backfill_only_handles_untranslated_or_failed(repo: Repository) -> None:
     done = await _actor(repo, "Done", JA)
     failed = await _actor(repo, "Retry", "ひなたは女優。東京都出身で多くの作品に出演した。")
     fresh = await _actor(repo, "Fresh", "みずきは女優。大阪府出身で人気がある。")
-    chinese = await _actor(repo, "Han", ZH)
+    chinese = await _actor(repo, "Han", ZH, url=WIKI_ZH)
     empty = await _actor(repo, "Empty", None)
-    translator = FakeTranslator(
-        {
-            JA: ZH,
-            "ひなたは女优。": "x",
-            "ひなたは女優。東京都出身で多くの作品に出演した。": "日向是女优。",
-            "みずきは女優。大阪府出身で人気がある。": "瑞希是女优。",
-        }
-    )
-    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
-    await handler.handle(ActorOverviewTranslatePayload(actor_ids=[done]))
-    bad = ActorOverviewTranslateHandler(repo, _hot(), FakeTranslator(fail=True))
-    await bad.handle(ActorOverviewTranslatePayload(actor_ids=[failed]))
+    table = {
+        JA: ZH,
+        "ひなたは女優。東京都出身で多くの作品に出演した。": "日向是女优。",
+        "みずきは女優。大阪府出身で人気がある。": "瑞希是女优。",
+    }
+    translator = FakeTranslator(table)
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[done]))
+    await _run(repo, FakeTranslator(fail=True), ActorOverviewTranslatePayload(actor_ids=[failed]))
     translator.calls.clear()
 
     pending = await repo.list_overview_translate_candidates()
     assert sorted(pending) == sorted([failed, fresh, chinese])
     assert empty not in pending and done not in pending
 
-    res = await handler.handle(ActorOverviewTranslatePayload())  # 空 = 全部待处理的
+    res = await _run(repo, translator, ActorOverviewTranslatePayload())
     assert res.result is not None
     assert (res.result.requested, res.result.translated, res.result.skipped) == (3, 2, 1)
-    assert sorted(t for t, _ in translator.calls) == sorted(
-        ["ひなたは女優。東京都出身で多くの作品に出演した。", "みずきは女優。大阪府出身で人気がある。"]
-    )
-    assert await _overview(repo, done) == ZH  # 翻过的没动
+    assert await _shown(repo, done) == ZH
     assert await repo.list_overview_translate_candidates() == []
 
 
+@pytest.mark.asyncio
 async def test_force_retranslates_bypassing_cache(repo: Repository) -> None:
     actor_id = await _actor(repo, "Force", JA)
     translator = FakeTranslator()
-    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
-    await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
     translator.table = {JA: ZH + "改"}
 
-    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
 
     assert res.result is not None and res.result.translated == 1
-    assert translator.calls[-1] == (JA, False)  # 以记录里的原文重译, 不读缓存
-    assert await _overview(repo, actor_id) == ZH + "改"
+    assert translator.calls[-1] == (JA, False)
+    assert await _shown(repo, actor_id) == ZH + "改"
     row = await _row(repo, actor_id)
-    assert row is not None and row.source_text == JA and row.attempts == 2
+    assert row is not None and row.attempts == 2
 
 
-async def test_rescrape_writing_source_back_reuses_stored_translation(repo: Repository) -> None:
-    actor_id = await _actor(repo, "Again", JA)
+@pytest.mark.asyncio
+async def test_locked_overview_is_never_touched_and_not_pending(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Locked", JA)
+    await repo.set_actor_locks(actor_id, [ActorField.OVERVIEW])
     translator = FakeTranslator()
-    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
-    await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
-    # 再次刮削: 站点原文又写进了 overview
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
+
+    assert res.result is not None and res.result.requested == 0
+    assert translator.calls == [] and await _stored(repo, actor_id) == JA
+    assert await repo.overview_ids_by_filter("pending") == []  # 锁定的不算待翻译
+    assert actor_id not in await repo.list_overview_translate_candidates()
+
+
+@pytest.mark.asyncio
+async def test_unlock_after_translation_keeps_record_matching(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Unlock", JA)
+    await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    await repo.set_actor_locks(actor_id, [ActorField.OVERVIEW])
+    assert await _shown(repo, actor_id) == ZH  # 加锁不影响已有译文的显示
+    await repo.set_actor_locks(actor_id, [])
+    assert await _shown(repo, actor_id) == ZH
+    assert await repo.list_overview_translate_candidates() == []
+
+
+@pytest.mark.asyncio
+async def test_translator_unavailable_fails_task(repo: Repository) -> None:
+    res = await _run(repo, None, ActorOverviewTranslatePayload(), llm=False)
+    assert not res.success and res.error
+
+
+# ---- 竞态: 翻译期间原文被换掉 ----
+
+
+@pytest.mark.asyncio
+async def test_overview_changed_during_translation_discards_result(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Race", JA)
+    other = "みずきは別の女優。大阪府出身で人気がある。"
+
+    class Racing(FakeTranslator):
+        async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+            result = await super().translate_overview(text, target, use_cache=use_cache)
+            actor = await repo.get_actor(actor_id)
+            assert actor is not None
+            actor.overview = other  # 又一次刮削把原文换了
+            await repo.save_actor(actor)
+            return result
+
+    res = await _run(repo, Racing(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.unchanged == 1 and res.result.translated == 0
+    assert await _stored(repo, actor_id) == other  # 没被覆盖
+    assert await _shown(repo, actor_id) == other and await _row(repo, actor_id) is None
+
+
+@pytest.mark.asyncio
+async def test_rescrape_with_changed_source_ignores_stale_translation(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Stale", JA)
+    await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.overview = JA + "追記。"
+    await repo.save_actor(actor)
+
+    assert await _row(repo, actor_id) is None  # 旧译文对不上当前原文
+    assert await _shown(repo, actor_id) == JA + "追記。"
+    assert actor_id in await repo.list_overview_translate_candidates()
+    # 原文改回去, 旧译文又对得上, 不必重译
+    actor.overview = JA
+    await repo.save_actor(actor)
+    assert await _shown(repo, actor_id) == ZH
+
+
+# ---- 合并、清空 ----
+
+
+@pytest.mark.asyncio
+async def test_merge_moves_translation_to_target(repo: Repository) -> None:
+    src = await _actor(repo, "MergeSrc", JA)
+    dst = await _actor(repo, "MergeDst", None)
+    await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[src]))
+
+    await repo.merge_facets(FacetKind.ACTOR, dst, [src])
+
+    target = await repo.get_actor(dst)
+    assert target is not None and target.overview == JA  # 原文并入目标
+    assert await _shown(repo, dst) == ZH  # 译文按哈希对上, 不必重译
+    assert await repo.get_actor(src) is None
+
+
+@pytest.mark.asyncio
+async def test_clear_person_removes_translation_records(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Clear", JA)
+    await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    await repo.clear_actor_person(actor_id)
+
+    assert await _stored(repo, actor_id) is None
+    assert await repo.overview_statuses([actor_id]) == {}
     actor = await repo.get_actor(actor_id)
     assert actor is not None
     actor.overview = JA
     await repo.save_actor(actor)
-    assert actor_id in await repo.list_overview_translate_candidates()
-    translator.calls.clear()
-
-    await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
-
-    assert translator.calls == []  # 沿用已有译文, 不再请求模型
-    assert await _overview(repo, actor_id) == ZH
+    assert await _row(repo, actor_id) is None  # 记录已随清空删除
 
 
-async def test_locked_overview_is_never_touched(repo: Repository) -> None:
-    actor_id = await _actor(repo, "Locked", JA)
-    await repo.set_actor_locks(actor_id, [ActorField.OVERVIEW])
-    translator = FakeTranslator()
-    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
-
-    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
-
-    assert res.result is not None and res.result.requested == 0
-    assert translator.calls == [] and await _overview(repo, actor_id) == JA
+# ---- 后继、推送顺序、优先级 ----
 
 
-async def test_translator_unavailable_fails_task(repo: Repository) -> None:
-    handler = ActorOverviewTranslateHandler(repo, _hot(llm=False), None)
-    res = await handler.handle(ActorOverviewTranslatePayload())
-    assert not res.success and res.error
-
-
-async def test_actor_scrape_queues_translation_followup(repo: Repository) -> None:
+@pytest.mark.asyncio
+async def test_actor_scrape_queues_translation_only_then_it_pushes(repo: Repository) -> None:
     actor_id = await _actor(repo, "Scraped", None)
 
     class Crawler:
@@ -229,8 +509,11 @@ async def test_actor_scrape_queues_translation_followup(repo: Repository) -> Non
         async def get_actor_crawlers(self, names: Iterable[str]) -> Mapping[str, ActorFetcher]:
             return {n: Crawler() for n in names if n == SiteName.MINNANO}
 
-    hot = _hot()
-    hot.actor_scraping = ActorScrapingConfig(profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False)
+    hot = _hot(push=True)
+    hot.actor_scraping = ActorScrapingConfig(
+        profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False, auto_push=True
+    )
+    hot.media_server = MediaServerConfig(url="http://media.local:8096", api_key="key")
     actor = await repo.get_actor(actor_id)
     assert actor is not None
     actor.gender = ActorGender.FEMALE
@@ -240,17 +523,42 @@ async def test_actor_scrape_queues_translation_followup(repo: Repository) -> Non
     res = await handler.handle(ActorScrapePayload(actor_id=actor_id))
 
     assert res.success
+    # 有简介要翻译时推送等翻译完成后再入队: 刮削只排翻译, 不排推送
     assert [f.task_type for f in res.followups] == [TaskType.ACTOR_OVERVIEW_TRANSLATE]
-    assert res.followups[0].key == f"actor-overview-translate:{actor_id}"
-    # 后继跑完就是「新刮的演员自动翻」
-    run = ActorOverviewTranslateHandler(repo, hot, FakeTranslator())
-    payload = ActorOverviewTranslatePayload.model_validate(res.followups[0].payload)
-    await run.handle(payload)
-    assert await _overview(repo, actor_id) == ZH
+    followup = res.followups[0]
+    assert followup.key == f"actor-overview-translate:{actor_id}"
+    assert followup.priority == OVERVIEW_TRANSLATE_PRIORITY == -2
+    payload = ActorOverviewTranslatePayload.model_validate(followup.payload)
+    assert payload.push_after
+    run = await ActorOverviewTranslateHandler(repo, hot, FakeTranslator()).handle(payload)
+    assert await _shown(repo, actor_id) == ZH
+    assert [f.task_type for f in run.followups] == [TaskType.ACTOR_PUSH]  # 翻译完成后才入队推送
+    assert run.followups[0].payload["actor_ids"] == [actor_id]
 
 
+@pytest.mark.asyncio
+async def test_translation_enqueues_push_only_when_display_changes(repo: Repository) -> None:
+    changed = await _actor(repo, "PushYes", JA)
+    same = await _actor(repo, "PushNo", ZH, url=WIKI_ZH)
+    hot = _hot(push=True)
+
+    res = await ActorOverviewTranslateHandler(repo, hot, FakeTranslator()).handle(ActorOverviewTranslatePayload())
+
+    assert [f.task_type for f in res.followups] == [TaskType.ACTOR_PUSH]
+    assert res.followups[0].payload["actor_ids"] == [changed]
+    assert same not in res.followups[0].payload["actor_ids"]
+    quiet = await ActorOverviewTranslateHandler(repo, _hot(), FakeTranslator()).handle(
+        ActorOverviewTranslatePayload(actor_ids=[changed], force=True)
+    )
+    assert quiet.followups == []  # 没配媒体服务器 / 自动推送关闭
+
+
+@pytest.mark.asyncio
 async def test_followup_gating() -> None:
-    assert overview_translate_followups(1, ZH, _hot()) == []  # 已是中文
     assert overview_translate_followups(1, None, _hot()) == []
     assert overview_translate_followups(1, JA, _hot(llm=False)) == []
     assert len(overview_translate_followups(1, JA, _hot())) == 1
+
+
+def test_default_type_concurrency_limits_overview_translation() -> None:
+    assert HotSettings().worker.type_concurrency == {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}

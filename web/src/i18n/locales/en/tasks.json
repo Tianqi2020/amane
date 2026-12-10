@@ -773,6 +773,22 @@
       "force": {
         "label": "Re-translate",
         "description": "Ignore records and the cache and redo everything; off handles only untranslated or failed bios"
+      },
+      "force_lang": {
+        "label": "Source language",
+        "description": "Force the source language (ja / en), overriding detection; implies re-translate and requires actor IDs",
+        "options": {
+          "ja": "Japanese",
+          "en": "English"
+        }
+      },
+      "confirm_all": {
+        "label": "Confirm all",
+        "description": "Required when actor IDs are empty and re-translate is on: confirms redoing every actor with an overview (slow)"
+      },
+      "push_after": {
+        "label": "Push afterwards",
+        "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"
       }
     }
   },

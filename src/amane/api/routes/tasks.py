@@ -59,6 +59,15 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         for t in tasks
         if t.type == TaskType.ACTOR_SCRAPE and isinstance((p := t.payload or {}).get("actor_id"), int)
     }
+    # 演员简介翻译: 只指定了一个演员时标题是演员名, 多个 / 全部演员不设标题.
+    translate_actor_ids = {
+        ids[0]
+        for t in tasks
+        if t.type == TaskType.ACTOR_OVERVIEW_TRANSLATE
+        and isinstance(ids := (t.payload or {}).get("actor_ids"), list)
+        and len(ids) == 1
+        and isinstance(ids[0], int)
+    }
     library_ids = {
         int(p["library_id"])
         for t in tasks
@@ -70,7 +79,7 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         if t.type in _METADATA_TASK_TYPES and isinstance((p := t.payload or {}).get("metadata_id"), int)
     }
     numbers = {m.id: m.number for m in await repo.get_metadata_by_ids(list(metadata_ids))}
-    actor_names = await repo.get_actor_names(list(actor_ids))
+    actor_names = await repo.get_actor_names(list(actor_ids | translate_actor_ids))
     library_names = await repo.get_library_names(list(library_ids))
     out: dict[int, str | None] = {}
     for t in tasks:
@@ -84,6 +93,10 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         elif t.type == TaskType.ACTOR_SCRAPE:
             actor_id = payload.get("actor_id")
             title = actor_names.get(int(actor_id)) if isinstance(actor_id, int) else None
+        elif t.type == TaskType.ACTOR_OVERVIEW_TRANSLATE:
+            ids = payload.get("actor_ids")
+            if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], int):
+                title = actor_names.get(ids[0])
         elif t.type in _METADATA_TASK_TYPES:
             metadata_id = payload.get("metadata_id")
             title = numbers.get(int(metadata_id)) if isinstance(metadata_id, int) else None

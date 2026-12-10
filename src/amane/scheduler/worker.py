@@ -9,6 +9,7 @@ import structlog
 from pydantic import BaseModel
 
 from ..config import HotSettings
+from ..config.manager import DEFAULT_TYPE_CONCURRENCY
 from ..db.models import TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
@@ -259,7 +260,7 @@ class AsyncWorker:
                 worker_cfg = self._get_hot().worker
                 held = worker_cfg.held_types
                 exempt = worker_cfg.start_interval_exempt_types
-                type_caps = worker_cfg.type_concurrency
+                type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
             exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps)}
             interval_wait = 0.0

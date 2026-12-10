@@ -666,15 +666,15 @@ class Actor(SQLModel, table=True):
 
 class OverviewTranslationStatus(StrEnum):
     OK = "ok"
-    """译文已生成; ``Actor.overview`` 显示译文, 原文在 ``source_text``."""
+    """译文已生成 (含中文简繁转换); 显示值取译文."""
     FAILED = "failed"
-    """需要翻译但没拿到译文 (已自动重试一次); ``Actor.overview`` 仍是原文, 待重新翻译."""
+    """需要翻译但没拿到可用译文 (已自动重试一次); 显示值仍是原文, 待重新翻译."""
     SKIPPED = "skipped"
-    """无需翻译 (已是目标语言, 或没有目标语言); ``Actor.overview`` 就是原文."""
+    """无需翻译 (来源已是目标语言, 或判不出来源语言); 显示值就是原文."""
 
 
 class ActorOverviewFilter(StrEnum):
-    """演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介但还没有记录」."""
+    """演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介、没锁、还没有对应当前原文的记录」."""
 
     OK = "ok"
     FAILED = "failed"
@@ -683,38 +683,47 @@ class ActorOverviewFilter(StrEnum):
 
 
 class ActorOverviewTranslation(SQLModel, table=True):
-    """演员简介的原文与翻译记录 (一个演员一行).
+    """演员简介译文 (第二层数据), 主键 ``(actor_id, source_hash)``.
 
-    分层: ``source_*`` 是第一层 (站点抓来的原文, 带来源站与抓取时间, 不被译文覆盖); ``translated_text`` 与
-    ``model`` / ``prompt_digest`` / ``translated_at`` / ``status`` 是第二层 (本项目生成的译文及其复现信息).
-    ``Actor.overview`` 是由此派生的显示值: ``OK`` 时取 ``translated_text``, 其余取 ``source_text``.
+    第一层 (站点原文, 或用户手写并加锁的文字) 只存在 ``Actor.overview``, 来源站 / 网址 / 抓取时间在
+    ``Actor.raw`` 的站点快照里, 翻译从不改写它们. 本表按原文的哈希存译文与复现信息 (模型、提示词摘要、时间、状态):
+    原文变了哈希就变, 旧译文自然对不上, 不会被当成当前原文的译文. 显示值由 ``db/actor_overview.py::display_overview``
+    计算. 简介对应的行被改动 / 合并后无需搬迁或回写, 按哈希重新匹配即可.
     """
 
     __tablename__ = "actor_overview_translations"  # type: ignore[assignment]
 
     actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
+    source_hash: str = Field(primary_key=True)
+    """``db/actor_overview.py::source_hash(原文)`` (规整空白后的 SHA-256)."""
     status: OverviewTranslationStatus = Field(nullable=False, index=True)
-    source_text: str = Field(sa_column=Column(Text, nullable=False))
-    """第一层: 站点原文 (规整空白后, 与当时写入 ``Actor.overview`` 的值一致)."""
-    source_site: str | None = None
-    """原文来自哪个站 (取自 ``Actor.field_sources['overview']``)."""
-    source_fetched_at: str | None = None
-    """原文所在站点快照的抓取时间 (取自 ``Actor.raw[站]['fetched_at']``, UTC ISO 8601)."""
+    source_lang: str | None = None
+    """翻译时判定的来源语言 (``ja`` / ``en`` / ``zh``), 判不出为空; 手动指定来源语言时也记在这里."""
     translated_text: str | None = Field(default=None, sa_column=Column(Text))
     target_lang: Language | None = None
     model: str | None = None
-    """翻译时用的模型名."""
+    """翻译时实际在用的模型; 简繁转换为空."""
     prompt_digest: str | None = None
-    """翻译时系统提示词的摘要 (SHA-256 前 12 位); 提示词 (含用户自定义) 变了摘要就变, 用来判断译文是否该重做."""
+    """翻译时系统提示词的摘要 (SHA-256 前 12 位); 简繁转换为 ``zhconv``."""
     error_kind: str | None = None
-    """``failed`` 时的原因 (``TranslationFailureKind``)."""
+    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / other)."""
     error_status_code: int | None = None
     attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
-    """累计尝试翻译的次数 (每次任务内部的自动重试不计)."""
+    """对这段原文累计的翻译次数 (任务内部的自动重试不计)."""
     translated_at: datetime | None = None
-    """最近一次翻译尝试的时间 (成功或失败)."""
+    """最近一次翻译尝试的时间 (成功或失败, UTC)."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorPushMark(SQLModel, table=True):
+    """上次推送到媒体服务器的简介文本摘要; 摘要变了 (如译文生效) 推送才覆盖服务器上的简介, 不必 force."""
+
+    __tablename__ = "actor_push_marks"  # type: ignore[assignment]
+
+    actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
+    overview_digest: str = Field(nullable=False)
+    pushed_at: datetime = Field(default_factory=_utcnow)
 
 
 class ActorAlias(SQLModel, table=True):

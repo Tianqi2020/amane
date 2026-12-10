@@ -114,7 +114,11 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.ACTOR_PUSH, ActorPushPayload(actor_ids=req.actor_ids, force=req.force)
         case ActorOverviewTranslateSubmission():
             return TaskType.ACTOR_OVERVIEW_TRANSLATE, ActorOverviewTranslatePayload(
-                actor_ids=req.actor_ids, force=req.force
+                actor_ids=req.actor_ids,
+                force=req.force,
+                force_lang=req.force_lang,
+                confirm_all=req.confirm_all,
+                push_after=req.push_after,
             )
         case RescrapeSubmission():
             return TaskType.RESCRAPE, RescrapePayload(

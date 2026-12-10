@@ -1,11 +1,11 @@
-"""actor_overview_translations: 演员简介的原文与翻译记录 (原文第一层、译文第二层, Actor.overview 为派生显示值)
+"""actor_overview_translations / actor_push_marks: 演员简介译文 (第二层) 与推送摘要
 
-只新增一张表, 不改既有表也不回填: 现有演员的 ``overview`` 都是站点原文, 没有记录即「还没翻译过」,
-由 ``actor_overview_translate`` 任务按需补译. 降级只丢翻译记录 (已写进 ``overview`` 的译文留在原处, 原文随记录丢失).
+只新增两张表, 不改既有表也不回填: ``actors.overview`` 仍只存站点原文, 现有演员没有译文记录即「还没翻译过」,
+由 ``actor_overview_translate`` 任务按需补译. 降级只删这两张表 (第二层数据), 原文与演员档案不受影响.
 
-Revision ID: a7c31e9d5b02
-Revises: c5e8a7d1b3f2
-Create Date: 2026-12-09 20:00:00.000000
+Revision ID: 8c353bc6807f
+Revises: 88252ef6b046
+Create Date: 2026-12-10 12:00:00.000000
 """
 
 from collections.abc import Sequence
@@ -15,8 +15,8 @@ import sqlmodel
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "a7c31e9d5b02"
-down_revision: str | None = "c5e8a7d1b3f2"
+revision: str = "8c353bc6807f"
+down_revision: str | None = "88252ef6b046"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -25,10 +25,9 @@ def upgrade() -> None:
     op.create_table(
         "actor_overview_translations",
         sa.Column("actor_id", sa.Integer(), nullable=False),
+        sa.Column("source_hash", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("status", sa.Enum("OK", "FAILED", "SKIPPED", name="overviewtranslationstatus"), nullable=False),
-        sa.Column("source_text", sa.Text(), nullable=False),
-        sa.Column("source_site", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
-        sa.Column("source_fetched_at", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+        sa.Column("source_lang", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("translated_text", sa.Text(), nullable=True),
         sa.Column("target_lang", sa.Enum("ZH_CN", "ZH_TW", "JP", "EN", name="language"), nullable=True),
         sa.Column("model", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
@@ -40,13 +39,22 @@ def upgrade() -> None:
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("updated_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.ForeignKeyConstraint(["actor_id"], ["actors.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("actor_id"),
+        sa.PrimaryKeyConstraint("actor_id", "source_hash"),
     )
     op.create_index(
         op.f("ix_actor_overview_translations_status"), "actor_overview_translations", ["status"], unique=False
     )
+    op.create_table(
+        "actor_push_marks",
+        sa.Column("actor_id", sa.Integer(), nullable=False),
+        sa.Column("overview_digest", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+        sa.Column("pushed_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(["actor_id"], ["actors.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("actor_id"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("actor_push_marks")
     op.drop_index(op.f("ix_actor_overview_translations_status"), table_name="actor_overview_translations")
     op.drop_table("actor_overview_translations")

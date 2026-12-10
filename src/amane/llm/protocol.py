@@ -28,6 +28,9 @@ class TranslationOutputs(Protocol):
 class OverviewTranslator(Protocol):
     """能翻译演员简介的翻译器 (``LLMTranslator``); 与影片字段共用同一个实例的并发上限与缓存."""
 
+    @property
+    def model_name(self) -> str: ...
+
     def overview_prompt_digest(self, target: Language) -> str: ...
 
     async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:

@@ -13,12 +13,9 @@ from ...utils.collections import unique_ids
 from ..models import (
     Actor,
     ActorAlias,
-    ActorOverviewFilter,
-    ActorOverviewTranslation,
     ActorSortField,
     ActorUserTag,
     MetadataActor,
-    OverviewTranslationStatus,
     SortOrder,
 )
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
@@ -141,16 +138,6 @@ def _build_browse_filters(
                 cast(col(Actor.image_urls), String) == "[]",  # 未初始化或字面量空数组
             )
         )
-    if params.overview_translation is not None:
-        row = select(ActorOverviewTranslation.actor_id).where(col(ActorOverviewTranslation.actor_id) == col(Actor.id))
-        if params.overview_translation is ActorOverviewFilter.PENDING:
-            filters.append(and_(col(Actor.overview).is_not(None), col(Actor.overview) != "", ~row.exists()))
-        else:
-            filters.append(
-                row.where(
-                    col(ActorOverviewTranslation.status) == OverviewTranslationStatus(params.overview_translation.value)
-                ).exists()
-            )
     if params.gender:
         filters.append(col(Actor.gender).in_(list(params.gender)))
     _append_comparable_range(filters, col(Actor.birthday), params.birthday_min, params.birthday_max)

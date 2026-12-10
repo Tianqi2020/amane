@@ -155,6 +155,11 @@ class LLMTranslator:
 
         return None
 
+    @property
+    def model_name(self) -> str:
+        """实际在用的模型名 (写进译文记录, 不取配置里可能已改的值)."""
+        return str(self._model.model_name)
+
     def overview_prompt(self, target: Language) -> str:
         """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响)."""
         return build_system_prompt(

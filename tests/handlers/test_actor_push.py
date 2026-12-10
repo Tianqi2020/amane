@@ -540,3 +540,60 @@ async def test_same_name_persons_all_update_once(repo: Repository, resource_stor
     assert result.result.matched == 2
     assert result.result.updated == 2
     assert [call[0] for call in client.updates] == ["p1", "p2"]
+
+
+async def _save_translation(repo: Repository, actor_id: int, original: str, translated: str) -> None:
+    from amane.db.actor_overview import source_hash
+    from amane.db.models import ActorOverviewTranslation, OverviewTranslationStatus
+
+    await repo.save_overview_translation(
+        actor_id,
+        expected_overview=original,
+        record=ActorOverviewTranslation(
+            actor_id=actor_id,
+            source_hash=source_hash(original),
+            status=OverviewTranslationStatus.OK,
+            translated_text=translated,
+            attempts=1,
+        ),
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_push_uses_translated_display_value_and_overwrites_once(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """推送取显示值 (译文); 之前推过原文、之后译文才出来时, 摘要变了就覆盖, 不需要 force; 摘要不变不再重复写."""
+    actor_id = await _actor(repo, "Tr", overview="日本語の原文")
+    first = _FakeClient([_person("Tr")])
+    handler = ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: first)
+    await handler.handle(ActorPushPayload(actor_ids=[actor_id]))
+    assert first.updates[0][1]["Overview"] == "日本語の原文"  # 译文还没出来: 先推原文并记下摘要
+
+    await _save_translation(repo, actor_id, "日本語の原文", "中文译文")
+    second = _FakeClient([_person("Tr", overview="日本語の原文")])
+    handler = ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: second)
+    await handler.handle(ActorPushPayload(actor_ids=[actor_id]))
+    assert second.updates[0][1]["Overview"] == "中文译文"  # 摘要变了: 覆盖服务器上已有简介, 不用 force
+
+    third = _FakeClient([_person("Tr", overview="中文译文")])
+    handler = ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: third)
+    result = await handler.handle(ActorPushPayload(actor_ids=[actor_id]))
+    assert third.updates == [] and result.result is not None and result.result.skipped == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_push_without_mark_replaces_only_server_copy_of_original(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """没有推送记录 (旧版本推过): 服务器上的文本等于原文才换成译文; 别人手写的不动."""
+    a = await _actor(repo, "TrA", overview="原文A")
+    b = await _actor(repo, "TrB", overview="原文B")
+    await _save_translation(repo, a, "原文A", "译文A")
+    await _save_translation(repo, b, "原文B", "译文B")
+    client = _FakeClient([_person("TrA", overview="原文A"), _person("TrB", overview="用户手写的介绍")])
+
+    handler = ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: client)
+    await handler.handle(ActorPushPayload(actor_ids=[a, b]))
+
+    assert [(pid, u["Overview"]) for pid, u in client.updates] == [("p-TrA", "译文A")]
