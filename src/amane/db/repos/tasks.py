@@ -17,6 +17,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..models import (
     MediaFile,
+    Metadata,
     SortOrder,
     Task,
     TaskGroup,
@@ -668,9 +669,24 @@ class TasksRepoMixin(RepositoryMixinBase):
                         func.lower(extracted).in_(chunk),
                     )
                 )
-                for number, payload in rows.all():
-                    data = payload or {}
-                    active.setdefault((str(number).casefold(), str(data.get("variant") or "")), []).append(data)
+                found = [(str(number), payload or {}) for number, payload in rows.all()]
+                # 按文件发起的刮削载荷里没有 variant: 它刮的是文件当前绑定的条目, 按那个条目的 (番号, variant) 算.
+                bound: dict[int, tuple[str, str]] = {}
+                file_ids = [int(data["media_file_id"]) for _, data in found if data.get("media_file_id")]
+                for id_chunk in chunks(file_ids):
+                    bound_rows = await session.exec(
+                        select(col(MediaFile.id), col(Metadata.number), col(Metadata.variant))
+                        .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+                        .where(col(MediaFile.id).in_(id_chunk))
+                    )
+                    for file_id, bound_number, bound_variant in bound_rows.all():
+                        bound[int(file_id)] = (str(bound_number).casefold(), str(bound_variant))
+                for number, data in found:
+                    file_id = data.get("media_file_id")
+                    film = bound.get(int(file_id)) if file_id else None
+                    if film is None:
+                        film = (number.casefold(), str(data.get("variant") or ""))
+                    active.setdefault(film, []).append(data)
             fresh: list[int] = []
             seen_in_batch: set[tuple[str, str, object]] = set()
             for index, data in enumerate(dumped):
