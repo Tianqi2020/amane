@@ -18,10 +18,6 @@ if TYPE_CHECKING:
 
 
 class ActorFetcher(Protocol):
-    def request_key(self, name: str) -> str:
-        """这个查找名实际会发出的请求的去重键 (缺省: 名字本身); 不同名字落到同一请求时调用方只试一次."""
-        return name.strip()
-
     async def fetch(self, name: str) -> ActorMetadata | None: ...
 
 
@@ -57,6 +53,10 @@ class ActorCrawler(ABC):
         except AttributeError:
             self._logger = structlog.get_logger(f"amane.crawlers.actor.{self.name}")
             return self._logger
+
+    def request_key(self, name: str) -> str:
+        """这个查找名实际会发出的请求的去重键 (缺省: 名字本身); 不同名字落到同一请求时调用方只试一次."""
+        return name.strip()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         # 未命中返回 None. HTTP / 拦截失败冒泡 SourceError, 不允许当作 None.
