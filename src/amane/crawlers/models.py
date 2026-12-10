@@ -147,6 +147,19 @@ def normalize_score(score: float, score_max: float | None) -> float:
     return score * DEFAULT_SCORE_MAX / score_max
 
 
+class ArchiveRef(BaseModel):
+    """来源页是网页存档里的旧快照: 记存档页网址与存档时间 (数据三层的第一层: 外部原始, 标来源与时间)."""
+
+    service: str
+    """存档服务, 目前只有 ``wayback``."""
+    url: str
+    """存档页网址 (``https://web.archive.org/web/<时间戳>/<原网址>``, 不带 ``id_``, 浏览器里能直接打开)."""
+    original_url: str
+    """存档前的原网址 (站点已下架时点它打不开)."""
+    archived_at: str
+    """存档时间, ISO 8601 UTC (``2020-03-04T05:06:07Z``)."""
+
+
 class MediaMetadata(BaseModel):
     number: str
     title: str | None = None
@@ -176,6 +189,8 @@ class MediaMetadata(BaseModel):
     source_url: str | None = None
     directors: list[str] = Field(default_factory=list)
     extrafanart: list[str] = Field(default_factory=list)
+    # 来源页是网页存档里的快照时才有 (兜底来源); 旧快照没有该键.
+    archive: ArchiveRef | None = None
 
     @field_validator("actors", mode="before")
     @classmethod

@@ -711,6 +711,29 @@ class TestFootprintLayouts:
         assert self._names(outcome, root) == ["inbox/ABC-123.mp4"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("same_stem_rival", [True, False])
+    async def test_named_product_in_subfolder_checks_rivals_beside_the_video(
+        self, repo: Repository, tmp_path: Path, same_stem_rival: bool
+    ) -> None:
+        """产物在视频目录的子目录且带 {video_name}: 视频目录里有同名别片 (ABC-123.mkv) 时 art/ABC-123-poster.jpg 说不清是谁的, 不收;
+        没有同名别片时照名字认领, 别的片 (XYZ-001) 的海报不收."""
+        lib, root = await self._lib(repo, tmp_path, poster_template="{link_dir}/art/{video_name}-poster.jpg")
+        assert lib.id is not None
+        inbox = root / "inbox"
+        meta, a = await self._file(repo, lib.id, inbox / "ABC-123.mp4", "ABC-123")
+        (inbox / "XYZ-001.mp4").write_bytes(b"v")
+        if same_stem_rival:
+            (inbox / "ABC-123.mkv").write_bytes(b"v")
+        (inbox / "art").mkdir()
+        for name in ("ABC-123-poster.jpg", "XYZ-001-poster.jpg"):
+            (inbox / "art" / name).write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        expected = ["inbox/ABC-123.mp4"] if same_stem_rival else ["inbox/ABC-123.mp4", "inbox/art/ABC-123-poster.jpg"]
+        assert self._names(outcome, root) == expected
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_longer_name_of_another_film_keeps_its_subtitle(self, repo: Repository, tmp_path: Path) -> None:
         """别的片 ABC-123.5.mp4 与本片 ABC-123.mp4 并排: ABC-123.5.srt 是它的, 不随本片删除."""
         lib, root = await self._lib(repo, tmp_path)

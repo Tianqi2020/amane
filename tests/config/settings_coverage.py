@@ -100,6 +100,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_SCRAPER}::TestContentRoutesFiltering::test_only_routed_sites_requested",
         f"{_SCRAPER}::TestContentRoutesFiltering::test_empty_route_returns_error",
     ),
+    "scraping.rescue_routes": (
+        "tests/handlers/test_scrape_rescue.py::test_rescue_still_runs_after_the_user_saved_content_routes",
+        "tests/handlers/test_scrape_rescue.py::test_rescue_list_is_rescue_routes_then_route_members_without_duplicates",
+    ),
     "scraping.field_priority": (f"{_ENGINE}::TestComplexScenarios::test_per_field_priority_overrides",),
     "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
     "scraping.site_config.*.cookie": (
