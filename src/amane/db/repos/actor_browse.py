@@ -13,9 +13,12 @@ from ...utils.collections import unique_ids
 from ..models import (
     Actor,
     ActorAlias,
+    ActorOverviewFilter,
+    ActorOverviewTranslation,
     ActorSortField,
     ActorUserTag,
     MetadataActor,
+    OverviewTranslationStatus,
     SortOrder,
 )
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
@@ -138,6 +141,26 @@ def _build_browse_filters(
                 cast(col(Actor.image_urls), String) == "[]",  # 未初始化或字面量空数组
             )
         )
+    if params.overview_translation is not None:
+        # 简介翻译状态: 译文记录的原文哈希等于演员当前原文哈希才算「对应」, 与详情同一口径; 在 SQL 里 join, 不带 id 列表.
+        match = and_(
+            col(ActorOverviewTranslation.actor_id) == col(Actor.id),
+            col(ActorOverviewTranslation.source_hash) == col(Actor.overview_hash),
+        )
+        if params.overview_translation is ActorOverviewFilter.PENDING:
+            filters.append(
+                and_(
+                    col(Actor.overview_hash).is_not(None),
+                    ~select(ActorOverviewTranslation.actor_id).where(match).exists(),
+                )
+            )
+        else:
+            wanted = OverviewTranslationStatus(params.overview_translation.value)
+            filters.append(
+                select(ActorOverviewTranslation.actor_id)
+                .where(match, col(ActorOverviewTranslation.status) == wanted)
+                .exists()
+            )
     if params.gender:
         filters.append(col(Actor.gender).in_(list(params.gender)))
     _append_comparable_range(filters, col(Actor.birthday), params.birthday_min, params.birthday_max)

@@ -1,8 +1,8 @@
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Unpack, cast
 
-from sqlalchemy import asc
+from sqlalchemy import asc, func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -39,6 +39,9 @@ from ..models import (
     SortOrder,
     Studio,
     Tag,
+    Task,
+    TaskStatus,
+    TaskType,
     UserTag,
 )
 from ..repo_types import (
@@ -291,6 +294,44 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(ids)))).all()
             return {int(i): str(n) for i, n in rows if i is not None}
+
+    async def list_actor_ids_needing_scrape(self, *, failed_retry_after: timedelta, now: datetime) -> list[int]:
+        """没有任何资料站快照 (sougouwiki 的艺名核对快照不算) 且没有「已安排过」的 ACTOR_SCRAPE 任务的演员 id.
+
+        启动兜底扫描用: 新建演员的入队若曾失败 / 被开关挡住, 这类演员永远没人补排. 「已安排过」指有 QUEUED、RUNNING、
+        DONE 的任务 (任务状态里没有 CANCELLED, 取消的任务被删除); 只有 FAILED 任务的演员, 最后一次失败距今超过
+        ``failed_retry_after`` 才重排. 这样所有站都没资料的演员 (任务 DONE) 不会每次启动都重排.
+        """
+        async with self._session() as session:
+            actor_id = func.json_extract(col(Task.payload), "$.actor_id")
+            task_rows = (
+                await session.exec(
+                    select(actor_id, col(Task.status), col(Task.finished_at)).where(
+                        col(Task.type) == TaskType.ACTOR_SCRAPE, actor_id.is_not(None)
+                    )
+                )
+            ).all()
+            blocked: set[int] = set()
+            last_failure: dict[int, datetime] = {}
+            for raw_id, status, finished_at in task_rows:
+                if not isinstance(raw_id, int):
+                    continue
+                if status is TaskStatus.FAILED:
+                    if finished_at is not None:
+                        last_failure[raw_id] = max(finished_at, last_failure.get(raw_id, finished_at))
+                    else:
+                        blocked.add(raw_id)
+                else:
+                    blocked.add(raw_id)
+            for failed_id, at in last_failure.items():
+                if now.replace(tzinfo=None) - at.replace(tzinfo=None) <= failed_retry_after:
+                    blocked.add(failed_id)
+            rows = (await session.exec(select(Actor.id, Actor.raw).order_by(col(Actor.id)))).all()
+        return [
+            int(i)
+            for i, raw in rows
+            if i is not None and i not in blocked and all(site == "sougouwiki" for site in raw or {})
+        ]
 
     async def get_actors(self, actor_ids: Sequence[int]) -> list[Actor]:
         """按 ID 保序批量查; 不存在的 id 不出现."""

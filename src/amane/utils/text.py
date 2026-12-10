@@ -10,6 +10,7 @@ markdown 渲染时只有空行才分段.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import re
 
@@ -26,6 +27,12 @@ _ILLEGAL_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufe
 def strip_illegal_xml_chars(text: str) -> str:
     """去掉无法写进 XML 的字符; 写 NFO 前的兜底 (存量数据可能仍带脏字符)."""
     return _ILLEGAL_XML.sub("", text)
+
+
+def overview_source_hash(value: str | None) -> str | None:
+    """演员简介原文的哈希 (规整后的 SHA-256); 无有效内容为 None. 译文记录按它与原文对应, ``actors.overview_hash`` 存同一个值."""
+    text = normalize_long_text(value)
+    return hashlib.sha256(text.encode()).hexdigest() if text else None
 
 
 def normalize_long_text(value: str | None) -> str | None:

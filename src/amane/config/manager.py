@@ -848,10 +848,6 @@ class NetworkConfig(SettingsModel):
         return {_normalize_host(key): rate for key, rate in value.items()}
 
 
-DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
-"""``worker.type_concurrency`` 的内置默认; 配置里没列的类型 worker 按它限制."""
-
-
 class WorkerConfig(SettingsModel):
     resume_on_start: Literal["ask", "continue", "restart"] = "ask"
     """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
@@ -868,11 +864,9 @@ class WorkerConfig(SettingsModel):
     """不受 ``start_interval`` 限制的任务类型 (默认空: 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
     刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
 
-    type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(
-        default_factory=lambda: dict(DEFAULT_TYPE_CONCURRENCY)
-    )
-    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制.
-    默认只限演员简介翻译为 1 (本机模型一次翻一段, 与影片翻译共用翻译器的并发名额; 配置里没写它时 worker 也按此默认).
+    type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
+    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
+    内置默认另有一条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段); 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)
@@ -1397,6 +1391,11 @@ class UnmaskConfig(SettingsModel):
     maker_masks: bool = Field(
         default=True,
         description="也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    tags: bool = Field(
+        default=True,
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     minor_words: bool = Field(

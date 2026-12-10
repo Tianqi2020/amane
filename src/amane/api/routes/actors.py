@@ -5,6 +5,7 @@ from typing import Annotated, Literal, cast
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
 from ...db.models import (
@@ -18,7 +19,7 @@ from ...db.models import (
     TaskType,
 )
 from ...db.repo_types import ActorBrowseItem, ActorBrowseParams, ActorPersonFields, WriteMode
-from ...enums import ActorField, MetadataField
+from ...enums import MetadataField
 from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
 from ...media import manual_crop_image
 from ...utils.collections import unique_ids
@@ -107,9 +108,7 @@ def _from_actor(
         hip=actor.hip,
         cup=actor.cup,
         overview=display_overview(actor, live),
-        overview_translation_status=_status_filter(
-            overview_status(actor.overview, actor.locked_fields, [live] if live else [])
-        ),
+        overview_translation_status=_status_filter(overview_status(actor.overview, [live] if live else [])),
         overview_source=_source_response(source),
         overview_translation=to_resp(ActorOverviewTranslationResponse, live) if live is not None else None,
         tagline=actor.tagline,
@@ -173,12 +172,6 @@ async def list_actors(
     id_subquery_sql = None
     if params.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, params.saved_query_id, SavedQueryEntity.ACTOR)
-    if params.overview_translation is not None:
-        # 简介翻译状态与详情同一口径 (记录是否仍对应当前原文, 哈希在 Python 里比): 先解出演员 id 再按 id 筛.
-        wanted = set(await repo.overview_ids_by_filter(params.overview_translation.value))
-        if params.ids is not None:
-            wanted &= set(params.ids)
-        params = params.model_copy(update={"ids": sorted(wanted)})
     items, total = await repo.browse_actors(params, id_subquery_sql=id_subquery_sql)
     favorites = await favorited_ids(repo, config.hot, [item.id for item in items], scope="actor")
     statuses = await repo.overview_statuses([item.id for item in items])
@@ -192,6 +185,16 @@ async def list_actors(
         for item in items
     ]
     return ActorListResponse(items=responses, total=total)
+
+
+class OverviewTranslateCountResponse(BaseModel):
+    count: int = Field(description="「全部重新翻译」会处理的演员数 (有简介、不含手写的)")
+
+
+@router.get("/overview-translate-count")
+async def overview_translate_count(repo: RepoDep) -> OverviewTranslateCountResponse:
+    """全部重新翻译的确认框用: 数量与任务实际处理的口径一致 (手写的简介不算)."""
+    return OverviewTranslateCountResponse(count=len(await repo.list_overview_translate_candidates(include_done=True)))
 
 
 @router.post("/batch/user-tags")
@@ -375,25 +378,29 @@ async def translate_actor_overview(
     """重新翻译该演员的简介 (不重新抓取; 跳过译文缓存). 批量请提交 ``actor_overview_translate`` 任务.
 
     幂等: 该演员已有排队中 / 运行中的翻译任务时返回那个任务, 不重复入队.
-    简介为空或已锁定、大模型翻译未启用时返回 409.
+    简介为空、是用户手写并加锁的文字 (锁只防重刮覆盖原文, 不挡翻译)、大模型翻译未启用时返回 409.
     """
     actor = await repo.get_actor(actor_id)
     if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")
     if not (actor.overview or "").strip():
         raise HTTPException(status_code=409, detail="该演员没有简介")
-    if ActorField.OVERVIEW in {str(f) for f in actor.locked_fields or []}:
-        raise HTTPException(status_code=409, detail="简介已锁定, 不翻译")
+    source = overview_source(actor)
+    if source is not None and source.kind == "manual":
+        raise HTTPException(status_code=409, detail="简介是手写的, 不翻译")
     hot = config.hot
     if not hot.llm.enabled or not hot.llm.api_key or MetadataField.PLOT not in hot.llm.translate_fields:
         raise HTTPException(status_code=409, detail="大模型翻译未启用 (或简介不在翻译字段内)")
     if hot.scraping.field_language.get(MetadataField.PLOT) is None:
         raise HTTPException(status_code=409, detail="没有设置简介的目标语言")
-    for task in await repo.find_tasks(
-        statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE]
-    ):
+    # 只复用还在排队、且同样是重新翻译的任务: 已经在跑的可能已处理过这个演员, 刮削后继的 (force=false) 不跳过缓存.
+    for task in await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE]):
         payload = task.payload or {}
-        if payload.get("actor_ids") == [actor_id] and payload.get("force_lang") == force_lang:
+        if (
+            payload.get("actor_ids") == [actor_id]
+            and payload.get("force_lang") == force_lang
+            and (payload.get("force") or force_lang is not None)
+        ):
             return to_resp(TaskResponse, task)
     task = await repo.create_task(
         task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,

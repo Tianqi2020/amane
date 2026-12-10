@@ -150,6 +150,13 @@ def test_pick_current_name(names: list[str], page_name: str, works: list[SougouW
 
 
 class TestRealPages:
+    def test_redirect_target_wrapped_in_span(self) -> None:
+        html = (
+            '<div class="user-area"><h3>天野弥生 (旧)</h3>'
+            'リダイレクト：<a href="https://seesaawiki.jp/w/sougouwiki/d/x"><span class="fsize">天野弥生</span></a><br /></div>'
+        )
+        assert parse_page(html).redirect == "天野弥生"
+
     def test_redirect_page(self) -> None:
         page = parse_page(_page("kawakita_ga_redirect"))
         assert page.redirect == "河北彩花"

@@ -9,7 +9,6 @@ import structlog
 from pydantic import BaseModel
 
 from ..config import HotSettings
-from ..config.manager import DEFAULT_TYPE_CONCURRENCY
 from ..db.models import TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
@@ -24,6 +23,9 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
+
+DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+"""内置的按类型并发上限 (演员简介翻译一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
 logger = structlog.get_logger()
 

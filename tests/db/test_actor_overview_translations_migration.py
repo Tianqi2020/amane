@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "88252ef6b046"
+_PREVIOUS = "7192fb1c478c"
 _TARGET = "8c353bc6807f"
 
 
@@ -50,8 +50,15 @@ def test_upgrade_keeps_existing_actors_and_creates_table(alembic_cfg: Config) ->
     pk = insp.get_pk_constraint("actor_overview_translations")["constrained_columns"]
     assert pk == ["actor_id", "source_hash"]
     assert "actor_push_marks" in insp.get_table_names()
+    assert "overview_hash" in {c["name"] for c in insp.get_columns("actors")}
     with engine.connect() as conn:
         assert conn.execute(text("SELECT overview FROM actors WHERE name='A'")).scalar_one() == "さつき恵奈は女優。"
+        # 现有演员的原文哈希被回填, 与运行时的算法一致
+        from amane.utils.text import overview_source_hash
+
+        assert conn.execute(
+            text("SELECT overview_hash FROM actors WHERE name='A'")
+        ).scalar_one() == overview_source_hash("さつき恵奈は女優。")
         assert conn.execute(text("SELECT count(*) FROM actor_overview_translations")).scalar_one() == 0
 
 
@@ -69,6 +76,7 @@ def test_downgrade_drops_only_the_new_tables(alembic_cfg: Config) -> None:
 
     tables = inspect(engine).get_table_names()
     assert "actor_overview_translations" not in tables and "actor_push_marks" not in tables
+    assert "overview_hash" not in {c["name"] for c in inspect(engine).get_columns("actors")}
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM actors")).scalar_one() == 1
 

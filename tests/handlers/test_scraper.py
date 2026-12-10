@@ -1617,7 +1617,47 @@ def _unmask_handler(repo, resource_store, **unmask: bool) -> ScrapeHandler:
     )
 
 
+class _TagsCrawler:
+    def __init__(self, tags: list[str]) -> None:
+        self._tags = tags
+
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return MediaMetadata(number=query.number, title="t", tags=self._tags)
+
+
 class TestScrapeUnmask:
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("tags_on", [True, False])
+    async def test_restores_censored_tags(self, repo: Repository, resource_store, tags_on: bool):
+        """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的记成待审; 关闭时不补、不留记录."""
+        config = HotSettings()
+        config.unmask = config.unmask.model_copy(update={"tags": tags_on})
+        crawlers = {
+            "dmm": _TagsCrawler(["巨乳"]),
+            "official": _TagsCrawler(["レイプ", "巨乳"]),
+            "javbus": _TagsCrawler(["痴漢"]),
+        }
+        h = ScrapeHandler(
+            repo=repo, factory=FakeFactory(crawlers), resource_store=resource_store, pipeline_config=config
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        await h.handle(ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED))
+
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert meta.field_sources["tags"] == "dmm"
+        rows = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TAGS]
+        if not tags_on:
+            assert rows == [] and len(meta.tags) == 1
+            return
+        [row] = rows
+        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ", 1)
+        assert [(i["code"], i["status"], i["grade"]) for i in row.spans] == [
+            ("ne", "applied", "maker"),
+            ("arkq", "review", "archive_single"),
+        ]
+        assert len(meta.tags) == 2
+
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
         ("enabled", "title", "plot", "records"),
@@ -1646,7 +1686,7 @@ class TestScrapeUnmask:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
-        """重刮整部替换记录; 锁定字段库里仍是旧值, 不留它的记录."""
+        """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
         payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         await _unmask_handler(repo, resource_store).handle(payload)

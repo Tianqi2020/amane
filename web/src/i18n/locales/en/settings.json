@@ -929,7 +929,7 @@
       },
       "type_concurrency": {
         "label": "Per-type concurrency",
-        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately Built-in default also limits actor-overview translation to 1 (a local model translates one text at a time); listing the same type here overrides it.",
         "options": {
           "scrape": "Scrape",
           "organize": "Organize",
@@ -1571,6 +1571,10 @@
       "maker_masks": {
         "label": "Also restore makers' own masks",
         "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
+      },
+      "tags": {
+        "label": "Restore deleted sensitive genres",
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
       },
       "minor_words": {
         "label": "Also restore words about minors",
