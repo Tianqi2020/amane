@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import Metadata
-from amane.enums import ActorGender
+from amane.enums import ActorGender, TaskType
+from tests.helpers import finish_task
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -100,6 +101,12 @@ _ONLINE: dict[str, dict[str, object]] = {
 }
 
 
+async def _mark_scraped(repo: Repository, *names: str) -> None:
+    """演员资料抓过: 有站点快照 (没有它, 来源名单推断一律不做)."""
+    for actor in await repo.get_actors_by_names(list(names)):
+        await repo.update_actor(actor.id or 0, raw={"avbase": {"name": actor.name}})
+
+
 async def _film(repo: Repository, number: str, actors: list[str], raw: dict[str, dict[str, object]]) -> Metadata:
     await repo.upsert_metadata(number=number, actors=actors, actor_genders={"Actress": ActorGender.FEMALE}, raw=raw)
     meta = await repo.get_metadata_by_number(number)
@@ -110,6 +117,7 @@ async def _film(repo: Repository, number: str, actors: list[str], raw: dict[str,
 async def test_get_film_actor_genders_adds_unlisted_males(repo: Repository) -> None:
     """NFO 导入的未知性别者不在站点名单里时按男写出 (只作写出判断, 不改演员库); 性别已知的不动."""
     meta = await _film(repo, "FF-1", ["Actress", "Extra"], _ONLINE)
+    await _mark_scraped(repo, "Extra")
     genders = await repo.get_film_actor_genders(meta)
     assert genders["Extra"] is ActorGender.MALE
     assert genders["Actress"] is ActorGender.FEMALE
@@ -144,6 +152,45 @@ async def test_old_and_new_stage_names_share_entity_via_alias(repo: Repository) 
 async def test_get_films_actor_genders_is_batched(repo: Repository) -> None:
     a = await _film(repo, "FF-5", ["Actress", "Extra"], _ONLINE)
     b = await _film(repo, "FF-6", ["Actress"], _ONLINE)
+    await _mark_scraped(repo, "Extra")
     out = await repo.get_films_actor_genders([a, b])
     assert out[a.id or 0]["Extra"] is ActorGender.MALE
     assert "Extra" not in out[b.id or 0]
+    assert out[a.id or 0] == (await repo.get_film_actor_genders(a))
+    assert out[b.id or 0] == (await repo.get_film_actor_genders(b))
+
+
+async def test_unscraped_actor_is_never_inferred_male(repo: Repository) -> None:
+    """演员资料还没抓过 (没有站点快照, 也没有已完成的抓取任务): 先照写, 不推断."""
+    meta = await _film(repo, "FF-7", ["Actress", "Extra"], _ONLINE)
+    assert ActorGender.MALE not in (await repo.get_film_actor_genders(meta)).values()
+
+
+async def test_scraped_but_empty_actor_still_inferred_via_done_task(repo: Repository) -> None:
+    """抓过但什么都没抓到 (快照为空) 的演员, 靠已完成的 ACTOR_SCRAPE 任务认出来, 仍可被推断."""
+    meta = await _film(repo, "FF-8", ["Actress", "Extra"], _ONLINE)
+    (extra,) = await repo.get_actors_by_names(["Extra"])
+    task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": extra.id})
+    assert task.id is not None
+    await finish_task(repo, task.id)
+    assert (await repo.get_film_actor_genders(meta))["Extra"] is ActorGender.MALE
+
+
+async def test_old_and_new_names_as_two_entities_listing_each_other_as_aliases(repo: Repository) -> None:
+    """新旧艺名在演员库里是两行实体、互相列为别名, 资料没抓过 (也没有性别 / 三围): 都不判男.
+
+    只认展示名命中时两个名字对到不同实体 id, 认不出是同一人; 实体 id 要取展示名与别名命中的并集.
+    """
+    raw: dict[str, dict[str, object]] = {
+        "javlibrary": {"actors": [{"name": "NewName", "gender": "female"}]},
+        "local_nfo": {"actors": [{"name": "NewName"}, {"name": "OldName"}]},
+    }
+    await repo.upsert_metadata(number="FF-9", actors=["NewName", "OldName"], raw=raw)
+    new, old = await repo.get_actors_by_names(["NewName", "OldName"])
+    await repo.update_actor(new.id or 0, aliases=["OldName"])
+    await repo.update_actor(old.id or 0, aliases=["NewName"])
+    # 抓过 (有快照), 没有性别、三围: 只剩「同一人」这一条能拦住.
+    await _mark_scraped(repo, "NewName", "OldName")
+    meta = await repo.get_metadata_by_number("FF-9")
+    assert meta is not None
+    assert ActorGender.MALE not in (await repo.get_film_actor_genders(meta)).values()
