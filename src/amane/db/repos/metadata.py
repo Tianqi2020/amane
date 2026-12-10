@@ -46,6 +46,7 @@ from ..models import (
     metadata_vr_predicate,
 )
 from ..repo_types import (
+    MANUAL_FIELD_SOURCE,
     MetadataFields,
     MetadataMatchGroup,
     WriteMode,
@@ -151,6 +152,21 @@ _LOCK_FIELD_COLUMN: dict[MetadataField, str] = {
     MetadataField.SCORE: "scores",
 }
 _LOCK_COLUMN_FIELD: dict[str, MetadataField] = {column: field for field, column in _LOCK_FIELD_COLUMN.items()}
+
+
+def _unchanged_since_plan(meta: Metadata, plan: Mapping[MetadataField, tuple[object, str | None]]) -> set[str]:
+    """规划解锁之后值或来源没有变过、也不是手动写入的字段名: 只有它们可以在写库事务里解锁."""
+    columns = {_LOCK_FIELD_COLUMN[name] for name in plan}
+    values = meta.model_dump(include=columns)
+    sources = meta.field_sources or {}
+    return {
+        str(name)
+        for name, (value, source) in plan.items()
+        if values.get(_LOCK_FIELD_COLUMN[name]) == value
+        and sources.get(str(name)) == source
+        and source != MANUAL_FIELD_SOURCE
+    }
+
 
 #: 首项即取值、因此顺序参与真值的映射列. 写入这两列时, 仅键序变化也要落库.
 _ORDERED_MAPPING_COLUMNS: frozenset[str] = frozenset({"extrafanart_urls", "scores"})
@@ -593,6 +609,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         drop_raw_sites: Collection[str] = (),
         stale: StalePlan | None = None,
         tag_glyph_target: Language | None = None,
+        release_locks: Mapping[MetadataField, tuple[object, str | None]] | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
         """查重按 (number, variant), number 忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
@@ -605,6 +622,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``stale`` 说明本次没带来新快照的站怎么处理: 保留旧快照并标 ``_stale`` (原因见 ``aggregate/stale.py``), 缓存命中的原样不动;
         只有 ``drop_raw_sites`` 才删快照. 仅 ``merge_raw`` 为真时生效.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
+        ``release_locks`` 是字段 -> 规划解锁时的 (值, 来源): 已存在条目里这些字段的值与来源仍是它, 且来源不是手动标记时, 锁先解开再写值
+        (同一个事务: 写库失败时锁也不会丢; 规划之后被用户改过的不解锁也不写).
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -617,6 +636,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             existing = result.first()
             if existing:
                 before = _image_signature(existing)
+                if release_locks:
+                    drop = _unchanged_since_plan(existing, release_locks)
+                    existing.locked_fields = [f for f in existing.locked_fields or [] if f not in drop]
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
@@ -693,6 +715,20 @@ class MetadataRepoMixin(RepositoryMixinBase):
             updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
         else:
             metadata.locked_fields = _merge_auto_locks(updates, locked)
+        if mode is WriteMode.MANUAL:
+            # 手动写入的字段 (含合并对话框选定的来源值) 一律记 manual 来源, 与站点来源区分; 合并带来的来源名在此被覆盖.
+            marked = {str(_LOCK_COLUMN_FIELD[column]) for column in updates if column in _LOCK_COLUMN_FIELD}
+            if marked:
+                updates = cast(
+                    "MetadataFields",
+                    {
+                        **updates,
+                        "field_sources": {
+                            **(updates.get("field_sources", metadata.field_sources or {})),
+                            **dict.fromkeys(marked, MANUAL_FIELD_SOURCE),
+                        },
+                    },
+                )
         # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
         if "title" in updates:
             metadata.title = updates["title"]
@@ -835,10 +871,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updates: MetadataFields | None = None,
         source: tuple[str, str | None] | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
+        unlock: bool = False,
     ) -> NfoFieldReview | None:
         """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
 
         写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁, 写入后仍锁定;
+        ``unlock`` 为真 (按来源顺序规则定值的字段, 规则行不加锁) 时写入后解开该字段的锁;
         ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
         或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
         """
@@ -869,6 +907,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     actor_genders=actor_genders,
                     bypass_locks=True,
                 )
+            if unlock and str(review.field) in (metadata.locked_fields or []):
+                metadata.locked_fields = [f for f in metadata.locked_fields if f != str(review.field)]
+                session.add(metadata)
             review.status = status
             review.choice = choice
             review.confidence = confidence

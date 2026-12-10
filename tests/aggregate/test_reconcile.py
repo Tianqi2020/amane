@@ -4,14 +4,18 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import (
+    RECONCILE_FIELDS,
     DifferenceReason,
+    FieldComparison,
     FieldValue,
+    OrderRule,
     Verdict,
     assess_difference,
     compare_field,
     compare_release,
     reconcile,
 )
+from amane.config.manager import ORDERABLE_FIELDS
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.enums import MetadataField
 
@@ -265,3 +269,101 @@ def test_digital_only_date_far_from_nfo_still_conflicts() -> None:
     assert assess_difference([far, runtime]).conflicting_fields == (F.RELEASE, F.RUNTIME)
     edge = compare_release("2024-12-19", digital_only)  # 180 天
     assert assess_difference([edge, runtime]).reasons == ()
+
+
+# --- 按来源顺序定值 ---
+
+
+def _order(*fields: MetadataField, route: tuple[str, ...]) -> OrderRule:
+    return OrderRule(frozenset(fields), route)
+
+
+def _online_title(title: str = "日本語", source: str | None = "dmm", **extra: object) -> AggregatedMetadata:
+    meta = AggregatedMetadata(number="ABC-123", title=title, **extra)  # type: ignore[arg-type]
+    if source is not None:
+        meta.field_sources[str(F.TITLE)] = source
+    return meta
+
+
+def _title_cmp(online: AggregatedMetadata, order: OrderRule | None) -> FieldComparison:
+    nfo = MediaMetadata(number="ABC-123", title="中文标题")
+    return {c.field: c for c in reconcile(nfo, online, None, order)}[F.TITLE]
+
+
+@pytest.mark.parametrize(
+    ("route", "source", "decided", "rule"),
+    [
+        # 网上来源排在旧 NFO 之前: 取网上值.
+        (("dmm", "javdb", "local_nfo"), "dmm", "日本語", "按来源顺序: dmm 排在旧 NFO 之前"),
+        # 旧 NFO 排在中间: 排在它之前的网上来源胜, 之后的 NFO 胜.
+        (("dmm", "local_nfo", "javdb"), "dmm", "日本語", "按来源顺序: dmm 排在旧 NFO 之前"),
+        (("dmm", "local_nfo", "javdb"), "javdb", "中文标题", "按来源顺序: 旧 NFO 排在 javdb 之前"),
+        # 语言后缀不影响排位.
+        (("dmm", "javdb", "local_nfo"), "javdb:zh_cn", "日本語", "按来源顺序: javdb 排在旧 NFO 之前"),
+        (("local_nfo", "javdb"), "javdb:zh_cn", "中文标题", "按来源顺序: 旧 NFO 排在 javdb 之前"),
+        # route 里没有 local_nfo: 旧 NFO 排最后, 网上永远在它之前.
+        (("dmm", "javdb"), "javdb", "日本語", "按来源顺序: javdb 排在旧 NFO 之前"),
+        # 网上来源不在 route (插件等): 排在 route 之后; 旧 NFO 在 route 里则 NFO 胜.
+        (("dmm", "local_nfo"), "plugin.x", "中文标题", "按来源顺序: 旧 NFO 排在 plugin.x 之前"),
+        # 两者都不在 route: 网上来源仍排在不在 route 的旧 NFO 之前.
+        (("dmm", "javdb"), "plugin.x", "日本語", "按来源顺序: plugin.x 排在旧 NFO 之前"),
+        # 空 route: 旧 NFO 不在其中, 取网上值.
+        ((), "dmm", "日本語", "按来源顺序: dmm 排在旧 NFO 之前"),
+        # 没有来源记录: 排在 route 之后, route 里有旧 NFO 时 NFO 胜.
+        (("dmm", "local_nfo"), None, "中文标题", "按来源顺序: 旧 NFO 排在 网上来源 之前"),
+    ],
+)
+def test_order_rule_decides_conflict(route: tuple[str, ...], source: str | None, decided: str, rule: str) -> None:
+    result = _title_cmp(_online_title(source=source), _order(F.TITLE, route=route))
+    assert result.verdict is Verdict.RULED
+    assert result.decided == decided
+    assert result.resolved == decided
+    assert result.rule == rule
+    assert (result.nfo, result.online) == ("中文标题", "日本語")
+
+
+def test_order_rule_leaves_other_cases_alone() -> None:
+    """只改 order_fields 里判成冲突的字段; 一致 / 单边有值 / 不在字段列表里的不动; 没给规则时与以前一致."""
+    route = ("dmm", "local_nfo")
+    nfo = MediaMetadata(number="ABC-123", title="日本語", plot="中文简介", studio="甲社")
+    online = AggregatedMetadata(number="ABC-123", title="日本語", plot="日本語あらすじ", runtime=90)
+    online.field_sources.update({"title": "dmm", "plot": "dmm"})
+    by_field = {c.field: c for c in reconcile(nfo, online, None, _order(F.TITLE, F.RUNTIME, route=route))}
+    assert by_field[F.TITLE].verdict is Verdict.AGREE
+    assert by_field[F.PLOT].verdict is Verdict.CONFLICT  # 不在 order_fields
+    assert by_field[F.STUDIO].verdict is Verdict.NFO_ONLY
+    assert by_field[F.RUNTIME].verdict is Verdict.ONLINE_ONLY
+    assert {c.field: c for c in reconcile(nfo, online)}[F.PLOT].verdict is Verdict.CONFLICT
+
+
+def test_order_rule_list_field_takes_one_side_whole() -> None:
+    """标签 / 导演整份取一方, 不合并."""
+    nfo = MediaMetadata(number="ABC-123", tags=["甲", "乙"], directors=["导甲"])
+    online = AggregatedMetadata(number="ABC-123", tags=["乙", "丙"], directors=["导乙"])
+    online.field_sources.update({"tags": "javdb", "directors": "dmm"})
+    order = _order(F.TAGS, F.DIRECTORS, route=("dmm", "local_nfo", "javdb"))
+    by_field = {c.field: c for c in reconcile(nfo, online, None, order)}
+    assert by_field[F.TAGS].decided == ["甲", "乙"]
+    assert by_field[F.DIRECTORS].decided == ["导乙"]
+
+
+def test_order_rule_ruled_still_counts_as_identity_conflict() -> None:
+    """按顺序定值的字段在「是不是这部片」的判定里仍按冲突计 (发行日期与时长两项冲突)."""
+    nfo = MediaMetadata(number="ABC-123", runtime=100, release="2020-01-01")
+    online = AggregatedMetadata(number="ABC-123", runtime=130, release="2021-01-01", release_physical="2021-01-01")
+    online.field_sources["runtime"] = "dmm"
+    comparisons = reconcile(nfo, online, None, _order(F.RUNTIME, route=("dmm", "local_nfo")))
+    assert {c.field: c.verdict for c in comparisons}[F.RUNTIME] is Verdict.RULED
+    assessment = assess_difference(comparisons)
+    assert R.MULTIPLE_FIELDS in assessment.reasons
+    assert F.RUNTIME in assessment.conflicting_fields
+
+
+@pytest.mark.parametrize("bad", [F.RELEASE, F.POSTER_URLS, F.SCORE])
+def test_order_rule_rejects_unorderable_fields(bad: MetadataField) -> None:
+    with pytest.raises(ValueError, match=f"字段 {bad} 不能按来源顺序定值"):
+        OrderRule(frozenset({F.TITLE, bad}), ())
+
+
+def test_orderable_fields_match_reconcile_fields() -> None:
+    assert set(ORDERABLE_FIELDS) == set(RECONCILE_FIELDS) - {F.RELEASE, F.ACTORS}
