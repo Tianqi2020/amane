@@ -11,6 +11,7 @@ import {
 import {
   IconArrowLeft,
   IconArrowRight,
+  IconChecks,
   IconFilter,
   IconRefresh,
   IconSearch,
@@ -44,6 +45,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
 import { PageSizeSelect } from "@/components/common/page-size-select";
+import { SelectionBar } from "@/components/common/selection-bar";
 import { SortMenu } from "@/components/common/sort-menu";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
 import {
@@ -56,7 +58,9 @@ import {
   type CompletenessMode,
 } from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
+import { BatchDiscardActions } from "@/components/metadata/batch-discard";
 import { PosterGrid } from "@/components/media/poster-grid";
+import { useIdSelection } from "@/hooks/use-id-selection";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { EMBEDDING_KINDS, FACET_KINDS } from "@/lib/exhaustive-maps";
@@ -275,6 +279,10 @@ function MetaIndexPage() {
   });
 
   const gridItems = useMemo(() => flattenUniquePages(gridQuery.data?.pages), [gridQuery.data]);
+  // 网格的多选 (表格视图自带多选, 见 MetaTable); 筛选条件变了就清空, 免得对屏幕外的影片批量操作.
+  const [selectMode, setSelectMode] = useState(false);
+  const gridSelection = useIdSelection(selectionScope);
+  const gridSelectedItems = gridItems.filter((item) => gridSelection.selected.has(item.id));
   const total = isList ? (listQuery.data?.total ?? 0) : (gridQuery.data?.pages[0]?.total ?? 0);
   const semanticHits = useMemo(() => {
     const map = new Map<number, SemanticHitInfo>();
@@ -562,6 +570,20 @@ function MetaIndexPage() {
               <IconFilter size={16} />
             </HintedActionIcon>
           )}
+          {!isList && (
+            <HintedActionIcon
+              variant={selectMode ? "filled" : "default"}
+              size={36}
+              aria-pressed={selectMode}
+              onClick={() => {
+                if (selectMode) gridSelection.clear();
+                setSelectMode(!selectMode);
+              }}
+              label={selectMode ? t("batchDiscard.selectModeExit") : t("batchDiscard.selectMode")}
+            >
+              <IconChecks size={16} />
+            </HintedActionIcon>
+          )}
           {search.sort_by === "random" && !semanticMode && (
             <HintedActionIcon
               variant="default"
@@ -808,8 +830,34 @@ function MetaIndexPage() {
         />
       ) : (
         <>
+          {selectMode && (
+            <SelectionBar count={gridSelection.selected.size}>
+              <Button
+                size="xs"
+                variant="light"
+                disabled={gridItems.length === 0}
+                onClick={() => gridSelection.toggleAll(gridItems.map((item) => item.id))}
+              >
+                {t("batchDiscard.selectAllLoaded")}
+              </Button>
+              <Button
+                size="xs"
+                variant="default"
+                disabled={gridSelection.selected.size === 0}
+                onClick={gridSelection.clear}
+              >
+                {t("batchDiscard.clearSelection")}
+              </Button>
+              <BatchDiscardActions items={gridSelectedItems} onSubmitted={gridSelection.clear} />
+            </SelectionBar>
+          )}
           <PosterGrid
             layout="adaptive"
+            selection={
+              selectMode
+                ? { selected: gridSelection.selected, onToggle: gridSelection.toggleOne }
+                : undefined
+            }
             items={gridItems}
             loading={!seedReady || (gridQuery.isLoading && gridItems.length === 0)}
             emptyMessage={t("empty")}
