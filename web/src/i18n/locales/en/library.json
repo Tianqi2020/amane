@@ -54,7 +54,8 @@
       "restore": "Restore",
       "poster_upscale": "Poster upscale",
       "legacy_cleanup": "Legacy file cleanup",
-      "unknown": "Other"
+      "unknown": "Other",
+      "discard": "Discard"
     }
   },
   "legacyCleanup": {
