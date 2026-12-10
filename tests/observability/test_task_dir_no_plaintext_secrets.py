@@ -312,3 +312,31 @@ async def test_failed_result_error_field_is_scrubbed_before_storage(repo: Reposi
     assert stored is not None
     assert secret not in json.dumps([stored.error, stored.result], ensure_ascii=False)
     assert stored.result is not None and stored.result["n"] == 1 and stored.result["error"] == "detail ***"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("password", ["84629173", "中文密码测试"])
+async def test_digit_and_cjk_discard_password_in_task_error_is_masked(repo: Repository, password: str):
+    hot = HotSettings()
+    hot.discard.password = password
+    register_secrets(hot.model_dump(mode="json"))
+
+    class _Failing(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None:
+            pass
+
+        async def handle(self, payload: dict):
+            raise RuntimeError(f"rar failed with password {password}")
+
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: _Failing()}, poll_interval=0.05)
+    task = await repo.create_task(TaskType.SCRAPE, {})
+    worker.start()
+    try:
+        await recv(worker, 1, timeout=LOAD_TOLERANT_TIMEOUT)
+    finally:
+        await stop_worker(worker)
+    stored = await repo.get_task(task.id or 0)
+    assert stored is not None and stored.error is not None
+    assert password not in stored.error and "***" in stored.error
