@@ -213,7 +213,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 | `Actor.id` | 人物宿主 (任务、关联、人物字段); `name` UNIQUE **展示名** |
 | `ActorAlias` | ID→名称一对多映射 (查找 / 搜索 / 展示); `(actor_id, name)` 唯一, `name` 列**不全局唯一** |
 | `ActorFieldReview` | 演员刮削多来源取值无法定论 (`conflict`) 或站点结果被判疑似错人 (`suspect`) 的待审行; `(actor_id, field)` 唯一, 每次刮削整组替换待审行, 暂无审核入口 |
-| `CostarRecord` | 第二层: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据: `status` (`adopted` 至少两个独立来源列了已补入 / `pending` 单源或身份定不下 / `revoked` 用户撤回)、`reason`、来源键 `sources`、站点组 `groups`、各来源写法 `written`; 每次刮削按当时的 raw 整组替换 (`revoked` 行保留), `(metadata_id, name)` 唯一; 各来源的原始名单仍在 `Metadata.raw` (第一层). 判定见 `aggregate/rescue.py::judge_costar`, 任务系统文档「共演补充」 |
+| `CostarRecord` | 第二层: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据: `status` (`adopted` 至少两个独立来源列了已补入 (或用户采纳, `reason=approved`) / `pending` 单源或身份定不下 / `revoked` 用户撤回; 撤回与采纳的行整组替换时保留)、`reason`、来源键 `sources`、站点组 `groups`、各来源写法 `written`; 每次刮削按当时的 raw 整组替换, `(metadata_id, name)` 唯一; 各来源的原始名单仍在 `Metadata.raw` (第一层). 判定见 `aggregate/rescue.py::judge_costar`, 任务系统文档「共演补充」 |
 | `ActorIdentityRecord` | 第二层: 演员刮削时每个站点结果的身份判定 (`evidence` 作品证据、`status` 处置、作品重合数 / 页面作品数、原因、被判定快照的 `fetched_at`); `(actor_id, site)` 唯一, 每次刮削整组重算替换, 原始结果仍在 `Actor.raw` |
 | `ActorCorrection` | 第二层: 对演员别名与字段的纠正记录 (别名行移出时的名字与位置, 字段回退前的值与来源, 原因与依据); 由存量核对脚本经仓库层写入, 每次执行一个 `batch_id`, 可按批次还原 (字段当前值已变则跳过) |
 | `FacetRule(actor, block)` | 名字永久剔除 (演员仅此一种规则) |

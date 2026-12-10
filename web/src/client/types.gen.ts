@@ -1579,6 +1579,20 @@ export type CookieTestResponse = {
 };
 
 /**
+ * CostarDecisionResponse
+ */
+export type CostarDecisionResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Status
+     */
+    status: 'adopted' | 'revoked' | 'removed';
+};
+
+/**
  * CostarEntry
  *
  * 名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``).
@@ -1595,7 +1609,7 @@ export type CostarEntry = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'approved' | null;
     /**
      * Sources
      */
@@ -1611,6 +1625,79 @@ export type CostarEntry = {
         [key: string]: string;
     };
 };
+
+/**
+ * CostarItem
+ *
+ * 名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).
+ */
+export type CostarItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Status
+     */
+    status: 'adopted' | 'pending' | 'revoked';
+    /**
+     * Reason
+     */
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'approved' | null;
+    /**
+     * Sources
+     */
+    sources?: Array<string>;
+    /**
+     * Groups
+     */
+    groups?: Array<string>;
+    /**
+     * Written
+     */
+    written?: {
+        [key: string]: string;
+    };
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * CostarListResponse
+ */
+export type CostarListResponse = {
+    /**
+     * Items
+     */
+    items: Array<CostarItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * CostarStatus
+ */
+export type CostarStatus = 'adopted' | 'pending' | 'revoked';
 
 /**
  * CropAvatarRequest
@@ -5894,44 +5981,6 @@ export type MetadataBatchScrapeResponse = {
 };
 
 /**
- * MetadataCostarResponse
- *
- * 名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).
- */
-export type MetadataCostarResponse = {
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * Status
-     */
-    status: 'adopted' | 'pending' | 'revoked';
-    /**
-     * Reason
-     */
-    reason?: 'single_source' | 'identity_ambiguous' | null;
-    /**
-     * Sources
-     */
-    sources?: Array<string>;
-    /**
-     * Groups
-     */
-    groups?: Array<string>;
-    /**
-     * Written
-     */
-    written?: {
-        [key: string]: string;
-    };
-    /**
-     * Updated At
-     */
-    updated_at: string;
-};
-
-/**
  * MetadataCostarRevokeRequest
  */
 export type MetadataCostarRevokeRequest = {
@@ -5950,7 +5999,7 @@ export type MetadataCostarsResponse = {
     /**
      * Items
      */
-    items: Array<MetadataCostarResponse>;
+    items: Array<CostarItem>;
 };
 
 /**
@@ -15011,6 +15060,134 @@ export type UndoFacetDedupReviewResponses = {
 };
 
 export type UndoFacetDedupReviewResponse = UndoFacetDedupReviewResponses[keyof UndoFacetDedupReviewResponses];
+
+export type ListCostarRecordsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: CostarStatus | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/costars';
+};
+
+export type ListCostarRecordsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListCostarRecordsError = ListCostarRecordsErrors[keyof ListCostarRecordsErrors];
+
+export type ListCostarRecordsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarListResponse;
+};
+
+export type ListCostarRecordsResponse = ListCostarRecordsResponses[keyof ListCostarRecordsResponses];
+
+export type AdoptCostarRecordData = {
+    body?: never;
+    path: {
+        /**
+         * Record Id
+         */
+        record_id: number;
+    };
+    query?: never;
+    url: '/api/costars/{record_id}/adopt';
+};
+
+export type AdoptCostarRecordErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AdoptCostarRecordError = AdoptCostarRecordErrors[keyof AdoptCostarRecordErrors];
+
+export type AdoptCostarRecordResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarDecisionResponse;
+};
+
+export type AdoptCostarRecordResponse = AdoptCostarRecordResponses[keyof AdoptCostarRecordResponses];
+
+export type RevokeCostarRecordData = {
+    body?: never;
+    path: {
+        /**
+         * Record Id
+         */
+        record_id: number;
+    };
+    query?: never;
+    url: '/api/costars/{record_id}/revoke';
+};
+
+export type RevokeCostarRecordErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RevokeCostarRecordError = RevokeCostarRecordErrors[keyof RevokeCostarRecordErrors];
+
+export type RevokeCostarRecordResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarDecisionResponse;
+};
+
+export type RevokeCostarRecordResponse = RevokeCostarRecordResponses[keyof RevokeCostarRecordResponses];
+
+export type UnrevokeCostarRecordData = {
+    body?: never;
+    path: {
+        /**
+         * Record Id
+         */
+        record_id: number;
+    };
+    query?: never;
+    url: '/api/costars/{record_id}/unrevoke';
+};
+
+export type UnrevokeCostarRecordErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UnrevokeCostarRecordError = UnrevokeCostarRecordErrors[keyof UnrevokeCostarRecordErrors];
+
+export type UnrevokeCostarRecordResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarDecisionResponse;
+};
+
+export type UnrevokeCostarRecordResponse = UnrevokeCostarRecordResponses[keyof UnrevokeCostarRecordResponses];
 
 export type ListIdentityReviewsData = {
     body?: never;
