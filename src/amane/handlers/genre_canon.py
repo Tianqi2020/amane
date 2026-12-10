@@ -120,8 +120,11 @@ class GenreCanonService:
         record_unknown: bool = True,
         use_cache: bool = True,
         overrides: Mapping[str, tuple[str | None, str | None]] | None = None,
+        lookup_only: bool = False,
     ) -> None:
         self._repo = repo
+        self._lookup_only = lookup_only
+        """没有翻译器时仍查译名表 (表里有的照用, 没有的保留原名); 不问翻译器、不写表. 用于按刮削口径复算已有标签."""
         self._overrides = overrides
         """给定时取代库里的显示名覆盖 (改名前拿新值试判用)."""
         self._target = target
@@ -247,8 +250,8 @@ class GenreCanonService:
         return drafts
 
     async def _translate(self, names: set[str]) -> dict[str, str | None]:
-        """需要翻译的名字收齐后一次批量翻译 (查表优先, 剩下的并发问翻译器); 没有翻译器时为空."""
-        if not names or self._translator is None:
+        """需要翻译的名字收齐后一次批量翻译 (查表优先, 剩下的并发问翻译器); 没有翻译器时为空 (``lookup_only`` 时只查表)."""
+        if not names or (self._translator is None and not self._lookup_only):
             return {}
         try:
             return await TagTranslator(self._repo, self._translator).translate_names(
