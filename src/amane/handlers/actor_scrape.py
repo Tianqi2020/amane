@@ -29,6 +29,7 @@ from ..enums import ActorGender, SiteName
 from ..net.errors import FailureReason, SourceError
 from ..observability import current, invoke_source
 from ..observability.models import SiteOutcomeKind
+from .actor_overview_translate import overview_translate_followups
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -260,7 +261,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
             ),
-            followups=self._media_server_followups(pushed_actor_id),
+            followups=self._followups(pushed_actor_id, saved.overview),
         )
 
     async def _resolve_identity(
@@ -368,6 +369,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
             return actor_id
         return outcome.actor_id or actor_id
+
+    def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:
+        """有简介要翻译时推送由翻译任务在处理完后入队 (先翻后推, 服务器上不会先出现原文); 否则直接推送."""
+        translate = overview_translate_followups(actor_id, overview, self._config)
+        return translate or self._media_server_followups(actor_id)
 
     def _media_server_followups(self, actor_id: int) -> list[FollowupTask]:
         """刮削成功后把该演员推送到媒体服务器; 未配置或开关关闭时不入队."""

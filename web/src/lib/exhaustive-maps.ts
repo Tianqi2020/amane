@@ -7,6 +7,7 @@
  */
 
 import type {
+  ActorOverviewFilter,
   ActorSortField,
   CacheKind,
   CompletenessItem,
@@ -56,7 +57,8 @@ export type PanelOnlyTaskType =
   | "genre_canonicalize"
   | "video_info_backfill"
   | "tag_translation_repair"
-  | "tag_translate_leftover";
+  | "tag_translate_leftover"
+  | "actor_overview_translate";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -139,6 +141,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "poster_upscale",
   "tag_translation_repair",
   "tag_translate_leftover",
+  "actor_overview_translate",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
@@ -265,6 +268,14 @@ export const ACTOR_SORT_FIELDS = exhaustiveTuple<ActorSortField>()(
   "waist",
   "hip",
   "cup",
+);
+
+/** 演员列表按简介翻译状态筛选. */
+export const ACTOR_OVERVIEW_FILTERS = exhaustiveTuple<ActorOverviewFilter>()(
+  "failed",
+  "pending",
+  "ok",
+  "skipped",
 );
 
 export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(
