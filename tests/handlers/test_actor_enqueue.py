@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import select
+from sqlmodel import select
 
 from amane.config import HotSettings
 from amane.db.models import (
@@ -201,7 +201,7 @@ async def test_undo_merge_recreated_actor_is_enqueued(repo: Repository) -> None:
     assert await _tasks(repo) == []
     assert await repo.undo_facet_group(merged.review.id) is not None
     async with repo._session() as session:
-        recreated = (await session.exec(select(Actor.id).where(Actor.name == "三上 悠亜"))).scalars().all()
+        recreated = list((await session.exec(select(Actor.id).where(Actor.name == "三上 悠亜"))).all())
     assert len(recreated) == 1
     assert await _queued_actor_ids(repo) == {recreated[0]}
 

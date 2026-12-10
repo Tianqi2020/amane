@@ -131,8 +131,20 @@ class _ShieldedConnection:
         return attr
 
 
+#: 写会话 ``info`` 里的提交前钩子 (``async (session) -> None``) 的键: ``commit()`` 先 flush、调它、再真提交, 钩子里的写入
+#: 与本事务同提交同回滚 (演员入队用它, 见 ``Repository._write_session``).
+PRE_COMMIT_KEY = "pre_commit_hook"
+
+
 class ShieldedSession(AsyncSession):
     """语句与事务操作不被取消打断的会话, 取消改在操作之间生效 (见 ``run_uncancellable``)."""
+
+    async def commit(self) -> None:
+        hook = self.info.pop(PRE_COMMIT_KEY, None)
+        if hook is not None:
+            await self.flush()
+            await hook(self)
+        await run_uncancellable(AsyncSession.commit(self))
 
     async def connection(self, *args: Any, **kwargs: Any) -> AsyncConnection:  # pyright: ignore[reportIncompatibleMethodOverride]
         inner = await run_uncancellable(super().connection(*args, **kwargs))
@@ -149,26 +161,10 @@ def _shield_method(name: str) -> Callable[..., Any]:
 
 
 for _name in _SHIELDED_SESSION_METHODS:
+    if _name == "commit":
+        continue  # 上面单独定义 (带提交前钩子)
     assert hasattr(AsyncSession, _name), f"AsyncSession 没有 {_name}: 取消屏蔽列表需随 SQLAlchemy 升级更新"
     setattr(ShieldedSession, _name, _shield_method(_name))
-
-
-#: 写会话 ``info`` 里的提交前钩子 (``async (session) -> None``) 的键: ``commit()`` 先 flush、调它、再真提交, 钩子里的写入
-#: 与本事务同提交同回滚 (演员入队用它, 见 ``Repository._write_session``).
-PRE_COMMIT_KEY = "pre_commit_hook"
-
-_shielded_commit = ShieldedSession.commit
-
-
-async def _commit_with_hook(self: ShieldedSession, *args: Any, **kwargs: Any) -> None:
-    hook = self.info.pop(PRE_COMMIT_KEY, None)
-    if hook is not None:
-        await self.flush()
-        await hook(self)
-    await _shielded_commit(self, *args, **kwargs)
-
-
-ShieldedSession.commit = functools.wraps(_shielded_commit)(_commit_with_hook)  # type: ignore[method-assign]
 
 
 def new_session(engine: AsyncEngine) -> ShieldedSession:
