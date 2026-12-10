@@ -222,3 +222,66 @@ class TestPrefixSkippedPrimary:
         crawlers = {DMM: OnlyOwnPrefix(None), DB: MockCrawler(full), WB: rescue}
         result = await _run(crawlers, [WB])
         assert rescue.fetch_calls == [] and result.rescue_sources == []
+
+
+class TestCancellation:
+    @pytest.mark.asyncio
+    async def test_cancelling_aggregate_cancels_every_fetch_task(self) -> None:
+        started: list[str] = []
+        cancelled: list[str] = []
+        finished: list[str] = []
+
+        class Hang:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            async def fetch(self, query, options=None):
+                started.append(self.name)
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    cancelled.append(self.name)
+                    raise
+                finished.append(self.name)
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {**main, WB: Hang(WB), WBO: Hang(WBO)}
+        outer = asyncio.create_task(_run(crawlers, [WB, WBO]))
+        for _ in range(200):
+            if len(started) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert sorted(started) == sorted([WB, WBO])
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        assert sorted(cancelled) == sorted([WB, WBO]) and finished == []
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+class TestRescueProgress:
+    @pytest.mark.asyncio
+    async def test_progress_is_reported_as_each_site_finishes(self) -> None:
+        marks: list[tuple[str, bool]] = []
+        release = asyncio.Event()
+
+        class Gate:
+            async def fetch(self, query, options=None):
+                await release.wait()
+                return _film(plot="遅い")
+
+        async def on_progress(current: int, total: int, message: str = "") -> None:
+            if message == "rescue":
+                marks.append((message, release.is_set()))
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {**main, WB: MockCrawler(_film(plot="速い")), WBO: Gate()}
+        task = asyncio.create_task(_run(crawlers, [WB, WBO], on_progress=on_progress))
+        for _ in range(200):
+            if marks:
+                break
+            await asyncio.sleep(0.01)
+        assert marks == [("rescue", False)]  # 快的站完成就报, 不等慢的
+        release.set()
+        await task
+        assert len(marks) == 2

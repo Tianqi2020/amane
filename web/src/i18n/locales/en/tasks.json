@@ -172,6 +172,7 @@
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
       "unused": "Rescue source {{site}}: passed the identity check but none of its fields were used (already filled or contradicted by other sources)",
+      "narrowed": "Rescue source {{site}}: re-aggregated against the legacy NFO; rescue result not used",
       "discarded": "Rescue source {{site}}: result discarded (see excluded sources)",
       "not_found": "Rescue source {{site}}: not found (no archived snapshot / no such film on the site)",
       "failed": "Rescue source {{site}}: request failed",

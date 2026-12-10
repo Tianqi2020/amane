@@ -1479,18 +1479,33 @@ async def _collect_rescue(
         node.cache_key: asyncio.create_task(_fetch_one(node, query, crawlers, snapshots, partial, failures=failures))
         for node in asked
     }
-    if tasks:
-        _, pending = await asyncio.wait(tasks.values(), timeout=RESCUE_TIMEOUT)
-        for task in pending:
+    timed_out: list[SourceKey] = []
+    try:
+        pending = set(tasks.values())
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + RESCUE_TIMEOUT
+        while pending and (remaining := deadline - loop.time()) > 0:
+            done, pending = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+            # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒内也有动静.
+            for _ in done:
+                if on_progress is not None:
+                    await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
+        timed_out = [key for key, task in tasks.items() if not task.done()]
+    finally:
+        # 超时或外层任务被取消 (worker 取消 / 关停): 没完成的取回子任务一律取消并回收, 不留后台请求.
+        # 不用 TaskGroup: 某个站的异常 (缓存快照校验失败等) 不能连带取消别的站.
+        leftover = [task for task in tasks.values() if not task.done()]
+        for task in leftover:
             task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-            current().warning(
-                "rescue phase timed out, keeping what was fetched",
-                number=query.number,
-                sites=[key for key, task in tasks.items() if task in pending],
-                limit=RESCUE_TIMEOUT,
-            )
+        if leftover:
+            await asyncio.gather(*leftover, return_exceptions=True)
+    if timed_out:
+        current().warning(
+            "rescue phase timed out, keeping what was fetched",
+            number=query.number,
+            sites=timed_out,
+            limit=RESCUE_TIMEOUT,
+        )
     # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
     for node in asked:
         key = node.cache_key
@@ -1500,8 +1515,6 @@ async def _collect_rescue(
             continue
         state.sites_queried.append(key)
         state.rescue_requested.append(key)
-        if on_progress is not None:
-            await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
         error = task.exception()
         data = None if error is not None else task.result()[1]
         if error is not None:

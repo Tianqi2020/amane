@@ -143,6 +143,9 @@ class WaybackOfficialCrawler(Crawler):
                     MetadataField.PUBLISHER,
                     MetadataField.STUDIO,
                     MetadataField.THUMB_URLS,
+                    # 官网页解析会给竖版封面与剧照 (KMP 页没有, 那时该字段为空, 不影响采用).
+                    MetadataField.POSTER_URLS,
+                    MetadataField.EXTRAFANART,
                 }
             ),
         )

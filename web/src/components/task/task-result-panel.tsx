@@ -1064,6 +1064,13 @@ function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string
         site,
         fields: (item.fields ?? []).map((field) => rescueFieldName(t, field)).join("、"),
       });
+    case "unused":
+      return t(
+        item.reason === "narrowed" ? "result.rescueReport.narrowed" : "result.rescueReport.unused",
+        {
+          site,
+        },
+      );
     case "skipped":
       return t("result.rescueReport.skipped", {
         site,

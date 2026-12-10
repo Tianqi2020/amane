@@ -154,6 +154,7 @@
     "rescueReport": {
       "accepted": "兜底来源 {{site}}: 已采用 ({{fields}})",
       "unused": "兜底来源 {{site}}: 通过身份核对, 但它给的字段都没被采用 (已有值或与其它来源矛盾)",
+      "narrowed": "兜底来源 {{site}}: 按旧 NFO 窄化重聚合, 兜底结果未用",
       "discarded": "兜底来源 {{site}}: 结果已丢弃 (见「排除的来源」)",
       "not_found": "兜底来源 {{site}}: 没查到 (存档里没有快照 / 站内查无此片)",
       "failed": "兜底来源 {{site}}: 请求出错",
