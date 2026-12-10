@@ -526,7 +526,8 @@
     "loadImages": "Load images",
     "loadAllImages": "Load all images",
     "useAll": "Use all from {{source}}",
-    "manualCurrent": "Currently a manual edit"
+    "manualCurrent": "Currently a manual edit",
+    "staleSource": "stale"
   },
   "lock": {
     "manage": "Field Locks",
