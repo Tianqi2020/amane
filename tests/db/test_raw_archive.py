@@ -1,0 +1,250 @@
+"""被覆盖 / 移除前的快照归档, 与字段改前改后记录 (数据三层方案第 0 期)."""
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db import raw_archive
+from amane.db.models import Actor
+from amane.db.raw_archive import archive_snapshot, payload_sha256, record_field_change
+from amane.db.repo_types import MetadataFacetChange, WriteMode
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+@pytest.fixture
+def archive_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "archive"
+    monkeypatch.setattr(raw_archive, "_archive_dir", directory)
+    return directory
+
+
+def _rows(directory: Path, prefix: str) -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted(directory.glob(f"{prefix}-*.jsonl")) if directory.exists() else []:
+        rows.extend(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines())
+    return rows
+
+
+def _snapshots(directory: Path) -> list[dict]:
+    return _rows(directory, "raw-snapshots")
+
+
+def _changes(directory: Path) -> list[dict]:
+    return _rows(directory, "field-changes")
+
+
+def test_archive_row_shape_and_hash(archive_dir: Path) -> None:
+    assert archive_snapshot(
+        kind="metadata", subject_id=3, subject="ABC-001", site="dmm", reason="overwritten", payload={"title": "标题"}
+    )
+    [row] = _snapshots(archive_dir)
+    assert row["kind"] == "metadata"
+    assert row["subject_id"] == 3
+    assert row["subject"] == "ABC-001"
+    assert row["site"] == "dmm"
+    assert row["reason"] == "overwritten"
+    assert row["payload"] == {"title": "标题"}
+    assert row["payload_sha256"] == payload_sha256({"title": "标题"})
+    assert row["archived_at"]
+    # 文件名按月, 追加而不覆盖
+    assert list(archive_dir.glob("raw-snapshots-??????.jsonl"))
+    archive_snapshot(kind="actor", subject_id=1, subject="a", site="s", reason="x", payload={})
+    assert len(_snapshots(archive_dir)) == 2
+
+
+def test_hash_ignores_key_order() -> None:
+    assert payload_sha256({"a": 1, "b": 2}) == payload_sha256({"b": 2, "a": 1})
+
+
+def test_no_dir_is_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(raw_archive, "_archive_dir", None)
+    assert not archive_snapshot(kind="metadata", subject_id=1, subject="x", site="s", reason="r", payload={})
+
+
+def test_write_failure_is_logged_not_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a dir", encoding="utf-8")
+    monkeypatch.setattr(raw_archive, "_archive_dir", blocker / "archive")
+    assert not archive_snapshot(kind="metadata", subject_id=1, subject="x", site="s", reason="r", payload={})
+
+
+class TestMetadataRaw:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_merge_raw_overwrite_archives_old_only_when_different(
+        self, repo: Repository, archive_dir: Path
+    ) -> None:
+        await repo.upsert_metadata(number="ARC-001", raw={"dmm": {"title": "old"}, "javdb": {"title": "same"}})
+        await repo.upsert_metadata(
+            number="ARC-001", merge_raw=True, raw={"dmm": {"title": "new"}, "javdb": {"title": "same"}}
+        )
+        [row] = _snapshots(archive_dir)
+        assert row["site"] == "dmm"
+        assert row["reason"] == "overwritten"
+        assert row["payload"] == {"title": "old"}
+        assert row["subject"] == "ARC-001"
+        assert row["subject_id"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_identical_content_writes_nothing(self, repo: Repository, archive_dir: Path) -> None:
+        await repo.upsert_metadata(number="ARC-002", raw={"dmm": {"title": "t"}})
+        await repo.upsert_metadata(number="ARC-002", merge_raw=True, raw={"dmm": {"title": "t"}})
+        await repo.upsert_metadata(number="ARC-002", raw={"dmm": {"title": "t"}})
+        assert _snapshots(archive_dir) == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_whole_replace_archives_sites_that_vanish_or_change(
+        self, repo: Repository, archive_dir: Path
+    ) -> None:
+        await repo.upsert_metadata(
+            number="ARC-003", raw={"dmm": {"title": "a"}, "javdb": {"title": "b"}, "fanza": {"title": "c"}}
+        )
+        await repo.upsert_metadata(number="ARC-003", raw={"dmm": {"title": "a2"}, "fanza": {"title": "c"}})
+        by_site = {row["site"]: row for row in _snapshots(archive_dir)}
+        assert set(by_site) == {"dmm", "javdb"}
+        assert by_site["javdb"]["reason"] == "replaced_whole"
+        assert by_site["dmm"]["reason"] == "overwritten"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_drop_raw_sites_archives_wrong_site(self, repo: Repository, archive_dir: Path) -> None:
+        await repo.upsert_metadata(
+            number="ARC-004", raw={"dmm": {"title": "ok"}, "javdb": {"title": "wrong"}, "javdb:ja": {"title": "w2"}}
+        )
+        await repo.upsert_metadata(number="ARC-004", merge_raw=True, drop_raw_sites=["javdb"], raw={})
+        rows = _snapshots(archive_dir)
+        assert {r["site"] for r in rows} == {"javdb", "javdb:ja"}
+        assert all(r["reason"] == "dropped_mismatch" for r in rows)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_merge_entries_archives_discarded_snapshot(self, repo: Repository, archive_dir: Path) -> None:
+        target = await repo.upsert_metadata(number="ARC-010", raw={"javdb": {"title": "target"}})
+        source = await repo.upsert_metadata(
+            number="ARC-0010", raw={"javdb": {"title": "source"}, "dmm": {"title": "kept"}}
+        )
+        assert target.id is not None and source.id is not None
+        await repo.merge_metadata_entries(target.id, [source.id])
+        [row] = _snapshots(archive_dir)
+        assert row["reason"] == "merge_discarded"
+        assert row["site"] == "javdb"
+        assert row["payload"] == {"title": "source"}
+        assert row["subject_id"] == target.id
+        assert row["extra"]["source_id"] == source.id
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_manual_raw_replacement_archived(self, repo: Repository, archive_dir: Path) -> None:
+        meta = await repo.upsert_metadata(number="ARC-005", raw={"dmm": {"title": "a"}})
+        assert meta.id is not None
+        await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, raw={})
+        [row] = _snapshots(archive_dir)
+        assert row["site"] == "dmm"
+
+
+class TestActorRaw:
+    @staticmethod
+    async def _actor(repo: Repository, name: str) -> Actor:
+        await repo.upsert_metadata(number=f"AA-{name}", actors=[name])
+        actor = (await repo.get_actors_by_names([name]))[0]
+        assert actor.id is not None
+        return actor
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_site_overwrite_archived(self, repo: Repository, archive_dir: Path) -> None:
+        actor = await self._actor(repo, "Over")
+        actor.raw = {"minnano": {"birthday": "1990-01-01"}}
+        await repo.save_actor(actor)
+        assert _snapshots(archive_dir) == []  # 首次写入没有旧内容
+        actor.raw = {"minnano": {"birthday": "1991-01-01"}}
+        await repo.save_actor(actor)
+        [row] = _snapshots(archive_dir)
+        assert row["kind"] == "actor"
+        assert row["subject"] == "Over"
+        assert row["reason"] == "overwritten"
+        assert row["payload"] == {"birthday": "1990-01-01"}
+        actor.raw = {"minnano": {"birthday": "1991-01-01"}}
+        await repo.save_actor(actor)
+        assert len(_snapshots(archive_dir)) == 1  # 相同内容不再写
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_clear_person_archives_every_site(self, repo: Repository, archive_dir: Path) -> None:
+        actor = await self._actor(repo, "Clr")
+        actor.raw = {"minnano": {"a": 1}, "theporndb": {"b": 2}}
+        await repo.save_actor(actor)
+        assert actor.id is not None
+        await repo.clear_actor_person(actor.id)
+        rows = _snapshots(archive_dir)
+        assert {r["site"] for r in rows} == {"minnano", "theporndb"}
+        assert all(r["reason"] == "actor_cleared" for r in rows)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_clear_archives(self, repo: Repository, archive_dir: Path) -> None:
+        actor = await self._actor(repo, "BClr")
+        actor.raw = {"minnano": {"a": 1}}
+        await repo.save_actor(actor)
+        assert actor.id is not None
+        await repo.batch_clear_actor_person([actor.id])
+        assert [r["reason"] for r in _snapshots(archive_dir)] == ["actor_cleared"]
+
+
+class TestFieldChanges:
+    def test_unchanged_value_not_written(self, archive_dir: Path) -> None:
+        assert not record_field_change(
+            kind="metadata", subject_id=1, subject="X-1", field="tags", before=["a"], after=["a"], source="manual"
+        )
+        assert _changes(archive_dir) == []
+
+    def test_changed_value_written(self, archive_dir: Path) -> None:
+        assert record_field_change(
+            kind="metadata",
+            subject_id=1,
+            subject="X-1",
+            field="tags",
+            before=["a"],
+            after=["b"],
+            source="nfo_tag_repair",
+            task_id=7,
+        )
+        [row] = _changes(archive_dir)
+        assert row["field"] == "tags"
+        assert row["before"] == ["a"]
+        assert row["after"] == ["b"]
+        assert row["source"] == "nfo_tag_repair"
+        assert row["task_id"] == 7
+        assert row["subject"] == "X-1"
+        assert row["changed_at"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_manual_update_records_each_changed_field(self, repo: Repository, archive_dir: Path) -> None:
+        meta = await repo.upsert_metadata(number="FC-001", title="old", plot="same")
+        assert meta.id is not None
+        await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="new", plot="same")
+        rows = _changes(archive_dir)
+        assert [(r["field"], r["before"], r["after"], r["source"]) for r in rows] == [("title", "old", "new", "manual")]
+        assert rows[0]["subject"] == "FC-001"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_auto_update_does_not_record_here(self, repo: Repository, archive_dir: Path) -> None:
+        meta = await repo.upsert_metadata(number="FC-002", title="old")
+        assert meta.id is not None
+        await repo.update_metadata(meta.id, title="new")
+        assert _changes(archive_dir) == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_set_film_tags_records_tag_change(self, repo: Repository, archive_dir: Path) -> None:
+        meta = await repo.upsert_metadata(number="FC-003", tags=["Old"])
+        assert meta.id is not None
+        applied = await repo.set_film_tags(
+            [MetadataFacetChange(metadata_id=meta.id, before=["New"], after=["Old"])], source="tag_translation_repair"
+        )
+        assert len(applied) == 1
+        [row] = _changes(archive_dir)
+        assert row["field"] == "tags"
+        assert row["before"] == ["Old"]
+        assert row["after"] == ["New"]
+        assert row["source"] == "tag_translation_repair"
+        assert row["subject"] == "FC-003"
+        # 真值已不等于 after 的影片不动, 也不记
+        await repo.set_film_tags([MetadataFacetChange(metadata_id=meta.id, before=["Z"], after=["Old"])], source="x")
+        assert len(_changes(archive_dir)) == 1

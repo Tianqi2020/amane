@@ -13,6 +13,7 @@ from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import match_key
 from ..models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation
+from ..raw_archive import get_archive_dir, record_field_change
 from ..repo_types import (
     FacetChange,
     FacetRename,
@@ -226,14 +227,37 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     )
             return films
 
-    async def set_film_tags(self, changes: Sequence[MetadataFacetChange]) -> list[MetadataFacetChange]:
+    async def set_film_tags(
+        self, changes: Sequence[MetadataFacetChange], *, source: str = "unknown"
+    ) -> list[MetadataFacetChange]:
         """把影片的标签真值从 ``after`` 改成 ``before`` 并重建投影, 不写治理规则; 返回实际改了的.
 
         真值已不等于 ``after`` 的影片不动. 被换掉的标签实体不再有影片关联、也不是收藏时随之删除.
+        ``source`` 是做这次改动的任务类型 (或 ``manual``), 写进改前改后记录 (``db/raw_archive.py``).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             applied = await restore_facet_values(session, FacetKind.TAG, changes)
+            if applied and get_archive_dir() is not None:
+                numbers = dict(
+                    (
+                        await session.exec(
+                            select(Metadata.id, Metadata.number).where(
+                                col(Metadata.id).in_([c.metadata_id for c in applied])
+                            )
+                        )
+                    ).all()
+                )
+                for change in applied:
+                    record_field_change(
+                        kind="metadata",
+                        subject_id=change.metadata_id,
+                        subject=numbers.get(change.metadata_id),
+                        field="tags",
+                        before=change.after,
+                        after=change.before,
+                        source=source,
+                    )
             replaced = {name for change in applied for name in change.after if name not in change.before}
             for tag in (await session.exec(select(Tag).where(col(Tag.name).in_(sorted(replaced))))).all():
                 linked = (
