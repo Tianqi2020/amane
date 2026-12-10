@@ -361,7 +361,13 @@ class ReviewRetryService:
         return submission(background=True, results=[])
 
     async def _run_batch(self, units: Sequence[_Unit], sink: _Sink, unstarted: dict[int, _Unit]) -> None:
-        await asyncio.gather(*(self._execute(unit, sink, limited=True, unstarted=unstarted) for unit in units))
+        # return_exceptions=True: 批量被取消时 gather 要等所有单元都收尾. 缺省 (False) 下第一个被取消的单元一结束,
+        # gather 就立刻抛出 CancelledError, 批量任务随之结束 (running=False), 其余单元的 finally 还没跑,
+        # 忙碌标记会短暂残留 (Q96 复发). 单元的异常已在 _execute / _run_unit 里转成结果, 不会丢.
+        await asyncio.gather(
+            *(self._execute(unit, sink, limited=True, unstarted=unstarted) for unit in units),
+            return_exceptions=True,
+        )
 
     def _settle_unstarted(self, unstarted: dict[int, _Unit]) -> None:
         """批量结束时仍没开始的单元 (开始前就被取消): 释放忙碌标记, 条目记为跳过."""
