@@ -13,7 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
-from ...aggregate.stale import StalePlan, current_sources, merge_raw_keep_stale, stale_sites
+from ...aggregate.stale import StalePlan, merge_raw_keep_stale, stale_sites
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
@@ -168,10 +168,14 @@ def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
 
 
 def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
-    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值."""
+    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值.
+
+    评分人数取自**全部**快照 (含带 ``_stale`` 的): 权重只对 ``scores`` 里有分的站生效, 而 ``scores`` 是聚合真正用到的站
+    (含重新请求失败后退回使用的旧快照), 人数必须从同一份快照里取, 不能按假定人数 (与 ``current_sources`` 的口径一致: 被聚合用到的就算).
+    """
     return compute_rating(
         meta.scores or {},
-        score_counts_from_raw(current_sources(meta.raw)),
+        score_counts_from_raw(meta.raw or {}),
         cfg,
         locked=MetadataField.SCORE in _locked_fields_of(meta),
     )

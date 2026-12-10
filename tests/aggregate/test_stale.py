@@ -21,6 +21,14 @@ def test_current_sources_and_merge() -> None:
     assert merged["a"][STALE_MARK] == {"at": "t", "reason": "ambiguous"}
     assert current_sources(merged) == {}
     assert stale_sites(merged, "t") == ["a", "b:jp"]
-    # 已有标记的快照没有新理由时保持原标记 (不刷新时间).
+    # 已有标记的快照没有新理由时保持原因, 时间更新为本次 (stale_sites 要包含它们).
     again = merge_raw_keep_stale(merged, {}, StalePlan(at="t2"))
-    assert again["a"][STALE_MARK]["at"] == "t"
+    assert again["a"][STALE_MARK] == {"at": "t2", "reason": "ambiguous"}
+    assert stale_sites(again, "t2") == ["a", "b:jp"]
+
+
+def test_cache_hit_overlay_keeps_internal_keys_and_takes_intentional_changes() -> None:
+    old = {"minnano": {"name": "A", "identity_unchecked": True, "_restored_from": {"backup": "x"}}}
+    new = {"minnano": {"name": "A", "identity_unchecked": False}}  # 本次有意修改, 且 model_dump 抹掉了内部键
+    merged = merge_raw_keep_stale(old, new, StalePlan(at="t", untouched_sites={"minnano"}))
+    assert merged["minnano"] == {"name": "A", "identity_unchecked": False, "_restored_from": {"backup": "x"}}
