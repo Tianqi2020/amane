@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from ...db.models import TaskGroup, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
+from ...db.models import RETAINED_TASK_NOTE, TaskGroup, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
 from ...db.repos.task_groups import StatusCounts, TaskGroupStats, TaskPhase
 from ...observability import remove_task_dir
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -148,6 +148,7 @@ async def clear_task_groups(
         response.skipped_pending_descendants += kept_pending
         response.skipped_failed_descendants += kept_failed
         response.skipped_other_group_descendants += kept_other
+        response.skipped_retained += outcome.kept_retained
         done = outcome.remaining == 0
         resident = outcome.kind is TaskGroupKind.LOOSE  # 常驻的零散任务组清空了也不删行, 不计入「清掉的组」
         if done:
@@ -165,10 +166,13 @@ async def clear_task_groups(
                     skipped_pending_descendants=kept_pending,
                     skipped_failed_descendants=kept_failed,
                     skipped_other_group_descendants=kept_other,
+                    skipped_retained=outcome.kept_retained,
                     removed=done and not resident,
                 )
             )
     await repo.prune_empty_task_groups(emptied)
+    if response.skipped_retained:
+        response.note = RETAINED_TASK_NOTE
     logger.info(
         "task groups cleared", cleared=response.cleared, skipped=response.skipped, deleted_tasks=response.deleted_tasks
     )
