@@ -271,6 +271,11 @@ export function LlmServiceCard() {
                   }${logQuery.data.truncated ? ` · ${t("llmService.logTruncated")}` : ""}`
                 : ` · ${t("llmService.logMissing")}`}
             </Text>
+            {logQuery.data.error ? (
+              <Text size="sm" c="red">
+                {t("llmService.logUnreadable", { value: logQuery.data.error })}
+              </Text>
+            ) : null}
             <ScrollArea h={260} viewportRef={viewport} type="auto">
               <Code block style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
                 {(logQuery.data.lines ?? []).join("\n") || t("llmService.logEmpty")}
