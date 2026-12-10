@@ -2007,15 +2007,35 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             else:
                                 organized += 1
                             cleanup_note = ""
+                            organized_note = _organized_note(
+                                dest_library.name if dest_library is not None else "",
+                                fop_result.legacy_resources,
+                            )
                             if file_hot.legacy_cleanup.enabled and file_hot.legacy_cleanup.after_organize:
-                                cleanup = await self._auto_clean(
-                                    media_file,
-                                    library,
-                                    fop_result,
-                                    file_hot,
-                                    legacy_batch,
-                                    legacy_ctx,
-                                )
+                                try:
+                                    cleanup = await self._auto_clean(
+                                        media_file,
+                                        library,
+                                        fop_result,
+                                        file_hot,
+                                        legacy_batch,
+                                        legacy_ctx,
+                                    )
+                                except asyncio.CancelledError:
+                                    # 整理已提交: 取消不能让这一行从整理记录里消失, 补写后再抛.
+                                    if worklog is not None:
+                                        await worklog.record(
+                                            WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
+                                            number=metadata.number,
+                                            source=path_str,
+                                            dest=fop_result.dest,
+                                            note="; ".join(
+                                                part
+                                                for part in (organized_note, "任务取消, 旧文件清除可能没做完")
+                                                if part
+                                            ),
+                                        )
+                                    raise
                                 cleanup_note, cleaned, problem = cleanup
                                 legacy_cleaned += cleaned
                                 legacy_problems += int(problem)
@@ -2025,17 +2045,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                     number=metadata.number,
                                     source=path_str,
                                     dest=fop_result.dest,
-                                    note="; ".join(
-                                        part
-                                        for part in (
-                                            _organized_note(
-                                                dest_library.name if dest_library is not None else "",
-                                                fop_result.legacy_resources,
-                                            ),
-                                            cleanup_note,
-                                        )
-                                        if part
-                                    ),
+                                    note="; ".join(part for part in (organized_note, cleanup_note) if part),
                                 )
                             if collect_prune:
                                 prune_candidates.update(ancestor_dirs(file_path, library_root=library_root))

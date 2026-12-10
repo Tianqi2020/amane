@@ -62,8 +62,15 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
+    async def list_organize_history_by_ids(self, history_ids: Sequence[int]) -> list[OrganizeHistory]:
+        if not history_ids:
+            return []
+        async with self._session() as session:
+            stmt = select(OrganizeHistory).where(col(OrganizeHistory.id).in_(list(history_ids)))
+            return list((await session.exec(stmt)).all())
+
     async def mark_organize_history_cleaned(self, history_ids: Sequence[int], *, batch: str | None) -> int:
-        """记下旧文件已清除; 只改还没清除的行, 返回改动行数."""
+        """记下旧文件已清除 (再次清除时覆盖时间与批次), 返回改动行数."""
         if not history_ids:
             return 0
         now = datetime.now(UTC)
@@ -71,11 +78,7 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (
-                await session.exec(
-                    select(OrganizeHistory).where(
-                        col(OrganizeHistory.id).in_(list(history_ids)), col(OrganizeHistory.cleaned_at).is_(None)
-                    )
-                )
+                await session.exec(select(OrganizeHistory).where(col(OrganizeHistory.id).in_(list(history_ids))))
             ).all()
             for row in rows:
                 row.cleaned_at = now

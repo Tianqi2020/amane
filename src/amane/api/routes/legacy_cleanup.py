@@ -25,7 +25,7 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/libraries", tags=["legacy-cleanup"])
 
 PAGE_SIZE = 50
-MAX_PAGE_SIZE = 500
+MAX_PAGE_SIZE = 5000
 
 
 def _relative(root: Path, path: Path) -> str:
