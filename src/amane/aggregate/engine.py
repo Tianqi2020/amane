@@ -258,6 +258,8 @@ def _fallback_fields(
         str(site): frozenset(field for field in ALL_FIELDS if str(site) in {str(s) for s in field_priority[field]})
         for site in sites
     }
+
+
 def _site_names(nodes: Sequence[FetchNode]) -> list[str]:
     """节点去重后的站名 (同站多个语言节点合一), 保持首次出现顺序."""
     return list(dict.fromkeys(node.site for node in nodes))
