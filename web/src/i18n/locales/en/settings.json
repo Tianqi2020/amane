@@ -901,7 +901,8 @@
           "genre_canonicalize": "Canonicalize tags",
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
-          "nfo_tag_repair": "Clean legacy NFO tags"
+          "nfo_tag_repair": "Clean legacy NFO tags",
+          "actor_overview_translate": "Translate actor bios"
         },
         "$": {
           "options": {
@@ -929,13 +930,14 @@
             "genre_canonicalize": "Canonicalize tags",
             "video_info_backfill": "Video info backfill",
             "tag_translate_leftover": "Translate leftover tags",
-            "nfo_tag_repair": "Clean legacy NFO tags"
+            "nfo_tag_repair": "Clean legacy NFO tags",
+            "actor_overview_translate": "Translate actor bios"
           }
         }
       },
       "type_concurrency": {
         "label": "Per-type concurrency",
-        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately Built-in default also limits actor-overview translation to 1 (a local model translates one text at a time); listing the same type here overrides it.",
         "options": {
           "scrape": "Scrape",
           "organize": "Organize",
@@ -992,7 +994,8 @@
           "genre_canonicalize": "Canonicalize tags",
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
-          "nfo_tag_repair": "Clean legacy NFO tags"
+          "nfo_tag_repair": "Clean legacy NFO tags",
+          "actor_overview_translate": "Translate actor overview"
         },
         "$": {
           "options": {
@@ -1020,7 +1023,8 @@
             "genre_canonicalize": "Canonicalize tags",
             "video_info_backfill": "Video info backfill",
             "tag_translate_leftover": "Translate leftover tags",
-            "nfo_tag_repair": "Clean legacy NFO tags"
+            "nfo_tag_repair": "Clean legacy NFO tags",
+            "actor_overview_translate": "Translate actor overview"
           }
         }
       },
