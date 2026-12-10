@@ -68,6 +68,9 @@ class SourceTrait(StrEnum):
     MULTI_LANGUAGE = "multi_language"
     # 刮削前按需计算 oshash, 经 ``SearchQuery.file_hash`` 传入.
     USES_FILE_HASH = "uses_file_hash"
+    # 兜底来源 (rescue, 与「前缀路由兜底放行」不是一回事): 不进字段链与前两段, 只在前两段聚合后仍缺关键字段 (或权威站无结果) 时作为第三段请求,
+    # 结果须与主群判为同一片才采用, 只补空字段.
+    RESCUE = "rescue"
 
 
 class SourceDescriptor(BaseModel):
@@ -86,6 +89,8 @@ class SourceDescriptor(BaseModel):
     urls: tuple[str, ...] = ()
     traits: frozenset[str] = frozenset()
     """行为开关, 取值见 ``SourceTrait``; 未知取值被忽略, 允许插件先声明宿主后续新增的值."""
+    rescue_fields: frozenset[str] = frozenset()
+    """兜底来源 (``rescue`` 特性) 只补这些字段 (``MetadataField`` 取值); 空 = 全部字段. 非兜底来源忽略."""
     rate_limit: float | None = Field(default=None, ge=0.1, le=100)
 
     @field_validator("id")
