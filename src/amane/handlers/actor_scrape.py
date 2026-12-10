@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Collection, Mapping
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import ValidationError
@@ -15,7 +16,7 @@ from ..aggregate.actor_identity import (
     page_entity_names,
     resolve_site_results,
 )
-from ..aggregate.stale import LAST_FAILURE_MARK, failure_marks
+from ..aggregate.stale import StalePlan, merge_raw_keep_stale, stale_marks, stale_sites
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
@@ -138,6 +139,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         results: dict[SiteName, ActorMetadata | None] = {}
         failed_sites: list[str] = []
+        cache_hits: set[str] = set()
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
 
         # 分母取上限: 暂缓的站只在学到性别时才查询, 落空时由其后步骤补满, 进度不回退.
@@ -151,6 +153,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
                 meta, cache_hit = await _fetch_site(site, crawlers.get(site), names, raw_cache)
+                if cache_hit:
+                    cache_hits.add(str(site))
                 done += 1
                 await self.report_progress(done, progress_total, f"{'cached' if cache_hit else 'fetched'} {site}")
                 return site, meta
@@ -225,13 +229,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 await self._resource_store.acquire(url, self._web_client)
         await self.report_progress(progress_total - 1, progress_total, "images")
 
-        # 这次没取到的站: 旧快照 (merge_actor_scrape_result 已保留) 记「最近失败」, 不删 (数据三层: 外部原始数据).
-        marks = failure_marks(failed_sites, current().site_outcomes())
-        if marks:
-            merged.raw = {
-                site: ({**snap, LAST_FAILURE_MARK: marks[site]} if site in marks and isinstance(snap, dict) else snap)
-                for site, snap in merged.raw.items()
-            }
+        # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,
+        # 聚合里 model_dump 过的副本会抹掉它们), 其余标 _stale (失败写原因; 没查 / 被性别裁掉的写 not_fetched).
+        stamp = datetime.now(UTC)
+        old_raw = dict(actor.raw or {})
+        marks = stale_marks(failed_sites, current().site_outcomes(), at=stamp)
+        fresh = {str(site) for site, meta in results.items() if meta is not None} - cache_hits
+        merged.raw = merge_raw_keep_stale(
+            old_raw,
+            {site: snap for site, snap in merged.raw.items() if site in fresh or site not in old_raw},
+            StalePlan(at=stamp.isoformat(), marks=marks, untouched_sites=cache_hits),
+        )
+        stale_now = stale_sites(merged.raw, stamp.isoformat())
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
         saved = await self._repo.save_actor(actor, aliases=[*existing_aliases, *merged.aliases])
@@ -266,6 +275,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 actor_id=payload.actor_id,
                 field_sources=dict(merged.field_sources),
                 failed_sites=failed_sites,
+                stale_sites=stale_now,
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
             ),
