@@ -1,12 +1,13 @@
 """分类重名审核: 查重没有把握的组等人确认, 以及已合并的组可以撤销."""
 
+import time
 from typing import Annotated
+from weakref import WeakKeyDictionary
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind
-from ...db.repo_types import FacetNameSources
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
 from ...parsing import is_vr_tag
@@ -57,22 +58,55 @@ def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None 
     )
 
 
+BRIEF_TTL_SECONDS = 300.0
+BRIEF_CACHE_MAX = 4096
+WITH_SOURCES_MAX_LIMIT = 50
+"""带来源概要的列表一页最多这么多项."""
+
+_BRIEF_CACHES: WeakKeyDictionary[object, dict[tuple[FacetKind, str, int], tuple[float, FacetNameBrief]]] = (
+    WeakKeyDictionary()
+)
+"""每个仓库一份: (分类, 写法, 审核行记的影片数) → (取得时间, 概要). 大标签的计数要扫快照, 不必每次打开页面都重算;
+合并、改名都会改变影片数而换键, 其余变化 5 分钟后过期."""
+
+
+async def _name_brief(repo: RepoDep, kind: FacetKind, name: str, count: int) -> FacetNameBrief:
+    cache = _BRIEF_CACHES.setdefault(repo, {})
+    key = (kind, name, count)
+    now = time.monotonic()
+    hit = cache.get(key)
+    if hit is not None and now - hit[0] < BRIEF_TTL_SECONDS:
+        return hit[1]
+    found = await repo.facet_name_sources(kind, name, limit=0)
+    # 语言只要站点集合 (带语言后缀的快照键), 单独用 DISTINCT 取, 不从计数里反推.
+    guess = guess_name_script(name, await repo.facet_name_sites(kind, name), kind.value)
+    brief = FacetNameBrief(
+        script=guess.script,
+        script_basis=guess.basis,
+        total=found.total,
+        sources=found.sources,
+        inferred_sources=found.inferred_sources,
+    )
+    if len(cache) >= BRIEF_CACHE_MAX:
+        cache.clear()
+    cache[key] = (now, brief)
+    return brief
+
+
 async def _name_info(repo: RepoDep, review: FacetDedupReview, *, with_sources: bool) -> dict[str, FacetNameBrief]:
-    """待审项里每个写法的文字判断和站点计数. 来源只数计数 (``limit=0`` 不取影片明细), 每个写法一次 SQL."""
+    """待审项里每个写法的文字判断和站点计数 (不含影片明细); 不带来源时只按字形判断, 计数取审核行当时记的."""
     result: dict[str, FacetNameBrief] = {}
     for name in review.names:
-        found = (
-            await repo.facet_name_sources(review.kind, name, limit=0)
-            if with_sources
-            else FacetNameSources(total=review.counts.get(name, 0), sources={}, inferred_sources={}, films=[])
-        )
-        guess = guess_name_script(name, list(found.sources))
+        if with_sources:
+            result[name] = await _name_brief(repo, review.kind, name, review.counts.get(name, 0))
+            continue
+        guess = guess_name_script(name, (), review.kind.value)
         result[name] = FacetNameBrief(
             script=guess.script,
             script_basis=guess.basis,
-            total=found.total,
-            sources=found.sources,
-            inferred_sources=found.inferred_sources,
+            total=review.counts.get(name, 0),
+            sources={},
+            inferred_sources={},
         )
     return result
 
@@ -89,8 +123,11 @@ async def list_facet_dedup_reviews(
     """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
 
     ``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,
-    不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 大标签 (数百部片) 也很快.
+    不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 语言用的站点集合另用
+    ``SELECT DISTINCT`` 只扫前 200 部影片; 结果在内存里缓存 5 分钟. 这时 ``limit`` 最大 50.
     """
+    if with_sources and limit > WITH_SOURCES_MAX_LIMIT:
+        raise HTTPException(status_code=422, detail=f"带来源概要时每页最多 {WITH_SOURCES_MAX_LIMIT} 项")
     rows, total = await repo.list_facet_dedup_reviews(statuses=status, kind=kind, offset=offset, limit=limit)
     items = [
         _item(
@@ -142,6 +179,12 @@ async def merge_facet_dedup_review(
         raise HTTPException(status_code=404, detail="待确认项不存在")
     if review.status is not FacetDedupStatus.PENDING:
         raise HTTPException(status_code=409, detail="该项已处理")
+    unverified = _UNVERIFIED_SITE.get(review.source)
+    if unverified is not None and not req.confirm_unverified:
+        raise HTTPException(
+            status_code=409,
+            detail=f"这条建议来自 {unverified} 别名, 未经其他来源核实; 确认后带 confirm_unverified 再合并",
+        )
     canonical = req.canonical.strip()
     if not canonical:
         raise HTTPException(status_code=422, detail="标准名不能为空")

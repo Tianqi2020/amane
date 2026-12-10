@@ -261,7 +261,7 @@
       "other": "Other"
     },
     "unverified": {
-      "badge": "Unverified: only one source ({{site}})",
+      "badge": "Suggested from a {{site}} alias; not verified by any other source",
       "hint": "This suggestion comes only from an alias / another stage name on {{site}} with no other source backing it; a shared alias can belong to different people, so check before merging.",
       "confirm": "This merge suggestion rests on an alias / another stage name from a single site ({{site}}); the identity is not verified and they may be different people. Merge anyway?"
     },
