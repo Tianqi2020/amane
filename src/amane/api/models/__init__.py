@@ -18,6 +18,7 @@ from .actors import (
     CropAvatarRequest,
 )
 from .comments import CommentCreateRequest, CommentResponse, CommentUpdateRequest
+from .costars import CostarDecisionResponse, CostarItem, CostarListResponse
 from .crop import CropBoxRequest
 from .facets import (
     FacetBatchAction,
@@ -93,7 +94,6 @@ from .metadata import (
     MetadataBatchResponse,
     MetadataBatchScrapeRequest,
     MetadataBatchScrapeResponse,
-    MetadataCostarResponse,
     MetadataCostarRevokeRequest,
     MetadataCostarsResponse,
     MetadataDetailResponse,
@@ -251,6 +251,9 @@ __all__ = [
     "CookieListResponse",
     "CookieSkippedResponse",
     "CookieTestResponse",
+    "CostarDecisionResponse",
+    "CostarItem",
+    "CostarListResponse",
     "CropAvatarRequest",
     "CropBoxRequest",
     "CropPosterRequest",
@@ -311,7 +314,6 @@ __all__ = [
     "MetadataBatchResponse",
     "MetadataBatchScrapeRequest",
     "MetadataBatchScrapeResponse",
-    "MetadataCostarResponse",
     "MetadataCostarRevokeRequest",
     "MetadataCostarsResponse",
     "MetadataDetailResponse",

@@ -2662,7 +2662,7 @@
           "metadata"
         ],
         "summary": "List Costars",
-        "description": "名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了)、待审 (只有一个来源 / 身份定不下)、已撤回.",
+        "description": "名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回.",
         "operationId": "list_costars",
         "parameters": [
           {
@@ -3846,6 +3846,207 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FacetDedupActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars": {
+      "get": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "List Costar Records",
+        "operationId": "list_costar_records",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CostarStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/{record_id}/adopt": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Adopt Costar Record",
+        "description": "采纳: 记为已补入, 下次重刮这部时只要有来源列了他就补进名单 (不再要求两个独立来源); 本接口不改名单, 要立即生效请重刮.",
+        "operationId": "adopt_costar_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/{record_id}/revoke": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Revoke Costar Record",
+        "description": "驳回 / 撤回: 之后的重刮不再补这个人, 也不再列为待审; 已写进名单的人重刮一次才去掉.",
+        "operationId": "revoke_costar_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/{record_id}/unrevoke": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Unrevoke Costar Record",
+        "description": "撤销撤回: 删掉这条撤回记录, 下次重刮按规则重新判定. 不是撤回状态的记录 409.",
+        "operationId": "unrevoke_costar_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarDecisionResponse"
                 }
               }
             }
@@ -13360,6 +13561,29 @@
         ],
         "title": "CookieTestResponse"
       },
+      "CostarDecisionResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "adopted",
+              "revoked",
+              "removed"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "CostarDecisionResponse"
+      },
       "CostarEntry": {
         "properties": {
           "name": {
@@ -13380,7 +13604,9 @@
                 "type": "string",
                 "enum": [
                   "single_source",
-                  "identity_ambiguous"
+                  "identity_ambiguous",
+                  "identity_suspect",
+                  "approved"
                 ]
               },
               {
@@ -13418,6 +13644,139 @@
         ],
         "title": "CostarEntry",
         "description": "名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."
+      },
+      "CostarItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "adopted",
+              "pending",
+              "revoked"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "single_source",
+                  "identity_ambiguous",
+                  "identity_suspect",
+                  "approved"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources",
+            "default": []
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Groups",
+            "default": []
+          },
+          "written": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Written",
+            "default": {}
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metadata_id",
+          "name",
+          "status",
+          "updated_at"
+        ],
+        "title": "CostarItem",
+        "description": "名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``)."
+      },
+      "CostarListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CostarItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "CostarListResponse"
+      },
+      "CostarStatus": {
+        "type": "string",
+        "enum": [
+          "adopted",
+          "pending",
+          "revoked"
+        ],
+        "title": "CostarStatus"
       },
       "CropAvatarRequest": {
         "properties": {
@@ -21870,75 +22229,6 @@
         ],
         "title": "MetadataBatchScrapeResponse"
       },
-      "MetadataCostarResponse": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "adopted",
-              "pending",
-              "revoked"
-            ],
-            "title": "Status"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "single_source",
-                  "identity_ambiguous"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "sources": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Sources",
-            "default": []
-          },
-          "groups": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Groups",
-            "default": []
-          },
-          "written": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Written",
-            "default": {}
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "name",
-          "status",
-          "updated_at"
-        ],
-        "title": "MetadataCostarResponse",
-        "description": "名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``)."
-      },
       "MetadataCostarRevokeRequest": {
         "properties": {
           "name": {
@@ -21958,7 +22248,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/MetadataCostarResponse"
+              "$ref": "#/components/schemas/CostarItem"
             },
             "type": "array",
             "title": "Items"
