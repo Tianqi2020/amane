@@ -87,6 +87,7 @@
     "rescrape": "Rescrape",
     "scan_invalid": "Scan unwanted",
     "delete": "Delete",
+    "legacy_cleanup": "Clear legacy files",
     "discard": "Discard film",
     "discard_restore": "Undo discard",
     "semantic_index": "Semantic index",
@@ -159,6 +160,27 @@
     },
     "detail": {
       "unknown": "Unknown reason"
+    },
+    "legacyCleanup": {
+      "moved": "Moved {{count}} files to the recycle folder ({{size}})",
+      "films": "{{count}} films",
+      "dirsRemoved": "{{count}} empty folders removed",
+      "excluded": "{{count}} unchecked",
+      "skipped": "{{count}} skipped",
+      "failed": "{{count}} failed",
+      "batches": "Recycle batches (restore under library Cleanup, recycle folder): {{batches}}",
+      "moved_one": "result.legacyCleanup.moved",
+      "moved_other": "result.legacyCleanup.moved",
+      "films_one": "result.legacyCleanup.films",
+      "films_other": "result.legacyCleanup.films",
+      "dirsRemoved_one": "result.legacyCleanup.dirsRemoved",
+      "dirsRemoved_other": "result.legacyCleanup.dirsRemoved",
+      "excluded_one": "result.legacyCleanup.excluded",
+      "excluded_other": "result.legacyCleanup.excluded",
+      "skipped_one": "result.legacyCleanup.skipped",
+      "skipped_other": "result.legacyCleanup.skipped",
+      "failed_one": "result.legacyCleanup.failed",
+      "failed_other": "result.legacyCleanup.failed"
     },
     "organize": {
       "organized": "Organized {{count}}",
@@ -399,6 +421,7 @@
       "rescrape": "Rescrape",
       "scan_invalid": "Scan unwanted",
       "delete": "Delete",
+      "legacy_cleanup": "Clear legacy files",
       "discard": "Discard film",
       "discard_restore": "Undo discard",
       "semantic_index": "Semantic index",
@@ -625,6 +648,20 @@
       "patterns": {
         "label": "Patterns",
         "description": "Overrides library setting"
+      }
+    },
+    "legacy_cleanup": {
+      "library_id": {
+        "label": "Library",
+        "description": "Source library to clear legacy files from"
+      },
+      "preview_id": {
+        "label": "Preview ID",
+        "description": "Produced by the library page preview; a hand-typed value matches no preview and the task fails"
+      },
+      "exclude": {
+        "label": "Films to keep",
+        "description": "Films unchecked in the preview (media file IDs)"
       }
     },
     "delete": {
