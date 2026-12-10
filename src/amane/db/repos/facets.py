@@ -2,7 +2,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Unpack, cast
 
-from sqlalchemy import asc
+from sqlalchemy import asc, func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -39,6 +39,8 @@ from ..models import (
     SortOrder,
     Studio,
     Tag,
+    Task,
+    TaskType,
     UserTag,
 )
 from ..repo_types import (
@@ -289,6 +291,22 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(ids)))).all()
             return {int(i): str(n) for i, n in rows if i is not None}
+
+    async def list_actor_ids_never_scraped(self) -> list[int]:
+        """没有任何资料站快照 (sougouwiki 的艺名核对快照不算), 且从未有过 ACTOR_SCRAPE 任务 (任何状态) 的演员 id.
+
+        启动兜底扫描用: 新建演员的入队若曾失败 / 被开关挡住, 这类演员永远没人补排. 排除「有过任务」的演员, 免得
+        在所有站都没有资料的演员每次启动都重排.
+        """
+        async with self._session() as session:
+            queued = func.json_extract(col(Task.payload), "$.actor_id")
+            had_task = select(queued).where(col(Task.type) == TaskType.ACTOR_SCRAPE, queued.is_not(None))
+            rows = (
+                await session.exec(
+                    select(Actor.id, Actor.raw).where(col(Actor.id).not_in(had_task)).order_by(col(Actor.id))
+                )
+            ).all()
+        return [int(i) for i, raw in rows if i is not None and all(site == "sougouwiki" for site in raw or {})]
 
     async def get_actors(self, actor_ids: Sequence[int]) -> list[Actor]:
         """按 ID 保序批量查; 不存在的 id 不出现."""
