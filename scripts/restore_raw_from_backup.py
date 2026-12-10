@@ -81,8 +81,9 @@ def _scrapes_since(con: sqlite3.Connection, since: str) -> dict[int, list[tuple[
     """metadata_id -> 备份时间之后的**全部** SCRAPE 任务 (任务号升序, 结果). 排除、失败与没查都要看每一次, 不只看最近一次."""
     out: dict[int, list[tuple[int, dict[str, Any]]]] = {}
     for tid, result in con.execute(
-        "SELECT id, result FROM tasks WHERE type = 'SCRAPE' AND result IS NOT NULL AND created_at >= ? ORDER BY id",
-        (_db_time(since),),
+        "SELECT id, result FROM tasks WHERE type = 'SCRAPE' AND result IS NOT NULL"
+        " AND (started_at >= ? OR finished_at >= ?) ORDER BY id",
+        (_db_time(since), _db_time(since)),
     ):
         try:
             data = json.loads(result)

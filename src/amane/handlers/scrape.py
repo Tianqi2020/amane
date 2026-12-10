@@ -32,7 +32,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
-from ..aggregate.stale import REASON_AMBIGUOUS, StalePlan, stale_marks, stale_sites
+from ..aggregate.stale import REASON_AMBIGUOUS, REASON_NFO_NOT_FOUND, StalePlan, stale_marks, stale_sites
 from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
@@ -254,6 +254,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             route = [SiteName.LOCAL_NFO]
             read_legacy_nfo = False
             rescue = []
+        nfo_attempted = read_legacy_nfo and file is not None
         if not route:
             rec.warning("no eligible crawlers for content type", content_type=content_type)
             return TaskResult(success=False, error=f"内容类型 {content_type} 没有可用来源")
@@ -375,7 +376,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("no data found from any source", failed_sites=result.failed_sites)
             # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
             await self._repo.mark_raw_stale(
-                payload.number, variant=variant, plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp)
+                payload.number,
+                variant=variant,
+                plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted),
             )
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             return TaskResult(
@@ -488,7 +491,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
-        stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp)
+        stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted)
         meta = await self._repo.upsert_metadata(
             number=payload.number,
             variant=variant,
@@ -763,6 +766,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if not fallback.raw:
             return failed
         fallback.failed_sites = [*failed.failed_sites, *fallback.failed_sites]
+        # 线索对不上 / 前缀跳过 / 退回旧快照的记录要带过去: 库里这些站的旧快照据此标旧.
+        fallback.clue_mismatch_sites = [*failed.clue_mismatch_sites, *fallback.clue_mismatch_sites]
+        fallback.skipped_by_prefix = [*failed.skipped_by_prefix, *fallback.skipped_by_prefix]
+        fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
         return fallback
 
@@ -981,18 +988,27 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rescue: Sequence[Any],
         ambiguous: bool,
         stamp: datetime,
+        *,
+        nfo_attempted: bool,
     ) -> StalePlan:
         """本次没带来新快照的站怎么处理: 失败 / 前缀跳过 / 线索对不上标明确原因; 缓存命中的原样保留; 其余按没查记."""
         outcomes = current().site_outcomes()
+        marks = stale_marks(
+            result.failed_sites,
+            outcomes,
+            skipped_by_prefix=result.skipped_by_prefix,
+            clue_mismatch=result.clue_mismatch_sites,
+            fallback_sites=result.stale_fallback_sites,
+            at=stamp,
+        )
+        # local_nfo 不是网站, 不按路由判「没查」: 只有这次确实去读了旧 NFO、却没读到时才标旧; 不带文件的刮削保持原样.
+        if nfo_attempted and NFO_SOURCE not in result.raw:
+            marks[NFO_SOURCE] = {"at": stamp.isoformat(), "reason": REASON_NFO_NOT_FOUND}
         return StalePlan(
             at=stamp.isoformat(),
-            marks=stale_marks(
-                result.failed_sites,
-                outcomes,
-                skipped_by_prefix=result.skipped_by_prefix,
-                clue_mismatch=result.clue_mismatch_sites,
-                at=stamp,
-            ),
+            marks=marks,
+            retained_sites=set(result.stale_fallback_sites),
+            exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
             routed_sites=None if ambiguous else {str(site).split(":", 1)[0] for site in (*route, *rescue)},
             untouched_sites={row.site for row in outcomes if row.outcome is SiteOutcomeKind.CACHE_HIT},

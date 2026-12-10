@@ -209,6 +209,9 @@ function inferScoreSource(metadata: MetadataResponse, entries: FieldEntry[]): st
   return match?.source;
 }
 
+/** 快照里的内部键: 本次没取到、库里沿用的旧快照带它 (后端 `aggregate/stale.py`). */
+const STALE_KEY = "_stale";
+
 interface FieldEntry {
   source: string;
   value: unknown;
@@ -252,7 +255,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
     // 带 `_stale` 的快照是本次没取到、沿用的旧数据: 来源名后标「旧数据」, 不会被默认选中.
     const stale = new Set<string>();
     for (const [src, srcData] of Object.entries(raw)) {
-      if (isRecord(srcData._stale)) stale.add(src);
+      if (isRecord(srcData[STALE_KEY])) stale.add(src);
     }
 
     for (const [src, srcData] of Object.entries(raw)) {
@@ -275,8 +278,9 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
 
     const media = MEDIA_FIELDS.filter((f) => (byField[f]?.length ?? 0) > 0);
     const inferred: Partial<Record<MediaField, string>> = {};
+    const live = (entries: FieldEntry[]) => entries.filter((e) => !stale.has(e.source));
     for (const f of media) {
-      const src = inferMediaSource(metadata, f, byField[f] ?? []);
+      const src = inferMediaSource(metadata, f, live(byField[f] ?? []));
       if (src != null) inferred[f] = src;
     }
 
@@ -297,8 +301,12 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
   }, [metadata]);
 
   const scoreSource = useMemo(
-    () => inferScoreSource(metadata, scoreEntries),
-    [metadata, scoreEntries],
+    () =>
+      inferScoreSource(
+        metadata,
+        scoreEntries.filter((e) => !staleSources.has(e.source)),
+      ),
+    [metadata, scoreEntries, staleSources],
   );
 
   const mergeMutation = useMutation({

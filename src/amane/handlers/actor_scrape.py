@@ -16,7 +16,15 @@ from ..aggregate.actor_identity import (
     page_entity_names,
     resolve_site_results,
 )
-from ..aggregate.stale import StalePlan, merge_raw_keep_stale, stale_marks, stale_sites
+from ..aggregate.stale import (
+    StalePlan,
+    current_sources,
+    is_failure_reason,
+    merge_raw_keep_stale,
+    stale_marks,
+    stale_reason,
+    stale_sites,
+)
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
@@ -140,6 +148,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         results: dict[SiteName, ActorMetadata | None] = {}
         failed_sites: list[str] = []
         cache_hits: set[str] = set()
+        stale_fallback: set[str] = set()
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
 
         # 分母取上限: 暂缓的站只在学到性别时才查询, 落空时由其后步骤补满, 进度不回退.
@@ -152,7 +161,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
-                meta, cache_hit = await _fetch_site(site, crawlers.get(site), names, raw_cache)
+                meta, cache_hit = await _fetch_site(site, crawlers.get(site), names, raw_cache, stale_fallback)
                 if cache_hit:
                     cache_hits.add(str(site))
                 done += 1
@@ -233,12 +242,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # 聚合里 model_dump 过的副本会抹掉它们), 其余标 _stale (失败写原因; 没查 / 被性别裁掉的写 not_fetched).
         stamp = datetime.now(UTC)
         old_raw = dict(actor.raw or {})
-        marks = stale_marks(failed_sites, current().site_outcomes(), at=stamp)
-        fresh = {str(site) for site, meta in results.items() if meta is not None} - cache_hits
+        marks = stale_marks(failed_sites, current().site_outcomes(), fallback_sites=stale_fallback, at=stamp)
+        reused = cache_hits | stale_fallback
+        fresh = {str(site) for site, meta in results.items() if meta is not None} - reused
         merged.raw = merge_raw_keep_stale(
             old_raw,
-            {site: snap for site, snap in merged.raw.items() if site in fresh or site not in old_raw},
-            StalePlan(at=stamp.isoformat(), marks=marks, untouched_sites=cache_hits),
+            {site: snap for site, snap in merged.raw.items() if site in fresh or site in reused or site not in old_raw},
+            StalePlan(
+                at=stamp.isoformat(),
+                marks=marks,
+                untouched_sites=cache_hits,
+                retained_sites=stale_fallback,
+            ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
         apply_aggregated_to_actor(actor, merged)
@@ -413,18 +428,34 @@ async def _fetch_site(
     crawler: ActorFetcher | None,
     names: Sequence[str],
     raw_cache: Mapping[str, object],
+    stale_fallback: set[str] | None = None,
 ) -> tuple[ActorMetadata | None, bool]:
-    """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存."""
+    """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
+
+    库里带 ``_stale`` 的快照: 原因不是请求失败类 (``aggregate/stale.py``) 的照常当缓存复用; 失败类的先重新请求一次, 请求不到
+    才退回用它 (记入 ``stale_fallback``, 不算缓存命中, 库里保留旧快照并更新标记).
+    """
     rec = current()
-    cached = _actor_from_raw(raw_cache.get(site))
-    if cached is not None:
+    snapshot = raw_cache.get(site)
+    stale = stale_reason(snapshot)
+    retry_first = stale is not None and is_failure_reason(stale)
+    cached = _actor_from_raw(snapshot)
+    if cached is not None and not retry_first:
         rec.info("actor site cache hit", site=site)
         rec.note_cache_hit(site)
         return cached, True
+
+    def _fall_back() -> tuple[ActorMetadata | None, bool] | None:
+        if retry_first and cached is not None:
+            if stale_fallback is not None:
+                stale_fallback.add(str(site))
+            return cached, False
+        return None
+
     if crawler is None:
         rec.warning("actor crawler unavailable", site=site)
         rec.record_site_outcome(site=site, outcome=SiteOutcomeKind.FAILED, reason=FailureReason.CRAWLER_UNAVAILABLE)
-        return None, False
+        return _fall_back() or (None, False)
 
     async def _by_lookup_name() -> ActorMetadata | None:
         last_error: SourceError | None = None
@@ -449,7 +480,10 @@ async def _fetch_site(
             raise last_error
         return None
 
-    return await invoke_source(site, _by_lookup_name), False
+    fetched = await invoke_source(site, _by_lookup_name)
+    if fetched is None:
+        return _fall_back() or (None, False)
+    return fetched, False
 
 
 def _scalar_of(value: object) -> str | int | None:
@@ -480,7 +514,7 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
 def _stored_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:
     """``Actor.raw`` 里存着的站点快照 (写坏的忽略)."""
     out: dict[str, ActorMetadata] = {}
-    for site, payload in (raw or {}).items():
+    for site, payload in current_sources(raw).items():  # 带 _stale 的旧快照不当身份证据
         if isinstance(payload, dict):
             try:
                 out[site] = ActorMetadata.model_validate(payload)
