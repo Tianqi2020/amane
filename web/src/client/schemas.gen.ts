@@ -186,6 +186,299 @@ export const ActorLocksRequestSchema = {
     description: '整体替换锁定字段集合.'
 } as const;
 
+export const ActorOverviewFilterSchema = {
+    type: 'string',
+    enum: [
+        'ok',
+        'failed',
+        'skipped',
+        'pending'
+    ],
+    title: 'ActorOverviewFilter',
+    description: '演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介、没锁、还没有对应当前原文的记录」.'
+} as const;
+
+export const ActorOverviewSourceResponseSchema = {
+    properties: {
+        text: {
+            type: 'string',
+            title: 'Text'
+        },
+        kind: {
+            type: 'string',
+            enum: [
+                'site',
+                'manual',
+                'unknown'
+            ],
+            title: 'Kind',
+            description: 'site 站点抓取; manual 用户手写并加锁; unknown 来源对不上'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        lang: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'ja',
+                        'en',
+                        'zh'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Lang',
+            description: '来源语言; 判不出为空'
+        },
+        fetched_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fetched At',
+            description: '抓取时间; 没有记录时为空 (界面不显示)'
+        }
+    },
+    type: 'object',
+    required: [
+        'text',
+        'kind'
+    ],
+    title: 'ActorOverviewSourceResponse',
+    description: '简介原文 (第一层数据) 及其来源; 来源只在快照里的简介与当前简介一致时才填, 手写 / 合并带来的没有来源站.'
+} as const;
+
+export const ActorOverviewTranslateResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'actor_overview_translate',
+            title: 'Type',
+            default: 'actor_overview_translate'
+        },
+        requested: {
+            type: 'integer',
+            title: 'Requested',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        failures: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Failures'
+        }
+    },
+    type: 'object',
+    title: 'ActorOverviewTranslateResult'
+} as const;
+
+export const ActorOverviewTranslateSubmissionSchema = {
+    properties: {
+        actor_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            title: 'Actor Ids',
+            description: '要处理的演员 ID (至多 1000 个); 空表示全部有简介的演员'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '重新翻译: 不看翻译记录、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员',
+            default: false
+        },
+        force_lang: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'ja',
+                        'en'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Force Lang',
+            description: '手动指定来源语言 (按日文 / 英文翻译), 覆盖来源语言判定; 隐含 force, 必须指定演员'
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)',
+            default: false
+        },
+        push_after: {
+            type: 'boolean',
+            title: 'Push After',
+            description: '处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'actor_overview_translate',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorOverviewTranslateSubmission'
+} as const;
+
+export const ActorOverviewTranslationResponseSchema = {
+    properties: {
+        status: {
+            $ref: '#/components/schemas/OverviewTranslationStatus'
+        },
+        source_lang: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Lang'
+        },
+        target_lang: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/Language'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        model: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Model',
+            description: '翻译用的模型; 简繁转换为空'
+        },
+        prompt_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Prompt Digest',
+            description: '翻译提示词摘要; 提示词变了摘要就变'
+        },
+        translated_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated At',
+            description: '最近一次翻译尝试的时间 (成功或失败, UTC)'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Kind',
+            description: '失败原因, 仅 failed'
+        },
+        error_status_code: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Status Code'
+        },
+        attempts: {
+            type: 'integer',
+            title: 'Attempts',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'status'
+    ],
+    title: 'ActorOverviewTranslationResponse',
+    description: '对应当前原文的译文记录 (第二层数据): 译文本身是 ``overview`` 显示值, 这里是复现信息.'
+} as const;
+
 export const ActorPushResultSchema = {
     properties: {
         type: {
@@ -404,7 +697,41 @@ export const ActorResponseSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Overview'
+            title: 'Overview',
+            description: '简介显示值: 翻译成功时是译文, 否则是原文'
+        },
+        overview_translation_status: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewFilter'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介翻译状态 (列表与详情同口径: 记录是否仍对应当前原文): ok / failed / skipped, pending 为有简介但还没有对应记录; 没有简介或简介被锁定且无记录为空'
+        },
+        overview_source: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewSourceResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介原文及来源 (第一层), 仅详情; 译文生效时 overview 与它不同'
+        },
+        overview_translation: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewTranslationResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介译文记录 (第二层), 仅详情'
         },
         tagline: {
             anyOf: [
@@ -775,6 +1102,17 @@ export const ActorUpdateRequestSchema = {
                 }
             ],
             title: 'Overview'
+        },
+        overview_hash: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Overview Hash'
         },
         tagline: {
             anyOf: [
@@ -13115,6 +13453,31 @@ export const OrphanKindReportSchema = {
     title: 'OrphanKindReport'
 } as const;
 
+export const OverviewTranslateCountResponseSchema = {
+    properties: {
+        count: {
+            type: 'integer',
+            title: 'Count',
+            description: '「全部重新翻译」会处理的演员数 (有简介、不含手写的)'
+        }
+    },
+    type: 'object',
+    required: [
+        'count'
+    ],
+    title: 'OverviewTranslateCountResponse'
+} as const;
+
+export const OverviewTranslationStatusSchema = {
+    type: 'string',
+    enum: [
+        'ok',
+        'failed',
+        'skipped'
+    ],
+    title: 'OverviewTranslationStatus'
+} as const;
+
 export const PathTemplatePlaceholderSchema = {
     properties: {
         name: {
@@ -18484,6 +18847,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/ActorPushSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/ActorOverviewTranslateSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/RescrapeSubmission'
                     },
                     {
@@ -18520,6 +18886,7 @@ export const TaskBatchSubmitRequestSchema = {
                 discriminator: {
                     propertyName: 'type',
                     mapping: {
+                        actor_overview_translate: '#/components/schemas/ActorOverviewTranslateSubmission',
                         actor_push: '#/components/schemas/ActorPushSubmission',
                         actor_scrape: '#/components/schemas/ActorScrapeSubmission',
                         cleanup: '#/components/schemas/CleanupSubmission',
@@ -19532,6 +19899,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/ActorPushResult'
                         },
                         {
+                            $ref: '#/components/schemas/ActorOverviewTranslateResult'
+                        },
+                        {
                             $ref: '#/components/schemas/RescrapeResult'
                         },
                         {
@@ -19580,6 +19950,7 @@ export const TaskResponseSchema = {
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_overview_translate: '#/components/schemas/ActorOverviewTranslateResult',
                             actor_push: '#/components/schemas/ActorPushResult',
                             actor_scrape: '#/components/schemas/ActorScrapeResult',
                             cleanup: '#/components/schemas/CleanupResult',
@@ -19785,7 +20156,8 @@ export const TaskTypeSchema = {
         'tag_translation_repair',
         'nfo_tag_repair',
         'genre_canonicalize',
-        'tag_translate_leftover'
+        'tag_translate_leftover',
+        'actor_overview_translate'
     ],
     title: 'TaskType'
 } as const;

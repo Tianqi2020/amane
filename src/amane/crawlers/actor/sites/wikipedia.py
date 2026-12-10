@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import quote
 
@@ -351,6 +352,7 @@ class WikipediaActorCrawler(ActorCrawler):
             image_urls=[image_url] if image_url else [],
             provider_ids=provider_ids,
             source_url=source_url,
+            fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
 
 

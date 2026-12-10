@@ -1014,3 +1014,58 @@ class TagTranslateLeftoverResult(BaseModel):
     nfo_sync_disabled: bool = False
     """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
     items: list[TagTranslateLeftoverItem] = Field(default_factory=list)
+
+
+# --- ACTOR OVERVIEW TRANSLATE ---
+
+OVERVIEW_TRANSLATE_MAX_IDS = 1000
+"""单次任务 / 接口最多指定的演员数; 全部演员用空列表."""
+
+
+class ActorOverviewTranslatePayload(BaseModel):
+    """翻译演员简介 (不重新抓取). 原文 (``Actor.overview``) 不动, 译文另存 (``ActorOverviewTranslation``); 目标语言取影片简介的设置."""
+
+    actor_ids: list[int] = Field(
+        default_factory=list,
+        max_length=OVERVIEW_TRANSLATE_MAX_IDS,
+        description="要处理的演员 ID (至多 1000 个); 空表示全部有简介的演员",
+    )
+    force: bool = Field(
+        default=False,
+        description="重新翻译: 不看翻译记录、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员",
+    )
+    force_lang: Literal["ja", "en"] | None = Field(
+        default=None,
+        description="手动指定来源语言 (按日文 / 英文翻译), 覆盖来源语言判定; 隐含 force, 必须指定演员",
+    )
+    confirm_all: bool = Field(
+        default=False, description="演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)"
+    )
+    push_after: bool = Field(
+        default=False,
+        description="处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)",
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> ActorOverviewTranslatePayload:
+        if self.force_lang is not None and not self.actor_ids:
+            raise ValueError("force_lang 必须指定演员")
+        if not self.actor_ids and self.force and not self.confirm_all:
+            raise ValueError("对全部演员重新翻译需要 confirm_all=true")
+        return self
+
+
+class ActorOverviewTranslateResult(BaseModel):
+    type: Literal[TaskType.ACTOR_OVERVIEW_TRANSLATE] = TaskType.ACTOR_OVERVIEW_TRANSLATE
+    requested: int = 0
+    """本次选中的演员数."""
+    translated: int = 0
+    """翻译成功 (含简繁转换) 的演员数."""
+    skipped: int = 0
+    """无需翻译 (来源已是中文等) 或判不出来源语言的演员数."""
+    failed: int = 0
+    """需要翻译但没拿到可用译文的演员数, 显示值仍是原文, 记 ``failed``."""
+    unchanged: int = 0
+    """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
+    failures: list[str] = Field(default_factory=list)
+    """失败明细 (演员: 原因), 有上限."""

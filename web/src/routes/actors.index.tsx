@@ -15,6 +15,7 @@ import { ListDefaultActions } from "@/components/common/list-default-actions";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorFilterControls } from "@/components/media/actor-filter-controls";
+import { ActorOverviewTranslateButton } from "@/components/media/actor-overview-translate-button";
 import { ActorGrid } from "@/components/media/actor-grid";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { ActorTable } from "@/components/media/actor-table";
@@ -255,6 +256,7 @@ function ActorsIndexPage() {
       extras={
         <>
           <FacetDedupButton kind="actor" />
+          <ActorOverviewTranslateButton />
           {/* 窄屏的筛选在底部面板里常驻展开, 该开关只在宽屏有意义. */}
           {narrowViewport ? null : (
             <HintedActionIcon
@@ -358,6 +360,13 @@ function ActorsIndexPage() {
                   : t("actors.filterNoImage")
               }
               onRemove={() => applyFilterPatch({ has_image: undefined })}
+            />
+          )}
+          {filters.overview_translation != null && (
+            <BrowseFilterChip
+              color={filters.overview_translation === "failed" ? "red" : "grape"}
+              label={t(`browse.overviewTranslation.filter.${filters.overview_translation}`)}
+              onRemove={() => applyFilterPatch({ overview_translation: undefined })}
             />
           )}
           {!!filters.user_tag_id?.length && (

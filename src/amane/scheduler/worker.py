@@ -25,6 +25,9 @@ if TYPE_CHECKING:
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
 
+DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+"""内置的按类型并发上限 (演员简介翻译一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
+
 logger = structlog.get_logger()
 
 CANCEL_ERROR = TASK_CANCEL_ERROR
@@ -260,7 +263,7 @@ class AsyncWorker:
                 worker_cfg = self._get_hot().worker
                 held = worker_cfg.held_types
                 exempt = worker_cfg.start_interval_exempt_types
-                type_caps = worker_cfg.type_concurrency
+                type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
             exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps)}
             interval_wait = 0.0
