@@ -73,7 +73,7 @@ class PreferNfo:
 
 
 def _config(*, title_language: Language, translate: bool = False) -> HotSettings:
-    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True))
+    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True, order_fields=[]))
     config.scraping.field_language = {F.TITLE: title_language}
     config.llm.translate_fields = [F.TITLE] if translate else []
     return config

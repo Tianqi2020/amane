@@ -1632,6 +1632,8 @@ class TestScrapeUnmask:
         """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的记成待审; 关闭时不补、不留记录."""
         config = HotSettings()
         config.unmask = config.unmask.model_copy(update={"tags": tags_on})
+        # 标签取自路由里第一个有值的站: 固定 dmm 在前.
+        config.scraping.content_routes[ContentType.CENSORED] = ["dmm", "official", "javbus"]
         crawlers = {
             "dmm": _TagsCrawler(["巨乳"]),
             "official": _TagsCrawler(["レイプ", "巨乳"]),
