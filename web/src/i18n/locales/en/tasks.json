@@ -181,7 +181,7 @@
       "skipped_other": "{{count}} skipped",
       "failed_one": "{{count}} failed",
       "failed_other": "{{count}} failed",
-      "openTrash": "Restore in Old image trash"
+      "openTrash": "Restore in Replaced images trash"
     },
     "organize": {
       "organized": "Organized {{count}}",

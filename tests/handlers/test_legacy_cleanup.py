@@ -699,3 +699,37 @@ async def test_backfill_ignores_bad_rows_and_mismatched_numbers(env: _Env) -> No
 
 def tmp_other(path: str) -> str:
     return str(Path(path).with_name("other.mp4"))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unresolvable_neighbour_products_skip_the_whole_film(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """同目录另一部影片的成品路径算不出, 就无法排除成品: 这部片整个不清除, 并在预览里报告."""
+    from amane.handlers import legacy_cleanup as module
+
+    await env.build()
+    await env.add_film()
+    directory = env.leave_legacy(names=("AARM-165.nfo", "AARM-165-poster.jpg"))
+    hot = _hot()
+    await env.organize(hot)
+    neighbour = _old(directory / "NEIGH-001.mp4", b"video")
+    meta = await env.repo.upsert_metadata(number="NEIGH-001", studio="S1")
+    await env.repo.create_media_file(
+        env.src.id or 0,
+        path=str(neighbour),
+        number="NEIGH-001",
+        status=MediaFileStatus.SCRAPED,
+        metadata_id=meta.id,
+    )
+    original = module.resolve_companion_paths
+
+    def fail_for_neighbour(library, metadata, video, **kwargs):
+        if Path(video).name.startswith("NEIGH"):
+            raise ValueError("template cannot be rendered")
+        return original(library, metadata, video, **kwargs)
+
+    monkeypatch.setattr(module, "resolve_companion_paths", fail_for_neighbour)
+    preview = await env.preview(hot)
+    assert preview.plans == []
+    (reported,) = preview.reported
+    assert reported.film_skip is LegacySkipReason.NEIGHBOUR_UNRESOLVED
+    assert (directory / "AARM-165.nfo").exists()
