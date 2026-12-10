@@ -957,3 +957,32 @@ async def test_auto_push_switch_decides_push_followup(repo: Repository, hot: Hot
         assert result.success
         followups[enabled] = [f.task_type for f in result.followups]
     assert followups == {True: [TaskType.ACTOR_PUSH], False: []}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_blind_release_without_library_films_is_held(repo: Repository, hot: HotSettings) -> None:
+    """库里该演员没有影片可对 (核对不了): 即使页面给了番号也按未经身份核对处理, 不回填性别."""
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.SOUGOUWIKI]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "NoFilmsD", gender=ActorGender.UNKNOWN)
+    async with repo._write_session() as session:
+        from sqlalchemy import delete
+
+        from amane.db.models import MetadataActor
+
+        await session.exec(delete(MetadataActor))  # type: ignore[call-overload]
+        await session.commit()
+    factory = _FakeFactory(
+        {
+            "avbase": _FakeActorCrawler({}),
+            "sougouwiki": _FakeActorCrawler(
+                {"NoFilmsD": ActorMetadata(name="NoFilmsD", film_numbers=["XX-1"], overview="x")}
+            ),
+        }
+    )
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.gender == ActorGender.UNKNOWN
+    assert saved.raw["sougouwiki"]["identity_unchecked"] is True

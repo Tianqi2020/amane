@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
@@ -26,7 +27,10 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["ACTOR_FOLLOWUP_PRIORITY", "actors_needing_scrape", "sweep_unscraped_actors"]
+#: 只有失败任务的演员, 最后一次失败超过这么久才在启动时重排.
+FAILED_RETRY_AFTER = timedelta(days=7)
+
+__all__ = ["ACTOR_FOLLOWUP_PRIORITY", "FAILED_RETRY_AFTER", "actors_needing_scrape", "sweep_unscraped_actors"]
 
 
 def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor]) -> list[int]:
@@ -37,10 +41,12 @@ def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor]) -> list[int
 
 
 async def sweep_unscraped_actors(repo: Repository, hot: HotSettings) -> int:
-    """启动兜底: 没有任何站点快照、也从未排过演员任务的演员补排 ACTOR_SCRAPE, 返回补排条数; 开关关着不排."""
+    """启动兜底: 没有任何站点快照、也没有已安排过的演员任务 (失败满 7 天的可重排) 的演员补排 ACTOR_SCRAPE, 返回补排条数; 开关关着不排."""
     if not hot.actor_scraping.auto_scrape:
         return 0
-    actor_ids = await repo.list_actor_ids_never_scraped()
+    actor_ids = await repo.list_actor_ids_needing_scrape(
+        failed_retry_after=FAILED_RETRY_AFTER, now=datetime.now(UTC).replace(tzinfo=None)
+    )
     if not actor_ids:
         return 0
     await repo.create_tasks(
