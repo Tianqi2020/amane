@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from pydantic import AfterValidator, BaseModel
 
-from ..enums import ActorGender, LinkMode
+from ..enums import ActorGender, LibrarySeriesKind, LinkMode
 from ..parsing.file_info import FileInfo
 from ..utils.path import is_descendant, path_key
 from .template import PLACEHOLDER_MAP_KEYS as PLACEHOLDER_MAP_KEYS
@@ -102,6 +102,34 @@ def validate_extrafanart_name_template(value: str) -> str:
     if busy is not None:
         raise ValueError(f"剧照文件名模板不能使用 {{{busy}}}: 它的取值是路径, 写不出文件名")
     return value
+
+
+SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR = (
+    "单集库只收没有系列的片, 模板里的 {series} 会写成 Unknown, 请从模板中去掉 {series} (或把系列判定改成别的)"
+)
+
+
+def single_library_series_template_error(library: Library) -> str | None:
+    """单集库的任一模板引用 `{series}` 时返回说明, 否则 None. 按模板解析结果判断, 带映射或在可选组里的写法也算."""
+    if library.series_kind is not LibrarySeriesKind.SINGLE:
+        return None
+    templates = (
+        library.video_template,
+        library.link_template,
+        library.strm_content_template,
+        library.thumb_template,
+        library.poster_template,
+        library.fanart_template,
+        library.extrafanart_template,
+        library.extrafanart_name_template,
+        library.nfo_template,
+        library.trailer_template,
+        library.subtitle_template,
+    )
+    for template in templates:
+        if template and PathEngine(template).uses("series"):
+            return SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR
+    return None
 
 
 PathTemplate = Annotated[str, AfterValidator(validate_path_template)]

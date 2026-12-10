@@ -21,24 +21,33 @@ from ...parsing import (
 )
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under
-from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, SortOrder
-from ..repo_types import _MEDIA_SORT_COLUMNS, MediaFileUpdates, _apply_media_phase_filters, _order_clause, _utcnow
+from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
+from ..repo_types import (
+    _MEDIA_SORT_COLUMNS,
+    MediaFileUpdates,
+    RemovedMediaFiles,
+    _apply_media_phase_filters,
+    _order_clause,
+    _utcnow,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
-def _apply_path_phase(media: MediaFile, *, keep_mosaic: bool = False) -> None:
+def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> None:
     """path 是真值, 相位列是投影; 创建与改 path 时必须回填.
 
     只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
     由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
 
-    ``keep_mosaic``: 新 path 里没有版本标记时保留原值. 整理 / 还原改名按模板, 文件名不再带 流出 / 破解 / 无码,
-    版本 (查重依据) 是文件的属性, 不能因为改名被清成普通版.
+    ``keep_file_marks``: 新 path 里没有版本 / 中字标记时保留原值. 整理 / 还原改名按模板
+    (``{number}[-CD{cd?}].{ext}``), 文件名不再带 流出 / 破解 / 无码 / -C / -UC / 中字,
+    但版本 (查重依据) 与内嵌字幕是文件的属性, 改名不得清掉. 新 path 带标记时以路径为准.
     """
     phase = file_phase_from_path(media.path)
-    if phase["mosaic"] is not None or not keep_mosaic:
+    if phase["mosaic"] is not None or not keep_file_marks:
         media.mosaic = phase["mosaic"]
-    media.has_subtitle_in_name = phase["has_subtitle"]
+    if phase["has_subtitle"] or not keep_file_marks:
+        media.has_subtitle_in_name = phase["has_subtitle"]
 
 
 async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
@@ -144,6 +153,19 @@ class MediaRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [row for row in rows if path_is_under(row.path, directory)]
 
+    async def list_duration_scope(
+        self, library_id: int | None = None
+    ) -> list[tuple[int, str, float | None, int | None]]:
+        """补读视频信息的范围: (文件 id, 路径, 实际时长, 影片 id), 按 id 升序; 只取这几列, 不加载整行."""
+        stmt = select(
+            col(MediaFile.id), col(MediaFile.path), col(MediaFile.duration), col(MediaFile.metadata_id)
+        ).order_by(col(MediaFile.id))
+        if library_id is not None:
+            stmt = stmt.where(col(MediaFile.library_id) == library_id)
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        return [(i, path, duration, mid) for i, path, duration, mid in rows if i is not None]
+
     async def list_media_files(
         self,
         status: Iterable[MediaFileStatus] | None = None,
@@ -247,8 +269,8 @@ class MediaRepoMixin(RepositoryMixinBase):
             # 显式赋值, 禁止 setattr; 字段集由 MediaFileUpdates 与 MediaFile 静态对齐.
             if "path" in updates:
                 media.path = nfc_path(updates["path"])
-                # 监控发现的改名 / CloudDrive 改前缀同样不能把版本清成普通版.
-                _apply_path_phase(media, keep_mosaic=True)
+                # 监控发现的改名 / CloudDrive 改前缀同样不能把版本与中字标记清掉.
+                _apply_path_phase(media, keep_file_marks=True)
             if "number" in updates:
                 media.number = updates["number"]
             if "oshash" in updates:
@@ -308,7 +330,7 @@ class MediaRepoMixin(RepositoryMixinBase):
             media.path = target
             if library_id is not None:
                 media.library_id = library_id
-            _apply_path_phase(media, keep_mosaic=True)
+            _apply_path_phase(media, keep_file_marks=True)
             await sync_definition(session, media)
             media.updated_at = _utcnow()
             session.add(media)
@@ -316,27 +338,38 @@ class MediaRepoMixin(RepositoryMixinBase):
             await session.refresh(media)
             return MediaFilePathWrite(updated=media, occupant=None)
 
-    async def delete_media_file(self, media_id: int) -> bool:
+    async def delete_media_file(self, media_id: int) -> RemovedMediaFiles:
+        """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
+
+        这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上."""
         async with self._write_session() as session:
             media = await session.get(MediaFile, media_id)
             if media is None:
-                return False
+                return RemovedMediaFiles()
+            metadata_id = media.metadata_id
             await session.delete(media)
+            await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
             await session.commit()
-            return True
+            return RemovedMediaFiles(1, frozenset({metadata_id}) if metadata_id is not None else frozenset())
 
-    async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[int, int]:
-        """按 id 批量删除记录, 返回 ``(删除数, 不存在的 id 数)``; 整个批次只提交一次."""
+    async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[RemovedMediaFiles, int]:
+        """按 id 批量删除记录, 返回 ``(删掉的行, 不存在的 id 数)``; 整个批次只提交一次. 整理意图记录同事务删 (同 ``delete_media_file``)."""
         ids = unique_ids(media_ids)
         if not ids:
-            return 0, 0
+            return RemovedMediaFiles(), 0
         deleted = 0
+        metadata_ids: set[int] = set()
         async with self._write_session() as session:
             for chunk in chunks(ids):
-                result = await session.exec(sqla_delete(MediaFile).where(col(MediaFile.id).in_(chunk)))
-                deleted += result.rowcount or 0
+                result = await session.exec(
+                    sqla_delete(MediaFile).where(col(MediaFile.id).in_(chunk)).returning(col(MediaFile.metadata_id))
+                )
+                rows = result.all()
+                deleted += len(rows)
+                metadata_ids.update(row[0] for row in rows if row[0] is not None)
+                await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
             await session.commit()
-        return deleted, len(ids) - deleted
+        return RemovedMediaFiles(deleted, frozenset(metadata_ids)), len(ids) - deleted
 
     async def count_media_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, int]:
         """无关联的 id 不出现在结果中."""

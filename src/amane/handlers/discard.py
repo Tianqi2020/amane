@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,11 +21,12 @@ from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata
 from ..library import discard as files
-from ..library.rar import RarError, RarTool, locate_rar
+from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
+from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
 from .protocol import TaskHandler, TaskResult
 
@@ -52,6 +54,23 @@ async def _in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args
 def build_tool(config: DiscardConfig) -> RarTool:
     """按设置组装 rar 调用; 找不到程序抛 ``RarError``."""
     return RarTool(exe=locate_rar(config.rar_path), password=config.password, recovery_percent=config.recovery_percent)
+
+
+def _restore_tools(base: RarTool, config: DiscardConfig, archive: DiscardedArchive) -> tuple[RarTool, list[RarTool]]:
+    """撤销时这个压缩包该用的 rar 工具: ``(确定的工具, 待逐个试的工具)``, 二者只有一个有内容.
+
+    记录里有密码指纹就在「当前密码 + 历史密码」里找指纹相同的; 找不到不动压缩包, 直接报错.
+    没有指纹 (未加密或旧记录) 就依次试当前密码、历史密码与空密码.
+    """
+    known = config.known_passwords()
+    if archive.password_id is not None:
+        for password in known:
+            if password_matches_fingerprint(password, archive.password_id):
+                return replace(base, password=password), []
+        raise files.DiscardError(
+            f"{Path(archive.archive_path).name}: 这个压缩包用的密码已不在设置里, 请把当时的密码填回 rar 密码后重试"
+        )
+    return base, [replace(base, password=password) for password in [*known, ""]]
 
 
 async def _lock_libraries(stack: AsyncExitStack, locks: LibraryTaskLocks, library_ids: Sequence[int]) -> None:
@@ -188,6 +207,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         cancel = threading.Event()
+        password_id = await asyncio.to_thread(password_fingerprint, tool.password)  # 慢哈希, 不在不可取消段里算
         try:
             for index, plan in enumerate(plans, start=1):
                 await self.report_progress(index - 1, total, plan.source.video.name)
@@ -207,7 +227,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             raise
         logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await asyncio.shield(self._commit(payload, media_files, libraries, plans))
+        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, password_id))
 
     async def _commit(
         self,
@@ -215,6 +235,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         media_files: Sequence[MediaFile],
         libraries: dict[int, Library],
         plans: list[files.PackPlan],
+        password_id: str | None,
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         staged: list[tuple[Path, Path]] = []
@@ -225,7 +246,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             record = DiscardRecord(
                 reasons=payload.reasons,
                 comment=payload.comment,
-                archives=[self._archive_record(plan) for plan in plans],
+                archives=[self._archive_record(plan, password_id) for plan in plans],
             )
             media_ids = [m.id for m in media_files if m.id is not None]
             updated = await self._repo.apply_metadata_discard(payload.metadata_id, record, media_ids)
@@ -236,6 +257,8 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             if not committed:
                 await asyncio.to_thread(self._rollback, staged, plans)
             raise
+        # 文件行随弃置删掉 (连带删了挂在上面的片长审核): 这部影片若还剩没弃置的文件, 重判它们的片长.
+        await recheck_after_removal(self._repo, self._hot.video_info, [payload.metadata_id])
         leftovers = await asyncio.to_thread(files.delete_staged, staged, plans)
         for problem in leftovers:
             logger.error("discard staged file not removed", detail=problem)
@@ -256,13 +279,14 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         return TaskResult(True, result=result)
 
     @staticmethod
-    def _archive_record(plan: files.PackPlan) -> DiscardedArchive:
+    def _archive_record(plan: files.PackPlan, password_id: str | None) -> DiscardedArchive:
         source = plan.source
         return DiscardedArchive(
             library_id=source.library_id,
             archive_path=str(plan.archive),
             video=DiscardedMember(path=str(source.video), size=plan.snapshots[source.video].size),
             subtitles=[DiscardedMember(path=str(sub), size=plan.snapshots[sub].size) for sub in source.subtitles],
+            password_id=password_id,
         )
 
     @staticmethod
@@ -308,6 +332,18 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
     async def _clear_only(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library]
     ) -> TaskResult[DiscardRestoreResult]:
+        # 入口判断过压缩包, 但提交到执行之间可能变了 (包回来了、盘掉线了): 清状态前用同一套判断再核对一次,
+        # 否则会清掉记录而留下没人指向的压缩包.
+        archive_root = self._hot.discard.archive_root
+        probe = files.RootProbe()
+        for archive in record.archives:
+            check = await asyncio.to_thread(files.check_archive, archive.archive_path, archive_root, probe)
+            if check.state is files.ArchiveState.PRESENT:
+                raise files.DiscardError(
+                    f"压缩包仍在原位置, 不能只清除弃置状态, 请直接撤销弃置放回: {archive.archive_path}"
+                )
+            if check.state is not files.ArchiveState.MISSING:
+                raise files.DiscardError(check.describe(archive.archive_path, archive_root))
         outcomes = [
             await _nfo_mark(Path(archive.video.path), libraries.get(archive.library_id), self._hot, discarded=False)
             for archive in record.archives
@@ -325,7 +361,9 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
     ) -> TaskResult[DiscardRestoreResult]:
         if not record.archives:
             raise files.DiscardError("弃置记录里没有压缩包, 只能清除弃置状态")
-        tool = build_tool(self._hot.discard)
+        config = self._hot.discard
+        base_tool = build_tool(config)
+        resolved: list[tuple[RarTool, list[RarTool]]] = []
         for archive in record.archives:
             if archive.library_id not in libraries:
                 raise files.DiscardError(f"视频原所属的媒体库已不存在: {archive.video.path}")
@@ -333,12 +371,14 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 raise files.DiscardError(f"压缩包不存在: {archive.archive_path}")
             if await self._repo.get_media_file_by_path(archive.video.path) is not None:
                 raise files.DiscardError(f"原位置已有同路径的文件记录, 不覆盖: {archive.video.path}")
+            # 指纹比对是慢哈希, 放进线程.
+            resolved.append(await asyncio.to_thread(_restore_tools, base_tool, config, archive))
         cancel = threading.Event()
         temps: list[Path] = []
         total = len(record.archives)
         try:
             moves: list[tuple[Path, Path]] = []
-            for index, archive in enumerate(record.archives, start=1):
+            for index, (archive, (tool, probe)) in enumerate(zip(record.archives, resolved, strict=True), start=1):
                 await self.report_progress(index - 1, total, archive.video.path)
                 messages: list[str] = []
                 temp = await _in_thread(
@@ -349,6 +389,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     tool,
                     cancel=cancel,
                     log=messages.append,
+                    probe=probe,
                 )
                 temps.append(temp)
                 for line in messages:

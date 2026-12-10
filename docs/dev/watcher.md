@@ -26,6 +26,17 @@ Webhook 的 `source_file` / `destination_file` 是 CloudDrive **虚拟路径** (
 
 native Observer 启动失败 (如 inotify 配额) 只停掉 FileWatcher, 已登记的 cloud 路由与 webhook 接收仍保留; `add_library` 热启动失败同样清掉未启动的实例, 不把 `_watcher` 留成半开状态.
 
+## native 监控的后台建立
+
+`WatcherService.start()` 只登记 cloud 路由并把 native 监控的建立排成后台任务, 立即返回, 应用启动 (bootstrap) 不等它. 原因: NAS 上 UNC 递归目录的 `FileWatcher.watch()` / `observer.start()` 实测可阻塞数分钟, 以前在事件循环里同步调用会让 `/api` 全部 502、worker 不认领.
+
+- 阻塞调用跑在 daemon 线程里 (`_run_in_daemon_thread`), 结果回到事件循环. 不用 `asyncio.to_thread`: 默认线程池在关停时会被 `asyncio.run` 等待, 卡住退出.
+- 所有 native 变更 (启动期建立、`add_library` / `sync_library` / `remove_library` 热增删) 经 `_native_lock` 串行, asyncio 锁 FIFO, 因此执行顺序等于提交顺序; 初始化期间的热增删排在初始化之后. 这几个方法仍是同步签名, 只负责提交任务, 不阻塞调用方 (路由先返回, 监控稍后生效).
+- `stop()` 先置取消标志, 再取消所有排队 / 进行中的任务并停 watcher; 已卡在线程里的 `watch()` 无法打断, 线程在下一个库之前看到标志就收手, 不再起 observer 与防抖循环.
+- 耗时日志: 每库 `library watch registered`、`native observer started`、`native watcher ready` (总用时); 超过 10 秒升为 warning.
+- 失败处理不变: `_log_observer_start_error` + `_abandon_watcher`, 后台任务里同样清掉未启动的实例. 其他异常记 error, 不影响应用.
+- 测试要等后台任务完成时用 `await service.wait_native_ready()`.
+
 ## Webhook 载荷
 
 端点在 `/api` 下, 鉴权与其它接口相同 (CloudDrive 模板把 `Authorization` 设为 `Bearer <AMANE_TOKEN>`). `data[]` 可批量, `action` 为 `create` / `delete` / `rename` (大小写不敏感), `is_dir` 可为 JSON 布尔或字符串 `"true"` / `"false"`, 未知顶层字段忽略. 处理在后台任务中执行, HTTP 立即 204, 避免 FUSE 子树扫描堵住 CloudDrive.

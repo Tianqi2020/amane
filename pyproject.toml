@@ -72,6 +72,8 @@ packages = ["src/amane"]
 [tool.hatch.build.targets.wheel.force-include]
 "src/amane/utils/zhcdict.json" = "amane/utils/zhcdict.json"
 "src/amane/utils/zhconv_overrides.json" = "amane/utils/zhconv_overrides.json"
+"src/amane/data/javlibrary_genres.json" = "amane/data/javlibrary_genres.json"
+"src/amane/data/genre_seed.json" = "amane/data/genre_seed.json"
 "src/amane/media/watermarks/subtitle.png" = "amane/media/watermarks/subtitle.png"
 "src/amane/media/watermarks/uncensored.png" = "amane/media/watermarks/uncensored.png"
 "src/amane/media/watermarks/cracked.png" = "amane/media/watermarks/cracked.png"
@@ -113,6 +115,8 @@ unresolved-import = "ignore"
 testpaths = ["tests"]
 pythonpath = ["tests"]
 asyncio_mode = "strict"
+# 单个测试超过 10 分钟时打印所有线程调用栈 (不中止), 卡死时能看出是哪个测试、停在哪一行.
+faulthandler_timeout = 600
 
 [tool.coverage.run]
 source = ["amane"]

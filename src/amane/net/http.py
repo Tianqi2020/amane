@@ -5,23 +5,25 @@
 
 import asyncio
 import random
+import re
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
+from uuid import uuid4
 
 import aiofiles
 import httpx2 as httpx
 import structlog
 from aiolimiter import AsyncLimiter
-from curl_cffi import CurlError
+from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
-from .errors import FailureKind, RequestError, RequestFailure
+from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
 from .recording import get_bound_http_recorder, skip_body_recording
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from curl_cffi.requests.session import HttpMethod
@@ -43,6 +45,18 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
+_DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
+"""``download`` 在 Firefox 指纹下改走的协议版本 (Chrome 指纹照旧按指纹协商 HTTP/2, 不受影响).
+
+Firefox 的 HTTP/2 每流初始窗口只有 128KB (Chrome 约 6MB), 经日本代理往返 0.3–1 秒时单流只有 0.1–0.4 MB/s:
+同一 URL 交替对比, firefox133/135 走 HTTP/2 拉 DMM 预告片 0.1–0.4 MB/s, 走 HTTP/1.1 或 Chrome 走 HTTP/2 为 1.6–4.5 MB/s
+(2026-12-09 实测; 40 部新刮削 600s → 330s). 代价: 这条连接的 TLS 只声明 http/1.1 (ALPN, JA4 随之变化), 空闲连接在
+WebClient 把这些下载放进单独的连接池 (``_h1_session``), 同 host 的页面请求不会复用这些 1.1 连接 (同一个池时实测
+javbus 下载后的页面请求就变成了 1.1). 14 个图床实测两种协议的应答一致."""
+
+_HTTP_VERSION_NAMES = {1: "1.0", 2: "1.1", 3: "2", 30: "3"}
+"""CURLINFO_HTTP_VERSION 的取值 → 可读版本号, 记进下载日志."""
+
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -53,12 +67,90 @@ def _rewrites_to_get(status: int, method: str) -> bool:
     return status in (301, 302) and method == "POST"
 
 
-_MAX_CHUNKS = 4096
-"""分片下载的区间数上限. 上游自称的 ``Content-Length`` 直接决定区间数, 不设上限即内存与任务数无界."""
+_LOG_DOWNLOAD_BYTES = 5 * 1024**2
+"""超过此大小的下载完成时记一条 info (主机 / 字节 / 耗时 / 续传次数); 图片不记."""
+
+_REPLACE_ATTEMPTS = 3
+
+_MAX_RESUMES = 3
+"""单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
+
+_CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
+
+
+class _StreamResult(NamedTuple):
+    written: int
+    resumes: int
+    http_version: int | None = None
+    """最后一次应答实际用的协议 (CURLINFO_HTTP_VERSION 取值), 记进日志, 便于核对下载是否走了 HTTP/1.1."""
+
+
+async def _replace_with_retry(src: Path, dst: Path) -> None:
+    """改名到目标. Windows 上目标被杀软 / 索引器短暂占用会抛 ``PermissionError``, 重试几次."""
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(0.2)
+
+
+def _validator(resp: Response) -> str | None:
+    """``If-Range`` 用的校验值: 优先强 ETag, 否则 Last-Modified; 弱 ETag 不能用于 ``If-Range``."""
+    etag = (resp.headers.get("ETag") or "").strip()
+    if etag and not etag.startswith("W/"):
+        return etag
+    return (resp.headers.get("Last-Modified") or "").strip() or None
+
+
+def _content_range(resp: Response) -> tuple[int | None, int | None]:
+    """206 应答的 ``Content-Range`` 起点与总长; 缺失或无法解析的项为 ``None``."""
+    m = _CONTENT_RANGE_RE.fullmatch((resp.headers.get("Content-Range") or "").strip())
+    if m is None:
+        return None, None
+    return int(m.group(1)), (int(m.group(3)) if m.group(3) != "*" else None)
+
+
+def _expected_size(resp: Response, offset: int) -> int | None:
+    """完整文件应有的字节数; 无法确定时为 ``None``, 此时不做长度校验.
+
+    带 ``Content-Encoding`` 的应答由 curl 解码, ``Content-Length`` 是压缩后的长度, 不能拿来对比落盘字节.
+    """
+    if resp.status_code == 206:
+        total = _content_range(resp)[1]
+        if total is not None:
+            return total
+    elif resp.headers.get("Content-Encoding"):
+        return None
+    try:
+        length = int(resp.headers.get("Content-Length") or "")
+    except ValueError:
+        return None
+    return offset + length if resp.status_code == 206 else length
+
 
 _IMPERSONATE_REJECTED_STATUSES = frozenset({403, 406})
 """判定「站点拦下此指纹」的状态码: 站点按 TLS 指纹放行时给出的典型响应;
 404 表示资源不存在, 换指纹无意义."""
+
+_CHALLENGE_STATUSES = frozenset({403, 429, 503})
+"""Cloudflare 质询可能使用的状态码 (managed challenge 多为 403, 限速质询为 429 / 503)."""
+
+
+def _is_cloudflare_challenge(resp: Response) -> bool:
+    """应答是 Cloudflare 质询页: ``cf-mitigated: challenge`` 头, 或质询状态码加质询页正文特征.
+
+    质询只有执行 JS 才能越过, 换指纹与重试都无用, 调用方应直接交给浏览器 / solver.
+    """
+    if resp.status_code not in _CHALLENGE_STATUSES:
+        return False
+    if (resp.headers.get("cf-mitigated") or "").strip().lower() == "challenge":
+        return True
+    body = _failure_body(resp)
+    return bool(body) and classify_block(body.decode("utf-8", errors="replace")) is FailureReason.CLOUDFLARE_CHALLENGE
+
 
 _MAX_IMPERSONATE_ROTATIONS = 3
 """单次请求最多轮换的指纹数. 与重试预算分开计, 因此被拦时单次调用最多发出 4 次请求."""
@@ -227,9 +319,6 @@ class WebClient:
         max_clients: int = 50,
         limiters: RateLimiters,
         same_origin_referer_hosts: frozenset[str] = frozenset(),
-        chunked_threshold: int = 2 * 1024**2,
-        chunk_size: int = 1 * 1024**2,
-        download_concurrency: int = 10,
     ):
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -237,9 +326,6 @@ class WebClient:
         self._max_retries = max_retries
         self._limiters = limiters
         self._same_origin_referer_hosts = same_origin_referer_hosts
-        self._chunked_threshold = chunked_threshold
-        self._chunk_size = chunk_size
-        self._download_concurrency = download_concurrency
         self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS)
         self._session = AsyncSession(
             max_clients=max_clients,
@@ -247,6 +333,16 @@ class WebClient:
             max_redirects=20,
             timeout=timeout,
             impersonate=self._fingerprints.default,
+        )
+        # Firefox 指纹下的下载 (固定 HTTP/1.1) 用单独的连接池: 共用一个池时, 下载留下的 1.1 空闲连接会被同 host 的
+        # 页面请求复用, 页面也变成 1.1, 指纹前后对不上. Cookie 与主会话共用同一个 jar (传 CookieJar 即共享, 不是复制).
+        self._h1_session = AsyncSession(
+            max_clients=max_clients,
+            verify=False,
+            max_redirects=20,
+            timeout=timeout,
+            impersonate=self._fingerprints.default,
+            cookies=self._session.cookies.jar,
         )
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
@@ -277,6 +373,8 @@ class WebClient:
         max_attempts: int | None = None,
         egress: EgressPolicy | None = None,
         stream: bool = False,
+        challenge_fails_fast: bool = False,
+        for_download: bool = False,
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -294,6 +392,14 @@ class WebClient:
         403/406 另按「站点拦下此指纹」处理: 换下一个未试过的指纹重发, 换过的指纹对该 host 保持.
         轮换不占重试次数, 单次请求最多换 ``_MAX_IMPERSONATE_ROTATIONS`` 次; 该 host 的指纹全部被拒后
         不再轮换, 按原状态失败.
+
+        ``challenge_fails_fast``: Cloudflare 质询应答 (``cf-mitigated: challenge`` 头, 或质询状态码加质询页正文)
+        换指纹与重试都无用, 只有调用方能把请求转给浏览器 / solver 时才传 True, 此时一次请求即以
+        ``cloudflare_challenge`` 失败, 日志只记 info. 不传时质询仍按原逻辑轮换 / 重试 (无处可转), 只把过程日志降为 info,
+        最终失败照记 error.
+
+        ``for_download``: 资源下载专用 (``download`` 传入). 该 host 当前用 Firefox 指纹时改走 HTTP/1.1,
+        见 ``_DOWNLOAD_HTTP_VERSION``; 其余请求按指纹协商, 与不传相同.
         """
         ensure_http_scheme(url)
         if egress is None:
@@ -310,6 +416,8 @@ class WebClient:
                 ok_statuses=ok_statuses,
                 max_attempts=max_attempts,
                 stream=stream,
+                challenge_fails_fast=challenge_fails_fast,
+                for_download=for_download,
             )
 
         current_method: HttpMethod = method
@@ -330,6 +438,8 @@ class WebClient:
                 ok_statuses=ok_statuses,
                 max_attempts=max_attempts,
                 stream=stream,
+                challenge_fails_fast=challenge_fails_fast,
+                for_download=for_download,
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -359,6 +469,8 @@ class WebClient:
         ok_statuses: frozenset[int] | None = None,
         max_attempts: int | None = None,
         stream: bool = False,
+        challenge_fails_fast: bool = False,
+        for_download: bool = False,
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
@@ -374,13 +486,17 @@ class WebClient:
         sent = 0
         retries = 0
         rotations = 0
+        challenged = False
         while True:
             sent += 1
             resp = None
             impersonate = self._fingerprints.select(key)
+            # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
+            http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
+            session = self._h1_session if http_version is not None else self._session
             should_retry = False
             try:
-                resp = await self._session.request(
+                resp = await session.request(
                     method,
                     url,
                     headers=headers,
@@ -392,6 +508,7 @@ class WebClient:
                     allow_redirects=allow_redirects,
                     impersonate=impersonate,
                     stream=stream,
+                    http_version=http_version,  # None: 不设该选项, 按指纹协商
                 )
                 extra_ok = ok_statuses or frozenset()
                 if (
@@ -402,13 +519,18 @@ class WebClient:
                     self._record_exchange(method, url, resp=resp, error=None, t0=t0)
                     return resp
 
+                challenged = _is_cloudflare_challenge(resp)
                 failure = RequestFailure(
                     kind=FailureKind.HTTP_STATUS,
                     status=resp.status_code,
                     message=f"HTTP {resp.status_code}",
                     body=_failure_body(resp),
+                    reason=FailureReason.CLOUDFLARE_CHALLENGE if challenged else None,
                 )
                 should_retry = resp.status_code in _RETRYABLE_STATUS_CODES
+                if challenged and challenge_fails_fast:
+                    # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
+                    break
 
             except CurlError as e:
                 failure = RequestFailure(kind=FailureKind.CURL, message=f"curl error: {e}")
@@ -426,7 +548,7 @@ class WebClient:
                     logger.warning("host rejected every fingerprint", url=url, status=resp.status_code)
                 elif rotations < _MAX_IMPERSONATE_ROTATIONS:
                     rotations += 1
-                    logger.warning(
+                    (logger.info if challenged else logger.warning)(
                         "impersonate rotated",
                         url=url,
                         status=resp.status_code,
@@ -455,7 +577,13 @@ class WebClient:
             await asyncio.sleep(wait)
 
         await self._close(resp)
-        log_failed = logger.debug if get_bound_http_recorder() is not None else logger.error
+        # 快速失败的质询是预期内的转交, 不是故障: 上层转浏览器失败时自会报错.
+        if get_bound_http_recorder() is not None:
+            log_failed = logger.debug
+        elif challenged and challenge_fails_fast:
+            log_failed = logger.info
+        else:
+            log_failed = logger.error
         log_failed(
             "request failed",
             method=method,
@@ -526,8 +654,16 @@ class WebClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
+        challenge_fails_fast: bool = False,
     ) -> str:
-        resp = await self.request("GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy)
+        resp = await self.request(
+            "GET",
+            url,
+            headers=headers,
+            cookies=cookies,
+            use_proxy=use_proxy,
+            challenge_fails_fast=challenge_fails_fast,
+        )
         try:
             resp.encoding = encoding
             return resp.text
@@ -603,33 +739,6 @@ class WebClient:
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")
             ) from e
 
-    async def _probe(self, url: str, *, use_proxy: bool, egress: EgressPolicy | None = None) -> tuple[int | None, str]:
-        """HEAD 探测 Content-Length 与重定向终址; 探测失败时终址回退为 ``url``."""
-        try:
-            resp = await self.request("HEAD", url, use_proxy=use_proxy, egress=egress)
-        except RequestError:
-            return None, url
-        final_url = str(resp.url) if resp.url else url
-        if resp.status_code >= 400:
-            return None, final_url
-        cl = resp.headers.get("Content-Length")
-        try:
-            return (int(cl) if cl else None), final_url
-        except ValueError, TypeError:
-            return None, final_url
-
-    async def get_filesize(self, url: str, *, use_proxy: bool = True) -> int | None:
-        size, _ = await self._probe(url, use_proxy=use_proxy)
-        return size
-
-    async def resolve_final_url(self, url: str, *, use_proxy: bool = True, egress: EgressPolicy | None = None) -> str:
-        """跟随重定向后的终址; 探测失败时返回 ``url``.
-
-        调用方据此判定上游是否改派了别的资源 (如占位图). ``egress`` 给定时每一跳都复查.
-        """
-        _, final_url = await self._probe(url, use_proxy=use_proxy, egress=egress)
-        return final_url
-
     async def download(
         self,
         url: str,
@@ -638,144 +747,185 @@ class WebClient:
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
         max_bytes: int | None = None,
+        reject_final_url: Callable[[str], bool] | None = None,
+        status_out: list[int] | None = None,
     ) -> bool:
-        """下载. 分块阈值、分片大小与并发数取自 ``network`` 配置. 失败返回 False, 并按状态与原因记日志.
+        """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
-        ``max_bytes`` 给定时不信任 ``Content-Length``, 走流式写入并在超过上限时中止: 上游谎报长度
-        或直接不给长度时, 整份读入内存会耗尽进程内存. 返回 False 时 ``dest`` 可能已有部分内容,
-        由调用方决定清理.
+        内存只占一个缓冲块, 与文件大小无关. 整段下载在限速器上算一次请求 (重试与断流续传另计).
+        读流中断 (curl 异常) 时用 ``Range`` 从已写字节处续传, 带 ``If-Range`` 防止资源中途变化,
+        最多 ``_MAX_RESUMES`` 次, 每次前退避 1-2 秒. 无法续传的情形从头重下, 同样计入次数:
+        上游忽略 ``Range`` (续传请求回 200)、应答带 ``Content-Encoding`` (已写的是解码后的字节, 与编码流的位置无关).
+        有长度声明时, 落盘字节数必须与之相等; 续传应答给出的总长与首次不同也判失败.
+
+        ``max_bytes`` 给定时不信任 ``Content-Length``: 超过上限即中止并切断上游.
+        ``reject_final_url`` 在拿到首个应答头 (重定向终址已知) 后调用, 返回真则不读正文并返回 False,
+        调用方据此识别上游改派的占位图, 无需另发 HEAD.
+        ``status_out`` 给定时, 失败于 HTTP 错误状态 (404 等) 就把状态码追加进去, 调用方据此区分「上游确实没有」与
+        连接 / 超时之类的瞬时失败.
+
+        失败时 ``dest`` 保持原状, 临时文件一并清除.
         """
-        if max_bytes is not None:
-            return await self._download_bounded(url, dest, use_proxy=use_proxy, egress=egress, max_bytes=max_bytes)
-
-        file_size, _ = await self._probe(url, use_proxy=use_proxy, egress=egress)
-
-        if file_size and file_size > self._chunked_threshold:
-            return await self._download_chunked(url, dest, file_size, use_proxy=use_proxy, egress=egress)
-
-        try:
-            content = await self.get_bytes(url, use_proxy=use_proxy, egress=egress)
-        except RequestError as e:
-            logger.error(
-                "download failed",
-                url=url,
-                status=e.failure.status if e.failure else None,
-                reason=e.reason,
-                error=e.message,
-            )
-            return False
-
+        tmp = dest.with_name(f"{dest.name}.{uuid4().hex[:8]}.part")
+        t0 = time.monotonic()
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(dest, "wb") as f:
-                await f.write(content)
-            return True
-        except Exception as e:
-            logger.error("file write failed", path=str(dest), error=str(e))
-            return False
-
-    async def _download_bounded(
-        self,
-        url: str,
-        dest: Path,
-        *,
-        use_proxy: bool,
-        egress: EgressPolicy | None,
-        max_bytes: int,
-    ) -> bool:
-        """限长下载: 边接收边写入, 超限即中止, 不把正文攒在内存里."""
-        try:
-            resp = await self.request("GET", url, use_proxy=use_proxy, egress=egress, stream=True)
-        except RequestError as e:
-            logger.error(
-                "download failed",
-                url=url,
-                status=e.failure.status if e.failure else None,
-                reason=e.reason,
-                error=e.message,
-            )
-            return False
-
-        written = 0
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(dest, "wb") as f:
-                async for chunk in resp.aiter_content():
-                    written += len(chunk)
-                    if written > max_bytes:
-                        logger.error("download exceeds size cap", url=url, bytes=written, cap=max_bytes)
-                        return False
-                    await f.write(chunk)
+            # 响应体直接落盘, 不进 HTTP 记录器 (否则录制会把整份正文读进内存).
+            with skip_body_recording():
+                result = await self._stream_to_file(
+                    url,
+                    tmp,
+                    use_proxy=use_proxy,
+                    egress=egress,
+                    max_bytes=max_bytes,
+                    reject_final_url=reject_final_url,
+                    status_out=status_out,
+                )
+            if result is None:
+                return False
+            await _replace_with_retry(tmp, dest)
+            if result.written > _LOG_DOWNLOAD_BYTES:
+                logger.info(
+                    "download complete",
+                    host=httpx.URL(url).host,
+                    bytes=result.written,
+                    duration_s=round(time.monotonic() - t0, 2),
+                    resumes=result.resumes,
+                    http_version=_HTTP_VERSION_NAMES.get(result.http_version or 0, result.http_version),
+                )
             return True
         except OSError as e:
             logger.error("file write failed", path=str(dest), error=str(e))
             return False
-        except Exception as e:
-            logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
-            return False
         finally:
-            await self._close(resp)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("temp file cleanup failed", path=str(tmp), error=str(e))
 
-    async def _download_chunked(
+    async def _stream_to_file(
         self,
         url: str,
-        dest: Path,
-        file_size: int,
+        tmp: Path,
         *,
-        use_proxy: bool = True,
-        egress: EgressPolicy | None = None,
-    ) -> bool:
-        chunk_size = self._chunk_size
-        parts = [(s, min(s + chunk_size - 1, file_size - 1)) for s in range(0, file_size, chunk_size)]
-        if len(parts) > _MAX_CHUNKS:
-            logger.error("download split into too many chunks", url=url, chunks=len(parts), size=file_size)
-            return False
-
-        logger.info("chunked download started", url=url, chunks=len(parts), size=file_size)
-
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(dest, "wb") as f:
-                await f.truncate(file_size)
-        except Exception as e:
-            logger.error("file create failed", path=str(dest), error=str(e))
-            return False
-
-        semaphore = asyncio.Semaphore(self._download_concurrency)
-
-        async def _fetch_chunk(start: int, end: int) -> RequestFailure | None:
-            async with semaphore:
-                try:
-                    resp = await self.request(
-                        "GET",
-                        url,
-                        headers={"Range": f"bytes={start}-{end}"},
-                        use_proxy=use_proxy,
-                        egress=egress,
-                    )
-                except RequestError as e:
-                    return e.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=e.message)
-                # 不校验长度与 Content-Range: 上游忽略 Range 时返回整份内容, 这里按偏移写入, 落盘字节数与分片不符.
-                async with aiofiles.open(dest, "rb+") as f:
-                    await f.seek(start)
-                    await f.write(resp.content)
+        use_proxy: bool,
+        egress: EgressPolicy | None,
+        max_bytes: int | None,
+        reject_final_url: Callable[[str], bool] | None,
+        status_out: list[int] | None = None,
+    ) -> _StreamResult | None:
+        written = 0
+        expected: int | None = None
+        validator: str | None = None
+        encoded = False
+        resumes = 0
+        checked = False
+        negotiated: int | None = None
+        while True:
+            # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
+            resuming = written > 0 and not encoded
+            if written > 0 and encoded:
+                logger.warning("encoded stream, restarting download", url=url, had=written)
+                written = 0
+            headers: dict[str, str] | None = None
+            if resuming:
+                headers = {"Range": f"bytes={written}-"}
+                if validator:
+                    headers["If-Range"] = validator
+            try:
+                resp = await self.request(
+                    "GET",
+                    url,
+                    headers=headers,
+                    use_proxy=use_proxy,
+                    egress=egress,
+                    stream=True,
+                    for_download=True,
+                )
+            except RequestError as e:
+                logger.error(
+                    "download failed",
+                    url=url,
+                    status=e.failure.status if e.failure else None,
+                    reason=e.reason,
+                    error=e.message,
+                )
+                if status_out is not None and e.failure is not None and e.failure.status is not None:
+                    status_out.append(e.failure.status)
                 return None
 
-        results = await asyncio.gather(*[_fetch_chunk(s, e) for s, e in parts], return_exceptions=True)
+            interrupted: CurlError | None = None
+            try:
+                if not checked:
+                    checked = True
+                    if reject_final_url is not None and reject_final_url(str(resp.url) if resp.url else url):
+                        return None
+                negotiated = getattr(resp, "http_version", None)
+                partial = resp.status_code == 206
+                if resuming and partial:
+                    resumed_at, total = _content_range(resp)
+                    if resumed_at != written or (expected is not None and total != expected):
+                        logger.error(
+                            "resume range mismatch",
+                            url=url,
+                            expected_offset=written,
+                            got_offset=resumed_at,
+                            expected_total=expected,
+                            got_total=total,
+                        )
+                        return None
+                    if expected is None:
+                        # 首次应答没给长度: 用续传应答的总长补上, 让末尾的长度校验生效.
+                        expected = total
+                else:
+                    if resuming:
+                        logger.warning("range ignored, restarting download", url=url, status=resp.status_code)
+                    written = 0
+                    encoded = bool(resp.headers.get("Content-Encoding"))
+                    validator = _validator(resp)
+                    expected = _expected_size(resp, 0)
+                try:
+                    async with aiofiles.open(tmp, "ab" if written else "wb") as f:
+                        try:
+                            async for chunk in resp.aiter_content():
+                                written += len(chunk)
+                                if max_bytes is not None and written > max_bytes:
+                                    logger.error("download exceeds size cap", url=url, bytes=written, cap=max_bytes)
+                                    return None
+                                try:
+                                    await f.write(chunk)
+                                except OSError as e:
+                                    logger.error("file write failed", path=str(tmp), error=str(e))
+                                    return None
+                        except CurlError as e:
+                            # curl 的读流异常 (超时 / 断连 / 读不全) 同时是 OSError 子类, 须先于写盘错误判定.
+                            interrupted = e
+                except OSError as e:
+                    logger.error("file write failed", path=str(tmp), error=str(e))
+                    return None
+                except Exception as e:
+                    logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
+                    return None
+            finally:
+                await self._close(resp)
 
-        for i, result in enumerate(results):
-            if isinstance(result, BaseException):
-                logger.error("chunk download failed", chunk=i, url=url, error=str(result))
-                return False
-            if result is not None:
-                logger.error("chunk download failed", chunk=i, url=url, status=result.status, error=result.message)
-                return False
+            if expected is not None and written > expected:
+                logger.error("download length mismatch", url=url, expected=expected, got=written)
+                return None
+            if expected == written or (expected is None and interrupted is None):
+                return _StreamResult(written, resumes, negotiated)
 
-        logger.info("chunked download complete", url=url)
-        return True
+            resumes += 1
+            reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
+            if resumes > _MAX_RESUMES:
+                logger.error("download stream failed", url=url, written=written, expected=expected, error=reason)
+                return None
+            logger.warning("download interrupted, resuming", url=url, written=written, expected=expected, error=reason)
+            await asyncio.sleep(random.uniform(1, 2))
 
     async def close(self) -> None:
-        try:
-            await self._session.close()
-        except Exception as e:
-            logger.debug("session close error (ignored)", error=str(e))
+        for session in (self._session, self._h1_session):
+            try:
+                await session.close()
+            except Exception as e:
+                logger.debug("session close error (ignored)", error=str(e))

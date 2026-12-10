@@ -3,11 +3,11 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from sqlmodel.ext.asyncio.session import AsyncSession
-
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import AsyncGenerator, Callable, Iterator
+
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
     from ...config.manager import RatingConfig
     from ..embeddings import EmbeddingStore
@@ -46,6 +46,8 @@ class RepositoryMixinBase:
     _media_hook: MediaChangeHook | None
     # 读取当前热配置的评分段; None 时按 priority 派生 (等同未启用综合评分).
     _rating_config: Callable[[], RatingConfig] | None
+    # 请求分组计数变化的通知钩子 (运行时挂接到推送节流); None 时不通知.
+    _group_notifier: Callable[[list[int]], None] | None
 
     def _session(self) -> AsyncSession:
         raise NotImplementedError

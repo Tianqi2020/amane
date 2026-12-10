@@ -11,6 +11,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
 import shutil
 import subprocess
@@ -30,6 +33,15 @@ _POLL_SECONDS = 0.5
 _MASK = "***"
 _TAIL_LINES = 8
 _REAP_SECONDS = 5.0
+# 密码指纹 (持久化格式, 存在弃置记录里): 新记录为 ``pbkdf2$<轮数>$<盐 b64>$<摘要 b64>``, 每条随机盐;
+# 升级前的记录是固定密钥的单轮 HMAC-SHA256 前 16 位十六进制, 只读不写, 密钥与长度不能改.
+_LEGACY_FINGERPRINT_KEY = b"amane.discard.password-id.v1"
+_LEGACY_FINGERPRINT_LENGTH = 16
+_PBKDF2_PREFIX = "pbkdf2"
+_PBKDF2_ROUNDS = 200_000
+_PBKDF2_MAX_ROUNDS = 5_000_000
+"""读取时接受的轮数上限: 记录里的轮数不可信, 防止畸形记录拖住线程."""
+_SALT_BYTES = 16
 
 
 class RarError(Exception):
@@ -38,6 +50,44 @@ class RarError(Exception):
 
 class RarCancelled(RarError):
     """调用方在 rar 运行期间要求取消, 进程已被结束."""
+
+
+def password_fingerprint(password: str) -> str | None:
+    """密码的指纹, 用来在已知密码里认出打包用的是哪一个; 空密码 (不加密) 为 ``None``.
+
+    随机盐 + PBKDF2-HMAC-SHA256, 每次调用结果不同, 用 ``password_matches_fingerprint`` 比对. 计算有意较慢 (约几十毫秒),
+    异步代码里放进线程.
+    """
+    if not password:
+        return None
+    salt = os.urandom(_SALT_BYTES)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ROUNDS)
+    return "$".join(
+        (_PBKDF2_PREFIX, str(_PBKDF2_ROUNDS), base64.b64encode(salt).decode(), base64.b64encode(digest).decode())
+    )
+
+
+def password_matches_fingerprint(password: str, fingerprint: str) -> bool:
+    """``password`` 是否是 ``fingerprint`` 的来源; 新旧两种格式都认, 格式不对一律不匹配."""
+    if not password:
+        return False
+    if not fingerprint.startswith(_PBKDF2_PREFIX + "$"):
+        legacy = hmac.new(_LEGACY_FINGERPRINT_KEY, password.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(legacy[:_LEGACY_FINGERPRINT_LENGTH].encode(), fingerprint.encode())
+    parts = fingerprint.split("$")
+    if len(parts) != 4:  # 前缀、轮数、盐、摘要
+        return False
+    try:
+        rounds = int(parts[1])
+        salt = base64.b64decode(parts[2], validate=True)
+        expected = base64.b64decode(parts[3], validate=True)
+    except ValueError:
+        return False
+    # 盐与摘要过短的记录 (畸形或被改过) 不认, 免得截短的摘要让错密码也匹配上.
+    if not 0 < rounds <= _PBKDF2_MAX_ROUNDS or len(salt) < 8 or len(expected) < 16:
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, rounds, dklen=len(expected))
+    return hmac.compare_digest(digest, expected)
 
 
 @dataclass(frozen=True, slots=True)

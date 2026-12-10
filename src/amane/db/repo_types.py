@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
@@ -18,10 +19,14 @@ from ..enums import (
     LinkMode,
     MoveMode,
 )
-from ..parsing import ContentType, Mosaic, StereoFormat
+from ..parsing import ContentType, CopyFile, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetKind,
+    FacetRuleAction,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -30,6 +35,7 @@ from .models import (
     MetadataSortField,
     RoutineType,
     SortOrder,
+    TagTranslation,
     Task,
     TaskSortField,
     has_subtitle_predicate,
@@ -216,6 +222,190 @@ class FacetItem(BaseModel):
     is_favorite: bool = False
 
 
+class FacetRename(BaseModel):
+    """一次改名或合并里某个实体名字的变化."""
+
+    kind: FacetKind
+    old: str
+    new: str
+    extra: list[str] = Field(default_factory=list)
+    """仅标签: 旧名拆成多个时, 紧随新名一并写进 NFO 的其余名字 (已有的不重复写)."""
+
+
+class MetadataFacetChange(BaseModel):
+    """一部影片在某个分类上的真值变化; 标量分类各取至多一个元素的列表."""
+
+    metadata_id: int
+    before: list[str]
+    after: list[str]
+
+
+class RuleChange(BaseModel):
+    """一条治理规则 (按 kind + 来源名) 的一次变化; ``None`` 表示没有这条规则."""
+
+    source_name: str
+    before_action: FacetRuleAction | None = None
+    before_target: str | None = None
+    after_action: FacetRuleAction | None = None
+    after_target: str | None = None
+
+
+class FacetChange(BaseModel):
+    """改名 / 合并的结果: 实体项, 以及受影响影片与名字变化 (撤销与同步 NFO 要用)."""
+
+    item: FacetItem | None = None
+    renames: list[FacetRename] = Field(default_factory=list)
+    changes: list[MetadataFacetChange] = Field(default_factory=list)
+    aliased: list[str] = Field(default_factory=list)
+    """爬取侧分类: 写成指向目标的别名规则的来源名."""
+    added_aliases: list[str] = Field(default_factory=list)
+    """演员: 并入目标的别名行."""
+    source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    """演员: 被并掉的演员展示名 → 它原来的别名 (撤销时挂回去)."""
+    rule_changes: list[RuleChange] = Field(default_factory=list)
+    """爬取侧分类: 本次写下或改写的规则, 按发生顺序 (撤销时倒着还原)."""
+
+    @property
+    def metadata_ids(self) -> list[int]:
+        return [change.metadata_id for change in self.changes]
+
+
+class TagTranslationChange(BaseModel):
+    """改一行标签译名的结果: 该行、旧译名, 以及库里标签随之改名或合并的变化 (库里没有旧译名的标签时为空)."""
+
+    item: TagTranslation
+    old: str
+    facet: FacetChange | None = None
+
+
+@dataclass(frozen=True)
+class MechanicalTagTranslation:
+    """一行可清理的自动译名."""
+
+    id: int
+    source: str
+    translated: str
+
+
+@dataclass(frozen=True)
+class TagFilmRaw:
+    """一部影片的标签真值, 以及各刮削站点原始快照里的标签原文."""
+
+    metadata_id: int
+    tags: list[str]
+    raw_tags: list[str]
+    number: str = ""
+
+
+@dataclass(frozen=True)
+class GenreReviewDraft:
+    """一个待记成待判映射的名字: 落库后的名字, 它的原文 (名字经翻译才不同), 建议的类别."""
+
+    name: str
+    raw: str | None = None
+    code: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class GenreEvidence:
+    """判定一个未知标签用的证据."""
+
+    originals: list[str]
+    """译名表里以它为译名的原文."""
+    sample_films: list[str]
+    """挂这个标签的影片样本: 番号与标题."""
+    co_tags: list[str]
+    """同片常见的其它标签."""
+
+
+class FacetDedupEntity(BaseModel):
+    """查重要比较的一个实体: 名字、比对键、影片数与常见番号前缀."""
+
+    id: int
+    name: str
+    match_key: str
+    count: int
+    prefixes: list[str] = Field(default_factory=list)
+
+
+class FacetNameFilm(BaseModel):
+    """某个写法出现的一部影片, 以及这个写法的来源."""
+
+    id: int
+    number: str
+    sources: list[str]
+    """给出该写法的站点 (去掉语言后缀, 旧 NFO 为 ``local_nfo``)."""
+    exact: bool
+    """True: 来源是各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文) 的站点; False: 快照里没找到, 退回该字段的主取值站."""
+
+
+class FacetNameSources(BaseModel):
+    """某个写法的信息来源: 各站点涉及的影片数, 以及前若干部影片."""
+
+    total: int
+    sources: dict[str, int]
+    inferred_sources: dict[str, int]
+    films: list[FacetNameFilm]
+
+
+class FacetGroupDraft(BaseModel):
+    """一组待记录的重名 (还没有审核行)."""
+
+    kind: FacetKind
+    names: list[str]
+    suggested_canonical: str | None = None
+    confidence: float | None = None
+    reason: str = ""
+    source: FacetDedupSource
+
+
+class TagTranslationSnapshot(BaseModel):
+    """一行标签译名在被改动之前的值 (撤销重名合并时按它还原)."""
+
+    id: int
+    translated: str
+    manual: bool
+
+
+class MergeRecord(BaseModel):
+    """一次重名合并留下的撤销依据 (存进 ``FacetDedupReview.affected``)."""
+
+    canonical: str
+    sources: list[str]
+    """被并掉的名字; 自填新名时含改名前的原名."""
+    renamed_from: str | None = None
+    """标准名是新名字时, 被改名的实体原来的名字."""
+    changes: list[MetadataFacetChange] = Field(default_factory=list)
+    rule_changes: list[RuleChange] = Field(default_factory=list)
+    added_aliases: list[str] = Field(default_factory=list)
+    source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    translation_rows: list[TagTranslationSnapshot] = Field(default_factory=list)
+    """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
+
+
+class UndoConflictError(ValueError):
+    """合并之后相关规则又被改过, 无法自动撤销; 消息直接给用户看."""
+
+
+@dataclass(frozen=True)
+class FacetGroupMerge:
+    """合并一组重名的结果."""
+
+    review: FacetDedupReview
+    change: FacetChange
+
+
+@dataclass(frozen=True)
+class FacetUndo:
+    """撤销一次重名合并的结果."""
+
+    review: FacetDedupReview
+    restored: list[MetadataFacetChange]
+    skipped: int
+    """真值已被别处再改过, 没有改回的影片数."""
+
+
 class MetadataMatchGroup(StrEnum):
     ACTOR = "actor"
     DIRECTOR = "director"
@@ -369,6 +559,44 @@ class MetadataFields(TypedDict, total=False):
     raw: dict[str, dict[str, object]]
 
 
+@dataclass(frozen=True)
+class DurationFacts:
+    """一部影片的片长核对素材: 标称片长 (分钟) 与它所有文件."""
+
+    runtime: int | None
+    files: list[CopyFile]
+
+
+@dataclass
+class DurationSyncResult:
+    """一次片长核对对审核记录的改动."""
+
+    created: int = 0
+    refreshed: int = 0
+    cleared_files: list[int] = field(default_factory=list)
+    """被撤掉的「片长不符」所在副本的全部文件 id (这些文件不再被门卡拦, 可补排整理)."""
+
+    @property
+    def cleared(self) -> int:
+        return len(self.cleared_files)
+
+
+@dataclass(frozen=True)
+class RemovedMediaFiles:
+    """删掉的文件行: 删了几行, 以及它们删前挂的影片.
+
+    删文件行会连带删掉挂在它上面的片长审核 (外键级联), 同一份副本剩下的分段要重新判, 否则门卡会放行.
+    所以删 ``media_files`` 行的仓储方法都返回它, 调用方交给 ``handlers.duration_review.recheck_after_removal``.
+    真值 = 至少删了一行 (沿用原先返回 bool 的写法).
+    """
+
+    count: int = 0
+    metadata_ids: frozenset[int] = frozenset()
+
+    def __bool__(self) -> bool:
+        return self.count > 0
+
+
 class MediaFileUpdates(TypedDict, total=False):
     path: str
     number: str | None
@@ -426,6 +654,7 @@ class LibraryUpdates(TypedDict, total=False):
 class ScheduleUpdates(TypedDict, total=False):
     name: str | None
     cron: str
+    cron_local: bool
     task_type: RoutineType
     payload: dict[str, object]
     enabled: bool

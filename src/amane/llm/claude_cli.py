@@ -1,0 +1,243 @@
+"""通过本机 Claude Code 无界面模式 (``claude -p``) 发请求, 走订阅登录而不是 API 密钥.
+
+每次请求起一个子进程: 禁用全部工具、不读任何设置与项目上下文、不留会话记录, 用户提示经 stdin 以 UTF-8 字节传入.
+用 ``asyncio.to_thread(subprocess.run)`` 而不是 asyncio 子进程: Windows 上 uvicorn 可能跑在不支持子进程的 SelectorEventLoop 上.
+用量限额耗尽时不再重试, 进入冷却; 冷却期间一律返回 None, 由调用方把字段转人工.
+"""
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import structlog
+
+from ..config import NfoImportConfig
+
+logger = structlog.get_logger()
+
+_STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+"""去掉这些变量, 确保走订阅登录而不是被它们改走 API."""
+
+_LIMIT_MARKERS = ("usage limit", "rate limit", "hit your", "limit reached", "resets", "credit balance")
+DEFAULT_COOLDOWN = timedelta(minutes=30)
+_MIN_COOLDOWN = timedelta(minutes=1)
+_MAX_COOLDOWN = timedelta(days=7)
+_ATTEMPTS = 2
+
+_RESET_CLOCK = re.compile(
+    r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
+    re.IGNORECASE,
+)
+_RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")
+
+_CREATE_NO_WINDOW = 0x08000000
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    text: str | None = None
+    error: str = ""
+    limited_until: datetime | None = None
+    limited: bool = False
+
+
+def is_usage_limited(text: str) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in _LIMIT_MARKERS)
+
+
+def parse_reset_time(text: str, now: datetime) -> datetime | None:
+    """从限额提示里读重置时刻; 读不出返回 None. ``now`` 须带时区."""
+    epoch = _RESET_EPOCH.search(text)
+    if epoch is not None:
+        return datetime.fromtimestamp(int(epoch.group(1)), tz=now.tzinfo)
+    m = _RESET_CLOCK.search(text)
+    if m is None:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    meridiem = (m.group(3) or "").lower()
+    if meridiem == "pm" and hour < 12:
+        hour += 12
+    elif meridiem == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    zone = now.tzinfo
+    if m.group(4):
+        try:
+            zone = ZoneInfo(m.group(4))
+        except Exception:
+            zone = now.tzinfo
+    local_now = now.astimezone(zone)
+    target = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= local_now:
+        target += timedelta(days=1)
+    return target
+
+
+def parse_result(stdout: bytes) -> dict | None:
+    """stdout 里取 ``type == "result"`` 的 JSON 对象 (取最后一个); 前后可有别的对象或杂字."""
+    text = stdout.decode("utf-8", errors="replace")
+    decoder = json.JSONDecoder()
+    found: dict | None = None
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            obj, end = decoder.raw_decode(text, pos)
+        except ValueError:
+            pos = text.find("{", pos + 1)
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "result":
+            found = obj
+        pos = text.find("{", end)
+    return found
+
+
+class ClaudeCliClient:
+    def __init__(
+        self,
+        *,
+        model: str,
+        path: str | None = None,
+        max_concurrency: int = 5,
+        timeout: float = 180.0,
+        workdir: str | None = None,
+    ) -> None:
+        self._model = model
+        self._path = path
+        self._timeout = timeout
+        self._workdir = Path(workdir) if workdir else Path(tempfile.gettempdir()) / "amane-claude-cli"
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._cooldown_until: datetime | None = None
+        self._missing_logged = False
+
+    def _executable(self) -> str | None:
+        return shutil.which(self._path or "claude")
+
+    def _env(self) -> dict[str, str]:
+        return {k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV}
+
+    def _args(self, exe: str, system: str) -> list[str]:
+        args = [
+            exe,
+            "-p",
+            "--tools",
+            "",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--output-format",
+            "json",
+            "--system-prompt",
+            system,
+        ]
+        if self._model:
+            args += ["--model", self._model]
+        return args
+
+    def _run(self, exe: str, system: str, user: str) -> _Outcome:
+        """在工作线程里跑一次; 不抛异常."""
+        try:
+            self._workdir.mkdir(parents=True, exist_ok=True)
+            proc = subprocess.run(
+                self._args(exe, system),
+                input=user.encode("utf-8"),
+                capture_output=True,
+                timeout=self._timeout,
+                cwd=self._workdir,
+                env=self._env(),
+                creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return _Outcome(error=f"timeout after {self._timeout:g}s")
+        except OSError as e:
+            return _Outcome(error=f"cannot run claude: {e}")
+        stderr = proc.stderr.decode("utf-8", errors="replace")
+        result = parse_result(proc.stdout)
+        body = ""
+        if result is not None:
+            raw = result.get("result")
+            body = raw if isinstance(raw, str) else ""
+        failed = proc.returncode != 0 or result is None or bool(result.get("is_error"))
+        if failed:
+            detail = " ".join(part for part in (body, stderr, proc.stdout.decode("utf-8", errors="replace")) if part)
+            if is_usage_limited(detail):
+                now = datetime.now().astimezone()
+                until = parse_reset_time(detail, now)
+                return _Outcome(error=detail[:200], limited=True, limited_until=until)
+            reason = f"exit {proc.returncode}" if proc.returncode != 0 else "no result"
+            return _Outcome(error=f"{reason}: {(body or stderr)[:200]}")
+        if not body.strip():
+            return _Outcome(error="empty result")
+        return _Outcome(text=body)
+
+    def _enter_cooldown(self, until: datetime | None) -> None:
+        now = datetime.now().astimezone()
+        if until is None:
+            until = now + DEFAULT_COOLDOWN
+        until = min(max(until, now + _MIN_COOLDOWN), now + _MAX_COOLDOWN)
+        if self._cooldown_until is not None and self._cooldown_until > now:
+            return  # 并发请求同时撞上限额: 只记一次
+        self._cooldown_until = until
+        logger.warning(
+            "claude cli usage limited, falling back to manual review until " + until.isoformat(timespec="minutes")
+        )
+
+    def cooling_down(self) -> bool:
+        return self._cooldown_until is not None and datetime.now().astimezone() < self._cooldown_until
+
+    async def ask(self, label: str, system: str, user: str) -> str | None:
+        """取正文; 失败 (含冷却中、找不到 claude) 返回 None."""
+        if self.cooling_down():
+            return None
+        exe = self._executable()
+        if exe is None:
+            if not self._missing_logged:
+                self._missing_logged = True
+                logger.warning("claude executable not found", path=self._path or "claude")
+            return None
+        async with self._semaphore:
+            outcome = _Outcome()
+            for attempt in range(1, _ATTEMPTS + 1):
+                if self.cooling_down():
+                    return None
+                started = time.monotonic()
+                outcome = await asyncio.to_thread(self._run, exe, system, user)
+                if outcome.text is not None:
+                    return outcome.text
+                if outcome.limited:
+                    self._enter_cooldown(outcome.limited_until)
+                    return None
+                logger.info(
+                    "claude cli attempt failed",
+                    label=label,
+                    attempt=attempt,
+                    elapsed=round(time.monotonic() - started, 1),
+                    error=outcome.error,
+                )
+            logger.warning("claude cli request failed", label=label, error=outcome.error)
+            return None
+
+
+def build_cli_client(config: NfoImportConfig) -> ClaudeCliClient:
+    """按 ``nfo_import`` 里的 ``cli_*`` 设置建客户端; 并发上限 (``cli_max_concurrency``) 是这个客户端自己的信号量."""
+    return ClaudeCliClient(
+        model=config.model,
+        path=config.cli_path,
+        max_concurrency=config.cli_max_concurrency,
+        timeout=config.cli_timeout,
+        workdir=config.cli_workdir,
+    )

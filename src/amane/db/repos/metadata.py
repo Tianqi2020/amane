@@ -1,7 +1,8 @@
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import PurePath
-from typing import Unpack, cast
+from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
 from sqlalchemy import ColumnElement, or_, text, update
@@ -13,10 +14,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, MetadataField
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
+from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
 from ..models import (
@@ -29,6 +31,10 @@ from ..models import (
     MetadataSortField,
     MetadataTag,
     MetadataUserTag,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
+    OrganizeIntent,
     Publisher,
     Series,
     SortOrder,
@@ -102,6 +108,14 @@ def _write_columns(instance: Metadata, fields: MetadataFields) -> None:
     for key, value in fields.items():
         setattr(instance, key, value)
     _flag_ordered(instance, fields)
+
+
+def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
+    """去掉指定站的快照; 键是站名或带语言的节点 ``site:lang``."""
+    if not sites:
+        return dict(raw)
+    drop = set(sites)
+    return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
 
 
 def _merge_raw_snapshots(
@@ -194,6 +208,20 @@ def _merge_auto_locks(fields: MetadataFields, locked: set[MetadataField]) -> lis
     return [str(field) for field in MetadataField if field in locked | written]
 
 
+_KANA = re.compile("[぀-ヿ]")
+"""平假名与片假名 (含标点 ・ー)."""
+
+MIN_KANA_UNTRANSLATED = 10
+"""简介含假名达到该个数, 才判为「没翻成」(排除正文里夹的零星日文名词)."""
+
+
+class UntranslatedPlotFile(NamedTuple):
+    media_id: int
+    library_id: int
+    number: str
+    content_type: ContentType
+
+
 class MetadataRepoMixin(RepositoryMixinBase):
     async def _metadata_filter_conditions(
         self,
@@ -220,6 +248,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         id_subquery_sql: str | None = None,
         updated_before: datetime | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> list[ColumnElement[bool]] | None:
         """列表与候选集共用的 WHERE 条件; ``None`` 表示条件互斥, 结果必为空."""
         conditions: list[ColumnElement[bool]] = []
@@ -298,6 +328,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             conditions.append(col(Metadata.content_type) == content_type)
         if updated_before is not None:
             conditions.append(col(Metadata.updated_at) < updated_before)
+        missing = missing_condition(missing_items, unscraped_only=missing_unscraped)
+        if missing is not None:
+            conditions.append(missing)
         return conditions
 
     async def list_metadata(
@@ -328,9 +361,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updated_before: datetime | None = None,
         random_seed: int | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> tuple[list[Metadata], int]:
         """关联类 facet 同 kind 默认 AND, match_any 指定 OR; 标量类同 kind 始终为 OR.
         跨 kind 始终 AND. 相位筛选项: 布尔 True=至少一份具备, False=没有任何一份具备.
+        ``missing_items`` 非空: 缺其中任一项即命中; ``missing_unscraped`` 再排除「来源本来就没有」的缺项.
         """
         async with self._session() as session:
             conditions = await self._metadata_filter_conditions(
@@ -356,6 +392,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 id_subquery_sql=id_subquery_sql,
                 updated_before=updated_before,
                 match_any=match_any,
+                missing_items=missing_items,
+                missing_unscraped=missing_unscraped,
             )
             if conditions is None:
                 return [], 0
@@ -400,6 +438,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         id_subquery_sql: str | None = None,
         updated_before: datetime | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> list[int]:
         """与 :meth:`list_metadata` 同一套筛选, 只取 id; 供语义检索先收窄候选集."""
         async with self._session() as session:
@@ -426,6 +466,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 id_subquery_sql=id_subquery_sql,
                 updated_before=updated_before,
                 match_any=match_any,
+                missing_items=missing_items,
+                missing_unscraped=missing_unscraped,
             )
             if conditions is None:
                 return []
@@ -433,6 +475,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             for condition in conditions:
                 stmt = stmt.where(condition)
             return [row for row in (await session.exec(stmt)).all() if row is not None]
+
+    async def completeness_stats(self) -> tuple[int, dict[CompletenessItem, tuple[int, int]]]:
+        """全库 (不含弃置) 的影片数, 与每个检查项 (缺, 其中来源本来就没有) 的影片数."""
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(*stats_columns()).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
+                )
+            ).one()
+        values = list(row)
+        total = int(values[0])
+        stats = {
+            item: (int(values[1 + 2 * index]), int(values[2 + 2 * index]))
+            for index, item in enumerate(CompletenessItem)
+        }
+        return total, stats
 
     async def get_metadata(self, metadata_id: int) -> Metadata | None:
         async with self._session() as session:
@@ -449,6 +507,29 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 rows = (await session.exec(select(Metadata).where(col(Metadata.id).in_(chunk)))).all()
                 result.extend(rows)
             return result
+
+    async def list_untranslated_plot_files(
+        self, *, library_id: int | None = None, min_kana: int = MIN_KANA_UNTRANSLATED
+    ) -> list[UntranslatedPlotFile]:
+        """简介仍含假名 (>= ``min_kana`` 个) 且有关联文件的条目, 每个文件一行; 译文失败留日文的台账.
+
+        假名判定在 Python 侧 (SQLite 无内置正则). 按文件 id 升序. ``library_id`` 限定库.
+        """
+        stmt = (
+            select(MediaFile, Metadata)
+            .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+            .where(col(Metadata.plot).is_not(None))
+            .order_by(col(MediaFile.id).asc())
+        )
+        if library_id is not None:
+            stmt = stmt.where(col(MediaFile.library_id) == library_id)
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        return [
+            UntranslatedPlotFile(media.id, media.library_id, meta.number, meta.content_type)
+            for media, meta in rows
+            if media.id is not None and meta.plot and len(_KANA.findall(meta.plot)) >= min_kana
+        ]
 
     async def get_metadata_by_number(self, number: str, variant: str = "") -> Metadata | None:
         """大小写不敏感; 返回行保留库内原始大小写. ``variant`` 缺省是主条目."""
@@ -503,6 +584,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
+        drop_raw_sites: Collection[str] = (),
+        tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
         """查重按 (number, variant), number 忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
@@ -511,6 +594,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
+        ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
+        ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -525,16 +610,21 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 before = _image_signature(existing)
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
+                kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:
-                    fields["raw"] = {**(existing.raw or {}), **incoming_raw}
+                    fields["raw"] = {**kept_raw, **incoming_raw}
+                elif incoming_raw is None and kept_raw != (existing.raw or {}):
+                    fields["raw"] = kept_raw
                 _write_columns(existing, fields)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()
                 session.add(existing)
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
-                await clean_actor_names(session, existing, actor_genders, rules_by_kind)
-                await apply_facet_rules_to_metadata(session, existing, rules_by_kind)
+                await clean_actor_names(session, existing, actor_genders, rules_by_kind, align_keys=True)
+                await apply_facet_rules_to_metadata(
+                    session, existing, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
+                )
                 await sync_metadata_facets(session, existing)
                 await session.commit()
                 await session.refresh(existing)
@@ -549,8 +639,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 session.add(meta)
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
-                await clean_actor_names(session, meta, actor_genders, rules_by_kind)
-                await apply_facet_rules_to_metadata(session, meta, rules_by_kind)
+                await clean_actor_names(session, meta, actor_genders, rules_by_kind, align_keys=True)
+                await apply_facet_rules_to_metadata(
+                    session, meta, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
+                )
                 await sync_metadata_facets(session, meta)
                 await session.commit()
                 await session.refresh(meta)
@@ -563,15 +655,96 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await self.notify_media_changed(metadata_id)
         return existing if existing is not None else meta
 
+    async def _write_metadata_fields(
+        self,
+        session: AsyncSession,
+        metadata: Metadata,
+        updates: MetadataFields,
+        *,
+        mode: WriteMode,
+        actor_genders: Mapping[str, ActorGender] | None = None,
+        bypass_locks: bool = False,
+        tag_glyph_target: Language | None = None,
+    ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
+        """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
+
+        ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
+        """
+        before = _image_signature(metadata)
+        locked = _locked_fields_of(metadata)
+        if mode is WriteMode.AUTO and not bypass_locks:
+            updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
+        else:
+            metadata.locked_fields = _merge_auto_locks(updates, locked)
+        # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
+        if "title" in updates:
+            metadata.title = updates["title"]
+        if "actors" in updates:
+            metadata.actors = updates["actors"]
+        if "studio" in updates:
+            metadata.studio = updates["studio"]
+        if "publisher" in updates:
+            metadata.publisher = updates["publisher"]
+        if "release" in updates:
+            metadata.release = updates["release"]
+        if "release_physical" in updates:
+            metadata.release_physical = updates["release_physical"]
+        if "release_digital" in updates:
+            metadata.release_digital = updates["release_digital"]
+        if "runtime" in updates:
+            metadata.runtime = updates["runtime"]
+        if "tags" in updates:
+            metadata.tags = updates["tags"]
+        if "series" in updates:
+            metadata.series = updates["series"]
+        if "plot" in updates:
+            metadata.plot = updates["plot"]
+        if "directors" in updates:
+            metadata.directors = updates["directors"]
+        if "poster_urls" in updates:
+            metadata.poster_urls = updates["poster_urls"]
+        if "thumb_urls" in updates:
+            metadata.thumb_urls = updates["thumb_urls"]
+        if "trailer_urls" in updates:
+            metadata.trailer_urls = updates["trailer_urls"]
+        if "extrafanart_urls" in updates:
+            metadata.extrafanart_urls = updates["extrafanart_urls"]
+        if "scores" in updates:
+            metadata.scores = updates["scores"]
+        if "user_rating" in updates:
+            metadata.user_rating = updates["user_rating"]
+        if "external_ids" in updates:
+            metadata.external_ids = updates["external_ids"]
+        if "source_urls" in updates:
+            metadata.source_urls = updates["source_urls"]
+        if "field_sources" in updates:
+            metadata.field_sources = updates["field_sources"]
+        if "raw" in updates:
+            metadata.raw = updates["raw"]
+        _flag_ordered(metadata, updates)
+        metadata.rating = _derive_rating(metadata, self._current_rating_config())
+        metadata.updated_at = _utcnow()
+        session.add(metadata)
+        await session.flush()
+        rules_by_kind = await load_all_rules(session)
+        align_keys = mode is WriteMode.AUTO
+        await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
+        await apply_facet_rules_to_metadata(
+            session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
+        )
+        await sync_metadata_facets(session, metadata)
+        return before
+
     async def update_metadata(
         self,
         metadata_id: int,
         *,
         mode: WriteMode = WriteMode.AUTO,
         actor_genders: Mapping[str, ActorGender] | None = None,
+        tag_glyph_target: Language | None = None,
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
-        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``."""
+        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``."""
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
@@ -581,66 +754,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
-            before = _image_signature(metadata)
-            locked = _locked_fields_of(metadata)
-            if mode is WriteMode.AUTO:
-                updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
-            else:
-                metadata.locked_fields = _merge_auto_locks(updates, locked)
-            # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
-            if "title" in updates:
-                metadata.title = updates["title"]
-            if "actors" in updates:
-                metadata.actors = updates["actors"]
-            if "studio" in updates:
-                metadata.studio = updates["studio"]
-            if "publisher" in updates:
-                metadata.publisher = updates["publisher"]
-            if "release" in updates:
-                metadata.release = updates["release"]
-            if "release_physical" in updates:
-                metadata.release_physical = updates["release_physical"]
-            if "release_digital" in updates:
-                metadata.release_digital = updates["release_digital"]
-            if "runtime" in updates:
-                metadata.runtime = updates["runtime"]
-            if "tags" in updates:
-                metadata.tags = updates["tags"]
-            if "series" in updates:
-                metadata.series = updates["series"]
-            if "plot" in updates:
-                metadata.plot = updates["plot"]
-            if "directors" in updates:
-                metadata.directors = updates["directors"]
-            if "poster_urls" in updates:
-                metadata.poster_urls = updates["poster_urls"]
-            if "thumb_urls" in updates:
-                metadata.thumb_urls = updates["thumb_urls"]
-            if "trailer_urls" in updates:
-                metadata.trailer_urls = updates["trailer_urls"]
-            if "extrafanart_urls" in updates:
-                metadata.extrafanart_urls = updates["extrafanart_urls"]
-            if "scores" in updates:
-                metadata.scores = updates["scores"]
-            if "user_rating" in updates:
-                metadata.user_rating = updates["user_rating"]
-            if "external_ids" in updates:
-                metadata.external_ids = updates["external_ids"]
-            if "source_urls" in updates:
-                metadata.source_urls = updates["source_urls"]
-            if "field_sources" in updates:
-                metadata.field_sources = updates["field_sources"]
-            if "raw" in updates:
-                metadata.raw = updates["raw"]
-            _flag_ordered(metadata, updates)
-            metadata.rating = _derive_rating(metadata, self._current_rating_config())
-            metadata.updated_at = _utcnow()
-            session.add(metadata)
-            await session.flush()
-            rules_by_kind = await load_all_rules(session)
-            await clean_actor_names(session, metadata, actor_genders, rules_by_kind)
-            await apply_facet_rules_to_metadata(session, metadata, rules_by_kind)
-            await sync_metadata_facets(session, metadata)
+            before = await self._write_metadata_fields(
+                session, metadata, updates, mode=mode, actor_genders=actor_genders, tag_glyph_target=tag_glyph_target
+            )
             await session.commit()
             await session.refresh(metadata)
             changed = _image_signature(metadata) != before
@@ -648,6 +764,96 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if changed:
             await self.notify_media_changed(metadata_id)
         return metadata
+
+    async def settle_nfo_review(
+        self,
+        review_id: int,
+        *,
+        metadata_id: int,
+        status: NfoReviewStatus,
+        choice: NfoReviewChoice | None,
+        confidence: float | None,
+        reason: str,
+        updates: MetadataFields | None = None,
+        source: tuple[str, str | None] | None = None,
+        actor_genders: Mapping[str, ActorGender] | None = None,
+    ) -> NfoFieldReview | None:
+        """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
+
+        写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁, 写入后仍锁定;
+        ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
+        或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(NfoFieldReview, review_id)
+            if review is None or review.status is not NfoReviewStatus.PENDING or review.metadata_id != metadata_id:
+                return None
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None:
+                return None
+            before = None
+            if updates:
+                fields = dict(_normalize_text_fields(updates))
+                if source is not None:
+                    key, site = source
+                    sources = dict(metadata.field_sources or {})
+                    if site is None:
+                        sources.pop(key, None)
+                    else:
+                        sources[key] = site
+                    fields["field_sources"] = sources
+                before = await self._write_metadata_fields(
+                    session,
+                    metadata,
+                    cast("MetadataFields", fields),
+                    mode=WriteMode.AUTO,
+                    actor_genders=actor_genders,
+                    bypass_locks=True,
+                )
+            review.status = status
+            review.choice = choice
+            review.confidence = confidence
+            review.reason = reason
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            await session.refresh(metadata)
+            changed = before is not None and _image_signature(metadata) != before
+        if changed:
+            await self.notify_media_changed(metadata_id)
+        return review
+
+    async def resolve_nfo_review(
+        self, review_id: int, choice: NfoReviewChoice, updates: MetadataFields
+    ) -> tuple[Metadata, NfoFieldReview] | None:
+        """人工选定取值的落库: 同一个写事务里手动写入字段 (随之锁定) 并把记录记为人工判定.
+
+        与 ``settle_nfo_review`` 同在写锁内串行, 重试不会在两步之间插进来. 记录或条目不存在时返回 None.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(NfoFieldReview, review_id)
+            if review is None:
+                return None
+            metadata = await session.get(Metadata, review.metadata_id)
+            if metadata is None:
+                return None
+            before = await self._write_metadata_fields(
+                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL
+            )
+            review.status = NfoReviewStatus.MANUAL
+            review.choice = choice
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            await session.refresh(metadata)
+            changed = _image_signature(metadata) != before
+        if changed:
+            await self.notify_media_changed(metadata.id or 0)
+        return metadata, review
 
     def _current_rating_config(self) -> RatingConfig:
         """未注入读取器时按 priority 派生, 与引入综合评分之前的取值一致."""
@@ -798,11 +1004,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata.updated_at = now
             session.add(metadata)
             for chunk in chunks(list(media_file_ids)):
-                await session.exec(
-                    sqla_delete(MediaFile).where(
-                        col(MediaFile.id).in_(chunk), col(MediaFile.metadata_id) == metadata_id
+                gone = (
+                    await session.exec(
+                        sqla_delete(MediaFile)
+                        .where(col(MediaFile.id).in_(chunk), col(MediaFile.metadata_id) == metadata_id)
+                        .returning(col(MediaFile.id))
                     )
-                )
+                ).all()
+                # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
+                if deleted_ids := [row[0] for row in gone]:
+                    await session.exec(
+                        sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(deleted_ids))
+                    )
             await session.commit()
             await session.refresh(metadata)
             return metadata

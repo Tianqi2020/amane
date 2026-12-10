@@ -1,7 +1,7 @@
 from .args import build_args
 from .binary import ensure_binary, get_binary_path, get_tool_dir, is_binary_available
 from .run import SrResult, run_SR
-from .tool import PresetMeta, SrPreset, SrTool, get_download_url, get_preset_meta, get_tool_meta
+from .tool import PresetMeta, SrPreset, SrTool, get_download_url, get_preset_meta, get_tool_meta, run_scale
 
 __all__ = [
     "PresetMeta",
@@ -17,4 +17,5 @@ __all__ = [
     "get_tool_meta",
     "is_binary_available",
     "run_SR",
+    "run_scale",
 ]

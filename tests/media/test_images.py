@@ -672,3 +672,17 @@ class TestCoverWatermarks:
         )
         assert changed is False
         assert dest.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [
+        pytest.param((900, 900), False, id="短边不小于阈值"),
+        pytest.param((1100, 790), True, id="短边略小于阈值"),
+        pytest.param((1100, 700), True, id="短边小于阈值"),
+        pytest.param((1300, 500), False, id="最长边超限"),
+    ],
+)
+def test_needs_upscale_min_short_side(size: tuple[int, int], expected: bool) -> None:
+    got = needs_upscale(size, 1000, max_dim_threshold=1200, max_bytes_threshold=2**21, min_short_side=800)
+    assert got is expected

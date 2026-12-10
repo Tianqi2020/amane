@@ -1,20 +1,41 @@
-import { Alert, Anchor, Button, Group, Loader, Stack, Table, Text, Title } from "@mantine/core";
+import {
+  Alert,
+  Anchor,
+  Button,
+  Group,
+  Loader,
+  Stack,
+  Table,
+  Tabs,
+  Text,
+  Title,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconCheck, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { z } from "zod";
 import {
   listSeriesCatalogsOptions,
-  listSeriesCatalogsQueryKey,
   markSeriesWorksSeenMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesCatalogItem, SeriesCatalogSeries } from "@/client/types.gen";
+import { SeriesAlertsTab } from "@/components/series/series-alerts-tab";
 import { SeriesCounts } from "@/components/series/series-counts";
+import { invalidateSeriesQueries } from "@/components/series/series-queries";
+import { SeriesSubscriptionsTab } from "@/components/series/series-subscriptions-tab";
 import { extractErrorMessage } from "@/lib/api-error";
 
-export const Route = createFileRoute("/series-gaps")({ component: SeriesGapsPage });
+const seriesGapsSearchSchema = z.object({
+  tab: z.enum(["overview", "subscriptions", "new"]).optional(),
+});
+
+export const Route = createFileRoute("/series-gaps")({
+  validateSearch: seriesGapsSearchSchema,
+  component: SeriesGapsPage,
+});
 
 function SeriesLink({ series }: { series: SeriesCatalogSeries }) {
   return (
@@ -31,6 +52,45 @@ function SeriesLink({ series }: { series: SeriesCatalogSeries }) {
 }
 
 function SeriesGapsPage() {
+  const { t } = useTranslation("seriesGaps");
+  const { tab = "overview" } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  return (
+    <Stack gap="md">
+      <Stack gap={2}>
+        <Title order={2}>{t("title")}</Title>
+        <Text size="sm" c="dimmed">
+          {t("description")}
+        </Text>
+      </Stack>
+      <Tabs
+        value={tab}
+        onChange={(value) =>
+          void navigate({
+            search: { tab: value === "subscriptions" || value === "new" ? value : undefined },
+          })
+        }
+      >
+        <Tabs.List>
+          <Tabs.Tab value="overview">{t("tabs.overview")}</Tabs.Tab>
+          <Tabs.Tab value="subscriptions">{t("tabs.subscriptions")}</Tabs.Tab>
+          <Tabs.Tab value="new">{t("tabs.new")}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="overview" pt="md">
+          <OverviewTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="subscriptions" pt="md">
+          <SeriesSubscriptionsTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="new" pt="md">
+          <SeriesAlertsTab />
+        </Tabs.Panel>
+      </Tabs>
+    </Stack>
+  );
+}
+
+function OverviewTab() {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery(listSeriesCatalogsOptions());
@@ -50,8 +110,7 @@ function SeriesGapsPage() {
   const markSeen = useMutation({
     ...markSeriesWorksSeenMutation(),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: listSeriesCatalogsQueryKey() });
-      void queryClient.invalidateQueries({ queryKey: [{ _id: "getSeriesCatalogBySeries" }] });
+      invalidateSeriesQueries(queryClient);
       notifications.show({ message: t("markSeenDone"), color: "teal" });
     },
     onError,
@@ -71,13 +130,7 @@ function SeriesGapsPage() {
 
   return (
     <Stack gap="md">
-      <Group justify="space-between" align="flex-start" wrap="wrap">
-        <Stack gap={2}>
-          <Title order={2}>{t("title")}</Title>
-          <Text size="sm" c="dimmed">
-            {t("description")}
-          </Text>
-        </Stack>
+      <Group justify="flex-end">
         <Button
           leftSection={<IconRefresh size={16} />}
           loading={refreshAll.isPending}

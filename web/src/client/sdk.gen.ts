@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { BatchActorGenderData, BatchActorGenderErrors, BatchActorGenderResponses, BatchActorsData, BatchActorsErrors, BatchActorsResponses, BatchActorUserTagsData, BatchActorUserTagsErrors, BatchActorUserTagsResponses, BatchDeleteFacetRulesData, BatchDeleteFacetRulesErrors, BatchDeleteFacetRulesResponses, BatchDeleteMediaData, BatchDeleteMediaErrors, BatchDeleteMediaResponses, BatchFacetsData, BatchFacetsErrors, BatchFacetsResponses, BatchFeedItemsData, BatchFeedItemsErrors, BatchFeedItemsResponses, BatchMetadataData, BatchMetadataErrors, BatchMetadataResponses, BatchMetadataUserTagsData, BatchMetadataUserTagsErrors, BatchMetadataUserTagsResponses, BatchRestoreNfoData, BatchRestoreNfoErrors, BatchRestoreNfoResponses, BatchSavedQueriesData, BatchSavedQueriesErrors, BatchSavedQueriesResponses, BatchScrapeMetadataData, BatchScrapeMetadataErrors, BatchScrapeMetadataResponses, BatchSetStereoFormatData, BatchSetStereoFormatErrors, BatchSetStereoFormatResponses, BatchSubmitTasksData, BatchSubmitTasksErrors, BatchSubmitTasksResponses, BatchTasksData, BatchTasksErrors, BatchTasksResponses, BatchUpdateFileMarksData, BatchUpdateFileMarksErrors, BatchUpdateFileMarksResponses, BatchUpdateNfoRatingData, BatchUpdateNfoRatingErrors, BatchUpdateNfoRatingResponses, BrowserBackendsData, BrowserBackendsResponses, CallToolData, CallToolErrors, CallToolResponses, CancelAguiTurnData, CancelAguiTurnErrors, CancelAguiTurnResponses, CheckConnectivityData, CheckConnectivityErrors, CheckConnectivityResponses, ClearActorPersonData, ClearActorPersonErrors, ClearActorPersonResponses, ClearDataUsageItemsData, ClearDataUsageItemsErrors, ClearDataUsageItemsResponses, ClearTestModeResiduesData, ClearTestModeResiduesResponses, ClouddriveNotifyData, ClouddriveNotifyErrors, ClouddriveNotifyResponses, CommitTestModeData, CommitTestModeResponses, CreateAgentSessionData, CreateAgentSessionErrors, CreateAgentSessionResponses, CreateCommentData, CreateCommentErrors, CreateCommentResponses, CreateFeedData, CreateFeedErrors, CreateFeedResponses, CreateLibraryData, CreateLibraryErrors, CreateLibraryResponses, CreateSavedQueryData, CreateSavedQueryErrors, CreateSavedQueryResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateUserTagsData, CreateUserTagsErrors, CreateUserTagsResponses, CropActorAvatarData, CropActorAvatarErrors, CropActorAvatarResponses, CropPosterFromThumbData, CropPosterFromThumbErrors, CropPosterFromThumbResponses, DecideTaskResumeData, DecideTaskResumeErrors, DecideTaskResumeResponses, DeleteAgentSessionData, DeleteAgentSessionErrors, DeleteAgentSessionResponses, DeleteCommentData, DeleteCommentErrors, DeleteCommentResponses, DeleteFeedData, DeleteFeedErrors, DeleteFeedResponses, DeleteLibraryData, DeleteLibraryErrors, DeleteLibraryResponses, DeleteMediaData, DeleteMediaErrors, DeleteMediaResponses, DeleteMetadataData, DeleteMetadataErrors, DeleteMetadataResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, DesktopInfoData, DesktopInfoResponses, DiscardMetadataData, DiscardMetadataErrors, DiscardMetadataResponses, ExpandCleanupSelectionData, ExpandCleanupSelectionErrors, ExpandCleanupSelectionResponses, FollowAgentEventsData, FollowAgentEventsErrors, FollowAgentEventsResponses, GenerateAgentSessionTitleData, GenerateAgentSessionTitleErrors, GenerateAgentSessionTitleResponses, GetActorData, GetActorErrors, GetActorResponses, GetAgentGuideData, GetAgentGuideResponses, GetAgentTraceData, GetAgentTraceErrors, GetAgentTraceResponses, GetCleanupInventoryData, GetCleanupInventoryErrors, GetCleanupInventoryNodesData, GetCleanupInventoryNodesErrors, GetCleanupInventoryNodesResponses, GetCleanupInventoryResponses, GetCleanupTrashData, GetCleanupTrashErrors, GetCleanupTrashResponses, GetConfigData, GetConfigResponses, GetConfigSchemaData, GetConfigSchemaResponses, GetDataUsageData, GetDataUsageErrors, GetDataUsageResponses, GetDbSchemaData, GetDbSchemaResponses, GetDiscardArchivesData, GetDiscardArchivesErrors, GetDiscardArchivesResponses, GetFacetData, GetFacetErrors, GetFacetResponses, GetFeedData, GetFeedErrors, GetFeedResponses, GetImageTrashData, GetImageTrashErrors, GetImageTrashResponses, GetLibraryData, GetLibraryErrors, GetLibraryResponses, GetMediaData, GetMediaErrors, GetMediaResponses, GetMetadataData, GetMetadataErrors, GetMetadataResponses, GetMetadataSchemaData, GetMetadataSchemaResponses, GetPathTemplateSchemaData, GetPathTemplateSchemaResponses, GetPluginData, GetPluginErrors, GetPluginResponses, GetReleaseData, GetReleaseResponses, GetSavedQueryData, GetSavedQueryErrors, GetSavedQueryResponses, GetSavedQueryResultData, GetSavedQueryResultErrors, GetSavedQueryResultResponses, GetScheduleData, GetScheduleErrors, GetScheduleResponses, GetScheduleSchemaData, GetScheduleSchemaResponses, GetSeriesCatalogBySeriesData, GetSeriesCatalogBySeriesErrors, GetSeriesCatalogBySeriesResponses, GetTaskChildrenData, GetTaskChildrenErrors, GetTaskChildrenResponses, GetTaskData, GetTaskErrors, GetTaskLogData, GetTaskLogErrors, GetTaskLogResponses, GetTaskRecordData, GetTaskRecordErrors, GetTaskRecordResponses, GetTaskResponses, GetTaskResumeData, GetTaskResumeResponses, GetTaskSchemaData, GetTaskSchemaResponses, GetTaskWorkerData, GetTaskWorkerResponses, GetTestModeData, GetTestModeResponses, GetToolCatalogData, GetToolCatalogResponses, GetToolDetailData, GetToolDetailErrors, GetToolDetailResponses, HealthCheckData, HealthCheckResponses, InstallPluginData, InstallPluginErrors, InstallPluginResponses, ListActorsData, ListActorsErrors, ListActorsResponses, ListAgentSessionsData, ListAgentSessionsResponses, ListAllFeedItemsData, ListAllFeedItemsErrors, ListAllFeedItemsResponses, ListDuplicateReviewsData, ListDuplicateReviewsErrors, ListDuplicateReviewsResponses, ListFacetRulesData, ListFacetRulesErrors, ListFacetRulesResponses, ListFacetsData, ListFacetsErrors, ListFacetsResponses, ListFeedItemsData, ListFeedItemsErrors, ListFeedItemsResponses, ListFeedsData, ListFeedsResponses, ListFilesData, ListFilesErrors, ListFilesResponses, ListIdentityReviewsData, ListIdentityReviewsErrors, ListIdentityReviewsResponses, ListLibrariesData, ListLibrariesResponses, ListMediaData, ListMediaErrors, ListMediaResponses, ListMetadataData, ListMetadataErrors, ListMetadataResponses, ListNfoReviewsData, ListNfoReviewsErrors, ListNfoReviewsResponses, ListPlaybackSourcesData, ListPlaybackSourcesResponses, ListPlaybackStreamsData, ListPlaybackStreamsErrors, ListPlaybackStreamsResponses, ListPluginsData, ListPluginsResponses, ListSavedQueriesData, ListSavedQueriesErrors, ListSavedQueriesResponses, ListSchedulesData, ListSchedulesResponses, ListSeriesCatalogsData, ListSeriesCatalogsResponses, ListSeriesFolderReviewsData, ListSeriesFolderReviewsErrors, ListSeriesFolderReviewsResponses, ListTasksData, ListTasksErrors, ListTasksResponses, MarkSeriesWorksSeenData, MarkSeriesWorksSeenErrors, MarkSeriesWorksSeenResponses, MergeFacetsData, MergeFacetsErrors, MergeFacetsResponses, MergeMetadataData, MergeMetadataEntriesData, MergeMetadataEntriesErrors, MergeMetadataEntriesResponses, MergeMetadataErrors, MergeMetadataResponses, PauseTaskWorkerData, PauseTaskWorkerResponses, PlayMetadataData, PlayMetadataErrors, PlayMetadataHlsPartData, PlayMetadataHlsPartErrors, PlayMetadataHlsPartResponses, PlayMetadataPlaylistData, PlayMetadataPlaylistErrors, PlayMetadataPlaylistResponses, PlayMetadataResponses, PlayMetadataSubtitleData, PlayMetadataSubtitleErrors, PlayMetadataSubtitleResponses, PlayStreamData, PlayStreamErrors, PlayStreamHlsPartData, PlayStreamHlsPartErrors, PlayStreamHlsPartResponses, PlayStreamPlaylistData, PlayStreamPlaylistErrors, PlayStreamPlaylistResponses, PlayStreamResponses, PlayStreamSubtitleData, PlayStreamSubtitleErrors, PlayStreamSubtitleResponses, PollFeedData, PollFeedErrors, PollFeedResponses, ProxyImageData, ProxyImageErrors, ProxyImageResponses, ReleaseSemanticData, ReleaseSemanticResponses, ReloadPluginsData, ReloadPluginsResponses, RenameFacetData, RenameFacetErrors, RenameFacetResponses, ResolveDuplicateReviewData, ResolveDuplicateReviewErrors, ResolveDuplicateReviewResponses, ResolveIdentityReviewData, ResolveIdentityReviewErrors, ResolveIdentityReviewResponses, ResolveNfoReviewData, ResolveNfoReviewErrors, ResolveNfoReviewResponses, ResolveSeriesFolderReviewData, ResolveSeriesFolderReviewErrors, ResolveSeriesFolderReviewResponses, RestartServerData, RestartServerResponses, RestoreDiscardData, RestoreDiscardErrors, RestoreDiscardResponses, RestoreImageTrashData, RestoreImageTrashErrors, RestoreImageTrashResponses, ResumeTaskWorkerData, ResumeTaskWorkerResponses, RunAgentAguiData, RunAgentAguiErrors, RunAgentAguiResponses, ScrapeActorData, ScrapeActorErrors, ScrapeActorResponses, SemanticDiagnosticsData, SemanticDiagnosticsResponses, SemanticStatusData, SemanticStatusResponses, ServeResourceData, ServeResourceErrors, ServeResourceResponses, SetActorLocksData, SetActorLocksErrors, SetActorLocksResponses, SetMetadataLocksData, SetMetadataLocksErrors, SetMetadataLocksResponses, SubmitTaskData, SubmitTaskErrors, SubmitTaskResponses, TriggerScheduleData, TriggerScheduleErrors, TriggerScheduleResponses, UndoTestModeData, UndoTestModeResponses, UninstallPluginData, UninstallPluginErrors, UninstallPluginResponses, UpdateActorData, UpdateActorErrors, UpdateActorResponses, UpdateAgentSessionData, UpdateAgentSessionErrors, UpdateAgentSessionResponses, UpdateCommentData, UpdateCommentErrors, UpdateCommentResponses, UpdateConfigData, UpdateConfigErrors, UpdateConfigResponses, UpdateFeedData, UpdateFeedErrors, UpdateFeedResponses, UpdateLibraryData, UpdateLibraryErrors, UpdateLibraryResponses, UpdateMediaData, UpdateMediaErrors, UpdateMediaResponses, UpdateMetadataData, UpdateMetadataErrors, UpdateMetadataResponses, UpdatePluginData, UpdatePluginErrors, UpdatePluginResponses, UpdateSavedQueryData, UpdateSavedQueryErrors, UpdateSavedQueryResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses } from './types.gen';
+import type { BatchActorGenderData, BatchActorGenderErrors, BatchActorGenderResponses, BatchActorsData, BatchActorsErrors, BatchActorsResponses, BatchActorUserTagsData, BatchActorUserTagsErrors, BatchActorUserTagsResponses, BatchDeleteFacetRulesData, BatchDeleteFacetRulesErrors, BatchDeleteFacetRulesResponses, BatchDeleteMediaData, BatchDeleteMediaErrors, BatchDeleteMediaResponses, BatchFacetsData, BatchFacetsErrors, BatchFacetsResponses, BatchFeedItemsData, BatchFeedItemsErrors, BatchFeedItemsResponses, BatchMetadataData, BatchMetadataErrors, BatchMetadataResponses, BatchMetadataUserTagsData, BatchMetadataUserTagsErrors, BatchMetadataUserTagsResponses, BatchRestoreNfoData, BatchRestoreNfoErrors, BatchRestoreNfoResponses, BatchSavedQueriesData, BatchSavedQueriesErrors, BatchSavedQueriesResponses, BatchScrapeMetadataData, BatchScrapeMetadataErrors, BatchScrapeMetadataResponses, BatchSetStereoFormatData, BatchSetStereoFormatErrors, BatchSetStereoFormatResponses, BatchSubmitTasksData, BatchSubmitTasksErrors, BatchSubmitTasksResponses, BatchTasksData, BatchTasksErrors, BatchTasksResponses, BatchUpdateFileMarksData, BatchUpdateFileMarksErrors, BatchUpdateFileMarksResponses, BatchUpdateNfoRatingData, BatchUpdateNfoRatingErrors, BatchUpdateNfoRatingResponses, BrowserBackendsData, BrowserBackendsResponses, CallToolData, CallToolErrors, CallToolResponses, CancelAguiTurnData, CancelAguiTurnErrors, CancelAguiTurnResponses, CancelNfoRetryData, CancelNfoRetryResponses, CheckConnectivityData, CheckConnectivityErrors, CheckConnectivityResponses, CleanupOrphansData, CleanupOrphansErrors, CleanupOrphansResponses, ClearActorPersonData, ClearActorPersonErrors, ClearActorPersonResponses, ClearDataUsageItemsData, ClearDataUsageItemsErrors, ClearDataUsageItemsResponses, ClearTaskGroupsData, ClearTaskGroupsErrors, ClearTaskGroupsResponses, ClearTestModeResiduesData, ClearTestModeResiduesResponses, ClouddriveNotifyData, ClouddriveNotifyErrors, ClouddriveNotifyResponses, CommitTestModeData, CommitTestModeResponses, CountSeriesAlertsData, CountSeriesAlertsResponses, CreateAgentSessionData, CreateAgentSessionErrors, CreateAgentSessionResponses, CreateCommentData, CreateCommentErrors, CreateCommentResponses, CreateFeedData, CreateFeedErrors, CreateFeedResponses, CreateLibraryData, CreateLibraryErrors, CreateLibraryResponses, CreateSavedQueryData, CreateSavedQueryErrors, CreateSavedQueryResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateUserTagsData, CreateUserTagsErrors, CreateUserTagsResponses, CropActorAvatarData, CropActorAvatarErrors, CropActorAvatarResponses, CropPosterFromThumbData, CropPosterFromThumbErrors, CropPosterFromThumbResponses, DecideTaskResumeData, DecideTaskResumeErrors, DecideTaskResumeResponses, DeleteAgentSessionData, DeleteAgentSessionErrors, DeleteAgentSessionResponses, DeleteCommentData, DeleteCommentErrors, DeleteCommentResponses, DeleteFeedData, DeleteFeedErrors, DeleteFeedResponses, DeleteLibraryData, DeleteLibraryErrors, DeleteLibraryResponses, DeleteMediaData, DeleteMediaErrors, DeleteMediaResponses, DeleteMetadataData, DeleteMetadataErrors, DeleteMetadataResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, DesktopInfoData, DesktopInfoResponses, DiscardMetadataBatchData, DiscardMetadataBatchErrors, DiscardMetadataBatchResponses, DiscardMetadataData, DiscardMetadataErrors, DiscardMetadataResponses, ExpandCleanupSelectionData, ExpandCleanupSelectionErrors, ExpandCleanupSelectionResponses, FollowAgentEventsData, FollowAgentEventsErrors, FollowAgentEventsResponses, GenerateAgentSessionTitleData, GenerateAgentSessionTitleErrors, GenerateAgentSessionTitleResponses, GetActorData, GetActorErrors, GetActorResponses, GetAgentGuideData, GetAgentGuideResponses, GetAgentTraceData, GetAgentTraceErrors, GetAgentTraceResponses, GetCleanupInventoryData, GetCleanupInventoryErrors, GetCleanupInventoryNodesData, GetCleanupInventoryNodesErrors, GetCleanupInventoryNodesResponses, GetCleanupInventoryResponses, GetCleanupTrashData, GetCleanupTrashErrors, GetCleanupTrashResponses, GetCompletenessStatsData, GetCompletenessStatsResponses, GetConfigData, GetConfigResponses, GetConfigSchemaData, GetConfigSchemaResponses, GetDataUsageData, GetDataUsageErrors, GetDataUsageResponses, GetDbSchemaData, GetDbSchemaResponses, GetDiscardArchivesData, GetDiscardArchivesErrors, GetDiscardArchivesResponses, GetFacetData, GetFacetDedupReviewSourcesData, GetFacetDedupReviewSourcesErrors, GetFacetDedupReviewSourcesResponses, GetFacetErrors, GetFacetResponses, GetFeedData, GetFeedErrors, GetFeedResponses, GetImageTrashData, GetImageTrashErrors, GetImageTrashResponses, GetLibraryData, GetLibraryErrors, GetLibraryResponses, GetMediaData, GetMediaErrors, GetMediaResponses, GetMetadataData, GetMetadataErrors, GetMetadataResponses, GetMetadataSchemaData, GetMetadataSchemaResponses, GetPathTemplateSchemaData, GetPathTemplateSchemaResponses, GetPluginData, GetPluginErrors, GetPluginResponses, GetReleaseData, GetReleaseResponses, GetSavedQueryData, GetSavedQueryErrors, GetSavedQueryResponses, GetSavedQueryResultData, GetSavedQueryResultErrors, GetSavedQueryResultResponses, GetScheduleData, GetScheduleErrors, GetScheduleResponses, GetScheduleSchemaData, GetScheduleSchemaResponses, GetSeriesCatalogBySeriesData, GetSeriesCatalogBySeriesErrors, GetSeriesCatalogBySeriesResponses, GetSrPendingData, GetSrPendingErrors, GetSrPendingResponses, GetTaskChildrenData, GetTaskChildrenErrors, GetTaskChildrenResponses, GetTaskData, GetTaskErrors, GetTaskGroupData, GetTaskGroupErrors, GetTaskGroupResponses, GetTaskLogData, GetTaskLogErrors, GetTaskLogResponses, GetTaskOverviewData, GetTaskOverviewResponses, GetTaskRecordData, GetTaskRecordErrors, GetTaskRecordResponses, GetTaskResponses, GetTaskResumeData, GetTaskResumeResponses, GetTaskSchemaData, GetTaskSchemaResponses, GetTaskWorkerData, GetTaskWorkerResponses, GetTestModeData, GetTestModeResponses, GetToolCatalogData, GetToolCatalogResponses, GetToolDetailData, GetToolDetailErrors, GetToolDetailResponses, HealthCheckData, HealthCheckResponses, HoldTaskTypesData, HoldTaskTypesErrors, HoldTaskTypesResponses, ImportSiteCookiesData, ImportSiteCookiesErrors, ImportSiteCookiesResponses, InstallPluginData, InstallPluginErrors, InstallPluginResponses, ListActorsData, ListActorsErrors, ListActorsResponses, ListAgentSessionsData, ListAgentSessionsResponses, ListAllFeedItemsData, ListAllFeedItemsErrors, ListAllFeedItemsResponses, ListCookiesData, ListCookiesErrors, ListCookiesResponses, ListDuplicateReviewsData, ListDuplicateReviewsErrors, ListDuplicateReviewsResponses, ListFacetDedupReviewsData, ListFacetDedupReviewsErrors, ListFacetDedupReviewsResponses, ListFacetRulesData, ListFacetRulesErrors, ListFacetRulesResponses, ListFacetsData, ListFacetsErrors, ListFacetsResponses, ListFeedItemsData, ListFeedItemsErrors, ListFeedItemsResponses, ListFeedsData, ListFeedsResponses, ListFilesData, ListFilesErrors, ListFilesResponses, ListGenreReviewsData, ListGenreReviewsResponses, ListGenresData, ListGenresResponses, ListIdentityReviewsData, ListIdentityReviewsErrors, ListIdentityReviewsResponses, ListLibrariesData, ListLibrariesResponses, ListMediaData, ListMediaErrors, ListMediaResponses, ListMetadataData, ListMetadataErrors, ListMetadataResponses, ListNfoReviewsData, ListNfoReviewsErrors, ListNfoReviewsResponses, ListPlaybackSourcesData, ListPlaybackSourcesResponses, ListPlaybackStreamsData, ListPlaybackStreamsErrors, ListPlaybackStreamsResponses, ListPluginsData, ListPluginsResponses, ListSavedQueriesData, ListSavedQueriesErrors, ListSavedQueriesResponses, ListSchedulesData, ListSchedulesResponses, ListSeriesAlertsData, ListSeriesAlertsErrors, ListSeriesAlertsResponses, ListSeriesCatalogsData, ListSeriesCatalogsResponses, ListSeriesFolderReviewsData, ListSeriesFolderReviewsErrors, ListSeriesFolderReviewsResponses, ListTagTranslationsData, ListTagTranslationsErrors, ListTagTranslationsResponses, ListTaskGroupsData, ListTaskGroupsErrors, ListTaskGroupsResponses, ListTaskGroupTasksData, ListTaskGroupTasksErrors, ListTaskGroupTasksResponses, ListTasksData, ListTasksErrors, ListTasksResponses, MarkSeriesWorksSeenData, MarkSeriesWorksSeenErrors, MarkSeriesWorksSeenResponses, MergeFacetDedupReviewData, MergeFacetDedupReviewErrors, MergeFacetDedupReviewResponses, MergeFacetsData, MergeFacetsErrors, MergeFacetsResponses, MergeMetadataData, MergeMetadataEntriesData, MergeMetadataEntriesErrors, MergeMetadataEntriesResponses, MergeMetadataErrors, MergeMetadataResponses, NfoRetryStatusData, NfoRetryStatusResponses, PauseTaskWorkerData, PauseTaskWorkerResponses, PlayMetadataData, PlayMetadataErrors, PlayMetadataHlsPartData, PlayMetadataHlsPartErrors, PlayMetadataHlsPartResponses, PlayMetadataPlaylistData, PlayMetadataPlaylistErrors, PlayMetadataPlaylistResponses, PlayMetadataResponses, PlayMetadataSubtitleData, PlayMetadataSubtitleErrors, PlayMetadataSubtitleResponses, PlayStreamData, PlayStreamErrors, PlayStreamHlsPartData, PlayStreamHlsPartErrors, PlayStreamHlsPartResponses, PlayStreamPlaylistData, PlayStreamPlaylistErrors, PlayStreamPlaylistResponses, PlayStreamResponses, PlayStreamSubtitleData, PlayStreamSubtitleErrors, PlayStreamSubtitleResponses, PollFeedData, PollFeedErrors, PollFeedResponses, ProvenanceSummaryData, ProvenanceSummaryResponses, ProxyImageData, ProxyImageErrors, ProxyImageResponses, ReadjudicateNfoReviewsData, ReadjudicateNfoReviewsErrors, ReadjudicateNfoReviewsResponses, RedoProvenanceStageData, RedoProvenanceStageErrors, RedoProvenanceStageResponses, RejectFacetDedupReviewData, RejectFacetDedupReviewErrors, RejectFacetDedupReviewResponses, ReleaseSemanticData, ReleaseSemanticResponses, ReleaseTaskTypesData, ReleaseTaskTypesErrors, ReleaseTaskTypesResponses, ReloadPluginsData, ReloadPluginsResponses, RenameFacetData, RenameFacetErrors, RenameFacetResponses, ResetGenreNameData, ResetGenreNameErrors, ResetGenreNameResponses, ResolveDuplicateReviewData, ResolveDuplicateReviewErrors, ResolveDuplicateReviewResponses, ResolveIdentityReviewData, ResolveIdentityReviewErrors, ResolveIdentityReviewResponses, ResolveNfoReviewData, ResolveNfoReviewErrors, ResolveNfoReviewResponses, ResolveSeriesFolderReviewData, ResolveSeriesFolderReviewErrors, ResolveSeriesFolderReviewResponses, RestartServerData, RestartServerResponses, RestoreDiscardBatchData, RestoreDiscardBatchErrors, RestoreDiscardBatchResponses, RestoreDiscardData, RestoreDiscardErrors, RestoreDiscardResponses, RestoreImageTrashData, RestoreImageTrashErrors, RestoreImageTrashResponses, ResumeTaskWorkerData, ResumeTaskWorkerResponses, RetranslateUntranslatedData, RetranslateUntranslatedErrors, RetranslateUntranslatedResponses, RetryNfoReviewsData, RetryNfoReviewsErrors, RetryNfoReviewsResponses, RunAgentAguiData, RunAgentAguiErrors, RunAgentAguiResponses, ScrapeActorData, ScrapeActorErrors, ScrapeActorResponses, SemanticDiagnosticsData, SemanticDiagnosticsResponses, SemanticStatusData, SemanticStatusResponses, ServeResourceData, ServeResourceErrors, ServeResourceResponses, SetActorLocksData, SetActorLocksErrors, SetActorLocksResponses, SetGenreMappingData, SetGenreMappingErrors, SetGenreMappingResponses, SetGenreNameData, SetGenreNameErrors, SetGenreNameResponses, SetMetadataLocksData, SetMetadataLocksErrors, SetMetadataLocksResponses, SetSeriesCatalogsSubscriptionData, SetSeriesCatalogsSubscriptionErrors, SetSeriesCatalogsSubscriptionResponses, SetSeriesSubscriptionData, SetSeriesSubscriptionErrors, SetSeriesSubscriptionResponses, StaleProvenanceData, StaleProvenanceErrors, StaleProvenanceResponses, SubmitTaskData, SubmitTaskErrors, SubmitTaskResponses, TestSiteLoginData, TestSiteLoginErrors, TestSiteLoginResponses, TriggerScheduleData, TriggerScheduleErrors, TriggerScheduleResponses, UndoFacetDedupReviewData, UndoFacetDedupReviewErrors, UndoFacetDedupReviewResponses, UndoTestModeData, UndoTestModeResponses, UninstallPluginData, UninstallPluginErrors, UninstallPluginResponses, UpdateActorData, UpdateActorErrors, UpdateActorResponses, UpdateAgentSessionData, UpdateAgentSessionErrors, UpdateAgentSessionResponses, UpdateCommentData, UpdateCommentErrors, UpdateCommentResponses, UpdateConfigData, UpdateConfigErrors, UpdateConfigResponses, UpdateFeedData, UpdateFeedErrors, UpdateFeedResponses, UpdateLibraryData, UpdateLibraryErrors, UpdateLibraryResponses, UpdateMediaData, UpdateMediaErrors, UpdateMediaResponses, UpdateMetadataData, UpdateMetadataErrors, UpdateMetadataResponses, UpdatePluginData, UpdatePluginErrors, UpdatePluginResponses, UpdateSavedQueryData, UpdateSavedQueryErrors, UpdateSavedQueryResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses, UpdateTagTranslationData, UpdateTagTranslationErrors, UpdateTagTranslationResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -35,8 +35,6 @@ export const getConfig = <ThrowOnError extends boolean = false>(options?: Option
 
 /**
  * Update Config
- *
- * 先用当前会话的插件目录校验新路由和插件配置, 再持久化.
  */
 export const updateConfig = <ThrowOnError extends boolean = false>(options: Options<UpdateConfigData, ThrowOnError>): RequestResult<UpdateConfigResponses, UpdateConfigErrors, ThrowOnError> => (options.client ?? client).patch<UpdateConfigResponses, UpdateConfigErrors, ThrowOnError>({
     url: '/api/config',
@@ -51,6 +49,30 @@ export const updateConfig = <ThrowOnError extends boolean = false>(options: Opti
  * Get Config Schema
  */
 export const getConfigSchema = <ThrowOnError extends boolean = false>(options?: Options<GetConfigSchemaData, ThrowOnError>): RequestResult<GetConfigSchemaResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetConfigSchemaResponses, unknown, ThrowOnError>({ url: '/api/config/schema', ...options });
+
+/**
+ * List Cookies
+ */
+export const listCookies = <ThrowOnError extends boolean = false>(options: Options<ListCookiesData, ThrowOnError>): RequestResult<ListCookiesResponses, ListCookiesErrors, ThrowOnError> => (options.client ?? client).get<ListCookiesResponses, ListCookiesErrors, ThrowOnError>({ url: '/api/config/sites/{site}/cookies', ...options });
+
+/**
+ * Import Site Cookies
+ */
+export const importSiteCookies = <ThrowOnError extends boolean = false>(options: Options<ImportSiteCookiesData, ThrowOnError>): RequestResult<ImportSiteCookiesResponses, ImportSiteCookiesErrors, ThrowOnError> => (options.client ?? client).post<ImportSiteCookiesResponses, ImportSiteCookiesErrors, ThrowOnError>({
+    url: '/api/config/sites/{site}/cookies/import',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Test Site Login
+ *
+ * 用该站当前的请求栈取一个登录后才不同的页面. 结论只有三种: 已登录 / 未登录 / 无法判断 (``state`` 为 ``unknown``).
+ */
+export const testSiteLogin = <ThrowOnError extends boolean = false>(options: Options<TestSiteLoginData, ThrowOnError>): RequestResult<TestSiteLoginResponses, TestSiteLoginErrors, ThrowOnError> => (options.client ?? client).post<TestSiteLoginResponses, TestSiteLoginErrors, ThrowOnError>({ url: '/api/config/sites/{site}/cookies/test', ...options });
 
 /**
  * Get Cleanup Inventory
@@ -145,6 +167,24 @@ export const clearDataUsageItems = <ThrowOnError extends boolean = false>(option
 export const listFiles = <ThrowOnError extends boolean = false>(options: Options<ListFilesData, ThrowOnError>): RequestResult<ListFilesResponses, ListFilesErrors, ThrowOnError> => (options.client ?? client).get<ListFilesResponses, ListFilesErrors, ThrowOnError>({ url: '/api/files', ...options });
 
 /**
+ * Cleanup Orphans
+ *
+ * 找出没有任何影片引用、且用户没动过的分类实体; ``dry_run=false`` 才删除.
+ *
+ * 判定依据见 ``db/repos/orphans.py::scan_orphans``. 删除不可撤回: 删除前先用 SQLite 在线备份把数据库复制到数据目录下的
+ * ``backups/`` (文件名 ``amane.db.pre-migrate-orphans-<时间戳>.bak``, 保留最近 5 份), 备份失败就不删.
+ * 队列里有任何排队或运行中的任务时 409, 等队列空了再执行 (dry_run 不受限).
+ */
+export const cleanupOrphans = <ThrowOnError extends boolean = false>(options?: Options<CleanupOrphansData, ThrowOnError>): RequestResult<CleanupOrphansResponses, CleanupOrphansErrors, ThrowOnError> => (options?.client ?? client).post<CleanupOrphansResponses, CleanupOrphansErrors, ThrowOnError>({
+    url: '/api/maintenance/orphans',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options?.headers
+    }
+});
+
+/**
  * List Media
  */
 export const listMedia = <ThrowOnError extends boolean = false>(options?: Options<ListMediaData, ThrowOnError>): RequestResult<ListMediaResponses, ListMediaErrors, ThrowOnError> => (options?.client ?? client).get<ListMediaResponses, ListMediaErrors, ThrowOnError>({ url: '/api/media', ...options });
@@ -152,7 +192,7 @@ export const listMedia = <ThrowOnError extends boolean = false>(options?: Option
 /**
  * Batch Delete Media
  *
- * 批量删除媒体文件记录; 不存在的 id 计入 missing 而不是报错.
+ * 批量删除媒体文件记录; 不存在的 id 计入 missing 而不是报错. 删完重判受影响影片的片长 (副本少了分段).
  */
 export const batchDeleteMedia = <ThrowOnError extends boolean = false>(options: Options<BatchDeleteMediaData, ThrowOnError>): RequestResult<BatchDeleteMediaResponses, BatchDeleteMediaErrors, ThrowOnError> => (options.client ?? client).post<BatchDeleteMediaResponses, BatchDeleteMediaErrors, ThrowOnError>({
     url: '/api/media/batch/delete',
@@ -249,6 +289,13 @@ export const updateMedia = <ThrowOnError extends boolean = false>(options: Optio
  * Get Metadata Schema
  */
 export const getMetadataSchema = <ThrowOnError extends boolean = false>(options?: Options<GetMetadataSchemaData, ThrowOnError>): RequestResult<GetMetadataSchemaResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetMetadataSchemaResponses, unknown, ThrowOnError>({ url: '/api/metadata/schema', ...options });
+
+/**
+ * Get Completeness Stats
+ *
+ * 每个检查项缺多少部; 口径是全库 (不含已弃置), 不随列表筛选变化.
+ */
+export const getCompletenessStats = <ThrowOnError extends boolean = false>(options?: Options<GetCompletenessStatsData, ThrowOnError>): RequestResult<GetCompletenessStatsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetCompletenessStatsResponses, unknown, ThrowOnError>({ url: '/api/metadata/completeness', ...options });
 
 /**
  * List Metadata
@@ -398,9 +445,26 @@ export const discardMetadata = <ThrowOnError extends boolean = false>(options: O
 });
 
 /**
+ * Discard Metadata Batch
+ *
+ * 批量弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.
+ *
+ * 设置不全时整批 409 (与单部一致). 请求里不在预设里的新原因 (只算真正入队的影片) 一次并入预设, 一批最多
+ * ``_DISCARD_BATCH_MAX_NEW_REASONS`` 个, 超出 422.
+ */
+export const discardMetadataBatch = <ThrowOnError extends boolean = false>(options: Options<DiscardMetadataBatchData, ThrowOnError>): RequestResult<DiscardMetadataBatchResponses, DiscardMetadataBatchErrors, ThrowOnError> => (options.client ?? client).post<DiscardMetadataBatchResponses, DiscardMetadataBatchErrors, ThrowOnError>({
+    url: '/api/metadata/discard/batch',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Get Discard Archives
  *
- * 弃置记录里每个压缩包现在是否还在原位置.
+ * 弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失).
  */
 export const getDiscardArchives = <ThrowOnError extends boolean = false>(options: Options<GetDiscardArchivesData, ThrowOnError>): RequestResult<GetDiscardArchivesResponses, GetDiscardArchivesErrors, ThrowOnError> => (options.client ?? client).get<GetDiscardArchivesResponses, GetDiscardArchivesErrors, ThrowOnError>({ url: '/api/metadata/{metadata_id}/discard/archives', ...options });
 
@@ -409,10 +473,27 @@ export const getDiscardArchives = <ThrowOnError extends boolean = false>(options
  *
  * 撤销弃置: 压缩包校验后解压放回原位置并重新登记; 提交 ``DISCARD_RESTORE`` (只经此端点入队).
  *
- * 压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态. 压缩包本身不删.
+ * 压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态; 压缩包仍在原位置时 ``clear_only`` 同样拒绝 (清掉后
+ * 压缩包就没有记录指向了). 压缩包本身不删.
  */
 export const restoreDiscard = <ThrowOnError extends boolean = false>(options: Options<RestoreDiscardData, ThrowOnError>): RequestResult<RestoreDiscardResponses, RestoreDiscardErrors, ThrowOnError> => (options.client ?? client).post<RestoreDiscardResponses, RestoreDiscardErrors, ThrowOnError>({
     url: '/api/metadata/{metadata_id}/discard/restore',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Restore Discard Batch
+ *
+ * 批量撤销弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.
+ *
+ * ``mode`` 决定压缩包缺失时怎么办, 由后端逐部判断, 见 ``DiscardRestoreMode``; ``dry_run`` 只判断不入队.
+ */
+export const restoreDiscardBatch = <ThrowOnError extends boolean = false>(options: Options<RestoreDiscardBatchData, ThrowOnError>): RequestResult<RestoreDiscardBatchResponses, RestoreDiscardBatchErrors, ThrowOnError> => (options.client ?? client).post<RestoreDiscardBatchResponses, RestoreDiscardBatchErrors, ThrowOnError>({
+    url: '/api/metadata/discard/restore/batch',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -434,6 +515,83 @@ export const listNfoReviews = <ThrowOnError extends boolean = false>(options?: O
  */
 export const resolveNfoReview = <ThrowOnError extends boolean = false>(options: Options<ResolveNfoReviewData, ThrowOnError>): RequestResult<ResolveNfoReviewResponses, ResolveNfoReviewErrors, ThrowOnError> => (options.client ?? client).post<ResolveNfoReviewResponses, ResolveNfoReviewErrors, ThrowOnError>({
     url: '/api/nfo-reviews/{review_id}/resolve',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Readjudicate Nfo Reviews
+ *
+ * 把没经过大模型就转了人工的待审条目重新交给大模型裁决.
+ *
+ * 挑出字段审核 / 身份审核里「未启用大模型或请求失败」的待审记录 (判定依据见 ``list_unadjudicated_files``),
+ * 对其关联文件提交带旧 NFO 的刮削 (复用各站快照与译文缓存). 重刮时重新裁决, 字段审核整体替换、身份审核刷新或清除.
+ * 大模型已给出结论 (含把握低) 的与人工处理过的不会被选中.
+ */
+export const readjudicateNfoReviews = <ThrowOnError extends boolean = false>(options: Options<ReadjudicateNfoReviewsData, ThrowOnError>): RequestResult<ReadjudicateNfoReviewsResponses, ReadjudicateNfoReviewsErrors, ThrowOnError> => (options.client ?? client).post<ReadjudicateNfoReviewsResponses, ReadjudicateNfoReviewsErrors, ThrowOnError>({
+    url: '/api/nfo-reviews/readjudicate',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Retry Nfo Reviews
+ *
+ * 把待审条目 (字段冲突与视频身份) 重新交给大模型判定一次, 不重刮.
+ *
+ * 只处理仍待审的条目; 已在重试中的不重复提交. 一部片的字段冲突合成一次请求, 结果按刮削时同一套规则落库
+ * (把握度够才采用并改为大模型判定, 否则仍待审). 身份审核存的差异摘要能重建问题时直接重问; 不能时改为对该文件
+ * 提交带旧 NFO 的刮削. 本次要问的不超过一部片 / 一个文件时同步执行并返回结果; 更多时放后台, 进度见
+ * ``GET /nfo-reviews/retry/status``. 大模型裁决未启用或不可用时返回 409.
+ */
+export const retryNfoReviews = <ThrowOnError extends boolean = false>(options: Options<RetryNfoReviewsData, ThrowOnError>): RequestResult<RetryNfoReviewsResponses, RetryNfoReviewsErrors, ThrowOnError> => (options.client ?? client).post<RetryNfoReviewsResponses, RetryNfoReviewsErrors, ThrowOnError>({
+    url: '/api/nfo-reviews/retry',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Nfo Retry Status
+ *
+ * 后台重试的进度 (按条目计数, 累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id.
+ */
+export const nfoRetryStatus = <ThrowOnError extends boolean = false>(options?: Options<NfoRetryStatusData, ThrowOnError>): RequestResult<NfoRetryStatusResponses, unknown, ThrowOnError> => (options?.client ?? client).get<NfoRetryStatusResponses, unknown, ThrowOnError>({ url: '/api/nfo-reviews/retry/status', ...options });
+
+/**
+ * Cancel Nfo Retry
+ *
+ * 停止后台重试: 已完成的保留, 没做完的不再继续. 没有批量在跑时无操作.
+ */
+export const cancelNfoRetry = <ThrowOnError extends boolean = false>(options?: Options<CancelNfoRetryData, ThrowOnError>): RequestResult<CancelNfoRetryResponses, unknown, ThrowOnError> => (options?.client ?? client).post<CancelNfoRetryResponses, unknown, ThrowOnError>({ url: '/api/nfo-reviews/retry/cancel', ...options });
+
+/**
+ * Provenance Summary
+ */
+export const provenanceSummary = <ThrowOnError extends boolean = false>(options?: Options<ProvenanceSummaryData, ThrowOnError>): RequestResult<ProvenanceSummaryResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ProvenanceSummaryResponses, unknown, ThrowOnError>({ url: '/api/provenance/summary', ...options });
+
+/**
+ * Stale Provenance
+ *
+ * 该步骤记录的指纹与当前不同的影片, 按影片 id 升序.
+ */
+export const staleProvenance = <ThrowOnError extends boolean = false>(options: Options<StaleProvenanceData, ThrowOnError>): RequestResult<StaleProvenanceResponses, StaleProvenanceErrors, ThrowOnError> => (options.client ?? client).get<StaleProvenanceResponses, StaleProvenanceErrors, ThrowOnError>({ url: '/api/provenance/stale', ...options });
+
+/**
+ * Redo Provenance Stage
+ *
+ * 只重做一个步骤: 为选中的影片 (或该步骤设置已过期的全部影片) 派发任务; 步骤与任务的对应见 ``api/support/provenance_redo.py``.
+ */
+export const redoProvenanceStage = <ThrowOnError extends boolean = false>(options: Options<RedoProvenanceStageData, ThrowOnError>): RequestResult<RedoProvenanceStageResponses, RedoProvenanceStageErrors, ThrowOnError> => (options.client ?? client).post<RedoProvenanceStageResponses, RedoProvenanceStageErrors, ThrowOnError>({
+    url: '/api/provenance/redo',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -493,6 +651,59 @@ export const resolveDuplicateReview = <ThrowOnError extends boolean = false>(opt
 });
 
 /**
+ * List Facet Dedup Reviews
+ *
+ * 按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
+ */
+export const listFacetDedupReviews = <ThrowOnError extends boolean = false>(options?: Options<ListFacetDedupReviewsData, ThrowOnError>): RequestResult<ListFacetDedupReviewsResponses, ListFacetDedupReviewsErrors, ThrowOnError> => (options?.client ?? client).get<ListFacetDedupReviewsResponses, ListFacetDedupReviewsErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews', ...options });
+
+/**
+ * Get Facet Dedup Review Sources
+ *
+ * 这一组里每个写法的信息来源: 各站点涉及的影片数, 以及前 20 部影片 (番号、给出该写法的站点).
+ *
+ * 来源按影片各站原始快照现算 (SQL 里只取这一个字段), 写法或会被别名规则 / 标签译名改写成它的原文逐字出现在哪几个站的
+ * 快照里就算哪几个站 (旧 NFO 为 ``local_nfo``); 都找不到的影片退回字段的主取值站, 记入 ``inferred_sources``,
+ * 其 ``exact`` 为 false. 不需要重新刮削. 只对待审项有意义, 已处理的项返回 409.
+ */
+export const getFacetDedupReviewSources = <ThrowOnError extends boolean = false>(options: Options<GetFacetDedupReviewSourcesData, ThrowOnError>): RequestResult<GetFacetDedupReviewSourcesResponses, GetFacetDedupReviewSourcesErrors, ThrowOnError> => (options.client ?? client).get<GetFacetDedupReviewSourcesResponses, GetFacetDedupReviewSourcesErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews/{review_id}/sources', ...options });
+
+/**
+ * Merge Facet Dedup Review
+ *
+ * 把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.
+ *
+ * ``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.
+ * 标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).
+ * 已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
+ */
+export const mergeFacetDedupReview = <ThrowOnError extends boolean = false>(options: Options<MergeFacetDedupReviewData, ThrowOnError>): RequestResult<MergeFacetDedupReviewResponses, MergeFacetDedupReviewErrors, ThrowOnError> => (options.client ?? client).post<MergeFacetDedupReviewResponses, MergeFacetDedupReviewErrors, ThrowOnError>({
+    url: '/api/facet-dedup-reviews/{review_id}/merge',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Reject Facet Dedup Review
+ *
+ * 记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409.
+ */
+export const rejectFacetDedupReview = <ThrowOnError extends boolean = false>(options: Options<RejectFacetDedupReviewData, ThrowOnError>): RequestResult<RejectFacetDedupReviewResponses, RejectFacetDedupReviewErrors, ThrowOnError> => (options.client ?? client).post<RejectFacetDedupReviewResponses, RejectFacetDedupReviewErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews/{review_id}/reject', ...options });
+
+/**
+ * Undo Facet Dedup Review
+ *
+ * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名规则还原, 并同步改回 NFO.
+ *
+ * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销; 合并后相关规则又被改过时
+ * 无法自动撤销. 两种情况都返回 409 并带原因.
+ */
+export const undoFacetDedupReview = <ThrowOnError extends boolean = false>(options: Options<UndoFacetDedupReviewData, ThrowOnError>): RequestResult<UndoFacetDedupReviewResponses, UndoFacetDedupReviewErrors, ThrowOnError> => (options.client ?? client).post<UndoFacetDedupReviewResponses, UndoFacetDedupReviewErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews/{review_id}/undo', ...options });
+
+/**
  * List Identity Reviews
  */
 export const listIdentityReviews = <ThrowOnError extends boolean = false>(options?: Options<ListIdentityReviewsData, ThrowOnError>): RequestResult<ListIdentityReviewsResponses, ListIdentityReviewsErrors, ThrowOnError> => (options?.client ?? client).get<ListIdentityReviewsResponses, ListIdentityReviewsErrors, ThrowOnError>({ url: '/api/identity-reviews', ...options });
@@ -500,7 +711,11 @@ export const listIdentityReviews = <ThrowOnError extends boolean = false>(option
 /**
  * Resolve Identity Review
  *
- * 确认视频就是这部片: 清掉待审; 该文件所在的库开了自动整理时, 提交这一个文件的整理任务.
+ * 确认视频就是这部片 (或确认片长不符可以接受): 记为已确认; 所在的库开了自动整理时补排整理.
+ *
+ * 旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的
+ * 全部文件补排整理, 已有排队整理任务的不重复排. 排出的整理任务仍过整理处理器里的门卡: 同一个文件另一种审核还待确认就照样被拦.
+ * 确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
  *
  * 「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
  * 已处理的项返回 409.
@@ -832,7 +1047,7 @@ export const getFacet = <ThrowOnError extends boolean = false>(options: Options<
 /**
  * Rename Facet
  *
- * 新名称与另一实体冲突时返回 409 (应使用合并).
+ * 新名称与另一实体冲突时返回 409 (应使用合并). 片商 / 发行商 / 系列 / 演员改名后同样同步 NFO.
  */
 export const renameFacet = <ThrowOnError extends boolean = false>(options: Options<RenameFacetData, ThrowOnError>): RequestResult<RenameFacetResponses, RenameFacetErrors, ThrowOnError> => (options.client ?? client).patch<RenameFacetResponses, RenameFacetErrors, ThrowOnError>({
     url: '/api/facets/{kind}/{facet_id}',
@@ -847,6 +1062,8 @@ export const renameFacet = <ThrowOnError extends boolean = false>(options: Optio
  * Merge Facets
  *
  * 将 source_ids 合并入 target_id: 关联迁移到 target, source 实体被删除.
+ *
+ * 片商 / 发行商 / 系列 / 演员合并后, 开了 NFO 同步时提交同步任务, 把受影响影片 NFO 里的旧名改成新名.
  */
 export const mergeFacets = <ThrowOnError extends boolean = false>(options: Options<MergeFacetsData, ThrowOnError>): RequestResult<MergeFacetsResponses, MergeFacetsErrors, ThrowOnError> => (options.client ?? client).post<MergeFacetsResponses, MergeFacetsErrors, ThrowOnError>({
     url: '/api/facets/{kind}/merge',
@@ -918,6 +1135,55 @@ export const listFeedItems = <ThrowOnError extends boolean = false>(options: Opt
  */
 export const batchFeedItems = <ThrowOnError extends boolean = false>(options: Options<BatchFeedItemsData, ThrowOnError>): RequestResult<BatchFeedItemsResponses, BatchFeedItemsErrors, ThrowOnError> => (options.client ?? client).post<BatchFeedItemsResponses, BatchFeedItemsErrors, ThrowOnError>({
     url: '/api/feeds/{feed_id}/items/batch',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Genres
+ */
+export const listGenres = <ThrowOnError extends boolean = false>(options?: Options<ListGenresData, ThrowOnError>): RequestResult<ListGenresResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListGenresResponses, unknown, ThrowOnError>({ url: '/api/genres', ...options });
+
+/**
+ * Reset Genre Name
+ *
+ * 恢复内置显示名.
+ */
+export const resetGenreName = <ThrowOnError extends boolean = false>(options: Options<ResetGenreNameData, ThrowOnError>): RequestResult<ResetGenreNameResponses, ResetGenreNameErrors, ThrowOnError> => (options.client ?? client).delete<ResetGenreNameResponses, ResetGenreNameErrors, ThrowOnError>({ url: '/api/genres/{code}/name', ...options });
+
+/**
+ * Set Genre Name
+ *
+ * 改类别的中文显示名 (存库, 覆盖内置值); 库里已有的对应标签随之改名.
+ */
+export const setGenreName = <ThrowOnError extends boolean = false>(options: Options<SetGenreNameData, ThrowOnError>): RequestResult<SetGenreNameResponses, SetGenreNameErrors, ThrowOnError> => (options.client ?? client).put<SetGenreNameResponses, SetGenreNameErrors, ThrowOnError>({
+    url: '/api/genres/{code}/name',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Genre Reviews
+ *
+ * 待审映射: 待判的标签 (判定前按原名保留为独立分类). 同一个标签只出一行 (原文行并入译名行), 按影片数倒序.
+ */
+export const listGenreReviews = <ThrowOnError extends boolean = false>(options?: Options<ListGenreReviewsData, ThrowOnError>): RequestResult<ListGenreReviewsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListGenreReviewsResponses, unknown, ThrowOnError>({ url: '/api/genres/reviews', ...options });
+
+/**
+ * Set Genre Mapping
+ *
+ * 人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算.
+ *
+ * 待审行记的是翻译后的名字: 同一判定也写到它的原文上 (影片上可能还是原文, 没有译名时下次刮削也照办).
+ */
+export const setGenreMapping = <ThrowOnError extends boolean = false>(options: Options<SetGenreMappingData, ThrowOnError>): RequestResult<SetGenreMappingResponses, SetGenreMappingErrors, ThrowOnError> => (options.client ?? client).put<SetGenreMappingResponses, SetGenreMappingErrors, ThrowOnError>({
+    url: '/api/genres/mappings',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -1005,7 +1271,9 @@ export const getSchedule = <ThrowOnError extends boolean = false>(options: Optio
 /**
  * Update Schedule
  *
- * 仅 name/cron/enabled. 修改任务内容须删除后重建.
+ * 修改名称、cron、启用状态与任务参数 (`submission`); 修改任务类型须删除后重建.
+ *
+ * cron 按本机时间理解并重算 next_run; 停用改为启用时同样从当前时间重算 next_run, 不补跑停用期间的触发.
  */
 export const updateSchedule = <ThrowOnError extends boolean = false>(options: Options<UpdateScheduleData, ThrowOnError>): RequestResult<UpdateScheduleResponses, UpdateScheduleErrors, ThrowOnError> => (options.client ?? client).patch<UpdateScheduleResponses, UpdateScheduleErrors, ThrowOnError>({
     url: '/api/schedules/{schedule_id}',
@@ -1022,6 +1290,13 @@ export const updateSchedule = <ThrowOnError extends boolean = false>(options: Op
  * 将 next_run 设置为当前时间, 由 cron 在下一个 tick 执行.
  */
 export const triggerSchedule = <ThrowOnError extends boolean = false>(options: Options<TriggerScheduleData, ThrowOnError>): RequestResult<TriggerScheduleResponses, TriggerScheduleErrors, ThrowOnError> => (options.client ?? client).post<TriggerScheduleResponses, TriggerScheduleErrors, ThrowOnError>({ url: '/api/schedules/{schedule_id}/trigger', ...options });
+
+/**
+ * Get Sr Pending
+ *
+ * 与任务 ``poster_upscale`` 同一判定 (不含 ``force``); 未启用时仍按阈值统计, 并在 ``enabled`` 标明.
+ */
+export const getSrPending = <ThrowOnError extends boolean = false>(options?: Options<GetSrPendingData, ThrowOnError>): RequestResult<GetSrPendingResponses, GetSrPendingErrors, ThrowOnError> => (options?.client ?? client).get<GetSrPendingResponses, GetSrPendingErrors, ThrowOnError>({ url: '/api/sr/pending', ...options });
 
 /**
  * Desktop Info
@@ -1041,6 +1316,64 @@ export const restartServer = <ThrowOnError extends boolean = false>(options?: Op
  * 查 GitHub latest; 失败时 latest 为空, 不 5xx.
  */
 export const getRelease = <ThrowOnError extends boolean = false>(options?: Options<GetReleaseData, ThrowOnError>): RequestResult<GetReleaseResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetReleaseResponses, unknown, ThrowOnError>({ url: '/api/system/release', ...options });
+
+/**
+ * List Tag Translations
+ */
+export const listTagTranslations = <ThrowOnError extends boolean = false>(options?: Options<ListTagTranslationsData, ThrowOnError>): RequestResult<ListTagTranslationsResponses, ListTagTranslationsErrors, ThrowOnError> => (options?.client ?? client).get<ListTagTranslationsResponses, ListTagTranslationsErrors, ThrowOnError>({ url: '/api/tag-translations', ...options });
+
+/**
+ * Update Tag Translation
+ *
+ * 改译名并置为手动. 库里用旧译名的标签换成新译名 (新译名已存在则合并), 并同步受影响影片的 NFO.
+ */
+export const updateTagTranslation = <ThrowOnError extends boolean = false>(options: Options<UpdateTagTranslationData, ThrowOnError>): RequestResult<UpdateTagTranslationResponses, UpdateTagTranslationErrors, ThrowOnError> => (options.client ?? client).patch<UpdateTagTranslationResponses, UpdateTagTranslationErrors, ThrowOnError>({
+    url: '/api/tag-translations/{translation_id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Task Groups
+ *
+ * 一次请求一行. 进行中的排前面, 其后按创建时间倒序; 没有任务的组不列出.
+ */
+export const listTaskGroups = <ThrowOnError extends boolean = false>(options?: Options<ListTaskGroupsData, ThrowOnError>): RequestResult<ListTaskGroupsResponses, ListTaskGroupsErrors, ThrowOnError> => (options?.client ?? client).get<ListTaskGroupsResponses, ListTaskGroupsErrors, ThrowOnError>({ url: '/api/task-groups', ...options });
+
+/**
+ * Get Task Overview
+ */
+export const getTaskOverview = <ThrowOnError extends boolean = false>(options?: Options<GetTaskOverviewData, ThrowOnError>): RequestResult<GetTaskOverviewResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetTaskOverviewResponses, unknown, ThrowOnError>({ url: '/api/task-groups/overview', ...options });
+
+/**
+ * Clear Task Groups
+ *
+ * 按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).
+ *
+ * 排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.
+ * 组清空后删组行; 零散任务组与历史组同样按任务清.
+ */
+export const clearTaskGroups = <ThrowOnError extends boolean = false>(options: Options<ClearTaskGroupsData, ThrowOnError>): RequestResult<ClearTaskGroupsResponses, ClearTaskGroupsErrors, ThrowOnError> => (options.client ?? client).post<ClearTaskGroupsResponses, ClearTaskGroupsErrors, ThrowOnError>({
+    url: '/api/task-groups/clear',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Get Task Group
+ */
+export const getTaskGroup = <ThrowOnError extends boolean = false>(options: Options<GetTaskGroupData, ThrowOnError>): RequestResult<GetTaskGroupResponses, GetTaskGroupErrors, ThrowOnError> => (options.client ?? client).get<GetTaskGroupResponses, GetTaskGroupErrors, ThrowOnError>({ url: '/api/task-groups/{group_id}', ...options });
+
+/**
+ * List Task Group Tasks
+ */
+export const listTaskGroupTasks = <ThrowOnError extends boolean = false>(options: Options<ListTaskGroupTasksData, ThrowOnError>): RequestResult<ListTaskGroupTasksResponses, ListTaskGroupTasksErrors, ThrowOnError> => (options.client ?? client).get<ListTaskGroupTasksResponses, ListTaskGroupTasksErrors, ThrowOnError>({ url: '/api/task-groups/{group_id}/tasks', ...options });
 
 /**
  * List Tasks
@@ -1070,6 +1403,22 @@ export const submitTask = <ThrowOnError extends boolean = false>(options: Option
 export const getTaskChildren = <ThrowOnError extends boolean = false>(options: Options<GetTaskChildrenData, ThrowOnError>): RequestResult<GetTaskChildrenResponses, GetTaskChildrenErrors, ThrowOnError> => (options.client ?? client).get<GetTaskChildrenResponses, GetTaskChildrenErrors, ThrowOnError>({ url: '/api/tasks/{task_id}/children', ...options });
 
 /**
+ * Retranslate Untranslated
+ *
+ * 简介仍含假名 (译文失败留日文) 的影片重新刮削: 复用各站快照, 只对没缓存的重新翻译.
+ *
+ * 失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
+ */
+export const retranslateUntranslated = <ThrowOnError extends boolean = false>(options: Options<RetranslateUntranslatedData, ThrowOnError>): RequestResult<RetranslateUntranslatedResponses, RetranslateUntranslatedErrors, ThrowOnError> => (options.client ?? client).post<RetranslateUntranslatedResponses, RetranslateUntranslatedErrors, ThrowOnError>({
+    url: '/api/tasks/retranslate',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Get Task Schema
  */
 export const getTaskSchema = <ThrowOnError extends boolean = false>(options?: Options<GetTaskSchemaData, ThrowOnError>): RequestResult<GetTaskSchemaResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetTaskSchemaResponses, unknown, ThrowOnError>({ url: '/api/tasks/schema', ...options });
@@ -1078,6 +1427,34 @@ export const getTaskSchema = <ThrowOnError extends boolean = false>(options?: Op
  * Get Task Worker
  */
 export const getTaskWorker = <ThrowOnError extends boolean = false>(options?: Options<GetTaskWorkerData, ThrowOnError>): RequestResult<GetTaskWorkerResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetTaskWorkerResponses, unknown, ThrowOnError>({ url: '/api/tasks/worker', ...options });
+
+/**
+ * Hold Task Types
+ *
+ * 挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致.
+ */
+export const holdTaskTypes = <ThrowOnError extends boolean = false>(options: Options<HoldTaskTypesData, ThrowOnError>): RequestResult<HoldTaskTypesResponses, HoldTaskTypesErrors, ThrowOnError> => (options.client ?? client).post<HoldTaskTypesResponses, HoldTaskTypesErrors, ThrowOnError>({
+    url: '/api/tasks/worker/hold',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Release Task Types
+ *
+ * 放行这些类型.
+ */
+export const releaseTaskTypes = <ThrowOnError extends boolean = false>(options: Options<ReleaseTaskTypesData, ThrowOnError>): RequestResult<ReleaseTaskTypesResponses, ReleaseTaskTypesErrors, ThrowOnError> => (options.client ?? client).post<ReleaseTaskTypesResponses, ReleaseTaskTypesErrors, ThrowOnError>({
+    url: '/api/tasks/worker/release',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Pause Task Worker
@@ -1464,3 +1841,43 @@ export const markSeriesWorksSeen = <ThrowOnError extends boolean = false>(option
         ...options.headers
     }
 });
+
+/**
+ * Set Series Catalogs Subscription
+ *
+ * 订阅 / 取消订阅若干清单. 订阅的清单随每周刷新检查新片.
+ */
+export const setSeriesCatalogsSubscription = <ThrowOnError extends boolean = false>(options: Options<SetSeriesCatalogsSubscriptionData, ThrowOnError>): RequestResult<SetSeriesCatalogsSubscriptionResponses, SetSeriesCatalogsSubscriptionErrors, ThrowOnError> => (options.client ?? client).post<SetSeriesCatalogsSubscriptionResponses, SetSeriesCatalogsSubscriptionErrors, ThrowOnError>({
+    url: '/api/series-catalogs/subscription',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Set Series Subscription
+ *
+ * 按本地系列订阅. 还没有清单时, 订阅会提交一个「查找该系列并订阅」的刷新任务; 取消订阅则无事可做.
+ */
+export const setSeriesSubscription = <ThrowOnError extends boolean = false>(options: Options<SetSeriesSubscriptionData, ThrowOnError>): RequestResult<SetSeriesSubscriptionResponses, SetSeriesSubscriptionErrors, ThrowOnError> => (options.client ?? client).post<SetSeriesSubscriptionResponses, SetSeriesSubscriptionErrors, ThrowOnError>({
+    url: '/api/series-catalogs/by-series/{series_id}/subscription',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Series Alerts
+ *
+ * 订阅的系列里新出现、本地还没有的作品.
+ */
+export const listSeriesAlerts = <ThrowOnError extends boolean = false>(options?: Options<ListSeriesAlertsData, ThrowOnError>): RequestResult<ListSeriesAlertsResponses, ListSeriesAlertsErrors, ThrowOnError> => (options?.client ?? client).get<ListSeriesAlertsResponses, ListSeriesAlertsErrors, ThrowOnError>({ url: '/api/series-catalogs/alerts', ...options });
+
+/**
+ * Count Series Alerts
+ */
+export const countSeriesAlerts = <ThrowOnError extends boolean = false>(options?: Options<CountSeriesAlertsData, ThrowOnError>): RequestResult<CountSeriesAlertsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<CountSeriesAlertsResponses, unknown, ThrowOnError>({ url: '/api/series-catalogs/alerts/count', ...options });

@@ -244,9 +244,6 @@ async def test_actor_scrape_internal_avatar_needs_no_request(
         async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
             raise AssertionError("内部 URL 不应触网")
 
-        async def resolve_final_url(self, url: str, **kwargs: object) -> str:
-            raise AssertionError("内部 URL 不应触网")
-
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"Cropped": ActorMetadata(name="Cropped")}),
@@ -793,7 +790,7 @@ async def test_actor_scrape_reports_determinate_progress(repo: Repository, hot: 
 async def test_actor_scrape_enqueues_media_server_push(repo: Repository, hot: HotSettings) -> None:
     """刮削成功后按开关与配置产生一个低优先级后继."""
     hot.actor_scraping.auto_push = True
-    hot.media_server = MediaServerConfig(kind="jellyfin", url="http://media.local:8096", api_key="key")
+    hot.media_server = MediaServerConfig(url="http://media.local:8096", api_key="key")
     actor_id = await _actor_id(repo, "Pushed")
     factory = _FakeFactory(
         {
@@ -831,3 +828,56 @@ async def test_actor_scrape_skips_push_when_unconfigured(repo: Repository, hot: 
 
     assert result.success
     assert result.followups == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_download_images_switch_decides_avatar_download(repo: Repository, hot: HotSettings) -> None:
+    """actor_scraping.download_images: 开则刮完预下载头像, 关则不请求资源存储 (image_urls 仍写入演员)."""
+    acquired: dict[bool, int] = {}
+    for enabled in (True, False):
+        hot.actor_scraping.download_images = enabled
+        actor_id = await _actor_id(repo, f"Avatar{enabled}")
+        name = f"Avatar{enabled}"
+        factory = _FakeFactory(
+            {
+                "minnano": _FakeActorCrawler({name: ActorMetadata(name=name, overview="bio")}),
+                "gfriends": _FakeActorCrawler(
+                    {name: ActorMetadata(name=name, image_urls=["https://img.example/a.jpg"])}
+                ),
+            }
+        )
+        resource_store = AsyncMock()
+        handler = ActorScrapeHandler(repo, factory, resource_store, hot, web_client=cast("WebClient", AsyncMock()))
+
+        result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+
+        assert result.success
+        saved = await repo.get_actor(actor_id)
+        assert saved is not None and saved.image_urls == ["https://img.example/a.jpg"]
+        acquired[enabled] = resource_store.acquire.await_count
+    assert acquired[True] > 0
+    assert acquired[False] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_auto_push_switch_decides_push_followup(repo: Repository, hot: HotSettings) -> None:
+    """actor_scraping.auto_push: 媒体服务器已配置时, 开则产生推送后继, 关则不产生."""
+    hot.media_server = MediaServerConfig(url="http://media.local:8096", api_key="key")
+    followups: dict[bool, list[TaskType]] = {}
+    for enabled in (True, False):
+        hot.actor_scraping.auto_push = enabled
+        name = f"Push{enabled}"
+        actor_id = await _actor_id(repo, name)
+        factory = _FakeFactory(
+            {
+                "minnano": _FakeActorCrawler({name: ActorMetadata(name=name, overview="bio")}),
+                "gfriends": _FakeActorCrawler({}),
+            }
+        )
+        handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+
+        result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+
+        assert result.success
+        followups[enabled] = [f.task_type for f in result.followups]
+    assert followups == {True: [TaskType.ACTOR_PUSH], False: []}

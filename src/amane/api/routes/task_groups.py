@@ -1,0 +1,220 @@
+"""任务页的请求分组: 列表 / 总览 / 组内任务 / 按组清除."""
+
+import asyncio
+from pathlib import Path
+from typing import Annotated, Literal
+
+import structlog
+from fastapi import APIRouter, Body, HTTPException, Query
+
+from ...db.models import TaskGroup, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
+from ...db.repos.task_groups import StatusCounts, TaskGroupStats, TaskPhase
+from ...observability import remove_task_dir
+from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..models.task_groups import (
+    TaskGroupClearGroup,
+    TaskGroupClearRequest,
+    TaskGroupClearResponse,
+    TaskGroupCounts,
+    TaskGroupItem,
+    TaskGroupListResponse,
+    TaskGroupPhases,
+    TaskGroupTaskListResponse,
+    TaskOverviewResponse,
+)
+from ..models.tasks import TaskListItem
+from .tasks import _decorate_tasks
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/task-groups", tags=["task-groups"])
+
+
+def _remove_task_dirs(log_dir: Path, task_ids: list[int]) -> None:
+    for task_id in task_ids:
+        remove_task_dir(log_dir, task_id)
+
+
+def _counts(c: StatusCounts) -> TaskGroupCounts:
+    return TaskGroupCounts(queued=c.queued, running=c.running, done=c.done, failed=c.failed, cancelled=c.cancelled)
+
+
+def _item(
+    group: TaskGroup,
+    stats: TaskGroupStats,
+    *,
+    worker_paused: bool,
+    organize_held: bool = False,
+    awaiting_review: int = 0,
+    translation_failed: int = 0,
+) -> TaskGroupItem:
+    assert group.id is not None
+    phases = stats.phases
+    return TaskGroupItem(
+        id=group.id,
+        kind=group.kind,
+        title=group.title,
+        params=group.params or {},
+        status=TaskGroupStatus.ACTIVE if stats.total.remaining > 0 else TaskGroupStatus.FINISHED,
+        created_at=group.created_at,
+        total=stats.total.total,
+        counts=_counts(stats.total),
+        percent=stats.percent,
+        phases=TaskGroupPhases(
+            scrape=_counts(phases[TaskPhase.SCRAPE]),
+            organize=_counts(phases[TaskPhase.ORGANIZE]),
+            actor=_counts(phases[TaskPhase.ACTOR]),
+            other=_counts(phases[TaskPhase.OTHER]),
+        ),
+        eta_seconds=stats.eta_seconds,
+        # 整理在等放行: worker 暂停, 或整理类型被闸门挡住 (worker.held_types), 且组内有排队的整理.
+        organize_waiting=(worker_paused or organize_held) and phases[TaskPhase.ORGANIZE].queued > 0,
+        awaiting_review=awaiting_review,
+        translation_failed=translation_failed,
+    )
+
+
+@router.get("")
+async def list_task_groups(
+    repo: RepoDep,
+    runtime: RuntimeDep,
+    config: ConfigDep,
+    status: Annotated[list[TaskGroupStatus] | None, Query(description="按组状态筛选 (可多选)")] = None,
+    kind: Annotated[list[TaskGroupKind] | None, Query(description="按来源筛选 (可多选)")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TaskGroupListResponse:
+    """一次请求一行. 进行中的排前面, 其后按创建时间倒序; 没有任务的组不列出."""
+    groups, total = await repo.list_task_groups(statuses=status, kinds=kind, limit=limit, offset=offset)
+    stats = await repo.task_group_stats([g.id for g in groups if g.id is not None])
+    paused = runtime.worker.is_paused
+    held = TaskType.ORGANIZE in config.hot.worker.held_types
+    group_ids = [g.id for g in groups if g.id is not None]
+    reviews = await repo.pending_review_counts_by_group(group_ids)
+    translation_failed = await repo.translation_failed_counts_by_group(group_ids)
+    return TaskGroupListResponse(
+        items=[
+            _item(
+                g,
+                stats[g.id],
+                worker_paused=paused,
+                organize_held=held,
+                awaiting_review=reviews.get(g.id, 0),
+                translation_failed=translation_failed.get(g.id, 0),
+            )
+            for g in groups
+            if g.id is not None
+        ],
+        total=total,
+        worker_paused=paused,
+    )
+
+
+@router.get("/overview")
+async def get_task_overview(repo: RepoDep, runtime: RuntimeDep) -> TaskOverviewResponse:
+    overview = await repo.task_overview()
+    return TaskOverviewResponse(
+        scrape=overview.scrape,
+        organize=overview.organize,
+        actor=overview.actor,
+        active_groups=overview.active_groups,
+        worker_paused=runtime.worker.is_paused,
+    )
+
+
+@router.post("/clear")
+async def clear_task_groups(
+    req: Annotated[TaskGroupClearRequest, Body(...)], repo: RepoDep, config: ConfigDep
+) -> TaskGroupClearResponse:
+    """按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).
+
+    排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.
+    组清空后删组行; 零散任务组与历史组同样按任务清.
+    """
+    response = TaskGroupClearResponse()
+    emptied: list[int] = []
+    for group_id in await repo.groups_with_tasks(req.group_ids):
+        outcome = await repo.clear_group_tasks(group_id, include_failed=req.include_failed)
+        # 记录目录按任务号清: 批量放到线程里做, 不阻塞事件循环.
+        await asyncio.to_thread(_remove_task_dirs, config.cold.log_dir, outcome.deleted_ids)
+        # 被后裔保护留下的行: 有排队 / 运行中后裔的算「后续未完成」, 有失败后裔的算「后续有失败」, 其余
+        # (后裔都已完成但在组外, 如被别的组共享的任务) 单列「后续在其他组」, 绝不算进失败.
+        counts = await repo.descendant_counts(outcome.protected_ids)
+        kept_pending = sum(1 for pending, _ in counts.values() if pending)
+        kept_failed = sum(1 for pending, failed in counts.values() if not pending and failed)
+        kept_other = len(outcome.protected_ids) - kept_pending - kept_failed
+        response.deleted_tasks += outcome.deleted
+        response.skipped_status += outcome.kept_status
+        response.skipped_pending_descendants += kept_pending
+        response.skipped_failed_descendants += kept_failed
+        response.skipped_other_group_descendants += kept_other
+        done = outcome.remaining == 0
+        resident = outcome.kind is TaskGroupKind.LOOSE  # 常驻的零散任务组清空了也不删行, 不计入「清掉的组」
+        if done:
+            emptied.append(group_id)
+            if not resident:
+                response.cleared += 1
+        else:
+            response.skipped += 1
+        if outcome.deleted or outcome.remaining:
+            response.groups.append(
+                TaskGroupClearGroup(
+                    group_id=group_id,
+                    deleted=outcome.deleted,
+                    skipped_status=outcome.kept_status,
+                    skipped_pending_descendants=kept_pending,
+                    skipped_failed_descendants=kept_failed,
+                    skipped_other_group_descendants=kept_other,
+                    removed=done and not resident,
+                )
+            )
+    await repo.prune_empty_task_groups(emptied)
+    logger.info(
+        "task groups cleared", cleared=response.cleared, skipped=response.skipped, deleted_tasks=response.deleted_tasks
+    )
+    return response
+
+
+@router.get("/{group_id}")
+async def get_task_group(group_id: int, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep) -> TaskGroupItem:
+    group = await repo.get_task_group(group_id)
+    if group is None:
+        raise HTTPException(status_code=404, detail="任务分组不存在")
+    stats = await repo.task_group_stats([group_id])
+    reviews = await repo.pending_review_counts_by_group([group_id])
+    translation_failed = await repo.translation_failed_counts_by_group([group_id])
+    return _item(
+        group,
+        stats[group_id],
+        worker_paused=runtime.worker.is_paused,
+        organize_held=TaskType.ORGANIZE in config.hot.worker.held_types,
+        awaiting_review=reviews.get(group_id, 0),
+        translation_failed=translation_failed.get(group_id, 0),
+    )
+
+
+@router.get("/{group_id}/tasks")
+async def list_task_group_tasks(
+    group_id: int,
+    repo: RepoDep,
+    status: Annotated[list[TaskStatus] | None, Query(description="按任务状态筛选 (可多选)")] = None,
+    phase: Annotated[TaskPhase | None, Query(description="按阶段筛选")] = None,
+    view: Annotated[
+        Literal["films", "all"], Query(description="films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务")
+    ] = "films",
+    translation_failed: Annotated[bool, Query(description="只列翻译失败 (影片仍是原文) 的刮削任务")] = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TaskGroupTaskListResponse:
+    if await repo.get_task_group(group_id) is None:
+        raise HTTPException(status_code=404, detail="任务分组不存在")
+    tasks, total = await repo.list_group_tasks(
+        group_id,
+        statuses=status,
+        phase=phase,
+        films_only=view == "films",
+        translation_failed=translation_failed,
+        limit=limit,
+        offset=offset,
+    )
+    return TaskGroupTaskListResponse(items=await _decorate_tasks(repo, tasks, TaskListItem), total=total)

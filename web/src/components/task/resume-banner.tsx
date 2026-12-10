@@ -13,7 +13,7 @@ import {
 import type { TaskResumeRequest, TaskResumeResponse } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
-import { invalidateTaskQueries } from "@/lib/connection";
+import { invalidateTaskQueries, invalidateTaskGroupQueries } from "@/lib/connection";
 
 /** 启动时发现上次没做完的任务 (worker 暂停等决定); 决定、普通恢复与重连后失效重读. */
 function useTaskResume() {
@@ -66,6 +66,7 @@ export function ResumeBanner() {
       void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
       invalidateTaskQueries(queryClient);
+      invalidateTaskGroupQueries(queryClient);
     },
     onError: (err) => {
       notifications.show({
