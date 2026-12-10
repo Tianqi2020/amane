@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Sequence
 
-from sqlalchemy import bindparam, func, text
+from sqlalchemy import Select, bindparam, func, text
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
@@ -56,6 +56,8 @@ from .facet_helpers import (
 )
 
 _SOURCE_FIELD: dict[FacetKind, str] = {kind: column for kind, column, _ in _FACET_COLUMNS}
+SITE_SCAN_FILMS = 200
+"""判断名字语言时最多扫描的影片数 (按番号排前面的)."""
 FILM_LIST_LIMIT = 20
 """每个写法返回的影片明细上限; 来源计数覆盖全部影片."""
 _LIST_FIELDS = frozenset({"actors", "directors", "tags"})
@@ -74,6 +76,20 @@ def _snapshot_match_sql(field: str) -> str:
     if field in _LIST_FIELDS:
         return f"EXISTS (SELECT 1 FROM json_each(je.value, '$.{field}') t WHERE t.value IN :names)"
     return f"json_extract(je.value, '$.{field}') IN :names"
+
+
+def _where_uses_name[T: Select](stmt: T, kind: FacetKind, name: str) -> T:
+    """只留下用到名字 ``name`` 的影片 (``kind`` 须是链接类或标量类分类)."""
+    if kind in LINK_FACETS:
+        spec = LINK_FACETS[kind]
+        return stmt.where(
+            col(Metadata.id).in_(
+                select(col(spec.link.metadata_id))
+                .join(spec.entity, col(spec.entity.id) == spec.link_fk)
+                .where(col(spec.entity.name) == name)
+            )
+        )
+    return stmt.where(SCALAR_FACETS[kind].meta_col == name)
 
 
 DEDUP_KINDS: tuple[FacetKind, ...] = (
@@ -270,17 +286,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             stmt = select(
                 col(Metadata.id), col(Metadata.number), func.json_extract(col(Metadata.field_sources), f"$.{field}")
             ).order_by(col(Metadata.number))
-            if kind in LINK_FACETS:
-                spec = LINK_FACETS[kind]
-                stmt = stmt.where(
-                    col(Metadata.id).in_(
-                        select(col(spec.link.metadata_id))
-                        .join(spec.entity, col(spec.entity.id) == spec.link_fk)
-                        .where(col(spec.entity.name) == name)
-                    )
-                )
-            else:
-                stmt = stmt.where(SCALAR_FACETS[kind].meta_col == name)
+            stmt = _where_uses_name(stmt, kind, name)
             rows = (await session.exec(stmt)).all()
             origins = await self._name_origins(session, kind, name)
             matched: dict[int, set[str]] = {}
@@ -308,6 +314,28 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             inferred_sources=dict(inferred.most_common()),
             films=films,
         )
+
+    async def facet_name_sites(self, kind: FacetKind, name: str, *, film_limit: int = SITE_SCAN_FILMS) -> list[str]:
+        """给出这个写法的快照键 (``site`` 或 ``site:lang``, 如 ``r18dev:jp``), 去重排序; 供判断名字的语言.
+
+        只看按番号排前 ``film_limit`` 部影片, SQL 里 ``SELECT DISTINCT`` 只取键、不数影片, 所以不随标签大小变慢.
+        """
+        field = _SOURCE_FIELD.get(kind)
+        if field is None or (kind not in LINK_FACETS and kind not in SCALAR_FACETS):
+            return []
+        async with self._session() as session:
+            stmt = _where_uses_name(select(col(Metadata.id)).order_by(col(Metadata.number)), kind, name)
+            ids = [i for i in (await session.exec(stmt.limit(film_limit))).all() if i is not None]
+            if not ids:
+                return []
+            origins = await self._name_origins(session, kind, name)
+            query = text(
+                f"SELECT DISTINCT je.key FROM metadata m, json_each(m.raw) je "
+                f"WHERE m.id IN :ids AND je.type = 'object' AND {_snapshot_match_sql(field)}"
+            ).bindparams(bindparam("ids", expanding=True), bindparam("names", value=origins, expanding=True))
+            connection = await session.connection()
+            rows = (await connection.execute(query, {"ids": ids, "names": origins})).all()
+        return sorted({str(row[0]) for row in rows})
 
     async def get_facet_dedup_review(self, review_id: int) -> FacetDedupReview | None:
         async with self._session() as session:

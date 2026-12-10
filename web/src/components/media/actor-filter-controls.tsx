@@ -1,8 +1,8 @@
-import { Checkbox, Group, Input, Text, TextInput } from "@mantine/core";
+import { Checkbox, Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
 import { IconId, IconUser } from "@tabler/icons-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ActorGender } from "@/client/types.gen";
+import type { ActorGender, ActorOverviewFilter } from "@/client/types.gen";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { useResettingState } from "@/hooks/use-resetting-state";
@@ -15,6 +15,7 @@ import {
   birthdayBoundsFromAge,
   parseActorRangeInput,
 } from "@/lib/actors/browse";
+import { ACTOR_OVERVIEW_FILTERS } from "@/lib/exhaustive-maps";
 import { BrowseFacetPicker } from "./browse-facet-picker";
 import classes from "./actor-filter-controls.module.css";
 
@@ -209,6 +210,23 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
             yesLabel={t("actors.filterHasImage")}
             noLabel={t("actors.filterNoImage")}
             onChange={(has_image) => onChange({ has_image })}
+          />
+          <NativeSelect
+            label={t("browse.overviewTranslation.filterLabel")}
+            value={filters.overview_translation ?? ""}
+            data={[
+              { value: "", label: t("search.hasFilesAny") },
+              ...ACTOR_OVERVIEW_FILTERS.map((value) => ({
+                value,
+                label: t(`browse.overviewTranslation.filter.${value}`),
+              })),
+            ]}
+            onChange={(event) =>
+              onChange({
+                overview_translation:
+                  (event.currentTarget.value as ActorOverviewFilter | "") || undefined,
+              })
+            }
           />
           <div className={classes.userTags}>
             <BrowseFacetPicker
