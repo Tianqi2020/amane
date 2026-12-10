@@ -259,3 +259,28 @@ async def test_exception_with_settings_repr_never_reaches_logs(repo: Repository,
     export = build_record_zip(log_dir, task.id)
     with zipfile.ZipFile(BytesIO(export)) as zf:
         assert not any(s.encode() in zf.read(n) for n in zf.namelist() for s in secrets)
+
+
+def test_ws_log_handler_scrubs_stdlib_records():
+    """L-a: WS 处理标准 logging 记录的分支也经过兜底遮蔽."""
+    import asyncio
+
+    from amane.observability.logging import WSEventLogHandler
+
+    register_secrets({"llm": {"api_key": "FAKE-WS-KEY-123456"}})
+    emitted: list[dict] = []
+
+    class _Bus:
+        async def emit(self, _type: object, data: dict) -> None:
+            emitted.append(data)
+
+    async def run() -> None:
+        handler = WSEventLogHandler(_Bus())  # type: ignore[arg-type]
+        record = logging.LogRecord("amane.x", logging.INFO, __file__, 1, "key FAKE-WS-KEY-123456 used", None, None)
+        record.api_key = "whatever"
+        handler.emit(record)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert emitted and "FAKE-WS-KEY" not in json.dumps(emitted)
+    assert emitted[0]["api_key"] == "***"

@@ -24,7 +24,7 @@
     | 部署方式 | 取得方式 |
     |----------|----------|
     | 桌面版 | 点击菜单栏 / 托盘图标 → 「复制 API Token」 |
-    | Docker | 读取数据目录 (默认挂载为 `./data`) 中的 `token` 文件 |
+    | Docker | 读取数据目录 (默认挂载为 `./data`) 中的 `token` 文件; 权限被拒时用 `docker exec amane cat /data/token` |
     | 源码运行 | 读取数据目录中的 `token` 文件 |
 
     设置了环境变量 `AMANE_TOKEN` 时, Token 即该变量的值, 不读取 `token` 文件. 删除 `token` 文件并重启服务会生成新的 Token. 详见 [安装与快速开始](index.md) 与 [配置参考](configuration.md).
