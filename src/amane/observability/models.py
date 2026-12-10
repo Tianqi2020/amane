@@ -75,6 +75,8 @@ class SiteOutcomeRecord(BaseModel):
     """展示用, 不解析."""
     detail_truncated: bool = False
     """结果里的 detail 是否被截断; 记录文件里始终是完整文本."""
+    fallback_route: bool = False
+    """兜底放行: 该站按番号前缀本应跳过, 因其它来源都没有可用结果才补查的."""
 
 
 class OrganizeConflictReason(StrEnum):
@@ -89,7 +91,9 @@ class OrganizeConflictReason(StrEnum):
     duplicate = "duplicate"
     """库里已有同番号同版本的文件, 待人工确认."""
     identity_unconfirmed = "identity_unconfirmed"
-    """旧 NFO 与网上数据差别很大, 视频是不是刮到的这部片没能确认, 待人工确认."""
+    """旧 NFO 与网上数据差别很大、或实际片长与标称片长不符, 视频是不是刮到的这部片没能确认, 待人工确认."""
+    segments_pending = "segments_pending"
+    """多段副本还有分段没刮削 (没挂上影片): 自动整理暂缓, 凑齐后自动补排; 手动整理不受限."""
 
 
 class OrganizeConflict(BaseModel):

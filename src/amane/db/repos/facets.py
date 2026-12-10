@@ -1,4 +1,4 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Unpack, cast
 
@@ -10,7 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
-from ..actor_lookup import build_actor_lookup_names, list_actor_aliases, lookup_actors_by_name
+from ..actor_lookup import build_actor_lookup_names, find_actors_like_name, list_actor_aliases, lookup_actors_by_name
 from ..actor_person import (
     actor_to_aggregated,
     apply_aggregated_to_actor,
@@ -25,10 +25,14 @@ from ..models import (
     ActorUserTag,
     Comment,
     Director,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     FacetSortField,
     Metadata,
+    MetadataActor,
     MetadataUserTag,
     Publisher,
     Series,
@@ -43,6 +47,7 @@ from ..repo_types import (
     ActorPersonFields,
     CommentUpdates,
     FacetBatchResult,
+    FacetChange,
     FacetItem,
     UserTagLinkAction,
     UserTagLinkResult,
@@ -75,6 +80,18 @@ from .facet_helpers import (
     replace_actor_aliases,
     set_facets_favorite,
 )
+
+
+def _snapshot_stale(raw: Mapping[str, object] | None, site: str, stale_before: datetime) -> bool:
+    snapshot = (raw or {}).get(site)
+    stamp = snapshot.get("fetched_at") if isinstance(snapshot, dict) else None
+    if not isinstance(stamp, str):
+        return True
+    try:
+        taken = datetime.fromisoformat(stamp)
+    except ValueError:
+        return True
+    return taken.replace(tzinfo=taken.tzinfo or stale_before.tzinfo) < stale_before
 
 
 async def _rows_by_names[T: Actor | Director | Tag | Studio | Publisher | Series](
@@ -341,6 +358,59 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     out[name] = ActorGender.MALE
         return out
 
+    async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
+        """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.number)
+                .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                .where(col(MetadataActor.actor_id) == actor_id)
+                .order_by(col(Metadata.number))
+            )
+            return [str(number) for number in (await session.exec(stmt)).all()]
+
+    async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
+        """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
+        excluded = [other for other in dict.fromkeys(others) if other != actor_id]
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.number)
+                .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                .where(col(MetadataActor.actor_id) == actor_id)
+                .order_by(col(Metadata.number))
+            )
+            if excluded:
+                stmt = stmt.where(
+                    col(Metadata.id).not_in(
+                        select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
+                    )
+                )
+            return [str(number) for number in (await session.exec(stmt)).all()]
+
+    async def list_actors_for_name_check(self, *, stale_before: datetime, site: str) -> list[int]:
+        """要向 ``site`` 核对艺名的演员 id (升序): 有影片、性别为女或未知, 且 raw 里没有该站快照或快照早于 ``stale_before``.
+
+        快照时间取自 ``raw[site]["fetched_at"]``; 缺失或写坏的视为过期.
+        """
+        async with self._session() as session:
+            stmt = (
+                select(Actor.id, Actor.raw)
+                .where(
+                    col(Actor.gender).in_([ActorGender.FEMALE, ActorGender.UNKNOWN]),
+                    col(Actor.id).in_(select(col(MetadataActor.actor_id))),
+                )
+                .order_by(col(Actor.id))
+            )
+            rows = (await session.exec(stmt)).all()
+        return [
+            int(actor_id) for actor_id, raw in rows if actor_id is not None and _snapshot_stale(raw, site, stale_before)
+        ]
+
+    async def find_actors_like_name(self, name: str, *, exclude_id: int | None = None) -> list[Actor]:
+        """展示名或别名与 ``name`` 相同、或比对键相等 (名字含汉字或假名) 的演员, 不含 ``exclude_id``; 只读."""
+        async with self._session() as session:
+            return await find_actors_like_name(session, name, exclude_id=exclude_id)
+
     async def get_actor_lookup_names(self, actor_id: int) -> list[str] | None:
         """展示名加别名行. Actor 不存在返回 None."""
         async with self._session() as session:
@@ -403,6 +473,41 @@ class FacetsRepoMixin(RepositoryMixinBase):
         """保序; 不含展示名."""
         async with self._session() as session:
             return await list_actor_aliases(session, actor_id)
+
+    async def actor_entities_by_names(self, names: Collection[str]) -> dict[str, tuple[frozenset[int], ActorGender]]:
+        """批量只读: 名字 → (演员实体 id, 已知性别), 供聚合判断不同艺名是否同一人.
+
+        每批两条查询 (展示名 ``Actor.name IN`` 与别名 ``ActorAlias.name IN``); 展示名命中优先于别名命中.
+        命中多个实体时不给 id (歧义不猜), 性别只在这些实体全是男时给男. 没命中的名字不出现.
+        """
+        unique = list(dict.fromkeys(n for n in names if n))
+        if not unique:
+            return {}
+        by_name: dict[str, list[Actor]] = {}
+        by_alias: dict[str, list[Actor]] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    by_name.setdefault(actor.name, []).append(actor)
+                alias_stmt = (
+                    select(ActorAlias.name, Actor)
+                    .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+                    .where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor in (await session.exec(alias_stmt)).all():
+                    by_alias.setdefault(alias, []).append(actor)
+        out: dict[str, tuple[frozenset[int], ActorGender]] = {}
+        for name in unique:
+            found = {a.id: a for a in (by_name.get(name) or by_alias.get(name) or []) if a.id is not None}
+            if not found:
+                continue
+            if len(found) == 1:
+                ((actor_id, actor),) = found.items()
+                out[name] = (frozenset({actor_id}), actor.gender)
+            else:
+                male = all(a.gender == ActorGender.MALE for a in found.values())
+                out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN)
+        return out
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""
@@ -510,25 +615,51 @@ class FacetsRepoMixin(RepositoryMixinBase):
         return len(actors), len(ids) - len(actors)
 
     async def rename_facet(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetItem | None:
+        """见 ``rename_facet_change``; 只取实体项."""
+        return (await self.rename_facet_change(kind, facet_id, new_name)).item
+
+    async def rename_facet_change(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetChange:
         """先改 Metadata 真值再重投影. 爬取侧同时写单跳 alias, 否则重刮会回到旧名.
-        新名称与另一实体冲突时抛 ``ValueError``; 不存在返回 None.
+        新名称与另一实体冲突时抛 ``ValueError``; 不存在时 ``item`` 为 None.
+        返回里带受影响的影片与名字变化, 供同步 NFO.
 
         冲突判定与写入同处一个写事务: 并发同名改名不会双双通过判定后撞唯一索引.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             if kind in LINK_FACETS:
-                item = await rename_link_facet(session, LINK_FACETS[kind], facet_id, new_name)
+                change = await rename_link_facet(session, LINK_FACETS[kind], facet_id, new_name)
             elif kind in SCALAR_FACETS:
-                item = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
+                change = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
+            if kind == FacetKind.ACTOR:
+                for renamed in change.renames:
+                    # 用户亲手定的展示名: 留一条标记, sougouwiki 之后不再改它 (``facet_name_pinned``).
+                    session.add(
+                        FacetDedupReview(
+                            kind=kind,
+                            names=[renamed.old, renamed.new],
+                            counts={},
+                            suggested_canonical=renamed.new,
+                            reason="用户手动改了展示名",
+                            source=FacetDedupSource.MANUAL,
+                            status=FacetDedupStatus.RENAMED,
+                            decided_canonical=renamed.new,
+                            decided_at=_utcnow(),
+                        )
+                    )
             await session.commit()
-            return item
+            return change
 
     async def merge_facets(self, kind: FacetKind, target_id: int, source_ids: list[int]) -> FacetItem | None:
+        """见 ``merge_facets_change``; 只取实体项."""
+        return (await self.merge_facets_change(kind, target_id, source_ids)).item
+
+    async def merge_facets_change(self, kind: FacetKind, target_id: int, source_ids: list[int]) -> FacetChange:
         """关联迁到 target, 删除 source. 爬取侧同时写压缩后的 alias.
-        target 不存在返回 None; source 含 target 或不存在则抛 ``ValueError``.
+        target 不存在时 ``item`` 为 None; source 含 target 或不存在则抛 ``ValueError``.
+        返回里带受影响的影片与名字变化, 供撤销与同步 NFO.
         """
         source_id_set = set(source_ids)
         if target_id in source_id_set:
@@ -537,13 +668,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             if kind in LINK_FACETS:
-                item = await merge_link_facets(session, LINK_FACETS[kind], target_id, source_id_set)
+                change = await merge_link_facets(session, LINK_FACETS[kind], target_id, source_id_set)
             elif kind in SCALAR_FACETS:
-                item = await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_id_set)
+                change = await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_id_set)
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
             await session.commit()
-            return item
+            return change
 
     async def batch_delete_facets(
         self, kind: FacetKind, facet_ids: Sequence[int], *, add_rule: bool = False

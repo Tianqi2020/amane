@@ -2,6 +2,7 @@
   "title": "Settings",
   "tabs": {
     "scraping": "Movie Scraping",
+    "unmask": "Unmasking",
     "rating": "Rating",
     "media_server": "Media server",
     "nfo": "NFO",
@@ -17,14 +18,19 @@
     "watermark": "Watermark",
     "semantic": "Semantic Search",
     "feature_tags": "Feature tags",
+    "completeness": "Completeness",
     "library_defaults": "Library templates",
     "test_mode": "Test mode",
-    "discard": "Discard"
+    "discard": "Discard",
+    "facet_dedup": "Duplicate names",
+    "video_info": "Duration check"
   },
   "sections": {
-    "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value",
+    "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
+    "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
-    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
+    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
+    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -110,10 +116,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -123,6 +131,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -134,10 +143,13 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -145,15 +157,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -163,6 +178,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -174,10 +190,13 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -185,6 +204,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -213,10 +233,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -226,6 +248,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -237,10 +260,13 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -248,15 +274,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -266,6 +295,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -277,10 +307,13 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -288,6 +321,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -326,10 +360,12 @@
         "description": "Per-site settings",
         "options": {
           "airav": "airav",
+          "aurora": "aurora",
           "avbase": "avbase",
           "avsox": "avsox",
           "c0930": "c0930",
           "dahlia": "dahlia",
+          "deeps": "deeps",
           "dmm": "dmm",
           "faleno": "faleno",
           "fc2": "fc2",
@@ -339,6 +375,7 @@
           "getchu": "getchu",
           "gfriends": "gfriends",
           "giga": "giga",
+          "gloryquest": "gloryquest",
           "h0930": "h0930",
           "h4610": "h4610",
           "iqqtv": "iqqtv",
@@ -350,10 +387,13 @@
           "local_nfo": "Legacy NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia",
           "xcity": "xcity",
           "1pondo": "1pondo",
@@ -361,6 +401,7 @@
           "10musume": "10musume",
           "pacopacomama": "pacopacomama",
           "muramura": "muramura",
+          "nagae": "nagae",
           "heyzo": "heyzo"
         },
         "$": {
@@ -410,6 +451,18 @@
           "api_token": {
             "label": "API Token",
             "description": "Access token for this site"
+          },
+          "route_by_number": {
+            "label": "Route by number",
+            "description": "Query this site only when the number prefix is in the built-in table or the extra prefixes below; off = query every title"
+          },
+          "fallback_route": {
+            "label": "Fallback route",
+            "description": "When no other source returns a result, query this site once more even if the number prefix is not in the table (the result must match the number and is flagged for review)"
+          },
+          "extra_number_prefixes": {
+            "label": "Extra prefixes",
+            "description": "Added to the built-in table: label letter prefixes (e.g. ABW, case-insensitive, leading digits ignored); entries starting with re: are regexes matched against the whole number"
           },
           "official_routes": {
             "label": "Maker routes",
@@ -462,6 +515,10 @@
                 "en": "English"
               }
             }
+          },
+          "cookie_expires": {
+            "label": "Cookie expiry",
+            "description": "Written by cookie import; not edited in the UI"
           }
         }
       },
@@ -480,10 +537,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -493,6 +552,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -504,10 +564,13 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -515,15 +578,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -533,6 +599,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -544,10 +611,13 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -555,6 +625,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -563,13 +634,6 @@
     },
     "media_server": {
       "label": "Media server",
-      "kind": {
-        "label": "Type",
-        "options": {
-          "emby": "Emby",
-          "jellyfin": "Jellyfin"
-        }
-      },
       "url": {
         "label": "URL",
         "description": "Server address including scheme, port and optional subpath"
@@ -651,13 +715,21 @@
         "label": "Read legacy NFO when scraping",
         "description": "When scraping a file in a library, also read the legacy NFO next to the video and compare it with online data (same as the bulk \"import legacy NFO\"); without an NFO the scrape proceeds as usual"
       },
+      "provider": {
+        "label": "Adjudication method",
+        "description": "api: use the API key and endpoint below; claude_cli: call the locally signed-in Claude Code (claude -p) on your subscription, no key needed",
+        "options": {
+          "api": "API",
+          "claude_cli": "Local Claude Code"
+        }
+      },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
         "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
       },
       "api_key": {
         "label": "API key",
-        "description": "Key for the upstream service; stored only in the local config"
+        "description": "Key for the upstream service; stored only in the local config. Used when the method is API; facet dedup always uses this group of settings"
       },
       "api_type": {
         "label": "API type",
@@ -665,20 +737,38 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "API type. Used when the method is API; facet dedup always uses this group of settings"
       },
       "base_url": {
-        "label": "API endpoint"
+        "label": "API endpoint",
+        "description": "API endpoint. Used when the method is API; facet dedup always uses this group of settings"
       },
       "model": {
         "label": "Model"
       },
       "rate_limit": {
-        "label": "Requests per second"
+        "label": "Requests per second",
+        "description": "Requests per second. Used when the method is API; facet dedup always uses this group of settings"
       },
       "min_confidence": {
         "label": "Confidence threshold",
         "description": "Rulings below this confidence (0–1) go to manual review"
+      },
+      "cli_path": {
+        "label": "claude path",
+        "description": "Leave empty to find claude on PATH"
+      },
+      "cli_max_concurrency": {
+        "label": "claude concurrency",
+        "description": "Number of claude processes running at once (1–16)"
+      },
+      "cli_timeout": {
+        "label": "claude timeout (s)"
+      },
+      "cli_workdir": {
+        "label": "claude working directory",
+        "description": "Must be an empty, dedicated directory; empty means amane-claude-cli under the system temp directory"
       }
     },
     "network": {
@@ -744,25 +834,13 @@
           "description": "Proxy for direct clearance reuse; empty means no proxy (same egress IP as the solver)"
         }
       },
-      "chunked_threshold": {
-        "label": "Chunked Threshold",
-        "description": "Use chunked download above this size (bytes)"
-      },
-      "chunk_size": {
-        "label": "Chunk Size",
-        "description": "Size of each chunk (bytes)"
-      },
-      "concurrency": {
-        "label": "Download Concurrency",
-        "description": "Maximum parallel chunk downloads"
-      },
       "rate_limits": {
         "label": "Rate Limits",
-        "description": "Limit request rate by host (e.g. javdb.com). Takes priority over per-site settings"
+        "description": "Limit requests per second by host (e.g. javdb.com); must be above 0. Takes priority over per-site settings; an address with a protocol or port is reduced to its host name"
       },
       "default_rate_limit": {
         "label": "Default Rate Limit",
-        "description": "Default request rate for sites without an override"
+        "description": "Only applies to hosts that are not configured in Rate Limits or in a site's settings (such as image CDNs); most sites have their own default limit and are not affected"
       }
     },
     "worker": {
@@ -787,6 +865,157 @@
         "label": "Start interval",
         "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait"
       },
+      "held_types": {
+        "label": "Held task types",
+        "description": "Task types listed here are not picked up (queued ones stay queued; running ones are unaffected); takes effect immediately. Also releasable from the Tasks page",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        },
+        "$": {
+          "options": {
+            "scrape": "Scrape",
+            "organize": "Organize",
+            "refresh": "Refresh",
+            "cleanup": "Cleanup",
+            "upscale": "Upscale",
+            "r18_import": "R18 import",
+            "actor_scrape": "Actor profile",
+            "rescrape": "Rescrape",
+            "scan_invalid": "Scan invalid",
+            "delete": "Delete",
+            "semantic_index": "Semantic index",
+            "semantic_benchmark": "Semantic benchmark",
+            "actor_push": "Actor push",
+            "test_mode_undo": "Undo test mode",
+            "series_refresh": "Series refresh",
+            "discard": "Discard",
+            "discard_restore": "Discard restore",
+            "facet_dedup": "Facet dedup",
+            "nfo_field_sync": "NFO field sync",
+            "poster_upscale": "Upscale posters",
+            "tag_translation_repair": "Tag translation repair",
+            "genre_canonicalize": "Canonicalize tags",
+            "video_info_backfill": "Video info backfill",
+            "tag_translate_leftover": "Translate leftover tags",
+            "nfo_tag_repair": "Clean legacy NFO tags"
+          }
+        }
+      },
+      "type_concurrency": {
+        "label": "Per-type concurrency",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        }
+      },
+      "start_interval_exempt_types": {
+        "label": "Types exempt from start interval",
+        "description": "Task types listed here are claimed without waiting for the start interval (empty by default: every type waits). E.g. pick Organize: it rarely touches the network and can be claimed back to back, while scrapes still keep the interval and are not delayed by it; the concurrency limit still applies; takes effect immediately",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        },
+        "$": {
+          "options": {
+            "scrape": "Scrape",
+            "organize": "Organize",
+            "refresh": "Refresh",
+            "cleanup": "Cleanup",
+            "upscale": "Upscale",
+            "r18_import": "R18 import",
+            "actor_scrape": "Actor profile",
+            "rescrape": "Rescrape",
+            "scan_invalid": "Scan invalid",
+            "delete": "Delete",
+            "semantic_index": "Semantic index",
+            "semantic_benchmark": "Semantic benchmark",
+            "actor_push": "Actor push",
+            "test_mode_undo": "Undo test mode",
+            "series_refresh": "Series refresh",
+            "discard": "Discard",
+            "discard_restore": "Discard restore",
+            "facet_dedup": "Facet dedup",
+            "nfo_field_sync": "NFO field sync",
+            "poster_upscale": "Upscale posters",
+            "tag_translation_repair": "Tag translation repair",
+            "genre_canonicalize": "Canonicalize tags",
+            "video_info_backfill": "Video info backfill",
+            "tag_translate_leftover": "Translate leftover tags",
+            "nfo_tag_repair": "Clean legacy NFO tags"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
@@ -808,8 +1037,29 @@
     },
     "sr": {
       "enabled": {
-        "label": "Upscale on scrape",
-        "description": "If off, you can still upscale later with a scheduled task"
+        "label": "Allow batch upscaling",
+        "description": "Scraping no longer upscales. Turn this on to let the \"Upscale posters\" task (manual or scheduled) process low-resolution posters that are not upscaled yet. While off, that task does not run"
+      },
+      "min_short_side": {
+        "label": "Upscale short-side threshold",
+        "description": "Only upscale when the image's short side is below this value (applies together with the long-side and file-size thresholds)"
+      },
+      "outscale": {
+        "label": "Scale factor",
+        "description": "How many times larger the upscaled copy is. The models are natively 4x; 2x / 3x are scaled down with Lanczos",
+        "options": {
+          "2": "2x",
+          "3": "3x",
+          "4": "4x"
+        }
+      },
+      "jpeg_quality": {
+        "label": "JPEG / WebP quality",
+        "description": "Upscaled copies are encoded by Pillow (the tool only writes a lossless intermediate); used for JPEG and WebP only"
+      },
+      "tile": {
+        "label": "Tile size",
+        "description": "0 is automatic. Use 200 / 400 / 512 when VRAM is tight; tile size does not affect quality"
       },
       "max_dim_threshold": {
         "label": "SR Dimension Threshold",
@@ -872,7 +1122,7 @@
     "llm": {
       "enabled": {
         "label": "Enable LLM Translation",
-        "description": "Translate text fields during scrape"
+        "description": "Translate text fields during scrape. An API key is also required; without a key this behaves as off"
       },
       "api_key": {
         "label": "API Key",
@@ -896,9 +1146,17 @@
       "rate_limit": {
         "label": "Max requests per second"
       },
+      "max_concurrency": {
+        "label": "Max concurrent requests",
+        "description": "Translation requests in flight at once; the rest queue. Keep it low (1-2) for a local model such as Ollama"
+      },
+      "timeout": {
+        "label": "Request timeout (seconds)",
+        "description": "Per request, a generous multiple of normal time; queueing for a concurrency slot is not counted; a timed-out request is retried once"
+      },
       "translate_fields": {
         "label": "Fields to Translate",
-        "description": "Currently only title and plot are supported",
+        "description": "Title, plot and tags can be translated. Tags go through the tag translation table, so the same Japanese tag always gets the same translation; edit it from the tag page. Series are never translated: folder names and collections keep the original",
         "$": {
           "options": {
             "title": "Title",
@@ -929,20 +1187,8 @@
         },
         "options": {
           "title": "Title",
-          "actors": "Actors",
           "tags": "Tags",
-          "release": "Release Date",
-          "runtime": "Runtime",
-          "directors": "Directors",
-          "series": "Series",
-          "studio": "Studio",
-          "publisher": "Publisher",
-          "plot": "Plot",
-          "poster_urls": "Poster",
-          "thumb_urls": "Cover",
-          "trailer_urls": "Trailer",
-          "extrafanart": "Stills",
-          "score": "Score"
+          "plot": "Plot"
         }
       }
     },
@@ -980,10 +1226,6 @@
       "max_tokens": {
         "label": "Max output tokens",
         "description": "Per-reply output cap. The provider rejects values above the model's limit"
-      },
-      "rate_limit": {
-        "label": "Max requests per second",
-        "description": "See the provider's docs; too high may trigger rate limiting"
       },
       "retry_initial_s": {
         "label": "Retry backoff start (s)",
@@ -1025,18 +1267,19 @@
       },
       "read_user": {
         "label": "Read-only Role",
-        "description": "Read-only account for queries. Created and granted by the importer"
+        "description": "Read-only account for queries, created and granted by the importer. Written to the database only during an import; re-import after renaming"
       },
       "read_password": {
-        "label": "Read-only Password"
+        "label": "Read-only Password",
+        "description": "Password of the read-only account. An import does not change the password of an existing account: changing only this breaks the query connection until the account in the database is updated"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
-        "description": "Timeout in seconds for a single query"
+        "description": "Timeout in seconds for a single query by the read-only account. Written to the database account only at the next import"
       },
       "download_url": {
         "label": "Data package URL",
-        "description": "r18.dev data package download URL"
+        "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
       },
       "psql_path": {
         "label": "psql Path"
@@ -1078,7 +1321,10 @@
           "avbase": "avbase",
           "javdb": "javdb",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia"
         },
         "$": {
@@ -1086,7 +1332,10 @@
             "avbase": "avbase",
             "javdb": "javdb",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia"
           }
         }
@@ -1157,7 +1406,7 @@
     "semantic": {
       "auto_maintain": {
         "label": "Auto-maintain",
-        "description": "Recompute an entry's vectors as soon as its images change; keeps the model resident"
+        "description": "Recompute an entry's vectors as soon as its images change; keeps the model resident. Only takes effect once the model is downloaded and the index is built"
       }
     },
     "library_defaults": {
@@ -1204,6 +1453,31 @@
         "description": "User tag used to mark favorited titles and actors"
       }
     },
+    "completeness": {
+      "required": {
+        "label": "Required items",
+        "description": "Entries missing any of these count as incomplete",
+        "$": {
+          "options": {
+            "title": "Title",
+            "plot": "Plot",
+            "release": "Release date",
+            "runtime": "Runtime",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "directors": "Directors",
+            "actors": "Actors",
+            "tags": "Tags",
+            "rating": "Rating",
+            "thumb": "Cover",
+            "poster": "Poster",
+            "extrafanart": "Stills",
+            "trailer": "Trailer"
+          }
+        }
+      }
+    },
     "test_mode": {
       "enabled": {
         "label": "Enabled",
@@ -1221,7 +1495,11 @@
       },
       "password": {
         "label": "rar password",
-        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records"
+        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records. After a change, the old password is kept automatically to open earlier archives."
+      },
+      "previous_passwords": {
+        "label": "Previous rar passwords",
+        "description": "Old passwords kept after a password change, used to open earlier archives when restoring; maintained automatically on save"
       },
       "recovery_percent": {
         "label": "Recovery record (%)",
@@ -1230,6 +1508,73 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      }
+    },
+    "video_info": {
+      "probe_concurrency": {
+        "label": "Video info read concurrency",
+        "description": "How many files the \"Read video info\" task reads at once (container headers only). Keep it low on NAS network drives"
+      },
+      "duration_tolerance_percent": {
+        "label": "Duration tolerance: percent (%)",
+        "description": "A file matches when its duration is within this percentage of the listed runtime; the larger of this and the minutes below applies"
+      },
+      "duration_tolerance_minutes": {
+        "label": "Duration tolerance: minutes",
+        "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
+      }
+    },
+    "facet_dedup": {
+      "min_confidence": {
+        "label": "Confidence needed to merge duplicate names",
+        "description": "Merge automatically only when the model is at least this sure (0 to 1) that two spellings are the same; lower ones wait in Review"
+      },
+      "auto_merge": {
+        "label": "Merge duplicate names automatically",
+        "description": "Merge confident duplicates by themselves; when off, every group waits in Review"
+      },
+      "sync_nfo": {
+        "label": "Rewrite NFO after merging",
+        "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
+      },
+      "actor_name_check": {
+        "label": "Check actor names when finding duplicates",
+        "description": "When finding duplicate actors, check each actor's name on sougouwiki, switch to the latest stage name and handle duplicates; takes a few seconds per actor, so it can be slow with many actors"
+      },
+      "llm_auto_merge_kinds": {
+        "label": "Kinds the LLM may auto-merge",
+        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
+        "$": {
+          "options": {
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "actor": "Actor",
+            "tag": "Tag"
+          }
+        }
+      }
+    },
+    "unmask": {
+      "enabled": {
+        "label": "Restore masked words",
+        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
+      },
+      "lexicon_auto": {
+        "label": "Fill from the word list when no source has it",
+        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+      },
+      "maker_masks": {
+        "label": "Also restore makers' own masks",
+        "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
+      },
+      "tags": {
+        "label": "Restore deleted sensitive genres",
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
+      },
+      "minor_words": {
+        "label": "Also restore words about minors",
+        "description": "Words about minors (中学生, JK, ロリ, ...) are not restored automatically by default: they always go to review and stay masked in the title (these words end up in organized folder names and Emby). When on they are restored like any other word"
       }
     }
   },
@@ -1268,5 +1613,106 @@
     "residuesCleared": "Leftovers cleared",
     "residuesConfirmTitle": "Clear leftovers?",
     "residuesConfirmBody": "This permanently deletes {{value}} leftover store folders ({{size}}). It cannot be undone."
+  },
+  "apply": {
+    "restart": "Takes effect after restarting Amane",
+    "next_import": "Takes effect at the next import",
+    "new_items": "Only affects items processed afterwards; items already processed are not redone"
+  },
+  "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
+  "siteCookie": {
+    "title": "Import cookies",
+    "import": "Import cookies",
+    "testLogin": "Test login",
+    "doImport": "Import",
+    "close": "Close",
+    "hint": "Paste cookies exported by a browser extension (JSON, cookies.txt or name=value; name2=value2), or pick a file. Cookies are login credentials and stay in this machine's settings only; only entries whose domain matches this site are imported.",
+    "placeholder": "Paste cookie text here",
+    "pickFile": "Or pick an exported file",
+    "mode": {
+      "replace": "Replace existing cookies",
+      "merge": "Merge into existing cookies"
+    },
+    "imported": "Imported {{total}}",
+    "skipped": "Skipped (domain mismatch, malformed, or overridden by a same-name cookie): {{items}}",
+    "importFailed": "Import failed",
+    "testFailed": "Login test failed",
+    "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
+    "expiring": "These cookies expire within 7 days; import them again soon: {{names}}",
+    "test": {
+      "loggedIn": "Logged in (page contains marker {{marker}})",
+      "loggedOut": "Not logged in: the cookies may have expired or been rejected (page contains marker {{marker}})",
+      "unsupported": "Login test is not supported for this site",
+      "noCookie": "No usable cookies for this site; import them first",
+      "blocked": "Cannot tell: the request was blocked ({{failure}})",
+      "network": "Cannot tell: the request failed ({{failure}})",
+      "noMarker": "Cannot tell: no login marker found on the page (the site layout may have changed)",
+      "sent": "Cookies sent with this request: {{names}}"
+    },
+    "imported_one": "siteCookie.imported",
+    "imported_other": "siteCookie.imported"
+  },
+  "savedHint": {
+    "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
+    "tasks_other": "{{count}} tasks are running or queued. Their next steps use the new settings; steps already finished keep the old ones.",
+    "affected_one": "{{count}} film affected; you can redo only: {{stages}}.",
+    "affected_other": "{{count}} films affected; you can redo only: {{stages}}.",
+    "separator": ", ",
+    "open": "View affected films"
+  },
+  "provenance": {
+    "title": "Affected films",
+    "badge_one": "{{count}} step affected",
+    "badge_other": "{{count}} steps affected",
+    "intro": "Current code version {{version}}. Each step of a film reflects the settings and code version recorded when it ran; after a settings change or a code update, affected films can redo just that step.",
+    "stages": {
+      "aggregate": "Source lookup and field merge",
+      "translate": "Translation",
+      "images": "Images",
+      "legacy_nfo": "Legacy NFO import",
+      "nfo_write": "NFO writing"
+    },
+    "settingsChanged_one": "settings changed, {{count}} film affected",
+    "settingsChanged_other": "settings changed, {{count}} films affected",
+    "codeChanged_one": "code updated since: {{count}} film",
+    "codeChanged_other": "code updated since: {{count}} films",
+    "show": "Show",
+    "hide": "Hide",
+    "loadError": "Failed to load affected films",
+    "selectPage": "Select all on this page",
+    "selectAll_one": "Select the {{count}} film of this step",
+    "selectAll_other": "Select all {{count}} films of this step",
+    "clearSelection": "Clear selection",
+    "pageSelected_one": "{{count}} film on this page selected.",
+    "pageSelected_other": "{{count}} films on this page selected.",
+    "allSelected_one": "The {{count}} film of this step is selected.",
+    "allSelected_other": "All {{count}} films of this step are selected.",
+    "moreKeys_one": " and {{count}} more",
+    "moreKeys_other": " and {{count}} more",
+    "col": {
+      "number": "Number",
+      "recordedAt": "Recorded at",
+      "changedKeys": "Changed settings"
+    },
+    "redo_one": "Redo only this step ({{count}})",
+    "redo_other": "Redo only this step ({{count}})",
+    "redoHint": {
+      "aggregate": "Redo method: rescrape without any cache, querying every source again.",
+      "translate": "Redo method: rescrape reusing the source cache but not the translation cache, translating again.",
+      "images": "Redo method: rescrape reusing both caches, processing images again with the current settings.",
+      "legacy_nfo": "Redo method: rescrape with legacy NFO import; the film needs an attached video file.",
+      "nfo_write": "Redo method: reorganize the files inside the library, rewriting the NFO and companion resources; if the library path template changed, files are moved accordingly."
+    },
+    "result": {
+      "dispatched_one": "Redo task dispatched for {{count}} film",
+      "dispatched_other": "Redo tasks dispatched for {{count}} films",
+      "alreadyQueued_one": "{{count}} already has a queued or running task; not dispatched again",
+      "alreadyQueued_other": "{{count}} already have a queued or running task; not dispatched again",
+      "noFile_one": "{{count}} has no usable file",
+      "noFile_other": "{{count}} have no usable file",
+      "missing_one": "{{count}} film no longer exists",
+      "missing_other": "{{count}} films no longer exist",
+      "separator": "; "
+    }
   }
 }

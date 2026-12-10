@@ -12,7 +12,7 @@ import structlog
 
 from ..config import DownloadableResource
 from ..parsing import ContentType
-from ..sr import get_preset_meta, run_SR
+from ..sr import get_preset_meta
 from .cover_check import CoverKind, assess_cover, is_front_shape
 from .images import (
     CropRotation,
@@ -20,7 +20,6 @@ from .images import (
     crop_box,
     crop_poster,
     format_crop_box_args,
-    needs_upscale,
     probe_oriented_size,
     probe_size,
     rotated_size,
@@ -31,7 +30,6 @@ from .resource_store import RESOURCE_URL_PREFIX, unscaled_size
 
 if TYPE_CHECKING:
     from ..config import HotSettings, SrConfig
-    from ..db.models import Resource
     from ..net.http import WebClient
     from .resource_store import ResourceStore
 
@@ -56,10 +54,16 @@ def _winner_first(urls: list[str], winner: str | None) -> list[str]:
     return ([winner] if winner else []) + [u for u in urls if u != winner]
 
 
-async def _acquire_first(urls: list[str], store: ResourceStore, client: WebClient) -> tuple[str | None, Path | None]:
+TRAILER_MAX_BYTES = 2 * 1024**3
+"""预告片下载上限. 常见约 65-75 MB; 上限只挡上游谎报或失控的传输, 取远大于实际的 2 GiB."""
+
+
+async def _acquire_first(
+    urls: list[str], store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+) -> tuple[str | None, Path | None]:
     """按序尝试候选, 命中即停. 候选是同一张图的回退链, 逐个下载只会把它在 Resource 里存成多份."""
     for url in urls:
-        local = await store.acquire(url, client)
+        local = await store.acquire(url, client, max_bytes=max_bytes)
         if local:
             return url, local
     return None, None
@@ -118,33 +122,17 @@ def _first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
 
 def sr_args_dict(cfg: SrConfig) -> dict:
     pm = get_preset_meta(cfg.preset)
-    return {"preset": cfg.preset, "tool": pm.tool, "model": pm.model, "scale": pm.scale}
-
-
-async def _maybe_upscale(
-    store: ResourceStore,
-    resource: Resource,
-    config: HotSettings,
-    data_dir: Path,
-) -> None:
-    if not config.sr.enabled:
-        return
-    full = store.full_path(resource)
-    size = probe_size(full)
-    file_bytes = full.stat().st_size if full.exists() else 0
-    if not needs_upscale(
-        size,
-        file_bytes,
-        max_dim_threshold=config.sr.max_dim_threshold,
-        max_bytes_threshold=config.sr.max_bytes_threshold,
-    ):
-        return
-
-    async def producer(src: Path, out: Path) -> bool:
-        result = await run_SR(src, out, config.sr, data_dir)
-        return result.success
-
-    await store.upscale_in_place(resource, sr_args_dict(config.sr), producer)
+    # scale 是实际放大倍数 (判裁切按它从盘上尺寸除回), 不是模型原生倍率.
+    return {
+        "preset": cfg.preset,
+        "tool": pm.tool,
+        "model": pm.model,
+        "scale": cfg.outscale,
+        "outscale": cfg.outscale,
+        "native_scale": pm.scale,
+        "output_format": cfg.output_format,
+        "jpeg_quality": cfg.jpeg_quality,
+    }
 
 
 async def _sizes_unscaled(store: ResourceStore, locator: str | None, local: Path | None) -> tuple[int, int] | None:
@@ -265,11 +253,6 @@ async def materialize_images(
                 current=(poster_winner, cand_size),
             )
 
-    if thumb_winner:
-        thumb_res = await store.get_by_url(thumb_winner)
-        if thumb_res:
-            await _maybe_upscale(store, thumb_res, config, data_dir)
-
     if DownloadableResource.poster in kinds:
         if (
             crop_enabled
@@ -285,21 +268,16 @@ async def materialize_images(
 
             crop_res = await store.acquire_derived(thumb_src or "", "crop", args, crop_producer)
             if crop_res:
-                await _maybe_upscale(store, crop_res, config, data_dir)
                 result_poster_urls = [_internal_url(store, crop_res.url)]
             else:
                 result_poster_urls = _winner_first(poster_urls, poster_winner)
         else:
             result_poster_urls = _winner_first(poster_urls, poster_winner)
-            if poster_winner:
-                res = await store.get_by_url(poster_winner)
-                if res:
-                    await _maybe_upscale(store, res, config, data_dir)
 
     # 下载预告片.
     trailer_winner: str | None = None
     if DownloadableResource.trailer in kinds:
-        trailer_winner, _ = await _acquire_first(trailer_urls, store, client)
+        trailer_winner, _ = await _acquire_first(trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES)
 
     # 下载剧照: 按站点优先级, 有结果即停.
     if DownloadableResource.extrafanart in kinds and extrafanart_urls:
@@ -357,5 +335,4 @@ async def manual_crop_image(
     if crop_res is None:
         raise ValueError("裁切失败")
 
-    await _maybe_upscale(store, crop_res, config, data_dir)
     return _internal_url(store, crop_res.url)

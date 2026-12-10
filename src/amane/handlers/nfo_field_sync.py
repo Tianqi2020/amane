@@ -1,0 +1,205 @@
+"""合并或改名后同步 NFO: 受影响影片的 NFO 里, 旧名按比对键换成新名.
+
+只改名字文本 (片商 / 发行商 / 系列 / 演员), 不联网、不改 Metadata、不动图片. NFO 的定位与「更新文件标记」一致:
+绑定条目优先按整理模板算出的路径找, 找不到退回视频旁; 设置了链接模板的库位置不确定, 跳过.
+设了整理去向的库 (源库, 影片尚未整理) 不改 NFO、也不退回视频旁的 NFO, 只计入结果的「跳过: 源库未整理」: 整理时会写新 NFO.
+勾选「同时按模板整理」时, 补丁之后对视频模板用到相关占位符的库提交整理 (会挪动文件夹).
+"""
+
+from collections.abc import Sequence
+from contextlib import AsyncExitStack
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..config import HotSettings
+from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
+from ..db.repo_types import FacetRename, MetadataFacetChange
+from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
+from ..organize import normalize_link_template, resolve_companion_paths
+from ..organize.template import PathEngine
+from ..parsing import parse_file_info
+from ._common import LibraryTaskLocks
+from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
+from .protocol import FollowupTask, TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+__all__ = ["NFO_SYNC_KINDS", "NfoFieldSyncHandler", "nfo_sync_payload", "reverse_sync_payloads"]
+
+NFO_SYNC_KINDS: frozenset[FacetKind] = frozenset(
+    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR, FacetKind.TAG}
+)
+"""NFO 里存有名字文本的分类."""
+
+_TEMPLATE_PLACEHOLDERS: dict[FacetKind, tuple[str, ...]] = {
+    FacetKind.STUDIO: ("studio",),
+    FacetKind.PUBLISHER: ("publisher",),
+    FacetKind.SERIES: ("series",),
+    FacetKind.ACTOR: ("actor", "actors", "actress", "actresses"),
+    FacetKind.TAG: (),
+}
+_ORGANIZE_CHUNK = 500
+
+
+def nfo_sync_payload(
+    renames: Sequence[FacetRename], metadata_ids: Sequence[int], *, reorganize: bool = False
+) -> NfoFieldSyncPayload | None:
+    """去掉 NFO 里没有名字文本的分类与无变化的改名; 没有可同步的内容返回 ``None``."""
+    kept = [r for r in renames if r.kind in NFO_SYNC_KINDS and r.old != r.new]
+    ids = list(dict.fromkeys(metadata_ids))
+    if not kept or not ids:
+        return None
+    return NfoFieldSyncPayload(renames=kept, metadata_ids=ids, reorganize=reorganize)
+
+
+def _template_uses(library: Library, kinds: set[FacetKind]) -> bool:
+    engine = PathEngine(library.video_template)
+    return any(engine.uses(name) for kind in kinds for name in _TEMPLATE_PLACEHOLDERS[kind])
+
+
+class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        safe_dirs: Sequence[Path] | None = (),
+        library_locks: LibraryTaskLocks | None = None,
+    ) -> None:
+        super().__init__(payload_t=NfoFieldSyncPayload, result_t=NfoFieldSyncResult)
+        self._repo = repo
+        self._hot = hot
+        self._safe_dirs = safe_dirs
+        self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
+
+    async def handle(self, payload: NfoFieldSyncPayload) -> TaskResult[NfoFieldSyncResult]:
+        renames = [r for r in payload.renames if r.kind in NFO_SYNC_KINDS and r.old != r.new]
+        result = NfoFieldSyncResult()
+        metadata = {m.id: m for m in await self._repo.get_metadata_by_ids(payload.metadata_ids) if m.id is not None}
+        files = await self._repo.list_media_files(metadata_ids=sorted(metadata), limit=None)
+        libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
+        by_library: dict[int, list[MediaFile]] = {}
+        for media in files:
+            by_library.setdefault(media.library_id, []).append(media)
+
+        done = 0
+        async with AsyncExitStack() as stack:
+            for library_id in sorted(by_library):
+                await stack.enter_async_context(await self._locks.get(library_id))
+            for library_id, group in sorted(by_library.items()):
+                library = libraries.get(library_id)
+                for media in group:
+                    if library is not None and library.organize_target_id is not None:
+                        result.skipped_unorganized += 1
+                    else:
+                        outcome = await self._patch_one(media, metadata.get(media.metadata_id or 0), library, renames)
+                        self._count(result, outcome)
+                    done += 1
+                    await self.report_progress(done, len(files), f"{done}/{len(files)}")
+
+        followups = self._organize_followups(payload, renames, by_library, libraries)
+        result.reorganize_tasks = len(followups)
+        return TaskResult(success=True, result=result, followups=followups)
+
+    @staticmethod
+    def _count(result: NfoFieldSyncResult, outcome: FileMarksNfoOutcome) -> None:
+        match outcome:
+            case FileMarksNfoOutcome.CHANGED:
+                result.patched += 1
+            case FileMarksNfoOutcome.UNCHANGED:
+                result.unchanged += 1
+            case FileMarksNfoOutcome.FAILED:
+                result.failed += 1
+            case _:
+                result.not_found += 1
+
+    async def _nfo_path(self, media: MediaFile, metadata: Metadata, library: Library) -> Path | None:
+        """按整理模板算出的 NFO 路径; 渲染失败时退回视频旁的口径."""
+        video = Path(media.path)
+        file_info = parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle)
+        try:
+            genders = await self._repo.get_actor_genders(metadata.actors)
+            return resolve_companion_paths(
+                library, metadata, video, file_info=file_info, safe_dirs=self._safe_dirs, actor_genders=genders
+            ).nfo
+        except ValueError as exc:
+            logger.warning("nfo path render failed", path=media.path, error=str(exc))
+            return None
+
+    async def _patch_one(
+        self, media: MediaFile, metadata: Metadata | None, library: Library | None, renames: Sequence[FacetRename]
+    ) -> FileMarksNfoOutcome:
+        if library is None:
+            return FileMarksNfoOutcome.NO_NFO
+        if normalize_link_template(library.link_template) is not None:
+            return FileMarksNfoOutcome.SKIPPED_LINK
+        nfo_path = await self._nfo_path(media, metadata, library) if metadata is not None else None
+        try:
+            found: FileMarksNfoResult = await patch_nfo_facet_renames(
+                Path(media.path),
+                renames=renames,
+                options=self._hot.nfo,
+                nfo_path=nfo_path,
+                trailer_pattern=library.trailer_pattern,
+                library_root=Path(library.path),
+            )
+        except Exception:  # 一个文件出错不能中断整批
+            logger.exception("nfo field sync failed", media_id=media.id, path=media.path)
+            return FileMarksNfoOutcome.FAILED
+        if found.outcome is FileMarksNfoOutcome.FAILED:
+            logger.warning("nfo field sync failed", path=media.path, reason=found.reason)
+        return found.outcome
+
+    @staticmethod
+    def _organize_followups(
+        payload: NfoFieldSyncPayload,
+        renames: Sequence[FacetRename],
+        by_library: dict[int, list[MediaFile]],
+        libraries: dict[int, Library],
+    ) -> list[FollowupTask]:
+        if not payload.reorganize:
+            return []
+        kinds = {r.kind for r in renames}
+        followups: list[FollowupTask] = []
+        for library_id, group in sorted(by_library.items()):
+            library = libraries.get(library_id)
+            if library is None or library.organize_target_id is not None or not _template_uses(library, kinds):
+                continue
+            ids = sorted(m.id for m in group if m.id is not None)
+            for start in range(0, len(ids), _ORGANIZE_CHUNK):
+                part = OrganizePayload(library_id=library_id, media_file_ids=ids[start : start + _ORGANIZE_CHUNK])
+                followups.append(
+                    FollowupTask(
+                        key=f"organize:{library_id}:{start // _ORGANIZE_CHUNK}",
+                        task_type=TaskType.ORGANIZE,
+                        payload=part.model_dump(mode="json"),
+                        priority=-1,
+                    )
+                )
+        return followups
+
+
+def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange]) -> list[NfoFieldSyncPayload]:
+    """撤销合并后的反向同步: 影片真值从含新名改回含旧名的, 按「新名到旧名」分组, 每组一份同步载荷.
+
+    只处理恰好换掉一个名字的影片 (标量必然如此, 演员列表里原本就同时含新旧名的无从还原).
+    """
+    if kind not in NFO_SYNC_KINDS:
+        return []
+    groups: dict[tuple[str, str], list[int]] = {}
+    for change in changes:
+        gone = [name for name in change.after if name not in change.before]
+        back = [name for name in change.before if name not in change.after]
+        if len(gone) == 1 and len(back) == 1:
+            groups.setdefault((gone[0], back[0]), []).append(change.metadata_id)
+    payloads: list[NfoFieldSyncPayload] = []
+    for (new, old), ids in sorted(groups.items()):
+        payload = nfo_sync_payload([FacetRename(kind=kind, old=new, new=old)], ids)
+        if payload is not None:
+            payloads.append(payload)
+    return payloads

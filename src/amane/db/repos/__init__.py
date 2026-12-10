@@ -3,16 +3,21 @@
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
+from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
+from .genres import GenresRepoMixin
 from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
-from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin
+from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
 from .organize_intents import OrganizeIntentsRepoMixin
+from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
+from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
+    SeriesAlert,
     SeriesCatalogDetail,
     SeriesCatalogsRepoMixin,
     SeriesCatalogSummary,
@@ -21,14 +26,21 @@ from .series_catalogs import (
     UnresolvedSeries,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
+from .tag_translations import TagTranslationsRepoMixin
+from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
+from .unmask import UnmaskRepoMixin
 
 __all__ = [
+    "DEDUP_KINDS",
+    "ORPHAN_KINDS",
     "AgentRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
+    "FacetDedupReviewsRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
+    "GenresRepoMixin",
     "IdentityReviewRow",
     "IdentityReviewsRepoMixin",
     "LibrariesRepoMixin",
@@ -37,8 +49,16 @@ __all__ = [
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
     "OrganizeIntentsRepoMixin",
+    "OrphanCleanupBusy",
+    "OrphanEntity",
+    "OrphanKindScan",
+    "OrphansRepoMixin",
+    "ProvenanceCounts",
+    "ProvenanceRepoMixin",
+    "ReadjudicateFile",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
+    "SeriesAlert",
     "SeriesCatalogDetail",
     "SeriesCatalogSummary",
     "SeriesCatalogsRepoMixin",
@@ -46,6 +66,13 @@ __all__ = [
     "SeriesFolderReviewsRepoMixin",
     "SeriesRef",
     "SeriesWorkRow",
+    "StageCounts",
+    "StageEntry",
+    "StaleRow",
+    "TagReviewCandidates",
+    "TagTranslationsRepoMixin",
+    "TaskGroupsRepoMixin",
     "TasksRepoMixin",
+    "UnmaskRepoMixin",
     "UnresolvedSeries",
 ]

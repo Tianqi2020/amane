@@ -12,8 +12,8 @@
 | **Browse** | `/meta` | `routes/meta.tsx` + `meta.index.tsx` | `components/media/` (`poster-grid` / `meta-table` / `facet-filter-controls`), `lib/media/browse.ts` |
 | **Browse** | `/meta/$metadataId` | `routes/meta.$metadataId.tsx` | `components/media/playback-panel.tsx` → `playback-player.tsx`, `comment-section.tsx` → `comment-body.tsx`, `components/markdown/`, `lib/media/comment-markdown.ts`, `lib/media/metadata-fields.ts`, `components/media/field-lock.tsx` |
 | **Browse** | `/actors` | `routes/actors.tsx` + `actors.index.tsx` | `components/media/actor-grid.tsx` / `actor-table.tsx`, `lib/actors/browse.ts` |
-| **Browse** | `/actors/$actorId` | `routes/actors.$actorId.tsx` | `components/media/actor-card.tsx` / `actor-edit-dialog.tsx` / `field-lock.tsx`, `lib/actors/fields.ts`, `hooks/use-facet-identity-actions.ts` |
-| **Browse** | `/catalog/...` | `routes/catalog.tsx` + `catalog.index.tsx` + `catalog.$kind.tsx` + `catalog.$kind_.$facetId.tsx` | `components/media/catalog-facet-table.tsx`, `facet-rules-panel.tsx` |
+| **Browse** | `/actors/$actorId` | `routes/actors.$actorId.tsx` | `components/media/actor-card.tsx` / `actor-edit-dialog.tsx` / `field-lock.tsx`, `lib/actors/fields.ts`, `hooks/use-facet-identity-actions.tsx` |
+| **Browse** | `/catalog/...` | `routes/catalog.tsx` + `catalog.index.tsx` + `catalog.$kind.tsx` + `catalog.$kind_.$facetId.tsx` | `components/media/catalog-facet-table.tsx`, `facet-rules-panel.tsx`; 「查找重复」`components/metadata/facet-dedup-button.tsx` (分类页与演员页共用) |
 | **Browse** | `/saved-queries` | `routes/saved-queries.index.tsx` | `components/saved-query/`, `lib/saved-query/` |
 | **Browse** | `/saved-queries/$queryId` | `routes/saved-queries.$queryId.tsx` | `components/saved-query/`, `lib/saved-query/` |
 | **Browse** | `/feeds` | `routes/feeds.tsx` + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
@@ -26,13 +26,15 @@
 | **Ops** | `/logs` | `routes/logs.tsx` | `components/log/`, `stores/logs.ts` |
 | **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览; 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
 | **Ops** | `/data` | `routes/data.tsx` | `components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求 |
-| **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页: NFO 冲突、系列文件夹、重复影片 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
+| **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页 (`?tab=`): NFO 冲突、系列文件夹、重复影片、视频身份、分类重名 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
 | **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
-弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选.
+弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).
 
 测试模式卡片 (`components/test-mode/test-mode-card.tsx`) 由 `routes/settings.tsx` 插在 `test_mode` 一节表单之上, 顶栏标记在 `app-shell.tsx` (读配置查询, 不轮询状态接口; 状态接口会扫描存放处, 只由卡片使用 `hooks/use-test-mode.ts`); 撤回结果在任务面板里列出跳过 / 失败项.
+
+「受影响的片」卡片 (`components/provenance/affected-films-card.tsx`, 数据 `hooks/use-provenance.ts`) 由 `routes/settings.tsx` 放在设置页顶部: 改设置的地方就是产生受影响片的地方, 保存后的提示也在该页; 没有受影响的片时不渲染. 保存成功后 `routes/settings.tsx` 比较保存前后的各步骤指纹与活跃任务数, 按需弹出提示, 入口回到该卡片.
 
 Settings 的分节由 `HotSettings` schema 自动生成, 新增一节要同步 `settings.json` 的 `tabs` 与 `fields` 两组文案. 只有 `fields` 与枚举有编译期断言 (`i18n/check/setting-schema.ts`); `tabs` / `sections` 缺 key 不会被 `pnpm check` 挡住, 界面直接回退显示原始 key, 因此这两组要人工核.
 
@@ -47,6 +49,8 @@ Settings 的分节由 `HotSettings` schema 自动生成, 新增一节要同步 `
 **入口分流**: 非演员实体进 `/catalog/$kind/$facetId`, 演员进 `/actors/$actorId` (演员不进入 `/catalog`); `FacetBadge` 默认深链分类, 筛选深链 `/meta`.
 
 **分类收藏与删除**: 星形控件在列表动作列与详情页标题行 (窄屏动作列只容一个按钮, 一律走详情页), 词云与索引页徽章只有只读星标; 收藏、删除与规则的移除都只有批量入口, 单行提交单元素数组, 收藏整体赋值不逐项取反, 删除确认框带剔除名单勾选 (用户标签没有); 「收藏」筛选与演员页的「有头像 / 无头像」同形, 用共享的三态分段控件放在高级筛选区, 取值是 URL search 上的字符串三态, 只在支持收藏的 kind 上渲染与发送; 索引页顶部的收藏区块按五个 kind 各取一次列表, 全部就绪且至少一项非空才渲染.
+
+**改名与合并**: 制作商 / 发行商 / 系列 / 演员的确认框带 NFO 说明与「同时按模板整理」(默认不勾, 传 `reorganize`), 标签只带 NFO 说明, 由 `use-facet-identity-actions.tsx` 统一处理; 设置里关了 `facet_dedup.sync_nfo` 时都不显示; 其余分类不带.
 
 **收藏**: 影片与演员各自复用两处动作位 — 列表行内星标 (窄屏并入行菜单) 与批量选择栏; 分类的收藏另有控件 (`facet-favorite-star.tsx`), 两者端点不同, 不要合并. 影片与演员的批量收藏都走 `/batch` 的 `favorite` / `unfavorite`, 提交后失效各自的列表与详情查询.
 
@@ -82,7 +86,7 @@ Settings 的分节由 `HotSettings` schema 自动生成, 新增一节要同步 `
 
 Settings、任务提交、定时创建、metadata 编辑共用 `components/schema-form/`: Pydantic → OpenAPI → FieldRouter; `x-*` 清单见 `schema/types.ts`, 字段控件细节见该目录与字段注释. 数值字段不设 `min` / `max` / `step`: 越界值由表单校验在字段下方提示, 控件既不钳位也不提供微调箭头, 这是既定形态而非遗漏的参数.
 
-`SchemaForm` 双模式 `patch` (dirty 门控, 只提交 diff) / `create` (完整值); dirty 保存条用 `affix` 固定于视口底, 编辑弹窗里必须抬到 Modal 之上. 空值编码统一经 `schema-form/encode.ts` (按 Create / 列 schema 判空), `x-frozen-keys` 必须保留全部 key; 不允许对着 PATCH partial schema 编码, 手写 Library / Feed 表单经同一个编码器出 body. 任务与定时提交用 `DiscriminatedSchemaForm`; 短枚举共用 `EnumToggle`, 定时 cron 用 `CronPicker` (产出 5-field, 与后端 croniter 一致).
+`SchemaForm` 双模式 `patch` (dirty 门控, 只提交 diff) / `create` (完整值); dirty 保存条用 `affix` 固定于视口底, 编辑弹窗里必须抬到 Modal 之上. 空值编码统一经 `schema-form/encode.ts` (按 Create / 列 schema 判空), `x-frozen-keys` 必须保留全部 key; 不允许对着 PATCH partial schema 编码, 手写 Library / Feed 表单经同一个编码器出 body. 任务与定时提交用 `DiscriminatedSchemaForm`; 短枚举共用 `EnumToggle`, 定时 cron 用 `CronPicker` (产出本机时间口径的 5-field, 与后端 croniter 一致; 旧行 UTC 口径的换算见 [task-system.md](task-system.md)).
 
 ## 对话通道
 
@@ -92,7 +96,7 @@ Settings、任务提交、定时创建、metadata 编辑共用 `components/schem
 
 ## 实时与状态
 
-`lib/connection.ts` 是模块级 WS 单例 (指数退避 + 断连轮询降级), 入站经 `parseWSEvent` 窄化. 任务查询的失效必须用同形对象前缀 (`[{ _id: "getTaskChildren" }]`), hey-api 生成的 query key 不是字符串前缀.
+`lib/connection.ts` 是模块级 WS 单例 (指数退避 + 断连轮询降级), 入站经 `parseWSEvent` 窄化. 任务查询的失效必须用同形对象前缀 (`[{ _id: "getTaskChildren" }]`), hey-api 生成的 query key 不是字符串前缀. 任务页默认是分组视图 (`components/task/task-group-panel.tsx`: 顶部总览、一次请求一行、展开后行内分页的单任务树复用 `TaskTree`; 搜索参数 `view=tasks` 回到旧的全部任务树). 分组查询 (`listTaskGroups` / `getTaskOverview` / `listTaskGroupTasks`) 只在服务端合并节流后的 `task_group.updated` 与断线轮询时失效 (`invalidateTaskGroupQueries`), 不随逐条 `task.*` 事件失效.
 
 | 数据 | 存储位置 |
 |------|--------|

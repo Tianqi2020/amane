@@ -5,14 +5,23 @@ from parsel import Selector
 
 from ...enums import SiteName
 from ..base import Crawler, CrawlerProfile
+from ..login_probe import LoginProbe
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text, is_same_number
+
+#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出链接, 未登录有登录链接), 未用真实账号验证.
+JAVLIBRARY_LOGIN_PROBE = LoginProbe(path="/cn/", logged_in_markers=("logout.php",), logged_out_markers=("login.php",))
 
 
 class JavLibraryCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.JAVLIBRARY, base_url="https://www.javlibrary.com")
+        return CrawlerProfile(
+            name=SiteName.JAVLIBRARY,
+            base_url="https://www.javlibrary.com",
+            login_probe=JAVLIBRARY_LOGIN_PROBE,
+            needs_browser=True,
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         number = query.number

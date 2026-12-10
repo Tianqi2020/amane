@@ -325,6 +325,8 @@ class VideoSize(BaseModel, frozen=True):
     height: int
     #: 容器给出的帧率 (fps); 可变帧率等没有标称值时为空.
     frame_rate: float | None = None
+    #: 容器头给出的整段时长 (秒); 读不出 (如 MPEG-TS 没有容器头) 时为空.
+    duration: float | None = None
 
 
 class StereoFormat(StrEnum):
@@ -676,12 +678,25 @@ def is_amateur(number: str) -> bool:
 VR_TAGS = frozenset({"vr", "vr専用", "8kvr", "ハイクオリティvr", "vr専用作品", "vr作品"})
 
 
+def is_vr_tag(tag: str) -> bool:
+    """这一个标签是不是 VR 的固定写法 (整体相等, 忽略大小写与首尾空白)."""
+    return tag.strip().casefold() in VR_TAGS
+
+
+def is_protected_vr_spelling(tag: str) -> bool:
+    """这个写法是不是不能被改名或字形转换动的 VR 写法: 比 ``is_vr_tag`` 宽, 先做 NFKC (「ＶＲ専用」也算).
+
+    只用于补救任务与 NFO 改名的保护; VR 判定 (``Metadata.vr`` 与 SQL 筛选) 仍用 ``is_vr_tag``.
+    """
+    return unicodedata.normalize("NFKC", tag).strip().casefold() in VR_TAGS
+
+
 def is_vr(tags: Iterable[str]) -> bool:
     """VR 判定只依据标签. 番号里的 VR 混在厂商前缀里 (MDVR-123 是 VR, SVR-123 不是), 故不按番号判定.
 
     站点不给 VR 标签时判定为否: 漏标可接受, 误标不可接受. 读取侧 ``Metadata.vr`` 与列表筛选共用本函数与 ``VR_TAGS``.
     """
-    return any(tag.strip().casefold() in VR_TAGS for tag in tags)
+    return any(is_vr_tag(tag) for tag in tags)
 
 
 def file_phase_from_path(path: str | Path) -> FilePhase:

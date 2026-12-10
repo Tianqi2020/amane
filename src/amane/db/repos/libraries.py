@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import NamedTuple, Unpack
 
 import structlog
+from sqlalchemy import delete as sqla_delete
 from sqlalchemy import or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -23,6 +24,7 @@ from ...library import (
 from ...organize.path_templates import (
     VIDEO_TEMPLATE_DEFAULT,
     normalize_link_template,
+    single_library_series_template_error,
     validate_extrafanart_name_template,
     validate_path_template,
 )
@@ -35,9 +37,9 @@ from ...organize.target_library import (
     unique_library_name,
 )
 from ...utils.path import path_is_under, path_key, resolved_path
-from ..models import Library, MediaFile
+from ..models import Library, MediaFile, OrganizeIntent, default_copy_resources
 from ..repo_types import LibraryUpdates
-from .base import RepositoryMixinBase
+from .base import RepositoryMixinBase, chunks
 
 logger = structlog.get_logger()
 
@@ -121,6 +123,25 @@ _ORGANIZE_TARGET_FIELDS = frozenset(
         "misfit_target_id",
         "organize_target_path",
         "misfit_target_path",
+    }
+)
+
+
+# 单集库 ``{series}`` 校验的触发项: ``series_kind`` 与所有路径模板.
+_SERIES_TEMPLATE_FIELDS = frozenset(
+    {
+        "series_kind",
+        "video_template",
+        "link_template",
+        "strm_content_template",
+        "thumb_template",
+        "poster_template",
+        "fanart_template",
+        "extrafanart_template",
+        "extrafanart_name_template",
+        "nfo_template",
+        "trailer_template",
+        "subtitle_template",
     }
 )
 
@@ -301,7 +322,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     list(subtitle_extensions) if subtitle_extensions is not None else list(DEFAULT_SUBTITLE_EXTENSIONS)
                 ),
                 write_nfo=write_nfo,
-                copy_resources=list(copy_resources) if copy_resources is not None else list(DownloadableResource),
+                copy_resources=list(copy_resources) if copy_resources is not None else default_copy_resources(),
                 trailer_pattern=validate_trailer_pattern(
                     trailer_pattern if trailer_pattern is not None else DEFAULT_TRAILER_PATTERN
                 ),
@@ -326,6 +347,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 organize_target_id=lib.organize_target_id,
                 misfit_target_id=lib.misfit_target_id,
             )
+            if (series_error := single_library_series_template_error(lib)) is not None:
+                raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()
@@ -378,6 +401,10 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             media_files = list(result.all())
             for mf in media_files:
                 await session.delete(mf)
+            # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
+            deleted_ids = [mf.id for mf in media_files if mf.id is not None]
+            for chunk in chunks(deleted_ids):
+                await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
             # 未声明 ORM relationship, UoW 不会排序删除顺序; 须先 flush 子表.
             await session.flush()
             # 无外键: 其它库指向本库的整理去向在此置空, 它们回到「整理在本库」.
@@ -517,6 +544,12 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     organize_target_id=lib.organize_target_id,
                     misfit_target_id=lib.misfit_target_id,
                 )
+            # 同上: 升级前已违规的库, 改名、改黑名单等与模板无关的更新不被它卡住.
+            if (
+                updates.keys() & _SERIES_TEMPLATE_FIELDS
+                and (series_error := single_library_series_template_error(lib)) is not None
+            ):
+                raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()

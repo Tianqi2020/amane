@@ -1,0 +1,454 @@
+"""设置字段登记表: 每个用户可改的设置字段必须登记在三类之一, 由 ``test_settings_coverage.py`` 校验.
+
+- ``BEHAVIOR``: 字段 -> 测试节点. 节点内把该字段设为不同取值, 并断言可观察的行为随之不同 (设为 v1 得到 A, 设为 v2 得到 B).
+  允许在消费该字段的最近一层函数处改值 (形参与字段一一对应); 只构造默认值再断言、只测校验或序列化的用例不得登记.
+- ``EXEMPT``: 字段 -> 不需要行为测试的理由. 理由须说明该字段为何没有可断言的行为分支.
+- ``PENDING``: 字段 -> 现状. 已知尚无行为测试的存量; ``PENDING_LIMIT`` 是条数上限, 只许调低.
+
+新增设置字段: 在 ``HotSettings`` 子模型或 ``Library`` 模型加字段后, 同时补一条行为测试并登记到 ``BEHAVIOR``.
+把 ``PENDING`` 字段补上行为测试后, 移到 ``BEHAVIOR`` 并同步调低 ``PENDING_LIMIT``.
+"""
+
+from __future__ import annotations
+
+import typing
+
+from pydantic import BaseModel
+
+from amane.api.models.schedules import ScheduleUpdateFields
+from amane.config.manager import HotSettings
+from amane.db.models import Library, RoutineType
+
+# 媒体库模型里不属于用户设置的列: 主键与库根路径 (库的身份, 不是行为开关).
+LIBRARY_NON_SETTINGS = frozenset({"id", "path"})
+
+
+def _walk(model: type[BaseModel], prefix: str, out: list[str]) -> None:
+    for name, info in model.model_fields.items():
+        path = f"{prefix}.{name}" if prefix else name
+        annotation = info.annotation
+        args = typing.get_args(annotation)
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            _walk(annotation, path, out)
+        elif (
+            typing.get_origin(annotation) is dict
+            and len(args) == 2
+            and isinstance(args[1], type)
+            and issubclass(args[1], BaseModel)
+        ):
+            _walk(args[1], f"{path}.*", out)
+        else:
+            out.append(path)
+
+
+def all_leaf_fields() -> list[str]:
+    """全部设置叶子字段的路径.
+
+    ``HotSettings`` 递归到叶子; ``dict[str, 模型]`` 用 ``*`` 通配键 (``scraping.site_config.*.cookie``);
+    媒体库取 ``Library`` 的设置列; 定时任务取可改字段与每种任务类型的参数.
+    """
+    out: list[str] = []
+    _walk(HotSettings, "", out)
+    out += [f"library.{name}" for name in Library.model_fields if name not in LIBRARY_NON_SETTINGS]
+    out += [f"schedule.{name}" for name in ScheduleUpdateFields.model_fields]
+    out += [f"schedule.payload.{routine.value}" for routine in RoutineType]
+    return out
+
+
+_PIPELINE = "tests/media/test_pipeline.py"
+_SCRAPER = "tests/handlers/test_scraper.py"
+_FILE_OPS = "tests/handlers/test_file_ops.py"
+_NFO_WRITE = "tests/media/test_nfo_write.py"
+_ENGINE = "tests/aggregate/test_engine.py"
+_BEHAVIOR_NEW = "tests/config/test_settings_behavior.py"
+_SETTINGS_SOURCE = "tests/handlers/test_organize_settings_source.py"
+_LEGACY_NFO = "tests/handlers/test_legacy_nfo_import.py"
+_FACET_DEDUP = "tests/handlers/test_facet_dedup.py"
+_ACTOR_SCRAPE = "tests/handlers/test_actor_scrape.py"
+_WORKER = "tests/scheduler/test_worker.py"
+_WORKER_SWAP = "tests/api/test_worker_swap.py"
+_TRANSLATOR = "tests/llm/test_translator.py"
+_UNMASK = "tests/aggregate/test_unmask.py"
+_DISCARD = "tests/handlers/test_discard.py"
+_SCAN = "tests/library/test_scan.py"
+_CRON = "tests/scheduler/test_cron.py"
+_CRON_LOCAL = "tests/scheduler/test_cron_local.py"
+_SITE_PROXIES = "tests/api/test_site_proxies.py"
+_NUMBER_ROUTING = "tests/crawlers/test_number_routing.py"
+_RECORDER = "tests/observability/test_recorder.py"
+_ORGANIZE = "tests/handlers/test_organize.py"
+_ORGANIZE_MISFIT = "tests/handlers/test_organize_misfit.py"
+_VIDEO_DURATION = "tests/handlers/test_video_duration.py"
+
+
+BEHAVIOR: dict[str, tuple[str, ...]] = {
+    # --- 抓取 ---
+    "scraping.download_resources": (
+        f"{_PIPELINE}::test_download_resources_gates_acquire",
+        f"{_PIPELINE}::test_download_resources_extrafanart_only_skips_thumb",
+    ),
+    "scraping.crop_poster": (
+        f"{_FILE_OPS}::test_placer_cropped_poster_results",
+        f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
+    ),
+    "scraping.verify_cover": (f"{_PIPELINE}::test_cover_verified_before_crop",),
+    "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
+    "scraping.poster_crop_skip_ratio": (
+        f"{_BEHAVIOR_NEW}::test_poster_crop_skip_ratio_decides_whether_candidate_is_used",
+    ),
+    "scraping.content_routes": (
+        f"{_SCRAPER}::TestContentRoutesFiltering::test_only_routed_sites_requested",
+        f"{_SCRAPER}::TestContentRoutesFiltering::test_empty_route_returns_error",
+    ),
+    "scraping.field_priority": (f"{_ENGINE}::TestComplexScenarios::test_per_field_priority_overrides",),
+    "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
+    "scraping.site_config.*.cookie": (
+        "tests/crawlers/test_site_cookie.py::test_film_site_requests_carry_configured_cookie",
+    ),
+    "scraping.site_config.*.cookie_expires": (
+        "tests/crawlers/test_cookie_expiry.py::test_expired_cookie_is_not_sent_direct",
+    ),
+    "agent.history_ttl_s": ("tests/agent/test_session_eviction.py::test_ttl_evicts_idle_sessions_only_after_expiry",),
+    "agent.history_max_sessions": (
+        "tests/agent/test_session_eviction.py::test_lru_evicts_least_recently_used_beyond_limit",
+    ),
+    "scraping.site_config.*.base_url": ("tests/crawlers/test_base.py::TestResolveConfig::test_custom_base_url",),
+    "scraping.site_config.*.use_proxy": (f"{_SITE_PROXIES}::test_use_proxy_false_goes_direct",),
+    "scraping.site_config.*.proxy": (f"{_SITE_PROXIES}::test_site_proxy_applies_to_every_site_host",),
+    "scraping.site_config.*.use_browser": (
+        "tests/crawlers/test_http.py::test_always_source_routes_get_html_through_browser",
+        "tests/crawlers/test_http.py::test_off_source_never_switches",
+    ),
+    "scraping.site_config.*.route_by_number": (
+        f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_route_off_means_unrestricted",
+    ),
+    "scraping.site_config.*.fallback_route": ("tests/aggregate/test_prefix_fallback.py::test_fallback_switch_off",),
+    "scraping.site_config.*.extra_number_prefixes": (
+        f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
+    ),
+    "scraping.site_config.*.rate_limit": (f"{_BEHAVIOR_NEW}::test_site_rate_limit_sets_limiter_period",),
+    "scraping.site_config.*.languages": (
+        "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",
+        "tests/crawlers/test_wikipedia_actor.py::test_entry_language_narrowed_list_without_sitelink",
+    ),
+    # --- 评分 ---
+    "rating.mode": ("tests/aggregate/test_rating.py::test_compute_rating",),
+    "rating.prior_mean": (f"{_BEHAVIOR_NEW}::test_rating_prior_mean_shrinks_toward_prior",),
+    "rating.min_votes": ("tests/aggregate/test_rating.py::test_compute_rating",),
+    "rating.assumed_votes": ("tests/aggregate/test_rating.py::test_compute_rating",),
+    "rating.max_votes_per_site": ("tests/aggregate/test_rating.py::test_compute_rating",),
+    # --- 媒体服务器 ---
+    "media_server.url": (
+        f"{_ACTOR_SCRAPE}::test_actor_scrape_enqueues_media_server_push",
+        f"{_ACTOR_SCRAPE}::test_actor_scrape_skips_push_when_unconfigured",
+    ),
+    "media_server.api_key": (
+        f"{_ACTOR_SCRAPE}::test_actor_scrape_enqueues_media_server_push",
+        f"{_ACTOR_SCRAPE}::test_actor_scrape_skips_push_when_unconfigured",
+    ),
+    # --- NFO ---
+    "nfo.tags.*.element": (f"{_NFO_WRITE}::test_write_nfo_tag_category_by_element",),
+    "nfo.write_set": (
+        f"{_NFO_WRITE}::test_write_nfo_defaults_keep_kodi_layout",
+        f"{_NFO_WRITE}::test_write_nfo_emby_options",
+    ),
+    "nfo.male_actors": (
+        f"{_NFO_WRITE}::test_write_nfo_skips_male_actors_by_default",
+        f"{_NFO_WRITE}::test_write_nfo_male_actors_setting_true_writes_all",
+    ),
+    "nfo.series_folder_check": (
+        "tests/handlers/test_series_folder_organize.py::test_switch_off_organizes_as_usual",
+        "tests/handlers/test_series_folder_organize.py::test_mismatch_holds_file",
+    ),
+    "nfo.duplicate_check": (
+        "tests/handlers/test_duplicate_organize.py::test_switch_off_organizes_as_usual",
+        "tests/handlers/test_duplicate_organize.py::test_duplicate_holds_file",
+    ),
+    "nfo.lockdata": (
+        f"{_NFO_WRITE}::test_write_nfo_defaults_keep_kodi_layout",
+        f"{_NFO_WRITE}::test_write_nfo_emby_options",
+    ),
+    "nfo.mpaa": (
+        f"{_NFO_WRITE}::test_write_nfo_defaults_keep_kodi_layout",
+        f"{_NFO_WRITE}::test_write_nfo_emby_options",
+    ),
+    "nfo.backup_existing": (f"{_FILE_OPS}::test_nfo_backup_before_overwrite",),
+    # --- 旧 NFO 导入 ---
+    "nfo_import.auto_on_scrape": (
+        f"{_LEGACY_NFO}::test_auto_on_scrape_reads_legacy_nfo_without_payload_flag",
+        f"{_LEGACY_NFO}::test_auto_on_scrape_off_does_not_read_legacy_nfo",
+    ),
+    "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
+    "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
+    "nfo_import.min_confidence": (f"{_BEHAVIOR_NEW}::test_nfo_import_min_confidence_gates_llm_ruling",),
+    # --- 分类查重 ---
+    "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
+    "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
+    "facet_dedup.sync_nfo": (
+        f"{_FACET_DEDUP}::test_same_key_groups_merge_without_llm",
+        f"{_FACET_DEDUP}::test_sync_nfo_off_queues_nothing",
+    ),
+    "facet_dedup.actor_name_check": (
+        "tests/handlers/test_actor_stage_name.py::test_name_check_follows_actor_name_check_setting",
+    ),
+    "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    # --- 演员刮削 ---
+    "actor_scraping.auto_scrape": (
+        "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
+        "tests/handlers/test_scrape_chain.py::test_scrape_no_chain_when_disabled",
+    ),
+    "actor_scraping.download_images": (f"{_ACTOR_SCRAPE}::test_download_images_switch_decides_avatar_download",),
+    "actor_scraping.auto_push": (f"{_ACTOR_SCRAPE}::test_auto_push_switch_decides_push_followup",),
+    # --- 网络 ---
+    "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
+    "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
+    "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
+    "network.rate_limits": ("tests/net/test_http.py::TestRateLimiters::test_from_config_network_rate_overrides",),
+    "network.default_rate_limit": (
+        "tests/api/test_rate_limiters.py::test_build_network_stack_propagates_default_rate",
+    ),
+    # --- 其它功能分区 ---
+    "semantic.auto_maintain": (
+        "tests/semantic/test_service.py::test_auto_maintain_off_only_invalidates",
+        "tests/semantic/test_service.py::test_auto_maintain_on_reindexes_changed_entry",
+    ),
+    "feature_tags.favorite": (
+        "tests/api/test_metadata_batch.py::TestMetadataBatchHttp::test_favorite_follows_configured_name",
+    ),
+    "completeness.required": (
+        "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
+    ),
+    "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
+    # --- 大模型翻译 ---
+    "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
+    "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),
+    "llm.translate_fields": (f"{_BEHAVIOR_NEW}::test_translate_fields_selects_translated_fields",),
+    "llm.system_prompt": ("tests/llm/test_prompts.py::test_build_system_prompt",),
+    "llm.field_prompts": ("tests/llm/test_prompts.py::test_build_system_prompt",),
+    "llm.max_concurrency": (
+        f"{_TRANSLATOR}::test_max_concurrency_caps_in_flight_requests",
+        f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
+    ),
+    "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
+    # --- r18 ---
+    "r18.dsn": ("tests/handlers/test_r18_import.py::TestR18ImportHandler::test_disabled_when_no_dsn",),
+    "r18.download_url": (
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_empty_download_url_skips_with_success",
+        "tests/handlers/test_r18_import.py::TestR18ImportHandler::test_successful_import_persists_etag",
+    ),
+    # --- 监视与任务引擎 ---
+    "watcher.use_polling": ("tests/scheduler/test_watcher.py::TestFileWatcher::test_watch_polling_mode",),
+    "watcher.media_extensions": ("tests/library/test_rules.py::test_is_video_media_uses_scan_extensions",),
+    "worker.concurrency": (
+        f"{_WORKER_SWAP}::test_worker_concurrency_caps_running_tasks",
+        f"{_WORKER}::test_worker_respects_concurrency",
+    ),
+    "worker.start_interval": (
+        f"{_WORKER}::test_worker_start_interval_spaces_claims",
+        f"{_WORKER_SWAP}::test_worker_start_interval_triggers_rebuild",
+    ),
+    "worker.start_interval_exempt_types": (
+        "tests/scheduler/test_start_interval_exempt.py::test_exempt_type_claimed_without_waiting_scrape_keeps_interval",
+    ),
+    "worker.type_concurrency": (
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
+    ),
+    "worker.held_types": (
+        "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",
+    ),
+    "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
+    # --- 日志 ---
+    "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
+    "logging.debug_capture": (
+        f"{_RECORDER}::test_recorder_success_discards_http_unless_debug",
+        f"{_RECORDER}::test_recorder_success_keeps_http_with_debug",
+    ),
+    "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
+    "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
+    # --- 弃置 ---
+    "discard.rar_path": (f"{_DISCARD}::test_discard_refuses_missing_rar_program",),
+    "discard.archive_root": (f"{_DISCARD}::test_discard_refuses_bad_archive_root",),
+    "discard.password": (f"{_DISCARD}::test_restore_after_password_change_uses_old_password",),
+    "discard.previous_passwords": (f"{_DISCARD}::test_restore_after_password_change_uses_old_password",),
+    "discard.recovery_percent": ("tests/library/test_rar.py::test_command_line_shape",),
+    "discard.preset_reasons": ("tests/api/test_discard.py::test_discard_queues_once_and_merges_new_reasons",),
+    # --- 插件 ---
+    "plugins.*.enabled": ("tests/plugins/test_plugin_system.py::test_disabled_plugin_is_not_available",),
+    # --- 媒体库 ---
+    "library.automation": (
+        "tests/scheduler/test_watcher.py::TestWatcherService::test_on_file_found_watch_only_does_not_scrape",
+    ),
+    "library.auto_organize": (
+        "tests/handlers/test_auto_organize.py::test_auto_organize_chains_single_file_scope",
+        "tests/handlers/test_auto_organize.py::test_auto_organize_disabled_chains_nothing",
+    ),
+    "library.ingest": (
+        "tests/scheduler/test_clouddrive.py::TestCloudDriveIngest::test_start_clouddrive_skips_observer",
+    ),
+    "library.cloud_path": ("tests/scheduler/test_clouddrive.py::TestCloudDriveIngest::test_file_create_registers",),
+    "library.recursive": (
+        f"{_SCRAPER}::TestRefreshHandler::test_recursive_scan",
+        f"{_SCRAPER}::TestRefreshHandler::test_non_recursive_scan",
+    ),
+    "library.move_mode": (
+        f"{_ORGANIZE}::test_organize_placed_outside_library",
+        f"{_ORGANIZE}::test_organize_other_modes_leave_source_dir",
+    ),
+    "library.video_template": (f"{_BEHAVIOR_NEW}::test_library_video_template_decides_target_path",),
+    "library.link_template": (f"{_ORGANIZE}::test_organize_writes_strm_and_nfo_next_to_link",),
+    "library.strm_content_template": (f"{_ORGANIZE}::test_organize_strm_content_template_uses_actual_dest",),
+    "library.subtitle_extensions": (f"{_SETTINGS_SOURCE}::test_subtitle_extensions_follow_source_library",),
+    "library.write_nfo": (
+        f"{_SETTINGS_SOURCE}::test_write_nfo_follows_destination_library",
+        f"{_BEHAVIOR_NEW}::test_library_write_nfo_decides_nfo_output",
+    ),
+    "library.copy_resources": (f"{_SETTINGS_SOURCE}::test_copy_resources_follow_destination_library",),
+    "library.blacklist_patterns": (f"{_SCAN}::TestClassify::test_blacklist_is_trash",),
+    "library.min_file_size": (f"{_SCAN}::TestClassify::test_undersized_video_is_trash",),
+    "library.organize_target_id": (f"{_ORGANIZE_MISFIT}::test_single_library_sorts_into_staging_libraries",),
+    "library.misfit_target_id": (f"{_ORGANIZE_MISFIT}::test_single_library_sorts_into_staging_libraries",),
+    # --- 定时任务 ---
+    "schedule.cron": (
+        f"{_CRON_LOCAL}::test_local_cron_keeps_local_wall_clock_across_dst",
+        f"{_CRON_LOCAL}::test_utc_cron_ignores_local_timezone",
+    ),
+    "schedule.enabled": (
+        f"{_CRON_LOCAL}::test_reenabled_schedule_recomputes_next_run_and_does_not_fire",
+        "tests/api/test_schedules_edit.py::test_reenable_recomputes_stale_next_run",
+    ),
+    "video_info.probe_concurrency": (
+        f"{_VIDEO_DURATION}::test_backfill_skips_existing_and_limits_concurrency",
+        f"{_VIDEO_DURATION}::test_backfill_concurrency_setting_and_library_scope",
+    ),
+    "video_info.duration_tolerance_percent": (
+        f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
+        f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
+    ),
+    "video_info.duration_tolerance_minutes": (
+        f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
+        f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
+    ),
+    "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
+    "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
+    "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
+    "sr.jpeg_quality": ("tests/sr/test_post.py::test_jpeg_quality_controls_size",),
+    "schedule.payload.cleanup": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
+    "schedule.payload.upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
+    "schedule.payload.r18_import": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
+    "schedule.payload.rescrape": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
+    "schedule.payload.semantic_index": (f"{_CRON}::test_due_semantic_schedule_enqueues_index_task",),
+    "schedule.payload.series_refresh": (f"{_CRON}::test_due_series_refresh_schedule_enqueues_task",),
+    "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
+    "unmask.maker_masks": (f"{_UNMASK}::test_options",),
+    "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
+    "unmask.tags": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_censored_tags",),
+}
+
+EXEMPT: dict[str, str] = {
+    "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
+    "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",
+    "worker.poll_interval": "领取任务的轮询间隔, 只影响延迟, 不改变处理结果; 界面隐藏, 测试夹具把它压到下限以缩短等待.",
+    "library.name": "库名称只用于显示与自动建去向库时取名, 不参与任何处理分支.",
+    "schedule.name": "计划名称只用于显示, 不参与触发与任务载荷.",
+    "library_defaults.video_template": "只预填新建库表单, 后端不读; 库创建时一次性复制进库, 行为由 library.video_template 承担.",
+    "library_defaults.thumb_template": "只预填新建库表单, 后端不读; 行为由 library.thumb_template 承担.",
+    "library_defaults.poster_template": "只预填新建库表单, 后端不读; 行为由 library.poster_template 承担.",
+    "library_defaults.fanart_template": "只预填新建库表单, 后端不读; 行为由 library.fanart_template 承担.",
+    "library_defaults.extrafanart_template": "只预填新建库表单, 后端不读; 行为由 library.extrafanart_template 承担.",
+    "library_defaults.extrafanart_name_template": "只预填新建库表单, 后端不读; 行为由 library.extrafanart_name_template 承担.",
+    "library_defaults.nfo_template": "只预填新建库表单, 后端不读; 行为由 library.nfo_template 承担.",
+    "library_defaults.trailer_template": "只预填新建库表单, 后端不读; 行为由 library.trailer_template 承担.",
+    "library_defaults.subtitle_template": "只预填新建库表单, 后端不读; 行为由 library.subtitle_template 承担.",
+}
+
+PENDING: dict[str, str] = {
+    # --- 抓取 (A.md) ---
+    "scraping.keep_existing_images": "A.md 行 23: 整理读该字段 (handlers/file.py), 现有用例只测 LibraryImagePlacer(keep=) 形参, 未经配置.",
+    "scraping.jpeg_quality": "A.md 行 27: 界面隐藏; 现有用例传形参, 配置到裁切的接线无 A/B.",
+    "scraping.field_language": "A.md 行 31: 只在多语言站与翻译路径生效 (Q57), 无改值对比用例.",
+    "scraping.site_config.*.browser_backend": "A.md 行 36: 被 network.browser.backend 覆盖, 池不重建时沿用上次后端; 无用例.",
+    "scraping.site_config.*.api_token": "A.md 行 38: 仅 theporndb 使用; 现有用例只测无 token 不发请求, 无带 token 的请求头断言.",
+    "scraping.site_config.*.official_routes": "A.md 行 39: official 站点读取, tests/crawlers/test_official.py 以夹具构造, 无改值对比.",
+    # --- 媒体服务器 ---
+    "media_server.verify_tls": "C.md: 生效但无任何用例引用.",
+    # --- NFO ---
+    "nfo.tags.*.template": "B.md: 标签模板只在写 NFO 与标记补丁路径读取, 现有用例只测元素归类, 未改模板.",
+    # --- 旧 NFO 导入的 LLM 连接参数 (B.md) ---
+    "nfo_import.api_key": "B.md: 仅 provider=api; 有 build_adjudicator 门控用例, 无连接参数逐项用例.",
+    "nfo_import.api_type": "B.md: 同 nfo_import.api_key.",
+    "nfo_import.base_url": "B.md: 同 nfo_import.api_key.",
+    "nfo_import.model": "B.md: 同 nfo_import.api_key.",
+    "nfo_import.rate_limit": "B.md: 新 worker 新建限流器; 无用例.",
+    "nfo_import.cli_path": "B.md: 仅 provider=claude_cli; 无改值对比.",
+    "nfo_import.cli_max_concurrency": "B.md: 仅 provider=claude_cli; 无改值对比.",
+    "nfo_import.cli_timeout": "B.md: 仅 provider=claude_cli; 无改值对比.",
+    "nfo_import.cli_workdir": "B.md: 仅 provider=claude_cli; 无改值对比.",
+    # --- 演员刮削 ---
+    "actor_scraping.profile_sites": "C.md: merge 函数按形参有用例 (tests/aggregate/test_actor_merge.py), 处理器取配置的接线无 A/B.",
+    "actor_scraping.image_sites": "C.md: 同 actor_scraping.profile_sites.",
+    "actor_scraping.gfriends_repo": "C.md: 构造 gFriends 爬虫时读取, 无用例.",
+    # --- 助理 (C.md) ---
+    "agent.api_type": "C.md: 生效; 助手装配无逐项用例.",
+    "agent.api_key": "C.md: 为空则助手不可用; 无用例.",
+    "agent.base_url": "C.md: 生效; 无用例.",
+    "agent.model": "C.md: 生效, 同时用于会话命名模型; 无用例.",
+    "agent.thinking": "C.md: 会话继承该值; tests/agent/test_reasoning.py 只测推理参数换算.",
+    "agent.max_tokens": "C.md: 生效; 无改值对比.",
+    "agent.retry_initial_s": "C.md: 建传输层时读取; 无用例.",
+    "agent.retry_max_s": "C.md: 建传输层时读取; 无用例.",
+    "agent.sql_timeout_ms": "C.md: 每次现读; 现有用例固定该值.",
+    "agent.result_cache_ttl_s": "C.md: 生效; 无用例.",
+    "agent.result_cache_max_entries": "C.md: 生效; 无用例.",
+    # --- 网络 (A.md) ---
+    "network.browser.backend": "A.md 行 48: 覆盖各站点后端顺序; tests/net 对后端选择有用例, 配置到 BrowserPool 的接线无 A/B.",
+    "network.browser.bsk_path": "A.md 行 49: 仅 bsk 后端使用; 无改值对比.",
+    "network.browser.timeout": "A.md 行 50: 无改值对比.",
+    "network.browser.solver_url": "A.md 行 51: 无改值对比.",
+    "network.browser.solver_concurrency": "A.md 行 52: 无用例.",
+    "network.browser.solver_reuse_clearance": "A.md 行 53: 无改值对比.",
+    "network.browser.solver_reuse_proxy": "A.md 行 54: 无用例; solver 请求体不含代理 (Q57).",
+    # --- 超分 (归台账 Q35) ---
+    "sr.enabled": "归 Q35 (超分线程), 不在本线程补测.",
+    "sr.max_dim_threshold": "归 Q35 (超分线程), 不在本线程补测.",
+    "sr.max_bytes_threshold": "归 Q35 (超分线程), 不在本线程补测.",
+    "sr.preset": "归 Q35 (超分线程), 不在本线程补测.",
+    "sr.output_format": "归 Q35 (超分线程), 不在本线程补测; A.md 行 69 实测该字段无效.",
+    "sr.tta": "归 Q35 (超分线程), 不在本线程补测.",
+    "sr.concurrency": "归 Q35 (超分线程), 不在本线程补测.",
+    # --- 水印、大模型、r18 ---
+    "watermark.scale": "A.md 行 73: 现有用例固定 0.2, 无改值对比.",
+    "watermark.corners": "A.md 行 74: 配置校验有用例, 水印位置无 A/B.",
+    "llm.api_type": "B.md: 生效; 无连接参数逐项用例.",
+    "llm.base_url": "B.md: 生效; 无连接参数逐项用例.",
+    "llm.model": "B.md: 生效; 无连接参数逐项用例.",
+    "llm.rate_limit": "B.md: 新 worker 新建限流器; 无用例.",
+    "r18.db_name": "C.md: 导入与读取都使用; 无改值对比.",
+    "r18.read_user": "C.md: 只在导入时建角色; 无用例.",
+    "r18.read_password": "C.md: 已存在角色时不会改密码; 无用例.",
+    "r18.read_timeout": "C.md (Q57): 只在导入时写入角色, 运行时引擎不用; 无用例.",
+    "r18.psql_path": "C.md: 生效; 无用例.",
+    # --- 监视、任务引擎、日志 ---
+    "watcher.debounce_seconds": "A.md 行 81: 启动时一次性注入, 需重启; 现有用例传形参.",
+    "worker.resume_on_start": "A.md 行 60: 只在启动路径读取; tests/api/test_task_resume.py 无改值对比.",
+    "worker.shutdown_timeout": "A.md 行 64: 界面隐藏; 现有用例只取 0.",
+    # --- 插件 ---
+    "plugins.*.config": "C.md: 构造 provider 时校验并传入; 无改值对比.",
+    # --- 媒体库 (C.md) ---
+    "library.patterns": "C.md: 监控与扫描快照; 仅 tests/library/test_orphan.py 的孤儿判定用到, 无扫描改值对比.",
+    "library.link_mode": "C.md: 现有用例只用 strm.",
+    "library.thumb_template": "C.md: 路径模板引擎有用例 (tests/organize/test_path_templates.py), 库字段到落盘路径无逐项 A/B.",
+    "library.poster_template": "C.md: 同 library.thumb_template.",
+    "library.fanart_template": "C.md: 同 library.thumb_template.",
+    "library.extrafanart_template": "C.md: 同 library.thumb_template.",
+    "library.extrafanart_name_template": "C.md: 同 library.thumb_template.",
+    "library.nfo_template": "C.md: 同 library.thumb_template.",
+    "library.trailer_template": "C.md: 同 library.thumb_template.",
+    "library.subtitle_template": "C.md: 同 library.thumb_template.",
+    "library.trailer_pattern": "C.md: 现有用例固定默认值, 无改值对比.",
+    "library.series_kind": "C.md: 只在设置了纠错去向的整理里起作用; 现有用例只覆盖单集库.",
+}
+
+# 只许调低: 把字段从 PENDING 移到 BEHAVIOR 时同步调低.
+PENDING_LIMIT = 72

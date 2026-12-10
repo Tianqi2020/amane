@@ -13,7 +13,7 @@ from amane.db.models import TaskType
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
 from amane.observability.recorder import task_dir_for
-from tests.helpers import finish_task
+from tests.helpers import finish_task, requires_symlink
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -67,8 +67,9 @@ class TestSubmitTask:
 
         org = await client.post("tasks", json={"type": "organize", "library_id": lib.id})
         assert org.status_code == 202
-        assert org.json()["payload"]["write_nfo"] is True
-        assert set(org.json()["payload"]["copy_resources"]) == {"thumb", "poster", "extrafanart", "trailer"}
+        # 不快照库设置: 去向库在任务执行时才确定.
+        assert org.json()["payload"]["write_nfo"] is None
+        assert org.json()["payload"]["copy_resources"] is None
         assert "recursive" not in org.json()["payload"]
         assert "patterns" not in org.json()["payload"]
 
@@ -89,8 +90,8 @@ class TestSubmitTask:
         )
         (safe_path / "i").mkdir()
         inherited = await client.post("tasks", json={"type": "organize", "library_id": lib3.id})
-        assert inherited.json()["payload"]["write_nfo"] is False
-        assert inherited.json()["payload"]["copy_resources"] == ["thumb"]
+        assert inherited.json()["payload"]["write_nfo"] is None
+        assert inherited.json()["payload"]["copy_resources"] is None
 
         scrape = await client.post("tasks", json={"type": "scrape", "number": "MIDV-123"})
         assert scrape.status_code == 202
@@ -183,8 +184,30 @@ class TestSubmitTask:
         assert schema.status_code == 200
         covered = set(schema.json()["discriminator"]["mapping"].keys())
         # 撤回与弃置任务只经各自的端点提交, 不进通用提交入口.
-        missing = set(TaskType) - covered - {TaskType.TEST_MODE_UNDO, TaskType.DISCARD, TaskType.DISCARD_RESTORE}
+        missing = (
+            set(TaskType)
+            - covered
+            - {TaskType.TEST_MODE_UNDO, TaskType.DISCARD, TaskType.DISCARD_RESTORE, TaskType.NFO_FIELD_SYNC}
+        )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_submit_nfo_tag_repair(self, client: AsyncClient, stop_worker: None):
+        response = await client.post("tasks", json={"type": "nfo_tag_repair"})
+
+        assert response.status_code == 202
+        body = response.json()
+        assert body["type"] == "nfo_tag_repair"
+        assert body["payload"] == {}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_submit_genre_canonicalize(self, client: AsyncClient, stop_worker: None):
+        response = await client.post("tasks", json={"type": "genre_canonicalize", "dry_run": True, "tags": ["羞辱"]})
+
+        assert response.status_code == 202
+        body = response.json()
+        assert body["type"] == "genre_canonicalize"
+        assert body["payload"] == {"dry_run": True, "use_llm": True, "tags": ["羞辱"]}
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_semantic_benchmark(self, client: AsyncClient, stop_worker: None):
@@ -261,6 +284,29 @@ class TestBatchTasks:
         assert retried.status_code == 200
         assert retried.json()["submitted"] == 1
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_pending_descendants_and_delete_skip_reasons(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        parent = await repo.create_task(task_type=TaskType.REFRESH, payload={"library_id": 1})
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and parent.id is not None and claimed.id == parent.id
+        await repo.complete_task_with_followups(
+            parent.id, result={}, followups=[("scrape:a", TaskType.SCRAPE, {"number": "A-1"}, 0)]
+        )
+        listed = await client.get("tasks")
+        item = next(i for i in listed.json()["items"] if i["id"] == parent.id)
+        assert item["status"] == "done"
+        assert item["pending_descendants"] == 1
+        assert item["failed_descendants"] == 0
+
+        cleared = await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})
+        body = cleared.json()
+        assert body["affected"] == 0
+        assert body["skipped"] == 1
+        assert body["skipped_pending_descendants"] == 1
+        assert body["skipped_status"] == 0
+
 
 class TestTaskWorker:
     """GET/POST /tasks/worker — 暂停领队, 不取消运行中任务."""
@@ -292,6 +338,9 @@ class TestTaskResult:
                     "metadata_id": 17,
                     "field_sources": {"title": "dmm"},
                     "failed_sites": ["javdb"],
+                    "skipped_by_prefix": [],
+                    "fallback_sites": [],
+                    "fallback_hits": [],
                     "outcomes": [
                         {
                             "site": "dmm",
@@ -300,6 +349,7 @@ class TestTaskResult:
                             "http_status": None,
                             "detail": None,
                             "detail_truncated": False,
+                            "fallback_route": False,
                         },
                         {
                             "site": "javdb",
@@ -308,6 +358,7 @@ class TestTaskResult:
                             "http_status": 404,
                             "detail": None,
                             "detail_truncated": False,
+                            "fallback_route": False,
                         },
                     ],
                 },
@@ -321,6 +372,7 @@ class TestTaskResult:
                     "skipped": 0,
                     "conflicted": 1,
                     "failed": 0,
+                    "already_organized": 0,
                     "pruned_dirs": 0,
                     "conflicts": [
                         {
@@ -338,6 +390,9 @@ class TestTaskResult:
                     "metadata_id": None,
                     "field_sources": {},
                     "failed_sites": ["javdb"],
+                    "skipped_by_prefix": [],
+                    "fallback_sites": [],
+                    "fallback_hits": [],
                     "outcomes": [],
                 },
             ),
@@ -551,6 +606,7 @@ class TestTaskRecord:
         assert resp.headers.get("content-type") == "application/zip"
         assert resp.content[:2] == b"PK"
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_scope_path_lands_on_real_path(self, client: AsyncClient, repo: Repository, safe_path: Path):
         """范围路径与库路径同一形式: 文件选择器给的是真实路径, 别名写法必须先解析为真实路径再入队."""
@@ -607,3 +663,41 @@ class TestTaskLog:
 
         assert (await client.get(f"tasks/{task.id}/log", params={"limit": 0})).status_code == 422
         assert (await client.get(f"tasks/{task.id}/log", params={"limit": 5001})).status_code == 422
+
+
+class TestRetranslate:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_selects_kana_plots_only_and_dry_run_creates_nothing(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        lib = await repo.create_library(name="t", path="/lib-rt")
+        assert lib.id is not None
+        lib_id = lib.id
+        kana = "これは翻訳されなかった日本語のあらすじです。"
+        zh = "这是已经翻译好的中文简介, 只夹一个ア字."
+        for number, plot, name in (("RT-1", kana, "a"), ("RT-2", zh, "b"), ("RT-3", None, "c")):
+            await repo.upsert_metadata(number=number, plot=plot)
+            meta = await repo.get_metadata_by_number(number)
+            assert meta is not None
+            await repo.create_media_file(lib_id, path=f"/lib-rt/{name}.mp4", metadata_id=meta.id)
+
+        dry = await client.post("tasks/retranslate", json={"dry_run": True})
+        assert dry.status_code == 200
+        assert dry.json()["matched"] == 1
+        assert dry.json()["numbers"] == ["RT-1"]
+        assert dry.json()["submitted"] == 0
+        assert await repo.count_tasks() == 0
+
+        other = await client.post("tasks/retranslate", json={"library_id": lib_id + 99})
+        assert other.json()["matched"] == 0
+
+        real = await client.post("tasks/retranslate", json={})
+        assert real.json()["submitted"] == 1
+        [task] = await repo.list_tasks()
+        assert task.payload["number"] == "RT-1"
+        assert task.payload["legacy_nfo"] is True
+        assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
+
+        # 再提交一次: 覆盖既有排队任务, 沿用其 legacy_nfo.
+        again = await client.post("tasks/retranslate", json={})
+        assert again.json()["overwritten"] == 1

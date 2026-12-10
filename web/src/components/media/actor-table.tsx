@@ -53,6 +53,7 @@ import { ListToolbar } from "@/components/common/list-toolbar";
 import { ResizableTh, SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
 import { FacetRulesPanel } from "./facet-rules-panel";
+import { FacetRenameOptions } from "@/components/metadata/facet-rename-options";
 import { type FacetNamedTarget, useFacetIdentityActions } from "@/hooks/use-facet-identity-actions";
 import { useFavoritePending } from "@/hooks/use-favorite-pending";
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -70,6 +71,7 @@ import { MergeNotice } from "@/components/media/merge-notice";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { type ActorTableColumnKey, useUIStore } from "@/stores/ui";
 import classes from "./actor-table.module.css";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 /** 表头可排序列 = ActorSortField 全集 (与 SortMenu 对齐). */
 const SORTABLE_COLUMNS = [
@@ -537,6 +539,7 @@ export function ActorTable({
         },
         throwOnError: true,
       });
+      invalidateTaskGroupQueries(queryClient);
       if (data.submitted > 0) {
         notifications.show({
           message: t("common:toast.batchScrapeStarted", { count: data.submitted }),
@@ -1012,6 +1015,13 @@ export function ActorTable({
             value={identity.renameValue}
             onChange={(e) => identity.setRenameValue(e.currentTarget.value)}
           />
+          {identity.syncsNfo && (
+            <FacetRenameOptions
+              reorganize={identity.renameReorganize}
+              onReorganizeChange={identity.setRenameReorganize}
+              showReorganize={identity.offersReorganize}
+            />
+          )}
           <Button loading={identity.renamePending} onClick={identity.submitRename}>
             {t("common:actions.save")}
           </Button>

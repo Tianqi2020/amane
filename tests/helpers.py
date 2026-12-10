@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -8,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from alembic.config import Config
 from sqlalchemy import update
 from sqlmodel import col
@@ -31,6 +33,36 @@ LOAD_TOLERANT_TIMEOUT = 30.0
 # 阻塞等待最长 0.5 秒, 而 shutdown() 只置停机标志、不唤醒该等待, 每个用例的关停因此等 0-0.5 秒.
 # 单个用例是 0.2 秒量级, 累积到数十个用例即为秒级; 周期不参与被测语义.
 HTTP_STUB_POLL_INTERVAL = 0.01
+
+
+def stub_web_session(monkeypatch: Any, client: Any, session: Any) -> None:
+    """把 WebClient 的两个连接池 (主会话与 Firefox 下载用的 HTTP/1.1 会话) 换成同一个桩.
+
+    只换 ``_session`` 时, 进程默认指纹随机抽到 Firefox 的那次, 下载会走真实的 ``_h1_session`` 去连外网.
+    """
+    monkeypatch.setattr(client, "_session", session)
+    monkeypatch.setattr(client, "_h1_session", session)
+
+
+def _can_create_symlink() -> bool:
+    """试建一次符号链接. Windows 没开开发者模式 (也非管理员) 时报 WinError 1314, 其余平台通常可建."""
+    with tempfile.TemporaryDirectory(prefix="amane-symlink-probe-") as folder:
+        target = Path(folder) / "target"
+        target.write_bytes(b"")
+        try:
+            (Path(folder) / "link").symlink_to(target)
+        except OSError, NotImplementedError:
+            return False
+        return True
+
+
+SYMLINK_AVAILABLE = _can_create_symlink()
+
+requires_symlink = pytest.mark.skipif(
+    not SYMLINK_AVAILABLE,
+    reason="当前环境不能创建符号链接 (Windows 需开发者模式或管理员权限); Linux 与有权限的 Windows 上照常运行",
+)
+# 凡要创建符号链接的用例都挂它 (函数、方法、类、``pytest.param(marks=...)`` 均可); 不要在用例里自己 try/skip.
 
 
 def make_junction(link: Path, target: Path) -> None:

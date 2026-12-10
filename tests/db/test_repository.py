@@ -345,6 +345,16 @@ class TestMediaFileRepo:
         assert items[0].number == "SUB-PLAIN"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_vr_property_and_sql_filter_agree_on_fullwidth_spellings(self, repo: Repository):
+        """全角写法 (ＶＲ専用) 两边都不算 VR: ``Metadata.vr`` 与 ``list_metadata(vr=True)`` 一致."""
+        full = await repo.upsert_metadata(number="VR-FULL", tags=["ＶＲ専用"])
+        half = await repo.upsert_metadata(number="VR-HALF", tags=["VR専用"])
+        assert (full.vr, half.vr) == (False, True)
+
+        items, _ = await repo.list_metadata(vr=True, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
+        assert [m.number for m in items] == ["VR-HALF"]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_list_metadata_vr_filter_reads_tags(self, repo: Repository):
         """VR 判定只依据标签: 厂商前缀含 VR 的牌号 (MDVR) 与含 VR 字样的非 VR 番号 (SVR) 同样不命中."""
         tagged = await repo.upsert_metadata(number="VR-001", tags=["VR専用", "単体作品"])
@@ -382,7 +392,8 @@ class TestMediaFileRepo:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_delete_media_file_not_found(self, repo: Repository):
         result = await repo.delete_media_file(9999)
-        assert result is False
+        assert not result
+        assert result.count == 0
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_media_files_with_search(self, repo: Repository):
@@ -478,6 +489,31 @@ class TestMediaFileRepo:
         # 新路径带别的标记时以路径为准.
         write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001-uncensored.mp4")
         assert write.updated is not None and write.updated.mosaic is Mosaic.UNCENSORED
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_path_keeps_subtitle_flag_when_new_name_has_no_marker(self, repo: Repository):
+        """内嵌字幕的片整理成不带 -C 的新名: 文件名中字标记是文件属性, 不被清掉."""
+        media = await repo.create_media_file(library_id=1, path="/video/AIAV-001-C.mp4", number="AIAV-001")
+        assert media.id is not None and media.has_subtitle_in_name is True
+
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001.mp4")
+        assert write.updated is not None and write.updated.has_subtitle_in_name is True
+
+        # 监控 / CloudDrive 改路径同样保留.
+        moved = await repo.update_media_file(media.id, path="/lib/AIAV-001/AIAV-001-CD1.mp4")
+        assert moved is not None and moved.has_subtitle_in_name is True
+
+        # 新名本身带标记时为 True.
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001-UC.mp4")
+        assert write.updated is not None and write.updated.has_subtitle_in_name is True
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_create_media_file_subtitle_flag_follows_path(self, repo: Repository):
+        """新建行 (非 keep) 按路径算: 无标记为 False, 有标记为 True."""
+        plain = await repo.create_media_file(library_id=1, path="/video/AIAV-002.mp4", number="AIAV-002")
+        marked = await repo.create_media_file(library_id=1, path="/video/AIAV-003-C.mp4", number="AIAV-003")
+        assert plain.has_subtitle_in_name is False
+        assert marked.has_subtitle_in_name is True
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_update_media_file_path_and_mosaic(self, repo: Repository):
@@ -1866,7 +1902,7 @@ class TestActorLocks:
 
     def test_actor_field_matches_person_surface(self) -> None:
         """ActorField 覆盖人物可写字段全集与别名; 漏加成员会静默不可锁或运行期属性错误."""
-        identity = {"id", "name", "created_at", "updated_at", "locked_fields"}
+        identity = {"id", "name", "match_key", "created_at", "updated_at", "locked_fields"}
         non_person = {"provider_ids", "source_urls", "field_sources", "raw"}
         # 别名真值在 actor_aliases 行, 不在 Actor 列上, 单独补回.
         assert set(ActorField) == (set(Actor.model_fields) - identity - non_person) | {ActorField.ALIASES}

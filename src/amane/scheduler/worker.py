@@ -9,13 +9,14 @@ import structlog
 from pydantic import BaseModel
 
 from ..config import HotSettings
-from ..db.models import TaskType
-from ..events import EventType
+from ..db.models import TASK_CANCEL_ERROR, TaskType
+from ..db.task_group_context import current_group_id
+from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping
     from pathlib import Path
 
     from ..db.models import Task
@@ -25,13 +26,13 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-CANCEL_ERROR = "已由用户取消"
+CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 优雅关停时放回队列的类型: 重跑无副作用 (刮削只读网络; 整理按库内记录逐个文件收尾, 重跑只处理没整理完的).
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.ORGANIZE)
 
-_DEFAULT_SHUTDOWN_TIMEOUT = 0
+_DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
 MAIN_LOOP_STOP_TIMEOUT = 5.0
 # 主循环崩溃后的退避重启: 首次等待与单次上限, 每次崩溃翻倍直到上限.
@@ -73,10 +74,18 @@ class AsyncWorker:
         self._is_main = True
         # retire() 唤醒轮询中的主循环; 主循环自行退出, 不取消.
         self._stop_signal = asyncio.Event()
+        # 任务结束时置位: 满载或某类型到了 ``worker.type_concurrency`` 上限而在轮询间隔里等着的主循环立刻回来认领,
+        # 不必等满 ``poll_interval`` (整理这类一两秒的任务, 每轮空等 2 秒能让吞吐减半).
+        self._slot_freed = asyncio.Event()
         self._main_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
+        self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
+        # 分组计数变化合并成每窗口一条推送, 不随任务逐条广播.
+        self._group_updates = (
+            TaskGroupUpdateThrottle(event_bus, before_emit=repo.refresh_task_group_status) if event_bus else None
+        )
         self._log_dir = log_dir
         self._get_hot = get_hot
         # 其它 (已退役、仍在排空的) worker 正在跑的任务数; 认领时计入并发上限, 重建期间总数不超限.
@@ -94,6 +103,10 @@ class AsyncWorker:
     @property
     def active_count(self) -> int:
         return len(self._active_tasks)
+
+    def handler(self, task_type: TaskType) -> TaskHandler[Any, Any] | None:
+        """该类型任务当前的处理器; 供需要与处理器共用同一依赖 (如裁决器) 的调用方读取."""
+        return self._handlers.get(task_type)
 
     @property
     def is_paused(self) -> bool:
@@ -168,6 +181,7 @@ class AsyncWorker:
         if self._active_tasks:
             await asyncio.gather(*list(self._active_tasks.values()), return_exceptions=True)
         self._close_recorders()
+        await self._close_group_updates()
 
     async def shutdown_active(self) -> None:
         """关闭专用: 限时等待活跃任务, 超时取消; 不取消主循环, 不清扫数据库.
@@ -189,6 +203,20 @@ class AsyncWorker:
                     task.cancel()
                 await asyncio.gather(*active, return_exceptions=True)
         self._close_recorders()
+        await self._close_group_updates()
+
+    async def _close_group_updates(self) -> None:
+        """关闭前先把登记中的分组变化推出去, 免得最后一个窗口里的计数丢失."""
+        if self._group_updates is not None:
+            try:
+                await self._group_updates.aclose(flush=True)
+            except Exception:
+                logger.warning("flushing task group updates failed", exc_info=True)
+
+    def notify_groups(self, group_ids: Iterable[int]) -> None:
+        """入队 / 取消等不经 worker 的变化也走同一个合并节流; 未接事件总线时无操作."""
+        if self._group_updates is not None:
+            self._group_updates.mark_many(group_ids)
 
     def _close_recorders(self) -> None:
         for rec in list(self._active_recorders.values()):
@@ -198,10 +226,21 @@ class AsyncWorker:
     def _on_task_done(self, task_id: int, task: asyncio.Task[None]) -> None:
         """移除登记; 已登记但未首次调度即被取消的任务由兜底写入补终态."""
         self._active_tasks.pop(task_id, None)
+        self._active_types.pop(task_id, None)
+        self._slot_freed.set()
         if task.cancelled() and not self._shutting_down:
             cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
+
+    def _capped_types(self, caps: Mapping[TaskType, int]) -> set[TaskType]:
+        """本 worker 在跑的任务里已达 ``worker.type_concurrency`` 上限的类型; 退役中的旧 worker 不计入 (重建期间可能短暂超出)."""
+        if not caps:
+            return set()
+        running: dict[TaskType, int] = {}
+        for task_type in self._active_types.values():
+            running[task_type] = running.get(task_type, 0) + 1
+        return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
 
     def _has_capacity(self) -> bool:
         external = self._external_active() if self._external_active is not None else 0
@@ -211,32 +250,63 @@ class AsyncWorker:
         logger.info("worker started", concurrency=self._concurrency, poll_interval=self._poll_interval)
 
         while self._is_main:
+            # 本轮判断之后才结束的任务会再置位, 下面的等待因而不会错过它.
+            self._slot_freed.clear()
+            held: Collection[TaskType] = ()
+            exempt: Collection[TaskType] = ()
+            type_caps: Mapping[TaskType, int] = {}
+            if self._get_hot is not None:
+                worker_cfg = self._get_hot().worker
+                held = worker_cfg.held_types
+                exempt = worker_cfg.start_interval_exempt_types
+                type_caps = worker_cfg.type_concurrency
+            # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
+            exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps)}
+            interval_wait = 0.0
             if not self._paused:
-                # 启动间隔: 认领一个任务后等满再认领下一个; 可被 retire() 立刻唤醒.
+                # 启动间隔: 认领一个受限类型的任务后等满再认领下一个; 可被 retire() 立刻唤醒.
+                # 间隔未满时, 有免限类型就只认领它们 (不受限的类型不计时、也不推迟受限类型的下一次); 否则整体等待.
                 interval_wait = self._next_claim_at - time.monotonic()
                 if interval_wait > 0:
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(self._stop_signal.wait(), interval_wait)
-                    continue
+                    if not exempt:
+                        # 至多等一个 poll_interval 就回来重读配置: 期间新加的免限类型不必等满整个间隔.
+                        await self._sleep_until_woken(min(self._poll_interval, interval_wait))
+                        continue
+                    exclude = {*exclude, *(t for t in TaskType if t not in exempt)}
 
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
-                task = await self._repo.claim_next_task()
+                task = await (
+                    self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task()
+                )
                 if task is not None:
-                    if self._start_interval > 0:
+                    if self._start_interval > 0 and task.type not in exempt:
                         self._next_claim_at = time.monotonic() + self._start_interval
                     task_id = task.id
                     assert task_id is not None
                     claimed = asyncio.create_task(self._execute(task))
                     self._active_tasks[task_id] = claimed
+                    self._active_types[task_id] = task.type
                     claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                     continue  # 立即检查更多任务, 不等待 poll_interval
 
-            # 可被 retire() 立刻唤醒, 不必等满 poll_interval.
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._stop_signal.wait(), self._poll_interval)
+            # 可被 retire() 或任务结束立刻唤醒, 不必等满 poll_interval; 间隔期间只领免限类型而没领到时, 间隔一满就回来认领受限类型.
+            wait = min(self._poll_interval, interval_wait) if interval_wait > 0 else self._poll_interval
+            await self._sleep_until_woken(wait)
 
         logger.info("worker stopped")
+
+    async def _sleep_until_woken(self, timeout: float) -> None:
+        """等满 ``timeout``, 或被 ``retire()`` / 任务结束提前唤醒."""
+        waiters = {
+            asyncio.ensure_future(self._stop_signal.wait()),
+            asyncio.ensure_future(self._slot_freed.wait()),
+        }
+        try:
+            await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
 
     async def cancel_task(self, task_id: int) -> bool:
         asyncio_task = self._active_tasks.get(task_id)
@@ -253,6 +323,10 @@ class AsyncWorker:
 
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(task_id=task_id, task_type=task_type_str)
+        # 任务内再入队的任务 (整理 / 审核重试等) 默认落在同一请求分组.
+        current_group_id.set(task.group_id)
+        if self._group_updates is not None:
+            self._group_updates.mark(task.group_id)
 
         try:
             await self._execute_claimed(task)
@@ -265,6 +339,10 @@ class AsyncWorker:
                 with suppress(Exception):
                     await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             raise
+        finally:
+            # 终态与后继都已落库: 该组的计数要再推一次 (与起点那次一起被窗口合并).
+            if self._group_updates is not None:
+                self._group_updates.mark(task.group_id)
 
     async def _execute_claimed(self, task: Task) -> None:
         assert task.id is not None

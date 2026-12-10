@@ -1,0 +1,523 @@
+"""/facet-dedup-reviews: 列表、合并、不是同一个、撤销; 分类页改名与合并提交 NFO 同步."""
+
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlmodel import select
+
+from amane.db.models import (
+    Actor,
+    FacetDedupSource,
+    FacetDedupStatus,
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    Metadata,
+    MetadataActor,
+    MetadataTag,
+    Studio,
+    Tag,
+    TaskType,
+)
+from amane.db.repo_types import FacetGroupDraft
+from amane.handlers.models import NfoFieldSyncPayload
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _pending(repo: Repository, names: dict[str, int], kind: FacetKind = FacetKind.STUDIO) -> int:
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in names.items():
+            session.add(Studio(name=name))
+            for _ in range(films):
+                serial += 1
+                session.add(Metadata(number=f"T-{serial}", studio=name))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=kind,
+        names=list(names),
+        suggested_canonical=next(iter(names)),
+        confidence=0.6,
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(kind, [(draft, dict(names))])
+    assert row.id is not None
+    return row.id
+
+
+async def _sync_tasks(repo: Repository) -> list[NfoFieldSyncPayload]:
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    return [NfoFieldSyncPayload.model_validate(t.payload) for t in tasks]
+
+
+async def test_list_filters_and_pages(client: AsyncClient, repo: Repository) -> None:
+    await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    body = (await client.get("facet-dedup-reviews", params={"status": "pending", "kind": "studio"})).json()
+
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert (item["kind"], item["names"], item["counts"], item["status"]) == (
+        "studio",
+        ["Foo Bar", "FooBar"],
+        {"Foo Bar": 2, "FooBar": 1},
+        "pending",
+    )
+    assert (item["source"], item["confidence"], item["merged_names"]) == ("llm", 0.6, [])
+    assert (await client.get("facet-dedup-reviews", params={"status": ["merged", "auto_merged"]})).json()["total"] == 0
+    assert (await client.get("facet-dedup-reviews", params={"kind": "series"})).json()["total"] == 0
+    assert (await client.get("facet-dedup-reviews", params={"status": "bogus"})).status_code == 422
+    assert (await client.get("facet-dedup-reviews", params={"limit": 0})).status_code == 422
+
+
+async def test_merge_submits_nfo_sync_and_undo_reverses_it(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    merged = await client.post(
+        f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar", "reorganize": True}
+    )
+
+    assert merged.status_code == 200, merged.text
+    body = merged.json()
+    assert (body["review"]["status"], body["review"]["decided_canonical"], body["review"]["merged_names"]) == (
+        "merged",
+        "Foo Bar",
+        ["FooBar"],
+    )
+    [sync] = await _sync_tasks(repo)
+    assert [(r.kind, r.old, r.new) for r in sync.renames] == [(FacetKind.STUDIO, "FooBar", "Foo Bar")]
+    assert sync.reorganize is True and len(sync.metadata_ids) == 1
+    assert (
+        body["sync_task_ids"]
+        and (await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})).status_code
+        == 409
+    )
+
+    undone = await client.post(f"facet-dedup-reviews/{review_id}/undo")
+
+    assert undone.status_code == 200, undone.text
+    assert (undone.json()["review"]["status"], undone.json()["skipped"]) == ("undone", 0)
+    [reverse] = [t for t in await _sync_tasks(repo) if t.renames[0].old == "Foo Bar"]
+    assert [(r.old, r.new) for r in reverse.renames] == [("Foo Bar", "FooBar")] and reverse.reorganize is False
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/undo")).status_code == 409
+
+
+async def test_merge_into_a_new_name(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 2})
+
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "  Foo-Bar  "})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["review"]["decided_canonical"] == "Foo-Bar"
+    assert {e.name for e in await repo.list_facet_dedup_entities(FacetKind.STUDIO)} == {"Foo-Bar"}
+    [sync] = await _sync_tasks(repo)
+    assert {(r.old, r.new) for r in sync.renames} == {("FooBar", "Foo-Bar"), ("Foo Bar", "Foo-Bar")}
+
+
+async def test_merge_rejects_bad_requests(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+    bad: list[dict[str, object]] = [
+        {"canonical": ""},
+        {"canonical": "  "},
+        {"canonical": "A", "names": ["Foo Bar"]},
+        {"canonical": "A", "names": ["Foo Bar", "别的"]},
+        {},
+    ]
+
+    for body in bad:
+        assert (await client.post(f"facet-dedup-reviews/{review_id}/merge", json=body)).status_code == 422, body
+    review = await repo.get_facet_dedup_review(review_id)
+    assert review is not None and review.status is FacetDedupStatus.PENDING
+    assert await _sync_tasks(repo) == []
+
+
+async def test_missing_and_stale(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    for action in ("merge", "reject", "undo"):
+        resp = await client.post(
+            f"facet-dedup-reviews/999/{action}", json={"canonical": "A"} if action == "merge" else None
+        )
+        assert resp.status_code == 404, action
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+    merged_elsewhere = await client.post("facets/studio/merge", json=await _merge_body(repo))
+    assert merged_elsewhere.status_code == 200
+    # 组里的实体已被分类页合并掉, 不够合并.
+    assert (
+        await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    ).status_code == 409
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/undo")).status_code == 409
+
+
+async def _merge_body(repo: Repository) -> dict[str, object]:
+    entities = {e.name: e.id for e in await repo.list_facet_dedup_entities(FacetKind.STUDIO)}
+    return {"target_id": entities["Foo Bar"], "source_ids": [entities["FooBar"]]}
+
+
+async def test_reject_is_remembered(client: AsyncClient, repo: Repository) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/reject")
+
+    assert (
+        resp.status_code == 200 and resp.json()["review"]["status"] == "rejected" and resp.json()["sync_task_ids"] == []
+    )
+    assert await repo.list_facet_dedup_declined(FacetKind.STUDIO) == [frozenset({"Foo Bar", "FooBar"})]
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 409
+    assert (
+        await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    ).status_code == 409
+
+
+async def test_sync_switch_off_submits_nothing(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = False
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+
+    assert resp.status_code == 200 and resp.json()["sync_task_ids"] == []
+    assert await _sync_tasks(repo) == []
+
+
+async def test_facet_page_rename_and_merge_submit_sync(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    cases = [(FacetKind.STUDIO, True), (FacetKind.SERIES, True), (FacetKind.ACTOR, True), (FacetKind.TAG, True)]
+    for kind, queued in cases:
+        await _film(repo, f"{kind.value}-1", kind, "旧名甲")
+        await _film(repo, f"{kind.value}-2", kind, "旧名乙")
+        entities = {e.name: e.id for e in (await repo.list_facets(kind, search=None, offset=0, limit=50))[0]}
+
+        renamed = await client.patch(
+            f"facets/{kind.value}/{entities['旧名甲']}", json={"name": "新名", "reorganize": True}
+        )
+        assert renamed.status_code == 200, renamed.text
+        merged = await client.post(
+            f"facets/{kind.value}/merge", json={"target_id": entities["旧名甲"], "source_ids": [entities["旧名乙"]]}
+        )
+        assert merged.status_code == 200, merged.text
+
+        tasks = await _sync_tasks(repo)
+        mine = [t for t in tasks if t.renames[0].kind is kind]
+        assert len(mine) == (2 if queued else 0), kind
+        assert sorted((t.renames[0].old, t.renames[0].new, t.reorganize) for t in mine) == (
+            [("旧名乙", "新名", False), ("旧名甲", "新名", kind is not FacetKind.TAG)] if queued else []
+        ), kind
+
+
+async def _film(repo: Repository, number: str, kind: FacetKind, value: str) -> Metadata:
+    match kind:
+        case FacetKind.STUDIO:
+            return await repo.upsert_metadata(number, studio=value)
+        case FacetKind.PUBLISHER:
+            return await repo.upsert_metadata(number, publisher=value)
+        case FacetKind.SERIES:
+            return await repo.upsert_metadata(number, series=value)
+        case FacetKind.ACTOR:
+            return await repo.upsert_metadata(number, actors=[value])
+        case FacetKind.TAG:
+            return await repo.upsert_metadata(number, tags=[value])
+        case _:
+            raise AssertionError(kind)
+
+
+async def test_undo_conflict_returns_409_with_reason(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from sqlmodel import col, select
+
+    from amane.db.models import FacetRule
+
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+    assert (
+        await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    ).status_code == 200
+    async with repo._write_session() as session:
+        rule = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "FooBar"))).one()
+        rule.target_name = "Elsewhere"
+        session.add(rule)
+        await session.commit()
+
+    undone = await client.post(f"facet-dedup-reviews/{review_id}/undo")
+
+    assert undone.status_code == 409 and "无法自动撤销" in undone.json()["detail"]
+    row = await repo.get_facet_dedup_review(review_id)
+    assert row is not None and row.status is FacetDedupStatus.MERGED
+
+
+async def test_tag_group_with_vr_spelling_must_use_it_as_canonical(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    from amane.db.models import MetadataTag, Tag
+
+    async with repo._write_session() as session:
+        for index, (name, films) in enumerate({"高清VR": 3, "VR": 1}.items()):
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for film in range(films):
+                meta = Metadata(number=f"V-{index}-{film}", tags=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["高清VR", "VR"],
+        suggested_canonical="高清VR",
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"高清VR": 3, "VR": 1})])
+
+    refused = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "高清VR"})
+    custom = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "超高清"})
+    accepted = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "VR"})
+
+    assert refused.status_code == 422 and "VR" in refused.json()["detail"]
+    assert custom.status_code == 422
+    assert accepted.status_code == 200, accepted.text
+    assert [(t.renames[0].kind, t.renames[0].old, t.renames[0].new) for t in await _sync_tasks(repo)] == [
+        (FacetKind.TAG, "高清VR", "VR")
+    ]
+
+
+async def test_tag_merge_converts_canonical_to_target_glyph_and_translation_follows(
+    app: FastAPI, client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """标签翻译开着且目标是中文: 选了日文字形的标准名会转成中文字形, 译名表跟着改; 关着时按所选名合并."""
+    from amane.db.models import MetadataTag, Tag
+    from amane.enums import Language, MetadataField
+
+    async with repo._write_session() as session:
+        for index, (name, films) in enumerate([("不倫", 3), ("不伦", 1)]):
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for serial in range(films):
+                meta = Metadata(number=f"G-{index}-{serial}", tags=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+    await repo.add_tag_translation("浮気", "不倫", Language.ZH_CN)
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["不倫", "不伦"],
+        suggested_canonical="不伦",
+        confidence=0.6,
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"不倫": 3, "不伦": 1})])
+    hot = app.state.runtime.config.hot
+    hot.llm.enabled, hot.llm.api_key, hot.llm.translate_fields = True, "k", [MetadataField.TAGS]
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+
+    merged = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "不倫"})
+
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["review"]["decided_canonical"] == "不伦"
+    rules = await repo.list_facet_rules(FacetKind.TAG)
+    assert [(r.source_name, r.target_name) for r in rules] == [("不倫", "不伦")]
+    rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
+    assert [(r.source, r.translated) for r in rows] == [("浮気", "不伦")]
+
+
+async def test_tag_merge_rejects_kana_canonical_when_group_has_kana_free_member(
+    app: FastAPI, client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    from amane.db.models import Tag
+    from amane.enums import Language, MetadataField
+
+    async with repo._write_session() as session:
+        session.add_all([Tag(name="中出し"), Tag(name="内射")])
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["中出し", "内射"],
+        suggested_canonical="内射",
+        confidence=0.6,
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"中出し": 1, "内射": 1})])
+    hot = app.state.runtime.config.hot
+    hot.llm.enabled, hot.llm.api_key, hot.llm.translate_fields = True, "k", [MetadataField.TAGS]
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+
+    rejected = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "中出し"})
+
+    assert rejected.status_code == 400, rejected.text
+    assert (await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "内射"})).status_code == 200
+
+
+async def test_sources_per_name_from_raw_snapshots(client: AsyncClient, repo: Repository) -> None:
+    """写法来自不同站点、旧 NFO、同片多站: 按各站原始快照逐字比对."""
+    async with repo._write_session() as session:
+        session.add(Studio(name="Foo Bar"))
+        session.add(Studio(name="FooBar"))
+        session.add(
+            Metadata(
+                number="A-1",
+                studio="Foo Bar",
+                field_sources={"studio": "dmm"},
+                raw={
+                    "dmm": {"studio": "Foo Bar"},
+                    "r18dev:zh_cn": {"studio": "Foo Bar"},
+                    "r18dev:jp": {"studio": "Foo Bar"},
+                },
+            )
+        )
+        session.add(
+            Metadata(
+                number="A-2",
+                studio="FooBar",
+                field_sources={"studio": "local_nfo"},
+                raw={"local_nfo": {"studio": "FooBar"}, "javdb": {"studio": "Foo Bar"}},
+            )
+        )
+        session.add(
+            Metadata(
+                number="A-3",
+                studio="FooBar",
+                field_sources={"studio": "javbus"},
+                raw={"javbus": {"studio": "Other"}},  # 写法被规则改写过: 快照里没有
+            )
+        )
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.STUDIO,
+        names=["Foo Bar", "FooBar"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"Foo Bar": 1, "FooBar": 2})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["Foo Bar"]["total"] == 1
+    assert body["Foo Bar"]["sources"] == {"dmm": 1, "r18dev": 1}
+    assert body["Foo Bar"]["films"] == [
+        {"id": body["Foo Bar"]["films"][0]["id"], "number": "A-1", "sources": ["dmm", "r18dev"], "exact": True}
+    ]
+    assert body["FooBar"]["total"] == 2
+    assert body["FooBar"]["sources"] == {"local_nfo": 1}
+    assert body["FooBar"]["inferred_sources"] == {"javbus": 1}
+    assert [(f["number"], f["sources"], f["exact"]) for f in body["FooBar"]["films"]] == [
+        ("A-2", ["local_nfo"], True),
+        ("A-3", ["javbus"], False),
+    ]
+
+
+async def test_sources_for_actor_snapshots_and_limit(client: AsyncClient, repo: Repository) -> None:
+    async with repo._write_session() as session:
+        a = Actor(name="北條麻妃")
+        b = Actor(name="北条麻妃")
+        session.add(a)
+        session.add(b)
+        await session.flush()
+        assert a.id is not None and b.id is not None
+        for i in range(25):
+            m = Metadata(
+                number=f"JUR-{i:03d}",
+                actors=["北條麻妃"],
+                field_sources={"actors": "dmm"},
+                raw={"dmm": {"actors": [{"name": "北條麻妃"}]}, "javdb": {"actors": [{"name": "北條麻妃"}]}},
+            )
+            session.add(m)
+            await session.flush()
+            assert m.id is not None
+            session.add(MetadataActor(metadata_id=m.id, actor_id=a.id))
+        m2 = Metadata(
+            number="JUQ-1",
+            actors=["北条麻妃"],
+            field_sources={"actors": "dmm"},
+            raw={"dmm": {"actors": [{"name": "北条麻妃"}]}, "local_nfo": {"actors": [{"name": "北條麻妃"}]}},
+        )
+        session.add(m2)
+        await session.flush()
+        assert m2.id is not None
+        session.add(MetadataActor(metadata_id=m2.id, actor_id=b.id))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["北條麻妃", "北条麻妃"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [(draft, {"北條麻妃": 25, "北条麻妃": 1})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["北條麻妃"]["total"] == 25
+    assert len(body["北條麻妃"]["films"]) == 20
+    assert body["北條麻妃"]["sources"] == {"dmm": 25, "javdb": 25}
+    assert body["北条麻妃"]["sources"] == {"dmm": 1}
+
+
+async def test_sources_missing_review_is_404(client: AsyncClient) -> None:
+    assert (await client.get("facet-dedup-reviews/9999/sources")).status_code == 404
+
+
+async def test_sources_follow_alias_rules_and_list_fields(client: AsyncClient, repo: Repository) -> None:
+    """别名规则的原文也在快照里反查 (算精确); 标签是字符串列表."""
+    async with repo._write_session() as session:
+        session.add(Tag(name="Big Tits"))
+        session.add(Tag(name="BigTits"))
+        session.add(
+            FacetRule(kind=FacetKind.TAG, source_name="巨乳", action=FacetRuleAction.ALIAS, target_name="Big Tits")
+        )
+        m1 = Metadata(
+            number="T-1",
+            tags=["Big Tits"],
+            field_sources={"tags": "dmm"},
+            raw={"dmm": {"tags": ["巨乳", "x"]}, "javbus": {"tags": ["Big Tits"]}, "javdb": {"tags": ["其它"]}},
+        )
+        m2 = Metadata(number="T-2", tags=["BigTits"], field_sources={"tags": "dmm"}, raw={"dmm": {"tags": ["BigTits"]}})
+        session.add(m1)
+        session.add(m2)
+        await session.flush()
+        assert m1.id is not None and m2.id is not None
+        tag_ids = {t.name: t.id for t in (await session.exec(select(Tag))).all()}
+        assert all(tag_id is not None for tag_id in tag_ids.values())
+        session.add(MetadataTag(metadata_id=m1.id, tag_id=tag_ids["Big Tits"] or 0))
+        session.add(MetadataTag(metadata_id=m2.id, tag_id=tag_ids["BigTits"] or 0))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["Big Tits", "BigTits"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"Big Tits": 1, "BigTits": 1})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["Big Tits"]["sources"] == {"dmm": 1, "javbus": 1}
+    assert body["Big Tits"]["inferred_sources"] == {}
+    assert body["BigTits"]["sources"] == {"dmm": 1}
+
+
+async def test_sources_of_handled_review_is_409(client: AsyncClient, repo: Repository) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    await repo.reject_facet_dedup(review_id)
+    assert (await client.get(f"facet-dedup-reviews/{review_id}/sources")).status_code == 409

@@ -249,6 +249,34 @@ async def test_import_edge_cases(repo: Repository, resource_store: ResourceStore
     assert result.error == f"未找到 ABC-123 的元数据; 旧 NFO 无法解析: {broken}"
 
 
+_TAG_NFO = """<movie>
+  <num>ABC-123</num>
+  <title>ABC-123 中文标题</title>
+  <genre>ABC</genre><genre>ハイビジョン</genre><genre>OL·4P</genre><genre>单体作品</genre>
+  <tag>中文字幕</tag><tag>帧率:60FPS</tag><tag>分辨率:1080P</tag><tag>4K</tag><tag>50％OFFセール第7弾</tag>
+</movie>
+"""
+
+
+@pytest.mark.asyncio
+async def test_import_drops_generated_tags_and_splits_glued(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """生成型标签不从旧 NFO 导回 (也不锁定), 拼坏的 OL·4P 拆开; Q71 起再按类别表收敛: 4K / ハイビジョン / 单体作品 属性类丢弃, 3P・4P 归「多P」."""
+    media_id = await _media(repo, tmp_path)
+    (tmp_path / "ABC-123" / "ABC-123.nfo").write_text(_TAG_NFO, encoding="utf-8")
+    handler = _handler(repo, resource_store, EmptyCrawler(), None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.tags == ["OL", "多P"]
+    # 旧 NFO 快照只做 Q49 清洗 (丢生成型、拆拼坏), 类别表收敛只作用于条目字段.
+    assert meta.raw["local_nfo"]["tags"] == ["4K", "ハイビジョン", "OL", "3P・4P", "单体作品"]
+
+
 def _plain_payload(media_id: int | None) -> ScrapePayload:
     """库扫描生成的刮削任务: 载荷里没有 legacy_nfo 标记."""
     return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id)
@@ -536,3 +564,235 @@ def test_difference_summary_includes_ruled_release() -> None:
     ]
     assert release.verdict is Verdict.RULED
     assert difference_summary([release]) == [{"field": "release", "nfo": "2020-01-01", "online": "2025-07-24"}]
+
+
+class BundleCrawler:
+    """把同番号的合集当成了这部片."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300, "studio": "合集社"}
+        )
+
+
+class SameFilmCrawler:
+    """与 NFO 是同一部片 (演员与时长吻合)."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100, "studio": "片商"}
+        )
+
+
+class MultiFactory:
+    def __init__(self, crawlers: dict[str, object]) -> None:
+        self._crawlers = crawlers
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return {name: crawler for name, crawler in self._crawlers.items() if name in set(names)}
+
+
+@pytest.mark.asyncio
+async def test_identity_no_reaggregates_with_nfo_consistent_sites(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """dmm 给的是合集, javdb / javbus 与 NFO 吻合: 判「不是」后只用后两者重新聚合, 不再待审; 被丢的 dmm 记入 excluded_sources、清掉其快照."""
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler(), "javbus": SameFilmCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True
+    assert len(adjudicator.questions) == 1  # 第一轮问了身份; 重新聚合后差别不再大, 不再问
+    assert await repo.get_identity_review_by_media(media_id) is None
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.runtime == 100 and meta.actors == ["演员甲"]
+    # 被丢的 dmm 不进库里的快照, 记入排除名单; 一致的站点保留.
+    assert set(meta.raw) >= {"javdb", "javbus", "local_nfo"} and "dmm" not in meta.raw
+    assert result.result is not None and result.result.legacy_nfo is not None
+    assert result.result.legacy_nfo.identity_held is False
+    assert "dmm" in [e.site for e in result.result.excluded_sources]
+    # 字段审核理由里写明改用与丢弃的站点.
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=20)
+    assert rows and all("已改用 javbus、javdb 的数据, 丢弃 dmm" in r.review.reason for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_identity_no_with_single_consistent_site_still_holds(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+
+    await handler.handle(_payload(media_id))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.verdict is IdentityVerdict.NO
+
+
+@pytest.mark.asyncio
+async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reasons(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    from amane.aggregate.models import AggregateResult
+
+    class SilentReasons(IdentityFake):
+        async def adjudicate(self, number, conflicts):
+            return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, reason="") for c in conflicts}
+
+    adjudicator = SilentReasons(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+
+    def snap(crawler_meta: dict) -> dict:
+        return MediaMetadata.model_validate(crawler_meta).model_dump()
+
+    bundle = snap({"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300})
+    same = snap({"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100})
+    result = AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300
+        ),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"dmm": bundle, "javdb": same, "javbus": same},
+        log="",
+        excluded_sources=[
+            {"site": "earlier", "conflicts_with": ["javdb"], "dimensions": ["date"], "needs_review": False}
+        ],
+    )
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="日本語タイトル", actors=[FilmActor(name="演员甲")], runtime=100
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={k: v for k, v in raw.items() if k in sites},
+            log="",
+            excluded_sources=[
+                {"site": "second", "conflicts_with": ["javdb"], "dimensions": ["title"], "needs_review": False}
+            ],
+        )
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+
+    assert not isinstance(summary, str)
+    _, outcome = summary
+    # 两次的排除记录都在, 被丢的 dmm 也记入; 库里的快照只含一致的站 (+ NFO), 不含 dmm.
+    assert [e["site"] for e in result.excluded_sources] == ["earlier", "second", "dmm"]
+    assert set(result.raw) == {"javdb", "javbus", "local_nfo"}
+    # 标题仍冲突且没有裁决理由: 理由保持空, 不只剩一句「已改用…」.
+    assert outcome.reviews and all(r.reason == "" for r in outcome.reviews)
+
+
+@pytest.mark.asyncio
+async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """重新聚合后仍判「不是」且模型没给理由: 身份待审理由里仍写明改用与丢弃的站点, 与 NARROWED 标记一起可见."""
+    from amane.aggregate.models import AggregateResult
+
+    adjudicator = IdentityFake(SameFilm.NO)
+    adjudicator.ruling = IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="")
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    bundle_meta = {
+        "number": "ABC-123",
+        "title": "合集タイトル",
+        "actors": ["别人"],
+        "runtime": 1300,
+        "studio": "合集社",
+    }
+    bundle = MediaMetadata.model_validate(bundle_meta).model_dump()
+    same = MediaMetadata.model_validate(
+        {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100, "studio": "片商"}
+    ).model_dump()
+
+    def bundled(raw: dict[str, dict]) -> AggregateResult:
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300, studio="合集社"
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw=raw,
+            log="",
+        )
+
+    result = bundled({"dmm": bundle, "javdb": same, "javbus": same})
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        return bundled({k: v for k, v in raw.items() if k in sites})
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+
+    assert not isinstance(summary, str)
+    _, outcome = summary
+    assert outcome.identity is not None and "narrowed" in outcome.identity.difference_reasons
+    assert outcome.identity.reason == "已改用 javbus、javdb 的数据, 丢弃 dmm"
+
+
+@pytest.mark.asyncio
+async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback_rule(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    class Failing:
+        async def adjudicate(self, number, conflicts):
+            return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, failed=True) for c in conflicts}
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=Failing(),
+    )
+    nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
+    online = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "丙"]})
+    meta = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="甲"), FilmActor(name="丙")])
+
+    _, _, outcome = await handler._judge_against_nfo("ABC-123", nfo, meta, {"javdb": online.model_dump()}, None, 0.8)
+
+    [review] = outcome.reviews
+    assert review.field is F.ACTORS and review.status is NfoReviewStatus.PENDING
+    assert review.reason == "" and not review.reason.startswith("兜底规则:")

@@ -51,7 +51,7 @@ async def run_record(record_path: Path, *, online: bool = False) -> int:
             return 2
 
         hot_data = json.loads((root / "config.hot.json").read_text(encoding="utf-8"))
-        hot = HotSettings.model_validate(hot_data)
+        hot = HotSettings.load_lenient(hot_data)
         if manifest.redacted:
             print(  # noqa: T201
                 "warning: record is redacted; cookies/api tokens/llm keys are placeholders; "

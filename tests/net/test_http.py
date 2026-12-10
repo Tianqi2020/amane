@@ -1,12 +1,17 @@
-"""HTTP 限速器缓存 / 覆盖; RequestError 状态分类; 同源 Referer 注入; 重试次数; 指纹轮换; 站点代理; 分块下载."""
+"""HTTP 限速器缓存 / 覆盖; RequestError 状态分类; 同源 Referer 注入; 重试次数; 指纹轮换; 站点代理; 流式下载与续传."""
 
 import asyncio
 import random
-from collections import Counter
+import tracemalloc
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import structlog.testing
+from curl_cffi import CurlHttpVersion
+from curl_cffi.const import CurlECode
+from curl_cffi.requests.exceptions import IncompleteRead
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings, SiteConfig
@@ -15,15 +20,17 @@ from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFa
 from amane.net.http import (
     _IMPERSONATE_OPTIONS,
     _MAX_IMPERSONATE_ROTATIONS,
+    _MAX_RESUMES,
     RateLimiters,
     WebClient,
     _FingerprintPicker,
     _with_same_origin_referer,
     site_proxy_overrides,
 )
+from tests.helpers import stub_web_session
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterable
 
     from curl_cffi.requests.session import HttpMethod
 
@@ -81,20 +88,24 @@ class _StubResponse:
         content: bytes = b"",
         status: int = 200,
         headers: dict[str, str] | None = None,
-        chunks: list[bytes] | None = None,
+        chunks: Iterable[bytes] | None = None,
         stream: bool = False,
+        fail_at_end: Exception | None = None,
     ) -> None:
         self.url = url
         self.content = content
         self.status_code = status
         self.headers = headers or {}
         self._chunks = chunks if chunks is not None else [content]
+        self._fail_at_end = fail_at_end
         # 真实 SDK 只在 stream 模式建这个事件; ``_close`` 据此中止传输, 非流式应答上该分支为空操作
         self.quit_now: asyncio.Event | None = asyncio.Event() if stream else None
 
     async def aiter_content(self) -> AsyncIterator[bytes]:
         for chunk in self._chunks:
             yield chunk
+        if self._fail_at_end is not None:
+            raise self._fail_at_end
 
     async def aclose(self) -> None:
         return
@@ -114,26 +125,66 @@ class _StubSession:
 
 
 class _RangeStubSession:
-    """按 Range 应答的会话: 记录请求区间, 指定区间的前若干次返回失败状态, 其余返回 206 正文."""
+    """流式上游: 整段 GET 或按 ``Range: bytes=N-`` 续传, 记录每次请求.
 
-    def __init__(self, body: bytes, *, fail_times: dict[int, int] | None = None, fail_status: int = 503) -> None:
+    ``cut_after`` 逐次给出每次应答发出多少字节后断流 (用尽后不再断), ``honor_range=False`` 模拟忽略 Range
+    直接回 200 整份的上游. ``declare_length`` 覆盖 Content-Length, 模拟长度声明与正文不符.
+    """
+
+    def __init__(
+        self,
+        body: bytes,
+        *,
+        cut_after: list[int] | None = None,
+        honor_range: bool = True,
+        declare_length: int | None = None,
+        piece: int = 64 * 1024,
+        extra_headers: dict[str, str] | None = None,
+        cut_error: Exception | None = None,
+        total_on_resume: int | None = None,
+        omit_length: bool = False,
+    ) -> None:
         self._body = body
-        self._fail_times = dict(fail_times or {})
-        self._fail_status = fail_status
-        self.ranges: list[tuple[int, int]] = []
+        self._cut_after = list(cut_after or [])
+        self._honor_range = honor_range
+        self._declare_length = declare_length
+        self._piece = piece
+        self._extra_headers = extra_headers or {}
+        self._cut_error = cut_error
+        self._total_on_resume = total_on_resume
+        self._omit_length = omit_length
+        self.calls: list[tuple[str, str | None]] = []
+        self.if_range: list[str | None] = []
+        self.versions: list[Any] = []
 
     async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
-        if method == "HEAD":
-            return _StubResponse(url=url, headers={"Content-Length": str(len(self._body))})
         rng = (kwargs.get("headers") or {}).get("Range")
-        if rng is None:
-            return _StubResponse(url=url, content=self._body)
-        start, end = (int(v) for v in rng.removeprefix("bytes=").split("-"))
-        self.ranges.append((start, end))
-        if self._fail_times.get(start, 0) > 0:
-            self._fail_times[start] -= 1
-            return _StubResponse(url=url, status=self._fail_status)
-        return _StubResponse(url=url, content=self._body[start : end + 1], status=206)
+        self.calls.append((method, rng))
+        self.if_range.append((kwargs.get("headers") or {}).get("If-Range"))
+        self.versions.append(kwargs.get("http_version"))
+        offset = int(rng.removeprefix("bytes=").removesuffix("-")) if rng and self._honor_range else 0
+        payload = self._body[offset:]
+        length = self._declare_length if self._declare_length is not None and offset == 0 else len(payload)
+        headers = {
+            **({} if self._omit_length and offset == 0 else {"Content-Length": str(length)}),
+            **self._extra_headers,
+        }
+        status = 200
+        if offset:
+            status = 206
+            total = self._total_on_resume if self._total_on_resume is not None else len(self._body)
+            headers["Content-Range"] = f"bytes {offset}-{len(self._body) - 1}/{total}"
+        cut = self._cut_after.pop(0) if self._cut_after else None
+        sent = payload if cut is None else payload[:cut]
+        chunks = (sent[i : i + self._piece] for i in range(0, len(sent), self._piece))
+        return _StubResponse(
+            url=url,
+            status=status,
+            headers=headers,
+            chunks=chunks,
+            stream=True,
+            fail_at_end=(self._cut_error or IncompleteRead("cut", CurlECode.PARTIAL_FILE)) if cut is not None else None,
+        )
 
 
 class TestSameOriginReferer:
@@ -167,7 +218,7 @@ class TestSameOriginReferer:
     async def test_request_applies_injection(self, monkeypatch):
         client = WebClient(limiters=RateLimiters(default_rate=100), same_origin_referer_hosts=_JAVBUS)
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request("GET", "https://www.javbus.com/pics/cover/1.jpg")
 
@@ -207,7 +258,7 @@ class TestRequestAttempts:
 
         client = WebClient(max_retries=max_retries, limiters=RateLimiters(default_rate=100))
         session = _StubSession(_StubResponse(status=status))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         # 重试之间的等待与结论无关, 缩短测试墙钟.
         monkeypatch.setattr(asyncio, "sleep", _no_sleep)
 
@@ -229,7 +280,7 @@ def _blocked_client(monkeypatch: pytest.MonkeyPatch, session: _StubSession, **kw
     monkeypatch.setattr(random, "choice", lambda options: options[0])
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
     client = WebClient(limiters=RateLimiters(default_rate=100), **kwargs)
-    monkeypatch.setattr(client, "_session", session)
+    stub_web_session(monkeypatch, client, session)
     return client
 
 
@@ -408,7 +459,7 @@ class TestProxyResolution:
             limiters=RateLimiters(default_rate=100),
         )
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request("GET", url, use_proxy=use_proxy)
 
@@ -423,91 +474,405 @@ class TestProxyResolution:
             limiters=RateLimiters(default_rate=100),
         )
         session = _StubSession(_StubResponse(content=b"jpeg-bytes"))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
 
         assert {call["proxy"] for call in session.calls} == {_SITE_PROXY}
 
 
-_CHUNK_BODY = bytes(range(256)) * 4096  # 1 MiB, 便于按偏移断言
-_CHUNK = 256 * 1024
-_THRESHOLD = 512 * 1024  # NetworkConfig 的分块阈值下界
-
-
-def _network_client(
-    monkeypatch: pytest.MonkeyPatch, session: _RangeStubSession, *, threshold: int = _THRESHOLD, max_retries: int = 2
-) -> WebClient:
-    """按热配置经网络栈构造客户端: 分块参数的取值与接线在同一处断言."""
-    hot = HotSettings()
-    hot.network.chunked_threshold = threshold
-    hot.network.chunk_size = _CHUNK
-    hot.network.max_retries = max_retries
-    client = build_network_stack(hot).web_client
+def _pinned_client(monkeypatch: pytest.MonkeyPatch, session: Any, fingerprint: str) -> WebClient:
+    """进程默认指纹固定为 ``fingerprint``."""
+    monkeypatch.setattr(random, "choice", lambda _options: fingerprint)
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-    monkeypatch.setattr(client, "_session", session)
+    client = WebClient(limiters=RateLimiters(default_rate=100))
+    stub_web_session(monkeypatch, client, session)
     return client
 
 
-class TestChunkedDownload:
-    @pytest.mark.asyncio
-    async def test_parts_follow_network_config(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
-        """分片区间来自 ``network`` 配置, 经网络栈落到下载路径."""
-        session = _RangeStubSession(_CHUNK_BODY)
-        client = _network_client(monkeypatch, session)
-
-        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
-
-        expected = [(_CHUNK * i, min(_CHUNK * (i + 1) - 1, len(_CHUNK_BODY) - 1)) for i in range(4)]
-        assert sorted(session.ranges) == expected
-        assert (tmp_path / "a.jpg").read_bytes() == _CHUNK_BODY
+class TestDownloadHttpVersion:
+    """Firefox 指纹下资源下载改走 HTTP/1.1 (其 HTTP/2 拉大文件极慢); Chrome 指纹与非下载请求不设, 按指纹协商."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("file_size", "expected_ranges"),
-        [
-            (_THRESHOLD, 0),
-            (_THRESHOLD + 1, 3),  # 刚过阈值: 两个整片加一个 1 字节的末片
-        ],
-    )
-    async def test_threshold_decides_chunking(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path, file_size: int, expected_ranges: int
+    async def test_firefox_download_pins_http11_on_every_hop(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None
     ):
-        """超过阈值才分块; 阈值及以下整份下载."""
-        session = _RangeStubSession(_CHUNK_BODY[:file_size])
-        client = _network_client(monkeypatch, session)
+        session = _StubSession(
+            _StubResponse(status=302, headers={"Location": "https://cdn.example/final.mp4"}),
+            _StubResponse(content=b"mp4-bytes", stream=True),
+        )
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://public.example/a.mp4", tmp_path / "a.mp4", egress=EgressPolicy()) is True
+
+        assert [call["url"] for call in session.calls] == [
+            "https://public.example/a.mp4",
+            "https://cdn.example/final.mp4",
+        ]
+        assert all(call["http_version"] == CurlHttpVersion.V1_1 for call in session.calls)
+
+    @pytest.mark.asyncio
+    async def test_chrome_download_keeps_negotiation(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _StubSession(_StubResponse(content=b"mp4-bytes", stream=True))
+        client = _pinned_client(monkeypatch, session, "chrome131")
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls[0]["http_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_plain_request_never_pins(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession()
+        client = _pinned_client(monkeypatch, session, "firefox135")
+
+        await client.request("GET", "https://pics.example/page")
+
+        assert session.calls[0]["http_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_version_follows_rotated_fingerprint(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """Firefox 被 403 拒后轮换到 Chrome: 重发那次不再固定 HTTP/1.1."""
+        session = _StubSession(_StubResponse(status=403), _StubResponse(content=b"jpeg", stream=True))
+        client = _pinned_client(monkeypatch, session, "firefox133")
 
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
 
-        assert len(session.ranges) == expected_ranges
-        assert (tmp_path / "a.jpg").read_bytes() == _CHUNK_BODY[:file_size]
-
-    @pytest.mark.asyncio
-    async def test_chunk_failure_fails_whole_download(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
-        """任一分片重试用尽即整份失败; 无外层重试, 每个区间只请求一次."""
-        session = _RangeStubSession(_CHUNK_BODY, fail_times={_CHUNK: 1})
-        client = _network_client(monkeypatch, session, max_retries=0)
-
-        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is False
-
-        assert sorted(session.ranges) == [
-            (0, _CHUNK - 1),
-            (_CHUNK, 2 * _CHUNK - 1),
-            (2 * _CHUNK, 3 * _CHUNK - 1),
-            (3 * _CHUNK, len(_CHUNK_BODY) - 1),
+        assert [(call["impersonate"], call["http_version"]) for call in session.calls] == [
+            ("firefox133", CurlHttpVersion.V1_1),
+            (_IMPERSONATE_OPTIONS[0], None),
         ]
 
     @pytest.mark.asyncio
-    async def test_retry_inside_chunk_covers_transient_failure(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
-        """分片内的重试按 ``network.max_retries`` 重发同一区间, 覆盖瞬时失败."""
-        session = _RangeStubSession(_CHUNK_BODY, fail_times={_CHUNK: 2})
-        client = _network_client(monkeypatch, session)
+    @pytest.mark.parametrize(("fingerprint", "download_pool"), [("firefox133", "h1"), ("chrome131", "main")])
+    async def test_pinned_downloads_use_separate_pool(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, fingerprint: str, download_pool: str
+    ):
+        """1.1 下载单独一个连接池, 下载后同 host 的页面请求不会复用 1.1 连接 (共池时实测 javbus 页面变成 1.1).
+
+        两个池共用同一个 cookie jar, 页面拿到的 cookie 下载照样带上."""
+        monkeypatch.setattr(random, "choice", lambda _options: fingerprint)
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        assert client._h1_session is not client._session
+        assert client._h1_session.cookies.jar is client._session.cookies.jar
+        pools = {
+            "main": _StubSession(_StubResponse(content=b"jpeg", stream=True), _StubResponse()),
+            "h1": _StubSession(_StubResponse(content=b"jpeg", stream=True)),
+        }
+        monkeypatch.setattr(client, "_session", pools["main"])
+        monkeypatch.setattr(client, "_h1_session", pools["h1"])
 
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
+        await client.request("GET", "https://pics.example/page")
 
-        attempts = Counter(session.ranges)
-        assert attempts[(_CHUNK, 2 * _CHUNK - 1)] == 3
-        assert set(attempts.values()) == {1, 3}
+        page_calls = [call["url"] for call in pools["main"].calls if call["url"].endswith("/page")]
+        download_calls = [call["url"] for call in pools[download_pool].calls if call["url"].endswith(".jpg")]
+        assert page_calls == ["https://pics.example/page"]
+        assert download_calls == ["https://pics.example/a.jpg"]
+        if download_pool == "h1":
+            assert [call["url"] for call in pools["main"].calls] == ["https://pics.example/page"]
+
+    @pytest.mark.asyncio
+    async def test_resume_keeps_http11(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000])
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert [rng for _, rng in session.calls] == [None, "bytes=300000-"]
+        assert session.versions == [CurlHttpVersion.V1_1, CurlHttpVersion.V1_1]
+
+
+_STREAM_BODY = bytes(range(256)) * 4096  # 1 MiB, 便于按偏移断言
+
+
+def _stream_client(monkeypatch: pytest.MonkeyPatch, session: _RangeStubSession, *, max_retries: int = 2) -> WebClient:
+    """经网络栈构造客户端: 接线与默认值走真实路径."""
+    hot = HotSettings()
+    hot.network.max_retries = max_retries
+    client = build_network_stack(hot).web_client
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    stub_web_session(monkeypatch, client, session)
+    return client
+
+
+class TestStreamingDownload:
+    @pytest.mark.asyncio
+    async def test_single_get_for_whole_file(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """大文件也只发一次 GET: 不探测、不分块、不带 Range."""
+        session = _RangeStubSession(_STREAM_BODY)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls == [("GET", None)]
+        assert (tmp_path / "a.mp4").read_bytes() == _STREAM_BODY
+        assert [p.name for p in tmp_path.iterdir()] == ["a.mp4"]
+
+    @pytest.mark.asyncio
+    async def test_counts_as_one_request_for_limiter(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """限速器按请求计数: 整段下载取一次许可."""
+        session = _RangeStubSession(_STREAM_BODY)
+        client = _stream_client(monkeypatch, session)
+        acquired = 0
+
+        class _CountingLimiter:
+            async def acquire(self) -> None:
+                nonlocal acquired
+                acquired += 1
+
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _CountingLimiter())
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert acquired == 1
+
+    @pytest.mark.asyncio
+    async def test_resumes_with_range_after_cut(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """断流后从已写字节处续传, 结果与整份一致; 每次续传各取一次限速许可."""
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000, 200_000])
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls == [("GET", None), ("GET", "bytes=300000-"), ("GET", "bytes=500000-")]
+        assert (tmp_path / "a.mp4").read_bytes() == _STREAM_BODY
+
+    @pytest.mark.asyncio
+    async def test_range_ignored_restarts_from_zero(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """续传请求回 200 (上游忽略 Range): 丢弃已写部分, 以这条应答整份重下, 不拼接出重复内容."""
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000], honor_range=False)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls == [("GET", None), ("GET", "bytes=300000-")]
+        assert (tmp_path / "a.mp4").read_bytes() == _STREAM_BODY
+
+    @pytest.mark.asyncio
+    async def test_resume_budget_exhausted_fails_and_cleans(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[100_000] * 10)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert len(session.calls) == 1 + _MAX_RESUMES
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_length_mismatch_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """正文比声明长: 校验失败, 不留文件."""
+        session = _RangeStubSession(_STREAM_BODY, declare_length=len(_STREAM_BODY) - 10)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_short_body_without_resume_support_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """正文比声明短且上游一直短发: 续传用尽后失败, 不把残缺文件当成功."""
+        session = _RangeStubSession(_STREAM_BODY, declare_length=len(_STREAM_BODY) + 10, honor_range=False)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_failed_download_keeps_existing_dest(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        dest = tmp_path / "a.mp4"
+        dest.write_bytes(b"old")
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[100_000] * 10)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", dest) is False
+
+        assert dest.read_bytes() == b"old"
+
+    @pytest.mark.asyncio
+    async def test_memory_does_not_scale_with_file_size(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """流式写入: 峰值内存与文件大小无关 (整份读入内存时峰值至少等于文件大小)."""
+        size = 24 * 1024 * 1024
+        body = b"\x5a" * size
+        session = _RangeStubSession(body, piece=256 * 1024)
+        client = _stream_client(monkeypatch, session)
+
+        tracemalloc.start()
+        try:
+            ok = await client.download("https://pics.example/big.mp4", tmp_path / "big.mp4")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert ok is True
+        assert (tmp_path / "big.mp4").stat().st_size == size
+        assert peak < size // 4
+
+    @pytest.mark.asyncio
+    async def test_content_encoding_restarts_without_range(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """带 Content-Encoding 的应答断流后不发 Range (已写的是解码后的字节): 从头重下, 内容不重复."""
+        session = _RangeStubSession(
+            _STREAM_BODY, cut_after=[300_000], extra_headers={"Content-Encoding": "gzip"}, declare_length=None
+        )
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls == [("GET", None), ("GET", None)]
+        assert (tmp_path / "a.mp4").read_bytes() == _STREAM_BODY
+
+    @pytest.mark.asyncio
+    async def test_resume_sends_if_range(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """续传带 If-Range: 强 ETag 优先, 弱 ETag 不用, 退到 Last-Modified."""
+        strong = _RangeStubSession(_STREAM_BODY, cut_after=[300_000], extra_headers={"ETag": '"abc"'})
+        assert await _stream_client(monkeypatch, strong).download("https://pics.example/a", tmp_path / "a") is True
+        assert strong.if_range == [None, '"abc"']
+
+        weak = _RangeStubSession(
+            _STREAM_BODY,
+            cut_after=[300_000],
+            extra_headers={"ETag": 'W/"x"', "Last-Modified": "Mon, 01 Jan 2024 00:00:00 GMT"},
+        )
+        assert await _stream_client(monkeypatch, weak).download("https://pics.example/b", tmp_path / "b") is True
+        assert weak.if_range == [None, "Mon, 01 Jan 2024 00:00:00 GMT"]
+
+    @pytest.mark.asyncio
+    async def test_resume_total_change_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """续传应答的总长与首次不同: 资源中途变了, 判失败而不是拼出混合文件."""
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000], total_on_resume=len(_STREAM_BODY) + 5)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_total_from_resume_response_enables_length_check(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """首次应答没有长度: 用续传应答 Content-Range 的总长补上, 续传后正文不足总长不得判成功."""
+        session = _RangeStubSession(
+            _STREAM_BODY, cut_after=[300_000], omit_length=True, total_on_resume=len(_STREAM_BODY) + 5
+        )
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_non_curl_error_is_not_resumed(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """读流中的程序错误不是断流: 记日志并失败, 不重发请求."""
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[100_000], cut_error=ValueError("bug"))
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_replace_retries_permission_error(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """目标被短暂占用时改名重试."""
+        session = _RangeStubSession(_STREAM_BODY[:1000])
+        client = _stream_client(monkeypatch, session)
+        real_replace = Path.replace
+        failures = 2
+
+        def flaky(self: Path, target: Any) -> Path:
+            nonlocal failures
+            if failures:
+                failures -= 1
+                raise PermissionError("busy")
+            return real_replace(self, target)
+
+        monkeypatch.setattr(Path, "replace", flaky)
+
+        assert await client.download("https://pics.example/a.bin", tmp_path / "a.bin") is True
+        assert (tmp_path / "a.bin").read_bytes() == _STREAM_BODY[:1000]
+
+    @pytest.mark.asyncio
+    async def test_real_socket_cut_resumes_with_range(self, tmp_path):
+        """真实上游: 第一次只发一半就断连, Range 请求回 206 补齐; 共 2 次 GET, 内容一致.
+
+        curl 的读流异常是 OSError 子类, 判成写盘失败就不会续传, 只有真实连接才能暴露.
+        """
+        body = bytes(range(256)) * 4096
+        half = len(body) // 2
+        requests: list[str | None] = []
+
+        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            raw = await reader.readuntil(b"\r\n\r\n")
+            rng = next(
+                (
+                    line.split(b":", 1)[1].strip().decode()
+                    for line in raw.split(b"\r\n")
+                    if line.lower().startswith(b"range:")
+                ),
+                None,
+            )
+            requests.append(rng)
+            try:
+                if rng is None:
+                    writer.write(
+                        f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                    )
+                    writer.write(body[:half])
+                    await writer.drain()
+                    return  # 声明了整份却只发一半, 随后正常关闭 (不用 RST: Windows 上会丢缓冲, 偶发失败)
+                offset = int(rng.removeprefix("bytes=").removesuffix("-"))
+                payload = body[offset:]
+                writer.write(
+                    (
+                        f"HTTP/1.1 206 Partial Content\r\nContent-Length: {len(payload)}\r\n"
+                        f"Content-Range: bytes {offset}-{len(body) - 1}/{len(body)}\r\nConnection: close\r\n\r\n"
+                    ).encode()
+                )
+                writer.write(payload)
+                await writer.drain()
+            finally:
+                writer.close()
+                with suppress(Exception):
+                    await writer.wait_closed()
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        try:
+            ok = await asyncio.wait_for(
+                client.download(f"http://127.0.0.1:{port}/a.mp4", tmp_path / "a.mp4"), timeout=30
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+            await client.close()
+
+        assert ok is True
+        assert len(requests) == 2
+        assert requests[0] is None and requests[1] is not None and requests[1].startswith("bytes=")
+        assert (tmp_path / "a.mp4").read_bytes() == body
+
+    @pytest.mark.asyncio
+    async def test_reject_final_url_skips_body(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """终址被调用方拒收: 只发这一次 GET, 不读正文, 不落盘."""
+        session = _RangeStubSession(_STREAM_BODY)
+        client = _stream_client(monkeypatch, session)
+        seen: list[str] = []
+
+        def reject(final_url: str) -> bool:
+            seen.append(final_url)
+            return True
+
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg", reject_final_url=reject) is False
+
+        assert seen == ["https://pics.example/a.jpg"]
+        assert session.calls == [("GET", None)]
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_http_error_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        client = _blocked_client(monkeypatch, _StubSession(_StubResponse(url="https://pics.example/a.jpg", status=404)))
+
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is False
+
+        assert list(tmp_path.iterdir()) == []
 
 
 class TestEgressGuard:
@@ -517,7 +882,7 @@ class TestEgressGuard:
     async def test_rejects_non_http_scheme_before_sending(self, monkeypatch: pytest.MonkeyPatch):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "file:///etc/passwd")
@@ -528,7 +893,7 @@ class TestEgressGuard:
     async def test_rejects_private_target_before_sending(self, monkeypatch: pytest.MonkeyPatch):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "http://169.254.169.254/latest/meta-data/", egress=EgressPolicy())
@@ -542,7 +907,7 @@ class TestEgressGuard:
         session = _StubSession(
             _StubResponse(status=302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "https://public.example/logo.png", egress=EgressPolicy())
@@ -556,7 +921,7 @@ class TestEgressGuard:
             _StubResponse(status=302, headers={"Location": "https://cdn.example/final.jpg"}),
             _StubResponse(content=b"jpeg-bytes"),
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         resp = await client.request("GET", "https://public.example/logo.png", egress=EgressPolicy())
 
@@ -597,7 +962,7 @@ class TestEgressGuard:
             _StubResponse(status=status, headers={"Location": "https://cdn.example/final.jpg"}),
             _StubResponse(content=b"ok"),
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request(cast("HttpMethod", method), "https://public.example/form", egress=EgressPolicy())
 
@@ -625,7 +990,7 @@ class TestEgressGuard:
             _StubResponse(status=status, headers={"Location": "https://cdn.example/final.jpg"}),
             _StubResponse(content=b"ok"),
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request("POST", "https://public.example/form", data=b"payload", egress=EgressPolicy())
 
@@ -637,7 +1002,7 @@ class TestEgressGuard:
     async def test_redirect_budget(self, monkeypatch: pytest.MonkeyPatch, public_dns: None):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession(_StubResponse(status=302, headers={"Location": "https://public.example/loop"}))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "https://public.example/loop", egress=EgressPolicy(max_redirects=2))
@@ -688,7 +1053,7 @@ class TestBoundedDownload:
     async def test_streams_under_cap(self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession(_StubResponse(content=b"x" * 1024))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         assert (
             await client.download(
@@ -703,15 +1068,15 @@ class TestBoundedDownload:
 
     @pytest.mark.asyncio
     async def test_aborts_when_cap_exceeded(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
-        """第三个分块越界时中止: 已写入的不超过上限, 且必须切断上游而不是只停止消费."""
+        """第三个分块越界时中止: 不落盘, 且必须切断上游而不是只停止消费."""
         client = WebClient(limiters=RateLimiters(default_rate=100))
         response = _StubResponse(chunks=[b"a" * 1024, b"b" * 1024, b"c" * 1024], stream=True)
         session = _StubSession(response)
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.bin", max_bytes=2048) is False
 
-        assert (tmp_path / "a.bin").stat().st_size == 2048
+        assert not (tmp_path / "a.bin").exists()  # 失败不落盘
         assert response.quit_now is not None
         assert response.quit_now.is_set()
 
@@ -774,14 +1139,85 @@ class TestBoundedDownload:
         # 判别边界落在「有没有切断」: 内核收发缓冲会吃掉几 MiB, 不能按 MB 级余量断言
         assert sent < total // 2
 
+
+class TestCloudflareChallenge:
+    """质询应答: 调用方能转浏览器 (``challenge_fails_fast``) 时一次失败, 否则照旧轮换 / 重试, 日志按场合降级."""
+
+    _BODY = b"<script>window._cf_chl_opt={cvId:'3'}</script>"
+    _URL = "https://www.javlibrary.com/cn/"
+
     @pytest.mark.asyncio
-    async def test_chunk_count_capped(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
-        """上游自称的长度决定区间数: 超过上限直接放弃, 不构造区间列表也不发起 Range 请求."""
-        session = _RangeStubSession(b"x" * 5000)
-        client = _network_client(monkeypatch, session)
-        monkeypatch.setattr(client, "_chunk_size", 1)
-        monkeypatch.setattr(client, "_chunked_threshold", 1)
+    @pytest.mark.parametrize(
+        ("status", "headers", "body"),
+        [
+            (403, {}, _BODY),
+            (403, {"cf-mitigated": "challenge"}, b""),
+            (429, {"cf-mitigated": "challenge"}, b""),
+            (429, {}, _BODY),
+            (503, {"cf-mitigated": "Challenge"}, b"x"),
+            (503, {}, b"<title>Just a moment...</title> cloudflare"),
+        ],
+    )
+    async def test_fast_fail_sends_single_request(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], body: bytes
+    ):
+        session = _StubSession(_StubResponse(status=status, headers=headers, content=body))
+        client = _blocked_client(monkeypatch, session, max_retries=3)
 
-        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is False
+        with pytest.raises(RequestError) as exc_info:
+            await client.request("GET", self._URL, challenge_fails_fast=True)
 
-        assert session.ranges == []
+        assert len(session.calls) == 1
+        assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
+
+    @pytest.mark.asyncio
+    async def test_fast_fail_logs_info_only(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=self._BODY))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", self._URL, challenge_fails_fast=True)
+
+        assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["info"]
+        assert not any(e["event"] == "impersonate rotated" for e in logs)
+
+    @pytest.mark.asyncio
+    async def test_without_fast_fail_still_rotates_and_final_failure_is_error(self, monkeypatch: pytest.MonkeyPatch):
+        """get_json / get_bytes / download 等无处可转的调用: 轮换照旧, 过程日志降 info, 最终失败仍 error."""
+        session = _StubSession(_StubResponse(status=403, content=self._BODY))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as exc_info:
+            await client.request("GET", self._URL)
+
+        assert len(session.calls) == _MAX_IMPERSONATE_ROTATIONS + 1
+        assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
+        assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["error"]
+        assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} == {"info"}
+
+    @pytest.mark.asyncio
+    async def test_plain_403_rotates_and_logs_warning_and_error(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=b"forbidden"))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as exc_info:
+            await client.request("GET", "https://blocked.example/x", challenge_fails_fast=True)
+
+        assert len(session.calls) == _MAX_IMPERSONATE_ROTATIONS + 1
+        assert exc_info.value.reason is FailureReason.HTTP_ERROR
+        assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["error"]
+        assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} == {"warning"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [429, 503])
+    async def test_plain_retryable_status_still_retries_with_fast_fail(
+        self, monkeypatch: pytest.MonkeyPatch, status: int
+    ):
+        """没有质询特征的 429 / 503 不是质询: 照常重试."""
+        session = _StubSession(_StubResponse(status=status, content=b"slow down"))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", self._URL, challenge_fails_fast=True)
+
+        assert len(session.calls) == 3

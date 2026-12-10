@@ -16,6 +16,7 @@ import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorFilterControls } from "@/components/media/actor-filter-controls";
 import { ActorGrid } from "@/components/media/actor-grid";
+import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { ActorTable } from "@/components/media/actor-table";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -253,6 +254,7 @@ function ActorsIndexPage() {
       }
       extras={
         <>
+          <FacetDedupButton kind="actor" />
           {/* 窄屏的筛选在底部面板里常驻展开, 该开关只在宽屏有意义. */}
           {narrowViewport ? null : (
             <HintedActionIcon

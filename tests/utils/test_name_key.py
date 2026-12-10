@@ -1,0 +1,72 @@
+import pytest
+
+from amane.utils.name_key import match_key
+
+SAME = [
+    ("SWITCH（SWITCH）", "SWITCH(SWITCH)"),
+    ("AVS collector’s", "AVSCollector's"),
+    ("三上 悠亜", "三上悠亜"),
+    ("三上　悠亜", "三上悠亜"),
+    ("ＡＢＣ", "abc"),
+    ("Moodyz", "MOODYZ"),
+    ("S-1 NO.1 STYLE", "S1 NO1 STYLE"),
+    ("S1・NO.1", "S1 NO 1"),
+    ("A–B—C", "ABC"),
+    ("波〜浪～", "波~浪~"),
+    ("【特典】Foo", "(特典)Foo"),
+    ("「Foo」『Bar』", "(Foo)(Bar)"),
+    ("〈Foo〉《Bar》", "<Foo>{Bar}"),
+    ("[Foo]", "［Foo］"),
+    ("é", "é"),
+    ("A´B", "AB"),
+    ("ｱｲｳ･ｴ", "アイウ・エ"),
+    ("", ""),
+    # 用户截图里的标签重名.
+    ("3P・4P", "3P、4P"),
+    ("3P・4P", "3P･4P"),
+    ("3P・4P", "3P,4P"),
+    ("3P・4P", "3P/4P"),
+    ("4时间以上作品", "4時間以上作品"),
+    ("キャバ嬢・风俗嬢", "キャバ嬢・風俗嬢"),
+    ("マッサージ・リフレ", "マッサージ・リフレ​"),
+    ("マッサージ・リフレ", "﻿マッサージ・リフレ"),
+    ("マッサージ・リフレ", "マッサージ­・リフレ"),
+    ("マッサージ・リフレ", "マッサージ・リフレ️"),
+    ("マッサージ・リフレ", "マッサージ・リフレ⁠"),
+    ("A，B", "A､B"),
+    ("A／B", "A/B"),
+]
+DIFFERENT = [
+    ("ワンズファクトリー", "ワンズファクトリ"),
+    ("S1", "S2"),
+    ("SWITCH(A)", "SWITCH(B)"),
+    ("エスワン", "S1"),
+    ("三上悠亜", "三上悠亞"),
+    ("ひらがな", "ヒラガナ"),
+]
+
+
+@pytest.mark.parametrize(("left", "right"), SAME)
+def test_same_key(left: str, right: str) -> None:
+    assert match_key(left) == match_key(right)
+
+
+@pytest.mark.parametrize(("left", "right"), DIFFERENT)
+def test_different_key(left: str, right: str) -> None:
+    assert match_key(left) != match_key(right)
+
+
+@pytest.mark.parametrize(
+    "name", [left for left, _ in SAME] + [right for _, right in SAME] + ["ß", "ǅ", "ﬁ", "㌀", "Ａ・Ｂ´"]
+)
+def test_idempotent(name: str) -> None:
+    assert match_key(match_key(name)) == match_key(name)
+
+
+def test_empty_and_blank() -> None:
+    assert match_key("") == ""
+    assert match_key(" \t　") == ""
+
+
+def test_long_vowel_kept() -> None:
+    assert "ー" in match_key("ワンズファクトリー")

@@ -14,13 +14,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 import amane.app.bootstrap as bootstrap_module
 import amane.app.runtime as runtime_module
+import amane.db.shielded as shielded
 from amane.api.routes import API_PREFIX
 from amane.config import HotSettings
+from amane.config.manager import WorkerConfig
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.models import RefreshPayload, RefreshResult
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.worker import CANCEL_ERROR
+from tests.api.conftest import make_app
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -62,6 +65,13 @@ class BlockingRefresh:
 
         monkeypatch.setattr(runtime_module, "build_handlers", wrapped)
         monkeypatch.setattr(bootstrap_module, "build_handlers", wrapped)
+
+
+@pytest.fixture
+def app(tmp_path: Path) -> FastAPI:
+    """本文件的 handler 永不自行结束, 用例要的是关停立即取消 (默认会先等 ``worker.shutdown_timeout`` 秒)."""
+    hot = HotSettings(worker=WorkerConfig(shutdown_timeout=0))
+    return make_app(hot, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
 
 
 @pytest_asyncio.fixture
@@ -331,6 +341,9 @@ async def test_stop_workers_bounds_stuck_claim(
         await real_commit(self)
 
     monkeypatch.setattr(runtime_module, "MAIN_LOOP_STOP_TIMEOUT", 0.1)
+    # 被替换的提交永不结束 (真实语句总会结束): 取消屏蔽的等待上限压到很短, 才轮得到取消
+    monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.05)
+    monkeypatch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
     monkeypatch.setattr(Repository, "claim_next_task", marked_claim)
     monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
     # 阻塞须在提交任务前生效: 提交返回时主循环可能已经认领, 被阻塞的就不是该提交.
@@ -386,6 +399,16 @@ async def test_unrelated_config_change_does_not_rebuild_worker(
     assert runtime.worker is worker and not runtime._retiring
     assert len(blocker.generations) == 1
 
+    # worker 每次认领时现读的三项: 改了也不重建 (runtime._hot_key 按键名排除, 键名写错会静默失效)
+    for worker_patch in (
+        {"held_types": ["actor_scrape"]},
+        {"start_interval_exempt_types": ["organize"]},
+        {"type_concurrency": {"organize": 2}},
+    ):
+        resp = await client.patch("config", json={"worker": worker_patch})
+        assert resp.status_code == 200
+        assert runtime.worker is worker and not runtime._retiring, worker_patch
+
     resp = await client.patch("config", json={"watermark": {"enabled": False}})  # 与当前值相同
     assert resp.status_code == 200
     assert runtime.worker is worker
@@ -396,3 +419,36 @@ async def test_unrelated_config_change_does_not_rebuild_worker(
     assert (await client.get(f"tasks/{task_id}")).json()["status"] == "running"
     blocker.generations[0][2].set()
     await _await_status(client, task_id, "done")
+
+
+async def _running_count(client: AsyncClient, task_ids: list[int]) -> int:
+    statuses = [(await client.get(f"tasks/{task_id}")).json()["status"] for task_id in task_ids]
+    return statuses.count("running")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_concurrency_caps_running_tasks(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], safe_path: Path
+) -> None:
+    """worker.concurrency: 取 1 时三个阻塞任务只有一个在跑; 改为 3 重建后三个同时在跑 (旧代任务计入上限)."""
+    client, blocker, runtime = swap_client
+    library_id = await _create_library(client, safe_path)
+
+    runtime.config.update({"worker": {"concurrency": 1}})
+    await runtime.apply_rebuild()
+    task_ids = [await _submit_refresh(client, library_id) for _ in range(3)]
+    await asyncio.wait_for(blocker.generations[-1][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+    # 否定判断: 多给认领循环几轮机会, 仍不得有第二个任务开始.
+    await asyncio.sleep(0.5)
+    assert await _running_count(client, task_ids) == 1
+
+    runtime.config.update({"worker": {"concurrency": 3}})
+    await runtime.apply_rebuild()
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while await _running_count(client, task_ids) != 3:
+            await asyncio.sleep(0.02)
+
+    for _hot, _started, release in blocker.generations:
+        release.set()
+    for task_id in task_ids:
+        await _await_status(client, task_id, "done")

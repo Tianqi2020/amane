@@ -13,6 +13,7 @@ from amane.organize import (
     execute_organize,
     target_state,
 )
+from tests.helpers import requires_symlink
 
 
 class TestTargetState:
@@ -25,8 +26,8 @@ class TestTargetState:
             ("other_file", TargetState.OCCUPIED),
             ("directory", TargetState.OCCUPIED),
             ("hardlink", TargetState.SAME),
-            ("symlink", TargetState.SAME),
-            ("dangling_symlink", TargetState.FREE),
+            pytest.param("symlink", TargetState.SAME, marks=requires_symlink),
+            pytest.param("dangling_symlink", TargetState.FREE, marks=requires_symlink),
         ],
     )
     def test_layouts(self, tmp_path: Path, layout: str, expected: TargetState):
@@ -135,6 +136,7 @@ class TestExecuteOrganize:
         assert src.exists()  # 保留原文件
         assert src.stat().st_ino == target_file.stat().st_ino  # 相同 inode
 
+    @requires_symlink
     def test_dangling_symlink_at_target_is_treated_as_free(self, tmp_path: Path):
         """目标是断链符号链接时按空闲处理: 存在性判定跟随符号链接, MOVE 会替换掉它."""
         src = tmp_path / "MIDV-123.mp4"
@@ -155,7 +157,7 @@ class TestExecuteOrganize:
         assert dest.is_file() and not dest.is_symlink()
         assert not src.exists()
 
-        # SYMLINK 模式在同一位置会撞上 EEXIST: 记失败, 原来的符号链接保持原样.
+        # SYMLINK 模式同样按空闲处理 (台账 Q75): 断链被换成指向源的新符号链接.
         src2 = tmp_path / "MIDV-124.mp4"
         src2.write_text("content")
         target_dir2 = tmp_path / "output2"
@@ -170,8 +172,8 @@ class TestExecuteOrganize:
             mode=MoveMode.SYMLINK,
         )
 
-        assert result2.outcome is PlaceOutcome.FAILED
-        assert dest2.is_symlink()
+        assert result2.outcome is PlaceOutcome.PLACED
+        assert dest2.is_symlink() and dest2.resolve() == src2.resolve()
         assert src2.exists()
 
     @pytest.mark.parametrize("mode", list(MoveMode))
@@ -312,6 +314,7 @@ class TestExecuteOrganize:
         assert result.outcome is PlaceOutcome.FAILED
         assert result.error is not None
 
+    @requires_symlink
     def test_symlink_broken_source_does_not_crash(self, tmp_path: Path):
         """断链符号链接作为 source 时不应崩溃 (原 source.resolve() 抛 RuntimeError 的回归).
 
@@ -328,6 +331,7 @@ class TestExecuteOrganize:
         # 不抛即达标; 断链源被判为不存在, 返回失败
         assert result.outcome is PlaceOutcome.FAILED
 
+    @requires_symlink
     def test_symlink_valid_source(self, tmp_path: Path):
         """SYMLINK 模式对有效源创建符号链接, 不再因 resolve 崩溃."""
         src = tmp_path / "MIDV-123.mp4"
@@ -408,6 +412,7 @@ class TestPointerTarget:
         assert dest.read_text(encoding="utf-8") == "video"
         assert src.exists()
 
+    @requires_symlink
     def test_symlink_target_is_conflict(self, tmp_path: Path):
         """目标是符号链接, 不是上一轮写出的指针产物, 不替换."""
         src = tmp_path / "src" / "MIDV-123.strm"
@@ -463,6 +468,7 @@ class TestCreateVideoLink:
         assert result.outcome is PlaceOutcome.FAILED
         assert occupied.read_text() == "nope"
 
+    @requires_symlink
     def test_symlink_points_at_target(self, tmp_path: Path):
         target = tmp_path / "lib" / "A.mp4"
         target.parent.mkdir()
@@ -474,6 +480,7 @@ class TestCreateVideoLink:
         assert result.dest.is_symlink()
         assert result.dest.resolve() == target.resolve()
 
+    @requires_symlink
     def test_symlink_idempotent(self, tmp_path: Path):
         """链接已指向同一目标时保持原样并成功."""
         target = tmp_path / "lib" / "A.mp4"

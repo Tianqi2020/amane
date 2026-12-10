@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+import amane.db.shielded as shielded
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.file import commit_organized_media_file
@@ -73,7 +74,6 @@ def _download_client() -> AsyncMock:
         return await _write_replacement(path)
 
     client = AsyncMock()
-    client.resolve_final_url.side_effect = lambda url, **_kwargs: url
     client.download.side_effect = download
     return client
 
@@ -94,7 +94,6 @@ async def test_resource_registration_and_organize_queue_before_checkout(
 
     url = "https://images.example.invalid/poster.jpg"
     client = AsyncMock()
-    client.resolve_final_url.side_effect = lambda candidate, **_kwargs: candidate
     downloading = asyncio.Event()
 
     async def download(_url: str, path: Path, **_kwargs: object) -> bool:
@@ -178,6 +177,9 @@ async def test_cancelling_write_rolls_back_followups_and_releases_queue(
 
     with monkeypatch.context() as patch:
         patch.setattr(AsyncSession, "commit", pause_commit)
+        # 被替换的提交永不结束 (真实语句总会结束): 取消屏蔽的等待上限压到很短, 才轮得到取消
+        patch.setattr(shielded, "CANCEL_GRACE_S", 0.05)
+        patch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
         async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT), asyncio.TaskGroup() as tasks:
             writing = tasks.create_task(repo.complete_task_with_followups(parent.id, {}, followups))
             await before_commit.wait()
@@ -276,4 +278,8 @@ async def test_resource_publication_waiting_for_sqlite_keeps_old_file(
     assert target.read_bytes() == b"original"
     assert set(target.parent.iterdir()) == {target}
     await store.upscale_in_place(record, {"scale": 2}, _replace_resource)
-    assert target.read_bytes() == b"replacement"
+    assert target.read_bytes() == b"original"  # 原图不动, 成品另存
+    done = await store.get_by_url(record.url)
+    assert done is not None
+    product = store.sr_path(done)
+    assert product is not None and product.read_bytes() == b"replacement"

@@ -59,6 +59,16 @@ class SeriesCatalogDetail:
 
 
 @dataclass(frozen=True)
+class SeriesAlert:
+    """订阅清单里本地还没有的新片."""
+
+    work: SeriesCatalogWork
+    catalog_id: int
+    catalog_name: str
+    series: list[SeriesRef]
+
+
+@dataclass(frozen=True)
 class UnresolvedSeries:
     series: SeriesRef
     error: str
@@ -163,9 +173,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
 
     # --- 刷新 ---
 
-    async def list_series_catalog_ids(self) -> list[int]:
+    async def list_series_catalog_ids(self, subscribed_only: bool = False) -> list[int]:
         async with self._session() as session:
-            rows = (await session.exec(select(SeriesCatalog).order_by(col(SeriesCatalog.id)))).all()
+            stmt = select(SeriesCatalog).order_by(col(SeriesCatalog.id))
+            if subscribed_only:
+                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None))
+            rows = (await session.exec(stmt)).all()
             return [row.id for row in rows if row.id is not None]
 
     async def get_series_catalog(self, catalog_id: int) -> SeriesCatalog | None:
@@ -240,13 +253,33 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             session.add(catalog)
             await session.commit()
 
-    async def mark_series_works_seen(self, catalog_ids: Sequence[int] | None = None) -> int:
-        """清除「新」标记; ``catalog_ids`` 为空表示全部清单. 返回清除的作品数."""
+    async def set_series_catalogs_subscribed(self, catalog_ids: Sequence[int], subscribed: bool) -> int:
+        """订阅 / 取消订阅; 返回状态真正变了的清单数. 已订阅的不改订阅时间; 取消订阅不动 ``is_new``."""
+        ids = list(dict.fromkeys(catalog_ids))
+        if not ids:
+            return 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = update(SeriesCatalog).where(col(SeriesCatalog.id).in_(ids))
+            if subscribed:
+                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_(None)).values(subscribed_at=_utcnow())
+            else:
+                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None)).values(subscribed_at=None)
+            result = await session.exec(stmt)
+            await session.commit()
+            return result.rowcount or 0
+
+    async def mark_series_works_seen(
+        self, catalog_ids: Sequence[int] | None = None, work_ids: Sequence[int] | None = None
+    ) -> int:
+        """清除「新」标记; 按清单或按作品 id 清, 都不给表示全部清单. 返回清除的作品数."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             stmt = update(SeriesCatalogWork).where(col(SeriesCatalogWork.is_new))
             if catalog_ids is not None:
                 stmt = stmt.where(col(SeriesCatalogWork.catalog_id).in_(list(catalog_ids)))
+            if work_ids is not None:
+                stmt = stmt.where(col(SeriesCatalogWork.id).in_(list(work_ids)))
             result = await session.exec(stmt.values(is_new=False))
             await session.commit()
             return result.rowcount or 0
@@ -309,6 +342,57 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         ]
         summaries.sort(key=lambda s: (-s.counts[SeriesWorkStatus.MISSING], s.catalog.name, s.catalog.id))
         return summaries
+
+    async def _alert_rows(self, session: AsyncSession) -> list[tuple[SeriesCatalogWork, str]]:
+        """订阅清单里 ``is_new`` 且本地没有 (状态现算为 MISSING) 的作品, 去掉 FANZA 限定版.
+
+        按首次发现新→旧, 再按发售日. 新片通常只有几部, 限定版判定要看所在清单的全部番号, 在 Python 里做.
+        """
+        stmt = (
+            select(SeriesCatalogWork, col(SeriesCatalog.name))
+            .join(SeriesCatalog, col(SeriesCatalog.id) == col(SeriesCatalogWork.catalog_id))
+            .outerjoin(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
+            .where(
+                col(SeriesCatalog.subscribed_at).is_not(None),
+                col(SeriesCatalogWork.is_new),
+                _status_expr() == SeriesWorkStatus.MISSING.value,
+            )
+            .order_by(
+                col(SeriesCatalogWork.first_seen_at).desc(),
+                col(SeriesCatalogWork.release).desc(),
+                col(SeriesCatalogWork.id),
+            )
+        )
+        rows = [(work, name) for work, name in (await session.exec(stmt)).all()]
+        catalog_ids = list({work.catalog_id for work, _ in rows})
+        if not catalog_ids:
+            return rows
+        numbers: dict[int, list[str]] = {i: [] for i in catalog_ids}
+        number_rows = await session.exec(
+            select(col(SeriesCatalogWork.catalog_id), col(SeriesCatalogWork.number)).where(
+                col(SeriesCatalogWork.catalog_id).in_(catalog_ids)
+            )
+        )
+        for catalog_id, number in number_rows.all():
+            numbers[catalog_id].append(number)
+        limited = {i: limited_edition_numbers(n) for i, n in numbers.items()}
+        return [(w, name) for w, name in rows if canonical_number(w.number) not in limited[w.catalog_id]]
+
+    async def list_series_alerts(self, limit: int = 200, offset: int = 0) -> tuple[list[SeriesAlert], int]:
+        """新片提醒 (按首次发现新→旧, 再按发售日) 与总数."""
+        async with self._session() as session:
+            rows = await self._alert_rows(session)
+            page = rows[offset : offset + limit]
+            series = await self._catalog_series(session, list({w.catalog_id for w, _ in page}))
+        alerts = [
+            SeriesAlert(work=w, catalog_id=w.catalog_id, catalog_name=name, series=series[w.catalog_id])
+            for w, name in page
+        ]
+        return alerts, len(rows)
+
+    async def count_series_alerts(self) -> int:
+        async with self._session() as session:
+            return len(await self._alert_rows(session))
 
     async def list_unresolved_series(self) -> list[UnresolvedSeries]:
         async with self._session() as session:

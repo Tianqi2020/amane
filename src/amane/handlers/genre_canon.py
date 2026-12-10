@@ -1,0 +1,533 @@
+"""标签收敛到 JavLibrary 类别表: 唯一的一条管线与补救任务 ``GENRE_CANONICALIZE``.
+
+管线 (``GenreCanonService``) 对一部片的原始标签依次: 丢生成型标签 (``parsing/generated_tags.py``) →
+按映射换成类别显示名 / 丢属性类 / 换成表外分类的规范名 (``parsing/genre_canon.py``) →
+剩下的 (未映射、待判、规范名含假名) 才交给 ``TagTranslator`` → 去重保序. 刮削与旧 NFO 审核路径经
+``ScrapeHandler._translate_tags`` 调用 ``canonicalize``, 补救任务按批调用同一组方法.
+
+补救任务只改库, 不建 NFO 同步任务, 不写任何 NFO: 未整理片在存储上的旧 NFO 不改写, 新 NFO 由整理时按库内数据写出.
+待判的标签不挡流程: 判定前按原名保留为独立分类, 同时列在审核页; 用户改判后用 ``tags`` 载荷按标签重算生效.
+"""
+
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+import structlog
+
+from ..config import HotSettings, NfoConfig
+from ..db.facet_rules import resolve_name
+from ..db.models import FacetKind, GenreMapping
+from ..db.repo_types import GenreReviewDraft, MetadataFacetChange, TagFilmRaw
+from ..db.repository import Repository
+from ..enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
+from ..llm.genre_judge import GenreJudge, GenreVerdict, JudgeItem
+from ..llm.protocol import Translator
+from ..parsing.generated_tags import NfoTagRules, clean_imported_tags, split_glued_tag
+from ..parsing.genre_canon import (
+    Decision,
+    GenreCanonicalizer,
+    MappingRef,
+    Outcome,
+    genre_key,
+    load_genres,
+    load_seed,
+)
+from ..utils.name_key import match_key
+from .hot_source import HotSource
+from .models import GenreCanonicalizePayload, GenreCanonicalizeResult
+from .protocol import TaskHandler, TaskResult
+from .tag_translation import TagTranslator
+
+logger = structlog.get_logger()
+
+__all__ = [
+    "DEFAULT_TAG_TARGET",
+    "GenreCanonService",
+    "GenreCanonicalizeHandler",
+    "GenreCounts",
+    "genre_display_name",
+    "tag_target",
+]
+
+DEFAULT_TAG_TARGET = Language.ZH_CN
+_BATCH = 500
+_LLM_BATCH = 40
+_FIRST_ROUND = 0.8
+_SECOND_ROUND = 0.7
+MAX_JUDGE_NAME = 40
+
+
+def tag_target(hot: HotSettings) -> Language:
+    """标签的目标语言: 设置里标签字段的语言, 没设按简体中文."""
+    return hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
+
+
+async def genre_display_name(repo: Repository, target: Language, code: str) -> str:
+    """类别 ``code`` 在目标语言的当前显示名 (手动译名 > 界面改名 > 内置改写 > 原名)."""
+    service = GenreCanonService(repo, target, [], record_unknown=False)
+    return (await service.canonicalizer()).display_name(code)
+
+
+@dataclass
+class GenreCounts:
+    """一次收敛里按影片与标签关联数累计的数字."""
+
+    mapped: int = 0
+    attr_dropped: int = 0
+    kept: int = 0
+    split: int = 0
+    blocked: int = 0
+
+
+@dataclass
+class GenreOutcome:
+    tags: list[str]
+    failed: bool = False
+    """有标签需要翻译却没有拿到译文."""
+
+
+@dataclass
+class _Context:
+    mappings: dict[str, MappingRef] = field(default_factory=dict)
+    rows: dict[str, GenreMapping] = field(default_factory=dict)
+
+
+@dataclass
+class _Resolved:
+    decision: Decision
+    text: str
+    """翻译后的文本 (没有翻译就是原名); 待审行记的是它."""
+    final: str | None
+    """最终落库的名字 (过了治理规则); ``None`` 表示丢弃."""
+
+
+class GenreCanonService:
+    """一次运行 (一次刮削或一次补救任务) 内的管线; 判定结果按标签名缓存.
+
+    对每个 (已清洗的) 标签: 按映射判定 → 需要翻译的 (未映射、待判、含假名的规范名) 收齐后一次批量翻译 →
+    译文回过一次判定 (译文已被映射 / 判成属性 / 表外分类的照办) → 最终名字过治理规则 (屏蔽的不写) →
+    仍未判定的译文记成待审行 (原文挂在 ``raw_names``).
+    """
+
+    def __init__(
+        self,
+        repo: Repository,
+        target: Language,
+        rule_sets: Sequence[NfoTagRules],
+        *,
+        translator: Translator | None = None,
+        record_unknown: bool = True,
+        use_cache: bool = True,
+        overrides: Mapping[str, tuple[str | None, str | None]] | None = None,
+    ) -> None:
+        self._repo = repo
+        self._overrides = overrides
+        """给定时取代库里的显示名覆盖 (改名前拿新值试判用)."""
+        self._target = target
+        self._rule_sets = list(rule_sets)
+        self._translator = translator
+        self._record = record_unknown
+        self._use_cache = use_cache
+        self._ctx = _Context()
+        self._canon: GenreCanonicalizer | None = None
+        self._resolved: dict[str, _Resolved] = {}
+        self.failed: set[str] = set()
+        self.recorded = 0
+
+    def clean(self, tags: Sequence[str], number: str | None = None) -> list[str]:
+        """第 1 步: 生成型标签丢弃, 拼坏的 ``X·4P`` 拆开."""
+        return clean_imported_tags(tags, self._rule_sets, number)
+
+    async def canonicalizer(self) -> GenreCanonicalizer:
+        if self._canon is None:
+            manual = await self._manual_names()
+            overrides = self._overrides if self._overrides is not None else await self._repo.list_genre_name_overrides()
+            self._canon = GenreCanonicalizer(
+                self._target, mappings=self._ctx.mappings, overrides=overrides, manual_names=manual
+            )
+        return self._canon
+
+    async def _manual_names(self) -> dict[str, str]:
+        """用户在译名表手定的类别译名 (按类别日文名查, 只取手动行): 类别代码 → 译名."""
+        genres = load_genres()
+        rows = await self._repo.get_tag_translations([match_key(g.ja) for g in genres], self._target)
+        return {g.code: row.translated for g in genres if (row := rows.get(match_key(g.ja))) is not None and row.manual}
+
+    def forget(self, names: Iterable[str]) -> None:
+        """名字的映射被改写后丢掉缓存, 下次 ``resolve`` 重新判定."""
+        for name in names:
+            resolved = self._resolved.pop(name, None)
+            for text in (name, resolved.text if resolved is not None else name):
+                key = genre_key(text)
+                self._ctx.mappings.pop(key, None)
+                self._ctx.rows.pop(key, None)
+
+    async def _load_rows(self, names: Iterable[str]) -> None:
+        keys = [key for key in dict.fromkeys(genre_key(name) for name in names) if key not in self._ctx.rows]
+        for key, row in (await self._repo.get_genre_mappings(keys)).items():
+            self._ctx.rows[key] = row
+            self._ctx.mappings[key] = MappingRef(row.action, row.code, row.keep_name, row.origin)
+
+    async def codes(self, names: Iterable[str]) -> dict[str, str | None]:
+        """标签 → 映射到的类别代码 (属性类、表外分类、待判与未知为 ``None``). 只查映射, 不翻译、不记未知标签."""
+        todo = list(dict.fromkeys(names))
+        await self._load_rows(todo)
+        canon = await self.canonicalizer()
+        out: dict[str, str | None] = {}
+        for name in todo:
+            decision = canon.decide(name)
+            out[name] = decision.code if decision.outcome is Outcome.MAPPED else None
+        return out
+
+    async def resolve(self, names: Iterable[str]) -> None:
+        """判定这些 (已清洗的) 标签名: 取库里的映射、过映射表、批量翻译剩下的、译文回判、过治理规则, 并记下未知标签."""
+        canon = await self.canonicalizer()
+        todo = [name for name in dict.fromkeys(names) if name not in self._resolved]
+        if not todo:
+            return
+        await self._load_rows(todo)
+        decided = {name: canon.decide(name) for name in todo}
+
+        translations = await self._translate({d.name for d in decided.values() if d.translate and d.name})
+        texts: dict[str, str] = {}
+        for name, decision in decided.items():
+            translated = translations.get(decision.name) if decision.translate and decision.name else None
+            if decision.translate and decision.name and self._translator is not None and translated is None:
+                self.failed.add(name)
+            texts[name] = translated or (decision.name or name)
+        # 译文回过一次判定: 译文已有映射 (或表外分类) 的照办; 命中属性的不采用, 记待审.
+        attr_hits: dict[str, str] = {}
+        await self._load_rows(text for name, text in texts.items() if text != name)
+        for name, decision in list(decided.items()):
+            text = texts[name]
+            if text != name and decision.outcome in (Outcome.UNKNOWN, Outcome.REVIEW):
+                again = canon.decide(text)
+                if again.outcome in (Outcome.MAPPED, Outcome.KEPT):
+                    decided[name] = again
+                    texts[name] = again.name or text
+                elif again.outcome is Outcome.ATTR:
+                    # 机翻的译文碰巧是属性词: 不据此丢标签, 片上保留原名, 留给人判 (不为属性词写任何行).
+                    attr_hits[name] = text
+                    texts[name] = name
+
+        finals: dict[str, str | None] = {}
+        for name, decision in decided.items():
+            if decision.outcome is Outcome.ATTR:
+                finals[name] = None
+            elif decision.outcome is Outcome.KEPT and decision.translate:
+                finals[name] = texts[name]
+            elif decision.outcome in (Outcome.MAPPED, Outcome.KEPT, Outcome.PLAIN):
+                finals[name] = decision.name
+            else:
+                finals[name] = texts[name]
+        rules = (await self._repo.load_rules_for_names({FacetKind.TAG: [f for f in finals.values() if f]})).get(
+            FacetKind.TAG, {}
+        )
+        for name, decision in decided.items():
+            final = finals[name]
+            self._resolved[name] = _Resolved(
+                decision, texts[name], resolve_name(final, rules) if final is not None else None
+            )
+        if self._record:
+            self.recorded += await self._repo.add_genre_reviews(self._drafts(todo, attr_hits))
+
+    def _drafts(self, names: Sequence[str], attr_hits: Mapping[str, str]) -> list[GenreReviewDraft]:
+        """要记成待审行的名字: 译后仍未判定的 (记译文, 原文挂在后面), 或已是待审行但译文与原文不同 (只补原文)."""
+        drafts: list[GenreReviewDraft] = []
+        for name in names:
+            resolved = self._resolved[name]
+            outcome = resolved.decision.outcome
+            if outcome is Outcome.UNKNOWN or (outcome is Outcome.REVIEW and resolved.text != name):
+                suggested = resolved.decision.code
+                reason = "复合类别名的一部分, 建议类别仅供参考" if suggested else ""
+                if name in attr_hits:
+                    reason = f"译文「{attr_hits[name]}」命中属性"
+                drafts.append(GenreReviewDraft(resolved.text, name, suggested, reason))
+        return drafts
+
+    async def _translate(self, names: set[str]) -> dict[str, str | None]:
+        """需要翻译的名字收齐后一次批量翻译 (查表优先, 剩下的并发问翻译器); 没有翻译器时为空."""
+        if not names or self._translator is None:
+            return {}
+        try:
+            return await TagTranslator(self._repo, self._translator).translate_names(
+                sorted(names), self._target, use_cache=self._use_cache
+            )
+        except Exception as e:
+            logger.warning("genre tag translation failed, keeping original", error=str(e))
+            return dict.fromkeys(names)
+
+    async def decision(self, name: str) -> Decision:
+        """单个名字的判定 (含库里的映射行); 不翻译、不记待判."""
+        await self.resolve([name])
+        return self._resolved[name].decision
+
+    async def decisions(self, names: Sequence[str]) -> dict[str, Decision]:
+        """一批名字的判定 (一次 ``resolve``); 不翻译、不记待判."""
+        await self.resolve(names)
+        return {name: self._resolved[name].decision for name in names}
+
+    def pending_judge(self, names: Mapping[str, int]) -> dict[str, int]:
+        """还没有人或大模型判过的 (译后) 名字 → 影片数: 没有映射的, 或只有「刚记下」的待判行 (来源为规则)."""
+        out: dict[str, int] = {}
+        for name, count in names.items():
+            resolved = self._resolved.get(name)
+            if resolved is None:
+                continue
+            outcome = resolved.decision.outcome
+            if outcome is Outcome.REVIEW:
+                row = self._ctx.rows.get(genre_key(resolved.text)) or self._ctx.rows.get(genre_key(name))
+                if row is None or row.origin is not GenreMappingOrigin.RULE:
+                    continue
+            elif outcome is not Outcome.UNKNOWN:
+                continue
+            out[resolved.text] = out.get(resolved.text, 0) + count
+        return out
+
+    def apply(self, cleaned: Sequence[str], counts: GenreCounts | None = None) -> list[str]:
+        """已清洗且已 ``resolve`` 的标签 → 最终标签 (去重保序); 把变化记进 ``counts``."""
+        out: dict[str, None] = {}
+        for tag in cleaned:
+            resolved = self._resolved[tag]
+            final = resolved.final
+            if counts is not None:
+                if final is None and resolved.decision.outcome is Outcome.ATTR:
+                    counts.attr_dropped += 1
+                elif final is None:
+                    counts.blocked += 1  # 被治理规则屏蔽
+                elif final != tag and resolved.decision.outcome is Outcome.MAPPED:
+                    counts.mapped += 1
+                elif final != tag and resolved.decision.outcome is Outcome.KEPT:
+                    counts.kept += 1
+            if final is not None:
+                out.setdefault(final)
+        return list(out)
+
+    def review_names(self, cleaned_names: Iterable[str]) -> set[str]:
+        """仍待判定的 (译后) 名字."""
+        return {
+            r.text
+            for name in cleaned_names
+            if (r := self._resolved.get(name)) is not None and r.decision.outcome in (Outcome.REVIEW, Outcome.UNKNOWN)
+        }
+
+    def texts(self, names: Iterable[str]) -> dict[str, str]:
+        """原名 → 译后名字 (已 ``resolve`` 的)."""
+        return {name: r.text for name in names if (r := self._resolved.get(name)) is not None}
+
+    async def canonicalize(self, tags: Sequence[str], number: str | None = None) -> GenreOutcome:
+        """整条管线: 一部片的原始标签 → 最终标签."""
+        cleaned = self.clean(tags, number)
+        before = len(self.failed)
+        await self.resolve(cleaned)
+        return GenreOutcome(tags=self.apply(cleaned), failed=len(self.failed) > before)
+
+
+class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanonicalizeResult]):
+    """``GENRE_CANONICALIZE``: 设置、翻译器与判定器每次任务开始时经 ``HotSource`` / ``judge_factory`` 重取, 改设置立即生效."""
+
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        translator: Translator | None = None,
+        judge: GenreJudge | None = None,
+        hot_source: HotSource | None = None,
+        judge_factory: Callable[[HotSettings], GenreJudge | None] | None = None,
+    ) -> None:
+        super().__init__(payload_t=GenreCanonicalizePayload, result_t=GenreCanonicalizeResult)
+        self._repo = repo
+        self._hot = hot
+        self._translator = translator
+        self._judge = judge
+        self._hot_source = hot_source
+        self._judge_factory = judge_factory
+
+    async def handle(self, payload: GenreCanonicalizePayload) -> TaskResult[GenreCanonicalizeResult]:
+        hot = self._hot_source.hot() if self._hot_source is not None else self._hot
+        translator = self._hot_source.translator() if self._hot_source is not None else self._translator
+        # 与刮削同口径: 开了标签翻译才翻译; 预览不联网.
+        if MetadataField.TAGS not in hot.llm.translate_fields or payload.dry_run:
+            translator = None
+        judge = self._judge_factory(hot) if self._judge_factory is not None else self._judge
+        try:
+            return await self._run(payload, hot, translator, judge)
+        finally:
+            if self._judge_factory is not None and judge is not None:
+                await judge.aclose()
+
+    async def _run(
+        self,
+        payload: GenreCanonicalizePayload,
+        hot: HotSettings,
+        translator: Translator | None,
+        judge: GenreJudge | None,
+    ) -> TaskResult[GenreCanonicalizeResult]:
+        result = GenreCanonicalizeResult(dry_run=payload.dry_run)
+        target = tag_target(hot)
+        rule_sets: list[NfoTagRules] = [hot.nfo.tags, NfoConfig().tags]
+        service = GenreCanonService(
+            self._repo,
+            target,
+            rule_sets,
+            translator=translator,
+            record_unknown=not payload.dry_run,
+        )
+        if not payload.dry_run:
+            result.seeded = await self._repo.seed_genre_mappings(load_seed())
+
+        await self.report_progress(0, 3, "读取影片标签")
+        # 标签规范化不受 tags 锁限制、也不改锁 (锁只挡刮削覆盖).
+        films = await self._scope(payload)
+        cleaned = {film.metadata_id: service.clean(film.tags, film.number) for film in films}
+        counts_by_name = Counter(name for tags in cleaned.values() for name in set(tags))
+        await service.resolve(counts_by_name)
+
+        if not payload.dry_run and payload.use_llm and judge is not None:
+            await self.report_progress(1, 3, "大模型判定未知标签")
+            result.llm_decided = await self._judge_pending(service, counts_by_name, judge)
+
+        await self.report_progress(2, 3, "收敛标签")
+        before = {name for film in films for name in film.tags}
+        after: set[str] = set()
+        counts = GenreCounts()
+        for start in range(0, len(films), _BATCH):
+            batch = films[start : start + _BATCH]
+            changes: list[MetadataFacetChange] = []
+            for film in batch:
+                kept_raw = set(cleaned[film.metadata_id])
+                for tag in film.tags:
+                    if tag in kept_raw:
+                        continue
+                    # 生成型标签丢弃; 拼坏的 X·4P 是拆开, 不算丢弃.
+                    if split_glued_tag(tag) is not None:
+                        counts.split += 1
+                    else:
+                        counts.attr_dropped += 1
+                final = service.apply(cleaned[film.metadata_id], counts)
+                after.update(final)
+                if final != film.tags:
+                    changes.append(MetadataFacetChange(metadata_id=film.metadata_id, before=final, after=film.tags))
+            if payload.dry_run:
+                result.films_changed += len(changes)
+            else:
+                result.films_changed += len(await self._repo.set_film_tags(changes))
+        result.tags_before = len(before)
+        result.tags_after = len(after)
+        result.mapped, result.attr_dropped, result.kept = counts.mapped, counts.attr_dropped, counts.kept
+        result.split = counts.split
+        result.blocked = counts.blocked
+        result.pending_review = len(service.review_names(counts_by_name))
+        result.translation_failed = len(service.failed)
+        logger.info("genre canonicalize done", **result.model_dump(exclude={"type"}))
+        await self.report_progress(3, 3, "完成")
+        return TaskResult(success=True, result=result)
+
+    async def _scope(self, payload: GenreCanonicalizePayload) -> list[TagFilmRaw]:
+        if payload.tags is not None:
+            names = await self._with_raw_names(payload.tags)
+            keys = {k for tag in names for k in (match_key(tag), genre_key(tag))}
+            films = await self._repo.list_tag_films_by_keys(keys)
+            return sorted(films, key=lambda f: f.metadata_id)
+        films: list[TagFilmRaw] = []
+        after = 0
+        while page := await self._repo.list_film_tags(after, 2000):
+            films.extend(film for film in page if film.tags)
+            after = page[-1].metadata_id
+        return films
+
+    async def _with_raw_names(self, tags: Sequence[str]) -> set[str]:
+        """待审行记的是翻译后的名字, 影片上可能还留着原文: 指定的标签连同它的原文 (或它译成的名字) 一并找影片."""
+        names = set(tags)
+        keys = {genre_key(tag) for tag in tags}
+        for row in await self._repo.list_genre_mappings():
+            raws = list(row.raw_names)
+            if genre_key(row.source_name) in keys or any(genre_key(raw) in keys for raw in raws):
+                names.add(row.source_name)
+                names.update(raws)
+        return names
+
+    async def _judge_pending(self, service: GenreCanonService, counts: Counter[str], judge: GenreJudge) -> int:
+        """未知标签交给大模型: 第一轮把握不低于 0.8 的直接生效, 其余带证据再判一轮, 不低于 0.7 生效, 否则留待审.
+
+        问的是译后的名字 (库里落的就是它); 判定写成以它为键的映射行.
+        """
+        pending_counts = service.pending_judge(counts)
+        # 过长的名字不送大模型 (提示词里的标签只当数据, 长文本多半是异常内容).
+        pending = [name for name in pending_counts if len(name) <= MAX_JUDGE_NAME]
+        if not pending:
+            return 0
+        decided = 0
+        for start in range(0, len(pending), _LLM_BATCH):
+            names = pending[start : start + _LLM_BATCH]
+            verdicts = await judge.judge([JudgeItem(n, pending_counts[n]) for n in names], with_evidence=False)
+            if verdicts is None:
+                continue
+            applied, rest = await self._write_verdicts(verdicts, _FIRST_ROUND, names)
+            decided += applied
+            if not rest:
+                continue
+            evidence = await self._repo.genre_evidence(rest)
+            items = [
+                JudgeItem(n, pending_counts[n], evidence[n].originals, evidence[n].sample_films, evidence[n].co_tags)
+                for n in rest
+            ]
+            second = await judge.judge(items, with_evidence=True)
+            if second is None:
+                continue
+            applied, _ = await self._write_verdicts(second, _SECOND_ROUND, rest, final=True)
+            decided += applied
+        affected = [name for name, text in service.texts(counts).items() if text in set(pending)]
+        service.forget(affected)
+        await service.resolve(affected)
+        return decided
+
+    async def _write_verdicts(
+        self, verdicts: Sequence[GenreVerdict], threshold: float, asked: Sequence[str], *, final: bool = False
+    ) -> tuple[int, list[str]]:
+        """把达到门槛的判定写成映射行; 返回 (生效数, 还要再判的名字). ``final`` 时没达标的写成带理由的待审行.
+
+        大模型给出的「属性丢弃」一律只进待审 (丢标签不可逆地改了影片, 要人点头); 手动行已存在而没写进去的不计数.
+        """
+        applied = 0
+        answered: set[str] = set()
+        rest: list[str] = []
+        for verdict in verdicts:
+            answered.add(verdict.tag)
+            if verdict.action is GenreMappingAction.ATTR:
+                await self._repo.set_genre_mapping(
+                    verdict.tag,
+                    GenreMappingAction.REVIEW,
+                    GenreMappingOrigin.LLM,
+                    confidence=verdict.confidence,
+                    reason=f"大模型建议当属性丢弃: {verdict.reason}".strip(),
+                )
+                continue
+            effective = verdict.action is not GenreMappingAction.REVIEW and verdict.confidence >= threshold
+            if effective:
+                written = await self._repo.set_genre_mapping(
+                    verdict.tag,
+                    verdict.action,
+                    GenreMappingOrigin.LLM,
+                    code=verdict.code if verdict.action is GenreMappingAction.MAP else None,
+                    keep_name=verdict.tag if verdict.action is GenreMappingAction.KEEP else None,
+                    confidence=verdict.confidence,
+                    reason=verdict.reason,
+                )
+                applied += 1 if written else 0
+            elif final:
+                await self._repo.set_genre_mapping(
+                    verdict.tag,
+                    GenreMappingAction.REVIEW,
+                    GenreMappingOrigin.LLM,
+                    code=verdict.code if verdict.action is GenreMappingAction.MAP else None,
+                    confidence=verdict.confidence,
+                    reason=verdict.reason or "把握不足",
+                )
+            else:
+                rest.append(verdict.tag)
+        if not final:
+            rest.extend(name for name in asked if name not in answered)
+        return applied, rest

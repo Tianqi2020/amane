@@ -457,6 +457,6 @@ async def test_different_films_reuses_queued_scrape(
     )
     resp = await client.post(seed.url, json={"action": "different_films"})
     assert resp.status_code == 200, resp.text
-    assert queued.id in resp.json()["scrape_task_ids"]
+    assert queued.id is not None and queued.id in resp.json()["scrape_task_ids"]
     task = await repo.get_task(queued.id)
     assert task is not None and task.payload["use_cache"] == ["trans"]

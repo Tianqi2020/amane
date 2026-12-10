@@ -134,11 +134,15 @@ def needs_upscale(
     *,
     max_dim_threshold: int,
     max_bytes_threshold: int,
+    min_short_side: int | None = None,
 ) -> bool:
-    """最长边 < max_dim_threshold 且 文件大小 ≤ max_bytes_threshold. 无法读取尺寸时不超分."""
+    """最长边 < max_dim_threshold 且 文件大小 ≤ max_bytes_threshold, 给出 ``min_short_side`` 时还要短边小于它.
+    无法读取尺寸时不超分."""
     if size is None:
         return False
     if file_bytes > max_bytes_threshold:
+        return False
+    if min_short_side is not None and min(size) >= min_short_side:
         return False
     return max(size) < max_dim_threshold
 

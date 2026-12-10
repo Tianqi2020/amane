@@ -15,6 +15,7 @@ import { CONTENT_TYPES, FACET_KINDS, FILE_DEFINITIONS, MOSAICS } from "@/lib/exh
 import { facetIdsOf, type FacetFilters } from "@/lib/facets";
 import { isMetadataMatchKind } from "@/lib/media/browse";
 import { BrowseFacetPicker } from "./browse-facet-picker";
+import { type CompletenessFilter, CompletenessFilterControls } from "./completeness-filter";
 import classes from "./facet-filter-controls.module.css";
 
 /** URL / 控件用的三态; null = 不限. */
@@ -51,25 +52,31 @@ interface FacetFilterControlsProps {
   onDiscardedChange: (value: HasFilesFilter) => void;
   filePhase: FilePhaseFilters;
   onFilePhaseChange: (value: FilePhaseFilters) => void;
+  /** 信息完整度筛选. */
+  completeness: CompletenessFilter;
+  onCompletenessChange: (value: CompletenessFilter) => void;
 }
 
 function BooleanFilter({
   label,
   value,
   onChange,
+  labels,
 }: {
   label: string;
   value: HasFilesFilter;
   onChange: (value: HasFilesFilter) => void;
+  /** 默认 不限 / 是 / 否; 有专用说法的筛选自带三个选项名. */
+  labels?: { any: string; yes: string; no: string };
 }) {
   const { t } = useTranslation("metadata");
   return (
     <TriStateSegment
       label={label}
       value={value === null ? undefined : value ? "true" : "false"}
-      anyLabel={t("search.any")}
-      yesLabel={t("search.yes")}
-      noLabel={t("search.no")}
+      anyLabel={labels?.any ?? t("search.any")}
+      yesLabel={labels?.yes ?? t("search.yes")}
+      noLabel={labels?.no ?? t("search.no")}
       onChange={(next) => onChange(next === undefined ? null : next === "true")}
     />
   );
@@ -119,6 +126,8 @@ export function FacetFilterControls({
   onDiscardedChange,
   filePhase,
   onFilePhaseChange,
+  completeness,
+  onCompletenessChange,
 }: FacetFilterControlsProps) {
   const { t } = useTranslation("metadata");
 
@@ -165,6 +174,11 @@ export function FacetFilterControls({
             label={t("search.discarded")}
             value={discarded}
             onChange={onDiscardedChange}
+            labels={{
+              any: t("search.discardedAny"),
+              yes: t("search.discardedOnly"),
+              no: t("search.discardedExclude"),
+            }}
           />
           <BooleanFilter
             label={t("search.hasSubtitle")}
@@ -201,6 +215,11 @@ export function FacetFilterControls({
           />
         </div>
       </BrowseFilterSection>
+      <CompletenessFilterControls
+        value={completeness}
+        onChange={onCompletenessChange}
+        enabled={opened}
+      />
     </BrowseFilterPanel>
   );
 }

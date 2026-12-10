@@ -4,7 +4,7 @@
 
 ## 数据所有权
 
-**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值; 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
+**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值 (重刮替换该表时 `MANUAL` 行原样保留); 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖; 例外 (`ScrapeHandler. _release_stale_locks`, 写库前解锁): 标题目标语言为日文、本次标题有假名, 而库里的标题含 U+FFFD / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文 (旧译文; 用户手改的纯汉字日文标题不满足, 保持锁定; `TranslationCache` 打开时清掉含 U+FFFD 的译文), 或旧 NFO 导入的刮削里库里的发行日期等于配信日而网上有不同的实体日. 聚合取标题时 U+FFFD 候选一律跳过, 目标语言为日文时只可能是中文的写法 (`utils/language.py::looks_chinese_not_japanese`) 也跳过, 全链无合格候选才兜底. 旧 NFO 的标签导入前先过 `parsing/generated_tags.py`: 文件属性标记 (按 `nfo.tags` 当前与默认写法, `{value}` 当通配)、「名: 值」伪标签、番号前缀、促销活动名丢弃 (它们由整理按实际文件生成, 不是影片类型), 旧 MDCx 拼坏的 `X·4P` 拆成 X 与 `3P・4P`; 其它站点的标签不受影响, 已入库的由 `NFO_TAG_REPAIR` 按同一口径清理. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
 
 实体边界:
 
@@ -14,6 +14,7 @@
 | `Metadata` | 番号级聚合元数据 | `(number, variant)` UNIQUE (`number` **大小写不敏感**, 存库保留首次写入的原始大小写; `variant` 见下) |
 | `Resource` | URL 级下载缓存 | `url` UNIQUE |
 | `Task` | 持久化任务队列 | `id` |
+| `TaskGroup` | 一次请求一行的任务分组 (`tasks.group_id` 归属, 无外键; 常驻 `loose` 组收零散任务, `history` 组收迁移前的存量; `sqlite_autoincrement` 不复用 id; 三张审核表 `identity_reviews` / `duplicate_reviews` / `series_folder_reviews` 的 `group_id` 记下拦下整理的组, 供「等审核」聚合与放行后回组), 见 [task-system.md](task-system.md) | `id` |
 | `Library` | 媒体库: 根目录 + 路径模板 + 整理方式 + 自动化级别 | `id` |
 | `Feed` | 远程 RSS / Atom 发现源 (间隔与刮削属性按源绑定; 分组是字符串伪路径, 不建目录表) | `url` UNIQUE |
 | `FeedItem` | 某源曾见过的条目 (去重 + 历史 + 阅读器正文快照) | `(feed_id, item_key)` UNIQUE |
@@ -28,6 +29,8 @@
 同号可以是两部不同的片, 此时各建一个条目 (**兄弟条目**), 显示的番号都不变; 兄弟条目只在用户于重复审核里选「是两部不同的片」后建立, 刮削与整理不会自行拆分: `variant` 区分它们, 空串是主条目 (所有存量条目), 拆出的条目取年份 (`"2009"`) 或序号 (`"2"`, 年份未知或已被占用时), 规则在 `db/siblings.py`. `variant` 只在内部用: 不进对外 PATCH, 不写入 NFO 与文件名, 详情接口只读返回, 详情页在番号旁小字显示. 按番号查条目一律带 variant (`get_metadata_by_number(number, variant="")` / `upsert_metadata(..., variant="")`), `list_metadata_by_number` 取全部兄弟条目. 刮削从文件绑定推出 variant (无文件的按条目重刮用 `ScrapePayload.variant`); 没有兄弟条目的番号, 刮削 / 整理 / 查重与以前逐字一致. 同号有兄弟条目时刮削带 `SearchQuery.hint` (年份 / 片商 / 演员 / 标题, 取自文件旁的旧 NFO, 无法读取时取条目已有的值): DMM 在候选页里选取与 hint 吻合的一页, r18dev 在同号多行里选取发行年份相符 (没有就差一年) 的一行, 聚合层 (`aggregate/engine.py::_contradicts_hint`) 排除年份差一年以上、差一年而片商与演员都对不上、或汉字 / 假名演员名无交集的站点结果 (`crawlers/hint.py`; 跨年发售常差一年) (按没找到处理), 全部排除时以旧 NFO 单站聚合, 不报失败. 整理目标被兄弟条目的文件占用时, 目标路径里由 `{number}` 渲染出的目录那一段替换为「番号 (variant)」重算 (`resolve_paths(number_dir=)`), 仍被占用才记冲突.
 
 类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移; 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
+
+`MediaFile.duration` 是容器头读到的实际时长 (秒; 空表示没读过或读不出), 登记 / 库扫描 / 更新文件标记写入, 存量由 `VIDEO_INFO_BACKFILL` 补读, 用于对照 `Metadata.runtime` 的片长核对 (见 [task-system.md](task-system.md) 片长核对). `IdentityReview.kind` 区分来源 (`nfo` 旧 NFO 身份核对 / `duration` 一份副本的片长不符), 唯一键 `(media_file_id, kind)`, 同一个文件可以同时有两条; `verdict = DURATION` 对应 `kind = duration`.
 
 文件相位落在 `MediaFile`, 登记与路径变更时解析, 不纳入对外 PATCH. `mosaic` 与中字的文件名标记列是 **path 的投影**; `definition` 是**有效分辨率**, 口径只在 `parsing/file_info.py::effective_definition`: 有实测宽高 (`video_width` / `video_height` / `video_frame_rate`, 登记时读容器头, 库扫描对尚无实测值或文件大小变了的行补读, 读不出为空 (已有的值保留), 改 path 时清空) 取分档结果, 否则取文件名标记. 「更新文件标记」(`handlers/file_marks.py`) 经 `handlers/_common.py::refresh_video_info` 重读视频信息与外挂字幕; 2D 按 `max(短边, 长边 * 9 / 16)` 分 4K / 1080p / 720p / 480p (宽银幕片源不被黑边拉低), VR 条目 (`Metadata.vr`, 绑定 / 解绑 / 合并条目与手动立体排布变化时由 `db/repos/media.py::sync_definition` 重算; 标签手动编辑与分类规则改名合并不重算, 整理与更新文件标记经 `handlers/_common.py::sync_effective_definition` 按当前状态现算并写回) 按整幅宽度分 8K / 6K / 5K / 4K, 低于 4K 时按单眼高度分档. 5K / 6K 没有内置水印图, 不打分辨率角标. `stereo_format` 只存用户手动值 (`NONE` 为明确设为非立体), 自动猜测不落库, 用 `effective_stereo_format` 推导. 整理时 `FileInfo.definition` 一律换成库内有效值. `cd` 仅用于整理配对. `mosaic` 只写入文件名与目录整段词表命中的马赛克标记 (无码 / 破解 / 流出); 同一次解析命中多个标记时取破解, 其次流出, 再次无码. 中字是两个来源的并集: 文件名的中字标记 (`has_subtitle_in_name`, path 的投影) 与视频同目录**关联字幕**的命中 (`has_external_subtitle`, 在登记 / 修改 path / 库扫描时各检查一次; 外挂字幕只在整理落盘时作为 `parse_file_info` 的入参并进 `FileInfo.has_subtitle`, 不改变入库的路径投影). 关联口径见 `parsing/file_info.py::has_subtitle_in_dir`, 同目录其它影片的字幕不算命中; 不看字幕的语言与内容, 目录读取不到时按无字幕处理. 只删除字幕不会触发复查, 视频重新登记、更换 path 或所在库被扫描时才回退. 并集在 Python 是 `MediaFile.has_subtitle` (property), SQL 侧必须改用 `db/models.py::has_subtitle_predicate`, 两处口径必须一致.
 
@@ -47,7 +50,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 | 字段类型 | 存储方式 | 取舍 |
 |----------|---------|----------|
-| 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (演员 / 标签 / 导演) 整份列表取首个非空 | 覆盖大多数场景 | 覆盖大多数场景 |
+| 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (标签 / 导演) 整份列表取首个非空; 演员见 `aggregate/engine.py::_merge_actor_lists`: 首个非空来源为主选 (javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单), 链上别的来源完整包含它且人更多时改用该来源, 互不包含时不在名单里的人要出现在至少两个独立站点才补入, 男优不因此补入; 同一人按名字写法与演员库别名表判断 | 覆盖大多数场景 | 覆盖大多数场景 |
 | 聚合类 URL (`poster_urls`, `thumb_urls`, ...) | list, 按字段站点顺序拼接各站非空值 (相同 URL 保留首次), 物化后成功者前置 (见 [task-system.md](task-system.md)) | 下载时顺序尝试, 某站失效不需重新刮削 |
 | `extrafanart_urls` / `scores` | `dict[site, …]` 按站点分组; **首项即取值** (剧照集与单值评分都取第一个站点) | 集合与量表都站点特异. 顺序参与真值: 剧照的键序变化必须落库并通知下游; 评分的键序变化只需落库. `scores` 是归一后的十分制, 原分与来源满分只存在 `raw` 快照里 |
 | `rating` | 综合评分, 派生列; 不是真值, 不进 `MetadataFields` | 由 `aggregate/rating.py::compute_rating` 按 `scores`、`raw` 中各站 `score_count` 与锁定集合派生: 评分被锁定或 `rating.mode = priority` 时取 `scores` 首值, 否则人数加权并做贝叶斯修正. 写入时重算: `upsert_metadata` / `update_metadata` 写完列后计算; `merge_metadata_entries` 不重算. 全库重算 `recompute_ratings` 分批各取一次写锁, 只写变化的行, 不改 `updated_at`, 触发时机为进程启动与热配置 `rating` 段变化. 排序、NFO `<rating>` 与 API `score` 读生效分 (见下一行), 综合评分为空时回退 `scores` 首值 |
@@ -98,6 +101,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |------|---------|------|
 | `MediaFile` 删除 | 不级联 Metadata | Metadata 是一等公民; 文件索引消失不影响元数据条目 |
 | `Metadata` 删除 | **nullify** `MediaFile.metadata_id`, 状态回 `PENDING` | 应用层级联 (`delete_metadata`); 文件本身保留, 可再刮削 |
+| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance` 与 `unmask_records` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
 | `Metadata` 合并 | 来源的 `MediaFile` / `Comment` / `MetadataUserTag` 改挂 target 并去重, 分类投影与来源条目删除 | `merge_metadata_entries`; target 字段与锁定不变, `raw` 只补目标缺失的站点 (来源之间按传入顺序), 不重新聚合; 请求的 `rescrape` 在合并提交后对目标番号入队 SCRAPE (复用 raw 缓存), 由聚合按当前优先级重建字段与站点级字典 |
 | 弃置 | `Metadata.discarded_at` (带索引) 与 `discard` (JSON, 形状见 `db/discard.py::DiscardRecord`: 原因、评价、每个视频的压缩包与成员) 一并写入, 同一事务删除已移走视频的 `MediaFile` 行 | 元数据与图片保留; 清除状态即还原. 已弃置条目不能合并 (`merge_metadata_entries` 抛 `ValueError`). 见 [task-system.md](task-system.md) 弃置 |
 | `Library` 删除 | **级联删除** `MediaFile` | 应用层级联 (`delete_library` 先 flush 删子表再删库, 无 ORM relationship). 仅删 DB 索引, 不动磁盘文件; 路由层同时 `remove_library` 停止监控 |
@@ -109,9 +113,9 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## Library 整理布局
 
-每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时沿用库设置, 非空则只覆盖该次任务.
+每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
-整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
+整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 
 `trailer_pattern` 只在库上: 对**文件名 (含扩展名)** 做正则搜索, 命中则 REFRESH 扫描与 watcher 都不把该文件当正片入库; 空串关闭. `min_file_size` (字节, 默认 0 关闭) 只过滤**扫描视频**: 只比较白名单内视频的磁盘大小, 与登记共用 `library/rules.py::media_file_size`, 不读库内快照. 低于阈值与文件黑名单同语义: REFRESH / watcher 不入库, 整库扫描列为清理候选.
 
@@ -132,6 +136,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 重复影片检查 (版本规则只在 `organize/duplicates.py::are_duplicates`, 拦截与候选见 `handlers/duplicates.py`): 同条目、分段相容、版本相同 (或版本不同但内容明显不同) 的文件互为重复, 候选范围是所有媒体库, 中字与分辨率不区分版本. 内容比对 (`organize/duplicates.py::compare_content`, NFO 摘要与文件时长): 演员无交集, 或年份 / 时长 / 片商至少 `IDENTITY_MIN_CONFLICTING_ITEMS` 项不符即明显不同, 标题只展示; 规范化与项数门槛复用 `aggregate/reconcile.py`, 与视频身份同口径. 列表接口一并给出各文件的 NFO 摘要与不符的项; 「两部都是真的」(`different_films`) 把被拦下的文件绑到同号的兄弟条目 (旧 NFO 年份与其 variant 或发行年份相符的, 没有就新建一个空条目) 并为两个文件入队重新刮削 (不读旧 raw 快照), 记 `DIFFERENT_FILMS`, 被拦下的文件的整理由刮削成功后的自动整理接上. 版本分普通 / 无码 / 破解 / 流出, 取第一个命中的: 视频旁 NFO 与 `.nfo.bak` 的 `<tag>` / `<genre>` (含流出、破解、无码, 多个命中取 流出 > 破解 > 无码; 以「片商:」「发行商:」开头的项不算), 文件自己的标记 (`MediaFile.mosaic`, 与水印同源), 无码条目类型, 都没有为普通版 (有码与类型未知同版本). 拦截点在系列文件夹校验之前, 受 `nfo.duplicate_check` 控制, 被拦下的文件不落盘不改库, 写入 `duplicate_reviews` 表; 候选自己处于待确认时不算, 因此同一批的两个新文件只拦一个. 人工的决定: `replace` / `keep_old` 把落选一份的视频移入其库根的 `.amane_trash` (批次类型 `duplicate`, 无界面还原) 并删除文件行; 视频所在目录是番号文件夹 (名字以番号开头, 其中无别的视频、库里无别的文件行落在其下, 且不是库根) 时整个文件夹一并移入, 因此变空的父目录随之删除, 否则只移入视频与外挂字幕 (`handlers/duplicates.py::trash_media_file`), `keep_both` 记下批准时的候选集合, 此后只要候选仍在其内即放行, 出现新的重复就重新拦下. 两个文件外键均为 `SET NULL`, 路径快照列保证记录在文件行删除后仍可显示.
 
+身份待审 (`identity_reviews`, 差异行是 JSON, 不需要迁移): `difference_reasons` 取 `DifferenceReason`, 除旧 NFO 与网上差别很大的几种外还有 `source_conflict` (网上来源之间认成了不同的片, 由站级身份核对产生, 见 [task-system.md](task-system.md) 「字段级多源聚合」). 这类差异行 `nfo` 是主群取值、`online` 是存疑站取值 (存疑不排除), 另带 `site`; 刮削时与旧 NFO 的结论合并写入同一条待审.
+
 `link_template` 为空则不创建链接, 非空时 ORGANIZE 在视频就位后按该模板写一条指向真实视频的链接 (`link_mode=strm` 写 `.strm`, `symlink` 做符号链接). 链接必须在库外, 否则 REFRESH 会把链接再扫描为媒体. `.strm` 正文由库级 `strm_content_template` 决定 (空则写一行视频绝对路径); 模板引用 `{video_relpath}` 且整理后路径不在本库内时失败, 不写出错误正文. 默认附属模板用 `{link_dir}`, 因此填链接模板后 NFO / 海报自动跟随链接.
 
 模板语言在 `organize/template.py`, 只约束以下几点: 占位符分相位注入 (`metadata` → file 相位 → `apply_video` → `apply_link`), file 相位未检出是**空串**不是 `Unknown`; `{index}` / `{index_padded}` 不在这些相位里, 只在剧照文件名模板的写盘渲染中有值 (补零宽度取本轮张数位数), 其它模板输出 `Unknown`, 因此剧照文件名由复制阶段渲染并依赖 `ResolvedPaths.context` 携带同一份取值, 不由 `resolve_paths` 产出; 渲染时把 `{title}` / `{actor}` 等分量截到 200 UTF-8 字节 (不切开多字节字符), 但不截断渲染后的路径分量; 可选组 `[...]` 内直接占位符全空则整段丢弃, 有一个非空时其余输出空串. 普通占位符缺失回退 `Unknown`. **段名按 Windows 创建结果对齐**: 每个路径段去掉段尾的 `.` 与空格, 控制字符替换为空格 — 创建与 `os.path.abspath` 对段尾字符的处理不同, 不对齐会让索引记录磁盘上不存在的名字; `.` / `..` 原样保留给逃逸检查. **逃逸防护**: 校验对渲染结果做 realpath (跟随符号链接), 相对模板的真实写出路径必须在本库内 (`ALLOW_ALL` 也不例外), 绝对模板必须位于本库或 `safe_dirs` 内, 否则 `ValueError`; 多盘分存要求目标盘在 `safe_dirs` 内. 细则见 `organize/path_templates.py`.
@@ -140,13 +146,26 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写; 同号有兄弟条目时每个作品只留一行, 状态取最好的. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
 
+## 刮削来历
+
+`scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
+
+- **步骤**: `aggregate` (查站与字段汇总, 含打码还原)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有最近一次实际执行的步骤才有条目: 刮削对本次没跑的 `translate` / `legacy_nfo` / `images` (含图片物化失败) 删掉旧条目 (`record_provenance` 的 `drop`), 因为旧记录对应的结果已不在库里; `nfo_write` 归整理, 刮削不动它.
+- **指纹**: 先对整份热配置脱敏 (`redact_hot`), 再按步骤读取设置值并展平为「叶子路径 -> 值」, 对键排序的规范 JSON 截取 sha256 的前 12 位. 指纹与保存的值同口径, 轮换凭据不改变指纹, 凭据从无到有会改变.
+- **持久化**: `stages` 为 `步骤 -> {fingerprint, at, task_id, code_version}`, `values` 为 `步骤 -> 展平的设置值 (脱敏)`; 行级的 `code_version` / `task_id` / `updated_at` 采用最近一次写入的值. 查询过期影片时用 `values` 与当前值逐键比较得到改动的设置路径 (`changed_keys`).
+- **写入点**: 只经 `handlers/_common.py::record_provenance` / `record_provenance_by_stage`, 采用**任务实际用的那份配置**: 刮削每步各记自己取到的那份 (聚合与旧 NFO 是处理器构造时那一代的, 翻译与图片是各自开始时的), 整理按文件取的那份; 没注入 `HotSource` 的处理器记构造时那份. 取的时机见 [task-system.md](task-system.md) 「任务中途取设置」. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.
+- **未覆盖**: `rating.*` 由仓库读取进程内当前值, 不属于处理器持有的配置, 不进指纹; 水印在整理落盘时叠加, 列入 `images` 是因为刮削时不记录整理, 改水印会使 `images` 记录过期而实际效果要待整理才体现; 刮削不再超分, `sr.*` 不进指纹: 批量超分 (`handlers/poster_upscale.py`) 把所用参数记在资源的 `sr` 标记里, 参数变了由该任务的 force 重做.
+- **代码版本**: `build_info.py::code_version`, 取得顺序见该模块文档. 打包版依赖 `scripts/write_build_info.py` 在 PyInstaller 之前写出 `amane/_build_commit.py`, 两个打包脚本已调用; 容器镜像经构建参数 `AMANE_BUILD_COMMIT` 传入. 新增打包路径必须同样调用, 否则回退为包版本号, 无法区分同一版本号下的不同提交.
+- **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的刮削, `images` 为带两种缓存的刮削, `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 刮削每次都重新记录聚合步骤, 因此 `translate` / `images` 的重做在复用来源缓存时, 聚合记录随之更新为当前设置. 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行 (例如翻译已关闭) 时, 重做刮削会删掉该步骤的旧记录, 该片不再算受影响, 也不会一直重做不掉.
+- **接口**: `GET /api/provenance/summary`、`GET /api/provenance/stale` 与 `POST /api/provenance/redo`, 见 [api.md](api.md).
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
 
-`meta` (JSON, 默认 `{}`) 记可逆来源与处理标记: 裁剪记 `{'op':'crop','src':底层locator,'args':str}` (不记内部 URL); `args` 为像素框, 顺时针旋转非 0 时追加 `:r90` — 键必须覆盖角度, 否则换角度命中旧结果. 超分追加 `sr` 标记, **就地覆盖**文件 (URL 不变); 判裁切按它记的倍率从盘上尺寸除回超分前 (键见 `src/amane/db/models.py::Resource.meta`), 存量行与新增行同一口径.
+`meta` (JSON, 默认 `{}`) 记可逆来源与处理标记: 裁剪记 `{'op':'crop','src':底层locator,'args':str}` (不记内部 URL); `args` 为像素框, 顺时针旋转非 0 时追加 `:r90` — 键必须覆盖角度, 否则换角度命中旧结果. 超分追加 `sr` 标记: 原图 (Resource 文件) 不变, 成品另存 `{data_dir}/resources-sr/`, `sr.file` 记成品的路径 / 尺寸 / sha256 / 媒体类型, `sr.src_sha256` 记所用原图, 另有 `preset` / `outscale` / `output_format` / `jpeg_quality` (细节见 [task-system.md](task-system.md) 「图像超分」). 判裁切直接按原图尺寸. 无 `sr.file` 的旧标记 = 早先就地覆盖了原图 (封面、海报、剧照、裁切都可能有): 批量超分任务**默认**先从 `Resource.url` 重新下载原图写回原位并清标记 (不需要 `force`), 以它为源的自动裁切海报按原图就地重建 (locator 与文件路径不变); 取回失败的在 `meta` 记 `sr_restore_fail` (次数与时间) 按 7 天退避; 其它处理标记: `sr_recrop_failed` (手动裁切框等无法自动重建, 记原因, 不再重试), `sr_recrop` (待按原图重建的派生资源)、`sr_place_pending` (成品已有但库内放图失败, 下次只重试放图). 对外 (URL 不变) 有有效成品用成品, 否则用原图.
 
-**按引用回收**: 不是 LRU 缓存. 刮削换 URL / 改裁剪参数后旧条目留到 CLEANUP 回收未引用项 (含派生). 原始像素须 invalidate 重下 (就地超分后不可恢复). 见 [task-system.md](task-system.md) CLEANUP. `content_hash` 兼作 ETag, 见 [api.md](api.md); 同一 locator 的写入按 locator 串行 (`ResourceStore._serialized`), 先写文件再写记录, 二者恒对应盘上那份字节.
+**按引用回收**: 不是 LRU 缓存. 刮削换 URL / 改裁剪参数后旧条目留到 CLEANUP 回收未引用项 (含派生). 原图始终保留, 删资源 (`ResourceStore.invalidate`) 先删成品再删原图, 成品只要落在 `resources-sr/` 内就删 (哪怕已失效); CLEANUP 的「移除未引用资源」另外清掉 `resources-sr/` 里没有任何记录登记的文件 (记录已删、输出格式换了遗留的). 防误删三道: 修改时间不到 30 分钟的文件一律跳过 (不论文件名, 可能是正在跑的超分刚写出、还没登记的成品); 删除前对该路径再查一次库确认仍未登记; 用 `os.walk` 遍历且不跟随联接点 / 符号链接目录 (剪枝), 每个文件先解析真实路径, 不在 `resources-sr/` 根内的跳过. `sr_path` 同样要求记录里的相对路径解析后仍在根内, 计入 `resources_removed`. 见 [task-system.md](task-system.md) CLEANUP. `content_hash` 兼作 ETag, 见 [api.md](api.md); 同一 locator 的写入按 locator 串行 (`ResourceStore._serialized`), 先写文件再写记录, 二者恒对应盘上那份字节.
 
 ## 图片向量 (`media_embeddings`, sidecar)
 
@@ -165,9 +184,19 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 | `alias` | 源名映射到目标名; **表内保持单跳规范形** (写入时压缩入边, apply 不递归). 演员不使用该规则, 由 `ActorAlias` 行承担 |
 | `block` | 源名永久剔除; 指向该名的 alias 入边一并压成 block |
 
-规则对六个分类真值字段执行 (不修改 `raw`), 两处生效: **取值期**在聚合沿字段链选值时收敛 (被剔除的取值不算命中, 继续回退) 于系列 / 制作商 / 发行商 / 标签 / 导演五个字段; **写库期**在投影重建之前再执行一次, 兜住演员、PATCH / merge 这类不经聚合的写入. 演员不走取值期: 规则登记实体展示名而源站只给原始名, 解析要查别名表, 因此演员被剔除后仍只会落库为空, 不回退. 目录 API 的 rename / merge 对非演员写 alias 并修改已有 Metadata, delete 写 block 后从真值剔除再删实体. 三条治理路径均按最终真值维护投影, 仅批量写回变化的真值列; 实体改名后须独立判断投影是否仍有效, 真值未变不代表关联可保留. `user_tag` 与刮削隔离, 硬删且不写入规则表. 名称大小写敏感, 与源站原样一致, 不做模糊合并. `Actor` / `Director` 为一等实体, 无影片关联时**不自动删除**, 用户显式删除时删除实体并写 block. 删 `Metadata` 时清理关联 / 评论 / 用户 tag 挂载, 人物与目录实体保留.
+`tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
+
+规则对六个分类真值字段执行 (不修改 `raw`), 两处生效: **取值期**在聚合沿字段链选值时收敛 (被剔除的取值不算命中, 继续回退) 于系列 / 制作商 / 发行商 / 标签 / 导演五个字段; **写库期**在投影重建之前再执行一次, 兜住演员、PATCH / merge 这类不经聚合的写入. 演员不走取值期: 规则登记实体展示名而源站只给原始名, 解析要查别名表, 因此演员被剔除后仍只会落库为空, 不回退. 目录 API 的 rename / merge 对非演员写 alias 并修改已有 Metadata, delete 写 block 后从真值剔除再删实体. 三条治理路径均按最终真值维护投影, 仅批量写回变化的真值列; 实体改名后须独立判断投影是否仍有效, 真值未变不代表关联可保留. `user_tag` 与刮削隔离, 硬删且不写入规则表. 名称大小写敏感, 与源站原样一致; 写法差异只经「比对键」判定 (见下), 不改写已存的名字. `Actor` / `Director` 为一等实体, 无影片关联时**不自动删除**, 用户显式删除时删除实体并写 block; 清理孤儿实体只走 `POST /maintenance/orphans` (默认 dry_run, 删除前自动备份, 队列有排队 / 运行中任务时拒绝): 只删既没有影片引用、也没有用户动过或人物资料的 (收藏、分类规则 / 查重记录引用、演员的用户标签 / 锁定字段 / 别名 / 推送记录 / `raw`·`field_sources`·`provider_ids`·`image_urls` 任一非空、系列已关联 DMM 清单; 拿不准算动过), 判定见 `db/repos/orphans.py::scan_orphans`. 删 `Metadata` 时清理关联 / 评论 / 用户 tag 挂载, 人物与目录实体保留.
 
 `directors` / `tags` / `studios` / `publishers` / `series` 另有一位用户手工状态 `is_favorite` (收藏): 与投影重建正交 — 重建只按 name get-or-create, 改名与规则都不清它, 合并时源的收藏并入目标, 删除随实体消失. `actors` 与 `user_tags` 没有这一列: 演员收藏与影片收藏一样由 `feature_tags.favorite` 名的用户标签挂载表达, 不写实体列; 导演没有标签挂载点, 与其余分类实体同列. 见「用户注解」.
+
+### 比对键与重名查重
+
+`Actor` / `ActorAlias` / `Tag` / `Studio` / `Publisher` / `Series` 各有 `match_key` 列 (索引, 非唯一), 值为 `utils/name_key.py::match_key(name)`: NFKC、大小写折叠, 删除空白、中点、引号撇号、句点、顿号逗号斜线、连字符与波浪线、不可见字符 (类别 Cf 与变体选择符), 汉字转简体字形, 括号统一为圆括号, 片假名长音保留; 幂等. 简体字形只用于比较, 不改存库的名字. 列由 ORM 的写前事件 (`db/models.py` 末尾) 维护, 创建与改名路径都覆盖; 迁移回填存量.
+
+比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
+
+`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm` / `sougouwiki` / `manual`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone` / `renamed`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `renamed` 是用户手动改演员展示名时留下的标记 (`source=manual`), 不进审核页, 只让 sougouwiki 之后不再改这个展示名. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
 
 ### 演员身份与人物元数据
 
@@ -184,7 +213,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Actor` 另存人物元数据 (`gender` / 生日 / 身材 / 简介 / `image_urls` / `provider_ids` / `source_urls` / `raw`). `gender` 的 `unknown` 视为标量空位, 可被刮削填空或手动修改覆盖; `birthday` 与 `Metadata.release` 同为 `YYYY-MM-DD`; `image_urls[0]` 是主图 (详情 / 头像墙), 用户可编辑次序; 头像裁切以其为源, 结果前插并保留原图.
 
-档案刮削**不修改** `Actor.name`: 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
+档案刮削**不修改** `Actor.name` (唯一例外是 sougouwiki 的最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
 
 ## 用户注解 (与爬取隔离)
 

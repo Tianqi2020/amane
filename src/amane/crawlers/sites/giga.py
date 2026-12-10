@@ -9,7 +9,9 @@ from ...enums import SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
-from ..parsing import extract_all_texts, extract_text
+from ..number_prefix_data import GIGA_PREFIXES
+from ..number_routing import number_prefixes
+from ..parsing import extract_all_texts, extract_text, is_same_number, prefix_digits
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 
 # 站点把搜索结果放在 ``div.thumBox`` 内, 条目的商品链接固定指向商品页; 锚点顺序不固定, 按前缀过滤.
 _PRODUCT_PATH = "/product/index.php"
+#: 结果卡片文字 / 图片地址里的品番 (``THPA-17`` / ``thpa_017``).
+_CARD_NUMBER = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_ ]?(\d{2,5})(?!\d)")
 # 年龄确认入口: 没领到它的会话时, 检索与商品页都换成年龄页 (状态码仍是 200).
 _AGE_GATE_PATH = "/cookie_set.php"
 _SESSION_COOKIE = "PHPSESSID"
@@ -62,7 +66,7 @@ class GigaCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp")
+        return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp", number_prefixes=GIGA_PREFIXES)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         text = await self._get_html(f"{self.base_url}/search/?keyword={query.number}")
@@ -70,9 +74,30 @@ class GigaCrawler(Crawler):
             return None
 
         html = Selector(text=text)
-        results = html.xpath('//div[contains(@class,"thumBox")]//a/@href').getall()
-        urls = [urljoin(self.base_url, r) for r in results if _PRODUCT_PATH in r]
-        return urls[0] if urls else None
+        # 只认站内品番前缀表与查询自己的前缀 (兜底放行时查询前缀不在表内), 免得把图片名等杂项当品番.
+        known = GIGA_PREFIXES | set(number_prefixes(query.number))
+        cards = html.xpath('//div[contains(@class,"thumBox")]')
+        candidates: list[tuple[str, list[str]]] = []
+        for card in cards:
+            hrefs = [r for r in card.xpath(".//a/@href").getall() if _PRODUCT_PATH in r]
+            if not hrefs:
+                continue
+            blob = " ".join([*card.xpath(".//text()").getall(), *card.xpath(".//@src | .//@alt | .//@title").getall()])
+            numbers = [f"{m.group(1)}-{m.group(2)}" for m in _CARD_NUMBER.finditer(blob) if m.group(1).upper() in known]
+            candidates.append((urljoin(self.base_url, hrefs[0]), numbers))
+        if not candidates:
+            return None
+        # 关键字检索会带回相近品番的别的作品: 卡片上读得出品番时必须与查询同一部才取, 不无条件取首条.
+        # 卡片上完全读不出品番 (页面改版) 时才退回首条, 由调用方 (兜底放行) 再按页面作品番号核对.
+        if not any(numbers for _, numbers in candidates):
+            return candidates[0][0]
+        wanted = prefix_digits(query.number)
+        for url, numbers in candidates:
+            if any(
+                is_same_number(n, query.number) or (wanted is not None and prefix_digits(n) == wanted) for n in numbers
+            ):
+                return url
+        return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self._get_html(url)
@@ -141,7 +166,7 @@ class GigaCrawler(Crawler):
         入口调用失败不得忽略: 302 不带 ``Location`` 时出站通道判失败并抛 ``RequestError``, 该响应下发的
         会话读不到, 再请求一次入口只会把它删掉. 该形态线上未观察到.
         """
-        resp = await self.client.web_client.request(
+        resp = await self.client.request(
             "GET", f"{self.base_url}{_AGE_GATE_PATH}", headers=self._referer(), allow_redirects=False
         )
         return _issued_session(resp.headers)

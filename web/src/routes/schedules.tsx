@@ -1,7 +1,6 @@
 import {
   Badge,
   Button,
-  Divider,
   Group,
   Modal,
   Paper,
@@ -29,14 +28,19 @@ import {
 import type { ScheduleCreateRequest, ScheduleResponse } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { CronPicker, CronSummary } from "@/components/cron-picker";
-import { SchedulePayloadFacts, SchedulePayloadSummary } from "@/components/schedule/payload-view";
+import { SchedulePayloadSummary } from "@/components/schedule/payload-view";
 import { DiscriminatedSchemaForm } from "@/components/schema-form/discriminated-schema-form";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
-import { DEFAULT_CRON, isUsableCron } from "@/lib/cron";
+import { DEFAULT_CRON, isUsableCron, utcExpressionToLocal } from "@/lib/cron";
 import { ROUTINE_TYPES } from "@/lib/exhaustive-maps";
 
 export const Route = createFileRoute("/schedules")({ component: SchedulesPage });
+
+/** 供选择器与预填使用的本机时间表达式: 旧计划 (cron_local 为假) 的 UTC 表达式先换算. */
+function displayCron(schedule: ScheduleResponse): string {
+  return schedule.cron_local ? schedule.cron : utcExpressionToLocal(schedule.cron);
+}
 
 function SchedulesPage() {
   const { t } = useTranslation(["schedules", "tasks", "common"]);
@@ -52,6 +56,7 @@ function SchedulesPage() {
   const [editing, setEditing] = useState<ScheduleResponse | null>(null);
   const [editName, setEditName] = useState("");
   const [editCron, setEditCron] = useState("");
+  const [editInitialCron, setEditInitialCron] = useState("");
   const [editEnabled, setEditEnabled] = useState(true);
 
   const invalidate = () =>
@@ -109,17 +114,33 @@ function SchedulesPage() {
 
   function openCreate(source?: ScheduleResponse) {
     setName(source?.name ? t("common:copyName", { name: source.name }) : "");
-    setCron(source?.cron ?? DEFAULT_CRON);
+    setCron(source ? displayCron(source) : DEFAULT_CRON);
     setInitialSubmission(source?.payload);
     setEnabled(source?.enabled ?? true);
     setCreateOpen(true);
   }
 
-  function submitEdit() {
+  function openEdit(schedule: ScheduleResponse) {
+    const expression = displayCron(schedule);
+    setEditing(schedule);
+    setEditName(schedule.name ?? "");
+    setEditCron(expression);
+    setEditInitialCron(expression);
+    setEditEnabled(schedule.enabled);
+  }
+
+  function submitEdit(submission: ScheduleCreateRequest["submission"]) {
     if (!editing) return;
+    const cronChanged = editCron.trim() !== editInitialCron.trim();
     updateMutation.mutate({
       path: { schedule_id: editing.id },
-      body: { name: editName.trim() || null, cron: editCron.trim(), enabled: editEnabled },
+      body: {
+        name: editName.trim() || null,
+        // 未改动时不提交 cron: 旧计划 (UTC 口径) 保持原样, 提交后才转为本机时间口径.
+        ...(cronChanged ? { cron: editCron.trim() } : {}),
+        enabled: editEnabled,
+        submission,
+      },
     });
   }
 
@@ -166,7 +187,7 @@ function SchedulesPage() {
                 <div>
                   <Text fw={600}>{schedule.name || t(`tasks:filters.${schedule.task_type}`)}</Text>
                   <Group gap="xs">
-                    <CronSummary expression={schedule.cron} />
+                    <CronSummary expression={schedule.cron} cronLocal={schedule.cron_local} />
                     <Text size="xs" c="dimmed" ff="monospace">
                       {schedule.cron}
                     </Text>
@@ -200,12 +221,7 @@ function SchedulesPage() {
                 <HintedActionIcon
                   variant="light"
                   label={t("common:actions.edit")}
-                  onClick={() => {
-                    setEditing(schedule);
-                    setEditName(schedule.name ?? "");
-                    setEditCron(schedule.cron);
-                    setEditEnabled(schedule.enabled);
-                  }}
+                  onClick={() => openEdit(schedule)}
                 >
                   <IconPencil size={16} />
                 </HintedActionIcon>
@@ -294,39 +310,42 @@ function SchedulesPage() {
         size="lg"
         centered
       >
-        <Stack gap="md">
-          <TextInput
-            label={t("fields.name")}
-            value={editName}
-            onChange={(e) => setEditName(e.currentTarget.value)}
+        {editing != null && (
+          <DiscriminatedSchemaForm
+            key={editing.id}
+            types={ROUTINE_TYPES}
+            defaultType={editing.payload.type}
+            initialSubmission={editing.payload}
+            lockType
+            active={editing != null}
+            schemaQuery={getScheduleSchemaOptions()}
+            saving={updateMutation.isPending}
+            submitDisabled={!isUsableCron(editCron)}
+            submitLabel={t("common:actions.save")}
+            header={
+              <Stack gap="md">
+                <TextInput
+                  label={t("fields.name")}
+                  value={editName}
+                  onChange={(e) => setEditName(e.currentTarget.value)}
+                />
+                <CronPicker key={editing.id} value={editCron} onChange={setEditCron} />
+                <Switch
+                  label={t("fields.enabled")}
+                  checked={editEnabled}
+                  onChange={(e) => setEditEnabled(e.currentTarget.checked)}
+                />
+                <Text size="xs" c="dimmed">
+                  {t("fields.typeLocked", { type: t(`tasks:filters.${editing.task_type}`) })}
+                </Text>
+              </Stack>
+            }
+            onSubmit={(submission) =>
+              // Schema 表单产出松散 Record; 此处桥接到 OpenAPI submission 联合.
+              submitEdit(submission as ScheduleCreateRequest["submission"])
+            }
           />
-          {editing != null && (
-            <CronPicker key={editing.id} value={editCron} onChange={setEditCron} />
-          )}
-          <Switch
-            label={t("fields.enabled")}
-            checked={editEnabled}
-            onChange={(e) => setEditEnabled(e.currentTarget.checked)}
-          />
-          {editing != null && (
-            <>
-              <Divider />
-              <SchedulePayloadFacts payload={editing.payload} />
-            </>
-          )}
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setEditing(null)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={updateMutation.isPending}
-              disabled={!isUsableCron(editCron)}
-              onClick={submitEdit}
-            >
-              {t("common:actions.save")}
-            </Button>
-          </Group>
-        </Stack>
+        )}
       </Modal>
     </Stack>
   );

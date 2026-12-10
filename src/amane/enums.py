@@ -1,17 +1,36 @@
 from enum import StrEnum
 
 
+class NfoRetryItemKind(StrEnum):
+    """审核页「重试」的条目类别."""
+
+    FIELD = "field"
+    IDENTITY = "identity"
+
+
+class NfoRetryOutcome(StrEnum):
+    """审核页「重试」一条的结果."""
+
+    DECIDED = "decided"
+    PENDING = "pending"
+    RESCRAPE = "rescrape"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
 class SiteName(StrEnum):
     """爬虫站点名称 (影片与演员源共用)."""
 
     TENMUSUME = "10musume"
     ONEPONDO = "1pondo"
     AIRAV = "airav"
+    AURORA = "aurora"
     AVBASE = "avbase"
     AVSOX = "avsox"
     C0930 = "c0930"
     CARIBBEANCOM = "caribbeancom"
     DAHLIA = "dahlia"
+    DEEPS = "deeps"
     DMM = "dmm"
     FALENO = "faleno"
     FC2 = "fc2"
@@ -21,6 +40,7 @@ class SiteName(StrEnum):
     GETCHU = "getchu"
     GFRIENDS = "gfriends"
     GIGA = "giga"
+    GLORYQUEST = "gloryquest"
     H0930 = "h0930"
     H4610 = "h4610"
     HEYZO = "heyzo"
@@ -33,12 +53,16 @@ class SiteName(StrEnum):
     LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"
     MINNANO = "minnano"
+    MOUSOUZOKU = "mousouzoku"
     MURAMURA = "muramura"
+    NAGAE = "nagae"
     OFFICIAL = "official"
     PACOPACOMAMA = "pacopacomama"
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
+    SOUGOUWIKI = "sougouwiki"
     THEPORNDB = "theporndb"
+    WAAP = "waap"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 
@@ -156,6 +180,26 @@ class MetadataField(StrEnum):
     SCORE = "score"
 
 
+class CompletenessItem(StrEnum):
+    """影片信息完整度的检查项; 判定 (SQL 与 Python 两份) 在 ``db/completeness.py``."""
+
+    TITLE = "title"
+    PLOT = "plot"
+    RELEASE = "release"
+    RUNTIME = "runtime"
+    STUDIO = "studio"
+    PUBLISHER = "publisher"
+    SERIES = "series"
+    DIRECTORS = "directors"
+    ACTORS = "actors"
+    TAGS = "tags"
+    RATING = "rating"
+    THUMB = "thumb"
+    POSTER = "poster"
+    EXTRAFANART = "extrafanart"
+    TRAILER = "trailer"
+
+
 class ActorField(StrEnum):
     """演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形."""
 
@@ -216,3 +260,51 @@ class WatermarkCorner(StrEnum):
     BOTTOM_LEFT = "bottom_left"
     BOTTOM_RIGHT = "bottom_right"
     NONE = "none"
+
+
+class TaskType(StrEnum):
+    SCRAPE = "scrape"
+    ORGANIZE = "organize"
+    REFRESH = "refresh"
+    CLEANUP = "cleanup"
+    UPSCALE = "upscale"
+    R18_IMPORT = "r18_import"
+    ACTOR_SCRAPE = "actor_scrape"
+    RESCRAPE = "rescrape"
+    SCAN_INVALID = "scan_invalid"
+    DELETE = "delete"
+    SEMANTIC_INDEX = "semantic_index"
+    SEMANTIC_BENCHMARK = "semantic_benchmark"
+    ACTOR_PUSH = "actor_push"
+    TEST_MODE_UNDO = "test_mode_undo"
+    SERIES_REFRESH = "series_refresh"
+    DISCARD = "discard"
+    DISCARD_RESTORE = "discard_restore"
+    FACET_DEDUP = "facet_dedup"
+    NFO_FIELD_SYNC = "nfo_field_sync"
+    VIDEO_INFO_BACKFILL = "video_info_backfill"
+    POSTER_UPSCALE = "poster_upscale"
+    TAG_TRANSLATION_REPAIR = "tag_translation_repair"
+    NFO_TAG_REPAIR = "nfo_tag_repair"
+    GENRE_CANONICALIZE = "genre_canonicalize"
+    TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
+
+
+class GenreMappingAction(StrEnum):
+    """标签写法落到 JavLibrary 类别表的处理方式."""
+
+    MAP = "map"
+    """换成类别表里某个类别的显示名."""
+    ATTR = "attr"
+    """属性类 (画质、字幕、促销、片商品牌等), 不算分类: 丢弃."""
+    KEEP = "keep"
+    """表外但确是内容分类: 换成 ``keep_name`` (同义写法共用一个)."""
+    REVIEW = "review"
+    """拿不准, 待人工判定: 判定前按原名保留为独立分类."""
+
+
+class GenreMappingOrigin(StrEnum):
+    SEED = "seed"
+    RULE = "rule"
+    LLM = "llm"
+    MANUAL = "manual"

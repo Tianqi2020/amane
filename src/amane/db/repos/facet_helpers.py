@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from sqlalchemy import and_, bindparam, distinct, literal, or_, tuple_, update
@@ -13,9 +14,11 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...enums import ActorField, ActorGender
-from ...parsing import split_actor_aliases
+from ...enums import ActorField, ActorGender, Language
+from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
+from ...utils.glyphs import is_target_glyph
+from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
@@ -25,8 +28,10 @@ from ..facet_rules import (
     RulesByKind,
     apply_metadata_facet_fields,
     empty_rules_by_kind,
+    facet_field_values,
     resolve_name,
     rules_from_rows,
+    write_facet_field_values,
 )
 from ..models import (
     FAVORITE_FACET_ENTITIES,
@@ -56,7 +61,12 @@ from ..models import (
 )
 from ..repo_types import (
     FacetBatchResult,
+    FacetChange,
     FacetItem,
+    FacetRename,
+    MetadataFacetChange,
+    RuleChange,
+    UndoConflictError,
     UserTagLinkAction,
     UserTagLinkResult,
     UserTagScope,
@@ -709,9 +719,118 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
     return out
 
 
-async def apply_facet_rules_to_metadata(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
-    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用."""
+async def _existing_entity_name(
+    session: AsyncSession,
+    entity: type[Studio] | type[Publisher] | type[Series] | type[Tag],
+    count_of: Callable[[int, str], Any],
+    value: str,
+    rules: Mapping[str, RuleEntry],
+    *,
+    keep: Callable[[str], bool] | None = None,
+    prefer: Callable[[str], bool] | None = None,
+    only: Callable[[str], bool] | None = None,
+) -> str:
+    """库里没有同名实体、但有比对键相同的实体时, 改用那个实体的名字 (再套一次规则).
+
+    同键有多个实体时取关联影片最多的, 打平取 id 最小; 解析后被剔除时保留原值.
+    ``keep`` 判为真的写法不归并 (VR 标签只认固定写法); 同键候选里有 ``prefer`` 的写法时只在它们里挑.
+    ``only`` 非空时候选只认它判为真的写法 (挑完 ``prefer`` 之后再筛), 一个都没有就保留原值.
+    """
+    if keep is not None and keep(value):
+        return value
+    if (await session.exec(select(entity.id).where(entity.name == value).limit(1))).first() is not None:
+        return value
+    rows = (
+        await session.exec(select(entity.id, entity.name).where(entity.match_key == compute_match_key(value)))
+    ).all()
+    if prefer is not None and any(prefer(name) for _id, name in rows):
+        rows = [row for row in rows if prefer(row[1])]
+    if only is not None:
+        rows = [row for row in rows if only(row[1])]
+    if not rows:
+        return value
+    if len(rows) == 1:
+        chosen = rows[0][1]
+    else:
+        counted = [
+            (-(await session.exec(count_of(entity_id, name))).one(), entity_id, name)
+            for entity_id, name in rows
+            if entity_id is not None
+        ]
+        chosen = min(counted)[2]
+    resolved = resolve_name(chosen, rules)
+    return value if resolved is None else resolved
+
+
+def _is_target_glyph(name: str, *, target: Language) -> bool:
+    return is_target_glyph(name, target)
+
+
+async def align_facets_to_existing(
+    session: AsyncSession,
+    meta: Metadata,
+    rules_by_kind: RulesByKind,
+    *,
+    tag_glyph_target: Language | None = None,
+) -> None:
+    """片商 / 发行商 / 系列 / 标签按比对键归到库里已有的实体名, 避免写出只差全半角、空白、标点的重名实体.
+
+    只在自动写入 (刮削) 时调用. 标签逐个归并后去重保序; 属于 ``VR_TAGS`` 的写法保持原样, 同键候选里有 VR 写法时只归到它.
+    ``tag_glyph_target`` 非空 (开了标签翻译且目标是中文) 时, 标签只归到已是该目标字形的同键实体: 比对键会把繁体转简体,
+    日文字形的旧实体不能把新写入的中文标签改回日文字形; 没有这样的实体就保留新值.
+    """
+    for kind, spec in SCALAR_FACETS.items():
+        value = facet_field_values(meta).names(kind)
+        if not value:
+            continue
+
+        def scalar_count(_entity_id: int, name: str, column: Any = spec.meta_col) -> Any:
+            return select(count()).where(column == name)
+
+        aligned = await _existing_entity_name(session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {}))
+        if aligned != value[0]:
+            write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
+    tags = facet_field_values(meta).names(FacetKind.TAG)
+    if not tags:
+        return
+
+    def tag_count(entity_id: int, _name: str) -> Any:
+        return select(count()).select_from(MetadataTag).where(col(MetadataTag.tag_id) == entity_id)
+
+    aligned_tags = [
+        await _existing_entity_name(
+            session,
+            Tag,
+            tag_count,
+            tag,
+            rules_by_kind.get(FacetKind.TAG, {}),
+            keep=is_vr_tag,
+            prefer=is_vr_tag,
+            only=None if tag_glyph_target is None else partial(_is_target_glyph, target=tag_glyph_target),
+        )
+        for tag in tags
+    ]
+    aligned_tags = list(dict.fromkeys(aligned_tags))
+    if aligned_tags != tags:
+        write_facet_field_values(meta, facet_field_values(meta).with_names(FacetKind.TAG, aligned_tags))
+
+
+async def apply_facet_rules_to_metadata(
+    session: AsyncSession,
+    meta: Metadata,
+    rules_by_kind: RulesByKind,
+    *,
+    align_keys: bool = False,
+    tag_glyph_target: Language | None = None,
+) -> None:
+    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用.
+
+    ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
+    须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值. ``tag_glyph_target`` 见 ``align_facets_to_existing``.
+    """
     apply_metadata_facet_fields(meta, rules_by_kind)
+    if align_keys:
+        await align_facets_to_existing(session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target)
     session.add(meta)
     await session.flush()
 
@@ -730,12 +849,23 @@ async def _set_facet_rule(
     source_name: str,
     action: FacetRuleAction,
     target_name: str | None,
+    journal: list[RuleChange] | None = None,
 ) -> FacetRule:
-    """规则行唯一写入点. actor 不允许 alias 规则, 由 ActorAlias 承担."""
+    """规则行唯一写入点. actor 不允许 alias 规则, 由 ActorAlias 承担. ``journal`` 非空时记下这次变化."""
     if kind == FacetKind.ACTOR and action == FacetRuleAction.ALIAS:
         raise ValueError("演员别名规则已由 actor_aliases 表取代")
     existing = await _get_facet_rule(session, kind, source_name)
     now = _utcnow()
+    if journal is not None:
+        journal.append(
+            RuleChange(
+                source_name=source_name,
+                before_action=existing.action if existing else None,
+                before_target=existing.target_name if existing else None,
+                after_action=action,
+                after_target=target_name,
+            )
+        )
     if existing is None:
         rule = FacetRule(
             kind=kind,
@@ -756,8 +886,13 @@ async def _set_facet_rule(
     return existing
 
 
-async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, target: str) -> None:
-    """写入单跳 alias 并压缩入边; 目标已被 block 时改为 block source. 禁止 actor kind."""
+async def _upsert_alias(
+    session: AsyncSession, kind: FacetKind, source: str, target: str, journal: list[RuleChange] | None = None
+) -> None:
+    """写入单跳 alias 并压缩入边; 目标已被 block 时改为 block source. 禁止 actor kind.
+
+    ``journal`` 非空时按顺序记下所有被写、被改写 (入边压缩) 或被删的规则, 撤销合并时倒着还原.
+    """
     if kind == FacetKind.ACTOR:
         raise ValueError("演员别名规则已由 actor_aliases 表取代")
     if kind not in SCRAPE_FACET_KINDS:
@@ -767,24 +902,28 @@ async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, tar
 
     target_rule = await _get_facet_rule(session, kind, target)
     if target_rule is not None and target_rule.action == FacetRuleAction.BLOCK:
-        await _upsert_block(session, kind, source)
+        await _upsert_block(session, kind, source, journal)
         return
 
     final_target = target
     if target_rule is not None and target_rule.action == FacetRuleAction.ALIAS:
         if target_rule.target_name is None:
-            await _upsert_block(session, kind, source)
+            await _upsert_block(session, kind, source, journal)
             return
         final_target = target_rule.target_name
 
     if source == final_target:
         existing = await _get_facet_rule(session, kind, source)
         if existing is not None:
+            if journal is not None:
+                journal.append(
+                    RuleChange(source_name=source, before_action=existing.action, before_target=existing.target_name)
+                )
             await session.delete(existing)
             await session.flush()
         return
 
-    await _set_facet_rule(session, kind, source, FacetRuleAction.ALIAS, final_target)
+    await _set_facet_rule(session, kind, source, FacetRuleAction.ALIAS, final_target, journal)
 
     inbound = list(
         (
@@ -798,6 +937,16 @@ async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, tar
         ).all()
     )
     for rule in inbound:
+        if journal is not None:
+            journal.append(
+                RuleChange(
+                    source_name=rule.source_name,
+                    before_action=rule.action,
+                    before_target=rule.target_name,
+                    after_action=None if rule.source_name == final_target else FacetRuleAction.ALIAS,
+                    after_target=None if rule.source_name == final_target else final_target,
+                )
+            )
         if rule.source_name == final_target:
             await session.delete(rule)
         else:
@@ -807,7 +956,9 @@ async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, tar
     await session.flush()
 
 
-async def _upsert_block(session: AsyncSession, kind: FacetKind, name: str) -> set[str]:
+async def _upsert_block(
+    session: AsyncSession, kind: FacetKind, name: str, journal: list[RuleChange] | None = None
+) -> set[str]:
     """写 block 并将指向 name 的 alias 压成 block; 返回全部变为 block 的名字.
 
     入边别名随之失效, 调用方必须把这些名字一并从真值剔除, 否则规则与真值不一致.
@@ -815,7 +966,7 @@ async def _upsert_block(session: AsyncSession, kind: FacetKind, name: str) -> se
     if kind not in SCRAPE_FACET_KINDS:
         raise ValueError(f"facet kind {kind} 不支持剔除规则")
     blocked: set[str] = {name}
-    await _set_facet_rule(session, kind, name, FacetRuleAction.BLOCK, None)
+    await _set_facet_rule(session, kind, name, FacetRuleAction.BLOCK, None, journal)
 
     inbound = list(
         (
@@ -830,6 +981,15 @@ async def _upsert_block(session: AsyncSession, kind: FacetKind, name: str) -> se
     )
     for rule in inbound:
         blocked.add(rule.source_name)
+        if journal is not None:
+            journal.append(
+                RuleChange(
+                    source_name=rule.source_name,
+                    before_action=rule.action,
+                    before_target=rule.target_name,
+                    after_action=FacetRuleAction.BLOCK,
+                )
+            )
         rule.action = FacetRuleAction.BLOCK
         rule.target_name = None
         rule.updated_at = _utcnow()
@@ -1147,6 +1307,8 @@ async def clean_actor_names(
     meta: Metadata,
     actor_genders: Mapping[str, ActorGender] | None = None,
     rules_by_kind: RulesByKind | None = None,
+    *,
+    align_keys: bool = False,
 ) -> None:
     """拆 ``name(alias1, alias2)``: 展示名留真值, 别名并入 ActorAlias.
     须在 ``apply_facet_rules_to_metadata`` 之前运行. block 在解析前查原始名、解析后查展示名.
@@ -1155,7 +1317,7 @@ async def clean_actor_names(
     别名并入同样跳过别名已锁的演员.
 
     ``rules_by_kind`` 是调用方按本行候选名定向读取的规则, 覆盖原始名、``name(alias)`` 拆出的展示名
-    省略时现读规则表.
+    省略时现读规则表. ``align_keys`` 只在刮削 (自动写入) 打开: 名字按比对键归到已有演员, 手动写入保留用户写的名字.
     """
     raw_names = normalize_names(meta.actors)
     if not raw_names:
@@ -1170,7 +1332,7 @@ async def clean_actor_names(
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        actor = await resolve_actor_by_name(session, name)
+        actor = await resolve_actor_by_name(session, name, by_key=align_keys)
         assert actor is not None
         if _is_blocked(actor_rules, actor.name):
             continue
@@ -1282,8 +1444,8 @@ async def _rewrite_renamed_metadata(
     old_name: str,
     new_name: str,
     rules_by_kind: RulesByKind,
-) -> None:
-    """改写真值, 按最终实体与顺序重建投影.
+) -> list[tuple[int, FacetFieldValues, FacetFieldValues]]:
+    """改写真值, 按最终实体与顺序重建投影; 返回真值有变化的影片 (改写前, 改写后).
 
     实体已经改名, 即使规则执行后的真值未变, 关联行也可能指向错误的名字;
     本分类仅在原位改名仍满足最终真值时保留投影, 其它分类按真值变化重建.
@@ -1305,6 +1467,135 @@ async def _rewrite_renamed_metadata(
     for kind, rows in rebuild.items():
         await _rebuild_link_projections(session, LINK_FACETS[kind], rows)
     await _ensure_scalar_entities(session, rewrites)
+    return rewrites
+
+
+def _kind_changes(
+    kind: FacetKind, rewrites: Iterable[tuple[int, FacetFieldValues, FacetFieldValues]]
+) -> list[MetadataFacetChange]:
+    """本 kind 真值确有变化的影片."""
+    return [
+        MetadataFacetChange(metadata_id=metadata_id, before=before.names(kind), after=after.names(kind))
+        for metadata_id, before, after in rewrites
+        if before.names(kind) != after.names(kind)
+    ]
+
+
+async def _scalar_changes(
+    session: AsyncSession, spec: _ScalarFacetSpec, old_names: Sequence[str], new_name: str
+) -> list[MetadataFacetChange]:
+    """标量分类批量改写前, 取下命中旧名的影片."""
+    changes: list[MetadataFacetChange] = []
+    for chunk in chunks(sorted(set(old_names))):
+        rows = (await session.exec(select(col(Metadata.id), spec.meta_col).where(spec.meta_col.in_(chunk)))).all()
+        changes.extend(
+            MetadataFacetChange(metadata_id=int(metadata_id), before=[str(old)], after=[new_name])
+            for metadata_id, old in rows
+            if metadata_id is not None
+        )
+    return sorted(changes, key=lambda change: change.metadata_id)
+
+
+async def _load_facet_values_by_ids(session: AsyncSession, metadata_ids: Sequence[int]) -> dict[int, FacetFieldValues]:
+    """按影片 id 读真值六字段 (只取治理需要的列)."""
+    loaded: dict[int, FacetFieldValues] = {}
+    for chunk in chunks(sorted(set(metadata_ids))):
+        in_chunk = col(Metadata.id).in_(chunk)
+        list_rows = (
+            await session.exec(
+                select(col(Metadata.id), col(Metadata.actors), col(Metadata.directors), col(Metadata.tags)).where(
+                    in_chunk
+                )
+            )
+        ).all()
+        scalars = (
+            await session.exec(
+                select(col(Metadata.id), col(Metadata.studio), col(Metadata.publisher), col(Metadata.series)).where(
+                    in_chunk
+                )
+            )
+        ).all()
+        scalar_rows = {
+            metadata_id: (studio, publisher, series)
+            for metadata_id, studio, publisher, series in scalars
+            if metadata_id is not None
+        }
+        for metadata_id, actors, directors, tags in list_rows:
+            if metadata_id is None or metadata_id not in scalar_rows:
+                continue
+            studio, publisher, series = scalar_rows[metadata_id]
+            loaded[int(metadata_id)] = FacetFieldValues(
+                actors=list(actors or []),
+                directors=list(directors or []),
+                tags=list(tags or []),
+                studio=studio,
+                publisher=publisher,
+                series=series,
+            )
+    return loaded
+
+
+async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: Sequence[RuleChange]) -> None:
+    """按记录倒着还原治理规则; 任何一条现状与记录里「改后」的不符 (合并后又被改过) 就抛 ``UndoConflictError``, 什么都不改.
+
+    须在写事务内调用.
+    """
+    if not changes:
+        return
+    names = sorted({change.source_name for change in changes})
+    state: dict[str, tuple[FacetRuleAction, str | None] | None] = dict.fromkeys(names)
+    rows: dict[str, FacetRule] = {}
+    for chunk in chunks(names):
+        for rule in (
+            await session.exec(
+                select(FacetRule).where(col(FacetRule.kind) == kind, col(FacetRule.source_name).in_(chunk))
+            )
+        ).all():
+            rows[rule.source_name] = rule
+            state[rule.source_name] = (rule.action, rule.target_name)
+    for change in reversed(changes):
+        expected = None if change.after_action is None else (change.after_action, change.after_target)
+        if state[change.source_name] != expected:
+            raise UndoConflictError("合并后相关的别名规则又被改过, 无法自动撤销")
+        state[change.source_name] = (
+            None if change.before_action is None else (change.before_action, change.before_target)
+        )
+    for name, final in state.items():
+        row = rows.get(name)
+        if final is None:
+            if row is not None:
+                await session.delete(row)
+        elif row is None:
+            session.add(FacetRule(kind=kind, source_name=name, action=final[0], target_name=final[1]))
+        elif (row.action, row.target_name) != final:
+            row.action, row.target_name, row.updated_at = final[0], final[1], _utcnow()
+            session.add(row)
+    await session.flush()
+
+
+async def restore_facet_values(
+    session: AsyncSession, kind: FacetKind, changes: Sequence[MetadataFacetChange]
+) -> list[MetadataFacetChange]:
+    """撤销合并: 本 kind 真值仍等于 ``after`` 的影片改回 ``before``, 并按改回的值重建投影; 返回实际改回的.
+
+    真值已被别处再改过的影片不动. 不执行治理规则: 调用方须先删掉合并写下的别名规则. 须在写事务内调用.
+    """
+    current = await _load_facet_values_by_ids(session, [change.metadata_id for change in changes])
+    rewrites: list[tuple[int, FacetFieldValues, FacetFieldValues]] = []
+    restored: list[MetadataFacetChange] = []
+    for change in changes:
+        before_values = current.get(change.metadata_id)
+        if before_values is None or before_values.names(kind) != change.after:
+            continue
+        rewrites.append((change.metadata_id, before_values, before_values.with_names(kind, change.before)))
+        restored.append(change)
+    await _write_facet_values(session, rewrites, _utcnow())
+    if kind in LINK_FACETS and LINK_FACETS[kind].build is not None:
+        await _rebuild_link_projections(
+            session, LINK_FACETS[kind], [(metadata_id, after.names(kind)) for metadata_id, _, after in rewrites]
+        )
+    await _ensure_scalar_entities(session, rewrites)
+    return restored
 
 
 async def _move_links_to_target(
@@ -1330,7 +1621,7 @@ async def rename_link_facet(
     spec: _LinkFacetSpec,
     facet_id: int,
     new_name: str,
-) -> FacetItem | None:
+) -> FacetChange:
     """实体原位改名: 真值里的旧名换成新名.
 
     本分类的投影只在原位改名时保留 (只有旧名换成新名, 实体与 position 都不变); 新名经规则
@@ -1339,7 +1630,8 @@ async def rename_link_facet(
     """
     entity = await session.get(spec.entity, facet_id)
     if entity is None:
-        return None
+        return FacetChange()
+    change = FacetChange()
     if entity.name != new_name:
         conflict = (await session.exec(select(spec.entity).where(spec.entity.name == new_name))).first()
         if conflict is not None:
@@ -1350,16 +1642,19 @@ async def rename_link_facet(
             assert isinstance(entity, Actor)
             await swap_actor_display_name(session, entity, old_name, new_name)
         elif spec.kind in SCRAPE_FACET_KINDS:
-            await _upsert_alias(session, spec.kind, old_name, new_name)
+            await _upsert_alias(session, spec.kind, old_name, new_name, change.rule_changes)
         entity.name = new_name
         entity.updated_at = _utcnow()
         session.add(entity)
         await session.flush()
+        change.renames = [FacetRename(kind=spec.kind, old=old_name, new=new_name)]
         if spec.get_names is not None:
             rules_by_kind = await load_all_rules(session)
             loaded = await _load_linked_facet_values(session, spec, [facet_id])
-            await _rewrite_renamed_metadata(session, spec, loaded, old_name, new_name, rules_by_kind)
-    return await get_facet(session, spec.kind, facet_id)
+            rewrites = await _rewrite_renamed_metadata(session, spec, loaded, old_name, new_name, rules_by_kind)
+            change.changes = _kind_changes(spec.kind, rewrites)
+    change.item = await get_facet(session, spec.kind, facet_id)
+    return change
 
 
 async def rename_scalar_facet(
@@ -1367,23 +1662,27 @@ async def rename_scalar_facet(
     spec: _ScalarFacetSpec,
     facet_id: int,
     new_name: str,
-) -> FacetItem | None:
+) -> FacetChange:
     """标量分类改名: 写别名规则后批量改写真值列. 调用方须先取得写锁并负责提交."""
     entity = await session.get(spec.entity, facet_id)
     if entity is None:
-        return None
+        return FacetChange()
+    change = FacetChange()
     if entity.name != new_name:
         conflict = (await session.exec(select(spec.entity).where(spec.entity.name == new_name))).first()
         if conflict is not None:
             raise ValueError("名称已存在, 请使用合并")
         old_name = entity.name
-        await _upsert_alias(session, spec.kind, old_name, new_name)
+        await _upsert_alias(session, spec.kind, old_name, new_name, change.rule_changes)
+        change.changes = await _scalar_changes(session, spec, [old_name], new_name)
         await _bulk_set_scalar_field(session, spec.kind, [old_name], new_name)
         entity.name = new_name
         entity.updated_at = _utcnow()
         session.add(entity)
         await session.flush()
-    return await get_facet(session, spec.kind, facet_id)
+        change.renames = [FacetRename(kind=spec.kind, old=old_name, new=new_name)]
+    change.item = await get_facet(session, spec.kind, facet_id)
+    return change
 
 
 async def _merge_user_tag_facets(session: AsyncSession, target_id: int, source_id_set: set[int]) -> FacetItem | None:
@@ -1402,28 +1701,38 @@ async def merge_link_facets(
     spec: _LinkFacetSpec,
     target_id: int,
     source_id_set: set[int],
-) -> FacetItem | None:
+) -> FacetChange:
     """关联迁到 target 并删除 source.
 
     真值里的源名替换为 target 名后仍按规则收敛; 关联行用批量 ``UPDATE OR IGNORE`` 去重,
     再按最终真值的顺序校正 position. 调用方须先取得写锁并负责提交.
     """
     if spec.kind == FacetKind.USER_TAG:
-        return await _merge_user_tag_facets(session, target_id, source_id_set)
+        return FacetChange(item=await _merge_user_tag_facets(session, target_id, source_id_set))
 
     assert spec.get_names is not None
     target = await session.get(spec.entity, target_id)
     if target is None:
-        return None
+        return FacetChange()
     sources = await _load_named_sources(session, spec.entity, source_id_set, spec.label)
     source_names = {source.name for source in sources}
     actor_sources = [source for source in sources if isinstance(source, Actor)]
+    change = FacetChange(
+        renames=[FacetRename(kind=spec.kind, old=name, new=target.name) for name in sorted(source_names)]
+    )
     if spec.kind == FacetKind.ACTOR:
         assert isinstance(target, Actor)
+        aliases_before = set(await list_actor_aliases(session, target_id))
+        for source in actor_sources:
+            change.source_aliases[source.name] = list(await list_actor_aliases(session, source.id or 0))
         await move_actor_alias_rows(session, target, actor_sources)
+        change.added_aliases = [
+            name for name in await list_actor_aliases(session, target_id) if name not in aliases_before
+        ]
     elif spec.kind in SCRAPE_FACET_KINDS:
         for source_name in sorted(source_names):
-            await _upsert_alias(session, spec.kind, source_name, target.name)
+            await _upsert_alias(session, spec.kind, source_name, target.name, change.rule_changes)
+        change.aliased = sorted(source_names)
     rules_by_kind = await load_all_rules(session)
     loaded = await _load_linked_facet_values(session, spec, sorted(source_id_set))
     rewrites: list[tuple[int, FacetFieldValues, FacetFieldValues]] = []
@@ -1436,6 +1745,12 @@ async def merge_link_facets(
         final_names.append((metadata_id, after.names(spec.kind)))
         if after != before:
             rewrites.append((metadata_id, before, after))
+        if before.names(spec.kind) != after.names(spec.kind):
+            change.changes.append(
+                MetadataFacetChange(
+                    metadata_id=metadata_id, before=before.names(spec.kind), after=after.names(spec.kind)
+                )
+            )
         for kind in LINK_KINDS:
             if kind == spec.kind:
                 continue  # 本 kind 由批量 UPDATE OR IGNORE 去重后再校正 position
@@ -1461,7 +1776,8 @@ async def merge_link_facets(
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for source in sources:
         await session.delete(source)
-    return await get_facet(session, spec.kind, target_id)
+    change.item = await get_facet(session, spec.kind, target_id)
+    return change
 
 
 async def merge_scalar_facets(
@@ -1469,20 +1785,26 @@ async def merge_scalar_facets(
     spec: _ScalarFacetSpec,
     target_id: int,
     source_id_set: set[int],
-) -> FacetItem | None:
+) -> FacetChange:
     """标量分类合并: 源名写成指向 target 的别名规则, 真值列一次批量改写."""
     target = await session.get(spec.entity, target_id)
     if target is None:
-        return None
+        return FacetChange()
     sources = await _load_named_sources(session, spec.entity, source_id_set, spec.label)
     source_names = [s.name for s in sources]
+    change = FacetChange(
+        renames=[FacetRename(kind=spec.kind, old=name, new=target.name) for name in sorted(source_names)],
+        aliased=sorted(source_names),
+    )
     for src_name in source_names:
-        await _upsert_alias(session, spec.kind, src_name, target.name)
+        await _upsert_alias(session, spec.kind, src_name, target.name, change.rule_changes)
+    change.changes = await _scalar_changes(session, spec, source_names, target.name)
     await _bulk_set_scalar_field(session, spec.kind, source_names, target.name)
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for src in sources:
         await session.delete(src)
-    return await get_facet(session, spec.kind, target_id)
+    change.item = await get_facet(session, spec.kind, target_id)
+    return change
 
 
 def _favorite_entity(

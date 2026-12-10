@@ -60,7 +60,8 @@
     "nfo": "NFO conflicts",
     "series": "Series folders",
     "duplicates": "Duplicates",
-    "identity": "Video identity"
+    "identity": "Video identity",
+    "facetDedup": "Duplicate names"
   },
   "series": {
     "empty": "No series folders to confirm",
@@ -160,6 +161,12 @@
     "confirmed": "Confirmed; the file can be organized",
     "differentHint": "The file stays on hold. Change its number by hand and scrape again; the entry clears itself once a re-scrape judges it the same film.",
     "fileDuration": "File duration: {{minutes}} min",
+    "durationMismatch": "Expected {{expected}} min / actual {{actual}} min",
+    "durationHint": "The files' actual duration (parts added up) differs from the film's listed runtime by more than the tolerance (Settings, Duration check). Click \"Same film\" to release it if the video really is this film; otherwise fix the number and rescrape.",
+    "sourceNote": "Left: main-group sources. Right: this source",
+    "sourceConflict": "Sources disagree on which film this is",
+    "sourceConflictTag": "Sources disagree",
+    "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "Pending",
       "resolved": "Resolved"
@@ -172,7 +179,8 @@
       "no": "LLM: not the same film",
       "undecided": "LLM could not decide",
       "low_confidence": "LLM not confident enough",
-      "unavailable": "LLM not enabled"
+      "unavailable": "LLM not enabled",
+      "duration": "Duration mismatch"
     },
     "columns": {
       "path": "Video file",
@@ -183,5 +191,97 @@
       "same": "Same film",
       "different": "Not the same"
     }
+  },
+  "facetDedup": {
+    "view": {
+      "pending": "To review",
+      "history": "Merged"
+    },
+    "emptyPending": "No duplicate names waiting for review",
+    "emptyHistory": "Nothing has been merged yet",
+    "kinds": {
+      "actor": "Actor",
+      "director": "Director",
+      "tag": "Tag",
+      "studio": "Studio",
+      "publisher": "Publisher",
+      "series": "Series",
+      "user_tag": "User tag"
+    },
+    "source": {
+      "key": "Differs only in symbols or spaces",
+      "rule": "Similar names",
+      "llm": "Model judgment",
+      "sougouwiki": "Source: sougouwiki",
+      "manual": "Manual action"
+    },
+    "status": {
+      "pending": "To review",
+      "merged": "Merged",
+      "rejected": "Not the same",
+      "auto_merged": "Merged automatically",
+      "undone": "Undone",
+      "renamed": "Renamed manually"
+    },
+    "columns": {
+      "kind": "Kind",
+      "names": "Spellings (tick the ones to merge, pick the standard name)",
+      "result": "Result",
+      "verdict": "Basis"
+    },
+    "count": "{{num}} films",
+    "custom": "Other",
+    "customPlaceholder": "Type a new name as the standard name",
+    "includeName": "Merge \"{{name}}\"",
+    "needTwo": "Tick at least two spellings to merge",
+    "actions": {
+      "merge": "Merge",
+      "reject": "Not the same",
+      "undo": "Undo"
+    },
+    "confirmMergeTitle": "Confirm merge",
+    "confirmMerge": "Merge {{num}} spellings into \"{{name}}\"; the name on the films changes with it.",
+    "syncNote": "The NFO files of the affected films are rewritten automatically after the merge.",
+    "reorganizeLabel": "Also reorganize by template (moves folders)",
+    "reorganizeWarning": "Emby treats a moved folder as a new item, so watch history may be lost.",
+    "confirmUndo": "Only films that still use \"{{name}}\" are changed back to their old spelling; anything you edited since stays. The NFO files are restored too. Undo?",
+    "merged": "Merged",
+    "rejected": "Marked as not the same; it will not be suggested again",
+    "undone": "Undone",
+    "confirmMerge_one": "facetDedup.confirmMerge",
+    "confirmMerge_other": "facetDedup.confirmMerge",
+    "count_one": "facetDedup.count",
+    "count_other": "facetDedup.count",
+    "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
+    "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
+    "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?",
+    "sources": {
+      "show": "Sources",
+      "hide": "Hide sources",
+      "legacyNfo": "Legacy NFO",
+      "more": "{{num}} more not listed",
+      "inferred": "Inferred (the field's primary site):",
+      "inferredHint": "No site snapshot contains this spelling (nor an original rewritten into it by an alias rule or translation); only the site the field was mainly taken from is known",
+      "loadFailed": "Failed to load sources"
+    }
+  },
+  "retry": {
+    "button": "Retry",
+    "retrying": "Judging",
+    "selected": "Retry selected ({{num}})",
+    "all": "Retry all pending",
+    "confirmAll": "Ask the LLM again about every pending item (this makes LLM requests). Continue?",
+    "select": "Select this row",
+    "selectAll": "Select all on this page",
+    "decided": "The LLM reached a verdict and it was applied",
+    "stillPending": "The LLM is still unsure; kept pending",
+    "rescraped": "Re-scrape queued; refresh in a moment",
+    "started": "Retrying {{num}} item(s) in the background",
+    "progress": "Retry progress {{done}} / {{total}}",
+    "batchDone": "Retry finished: {{decided}} applied, {{pending}} still pending, {{rescrape}} re-scraped, {{failed}} failed, {{skipped}} skipped",
+    "failed": "Request failed (LLM unavailable or API error); nothing was changed",
+    "stop": "Stop",
+    "nothingInFlight": "Already retrying ({{inFlight}} item(s)); not submitted again",
+    "nothingHandled": "Nothing to retry: already handled or no longer pending"
   }
 }

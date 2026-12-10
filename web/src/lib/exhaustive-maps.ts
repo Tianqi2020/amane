@@ -9,9 +9,11 @@
 import type {
   ActorSortField,
   CacheKind,
+  CompletenessItem,
   ContentType,
   DownloadableResource,
   EmbeddingKind,
+  FacetDedupKind,
   FacetKind,
   FacetSortField,
   FeedItemReadState,
@@ -37,6 +39,7 @@ import type {
   SubmitTaskData,
   TaskStatus,
   TaskType,
+  TranslationFailureKind,
 } from "@/client/types.gen";
 import { exhaustiveTuple } from "./exhaustive";
 
@@ -45,7 +48,15 @@ export type TaskPayload = SubmitTaskData["body"];
 export type SubmittableTaskType = TaskPayload["type"];
 
 /** 面板专用类型: 由页内面板发起, 不出现在手动提交入口. */
-export type PanelOnlyTaskType = "delete" | "semantic_benchmark";
+export type PanelOnlyTaskType =
+  | "delete"
+  | "semantic_benchmark"
+  | "facet_dedup"
+  | "nfo_tag_repair"
+  | "genre_canonicalize"
+  | "video_info_backfill"
+  | "tag_translation_repair"
+  | "tag_translate_leftover";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -120,6 +131,14 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "actor_push",
   "test_mode_undo",
   "series_refresh",
+  "facet_dedup",
+  "nfo_field_sync",
+  "nfo_tag_repair",
+  "genre_canonicalize",
+  "video_info_backfill",
+  "poster_upscale",
+  "tag_translation_repair",
+  "tag_translate_leftover",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
@@ -164,6 +183,7 @@ export const ROUTINE_TYPES = exhaustiveTuple<RoutineType>()(
   "rescrape",
   "semantic_index",
   "series_refresh",
+  "poster_upscale",
 );
 
 export const FACET_KINDS = exhaustiveTuple<FacetKind>()(
@@ -183,11 +203,39 @@ export const METADATA_MATCH_KINDS = exhaustiveTuple<MetadataMatchGroup>()(
   "user_tag",
 );
 
+/** 信息完整度检查项; 顺序即界面显示顺序. */
+export const COMPLETENESS_ITEMS = exhaustiveTuple<CompletenessItem>()(
+  "title",
+  "plot",
+  "release",
+  "runtime",
+  "studio",
+  "publisher",
+  "series",
+  "directors",
+  "actors",
+  "tags",
+  "rating",
+  "thumb",
+  "poster",
+  "extrafanart",
+  "trailer",
+);
+
 export const FEED_ITEM_STATES = exhaustiveTuple<FeedItemState>()("active", "ignored", "all");
 
 export const FEED_ITEM_READ_STATES = exhaustiveTuple<FeedItemReadState>()("unread", "read", "all");
 
 /** 分类浏览页 kind (演员已独立为 /actors). */
+/** 支持「查找重复」的分类. */
+export const FACET_DEDUP_KINDS = exhaustiveTuple<FacetDedupKind>()(
+  "studio",
+  "publisher",
+  "series",
+  "actor",
+  "tag",
+);
+
 export const CATALOG_FACET_KINDS = exhaustiveTuple<Exclude<FacetKind, "actor">>()(
   "director",
   "tag",
@@ -232,10 +280,20 @@ export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(
   "semantic_index",
   "actor_push",
   "series_refresh",
+  "poster_upscale",
 );
 
 /** 刮削站点结果分组顺序. */
 export const SITE_OUTCOME_KINDS = exhaustiveTuple<SiteOutcomeKind>()("ok", "cache_hit", "failed");
+
+/** 翻译失败原因: 任务详情里逐类给出文案. */
+export const TRANSLATION_FAILURE_KINDS = exhaustiveTuple<TranslationFailureKind>()(
+  "unreachable",
+  "timeout",
+  "http_error",
+  "invalid_output",
+  "other",
+);
 
 export const SORT_ORDERS = exhaustiveTuple<SortOrder>()("asc", "desc");
 

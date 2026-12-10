@@ -5,8 +5,9 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
+from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
-from ..deps import RepoDep
+from ..deps import ConfigDep, RepoDep
 from ..models import (
     FacetBatchAction,
     FacetBatchRequest,
@@ -23,6 +24,7 @@ from ..models import (
     UserTagsCreateRequest,
     UserTagsCreateResponse,
 )
+from ..support.facet_sync import submit_change_sync
 
 logger = structlog.get_logger()
 
@@ -138,29 +140,38 @@ async def get_facet(kind: FacetKind, facet_id: int, repo: RepoDep) -> FacetRespo
 
 
 @router.post("/{kind}/merge")
-async def merge_facets(kind: FacetKind, req: FacetMergeRequest, repo: RepoDep) -> FacetResponse:
-    """将 source_ids 合并入 target_id: 关联迁移到 target, source 实体被删除."""
+async def merge_facets(kind: FacetKind, req: FacetMergeRequest, repo: RepoDep, config: ConfigDep) -> FacetResponse:
+    """将 source_ids 合并入 target_id: 关联迁移到 target, source 实体被删除.
+
+    片商 / 发行商 / 系列 / 演员合并后, 开了 NFO 同步时提交同步任务, 把受影响影片 NFO 里的旧名改成新名.
+    """
     try:
-        item = await repo.merge_facets(kind, req.target_id, req.source_ids)
+        change = await repo.merge_facets_change(kind, req.target_id, req.source_ids)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    if item is None:
+    if change.item is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    logger.info("facets merged", kind=kind, target_id=req.target_id, source_ids=req.source_ids)
-    return _facet_response(item)
+    await follow_tag_translations(repo, kind, change)
+    sync = await submit_change_sync(repo, config, kind, change, reorganize=req.reorganize)
+    logger.info("facets merged", kind=kind, target_id=req.target_id, source_ids=req.source_ids, nfo_sync_tasks=sync)
+    return _facet_response(change.item)
 
 
 @router.patch("/{kind}/{facet_id}")
-async def rename_facet(kind: FacetKind, facet_id: int, req: FacetRenameRequest, repo: RepoDep) -> FacetResponse:
-    """新名称与另一实体冲突时返回 409 (应使用合并)."""
+async def rename_facet(
+    kind: FacetKind, facet_id: int, req: FacetRenameRequest, repo: RepoDep, config: ConfigDep
+) -> FacetResponse:
+    """新名称与另一实体冲突时返回 409 (应使用合并). 片商 / 发行商 / 系列 / 演员改名后同样同步 NFO."""
     name = req.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")
     try:
-        item = await repo.rename_facet(kind, facet_id, name)
+        change = await repo.rename_facet_change(kind, facet_id, name)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
-    if item is None:
+    if change.item is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    logger.info("facet renamed", kind=kind, facet_id=facet_id, name=name)
-    return _facet_response(item)
+    await follow_tag_translations(repo, kind, change)
+    sync = await submit_change_sync(repo, config, kind, change, reorganize=req.reorganize)
+    logger.info("facet renamed", kind=kind, facet_id=facet_id, name=name, nfo_sync_tasks=sync)
+    return _facet_response(change.item)

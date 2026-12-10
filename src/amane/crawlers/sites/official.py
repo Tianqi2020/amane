@@ -147,6 +147,7 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "mdfd",
         "rmwd",
         "miab",
+        "mida",
     ],
     Manufacturer.MADONNA: [
         "juvr",
@@ -165,6 +166,7 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "mdon",
         "obe",
         "jums",
+        "jur",
     ],
     Manufacturer.WANZ_FACTORY: ["wavr", "waaa", "bmw", "wanz"],
     Manufacturer.IDEA_POCKET: [
@@ -187,12 +189,12 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "kipx",
     ],
     Manufacturer.KIRAKIRA: ["kivr", "blk", "kibd", "kifd", "kird", "kisd", "set"],
-    Manufacturer.EBODY: ["ebvr", "ebod", "mkck", "eyan"],
+    Manufacturer.EBODY: ["ebvr", "ebod", "mkck", "eyan", "ebwh"],
     Manufacturer.BI: ["cjvr", "cjod", "bbi", "bib", "cjob", "beb", "bid", "bist", "bwb"],
-    Manufacturer.PREMIUM_BEAUTY: ["prvr", "pgd", "pred", "pbd", "pjd", "prtd", "pxd", "pid", "ptv"],
+    Manufacturer.PREMIUM_BEAUTY: ["prvr", "pgd", "pred", "pbd", "pjd", "prtd", "pxd", "pid", "ptv", "prst"],
     Manufacturer.MIMAN: ["mmvr", "mmnd", "mmxd", "aom"],
-    Manufacturer.TAMEIKEGORO: ["mevr", "meyd", "mbyd", "mdyd", "mnyd"],
-    Manufacturer.FITCH: ["fcvr", "jufe", "jufd", "jfb", "juny", "nyb", "finh", "gcf", "nima"],
+    Manufacturer.TAMEIKEGORO: ["mevr", "meyd", "mbyd", "mdyd", "mnyd", "mfyd"],
+    Manufacturer.FITCH: ["fcvr", "jufe", "jufd", "jfb", "juny", "nyb", "finh", "gcf", "nima", "fpre"],
     Manufacturer.KAWAII: ["kavr", "cawd", "kwbd", "kawd", "kwsr", "kwsd", "kane"],
     Manufacturer.BEFREE: ["bf"],
     Manufacturer.MUKU: ["mucd", "mudr", "mukd", "smcd", "mukc"],
@@ -209,6 +211,7 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
         "sspd",
         "atad",
         "azsd",
+        "yuj",
     ],
     Manufacturer.MKO_LABO: ["mvr", "mism", "emlb"],
     Manufacturer.DAS: ["dsvr", "dass", "dazd", "dasd", "pla"],
@@ -218,11 +221,11 @@ MANUFACTURER_SERIES: dict[Manufacturer, list[str]] = {
     Manufacturer.V: ["vvvd", "vicd", "vizd", "vspd"],
     Manufacturer.TOSATSU: ["clvr", "stol", "club"],
     Manufacturer.BIBIAN: ["bbvr", "bban"],
-    Manufacturer.HONNAKA: ["hnvr", "hmn", "hndb", "hnd", "krnd", "hnky", "hnjc", "hnse"],
+    Manufacturer.HONNAKA: ["hnvr", "hmn", "hndb", "hnd", "krnd", "hnky", "hnjc", "hnse", "hnds"],
     Manufacturer.ROOKIE: ["rvr", "rbb", "rki"],
-    Manufacturer.NANPA_JAPAN: ["njvr", "nnpj", "npjb"],
+    Manufacturer.NANPA_JAPAN: ["njvr", "nnpj", "npjb", "npjs"],
     Manufacturer.HAJIME_KIKAKU: ["hjbb", "hjmo", "avgl"],
-    Manufacturer.HUNTER: ["huntb", "hunta", "hunt", "hunbl", "royd", "tysf"],
+    Manufacturer.HUNTER: ["huntb", "hunta", "hunt", "hunbl", "royd", "tysf", "hublk", "huntc", "hhkl"],
 }
 
 
@@ -329,6 +332,14 @@ class OfficialCrawler(Crawler):
         configured = next(iter(self.config.official_routes.values()), None) if self.config else None
         domain = MANUFACTURER_DOMAINS[configured] if configured else next(iter(MANUFACTURER_DOMAINS.values()))
         return await probe_get(self.client.web_client, f"https://{domain}", cookies=self.cookies, headers=self.headers)
+
+    @override
+    def accepts(self, query: SearchQuery) -> bool:
+        """能解析出制作商官网才查; 解析不出本来就不发请求, 在引擎处跳过省掉每部一条的 search miss 日志.
+
+        解析依据含前序来源的制作商名, 所以官网在第二段 (``NEEDS_PARTIAL``) 判定, 第一段没有的信息不会误杀.
+        """
+        return self._resolve_domain(query, self.config) is not None
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         domain = self._resolve_domain(query, self.config)

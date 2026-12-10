@@ -1,5 +1,5 @@
 import { Badge, Button, Code, Group, Loader, Progress, Text, Tooltip } from "@mantine/core";
-import { IconChevronRight } from "@tabler/icons-react";
+import { IconChevronRight, IconLanguageOff } from "@tabler/icons-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -150,6 +150,9 @@ function TaskTreeNode({
   const open = opened.has(task.id);
   const childCount = childCountOf(task);
   const childStatus = childStatusOf(task);
+  const pendingDescendants = task.pending_descendants ?? 0;
+  const failedDescendants = task.failed_descendants ?? 0;
+  const translationFailedDescendants = task.translation_failed_descendants ?? 0;
   const progress = progressByTask[task.id];
   const duration = formatDuration(task.started_at, task.finished_at);
   const TypeIcon = TASK_ICONS[task.type];
@@ -243,6 +246,34 @@ function TaskTreeNode({
               </Tooltip>
             ) : null}
             <ChildStatusPills status={childStatus} />
+            {task.translation_failed ? (
+              <Tooltip label={t("translationFailed.badgeTooltip")}>
+                <Badge
+                  size="xs"
+                  variant="filled"
+                  color="orange"
+                  leftSection={<IconLanguageOff size={10} />}
+                >
+                  {t("translationFailed.badge")}
+                </Badge>
+              </Tooltip>
+            ) : null}
+            {translationFailedDescendants > 0 ? (
+              <Tooltip
+                label={t("translationFailed.descendantsTooltip", {
+                  count: translationFailedDescendants,
+                })}
+              >
+                <Badge
+                  size="xs"
+                  variant="filled"
+                  color="orange"
+                  leftSection={<IconLanguageOff size={10} />}
+                >
+                  {t("translationFailed.descendants", { count: translationFailedDescendants })}
+                </Badge>
+              </Tooltip>
+            ) : null}
             {linkKey != null ? (
               <Tooltip label={t("tree.linkKey")}>
                 <Code fz={11}>{linkKey}</Code>
@@ -262,7 +293,11 @@ function TaskTreeNode({
         </Text>
         <div className={classes.cell}>
           <Badge size="sm" variant="light" color={statusColor(task.status)}>
-            {t(`status.${task.status}`)}
+            {task.status === "done" && pendingDescendants > 0
+              ? t("status.donePending", { count: pendingDescendants })
+              : task.status === "done" && failedDescendants > 0
+                ? t("status.doneFailed", { count: failedDescendants })
+                : t(`status.${task.status}`)}
           </Badge>
         </div>
         <Text
