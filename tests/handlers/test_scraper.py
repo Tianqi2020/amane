@@ -625,9 +625,9 @@ class TestRawCacheWriteback:
                 frozenset({"freejavbt", "javdb"}),
                 "Mock Title",
             ),
-            (frozenset({"freejavbt", "javdb"}), frozenset(), frozenset({"javdb"}), "Mock Title"),
+            (frozenset({"freejavbt", "javdb"}), frozenset(), frozenset({"freejavbt", "javdb"}), "Mock Title"),
         ],
-        ids=["removed-site-preserved", "new-site-added", "force-replaces"],
+        ids=["removed-site-preserved", "new-site-added", "force-replaces-fetched-site"],
     )
     async def test_metadata_cache_raw_is_replace_add_only(
         self,
@@ -638,7 +638,7 @@ class TestRawCacheWriteback:
         expected_sites: frozenset[str],
         expected_title: str,
     ):
-        """metadata 缓存生效时 raw 只替换/新增; 强制刮削仍由本次结果整体替换."""
+        """raw 一律只替换/新增: 强制刮削 (不复用快照) 也只替换本次取到的站, 没查的站快照保留 (数据三层)."""
         raw: dict[str, dict] = {}
         if "freejavbt" in raw_sites:
             raw["freejavbt"] = MediaMetadata.model_validate({"number": "MIDV-123", "title": "FreeTitle"}).model_dump()

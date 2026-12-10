@@ -65,6 +65,8 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 `raw` 里本次任务实际请求过的兜底来源 (第三段) 的快照多一个内部键 `_rescue: true` (`aggregate.rescue.RESCUE_MARK`), 是上述一致要求的唯一例外: 它不是 `MediaMetadata` 字段 (反序列化时被忽略), 只用来让证据过滤、旧 NFO 比对与审核重试认出兜底快照 (含插件站), 不要当数据读.
 
+**站点这次没取到不删旧快照** (数据三层: 外部原始数据是第一层): 刮削保存 `raw` 一律按站点合并 (`upsert_metadata(merge_raw=True)`, 与 `use_cache` 无关): 本次取到的站整份取代旧快照, 没取到的 (登录墙 / 限流 / 超时 / 被拦截 / 查无此片, 或这次没查) 旧快照原样留着; 失败的站在旧快照里多一个内部键 `_last_failure` (`{at, reason, http_status?, detail?}`, `aggregate/stale.py`; 同 `_rescue`, 不是 `MediaMetadata` 字段, 反序列化忽略), 任务结果 `stale_sites` 列出本次沿用旧快照的快照键. 下次该站成功时新快照取代旧的, 标记随之消失. 本次结果的字段聚合不含沿用的旧快照 (只有开着 metadata 缓存、直接复用快照时才会再用到它). **只有站级身份核对排除** (`excluded_sources`, 含兜底来源被丢弃) 才用 `drop_raw_sites` 删旧快照. 演员 `Actor.raw` 本来就按站保留旧快照 (`merge_actor_scrape_result`), 现在同样给失败站记 `_last_failure`. 从备份找回已丢的快照: `scripts/restore_raw_from_backup.py` (默认空跑, 放回的快照记 `_restored_from`).
+
 `raw` 的字段名 / 类型必须与当前 `MediaMetadata` 一致 — 站点级复用会把它直接反序列化. 模型改名或改类型时, 结果列与 raw 是两份数据, 需单独的 data migration (见 [database.md](database.md) Autogenerate 盲区).
 
 ## 字段锁定

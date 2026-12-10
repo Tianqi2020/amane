@@ -219,6 +219,8 @@ class ScrapeResult(BaseModel):
     """刮削失败时没有元数据行, 为 None."""
     field_sources: dict[str, str]
     failed_sites: list[str]
+    stale_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """本次没取到、库里沿用旧快照的站 (快照键; 旧快照记了 ``_last_failure``). 没有时不出现在载荷里."""
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
     skipped_by_prefix: list[str] = Field(default_factory=list)

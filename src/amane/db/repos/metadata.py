@@ -13,6 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
+from ...aggregate.stale import LAST_FAILURE_MARK
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
@@ -117,6 +118,23 @@ def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[s
         return dict(raw)
     drop = set(sites)
     return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
+
+
+def _merge_raw_keep_failed(
+    kept: Mapping[str, Any],
+    incoming: Mapping[str, Any],
+    failures: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """本次取得的站点快照整份取代旧的; 本次没取得的保留, 其中失败的站在旧快照里记 ``_last_failure``."""
+    merged: dict[str, Any] = {}
+    for key, snap in kept.items():
+        mark = failures.get(key.split(":", 1)[0])
+        if key not in incoming and mark is not None and isinstance(snap, Mapping):
+            merged[key] = {**snap, LAST_FAILURE_MARK: dict(mark)}
+        else:
+            merged[key] = snap
+    merged.update(incoming)
+    return merged
 
 
 def _merge_raw_snapshots(
@@ -586,6 +604,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
         drop_raw_sites: Collection[str] = (),
+        site_failures: Mapping[str, Mapping[str, Any]] | None = None,
         tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
@@ -596,6 +615,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
         ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
+        ``site_failures`` (站名 -> 失败标记, 见 ``aggregate/stale.py``) 是本次没取到的站 (含查无此片): 它们的旧快照保留并记「最近失败」,
+        只有 ``drop_raw_sites`` 才删快照. 仅 ``merge_raw`` 为真时生效.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
@@ -613,7 +634,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:
-                    fields["raw"] = {**kept_raw, **incoming_raw}
+                    fields["raw"] = _merge_raw_keep_failed(kept_raw, incoming_raw, site_failures or {})
                 elif incoming_raw is None and kept_raw != (existing.raw or {}):
                     fields["raw"] = kept_raw
                 _write_columns(existing, fields)
