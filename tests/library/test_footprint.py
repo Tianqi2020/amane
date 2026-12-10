@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -383,7 +383,7 @@ class TestSiblingFootprint:
 class TestSharedDirectoryFootprint:
     """本片视频目录之外、或与别的影片共用的目录里的产物, 宁可留下也不进清单."""
 
-    async def _lib(self, repo: Repository, tmp_path: Path, **templates: str):
+    async def _lib(self, repo: Repository, tmp_path: Path, **templates: Any):
         root = tmp_path / "lib"
         root.mkdir()
         lib = await repo.create_library(name="t", path=str(root), write_nfo=True, **templates)
@@ -437,7 +437,7 @@ class TestSharedDirectoryFootprint:
             library=lib,
             items=[a],
             indexed=[a],
-            metas={meta.id: meta},
+            metas={meta.id or 0: meta},
             include_work_dir=False,  # type: ignore[dict-item]
         )
         assert self._names(outcome, root) == ["inbox/ABC-123.mp4"]
@@ -454,7 +454,7 @@ class TestSharedDirectoryFootprint:
             library=lib,
             items=[a],
             indexed=[a],
-            metas={meta.id: meta},
+            metas={meta.id or 0: meta},
             include_work_dir=False,  # type: ignore[dict-item]
         )
         assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4", "S1/ABC-123/ABC-123.nfo"]
@@ -470,7 +470,7 @@ class TestSharedDirectoryFootprint:
             library=lib,
             items=[a],
             indexed=[a],
-            metas={meta.id: meta},
+            metas={meta.id or 0: meta},
             include_work_dir=False,  # type: ignore[dict-item]
         )
         assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4"]
@@ -489,7 +489,7 @@ class TestSharedDirectoryFootprint:
             library=lib,
             items=[a],
             indexed=[a],
-            metas={meta.id: meta},
+            metas={meta.id or 0: meta},
             include_work_dir=False,  # type: ignore[dict-item]
         )
         assert self._names(outcome, root) == sorted(
