@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "f3a91c7d2b46"
+_PREVIOUS = "7192fb1c478c"
 _TARGET = "d0a4b621e0f5"
 
 
@@ -96,4 +96,8 @@ def test_variant_downgrade_restores_number_unique(alembic_cfg: Config) -> None:
     with engine.connect() as conn:
         index_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE name = 'ix_metadata_number'")).scalar_one()
         assert "UNIQUE" in index_sql and "COLLATE NOCASE" in index_sql and "variant" not in index_sql
+        updated_sql = conn.execute(
+            text("SELECT sql FROM sqlite_master WHERE name = 'ix_metadata_updated_at_id'")
+        ).scalar_one()
+        assert "updated_at DESC" in updated_sql
     engine.dispose()
