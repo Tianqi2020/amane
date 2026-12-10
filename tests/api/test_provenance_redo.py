@@ -222,3 +222,22 @@ async def test_redo_of_sibling_carries_variant_and_dispatches_both(
     # 再重做一次: 各自已有排队任务, 都不再派.
     again = await _redo(client, S.AGGREGATE, metadata_ids=[main_id, sibling.id])
     assert (again["dispatched"], again["already_queued"]) == (0, 2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_queued_file_scrape_counts_for_the_files_own_entry(
+    client: AsyncClient, app: FastAPI, repo: Repository, stop_worker: None
+) -> None:
+    """实测 C: 兄弟条目的文件有排队中的刮削 (载荷没有 variant): 只算兄弟条目已有任务, 主条目的重做照常派发."""
+    main_id = await _seed(app, repo, "ABC-001")
+    sibling = await repo.upsert_metadata("ABC-001", variant="2009")
+    assert sibling.id is not None
+    library = await repo.create_library(name="lib", path="C:/x")
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path="C:/x/ABC-001.mp4", number="ABC-001", metadata_id=sibling.id)
+    assert media.id is not None
+    await repo.submit_scrape_tasks([ScrapePayload(number="ABC-001", media_file_id=media.id, use_cache=set())])
+    main = await _redo(client, S.AGGREGATE, metadata_ids=[main_id])
+    assert (main["dispatched"], main["already_queued"]) == (1, 0)
+    other = await _redo(client, S.AGGREGATE, metadata_ids=[sibling.id])
+    assert (other["dispatched"], other["already_queued"]) == (0, 1)
