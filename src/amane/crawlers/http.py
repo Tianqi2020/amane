@@ -215,7 +215,7 @@ class HttpClient:
                 "site cookie configured but page looks logged out",
                 source=self._source,
                 marker=marker,
-                cookies=sorted(self._default_cookies),
+                cookie_names=sorted(self._default_cookies),
             )
 
     def _warn_expired(self, names: frozenset[str]) -> None:
@@ -223,7 +223,7 @@ class HttpClient:
         fresh = names - self._warned_expired
         if fresh:
             self._warned_expired |= fresh
-            logger.warning("site cookie expired, not sent", source=self._source, cookies=sorted(fresh))
+            logger.warning("site cookie expired, not sent", source=self._source, cookie_names=sorted(fresh))
 
     def _covers(self, url: str) -> bool:
         if not self._cookie_domains:

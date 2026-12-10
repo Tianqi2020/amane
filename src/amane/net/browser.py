@@ -27,6 +27,7 @@ import structlog
 from curl_cffi import CurlError
 
 from ..enums import BrowserBackendName
+from ..secret_scrub import redact_proxy
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
 from .challenge import ChallengeMemory
@@ -403,7 +404,7 @@ class BrowserPool:
                 return CamoufoxBackend(proxy=self._proxy, default_timeout=self._timeout_ms)
             case BrowserBackendName.BSK:
                 if self._proxy:
-                    logger.warning("bsk backend ignores global proxy", proxy=self._proxy)
+                    logger.warning("bsk backend ignores global proxy", proxy=redact_proxy(self._proxy))
                 return BskBackend(bsk_path=self._bsk_path, default_timeout=self._timeout_ms)
             case BrowserBackendName.SOLVER:
                 return SolverBackend(

@@ -19,6 +19,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from ...net.errors import RequestError
+from ...secret_scrub import scrub_text
 from .repository import R18Repository
 
 if TYPE_CHECKING:
@@ -81,7 +82,9 @@ class R18Importer:
         if not self.config.dsn:
             return False, "r18.dsn 未配置", None
 
-        admin_template = create_async_engine(self.config.admin_url("template1"), isolation_level="AUTOCOMMIT")
+        admin_template = create_async_engine(
+            self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
+        )
         try:
             # 探测远程 dump, 与已导入版本一致则跳过.
             meta = await self.fetch_remote_meta()
@@ -142,9 +145,21 @@ class R18Importer:
             return True, "", meta
         except Exception as e:
             logger.exception("r18 import failed", db=self.config.db_name, meta=meta)
-            return False, f"导入异常: {e}", None
+            return False, f"导入异常: {self._scrub(str(e))}", None
         finally:
             await admin_template.dispose()
+
+    def _scrub(self, message: str) -> str:
+        """异常文本里的 read_password / dsn 密码换成 ``***`` (驱动与 psql 的报错可能原样带出连接串)."""
+        secrets = {self.config.read_password}
+        if self.config.dsn:
+            try:
+                secrets.add(make_url(self.config.dsn).password or "")
+            except Exception:
+                secrets.add(self.config.dsn)
+        for secret in sorted((x for x in secrets if x), key=len, reverse=True):
+            message = message.replace(secret, "***")
+        return scrub_text(message)
 
     async def _temp_db_name(self, engine) -> str:
         # 临时库名用 PG clock, 避免客户端时钟不确定.
@@ -188,7 +203,7 @@ class R18Importer:
     async def _validate(self, db_name: str) -> tuple[bool, str]:
         # 任一探针失败即不兼容, 拒绝换名.
         logger.debug("r18 import validating schema", db=db_name, probes=len(R18Repository.schema_probes()))
-        engine = create_async_engine(self.config.admin_url(db_name))
+        engine = create_async_engine(self.config.admin_url(db_name), hide_parameters=True)
         try:
             async with engine.connect() as conn:
                 for probe in R18Repository.schema_probes():
@@ -202,7 +217,7 @@ class R18Importer:
 
     async def _ensure_indexes(self, db_name: str) -> None:
         """补建查询依赖的索引; 失败只影响查询速度, 不拒绝导入."""
-        engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT")
+        engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT", hide_parameters=True)
         try:
             async with engine.connect() as conn:
                 for statement in R18Repository.index_statements():
@@ -222,11 +237,18 @@ class R18Importer:
                 await conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": self.config.read_user})
             ).scalar()
             if not exists:
-                await conn.execute(text(f"CREATE ROLE {role} LOGIN PASSWORD {pw}"))
+                try:
+                    # exec_driver_sql: text() 会把密码里的 ":word" 当成绑定参数
+                    await conn.exec_driver_sql(f"CREATE ROLE {role} LOGIN PASSWORD {pw}")
+                except Exception as exc:
+                    # PG 不支持参数化 PASSWORD; 驱动异常文本会带整条语句 (含明文密码), 只留类型, 切断异常链.
+                    raise RuntimeError(f"创建只读角色失败 ({type(exc).__name__}, 已隐藏语句内容)") from None
                 logger.debug("r18 import readonly role created", role=self.config.read_user)
             await conn.execute(text(f"ALTER ROLE {role} SET statement_timeout = {self.config.read_timeout * 1000}"))
 
-        db_engine = create_async_engine(self.config.admin_url(self.config.db_name), isolation_level="AUTOCOMMIT")
+        db_engine = create_async_engine(
+            self.config.admin_url(self.config.db_name), isolation_level="AUTOCOMMIT", hide_parameters=True
+        )
         try:
             async with db_engine.connect() as conn:
                 await conn.execute(text(f"GRANT CONNECT ON DATABASE {db} TO {role}"))
