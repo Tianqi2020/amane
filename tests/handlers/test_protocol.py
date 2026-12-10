@@ -24,6 +24,7 @@ from amane.handlers.models import (
     DiscardResult,
     FacetDedupResult,
     GenreCanonicalizeResult,
+    LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
@@ -147,6 +148,10 @@ RESULT_CASES = [
             reverify_rejected=1,
         ),
         id="delete",
+    ),
+    pytest.param(
+        LegacyCleanupResult(films=2, moved=5, moved_bytes=2048, dirs_removed=1, skipped=1, batches=["b1"]),
+        id="legacy_cleanup",
     ),
     pytest.param(
         DiscardResult(metadata_id=1, archives=["/up/lib/A/a.rar"], moved_files=2, bytes_moved=10, nfo="changed"),

@@ -1012,6 +1012,33 @@ class DiscardConfig(SettingsModel):
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
+class LegacyCleanupConfig(SettingsModel):
+    """清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+
+    默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+    (可还原), 旧 NFO 另在数据目录留一份底.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. "
+            "清除只把文件挪进源库的回收目录, 可以还原"
+        ),
+    )
+    after_organize: bool = Field(
+        default=False,
+        description="整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理",
+    )
+    remove_empty_dirs: bool = Field(
+        default=True,
+        description=(
+            "清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). "
+            "库根与回收目录永远不删"
+        ),
+    )
+
+
 class SrConfig(SettingsModel):
     enabled: bool = False
     """是否允许批量超分任务 (``poster_upscale``) 运行. 刮削主流程不再超分, 与此开关无关."""
@@ -1669,6 +1696,7 @@ class HotSettings(SettingsModel):
     logging: LoggingConfig = LoggingConfig()
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
+    legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod
