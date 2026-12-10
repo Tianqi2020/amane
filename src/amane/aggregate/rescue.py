@@ -125,16 +125,18 @@ def primary_missing(
     chain: Iterable[tuple[str, str]],
     usable: Mapping[str, MediaMetadata | None],
     authoritative: Collection[str],
+    skipped: Collection[str] = (),
 ) -> bool:
     """路由里第一个权威来源本次是否没有结果.
 
     ``chain`` 是 (站名, 节点键) 按路由顺序; 同站的多个语言节点只要有一个有结果就算有. 路由里没有权威来源时为假.
+    ``skipped`` 是被番号前缀路由跳过 (根本没请求) 的节点键: 这样的权威站不算「没结果」, 也不当第一个权威站.
     """
     first: str | None = None
     found = False
     for site, key in chain:
         if first is None:
-            if site not in authoritative:
+            if site not in authoritative or key in skipped:
                 continue
             first = site
         if site == first and usable.get(key) is not None:
@@ -147,9 +149,10 @@ def triggers(
     chain: Iterable[tuple[str, str]],
     usable: Mapping[str, MediaMetadata | None],
     authoritative: Collection[str],
+    skipped: Collection[str] = (),
 ) -> list[RescueTrigger]:
     """本次是否该请求兜底来源: 返回触发原因, 空表示不请求."""
-    out = [RescueTrigger.PRIMARY_MISSING] if primary_missing(chain, usable, authoritative) else []
+    out = [RescueTrigger.PRIMARY_MISSING] if primary_missing(chain, usable, authoritative, skipped) else []
     return [*out, *missing_fields(result)]
 
 
@@ -277,18 +280,21 @@ def evidence_raw(
     *,
     rescue_ids: Collection[str] = RESCUE_SOURCE_IDS,
     added_actors: Mapping[str, Sequence[str]] | None = None,
+    final_actors: Collection[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """拿「各站快照互相印证」前先过这一道: 兜底站的快照只保留它被采用的字段, 其余剔除; 非兜底站原样.
 
     兜底站没被采用的字段 (身份核对通过只说明「是同一部」, 不说明它每个字段都可信) 不能给别的字段当证据, 也不能凑够
     「几个站一致」的票数. 被采用 = ``field_sources[字段] == 该键``; 演员被补入 (``added_actors`` 里有该键给出的人, 名单头仍是别的站) 的也算,
     保留的演员只剩被补入的人. 给了 ``field`` 时只看该字段: 兜底站没采用它就整个站不出现.
-    快照键带语言后缀时按站名 (去掉后缀) 判兜底站.
+    快照键带语言后缀时按站名 (去掉后缀) 判兜底站; 快照里带 ``RESCUE_MARK`` 的也是兜底站 (本次任务实际请求的兜底站, 含插件站).
+    给了 ``final_actors`` (最终名单的名字) 时, 兜底站保留的演员只剩出现在最终名单里的: 没通过互证的名字不当证据.
     """
+    final_keys = {gender_key(n) for n in final_actors} if final_actors is not None else None
     wanted = str(field) if field is not None else None
     out: dict[str, dict[str, Any]] = {}
     for key, snapshot in raw.items():
-        if key.split(":", 1)[0] not in rescue_ids:
+        if not is_rescue_snapshot(key, snapshot, rescue_ids):
             out[key] = dict(snapshot)
             continue
         adopted = {name for name, source in field_sources.items() if source == key}
@@ -306,8 +312,19 @@ def evidence_raw(
                     kept[attr] = snapshot[attr]
         if added and _ACTORS not in {n for n, src in field_sources.items() if src == key}:
             kept[_ACTORS] = [a for a in snapshot.get(_ACTORS) or [] if _actor_name(a) in added]
+        if final_keys is not None and _ACTORS in kept:
+            kept[_ACTORS] = [a for a in kept[_ACTORS] or [] if (n := _actor_name(a)) and gender_key(n) in final_keys]
         out[key] = kept
     return out
+
+
+RESCUE_MARK = "_rescue"
+"""聚合结果的 ``raw`` 里, 本次任务实际请求过的兜底来源快照带这个键 (值为真): 下游判断「是不是兜底来源」不必再猜站名清单."""
+
+
+def is_rescue_snapshot(key: str, snapshot: Mapping[str, Any], rescue_ids: Collection[str] = RESCUE_SOURCE_IDS) -> bool:
+    """快照是不是兜底来源的: 带 ``RESCUE_MARK``, 或站名 (去掉语言后缀) 在内置兜底站集合里 (旧快照没有标记)."""
+    return bool(snapshot.get(RESCUE_MARK)) or key.split(":", 1)[0] in rescue_ids
 
 
 def _actor_name(item: object) -> str | None:
@@ -514,7 +531,11 @@ def choose_scalar(name: MetadataField, values: Sequence[tuple[str, Any]]) -> Sca
             clusters.append([key])
     if name is MetadataField.TAGS:
         best = max(clusters, key=len)
-        return ScalarChoice(ScalarStatus.UNCHECKED, keys, tuple(best) if len(best) > 1 else (keys[0],), shown)
+        if len(best) < 2:
+            return ScalarChoice(ScalarStatus.UNCHECKED, keys, (keys[0],), shown)
+        # 标签不提示分歧, 但采用值与记录的来源要对得上: 采用一致组的第一个, 来源记整组.
+        chosen = best[0]
+        return ScalarChoice(ScalarStatus.UNCHECKED, (chosen, *(k for k in keys if k != chosen)), tuple(best), shown)
     best = max(clusters, key=len)  # max 取第一个最大, 即靠前的那组
     if len(best) >= 2:
         chosen = best[0]

@@ -21,7 +21,7 @@ from urllib.parse import unquote, urljoin
 
 from parsel import Selector
 
-from ...enums import ActorGender, SiteName
+from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
@@ -39,7 +39,20 @@ _DATE = re.compile(r"(\d{4})\s*[年/.\-]\s*(\d{1,2})\s*[月/.\-]\s*(\d{1,2})")
 _RUNTIME = re.compile(r"(\d+)\s*分")
 _CID = re.compile(r"cid=([A-Za-z0-9_]+)")
 _MGS = re.compile(r"product_detail/([A-Za-z0-9\-]+)")
-_ACTOR_HREF = re.compile(r"actor\d+\.html", re.IGNORECASE)
+# 作品页能解析出的字段 (没有封面 / 剧照 / 系列 / 标签).
+_FIELDS = frozenset(
+    {
+        MetadataField.TITLE,
+        MetadataField.PLOT,
+        MetadataField.RELEASE,
+        MetadataField.RUNTIME,
+        MetadataField.ACTORS,
+        MetadataField.DIRECTORS,
+        MetadataField.STUDIO,
+        MetadataField.PUBLISHER,
+    }
+)
+_ACTRESS_HREF = re.compile(r"actress\d+\.html", re.IGNORECASE)
 _WORK_HREF = re.compile(r"av\d+\.html", re.IGNORECASE)
 _TEMPLATE_SENTENCE = re.compile(r"[^。！？]*品番[A-Za-z0-9\-_]+で楽しむ[。]?$")
 
@@ -133,8 +146,10 @@ def _actors_of(cell: Selector | None) -> list[FilmActor]:
         name = (link.xpath("string(.)").get() or "").strip()
         if not name:
             continue
-        male = _ACTOR_HREF.search(link.xpath("@href").get("")) is not None
-        out.append(FilmActor(name=name, gender=ActorGender.MALE if male else ActorGender.UNKNOWN))
+        # 只有 actress<数字>.html 的链接是女优 (性别未知, 交给别的来源借); 男优页 (actor<数字>.html) 等其它链接丢掉.
+        if _ACTRESS_HREF.search(link.xpath("@href").get("")) is None:
+            continue
+        out.append(FilmActor(name=name, gender=ActorGender.UNKNOWN))
     return out
 
 
@@ -205,6 +220,7 @@ class MinnanoFilmCrawler(Crawler):
             # 站点用 JS 注入年龄确认弹层, 仅在缺 cookie 时出现; 预置后页面不再被拦截判定命中 (与演员资料来源一致).
             cookies={"age_verified": "1"},
             traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=_FIELDS,
             needs_browser=False,
         )
 
@@ -213,11 +229,8 @@ class MinnanoFilmCrawler(Crawler):
         if reference is None:
             return []
         actors = [a for a in reference.actors if a.name]
-        ordered = [
-            *(a for a in actors if a.gender != ActorGender.MALE),
-            *(a for a in actors if a.gender == ActorGender.MALE),
-        ]
-        return list(dict.fromkeys(a.name for a in ordered))
+        # 只拿非男优名字去 search_scope=actress 搜索: 男优名在女优检索里没有意义, 还会撞同名女优.
+        return list(dict.fromkeys(a.name for a in actors if a.gender != ActorGender.MALE))
 
     @override
     def accepts(self, query: SearchQuery) -> bool:
