@@ -131,6 +131,14 @@ class CrawlerFactoryLike(Protocol):
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, CrawlerLike]: ...
 
 
+def _unmask_options(hot: HotSettings) -> UnmaskOptions:
+    return UnmaskOptions(
+        lexicon_auto=hot.unmask.lexicon_auto,
+        maker_masks=hot.unmask.maker_masks,
+        minor_words=hot.unmask.minor_words,
+    )
+
+
 def _note_swap_in_review(outcome: ImportOutcome, swap: SourceSwap) -> None:
     """打码换来源后改写本次该字段的判定行, 使记录与库一致: 换成网上别的站时 ``online_value`` 记换来的值, 换成旧 NFO 时选择改记旧 NFO."""
     for review in outcome.reviews:
@@ -352,15 +360,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 带旧 NFO 的刮削里本次由规则定值的字段: 库里的锁若来自先前的旧导入 (没被人手改), 写库前解开, 让规则的值写得进去;
         # 拿不准的 (用户手改过、有人工判定、没有判定记录) 保持锁定, 库值与原判定记录都不动.
         held_by_lock: set[MetadataField] = set()
+        released_locks: set[MetadataField] = set()
         locked_now: set[str] = set()
         prior = await self._repo.get_metadata_by_number(payload.number)
         if prior is not None and prior.id is not None and prior.locked_fields:
             locked_now = set(prior.locked_fields)
             ruled = {r.field for r in legacy[1].reviews if r.reason.startswith(RULE_REASON_PREFIX)} if legacy else set()
             if ruled:
-                released, held_by_lock = await self._repo.release_import_locks(
+                released, held_by_lock = await self._repo.plan_import_lock_release(
                     prior.id, ruled, may_unlock=import_untouched
                 )
+                released_locks = released
                 locked_now -= {str(f) for f in released}
                 if released or held_by_lock:
                     current().info(
@@ -498,6 +508,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
             drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
+            release_locks=released_locks,
         )
 
         assert meta.id is not None
@@ -669,6 +680,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().info(
                 "masked field source swapped", field=str(swap.field), **{"from": swap.original, "to": swap.replacement}
             )
+        # 换成旧 NFO 的值要按旧 NFO 的规矩再还原一遍 (MDCx 按字典猜补的字), 判定记录 (自动还原 / 待审) 照常留下.
+        to_nfo = [swap.field for swap in swaps if swap.replacement == NFO_SOURCE]
+        if to_nfo:
+            remaining = [*remaining, *unmask_metadata(result.metadata, result.raw, _unmask_options(hot), to_nfo)]
         result.field_sources.update(result.metadata.field_sources)
         return remaining
 
@@ -702,12 +717,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
         if not hot.unmask.enabled:
             return []
-        options = UnmaskOptions(
-            lexicon_auto=hot.unmask.lexicon_auto,
-            maker_masks=hot.unmask.maker_masks,
-            minor_words=hot.unmask.minor_words,
-        )
-        unmasked = unmask_metadata(result.metadata, result.raw, options)
+        unmasked = unmask_metadata(result.metadata, result.raw, _unmask_options(hot))
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
             current().info(

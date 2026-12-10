@@ -10,7 +10,7 @@ import pytest
 from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.config.manager import UnmaskConfig
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import NfoReviewChoice, NfoReviewStatus
+from amane.db.models import LOCKED_FIELD_NOTE, NfoReviewChoice, NfoReviewStatus
 from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
@@ -350,6 +350,42 @@ async def test_rescrape_under_new_rules_keeps_user_touched_fields(
     assert by_field[F.PLOT].reason.startswith("规则:")
 
 
+@pytest.mark.asyncio
+async def test_kept_pending_row_is_not_picked_by_readjudicate(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """先前没有大模型留下待审行 (无理由), 用户手改后按新规则重刮: 锁与手改的值保留, 待审行写明原因, 不被「重新裁决」反复选中."""
+    media_id = await _media(repo, tmp_path)
+    await _handler(repo, resource_store, {DMM: _Crawler(**_ONLINE)}, routes=[DMM, NFO_SITE], order_fields=[]).handle(
+        _payload(media_id)
+    )
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert media_id in {f.media_id for f in await repo.list_unadjudicated_files()}
+    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="手改标题")
+
+    await _handler(repo, resource_store, {DMM: _Crawler(**_ONLINE)}, routes=[DMM, NFO_SITE]).handle(_payload(media_id))
+
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
+    title_row = next(r.review for r in rows if r.review.field is F.TITLE)
+    assert title_row.status is NfoReviewStatus.PENDING and title_row.reason == LOCKED_FIELD_NOTE
+    assert await repo.list_unadjudicated_files() == []
+
+
+@pytest.mark.asyncio
+async def test_upsert_releases_locks_in_the_same_write(repo: Repository) -> None:
+    """解锁随写值在同一个事务里完成: 写进了新值锁就解开了; 没有 release_locks 时锁照旧挡住写入."""
+    meta = await repo.upsert_metadata("ABC-123", title="旧")
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, {F.TITLE})
+
+    kept = await repo.upsert_metadata("ABC-123", title="新")
+    released = await repo.upsert_metadata("ABC-123", title="新", release_locks=[F.TITLE])
+
+    assert kept.title == "旧" and "title" in kept.locked_fields
+    assert released.title == "新" and "title" not in released.locked_fields
+
+
 # --- 导入旧 NFO 时打码换来源 ---
 
 _NFO_CLEAN = "女子高生とJKの旧ＮＦＯ版"
@@ -377,6 +413,30 @@ async def test_import_swap_stops_at_nfo_position_and_syncs_review(
     title_row = next(r.review for r in rows if r.review.field is F.TITLE)
     # 判定行与库一致: 选的是旧 NFO, 理由写明换源.
     assert title_row.choice is NfoReviewChoice.NFO and "改用" in title_row.reason
+
+
+@pytest.mark.asyncio
+async def test_import_swap_to_nfo_rejudges_mdcx_guesses_and_keeps_records(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """换成旧 NFO 的值仍要按旧 NFO 的规矩重判 MDCx 按字典猜补的字, 还原记录照常留下."""
+    nfo = NFO.replace("<title>ABC-123 中文标题</title>", "<title>無理やり犯さ猟奇的</title>")
+    handler = _handler(
+        repo,
+        resource_store,
+        {DMM: _Crawler(title="無理やり犯●猟奇的")},
+        adjudicator=_Adjudicator(),
+        routes=[DMM, NFO_SITE],
+    )
+
+    await handler.handle(_payload(await _media(repo, tmp_path, nfo)))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert (meta.title, meta.field_sources["title"]) == ("無理やり犯さ猟奇的", NFO_SITE)
+    records = [r for r in await repo.list_unmask_records(meta.id) if r.field == F.TITLE]
+    # 旧 NFO 补的「さ」定不了: 沿用并留待审记录 (换来源不能把记录丢掉).
+    assert len(records) == 1 and records[0].pending
 
 
 @pytest.mark.asyncio
