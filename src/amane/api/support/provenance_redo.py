@@ -73,6 +73,7 @@ async def redo_stage(repo: Repository, stage: ProvenanceStage, metadata_ids: Seq
         ScrapePayload(
             number=found[i].number,
             content_type=found[i].content_type,
+            variant=found[i].variant,
             media_file_id=files[i].id if i in files else None,
             use_cache=set(_CACHE_BY_STAGE[stage]),
             legacy_nfo=stage is ProvenanceStage.LEGACY_NFO,
