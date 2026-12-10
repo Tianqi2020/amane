@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from structlog.contextvars import bind_contextvars
 
 from ..config.manager import LANG_METADATA_FIELD_SET
+from ..crawlers.hint import hint_conflict
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
@@ -1289,6 +1290,18 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     return meta
 
 
+def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> bool:
+    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤."""
+    hint = query.hint
+    if hint is None or site == SiteName.LOCAL_NFO:
+        return False
+    reason = hint_conflict(meta, hint)
+    if reason is None:
+        return False
+    current().warning("result dropped: not the film the hint describes", site=site, reason=reason)
+    return True
+
+
 async def _fetch_one(
     node: FetchNode,
     query: SearchQuery,
@@ -1319,6 +1332,8 @@ async def _fetch_one(
         try:
             meta = MediaMetadata(**cached)
             current().note_cache_hit(node.cache_key)
+            if _contradicts_hint(site, meta, query):
+                return node, None
             return node, _normalize_source_text(meta)
         except TypeError:
             current().warning("reuse snapshot failed, refetch", site=site, lang=lang)
@@ -1329,11 +1344,15 @@ async def _fetch_one(
 
     async def _fetch() -> MediaMetadata | None:
         try:
-            return await crawler.fetch(q, options)
+            found = await crawler.fetch(q, options)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
             raise
+        # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
+        if found is not None and _contradicts_hint(site, found, query):
+            return None
+        return found
 
     fetched = await invoke_source(node.cache_key, _fetch)
     if fetched is None:

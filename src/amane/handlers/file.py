@@ -17,6 +17,7 @@ from PIL import Image
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent
 from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
+from ..db.siblings import folder_label
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -297,6 +298,22 @@ async def _carry_over_subtitles(
             safe_dirs=safe_dirs,
             actor_genders=actor_genders,
         )
+        # 同号两部片撞名时视频落在「番号 (区分)」目录: 链接位置跟着视频走, 不能按未加区分的模板算.
+        siblings = await repo.list_metadata_by_number(metadata.number)
+        label = folder_label(metadata, siblings) if len(siblings) > 1 else None
+        if label is not None and path_key(paths.video.parent) != path_key(Path(media.path).parent):
+            shifted = resolve_paths(
+                target,
+                metadata,
+                ext=Path(media.path).suffix.lstrip("."),
+                file_info=file_info,
+                source_path=source,
+                safe_dirs=safe_dirs,
+                actor_genders=actor_genders,
+                number_dir=f"{metadata.number} ({label})",
+            )
+            if path_key(shifted.video.parent) == path_key(Path(media.path).parent):
+                paths = shifted
         conflicts = await place_subtitles(
             sources,
             video_source=source,
@@ -789,6 +806,57 @@ async def execute_file_operations(
     return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=org_result.error)
 
 
+async def _paths_avoiding_sibling(
+    repo: Repository,
+    media_file: MediaFile,
+    metadata: Metadata,
+    library: Library,
+    paths: ResolvedPaths,
+    ext: str,
+    file_info: FileInfo,
+    safe_dirs: Sequence[Path] | None,
+    actor_genders: dict[str, ActorGender],
+) -> ResolvedPaths:
+    """目标被同号兄弟条目的文件占用时, 把目标路径里番号那一段目录替换为「番号 (variant)」重算一次.
+
+    只在这一种撞名时改: 占用者是别的文件, 或重算后仍被占用, 都原样返回, 由整理照旧记 CONFLICT.
+    后缀见 ``folder_label``: variant 是年份就用它, 否则取发行年份, 两者都没有或年份已被同号别的条目占用时取 variant 序号;
+    都没有就无从区分. 文件名与 NFO 里的番号不变.
+    """
+    siblings = await repo.list_metadata_by_number(metadata.number)
+    label = folder_label(metadata, siblings) if len(siblings) > 1 else None
+    if label is None:
+        return paths
+    source = await existing_disk_path(Path(media_file.path))
+    if source is None:
+        return paths
+    dest = video_dest(paths.video.parent, paths.video.stem, source)
+    check = await target_state(source, dest)
+    if check.state is not TargetState.OCCUPIED or await is_rebuildable_pointer(source, dest):
+        return paths
+    occupant = await repo.get_media_file_by_path(str(dest))
+    if occupant is None or occupant.metadata_id is None or occupant.metadata_id == metadata.id:
+        return paths
+    holder = await repo.get_metadata(occupant.metadata_id)
+    if holder is None or holder.number.casefold() != metadata.number.casefold():
+        return paths
+    retried = resolve_paths(
+        library,
+        metadata,
+        ext=ext,
+        file_info=file_info,
+        source_path=Path(media_file.path),
+        safe_dirs=safe_dirs,
+        actor_genders=actor_genders,
+        number_dir=f"{metadata.number} ({label})",
+    )
+    again = await target_state(source, video_dest(retried.video.parent, retried.video.stem, source))
+    if again.state is TargetState.OCCUPIED or again.state is TargetState.UNKNOWN:
+        return paths
+    logger.info("organize target moved aside for sibling entry", number=metadata.number, dest=str(retried.video))
+    return retried
+
+
 async def apply_file_operations(
     repo: Repository,
     media_file_id: int | None,
@@ -840,6 +908,9 @@ async def apply_file_operations(
         source_path=Path(media_file.path),
         safe_dirs=safe_dirs,
         actor_genders=actor_genders,
+    )
+    paths = await _paths_avoiding_sibling(
+        repo, media_file, metadata, target_library, paths, ext, file_info, safe_dirs, actor_genders
     )
 
     async def _record_intent(source: Path, dest: Path) -> None:
