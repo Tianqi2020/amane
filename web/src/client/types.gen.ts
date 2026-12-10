@@ -3485,6 +3485,7 @@ export type HealthResponse = {
  */
 export type HotSettings = {
     scraping?: ScrapingConfig;
+    unmask?: UnmaskConfig;
     rating?: RatingConfig;
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
@@ -8072,6 +8073,18 @@ export type ScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    /**
+     * Skipped By Prefix
+     */
+    skipped_by_prefix?: Array<string>;
+    /**
+     * Fallback Sites
+     */
+    fallback_sites?: Array<string>;
+    /**
+     * Fallback Hits
+     */
+    fallback_hits?: Array<string>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -8081,6 +8094,10 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Translation Ran
+     */
+    translation_ran?: boolean;
     /**
      * Translation Failures
      */
@@ -9142,6 +9159,12 @@ export type SiteConfig = {
      */
     route_by_number?: boolean;
     /**
+     * Fallback Route
+     *
+     * 兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)
+     */
+    fallback_route?: boolean;
+    /**
      * Extra Number Prefixes
      *
      * 补充前缀, 并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号
@@ -9195,6 +9218,10 @@ export type SiteOutcomeRecord = {
      * Detail Truncated
      */
     detail_truncated?: boolean;
+    /**
+     * Fallback Route
+     */
+    fallback_route?: boolean;
 };
 
 /**
@@ -11048,6 +11075,38 @@ export type UndoReportItem = {
 };
 
 /**
+ * UnmaskConfig
+ *
+ * 刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``.
+ */
+export type UnmaskConfig = {
+    /**
+     * Enabled
+     *
+     * 刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上
+     */
+    enabled?: boolean;
+    /**
+     * Lexicon Auto
+     *
+     * 别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核
+     */
+    lexicon_auto?: boolean;
+    /**
+     * Maker Masks
+     *
+     * 也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)
+     */
+    maker_masks?: boolean;
+    /**
+     * Minor Words
+     *
+     * 涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码
+     */
+    minor_words?: boolean;
+};
+
+/**
  * UnresolvedSeriesItem
  *
  * 名下有影片、却未找到 DMM 系列 ID 的本地系列.
@@ -11419,6 +11478,16 @@ export type WorkerConfig = {
      * Shutdown Timeout
      */
     shutdown_timeout?: number;
+    /**
+     * Start Interval Exempt Types
+     */
+    start_interval_exempt_types?: Array<TaskType>;
+    /**
+     * Type Concurrency
+     */
+    type_concurrency?: {
+        [key in TaskType]?: number;
+    };
     /**
      * Held Types
      */

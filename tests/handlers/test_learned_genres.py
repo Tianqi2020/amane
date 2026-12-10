@@ -303,7 +303,7 @@ async def test_alias_of_builtin_code_gets_rule_mapping_row(repo: Repository) -> 
 
 def test_learned_genres_migration_up_and_down(tmp_path) -> None:  # type: ignore[no-untyped-def]
     cfg = alembic_config(tmp_path / "migrate.db")
-    command.upgrade(cfg, "c5e8a7d1b3f2")
+    command.upgrade(cfg, "88252ef6b046")
     url = cfg.get_main_option("sqlalchemy.url")
     assert url is not None
     engine = create_engine(url)
@@ -319,7 +319,7 @@ def test_learned_genres_migration_up_and_down(tmp_path) -> None:  # type: ignore
             "javlibrary",
             "",
         )
-    command.downgrade(cfg, "c5e8a7d1b3f2")
+    command.downgrade(cfg, "88252ef6b046")
     with engine.connect() as conn:
         assert "learned_genres" not in inspect(conn).get_table_names()
 

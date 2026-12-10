@@ -2,6 +2,7 @@
   "title": "设置",
   "tabs": {
     "scraping": "影片刮削",
+    "unmask": "打码还原",
     "rating": "综合评分",
     "media_server": "媒体服务器",
     "nfo": "NFO",
@@ -455,6 +456,10 @@
             "label": "按番号路由",
             "description": "只有番号前缀落在内置前缀表或下方补充前缀内才查该站; 关闭则每部片都查"
           },
+          "fallback_route": {
+            "label": "兜底放行",
+            "description": "其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该站 (结果须核对番号, 并记为待审)"
+          },
           "extra_number_prefixes": {
             "label": "补充前缀",
             "description": "并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号"
@@ -863,6 +868,97 @@
       "held_types": {
         "label": "挡住的任务类型",
         "description": "列在这里的任务类型不被认领（排队的留在队列里，已在运行的不受影响），即时生效。用于只放行一部分任务；也可在任务页放行",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        },
+        "$": {
+          "options": {
+            "scrape": "刮削",
+            "organize": "整理",
+            "refresh": "扫描",
+            "cleanup": "清理",
+            "upscale": "超分",
+            "r18_import": "R18 导入",
+            "actor_scrape": "演员资料",
+            "rescrape": "重新刮削",
+            "scan_invalid": "扫描失效",
+            "delete": "删除",
+            "semantic_index": "语义索引",
+            "semantic_benchmark": "语义基准",
+            "actor_push": "演员推送",
+            "test_mode_undo": "撤销测试模式",
+            "series_refresh": "系列刷新",
+            "discard": "弃置",
+            "discard_restore": "弃置恢复",
+            "facet_dedup": "分类去重",
+            "nfo_field_sync": "NFO 字段同步",
+            "poster_upscale": "补做海报超分",
+            "tag_translation_repair": "修复译名与标签",
+            "genre_canonicalize": "收敛标签",
+            "video_info_backfill": "补读视频信息",
+            "tag_translate_leftover": "翻译残留标签",
+            "nfo_tag_repair": "清理旧 NFO 标签"
+          }
+        }
+      },
+      "type_concurrency": {
+        "label": "按类型的并发上限",
+        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        }
+      },
+      "start_interval_exempt_types": {
+        "label": "不受启动间隔限制的任务类型",
+        "description": "列在这里的任务类型认领时不等「启动间隔」（默认为空，所有类型都要等）。例如选整理：整理几乎不联网，可连续认领，刮削仍按间隔、不会被整理推迟；仍受并发上限约束，即时生效",
         "options": {
           "scrape": "刮削",
           "organize": "整理",
@@ -1457,6 +1553,24 @@
             "tag": "标签"
           }
         }
+      }
+    },
+    "unmask": {
+      "enabled": {
+        "label": "还原被打码的字词",
+        "description": "刮削时把来源站打码 (和谐) 的字词还原, 如「痴●」还原成「痴漢」. 先用同一部片别的来源 (片商官网、javbus 等) 在同一位置的原文, 没有时按敏感词表 (只认 r18dev 全库标题里真出现过的打码样式); 拿不准的留到审核. 每处用了什么依据记在影片上"
+      },
+      "lexicon_auto": {
+        "label": "没有来源时按词表直接填",
+        "description": "别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留到审核"
+      },
+      "maker_masks": {
+        "label": "也还原片商自己的伏字",
+        "description": "片商自己打码的词 (チ○ポ、マ○コ 等, 片商官网同样打码) 也还原"
+      },
+      "minor_words": {
+        "label": "涉及未成年的词也直接还原",
+        "description": "中学生、JK、ロリ 等涉及未成年的词默认不自动还原, 一律留到审核、标题里保持打码 (这些词会进入整理后的文件夹名和 Emby). 打开后和其他词一样按依据还原"
       }
     }
   },

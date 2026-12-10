@@ -181,12 +181,21 @@ class ScrapeResult(BaseModel):
     failed_sites: list[str]
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
+    skipped_by_prefix: list[str] = Field(default_factory=list)
+    """按番号前缀路由判定「不查」的专属站, 不论之后有没有被兜底放行; 统计前缀表漏覆盖用."""
+    fallback_sites: list[str] = Field(default_factory=list)
+    """兜底放行而实际发了请求的专属站 (outcomes 里对应项 ``fallback_route`` 为真)."""
+    fallback_hits: list[str] = Field(default_factory=list)
+    """兜底放行且取到结果 (番号核对通过) 的专属站."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
+    """这次刮削是否跑了翻译 (有翻译器). 没跑 (翻译器未启用) 才写进载荷为 ``false``; 旧结果没有此键, 按「跑了」处理.
+    没跑翻译的刮削不算补译, 不会清掉同一影片之前的翻译失败标记."""
     translation_failures: list[TranslationFailure] = Field(default_factory=list, exclude_if=lambda v: not v)
     """``translation_failed`` 里每个字段的失败原因与次数 (连不上 / HTTP 状态 / 超时 ...); 无失败时不出现在载荷里.
     翻译没开启 (LLM 翻译关闭) 不算失败, 两者都为空."""
