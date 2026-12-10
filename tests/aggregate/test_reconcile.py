@@ -366,4 +366,4 @@ def test_order_rule_rejects_unorderable_fields(bad: MetadataField) -> None:
 
 
 def test_orderable_fields_match_reconcile_fields() -> None:
-    assert set(ORDERABLE_FIELDS) == set(RECONCILE_FIELDS) - {F.RELEASE}
+    assert set(ORDERABLE_FIELDS) == set(RECONCILE_FIELDS) - {F.RELEASE, F.ACTORS}
