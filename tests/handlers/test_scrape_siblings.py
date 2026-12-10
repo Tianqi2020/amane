@@ -265,3 +265,86 @@ async def test_missing_named_variant_fails_without_creating(repo: Repository, re
     assert not result.success and result.error is not None and "2009" in result.error
     assert site.queries == []
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
+
+
+async def _nfo_video(repo: Repository, tmp_path: Path, nfo_body: str, meta_id: int | None) -> int:
+    video = tmp_path / "lib" / "nfo" / f"{NUMBER}.mp4"
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"v")
+    video.with_suffix(".nfo").write_text(f"<movie>{nfo_body}</movie>", encoding="utf-8")
+    media = await repo.create_media_file(1, path=str(video), number=NUMBER, metadata_id=meta_id)
+    assert media.id is not None
+    return media.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nfo_without_year_falls_back_to_entry_release_year(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """实测 E: 旧 NFO 只有片商时年份取条目已有发行年份, 站点给另一部片 (2009) 就不写进主条目."""
+    main, _other = await _siblings(repo)
+    media_id = await _nfo_video(repo, tmp_path, "<title>标题</title><studio>S1</studio>", main.id)
+    site = FilmSite(2009, "2009 年的片")
+    result = await _handler(repo, resource_store, site).handle(_payload(media_id))
+    hint = site.queries[0].hint
+    assert hint is not None and hint.year == 2015 and hint.studio == "S1"
+    saved = await repo.get_metadata_by_number(NUMBER)
+    assert saved is not None and saved.title == "标题"  # 站点结果被丢, 改用旧 NFO
+    assert set(saved.raw) == {"local_nfo"}
+    assert result.success
+    assert (await repo.get_metadata_by_number(NUMBER, "2009")).title == "拆出的条目"  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_year_variant_beats_nfo_year(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+    """variant 是用户填的年份, 旧 NFO 年份不同时以 variant 为准."""
+    _main, other = await _siblings(repo)
+    media_id = await _nfo_video(repo, tmp_path, "<premiered>2012-01-01</premiered>", other.id)
+    site = FilmSite(2009, "2009 年的片")
+    await _handler(repo, resource_store, site).handle(_payload(media_id))
+    hint = site.queries[0].hint
+    assert hint is not None and hint.year == 2009
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("nfo", ["<studio>S1</studio>", "<actor><name>Yua Mikami</name></actor>"])
+async def test_no_year_and_no_cjk_actor_is_ambiguous(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, nfo: str
+) -> None:
+    """条目也没有年份, NFO 只有片商或只有罗马音演员: 区分不了, 不采用站点结果, 只用旧 NFO."""
+    await repo.upsert_metadata(NUMBER)
+    other = await repo.upsert_metadata(NUMBER, variant="2")
+    media_id = await _nfo_video(repo, tmp_path, f"<title>只有 NFO</title>{nfo}", other.id)
+    site = FilmSite(2015, "主条目那部片")
+    result = await _handler(repo, resource_store, site).handle(_payload(media_id))
+    assert site.queries == []
+    saved = await repo.get_metadata_by_number(NUMBER, "2")
+    assert result.success and saved is not None and saved.title == "只有 NFO"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_ambiguous_scrape_keeps_existing_identity_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """区分不了时没有核对任何站点: 文件已有的站级身份待审不能被当作「没被查询」清掉."""
+    from amane.db.models import IdentityReviewStatus, IdentityVerdict
+    from amane.handlers.identity import _SOURCE_CONFLICT
+
+    await repo.upsert_metadata(NUMBER)
+    other = await repo.upsert_metadata(NUMBER, variant="2")
+    assert other.id is not None
+    media_id = await _nfo_video(repo, tmp_path, "<title>只有 NFO</title>", other.id)
+    await repo.hold_identity(
+        media_id,
+        other.id,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="网上来源之间认成了不同的片, 没有足够把握判断哪边对",
+        file_duration=None,
+        difference_reasons=[_SOURCE_CONFLICT],
+        differences=[{"site": "javdb", "field": "title"}],
+    )
+    result = await _handler(repo, resource_store, FilmSite(2015, "主条目那部片")).handle(_payload(media_id))
+    assert result.success
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING

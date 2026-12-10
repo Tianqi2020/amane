@@ -32,6 +32,7 @@ from ..aggregate.reconcile import (
 from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
+from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -487,7 +488,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
-        if payload.media_file_id is not None:
+        if payload.media_file_id is not None and not ambiguous:
+            # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             await update_identity(
                 self._repo,
                 payload.media_file_id,
@@ -628,7 +630,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             variant=variant,
             hint_year=hint.year if hint is not None else None,
         )
-        return _Identified(variant, hint, hint is None)
+        return _Identified(variant, hint, hint is None or not can_distinguish(hint))
 
     async def _legacy_summary(self, file: MediaFile) -> NfoSummary | None:
         library = await self._repo.get_library(file.library_id)
@@ -636,10 +638,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _build_hint(summary: NfoSummary | None, chosen: Metadata | None, variant: str) -> SearchHint | None:
-        if summary is not None:
+        """年份依次取: variant 是四位年份时的 variant (用户分别录入时填的), 旧 NFO 的年份, 条目已有的发行年份;
+        片商 / 发行商 / 演员 / 标题只取旧 NFO 的, 没有旧 NFO 时取条目自己已有的值."""
+        year: int | None = int(variant) if variant.isdigit() and len(variant) == 4 else None
+        if year is None and summary is not None:
             year = summary.year
-            if year is None and variant.isdigit() and len(variant) == 4:
-                year = int(variant)
+        if year is None and chosen is not None:
+            year = year_of(chosen.release)
+        if summary is not None:
             hint = SearchHint(
                 year=year,
                 studio=summary.studio,
@@ -648,7 +654,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 title=summary.title,
             )
         elif chosen is not None:
-            year = year_of(chosen.release) or (int(variant) if variant.isdigit() and len(variant) == 4 else None)
             hint = SearchHint(
                 year=year,
                 studio=chosen.studio,
@@ -656,10 +661,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 actors=tuple(chosen.actors),
                 title=chosen.title,
             )
-        elif variant.isdigit() and len(variant) == 4:
-            hint = SearchHint(year=int(variant))
         else:
-            return None
+            hint = SearchHint(year=year)
         return None if hint.is_empty else hint
 
     async def _fallback_local_nfo(
