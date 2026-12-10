@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from ..handlers.review_retry import ReviewRetryService
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
+    from ..llm.local_service import LocalServiceManager
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -334,6 +335,8 @@ class AppRuntime:
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    llm_service: LocalServiceManager | None = None
+    """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由接口层创建."""
     resume_pending: bool = False
