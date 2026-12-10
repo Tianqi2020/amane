@@ -1148,7 +1148,9 @@ class UnmaskRecord(SQLModel, table=True):
 
 class CostarStatus(StrEnum):
     ADOPTED = "adopted"
-    """至少两个独立来源 (站点组) 列了, 已补进名单."""
+    """至少两个独立来源 (站点组) 列了 (或用户采纳了), 已补进名单."""
+    SOURCE_GONE = "source_gone"
+    """用户采纳了, 但最近一次刮削各来源里都找不到他, 没补进名单 (来源又列他时自动回到 ``ADOPTED``)."""
     PENDING = "pending"
     """没补进名单, 等人看: 只有一个独立来源列了, 或名字在演员库里对应多个实体."""
     REVOKED = "revoked"

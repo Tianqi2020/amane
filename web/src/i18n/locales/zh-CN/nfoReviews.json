@@ -306,7 +306,8 @@
     "status": {
       "pending": "待审",
       "adopted": "已补入",
-      "revoked": "已驳回"
+      "revoked": "已驳回",
+      "sourceGone": "采纳后来源已无"
     },
     "columns": {
       "name": "共演",
@@ -317,7 +318,8 @@
       "single_source": "只有一个独立来源",
       "identity_ambiguous": "名字对应多个人",
       "identity_suspect": "身份核对未通过",
-      "approved": "已采纳"
+      "approved": "已采纳",
+      "identity_confirmed": "演员页作品列表里有本片"
     },
     "actions": {
       "adopt": "采纳",
