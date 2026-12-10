@@ -347,3 +347,21 @@ class TestSameCastList:
     def test_a_shared_name_does_not_make_two_people(self):
         """别名撞名: 名单里只有那个共用的名字, 不能算两个人."""
         assert not listed_apart([frozenset({"共用"})], {"甲", "共用"}, {"乙", "共用"})
+
+
+class TestBlindSites:
+    """性别未知时放行的站: 没有作品佐证整条不用 (只在 raw 留快照待审), 作品核对通过的给出女性证据."""
+
+    def test_no_evidence_is_unchecked_and_kept_only_in_raw(self):
+        results = {"minnano": ActorMetadata(name="真希瀬るな", birthday="1993-11-11", image_urls=["https://i/a.jpg"])}
+        resolution = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER, blind_sites={"minnano"})
+        assert resolution.status["minnano"] is SiteStatus.UNCHECKED and resolution.female_evidence is None
+        out = _merge(results, resolution)
+        assert out.birthday is None and out.image_urls == []
+        assert out.raw["minnano"]["identity_unchecked"] is True
+
+    def test_confirmed_site_gives_female_evidence(self):
+        results = {"minnano": ActorMetadata(name="つぼみ", birthday="1987-12-25", film_numbers=["AAA-001"])}
+        resolution = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER, blind_sites={"minnano"})
+        assert resolution.status["minnano"] is SiteStatus.ACCEPTED and resolution.female_evidence == "minnano"
+        assert _merge(results, resolution).birthday == "1987-12-25"
