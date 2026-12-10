@@ -1,0 +1,124 @@
+"""``import_untouched``: 手动标记、导入自己做的改写 (标签收敛、打码还原) 不算手改、真手改仍保持锁定."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import NfoConfig
+from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.repo_types import MANUAL_FIELD_SOURCE, WriteMode
+from amane.enums import Language, MetadataField
+from amane.handlers.legacy_nfo import UntouchedContext, import_untouched
+from amane.handlers.untouched_context import build_untouched_context, plan_lock_release
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+F = MetadataField
+NFO = "local_nfo"
+
+
+def _row(field: MetadataField, nfo: object, online: object, choice: NfoReviewChoice | None = None) -> NfoFieldReview:
+    status = NfoReviewStatus.PENDING if choice is None else NfoReviewStatus.LLM
+    return NfoFieldReview(metadata_id=1, field=field, status=status, choice=choice, nfo_value=nfo, online_value=online)
+
+
+NFO_TAGS = ["単体作品", "巨乳", "中出し"]
+STORED_TAGS = ["巨乳", "中出"]
+
+
+def test_tag_rewrite_by_import_is_not_a_hand_edit() -> None:
+    meta = Metadata(number="A-1", tags=STORED_TAGS, field_sources={"tags": NFO})
+    row = _row(F.TAGS, NFO_TAGS, ["巨乳"])
+    assert import_untouched(meta, row) is False  # 不认收敛: 当作动过 (旧行为)
+    canon = frozenset(STORED_TAGS)
+    ctx = UntouchedContext(tag_sets={tuple(NFO_TAGS): canon, tuple(STORED_TAGS): canon})
+    assert import_untouched(meta, row, ctx) is True
+    # 用户在收敛结果之外另加了标签: 集合不同, 动过.
+    edited = Metadata(number="A-1", tags=[*STORED_TAGS, "自加"], field_sources={"tags": NFO})
+    ctx_edited = UntouchedContext(tag_sets={**ctx.tag_sets, tuple(edited.tags): frozenset(edited.tags)})
+    assert import_untouched(edited, row, ctx_edited) is False
+
+
+def test_masked_word_restoration_is_not_a_hand_edit() -> None:
+    row = _row(F.TITLE, "強制魔に襲われた", "別の書き方", NfoReviewChoice.NFO)
+    meta = Metadata(number="A-1", title="強姦魔に襲われた", field_sources={"title": NFO})
+    assert import_untouched(meta, row) is False
+    ctx = UntouchedContext(restored={F.TITLE: ("強制魔に襲われた", "強姦魔に襲われた")})
+    assert import_untouched(meta, row, ctx) is True
+    # 还原记录对不上现在的值 (用户另改了): 动过.
+    other = Metadata(number="A-1", title="手改的标题", field_sources={"title": NFO})
+    assert import_untouched(other, row, ctx) is False
+
+
+def test_manual_marker_always_means_touched() -> None:
+    row = _row(F.TITLE, "标题", "别的", NfoReviewChoice.NFO)
+    meta = Metadata(number="A-1", title="标题", field_sources={"title": MANUAL_FIELD_SOURCE})
+    assert import_untouched(meta, row) is False
+    assert import_untouched(Metadata(number="A-1", title="标题", field_sources={"title": NFO}), row) is True
+
+
+def test_legacy_data_without_marker_compares_normalized_values() -> None:
+    row = _row(F.STUDIO, "ＳＯＤ　クリエイト", "SOD", NfoReviewChoice.NFO)
+    assert import_untouched(Metadata(number="A-1", studio="SODクリエイト", field_sources={"studio": NFO}), row) is True
+    assert import_untouched(Metadata(number="A-1", studio="用户改的", field_sources={"studio": NFO}), row) is False
+
+
+@pytest.mark.asyncio
+async def test_manual_write_records_marker_and_auto_write_replaces_it(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("ABC-123", title="旧", field_sources={"title": NFO})
+    assert meta.id is not None
+    edited = await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="手改")
+    assert edited is not None and edited.field_sources["title"] == MANUAL_FIELD_SOURCE
+    # 手动写入的字段自动写入碰不到 (已锁), 标记保留.
+    again = await repo.upsert_metadata("ABC-123", title="自动", field_sources={"title": "dmm"})
+    assert again.title == "手改" and again.field_sources["title"] == MANUAL_FIELD_SOURCE
+    # 解锁后自动写入取回来源.
+    await repo.set_metadata_locks(meta.id, set())
+    final = await repo.upsert_metadata("ABC-123", title="自动", field_sources={"title": "dmm"})
+    assert final.title == "自动" and final.field_sources["title"] == "dmm"
+
+
+@pytest.mark.asyncio
+async def test_upsert_does_not_release_a_lock_changed_since_planning(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("ABC-123", title="导入值", field_sources={"title": NFO})
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, {F.TITLE})
+    plan = {F.TITLE: ("导入值", NFO)}
+    # 规划之后用户手改了值.
+    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="手改")
+
+    after = await repo.upsert_metadata("ABC-123", title="规则值", release_locks=plan)
+
+    assert after.title == "手改" and "title" in after.locked_fields
+
+
+@pytest.mark.asyncio
+async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -> None:
+    """用真实的标签收敛管线: 库里存收敛后的写法, 判定行存旧 NFO 原写法, 规划解锁时认作同一份."""
+    from amane.handlers.genre_canon import GenreCanonService
+
+    rules = [NfoConfig().tags]
+    stored = (await GenreCanonService(repo, Language.ZH_CN, rules, record_unknown=False).canonicalize(NFO_TAGS)).tags
+    meta = await repo.upsert_metadata("ABC-123", tags=stored, field_sources={"tags": NFO})
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, {F.TAGS})
+    review = _row(F.TAGS, NFO_TAGS, ["巨乳"])
+    review.metadata_id = meta.id
+    meta = await repo.get_metadata(meta.id)
+    assert meta is not None
+
+    ctx = await build_untouched_context(repo, meta, [review], rules, Language.ZH_CN)
+    released, kept = plan_lock_release(meta, [review], {F.TAGS}, ctx)
+
+    assert set(released) == {F.TAGS} and not kept
+
+    # 用户在收敛结果上手改: 不解锁.
+    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, tags=[*stored, "自加标签"])
+    edited = await repo.get_metadata(meta.id)
+    assert edited is not None
+    ctx2 = await build_untouched_context(repo, edited, [review], rules, Language.ZH_CN)
+    released2, kept2 = plan_lock_release(edited, [review], {F.TAGS}, ctx2)
+    assert not released2 and kept2 == {F.TAGS}

@@ -16,10 +16,11 @@ from ..aggregate.reconcile import (
     Verdict,
     majority_site,
     majority_value,
+    norm_text,
 )
 from ..crawlers.models import FilmActor
 from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
-from ..db.repo_types import MetadataFields
+from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
@@ -120,30 +121,78 @@ def clean_chosen_tags(
     return value
 
 
-_FIELD_COLUMN = {"extrafanart": "extrafanart_urls", "score": "scores"}
+FIELD_COLUMN = {"extrafanart": "extrafanart_urls", "score": "scores"}
 """锁字段名与 ``Metadata`` 列名不同的两个; 其余同名."""
 
 
-def import_untouched(meta: Metadata, review: NfoFieldReview) -> bool:
+@dataclass(frozen=True)
+class UntouchedContext:
+    """``import_untouched`` 比值时要按导入流程口径看的两样东西 (由 ``handlers/untouched_context.py`` 取库后备好)."""
+
+    tag_sets: Mapping[tuple[str, ...], frozenset[str]] = field(default_factory=dict)
+    """标签列表 -> 经标签收敛 (类别映射、清洗) 后的集合: 导入会把旧 NFO 的标签改写成类别显示名, 库里与判定行存的写法不同."""
+    restored: Mapping[MetadataField, tuple[str, str]] = field(default_factory=dict)
+    """字段 -> 当前打码还原记录的 (还原前, 还原后): 库里的标题 / 简介可能是还原后的写法."""
+
+
+def _norm_items(value: object) -> frozenset[str]:
+    if isinstance(value, list):
+        return frozenset(norm_text(str(item)) for item in value)
+    return frozenset({norm_text(value)}) if isinstance(value, str) else frozenset()
+
+
+def _same_value(name: MetadataField, current: object, expected: object, ctx: UntouchedContext | None) -> bool:
+    """库里的值是不是导入按 ``expected`` 写下的 (允许导入流程自己做的改写; 拿不准算不同).
+
+    字符串与列表按归一后的内容比 (全半角、大小写、标点、列表顺序不算不同); 标签再按收敛后的集合比;
+    标题 / 简介再认打码还原记录里的还原结果.
+    """
+    if current == expected:
+        return True
+    if isinstance(current, list) and isinstance(expected, list):
+        if name is MetadataField.TAGS and ctx is not None:
+            canon = ctx.tag_sets
+            if canon.get(tuple(current), frozenset(current)) == canon.get(tuple(expected), frozenset(expected)):
+                return True
+        return _norm_items(current) == _norm_items(expected)
+    if isinstance(current, str) and isinstance(expected, str):
+        if norm_text(current) == norm_text(expected):
+            return True
+        record = ctx.restored.get(name) if ctx is not None else None
+        return (
+            record is not None
+            and norm_text(record[0]) == norm_text(expected)
+            and norm_text(record[1]) == norm_text(current)
+        )
+    return False
+
+
+def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedContext | None = None) -> bool:
     """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过): 此时该字段的锁来自导入, 重新导入前可以解开.
 
-    人工写入不记 ``field_sources``, 无法直接认出; 改用「值仍等于导入写入的值」判定:
+    手动写入会在 ``field_sources`` 里记 ``MANUAL_FIELD_SOURCE``, 见到一律为假. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
+    (``_same_value``, 认导入自己做的标签收敛与打码还原):
     沿用旧 NFO (待审 / 选 NFO) 要求来源仍是旧 NFO 且值等于 ``nfo_value``; 选网上的值要求值等于 ``online_value``;
     取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
     """
     field = str(review.field)
-    current = getattr(meta, _FIELD_COLUMN.get(field, field), None)
-    from_nfo = (meta.field_sources or {}).get(field) == NFO_SOURCE
+    sources = meta.field_sources or {}
+    if sources.get(field) == MANUAL_FIELD_SOURCE:
+        return False
+    current = getattr(meta, FIELD_COLUMN.get(field, field), None)
+    from_nfo = sources.get(field) == NFO_SOURCE
     match review.choice:
         case NfoReviewChoice.ONLINE:
-            return current == review.online_value
+            return _same_value(review.field, current, review.online_value, ctx)
         case NfoReviewChoice.UNION:
             nfo, online = review.nfo_value, review.online_value
             if not (isinstance(nfo, list) and isinstance(online, list)):
                 return False
-            return from_nfo and current == chosen_value(NfoReviewChoice.UNION, nfo, online)
+            return from_nfo and _same_value(
+                review.field, current, chosen_value(NfoReviewChoice.UNION, nfo, online), ctx
+            )
         case NfoReviewChoice.NFO | None:
-            return from_nfo and current == review.nfo_value
+            return from_nfo and _same_value(review.field, current, review.nfo_value, ctx)
         case NfoReviewChoice.CUSTOM:
             # 只认大模型选「多数站的值」留下的行: 值等于用证据重算的多数站值, 来源仍是给出它的站点. 人工另填的 (MANUAL) 不算.
             if review.status is not NfoReviewStatus.LLM or review.nfo_value is None or review.online_value is None:
@@ -151,7 +200,7 @@ def import_untouched(meta: Metadata, review: NfoFieldReview) -> bool:
             majority = majority_value(review.field, review.nfo_value, review.online_value, review.evidence)
             if majority is None:
                 return False
-            return current == majority and (meta.field_sources or {}).get(field) == majority_site(
+            return _same_value(review.field, current, majority, ctx) and sources.get(field) == majority_site(
                 review.evidence, majority
             )
         case _:

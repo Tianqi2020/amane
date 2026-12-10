@@ -315,6 +315,37 @@ async def test_rescrape_under_new_rules_releases_locks_from_old_import(
 
 
 @pytest.mark.asyncio
+async def test_rescrape_releases_tag_lock_although_import_rewrote_the_tags(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """导入把旧 NFO 的标签收敛成类别显示名, 库里与判定行存的写法不同: 这不是手改, 新规则重刮照样解锁."""
+    nfo = NFO.replace("<studio>", "<genre>単体作品</genre><genre>巨乳</genre><genre>中出し</genre><studio>")
+    online = {**_ONLINE, "tags": ["美少女", "巨乳"]}
+    media_id = await _media(repo, tmp_path, nfo)
+    old = _handler(
+        repo,
+        resource_store,
+        {DMM: _Crawler(**online)},
+        adjudicator=_Adjudicator(),
+        routes=[DMM, NFO_SITE],
+        order_fields=[],
+    )
+    await old.handle(_payload(media_id))
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and "tags" in meta.locked_fields and meta.field_sources["tags"] == NFO_SITE
+
+    new = _handler(repo, resource_store, {DMM: _Crawler(**online)}, adjudicator=_Adjudicator(), routes=[DMM, NFO_SITE])
+    await new.handle(_payload(media_id))
+
+    after = await repo.get_metadata_by_number("ABC-123")
+    assert after is not None and after.id is not None
+    assert "tags" not in after.locked_fields and after.field_sources["tags"] == DMM
+    rows, _ = await repo.list_nfo_reviews(metadata_id=after.id)
+    tags_row = next(r.review for r in rows if r.review.field is F.TAGS)
+    assert tags_row.reason.startswith("规则:") and tags_row.choice is NfoReviewChoice.ONLINE
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("touch", ["hand_edit", "manual_row"])
 async def test_rescrape_under_new_rules_keeps_user_touched_fields(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, touch: str
@@ -380,7 +411,7 @@ async def test_upsert_releases_locks_in_the_same_write(repo: Repository) -> None
     await repo.set_metadata_locks(meta.id, {F.TITLE})
 
     kept = await repo.upsert_metadata("ABC-123", title="新")
-    released = await repo.upsert_metadata("ABC-123", title="新", release_locks=[F.TITLE])
+    released = await repo.upsert_metadata("ABC-123", title="新", release_locks={F.TITLE: ("旧", None)})
 
     assert kept.title == "旧" and "title" in kept.locked_fields
     assert released.title == "新" and "title" not in released.locked_fields
