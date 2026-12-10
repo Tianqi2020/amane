@@ -22287,6 +22287,7 @@ export const TranslationFailureKindSchema = {
         'timeout',
         'http_error',
         'invalid_output',
+        'names_altered',
         'other'
     ],
     title: 'TranslationFailureKind'

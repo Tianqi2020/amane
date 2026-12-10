@@ -271,6 +271,7 @@
         "timeout": "请求超时",
         "http_error": "翻译服务返回错误",
         "invalid_output": "模型输出不可用 (空、与原文相同或仍是原文语言)",
+        "names_altered": "译文改动了人名或专名 (重试一次仍不合格)",
         "other": "未知错误"
       },
       "sourceSite": "来源 {{site}}",
