@@ -44,11 +44,13 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
+import { BatchDiscardActions } from "@/components/metadata/batch-discard";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
 import { MergeNotice } from "@/components/media/merge-notice";
 import { useFavoritePending } from "@/hooks/use-favorite-pending";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useIdSelection } from "@/hooks/use-id-selection";
+import { useSeenItems } from "@/hooks/use-seen-items";
 import { useResizableColumns } from "@/hooks/use-resizable-columns";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
@@ -357,6 +359,11 @@ export function MetaTable({
   const { selected, selectedIds, toggleOne, toggleAll, isAllSelected, clear } = useIdSelection(
     `${selectionScope}:${limit}`,
   );
+  const seenItems = useSeenItems(items);
+  const selectedItems = selectedIds.flatMap((id) => {
+    const found = seenItems.get(id);
+    return found ? [found] : [];
+  });
   // 合并需要最新的已选集, 但用 state 做依赖会让行内回调每次渲染都换新, 击穿行的 memo.
   const selectedIdsRef = useLatestRef(selectedIds);
   const [tagModalOpen, setTagModalOpen] = useState(false);
@@ -661,6 +668,7 @@ export function MetaTable({
             >
               {t("actions.batchDelete")}
             </Button>
+            <BatchDiscardActions items={selectedItems} onSubmitted={clear} />
           </SelectionBar>
         }
       >

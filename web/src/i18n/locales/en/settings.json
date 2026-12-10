@@ -1568,6 +1568,10 @@
         "label": "Also restore makers' own masks",
         "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
       },
+      "tags": {
+        "label": "Restore deleted sensitive genres",
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
+      },
       "minor_words": {
         "label": "Also restore words about minors",
         "description": "Words about minors (中学生, JK, ロリ, ...) are not restored automatically by default: they always go to review and stay masked in the title (these words end up in organized folder names and Emby). When on they are restored like any other word"
