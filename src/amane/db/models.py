@@ -966,6 +966,8 @@ class UnmaskRecord(SQLModel, table=True):
     spans: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     pending: int = Field(default=0, index=True)
     """待审处数."""
+    lexicon_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """判定时用的词表版本 (词表文件摘要); 词表改了据此找出按旧词表算的记录重算."""
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
