@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _f
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from structlog.contextvars import bind_contextvars
 
@@ -60,6 +60,7 @@ from .identity import (
     exclusions_by_key,
     judge_new_sites,
     judge_sites,
+    protected_first_site,
 )
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 from .rescue import (
@@ -88,6 +89,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
+from .stale import REASON_AMBIGUOUS, REASON_CLUE_MISMATCH, is_failure_reason, stale_reason
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -199,6 +201,43 @@ def compile_priority(
     return defaultdict(lambda: list(route_list), overrides)
 
 
+def anchor_priority(
+    prefer: Mapping[MetadataField, Sequence[SourceName]],
+    preferred_sites: Sequence[SourceName],
+    preferred_fields: Collection[MetadataField],
+) -> dict[MetadataField, list[SourceName]]:
+    """``prefer`` 的副本, 其中 ``preferred_fields`` 各字段的优先站点前置 ``preferred_sites`` (首选来源排在全局 field_priority 之前).
+
+    结果仍交给 ``compile_priority`` 编译: 与 route 求交、黑名单剔除与去重都在那里完成.
+    """
+    out = {field: list(sites) for field, sites in prefer.items()}
+    if preferred_sites:
+        for field in preferred_fields:
+            out[field] = [*preferred_sites, *out.get(field, [])]
+    return out
+
+
+@runtime_checkable
+class RoutedCrawler(Protocol):
+    """按番号路由的来源: ``accepts`` 返回 ``False`` 的番号引擎不请求它 (没有该方法的来源 / 插件一律参与)."""
+
+    def accepts(self, query: SearchQuery) -> bool: ...
+
+
+@runtime_checkable
+class PrefixRoutedCrawler(Protocol):
+    """按番号前缀路由的片商专属站: 被前缀跳过且所有其它来源都没有可用结果时, 引擎对它们做一次兜底放行."""
+
+    def routes_by_prefix(self) -> bool: ...
+
+
+@runtime_checkable
+class FallbackCrawler(Protocol):
+    """兜底放行时可以按设置关闭的来源 (站点设置 ``fallback_route``)."""
+
+    def fallback_enabled(self) -> bool: ...
+
+
 class CrawlerLike(Protocol):
     # 可选: 来源提供 ``accepts(query) -> bool`` 时, 引擎对返回 ``False`` 的番号跳过它 (片商专属站按番号前缀路由);
     # 没有该方法的来源 (插件等) 一律参与.
@@ -259,6 +298,8 @@ async def aggregate(
             raw={},
             log="",
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
+            clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
+            stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -300,6 +341,8 @@ async def aggregate(
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
+        clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
+        stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -401,6 +444,10 @@ class ExecutionState:
     disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
+    stale_fallback: set[SourceKey] = _f(default_factory=set)
+    """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
+    clue_mismatch: set[SourceKey] = _f(default_factory=set)
+    """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
     skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
     """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
     fallback_sites: list[SourceKey] = _f(default_factory=list)
@@ -486,7 +533,7 @@ async def execute_graph(
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
-    _check_identity(graph, state, first)
+    _check_identity(graph, state, first, crawlers)
     rules = await _load_rules(load_rules, graph, state, queried)
     await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
@@ -498,7 +545,7 @@ async def execute_graph(
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
         _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
-        if _check_identity(graph, state, second):
+        if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
@@ -592,8 +639,8 @@ def _fallback_candidates(
         return []
     nodes: list[FetchNode] = []
     for node in state.skipped_by_prefix:
-        enabled = getattr(crawlers.get(node.site), "fallback_enabled", None)
-        if enabled is None or enabled():
+        crawler = crawlers.get(node.site)
+        if not isinstance(crawler, FallbackCrawler) or crawler.fallback_enabled():
             nodes.append(node)
     return nodes
 
@@ -645,7 +692,7 @@ async def _fallback_round(
         partial = copy.deepcopy(state.result) if index else None
         await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
         _discard_mismatched(state, group, query)
-        _check_identity(graph, state, group)
+        _check_identity(graph, state, group, crawlers)
     for node in nodes:
         current().note_fallback_route(node.cache_key)
     state.fallback_hits = [node.cache_key for node in nodes if state.fetched.get(node.cache_key) is not None]
@@ -701,7 +748,13 @@ def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode], n
         )
 
 
-def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
+def _prefix_routed(crawler: object) -> bool:
+    return isinstance(crawler, PrefixRoutedCrawler) and crawler.routes_by_prefix()
+
+
+def _check_identity(
+    graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
+) -> bool:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
     views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
     if not views:
@@ -718,10 +771,10 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
         found, disputed = judge_new_sites(views, main_views, state.first_site)
     else:
-        judgement = judge_sites(views)
+        judgement = judge_sites(views, protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site))))
         state.main_sites = judgement.main
         state.identity_frozen = not judgement.settled
-        state.first_site = views[0].site
+        state.first_site = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
         state.deferred = dict(judgement.deferred)
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
@@ -828,13 +881,11 @@ def _drop_unrouted(
     kept: list[FetchNode] = []
     for node in nodes:
         crawler = crawlers.get(node.site)
-        accepts = getattr(crawler, "accepts", None)
-        if accepts is None or node.cache_key in snapshots or accepts(routed_query):
+        if not isinstance(crawler, RoutedCrawler) or node.cache_key in snapshots or crawler.accepts(routed_query):
             kept.append(node)
             continue
         state.fetched[node.cache_key] = None
-        by_prefix = getattr(crawler, "routes_by_prefix", None)
-        if by_prefix is not None and by_prefix():
+        if _prefix_routed(crawler):
             state.skipped_by_prefix.append(node)
         current().debug("source skipped by number routing", site=node.site, number=query.number)
     return kept
@@ -854,7 +905,20 @@ async def _fetch_phase(
         nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
     if not nodes:
         return
-    results = await asyncio.gather(*(_fetch_one(node, query, crawlers, snapshots, partial_result) for node in nodes))
+    results = await asyncio.gather(
+        *(
+            _fetch_one(
+                node,
+                query,
+                crawlers,
+                snapshots,
+                partial_result,
+                clue_mismatch=state.clue_mismatch,
+                stale_fallback=state.stale_fallback,
+            )
+            for node in nodes
+        )
+    )
     for node, data in results:
         cache_key = node.cache_key
         state.fetched[cache_key] = data
@@ -1017,12 +1081,12 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 value = getattr(data, field, None)
                 if not value:
                     continue
-                if _acceptable_text(field, value, graph.field_language, strict=True):
+                if acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
                     if field == MetadataField.ACTORS:
                         _resolve_actors(graph, state)
                     break
-                if fallback is None and _acceptable_text(field, value, graph.field_language, strict=False):
+                if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
                 continue
             resolved = resolve_field_value(field, data, applicable)
@@ -1068,7 +1132,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
 
 
-def _acceptable_text(
+def acceptable_text(
     field: MetadataField, value: object, field_language: Mapping[MetadataField, Language], *, strict: bool
 ) -> bool:
     """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名.
@@ -1097,6 +1161,16 @@ def _resolve_lang(
 
 def _cache_key(site: str, lang: Language | None) -> SourceKey:
     return f"{site}:{lang}" if lang else site
+
+
+def field_source_key(
+    site: str,
+    field: MetadataField,
+    field_language: FieldLanguage,
+    multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
+) -> SourceKey:
+    """字段取值时 ``site`` 对应的快照键 (``raw`` 与 ``field_sources`` 的键): 多语言站带该字段目标语言的后缀."""
+    return _cache_key(site, _resolve_lang(site, field, field_language, multi_lang_sites=multi_lang_sites))
 
 
 @dataclass
@@ -1383,6 +1457,8 @@ async def _fetch_one(
     db_cache: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
     failures: dict[SourceKey, FailureReason] | None = None,
+    clue_mismatch: set[SourceKey] | None = None,
+    stale_fallback: set[SourceKey] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
     """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
@@ -1402,18 +1478,40 @@ async def _fetch_one(
                 cached = db_cache[key_candidate]
                 break
 
+    # 带 _stale 的旧快照 (aggregate/stale.py): 同号分不清 / 线索对不上留下的可能属于另一部片, 不当缓存复用, 重新请求;
+    # 因失败留下的是最后一次取到的数据, 缓存模式也先重新请求一次, 请求不到才退回用它 (保留标记, 记入 stale_fallback).
+    retry_first = False
     if cached:
+        stale = stale_reason(cached)
+        if stale in (REASON_AMBIGUOUS, REASON_CLUE_MISMATCH):
+            cached = None
+        elif stale is not None and is_failure_reason(stale):
+            retry_first = True
+
+    def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:
         try:
-            meta = MediaMetadata(**cached)
-            current().note_cache_hit(node.cache_key)
-            if _contradicts_hint(site, meta, query):
-                return node, None
-            return node, _normalize_source_text(meta)
+            meta = MediaMetadata(**cached or {})
         except TypeError:
             current().warning("reuse snapshot failed, refetch", site=site, lang=lang)
+            return None
+        # 线索判定先于缓存命中记账: 对不上的快照不算命中 (库里按线索对不上标旧, 不是原样保留).
+        if _contradicts_hint(site, meta, query):
+            if clue_mismatch is not None:
+                clue_mismatch.add(node.cache_key)
+            return node, None
+        if hit:
+            current().note_cache_hit(node.cache_key)
+        elif stale_fallback is not None:
+            stale_fallback.add(node.cache_key)
+        return node, _normalize_source_text(meta)
+
+    if cached and not retry_first and (reused := _use_cached(hit=True)) is not None:
+        return reused
 
     crawler = crawlers.get(site)
     if crawler is None:
+        if retry_first and (reused := _use_cached(hit=False)) is not None:
+            return reused
         return node, None
 
     async def _fetch() -> MediaMetadata | None:
@@ -1425,11 +1523,19 @@ async def _fetch_one(
             raise
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
         if found is not None and _contradicts_hint(site, found, query):
+            if clue_mismatch is not None:
+                clue_mismatch.add(node.cache_key)
             return None
         return found
 
     fetched = await invoke_source(node.cache_key, _fetch)
     if fetched is None:
+        if (
+            retry_first
+            and node.cache_key not in (clue_mismatch or ())
+            and (reused := _use_cached(hit=False)) is not None
+        ):
+            return reused
         return node, None
     return node, _normalize_source_text(fetched)
 
@@ -1598,7 +1704,16 @@ async def _collect_rescue(
         # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
         with bind_queue_clock(clocks[node.cache_key]):
             tasks[node.cache_key] = asyncio.create_task(
-                _fetch_one(node, query, crawlers, snapshots, partial, failures=failures)
+                _fetch_one(
+                    node,
+                    query,
+                    crawlers,
+                    snapshots,
+                    partial,
+                    failures=failures,
+                    clue_mismatch=state.clue_mismatch,
+                    stale_fallback=state.stale_fallback,
+                )
             )
     timed_out: list[SourceKey] = []
     try:

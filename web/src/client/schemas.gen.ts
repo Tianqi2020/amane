@@ -1048,6 +1048,13 @@ export const ActorScrapeResultSchema = {
             type: 'array',
             title: 'Failed Sites'
         },
+        stale_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Stale Sites'
+        },
         image_count: {
             type: 'integer',
             title: 'Image Count'
@@ -6912,9 +6919,6 @@ export const HotSettingsSchema = {
                         'javbus'
                     ],
                     censored: [
-                        'dmm',
-                        'javdb',
-                        'javbus',
                         'official',
                         'faleno',
                         'dahlia',
@@ -6923,7 +6927,15 @@ export const HotSettingsSchema = {
                         'nagae',
                         'waap',
                         'mousouzoku',
-                        'aurora'
+                        'aurora',
+                        'giga',
+                        'prestige',
+                        'dmm',
+                        'mgstage',
+                        'r18dev',
+                        'javlibrary',
+                        'javbus',
+                        'javdb'
                     ],
                     chinese: [
                         'iqqtv',
@@ -6932,9 +6944,9 @@ export const HotSettingsSchema = {
                         'freejavbt'
                     ],
                     fc2: [
-                        'javdb',
-                        'fc2ppvdb',
                         'fc2',
+                        'fc2ppvdb',
+                        'javdb',
                         'freejavbt',
                         'airav'
                     ],
@@ -6944,10 +6956,6 @@ export const HotSettingsSchema = {
                         'javdb'
                     ],
                     uncensored: [
-                        'javdb',
-                        'javbus',
-                        'avsox',
-                        'freejavbt',
                         '1pondo',
                         'caribbeancom',
                         '10musume',
@@ -6956,7 +6964,11 @@ export const HotSettingsSchema = {
                         'h4610',
                         'c0930',
                         'h0930',
-                        'heyzo'
+                        'heyzo',
+                        'javdb',
+                        'javbus',
+                        'avsox',
+                        'freejavbt'
                     ],
                     western: [
                         'theporndb',
@@ -6964,6 +6976,27 @@ export const HotSettingsSchema = {
                         'freejavbt'
                     ]
                 },
+                preferred_sites: {
+                    amateur: [],
+                    censored: [
+                        'dmm'
+                    ],
+                    chinese: [],
+                    fc2: [],
+                    hentai: [],
+                    uncensored: [],
+                    western: []
+                },
+                preferred_fields: [
+                    'title',
+                    'plot',
+                    'tags',
+                    'series',
+                    'directors',
+                    'studio',
+                    'publisher',
+                    'runtime'
+                ],
                 rescue_routes: {
                     amateur: [],
                     censored: [
@@ -7909,6 +7942,16 @@ export const HotSettingsSchema = {
                 model: 'claude-opus-5-5',
                 rate_limit: 2,
                 min_confidence: 0.8,
+                order_fields: [
+                    'title',
+                    'plot',
+                    'tags',
+                    'series',
+                    'directors',
+                    'studio',
+                    'publisher',
+                    'runtime'
+                ],
                 cli_max_concurrency: 5,
                 cli_timeout: 180
             }
@@ -13544,6 +13587,24 @@ export const NfoImportConfigSchema = {
             title: 'Min Confidence',
             default: 0.8
         },
+        order_fields: {
+            items: {
+                type: 'string',
+                enum: [
+                    'title',
+                    'tags',
+                    'runtime',
+                    'directors',
+                    'series',
+                    'studio',
+                    'publisher',
+                    'plot'
+                ]
+            },
+            type: 'array',
+            title: 'Order Fields',
+            description: '旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)'
+        },
         cli_path: {
             anyOf: [
                 {
@@ -13612,7 +13673,7 @@ export const NfoImportConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'NfoImportConfig',
-    description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.'
+    description: '旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.'
 } as const;
 
 export const NfoLlmProviderSchema = {
@@ -17236,6 +17297,13 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Failed Sites'
         },
+        stale_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Stale Sites'
+        },
         outcomes: {
             items: {
                 $ref: '#/components/schemas/SiteOutcomeRecord'
@@ -17569,6 +17637,86 @@ export const ScrapingConfigSchema = {
             type: 'object',
             title: 'Content Routes',
             'x-frozen-keys': true
+        },
+        preferred_sites: {
+            additionalProperties: {
+                items: {
+                    type: 'string',
+                    enum: [
+                        '10musume',
+                        '1pondo',
+                        'airav',
+                        'aurora',
+                        'avbase',
+                        'avsox',
+                        'avwiki',
+                        'c0930',
+                        'caribbeancom',
+                        'dahlia',
+                        'deeps',
+                        'dmm',
+                        'faleno',
+                        'fc2',
+                        'fc2club',
+                        'fc2ppvdb',
+                        'freejavbt',
+                        'getchu',
+                        'giga',
+                        'gloryquest',
+                        'h0930',
+                        'h4610',
+                        'heyzo',
+                        'iqqtv',
+                        'jav321',
+                        'javbus',
+                        'javdb',
+                        'javlibrary',
+                        'kin8',
+                        'local_nfo',
+                        'mgstage',
+                        'minnano_film',
+                        'mousouzoku',
+                        'muramura',
+                        'nagae',
+                        'official',
+                        'pacopacomama',
+                        'prestige',
+                        'r18dev',
+                        'sougouwiki_film',
+                        'theporndb',
+                        'waap',
+                        'wayback_dmm',
+                        'wayback_official',
+                        'xcity'
+                    ]
+                },
+                type: 'array',
+                'x-ordered': true
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/ContentType'
+            },
+            type: 'object',
+            title: 'Preferred Sites',
+            'x-frozen-keys': true
+        },
+        preferred_fields: {
+            items: {
+                type: 'string',
+                enum: [
+                    'title',
+                    'tags',
+                    'runtime',
+                    'directors',
+                    'series',
+                    'studio',
+                    'publisher',
+                    'plot'
+                ]
+            },
+            type: 'array',
+            title: 'Preferred Fields',
+            description: '首选来源适用的字段'
         },
         rescue_routes: {
             additionalProperties: {

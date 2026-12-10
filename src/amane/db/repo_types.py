@@ -734,6 +734,10 @@ class WriteMode(StrEnum):
     MANUAL = "manual"
 
 
+MANUAL_FIELD_SOURCE = "manual"
+"""``Metadata.field_sources`` 里手动写入的字段记这个值 (用户经编辑接口 / 助理 / 人工审核改过): 旧 NFO 导入的锁解开判定据此认出人工改动.
+下一次对该字段的自动写入 (字段已解锁) 会把来源改回站点."""
+
 type UserTagLinkAction = Literal["attach", "detach"]
 
 type UserTagScope = Literal["metadata", "actor"]

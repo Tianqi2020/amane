@@ -68,14 +68,15 @@ def _snapshot_match_sql(field: str) -> str:
 
     只在 SQL 里取这一个字段, 不把整份 raw 读进 Python. 演员元素是 ``{name: ...}`` 或字符串.
     """
+    live = "json_extract(je.value, '$._stale') IS NULL AND "  # 带 _stale 的旧快照不当证据 (aggregate/stale.py)
     if field == "actors":
-        return (
+        return live + (
             "EXISTS (SELECT 1 FROM json_each(je.value, '$.actors') t WHERE "
             "CASE t.type WHEN 'object' THEN json_extract(t.value, '$.name') WHEN 'text' THEN t.value END IN :names)"
         )
     if field in _LIST_FIELDS:
-        return f"EXISTS (SELECT 1 FROM json_each(je.value, '$.{field}') t WHERE t.value IN :names)"
-    return f"json_extract(je.value, '$.{field}') IN :names"
+        return live + f"EXISTS (SELECT 1 FROM json_each(je.value, '$.{field}') t WHERE t.value IN :names)"
+    return live + f"json_extract(je.value, '$.{field}') IN :names"
 
 
 def _where_uses_name[T: Select](stmt: T, kind: FacetKind, name: str) -> T:

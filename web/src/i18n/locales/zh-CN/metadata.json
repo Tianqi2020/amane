@@ -492,7 +492,9 @@
     "noChanges": "无修改",
     "loadImages": "加载图片",
     "loadAllImages": "加载全部图片",
-    "useAll": "整列采用 {{source}}"
+    "useAll": "整列采用 {{source}}",
+    "manualCurrent": "当前值为手改",
+    "staleSource": "旧数据"
   },
   "lock": {
     "manage": "字段锁定",

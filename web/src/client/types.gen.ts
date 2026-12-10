@@ -658,6 +658,10 @@ export type ActorScrapeResult = {
      */
     failed_sites: Array<string>;
     /**
+     * Stale Sites
+     */
+    stale_sites?: Array<string>;
+    /**
      * Image Count
      */
     image_count: number;
@@ -6981,7 +6985,7 @@ export type NfoFieldSyncResult = {
 /**
  * NfoImportConfig
  *
- * 旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+ * 旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.
  *
  * 未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
  */
@@ -7021,6 +7025,12 @@ export type NfoImportConfig = {
      * Min Confidence
      */
     min_confidence?: number;
+    /**
+     * Order Fields
+     *
+     * 旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)
+     */
+    order_fields?: Array<'title' | 'tags' | 'runtime' | 'directors' | 'series' | 'studio' | 'publisher' | 'plot'>;
     /**
      * Cli Path
      *
@@ -9310,6 +9320,10 @@ export type ScrapeResult = {
      */
     failed_sites: Array<string>;
     /**
+     * Stale Sites
+     */
+    stale_sites?: Array<string>;
+    /**
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
@@ -9474,6 +9488,18 @@ export type ScrapingConfig = {
     content_routes?: {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
+    /**
+     * Preferred Sites
+     */
+    preferred_sites?: {
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+    };
+    /**
+     * Preferred Fields
+     *
+     * 首选来源适用的字段
+     */
+    preferred_fields?: Array<'title' | 'tags' | 'runtime' | 'directors' | 'series' | 'studio' | 'publisher' | 'plot'>;
     /**
      * Rescue Routes
      */
