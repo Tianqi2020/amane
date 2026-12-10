@@ -166,17 +166,29 @@ async def _source_changed(
     return await _conflict(detail, repo, resolved or review, media, other)
 
 
-async def _split_into_siblings(repo: RepoDep, media: MediaFile, other: MediaFile, metadata: Metadata) -> list[int]:
+class NeedYearError(Exception):
+    """被拦下的文件旁读不出年份, 请求也没给: 无从区分这是哪一部片."""
+
+
+async def _split_into_siblings(
+    repo: RepoDep, media: MediaFile, other: MediaFile, metadata: Metadata, year: int | None = None
+) -> list[int]:
     """两个文件是同号的两部片: 被拦下的文件重新绑定兄弟条目, 并为两个文件入队重新刮削, 返回刮削任务 id.
 
-    兄弟条目: 发行年份或 variant 与被拦下文件旧 NFO 年份相符的 (不含它现在绑的条目), 没有就新建一个空条目
-    (variant 取年份, 年份未知或已被占用时取序号). 刮削不读旧 raw 快照 (主条目的快照可能是另一部片的),
+    年份: 请求给的 ``year`` 优先, 其次被拦下文件旧 NFO 的年份; 都没有抛 ``NeedYearError``, 不猜.
+    兄弟条目: 发行年份或 variant 与该年份相符的 (不含它现在绑的条目), 没有就新建一个空条目
+    (variant 取年份, 年份已被占用时取序号). 刮削不读旧 raw 快照 (主条目的快照可能是另一部片的),
     读取文件旁的旧 NFO 作 hint 选出对的那一部.
+
+    绑定之后任一步失败都把文件绑回原条目再抛出: 审核项仍是待处理, 再点一次可以从头做完 (新建的兄弟条目按年份复用).
     """
-    assert media.id is not None and other.id is not None
-    library = await repo.get_library(media.library_id)
-    summary = await asyncio.to_thread(nfo_summary, media, library.trailer_pattern if library is not None else None)
-    year = summary.year if summary is not None else None
+    assert media.id is not None and other.id is not None and metadata.id is not None
+    if year is None:
+        library = await repo.get_library(media.library_id)
+        summary = await asyncio.to_thread(nfo_summary, media, library.trailer_pattern if library is not None else None)
+        year = summary.year if summary is not None else None
+    if year is None:
+        raise NeedYearError
     siblings = await repo.list_metadata_by_number(metadata.number)
     target = match_sibling(siblings, year, exclude_id=metadata.id, near=True)
     if target is None:
@@ -188,23 +200,30 @@ async def _split_into_siblings(repo: RepoDep, media: MediaFile, other: MediaFile
     assert target.id is not None
     await repo.update_media_file(media.id, metadata_id=target.id)
     use_cache = {CacheKind.trans}
-    # 走排队刮削去重: 文件已有排队中的刮削任务时覆盖它的载荷, 不再新建.
-    submitted = await repo.submit_scrape_tasks(
-        [
-            ScrapePayload(
-                number=metadata.number,
-                content_type=metadata.content_type,
-                media_file_id=file_id,
-                use_cache=use_cache,
-            )
-            for file_id in (media.id, other.id)
-        ]
-    )
+    try:
+        # 走排队刮削去重: 文件已有排队中的刮削任务时覆盖它的载荷, 不再新建.
+        submitted = await repo.submit_scrape_tasks(
+            [
+                ScrapePayload(
+                    number=metadata.number,
+                    content_type=metadata.content_type,
+                    media_file_id=file_id,
+                    use_cache=use_cache,
+                )
+                for file_id in (media.id, other.id)
+            ]
+        )
+    except Exception:
+        await repo.update_media_file(media.id, metadata_id=metadata.id)
+        raise
     return [task.id for task, _overwritten in submitted if task.id is not None]
 
 
+_NEED_YEAR = "需要指定这部片的年份: 被拦下的文件旁读不出年份"
+
+
 async def _resolve_locked(
-    review_id: int, action: DuplicateAction, repo: RepoDep, config: ConfigDep
+    review_id: int, action: DuplicateAction, repo: RepoDep, config: ConfigDep, req_year: int | None = None
 ) -> DuplicateResolveResponse | JSONResponse:
     review = await repo.get_duplicate_review(review_id)
     if review is None or review.id is None:
@@ -277,8 +296,16 @@ async def _resolve_locked(
             approved = [d.id for d in duplicates if d.id is not None]
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
         case DuplicateAction.DIFFERENT_FILMS:
-            scrape_task_ids = await _split_into_siblings(repo, media, other, metadata)
-            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.DIFFERENT_FILMS)
+            try:
+                scrape_task_ids = await _split_into_siblings(repo, media, other, metadata, req_year)
+            except NeedYearError:
+                return await _conflict(_NEED_YEAR, repo, review, media, other)
+            try:
+                resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.DIFFERENT_FILMS)
+            except Exception:
+                # 审核项没标成已处理: 文件绑回原条目, 保持「待处理」, 再点一次从头做完.
+                await repo.update_media_file(media_id, metadata_id=metadata.id)
+                raise
             # 整理等刮削完成: 库开自动整理时由刮削的后继接上, 这里不抢在刮削之前入队.
             queue_organize = False
     if resolved is None:
@@ -316,7 +343,7 @@ async def _resolve_locked(
 @router.post(
     "/{review_id}/resolve",
     response_model=DuplicateResolveResponse,
-    responses={409: {"model": DuplicateMismatchResponse, "description": "待确认项已过期, 或已无重复"}},
+    responses={409: {"model": DuplicateMismatchResponse, "description": "待确认项已过期, 已无重复, 或需要指定年份"}},
 )
 async def resolve_duplicate_review(
     review_id: int, req: DuplicateResolveRequest, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
@@ -325,7 +352,7 @@ async def resolve_duplicate_review(
 
     ``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入
     它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理; ``different_films`` 认定两个文件是同号的两部片:
-    被拦下的文件重新绑定同号的另一个条目 (没有就新建), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
+    被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边旧 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
     视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,
     其父目录因此变空则一并删除.
     入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.
@@ -347,4 +374,4 @@ async def resolve_duplicate_review(
             except TimeoutError:
                 raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试") from None
             stack.callback(lock.release)
-        return await _resolve_locked(review_id, req.action, repo, config)
+        return await _resolve_locked(review_id, req.action, repo, config, req.year)
