@@ -700,7 +700,8 @@ class TasksRepoMixin(RepositoryMixinBase):
                         .where(col(MediaFile.id).in_(id_chunk))
                     )
                     for file_id, bound_number, bound_variant in bound_rows.all():
-                        bound[int(file_id)] = (str(bound_number).casefold(), str(bound_variant))
+                        assert file_id is not None
+                        bound[file_id] = (str(bound_number).casefold(), str(bound_variant))
                 for number, data in found:
                     file_id = data.get("media_file_id")
                     film = bound.get(int(file_id)) if file_id else None
