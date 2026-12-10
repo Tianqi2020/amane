@@ -1,0 +1,117 @@
+"""标题与简介的首选来源: 字段链编译, 以及首选来源取不到值时沿链往后取."""
+
+import pytest
+
+from amane.aggregate import aggregate, anchor_priority, compile_priority
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.enums import Language, MetadataField, SiteName
+
+TITLE, PLOT, STUDIO = MetadataField.TITLE, MetadataField.PLOT, MetadataField.STUDIO
+DMM, OFF, DB, BUS, FALENO = SiteName.DMM, SiteName.OFFICIAL, SiteName.JAVDB, SiteName.JAVBUS, SiteName.FALENO
+
+
+@pytest.mark.parametrize(
+    ("desc", "route", "prefer", "anchors", "exclude", "expected_title", "expected_studio"),
+    [
+        ("首选来源排在 route 原顺序之前", [OFF, DMM, DB], {}, [DMM], {}, [DMM, OFF, DB], [OFF, DMM, DB]),
+        (
+            "首选来源在全局 field_priority 之前",
+            [OFF, DMM, DB],
+            {TITLE: [DB]},
+            [DMM],
+            {},
+            [DMM, DB, OFF],
+            [OFF, DMM, DB],
+        ),
+        ("首选来源不在 route 里无效", [OFF, DB], {}, [DMM], {}, [OFF, DB], [OFF, DB]),
+        ("黑名单剔除首选来源", [OFF, DMM, DB], {}, [DMM], {TITLE: [DMM]}, [OFF, DB], [OFF, DMM, DB]),
+        ("多个首选来源保持给定顺序", [OFF, DMM, DB, BUS], {}, [BUS, DMM], {}, [BUS, DMM, OFF, DB], [OFF, DMM, DB, BUS]),
+        ("没有首选来源时与全局设置一致", [OFF, DMM, DB], {TITLE: [DB]}, [], {}, [DB, OFF, DMM], [OFF, DMM, DB]),
+        ("重复站点去重", [OFF, DMM, DB], {TITLE: [DMM, DB]}, [DMM], {}, [DMM, DB, OFF], [OFF, DMM, DB]),
+        ("空 route 得到空链", [], {}, [DMM], {}, [], []),
+    ],
+)
+def test_text_anchor_chain(
+    desc: str,
+    route: list[SiteName],
+    prefer: dict[MetadataField, list[SiteName]],
+    anchors: list[SiteName],
+    exclude: dict[MetadataField, list[SiteName]],
+    expected_title: list[SiteName],
+    expected_studio: list[SiteName],
+) -> None:
+    chains = compile_priority(route, anchor_priority(prefer, anchors), exclude)
+    assert chains[TITLE] == expected_title, desc
+    # 其它字段不受首选来源影响.
+    assert chains[STUDIO] == expected_studio, desc
+
+
+def test_anchor_priority_covers_title_and_plot_only() -> None:
+    prefer = {PLOT: [DB]}
+    out = anchor_priority(prefer, [DMM])
+    assert out == {PLOT: [DMM, DB], TITLE: [DMM]}
+    assert prefer == {PLOT: [DB]}  # 不改入参
+
+
+class _Crawler:
+    def __init__(self, result: MediaMetadata | None) -> None:
+        self._result = result
+
+    async def fetch(self, query: SearchQuery, options: object = None) -> MediaMetadata | None:
+        return self._result
+
+
+def _meta(**values: object) -> MediaMetadata:
+    return MediaMetadata.model_validate({"number": "ABC-123", **values})
+
+
+async def _run(dmm: MediaMetadata | None, official: MediaMetadata | None, **kwargs: object):
+    route = [OFF, DMM]
+    chains = compile_priority(route, anchor_priority({}, [DMM]))
+    return await aggregate(
+        SearchQuery("ABC-123"),
+        {str(OFF): _Crawler(official), str(DMM): _Crawler(dmm)},
+        chains,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.asyncio
+async def test_anchor_site_value_wins_over_route_order() -> None:
+    result = await _run(
+        _meta(title="DMM 标题", plot="DMM 简介", studio="DMM 厂"),
+        _meta(title="官网标题", plot="官网简介", studio="官网厂"),
+    )
+    assert result.metadata.title == "DMM 标题"
+    assert result.metadata.plot == "DMM 简介"
+    assert result.field_sources["title"] == str(DMM)
+    # 非标题简介字段仍按 route 顺序.
+    assert result.metadata.studio == "官网厂"
+
+
+@pytest.mark.parametrize(
+    ("desc", "dmm"),
+    [
+        ("DMM 没有收录 (无结果)", None),
+        ("DMM 标题与简介为空", _meta(title="", plot="")),
+        ("DMM 简介是空白", _meta(title="", plot="    ")),
+        ("DMM 标题是乱码", _meta(title="タイトル��", plot="")),
+    ],
+)
+@pytest.mark.asyncio
+async def test_anchor_unavailable_falls_to_next_source(desc: str, dmm: MediaMetadata | None) -> None:
+    result = await _run(dmm, _meta(title="官网标题", plot="官网简介"))
+    assert result.metadata.title == "官网标题", desc
+    assert result.metadata.plot == "官网简介", desc
+    assert result.field_sources["title"] == str(OFF), desc
+
+
+@pytest.mark.asyncio
+async def test_anchor_title_not_japanese_falls_to_next_source() -> None:
+    """日文标题目标语言下, 只可能是中文写法的首选来源标题不采用 (与普通取值同一判据)."""
+    result = await _run(
+        _meta(title="这个标题是简体中文写法"),
+        _meta(title="日本語のタイトル"),
+        field_language={TITLE: Language.JP},
+    )
+    assert result.metadata.title == "日本語のタイトル"
