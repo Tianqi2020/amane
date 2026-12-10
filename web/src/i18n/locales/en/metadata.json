@@ -352,7 +352,9 @@
       "status": {
         "accepted": "Used (no work evidence)",
         "foreign": "No overlapping works, not used",
-        "suspect": "Possibly another person, not used"
+        "suspect": "Possibly another person, not used",
+        "held": "Name matches only through an alias, not used",
+        "unchecked": "Unverified, not used"
       }
     }
   },

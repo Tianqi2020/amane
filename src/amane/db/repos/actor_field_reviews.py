@@ -249,8 +249,14 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                             )
                         )
                     ).first()
+                    if ActorField.ALIASES in locked_fields_of(actor):
+                        result.skipped.append(f"{label} 别名已锁定")
+                        continue
                     if taken is not None or name == actor.name:
-                        result.skipped.append(f"{label} 名字已被占用")
+                        # 名字已经在了, 等同已还原: 标记处理过, 不再每次重报.
+                        row.reverted_at = _utcnow()
+                        session.add(row)
+                        result.skipped.append(f"{label} 名字已存在, 视为已还原")
                         continue
                     session.add(
                         ActorAlias(

@@ -8,9 +8,7 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   const { t } = useTranslation("metadata");
   const { data } = useQuery(getActorIdentityOptions({ path: { actor_id: actorId } }));
   if (!data) return null;
-  const flagged = data.records.filter(
-    (record) => record.status !== "accepted" || record.evidence === "none",
-  );
+  const flagged = data.records.filter((record) => record.status !== "accepted");
   const pending = data.reviews.filter((review) => review.status === "pending");
   if (flagged.length === 0 && pending.length === 0) return null;
 
@@ -36,7 +34,7 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
       ))}
       {flagged.map((record) => (
         <Group key={record.site} gap="xs" wrap="wrap">
-          <Badge color={record.status === "accepted" ? "gray" : "red"} variant="light">
+          <Badge color="red" variant="light">
             {record.site}
           </Badge>
           <Text size="sm" c="dimmed">
