@@ -1,0 +1,377 @@
+"""打码 (和谐) 字词还原: 来源明文、词表、上下文与规则, 以及不该动的符号."""
+
+import pytest
+
+from amane.aggregate.models import AggregatedMetadata
+from amane.aggregate.unmask import (
+    LexiconClass,
+    SourceGrade,
+    UnmaskMethod,
+    UnmaskOptions,
+    UnmaskStatus,
+    count_attested,
+    has_mask,
+    load_lexicon,
+    mask_runs,
+    unmask_metadata,
+    unmask_text,
+)
+from amane.enums import MetadataField
+
+S = UnmaskStatus
+M = UnmaskMethod
+DEFAULT = UnmaskOptions()
+
+
+@pytest.mark.parametrize(
+    ("value", "restored", "status", "method", "word"),
+    [
+        # 词表里只有一个词能填.
+        ("痴●電車", "痴漢電車", S.APPLIED, M.LEXICON, "痴漢"),
+        ("人妻 レ×プ", "人妻 レイプ", S.APPLIED, M.LEXICON, "レイプ"),
+        # 几个词能填: 盖住打码两侧紧邻的汉字优先 (輪姦 胜过 犯され).
+        ("輪●された", "輪姦された", S.APPLIED, M.CONTEXT, "輪姦"),
+        ("夜●いされた", "夜這いされた", S.APPLIED, M.CONTEXT, "夜這い"),
+        # 「強●」看右侧.
+        ("強●魔", "強姦魔", S.APPLIED, M.RULE, "強姦"),
+        ("強●的に連行", "強制的に連行", S.APPLIED, M.RULE, "強制"),
+        ("強●", "強姦", S.APPLIED, M.RULE, "強姦"),
+        # 片假名夹着不补汉字, 假名助词例外.
+        ("女ハ男ヲ目デ●ス", "女ハ男ヲ目デ犯ス", S.APPLIED, M.LEXICON, "犯ス"),
+        # 片商伏字.
+        ("チ○ポ", "チンポ", S.APPLIED, M.LEXICON, "チンポ"),
+        # 词表收全了同形的词才不填错: 「●っ払う」不是「犯っ」, 「わ●せつ」不是「犯せ」, 「ハ○撮り」不是「盗撮」.
+        ("●っ払うと", "酔っ払うと", S.APPLIED, M.CONTEXT, "酔っ払"),
+        ("わ●せつ診察", "わいせつ診察", S.APPLIED, M.CONTEXT, "わいせつ"),
+        ("ハ○撮り", "ハメ撮り", S.APPLIED, M.CONTEXT, "ハメ撮り"),
+        ("本○SEXできる", "本番SEXできる", S.APPLIED, M.LEXICON, "本番"),
+        # 全角写法照样认, 原值的空白与全角原样保留.
+        ("ＪＫ 痴〇 電車", "ＪＫ 痴漢 電車", S.APPLIED, M.LEXICON, "痴漢"),
+    ],
+)
+def test_lexicon_restores(value: str, restored: str, status: UnmaskStatus, method: UnmaskMethod, word: str) -> None:
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == restored
+    assert [(s.status, s.method, s.word) for s in spans] == [(status, method, word)]
+    assert spans[0].fill is not None
+    assert value[spans[0].start : spans[0].end] in {"●", "○", "〇", "×"}
+
+
+@pytest.mark.parametrize(
+    ("value", "options", "suggestion"),
+    [
+        # 2018 年起 JK / 女子校生 被打码, 统计上多半是它; 只建议不自动填.
+        ("女子●生", ["中", "校", "高"], "校"),
+        ("J●のお姉さん", ["C", "K", "S"], "K"),
+        ("美○女", ["少", "幼"], None),
+        # 「J●制服」: JK 与 強制 各盖住一侧的字, 打平.
+        ("J●制服リフレ", ["C", "K", "S", "強"], "K"),
+    ],
+)
+def test_ambiguous_goes_to_review(value: str, options: list[str], suggestion: str | None) -> None:
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == value
+    assert [(s.status, s.options, s.suggestion, s.fill) for s in spans] == [(S.REVIEW, options, suggestion, None)]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # 分隔符 × 与数字旁的 × ○.
+        "人妻×ギャル",
+        "BEST×HIPS",
+        "3×4P",
+        "評価○4.5",
+        "×××",
+        # 品牌、人名、片商留的空位.
+        "kawaii*女優に見つめられ",
+        "微*乳*少*女",
+        "Y●uTuber",
+        # 英文缩写紧挨别的字母就是另一个词: 不是 JC / JK / JS.
+        "F●CK",
+        "T●KT●K",
+        "N○Kドラマ",
+        "Ca●Cam",
+        "広○涼子",
+        "AV女優と○○なしでヤレるか",
+        # 露出的字少于打码字: 不是「いじめ」.
+        "おっぱい○○の最高",
+        # 词不跨空白: 「女学園 ○年」不是「園児」.
+        "種付け女学園 ○年2組",
+        # 两侧都不是字的孤立符号.
+        "● ●",
+        "",
+    ],
+)
+def test_not_a_censor_mask_is_left_alone(value: str) -> None:
+    assert unmask_text(value, {}, DEFAULT) == (value, [])
+
+
+@pytest.mark.parametrize(
+    ("others", "grade"),
+    [
+        ({"official": "凌辱された人妻"}, SourceGrade.MAKER),
+        ({"javbus": "凌辱された人妻", "javlibrary": "凌辱された人妻"}, SourceGrade.ARCHIVE),
+        ({"javbus": "凌辱された人妻"}, SourceGrade.ARCHIVE_SINGLE),
+        ({"mgstage": "凌辱された人妻"}, SourceGrade.STORE),
+        # 语言后缀算同一个站.
+        ({"r18dev:jp": "凌辱された人妻"}, SourceGrade.STORE),
+    ],
+)
+def test_source_plain_text_wins(others: dict[str, str], grade: SourceGrade) -> None:
+    got, spans = unmask_text("凌●された人妻", others, DEFAULT)
+    assert got == "凌辱された人妻"
+    assert [(s.method, s.grade, s.sources) for s in spans] == [(M.SOURCE, grade, dict.fromkeys(others, "辱"))]
+
+
+def test_partial_title_from_maker_site_aligns() -> None:
+    """片商官网常只给主标题: 较短一方大半对得上就算同一位置."""
+    value = "家出した義姉のせいで、新婚の俺は一か月、強●禁欲させられて―。藤森里穂"
+    got, spans = unmask_text(value, {"official": "新婚の俺は一か月、強制禁欲させられて―。"}, DEFAULT)
+    assert "強制禁欲" in got
+    assert [(s.method, s.grade) for s in spans] == [(M.SOURCE, SourceGrade.MAKER)]
+
+
+def test_chinese_source_is_not_compared() -> None:
+    """javdb 的中文标题 (繁体「隸」) 不拿来填日文原文."""
+    value = "闇の人妻奴●市場 ～結婚1年目の幸せな新婚夫婦 編～"
+    got, spans = unmask_text(value, {"javdb": "地下人妻奴隸市場 ～結婚1年的幸福新婚夫婦 編～"}, DEFAULT)
+    assert "奴隷市場" in got
+    assert [s.method for s in spans] == [M.LEXICON]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        # 片商改写过的 (凌 ≠ 陥) 不是同一位置的原文, 退回词表.
+        "陥落された人妻",
+        # 对方同样打码.
+        "凌●された人妻",
+        # 另一种语言, 对不齐.
+        "Raped wife",
+    ],
+)
+def test_inconsistent_source_is_not_used(other: str) -> None:
+    got, spans = unmask_text("凌●された人妻", {"javbus": other}, DEFAULT)
+    assert got == "凌辱された人妻"
+    assert [(s.method, s.sources) for s in spans] == [(M.CONTEXT, {})]
+
+
+def test_sources_disagree_goes_to_review() -> None:
+    got, spans = unmask_text("●辱された人妻", {"official": "凌辱された人妻", "javbus": "陵辱された人妻"}, DEFAULT)
+    assert got == "●辱された人妻"
+    assert [(s.status, s.options, s.reason) for s in spans] == [(S.REVIEW, ["凌", "陵"], "来源之间写法不一")]
+
+
+@pytest.mark.parametrize(
+    ("options", "value", "restored", "status", "suggestion"),
+    [
+        (UnmaskOptions(maker_masks=False), "マ○コ", "マ○コ", S.KEPT, "ン"),
+        (UnmaskOptions(maker_masks=False), "痴●電車", "痴漢電車", S.APPLIED, None),
+        (UnmaskOptions(lexicon_auto=False), "痴●電車", "痴●電車", S.REVIEW, "漢"),
+        (UnmaskOptions(lexicon_auto=False), "強●魔", "強●魔", S.REVIEW, "姦"),
+    ],
+)
+def test_options(
+    options: UnmaskOptions, value: str, restored: str, status: UnmaskStatus, suggestion: str | None
+) -> None:
+    got, spans = unmask_text(value, {}, options)
+    assert got == restored
+    assert [(s.status, s.suggestion) for s in spans] == [(status, suggestion)]
+
+
+def test_lexicon_auto_off_still_uses_sources() -> None:
+    got, spans = unmask_text("凌●された人妻", {"javbus": "凌辱された人妻"}, UnmaskOptions(lexicon_auto=False))
+    assert got == "凌辱された人妻"
+    assert spans[0].status is S.APPLIED
+
+
+def test_several_masks_keep_positions() -> None:
+    value = "痴●電車で輪●された女子●生"
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == "痴漢電車で輪姦された女子●生"
+    assert [(s.start, s.end, s.status) for s in spans] == [(1, 2, S.APPLIED), (6, 7, S.APPLIED), (12, 13, S.REVIEW)]
+    assert spans[2].context == value[4:]
+
+
+@pytest.mark.parametrize(
+    ("text", "runs"),
+    [
+        ("痴●電車", [(1, 2)]),
+        ("中出しマ〇〇、", [(4, 6)]),
+        ("3×4", []),
+        ("●", []),
+        ("A●", [(1, 2)]),
+    ],
+)
+def test_mask_runs(text: str, runs: list[tuple[int, int]]) -> None:
+    assert mask_runs(text) == runs
+
+
+def test_has_mask_ignores_whitespace_and_width() -> None:
+    assert has_mask("痴 ● 電車")
+    assert not has_mask("人妻 3×4")
+
+
+def _meta(**values: str) -> AggregatedMetadata:
+    meta = AggregatedMetadata(number="ABC-123")
+    for name, value in values.items():
+        setattr(meta, name, value)
+    return meta
+
+
+def test_unmask_metadata_fields_and_sources() -> None:
+    meta = _meta(title="凌●された人妻", series="痴●電車", plot="強●魔に狙われた")
+    meta.field_sources.update({"title": "dmm", "series": "dmm", "plot": "dmm"})
+    raw = {
+        # 本值自己的来源与旧 NFO 都不当对照.
+        "dmm": {"title": "凌●された人妻"},
+        "local_nfo": {"title": "凌虐された人妻", "plot": "強制魔に狙われた"},
+        "javbus": {"title": "凌辱された人妻"},
+    }
+    results = unmask_metadata(meta, raw, DEFAULT)
+    assert [(r.field, r.original, r.restored) for r in results] == [
+        (MetadataField.TITLE, "凌●された人妻", "凌辱された人妻"),
+        (MetadataField.SERIES, "痴●電車", "痴漢電車"),
+        (MetadataField.PLOT, "強●魔に狙われた", "強姦魔に狙われた"),
+    ]
+    assert (meta.title, meta.series, meta.plot) == ("凌辱された人妻", "痴漢電車", "強姦魔に狙われた")
+    assert results[0].spans[0].sources == {"javbus": "辱"}
+    assert results[2].spans[0].method is M.RULE
+    assert [r.pending for r in results] == [0, 0, 0]
+    assert {r.lexicon_version for r in results} == {load_lexicon().version}
+
+
+def test_unmask_metadata_skips_chinese_and_clean_values() -> None:
+    meta = _meta(title="被痴●的人妻在电车上", series="普通シリーズ")
+    assert unmask_metadata(meta, {}, DEFAULT) == []
+    assert meta.title == "被痴●的人妻在电车上"
+
+
+def test_pending_counts_review_spans() -> None:
+    meta = _meta(title="女子●生とJ●")
+    [result] = unmask_metadata(meta, {}, DEFAULT)
+    assert result.pending == 2
+    assert result.restored == result.original
+    assert all(s.word_class is None for s in result.spans)
+
+
+def test_word_class_marks_maker_masks() -> None:
+    _, spans = unmask_text("マ○コ", {}, DEFAULT)
+    assert spans[0].word_class is LexiconClass.MAKER
+
+
+@pytest.mark.parametrize(
+    ("nfo", "dmm", "restored", "spans"),
+    [
+        # MDCx 把「強●魔」补成了「強制魔」: 按规则改成強姦, 记下旧 NFO 补的字.
+        ("強制魔に襲われた", "強●魔に襲われた", "強姦魔に襲われた", [(S.APPLIED, "姦", None)]),
+        # 规则与 MDCx 一致: 值不变, 照样有依据.
+        ("痴漢電車", "痴●電車", "痴漢電車", [(S.APPLIED, "漢", None)]),
+        # 定不了: 沿用旧 NFO 的字, 进审核, 预选它.
+        ("無理やり犯さ猟奇的", "無理やり犯●猟奇的", "無理やり犯さ猟奇的", [(S.REVIEW, None, "さ")]),
+        # 词表里没有: 沿用, 记为没有依据.
+        ("YouTuber", "Y●uTuber", "YouTuber", [(S.LEGACY, None, "o")]),
+        # 别的来源没有打码: 旧 NFO 的值没有补字, 不记录.
+        ("普通のタイトル", "普通のタイトル", "普通のタイトル", []),
+        # 旧 NFO 自己还留着打码的照常还原, 补过的字一并重判.
+        ("痴●電車で強制魔", "痴●電車で強●魔", "痴漢電車で強姦魔", [(S.APPLIED, "漢", None), (S.APPLIED, "姦", None)]),
+    ],
+)
+def test_legacy_nfo_guesses_are_rejudged(
+    nfo: str, dmm: str, restored: str, spans: list[tuple[UnmaskStatus, str | None, str | None]]
+) -> None:
+    meta = _meta(title=nfo)
+    meta.field_sources["title"] = "local_nfo"
+    results = unmask_metadata(meta, {"local_nfo": {"title": nfo}, "dmm": {"title": dmm}}, DEFAULT)
+    assert meta.title == restored
+    assert [(s.status, s.fill, s.suggestion) for r in results for s in r.spans] == spans
+    if results:
+        assert results[0].original == nfo
+
+
+def test_legacy_nfo_guess_uses_plain_source() -> None:
+    meta = _meta(title="強制された人妻")
+    meta.field_sources["title"] = "local_nfo"
+    raw = {"dmm": {"title": "強●された人妻"}, "official": {"title": "強姦された人妻"}}
+    [result] = unmask_metadata(meta, raw, DEFAULT)
+    assert meta.title == "強姦された人妻"
+    [span] = result.spans
+    assert (span.method, span.sources, span.reason) == (M.SOURCE, {"official": "姦"}, "旧 NFO 补的是「制」")
+
+
+@pytest.mark.parametrize(
+    ("options", "value", "others", "restored", "status", "suggestion"),
+    [
+        # 涉及未成年的词: 词表与来源明文都不自动填, 默认留给人定.
+        (DEFAULT, "中●生の娘", {}, "中●生の娘", S.REVIEW, "学"),
+        (DEFAULT, "J●制服", {"javbus": "JK制服"}, "J●制服", S.REVIEW, "K"),
+        (UnmaskOptions(minor_words=True), "中●生の娘", {}, "中学生の娘", S.APPLIED, None),
+        (UnmaskOptions(minor_words=True), "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED, None),
+        # 不涉及的词照常.
+        (DEFAULT, "痴●電車", {}, "痴漢電車", S.APPLIED, None),
+    ],
+)
+def test_minor_words(
+    options: UnmaskOptions,
+    value: str,
+    others: dict[str, str],
+    restored: str,
+    status: UnmaskStatus,
+    suggestion: str | None,
+) -> None:
+    got, [span] = unmask_text(value, others, options)
+    assert (got, span.status, span.suggestion) == (restored, status, suggestion)
+    if status is S.REVIEW:
+        assert "未成年" in span.reason
+
+
+@pytest.mark.parametrize(
+    ("value", "others", "method", "word"),
+    [
+        ("中●生の娘", {}, M.LEXICON, "中学生"),
+        ("小●生の娘", {}, M.CONTEXT, "小学生"),
+        ("中●生の娘", {"javbus": "中学生の娘"}, M.SOURCE, "中学生"),
+    ],
+)
+def test_minor_words_every_path(value: str, others: dict[str, str], method: UnmaskMethod, word: str) -> None:
+    """词表唯一、上下文、来源明文三条路径定下的未成年词都进审核, 不改原值."""
+    got, [span] = unmask_text(value, others, DEFAULT)
+    assert (got, span.status, span.method, span.fill) == (value, S.REVIEW, method, None)
+    assert span.suggestion == "学"
+    assert f"「{word}」" in span.reason
+
+
+def test_unattested_pattern_goes_to_review() -> None:
+    """词表补字只认 r18dev 全库标题里出现够 ``MIN_ATTESTED`` 部的打码样式: 「●馴染」只出现过一部, 留给人定."""
+    got, [span] = unmask_text("近所に住む○馴染みのお兄ちゃん", {}, DEFAULT)
+    assert got == "近所に住む○馴染みのお兄ちゃん"
+    assert (span.status, span.options) == (S.REVIEW, ["幼"])
+    assert "没见过" in span.reason
+
+
+def test_orphaned_kanji_neighbor_goes_to_review() -> None:
+    """「妖●な人妻」: 妖精 的样式「妖●」全库没出现过; 剩下的幼な只露一个字、盖不住紧挨的「妖」, 多半是妖艶."""
+    got, [span] = unmask_text("妖●な人妻", {}, DEFAULT)
+    assert got == "妖●な人妻"
+    assert span.status is S.REVIEW
+    assert "别的词" in span.reason
+
+
+def test_seen_count_recorded() -> None:
+    _, [span] = unmask_text("痴●電車", {}, DEFAULT)
+    assert span.seen == load_lexicon().attested["痴●"]
+    _, [span] = unmask_text("凌●された人妻", {"javbus": "凌辱された人妻"}, DEFAULT)
+    assert span.seen is None
+
+
+def test_count_attested() -> None:
+    titles = ["痴●電車と痴○", "痴漢", "人妻×ギャル", "3×4", "輪 ●"]
+    assert count_attested(titles, load_lexicon()) == {"痴●": 1}
+
+
+def test_kyou_left_context_blocks_punctuation_rule() -> None:
+    """「強●」右侧只是标点时按強姦定, 但左边是「アクメ」这类常接強制的词时两头不一, 留给人定."""
+    got, [span] = unmask_text("バイブでアクメ強●！膣粘膜", {}, DEFAULT)
+    assert (got, span.status) == ("バイブでアクメ強●！膣粘膜", S.REVIEW)
+    assert unmask_text("バイトの人妻を強●！", {}, DEFAULT)[0] == "バイトの人妻を強姦！"

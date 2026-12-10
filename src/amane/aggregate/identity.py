@@ -280,6 +280,10 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
     return PairComparison(a.site, b.site, tuple(agree), tuple(conflict))
 
 
+#: 兜底放行取得的结果记成存疑时用的维度名 (``SiteExclusion.dimensions``): 该站按番号前缀本应跳过, 没有别的来源印证.
+FALLBACK_DIMENSION = "fallback_route"
+
+
 @dataclass
 class SiteExclusion:
     """与主群 (多数 / 权威来源) 不是同一部的站: 冲突在哪些维度、与哪些站冲突.
