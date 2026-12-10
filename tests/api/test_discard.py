@@ -678,47 +678,15 @@ async def test_unreachable_details_by_cause(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_backfill_movie_nfo_reports_written_skipped_and_failed(
-    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+async def test_backfill_movie_nfo_is_a_user_triggered_task(
+    client: AsyncClient, stop_worker: None, repo: Repository
 ) -> None:
-    nfo = '<?xml version="1.0" encoding="UTF-8"?>\n<movie><title>T</title><tag>弃置</tag></movie>\n'
-    # A: 单片文件夹, 带 Emby 自建的预告片 NFO -> 补写并提示
-    meta_a, video_a = await _movie(repo, tmp_path, number="AAA-001")
-    video_a.unlink()
-    (video_a.parent / "AAA-001.nfo").write_text(nfo, encoding="utf-8")
-    (video_a.parent / "AAA-001-trailer.mp4").write_bytes(b"t")
-    (video_a.parent / "AAA-001-trailer.nfo").write_text("<movie/>", encoding="utf-8")
-    await _mark_discarded(repo, meta_a, video_a, tmp_path / "upload" / "AAA-001.rar")
-    # B: 文件夹里还有别的影片 -> 跳过
-    meta_b, video_b = await _movie(repo, tmp_path, number="BBB-001")
-    video_b.unlink()
-    (video_b.parent / "BBB-001.nfo").write_text(nfo, encoding="utf-8")
-    (video_b.parent / "BBB-002.mp4").write_bytes(b"other")
-    await _mark_discarded(repo, meta_b, video_b, tmp_path / "upload" / "BBB-001.rar")
-    # C: 已有别人写的 movie.nfo -> 跳过且不覆盖
-    meta_c, video_c = await _movie(repo, tmp_path, number="CCC-001")
-    video_c.unlink()
-    (video_c.parent / "CCC-001.nfo").write_text(nfo, encoding="utf-8")
-    (video_c.parent / "movie.nfo").write_text("<movie><title>别人写的</title></movie>", encoding="utf-8")
-    await _mark_discarded(repo, meta_c, video_c, tmp_path / "upload" / "CCC-001.rar")
-    # D: 没弃置的影片不处理
-    _meta_d, video_d = await _movie(repo, tmp_path, number="DDD-001")
-    (video_d.parent / "DDD-001.nfo").write_text(nfo, encoding="utf-8")
+    first = await client.post("metadata/discard/movie-nfo/backfill")
 
-    response = await client.post("metadata/discard/movie-nfo/backfill")
-
-    assert response.status_code == 200, response.text
-    body = response.json()
-    by_number = {item["number"]: item for item in body["items"]}
-    assert set(by_number) == {"AAA-001", "BBB-001", "CCC-001"}
-    assert by_number["AAA-001"]["outcome"] == "written" and by_number["AAA-001"]["notes"]
-    assert by_number["BBB-001"]["outcome"] == "skipped_multi" and by_number["BBB-001"]["reason"]
-    assert by_number["CCC-001"]["outcome"] == "skipped_foreign"
-    assert (body["written"], body["skipped"], body["failed"], body["emby_nfo_warnings"]) == (1, 2, 0, 1)
-    assert "<title>T</title>" in (video_a.parent / "movie.nfo").read_text(encoding="utf-8")
-    assert not (video_b.parent / "movie.nfo").exists()
-    assert (video_c.parent / "movie.nfo").read_text(encoding="utf-8") == "<movie><title>别人写的</title></movie>"
-    assert not (video_d.parent / "movie.nfo").exists()
-
-    again = (await client.post("metadata/discard/movie-nfo/backfill")).json()
-    assert (again["written"], again["unchanged"]) == (0, 1)  # 重复触发不改文件
+    assert first.status_code == 202, first.text
+    task = await repo.get_task(first.json()["task_id"])
+    assert task is not None and task.type == TaskType.DISCARD_MOVIE_NFO and task.status == TaskStatus.QUEUED
+    again = await client.post("metadata/discard/movie-nfo/backfill")
+    assert again.status_code == 409  # 已有同类任务在排队
+    generic = await client.post("tasks", json={"type": "discard_movie_nfo"})
+    assert generic.status_code == 422  # 不进通用提交入口

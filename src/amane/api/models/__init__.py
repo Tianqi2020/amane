@@ -110,8 +110,6 @@ from .metadata import (
     MetadataResponse,
     MetadataUserTagsRequest,
     MetadataUserTagsResponse,
-    MovieNfoBackfillItem,
-    MovieNfoBackfillResponse,
     PartialMetadata,
     SemanticHitInfo,
 )
@@ -325,8 +323,6 @@ __all__ = [
     "MetadataResponse",
     "MetadataUserTagsRequest",
     "MetadataUserTagsResponse",
-    "MovieNfoBackfillItem",
-    "MovieNfoBackfillResponse",
     "NfoRatingCounts",
     "NfoTagRepairSubmission",
     "OptionalPathTemplateDefaults",

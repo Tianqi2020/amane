@@ -324,29 +324,6 @@ class MetadataDiscardTaskResponse(BaseModel):
     task_id: int
 
 
-class MovieNfoBackfillItem(BaseModel):
-    metadata_id: int
-    number: str
-    folder: str = Field(description="影片文件夹 (原视频所在目录); 弃置记录损坏或没有视频时为空")
-    outcome: str = Field(
-        description="written 补写 / unchanged 已是最新 / skipped_multi 文件夹里还有别的影片 / skipped_foreign 已有别人写的 "
-        "movie.nfo / skipped_source 来源 NFO 不能用 / no_nfo 找不到 NFO 或文件夹 / failed 失败"
-    )
-    reason: str | None = None
-    notes: list[str] = Field(default_factory=list, description="提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo")
-
-
-class MovieNfoBackfillResponse(BaseModel):
-    """给已弃置的影片补写 movie.nfo 的结果."""
-
-    written: int = Field(description="补写 (或改写) 的文件夹数")
-    unchanged: int = Field(description="已经是最新、不用动的文件夹数")
-    skipped: int = Field(description="跳过的文件夹数 (原因见各条)")
-    failed: int = Field(description="失败的文件夹数")
-    emby_nfo_warnings: int = Field(description="检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们")
-    items: list[MovieNfoBackfillItem]
-
-
 DISCARD_BATCH_MAX_ITEMS = 500
 
 

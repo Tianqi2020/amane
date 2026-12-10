@@ -1043,6 +1043,7 @@
           "series_refresh": "Series refresh",
           "discard": "Discard",
           "discard_restore": "Discard restore",
+          "discard_movie_nfo": "Backfill movie.nfo",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1073,6 +1074,7 @@
             "series_refresh": "Series refresh",
             "discard": "Discard",
             "discard_restore": "Discard restore",
+            "discard_movie_nfo": "Backfill movie.nfo",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
@@ -1107,6 +1109,7 @@
           "series_refresh": "Series refresh",
           "discard": "Discard",
           "discard_restore": "Discard restore",
+          "discard_movie_nfo": "Backfill movie.nfo",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1139,6 +1142,7 @@
           "series_refresh": "Series refresh",
           "discard": "Discard",
           "discard_restore": "Discard restore",
+          "discard_movie_nfo": "Backfill movie.nfo",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1169,6 +1173,7 @@
             "series_refresh": "Series refresh",
             "discard": "Discard",
             "discard_restore": "Discard restore",
+            "discard_movie_nfo": "Backfill movie.nfo",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
@@ -1962,5 +1967,14 @@
     "logEmpty": "(log is empty)",
     "logError": "Failed to read the log",
     "logUnreadable": "Cannot read the log: {{value}}"
+  },
+  "discardMovieNfo": {
+    "description": "After a film is discarded only its trailer is left in the folder, and Emby treats the trailer as the film and loses the plot, tags, actors and rating. Newly discarded films get a movie.nfo automatically; this writes it once for films discarded earlier (only when the folder holds that single film; a movie.nfo written by someone else is never overwritten).",
+    "run": "Write movie.nfo for discarded films",
+    "confirmTitle": "Write movie.nfo",
+    "confirmBody": "For every film that is still discarded, write movie.nfo into its folder (files only: no network, no database changes). The result lists how many were written, how many were skipped and why.",
+    "dialogTitle": "Write movie.nfo",
+    "running": "Working…",
+    "failed": "Task failed"
   }
 }
