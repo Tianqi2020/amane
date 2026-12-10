@@ -1373,7 +1373,7 @@
         },
         "env": {
           "label": "环境变量",
-          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线), 如 OLLAMA_MODELS、OLLAMA_MAX_LOADED_MODELS. Windows 上服务拿到的是系统环境, 不含 Amane 进程里设置的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
+          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线), 如 OLLAMA_MODELS、OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
           "$": {
             "label": "环境变量"
           }

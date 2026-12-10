@@ -1373,7 +1373,7 @@
         },
         "env": {
           "label": "Environment variables",
-          "description": "Extra or overriding variables (names: letters, digits, underscore), e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS. On Windows the service gets the system environment, not variables set in the Amane process (such as a proxy), so list everything it needs here; on Linux/macOS it inherits Amane's environment plus these",
+          "description": "Extra or overriding variables (names: letters, digits, underscore), e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables, the same as a program started from a shortcut), not variables set only in the Amane process (such as a proxy), so list everything it needs here; on Linux/macOS it inherits Amane's environment plus these",
           "$": {
             "label": "Environment variables"
           }

@@ -34,6 +34,13 @@ _TCP_TABLE_OWNER_PID_LISTENER = 3
 _ERROR_INSUFFICIENT_BUFFER = 122
 _TASKKILL_TIMEOUT_SECONDS = 20.0
 _SPAWN_TIMEOUT_SECONDS = 30.0
+_WMI_RETURN_CODES = {
+    2: "拒绝访问 (返回码 2)",
+    3: "权限不足 (返回码 3)",
+    8: "未知失败 (返回码 8)",
+    9: "路径不存在 (返回码 9), 请检查可执行文件路径",
+    21: "参数无效 (返回码 21)",
+}
 
 
 class SpawnError(OSError):
@@ -295,8 +302,8 @@ def spawn_detached(
 ) -> SpawnedProcess:
     """起 ``argv``: 不弹窗口, 标准输出与错误追加写进 ``log_path``, 脱离当前进程树.
 
-    ``env`` 是追加 / 覆盖的变量. POSIX 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 服务创建, 拿到的是系统的环境
-    (不含 Amane 进程里设置的变量), 再叠加它.
+    ``env`` 是追加 / 覆盖的变量. POSIX 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境
+    (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 再叠加它.
     """
     if not argv:
         raise SpawnError("命令为空")
@@ -340,7 +347,7 @@ def _cmd_exe() -> str:
 
 
 def build_windows_command_line(argv: Sequence[str], env: Mapping[str, str], log_path: Path) -> str:
-    """``"<系统目录>/System32/cmd.exe" /d /v:off /s /c "set ... & "exe" args >> "log" 2>&1"``: 变量用 ``set`` 带进去 (WMI 起的进程拿到的是系统环境).
+    """``"<系统目录>/System32/cmd.exe" /d /v:off /s /c "set ... & "exe" args >> "log" 2>&1"``: 变量用 ``set`` 带进去 (WMI 起的进程拿到的是用户的登录环境, 不含 Amane 里另设的变量).
 
     ``/v:off`` 关延迟展开 (值里的 ``!`` 不会被展开); 变量名只许字母数字下划线.
     """
@@ -418,6 +425,8 @@ def _spawn_windows(argv: Sequence[str], env: Mapping[str, str], log_path: Path, 
         raise SpawnError(f"Win32_Process.Create 失败: {detail}")
     rc, pid = payload.get("rc"), payload.get("pid")
     if rc != 0 or not isinstance(pid, int) or pid <= 0:
-        raise SpawnError(f"Win32_Process.Create 返回 {rc}")
+        raise SpawnError(
+            f"Win32_Process.Create 失败: {_WMI_RETURN_CODES.get(rc, f'返回码 {rc}') if isinstance(rc, int) else rc}"
+        )
     logger.debug("detached process spawned", pid=pid)
     return SpawnedProcess(pid, lambda: _pid_alive_windows(pid))
