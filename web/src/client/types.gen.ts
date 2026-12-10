@@ -2190,6 +2190,12 @@ export type FacetDedupMergeRequest = {
      * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
      */
     reorganize?: boolean;
+    /**
+     * Confirm Unverified
+     *
+     * 待审项的 ``unverified_site`` 不为空 (建议没有别的来源核实) 时必须为 true, 否则 409
+     */
+    confirm_unverified?: boolean;
 };
 
 /**

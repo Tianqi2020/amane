@@ -55,6 +55,9 @@ class FacetDedupMergeRequest(BaseModel):
     canonical: str = Field(min_length=1, description="标准名: 组内某个写法, 或自己填的新名字")
     names: list[str] | None = Field(default=None, description="只合并组里的这几个写法; 空表示全组")
     reorganize: bool = Field(default=False, description="同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)")
+    confirm_unverified: bool = Field(
+        default=False, description="待审项的 ``unverified_site`` 不为空 (建议没有别的来源核实) 时必须为 true, 否则 409"
+    )
 
 
 class FacetDedupActionResponse(BaseModel):

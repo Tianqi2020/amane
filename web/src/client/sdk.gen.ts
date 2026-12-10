@@ -621,7 +621,8 @@ export const resolveDuplicateReview = <ThrowOnError extends boolean = false>(opt
  * 按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
  *
  * ``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,
- * 不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 大标签 (数百部片) 也很快.
+ * 不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 语言用的站点集合另用
+ * ``SELECT DISTINCT`` 只扫前 200 部影片; 结果在内存里缓存 5 分钟. 这时 ``limit`` 最大 50.
  */
 export const listFacetDedupReviews = <ThrowOnError extends boolean = false>(options?: Options<ListFacetDedupReviewsData, ThrowOnError>): RequestResult<ListFacetDedupReviewsResponses, ListFacetDedupReviewsErrors, ThrowOnError> => (options?.client ?? client).get<ListFacetDedupReviewsResponses, ListFacetDedupReviewsErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews', ...options });
 
