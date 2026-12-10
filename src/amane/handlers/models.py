@@ -181,6 +181,22 @@ class RescueNote(BaseModel):
     """采用的来源键."""
 
 
+class CostarEntry(BaseModel):
+    """名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."""
+
+    name: str
+    status: Literal["adopted", "pending"]
+    """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
+    reason: Literal["single_source", "identity_ambiguous"] | None = None
+    """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
+    sources: list[str] = Field(default_factory=list)
+    """给出他的来源键."""
+    groups: list[str] = Field(default_factory=list)
+    """给出他的站点组 (独立来源数; dmm 与 r18dev 同组)."""
+    written: dict[str, str] = Field(default_factory=dict)
+    """各来源里的写法."""
+
+
 class DisagreementMajority(BaseModel):
     value: str | int | list[str]
     sites: list[str]
@@ -233,6 +249,8 @@ class ScrapeResult(BaseModel):
     """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""
     rescue_notes: list[RescueNote] = Field(default_factory=list, exclude_if=lambda v: not v)
     """第三段交叉验证的提示 (单一来源 / 演员互相矛盾 / 字段分歧)."""
+    costars: list[CostarEntry] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """名单不空时漏掉的共演: 已补入的 (至少两个独立来源列了) 与待审的 (只有一个来源 / 身份定不下); 没有时不出现在载荷里."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)

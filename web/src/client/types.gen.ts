@@ -1579,6 +1579,40 @@ export type CookieTestResponse = {
 };
 
 /**
+ * CostarEntry
+ *
+ * 名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``).
+ */
+export type CostarEntry = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Status
+     */
+    status: 'adopted' | 'pending';
+    /**
+     * Reason
+     */
+    reason?: 'single_source' | 'identity_ambiguous' | null;
+    /**
+     * Sources
+     */
+    sources?: Array<string>;
+    /**
+     * Groups
+     */
+    groups?: Array<string>;
+    /**
+     * Written
+     */
+    written?: {
+        [key: string]: string;
+    };
+};
+
+/**
  * CropAvatarRequest
  *
  * 从当前主图按像素框裁切头像 (相对 image_urls[0] 当前本地文件像素; 含就地超分后尺寸).
@@ -5765,6 +5799,66 @@ export type MetadataBatchScrapeResponse = {
 };
 
 /**
+ * MetadataCostarResponse
+ *
+ * 名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).
+ */
+export type MetadataCostarResponse = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Status
+     */
+    status: 'adopted' | 'pending' | 'revoked';
+    /**
+     * Reason
+     */
+    reason?: 'single_source' | 'identity_ambiguous' | null;
+    /**
+     * Sources
+     */
+    sources?: Array<string>;
+    /**
+     * Groups
+     */
+    groups?: Array<string>;
+    /**
+     * Written
+     */
+    written?: {
+        [key: string]: string;
+    };
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * MetadataCostarRevokeRequest
+ */
+export type MetadataCostarRevokeRequest = {
+    /**
+     * Name
+     *
+     * 要撤回的共演名 (记录里的名字)
+     */
+    name: string;
+};
+
+/**
+ * MetadataCostarsResponse
+ */
+export type MetadataCostarsResponse = {
+    /**
+     * Items
+     */
+    items: Array<MetadataCostarResponse>;
+};
+
+/**
  * MetadataDetailResponse
  */
 export type MetadataDetailResponse = {
@@ -9100,6 +9194,10 @@ export type ScrapeResult = {
      * Rescue Notes
      */
     rescue_notes?: Array<RescueNote>;
+    /**
+     * Costars
+     */
+    costars?: Array<CostarEntry>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -9229,6 +9327,12 @@ export type ScrapingConfig = {
     rescue_routes?: {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
+    /**
+     * Costar Supplement
+     *
+     * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审
+     */
+    costar_supplement?: boolean;
     /**
      * Field Priority
      */
@@ -14100,6 +14204,66 @@ export type DiscardMetadataBatchResponses = {
 };
 
 export type DiscardMetadataBatchResponse = DiscardMetadataBatchResponses[keyof DiscardMetadataBatchResponses];
+
+export type ListCostarsData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/costars';
+};
+
+export type ListCostarsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListCostarsError = ListCostarsErrors[keyof ListCostarsErrors];
+
+export type ListCostarsResponses = {
+    /**
+     * Successful Response
+     */
+    200: MetadataCostarsResponse;
+};
+
+export type ListCostarsResponse = ListCostarsResponses[keyof ListCostarsResponses];
+
+export type RevokeCostarData = {
+    body: MetadataCostarRevokeRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/costars/revoke';
+};
+
+export type RevokeCostarErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RevokeCostarError = RevokeCostarErrors[keyof RevokeCostarErrors];
+
+export type RevokeCostarResponses = {
+    /**
+     * Successful Response
+     */
+    200: MetadataCostarsResponse;
+};
+
+export type RevokeCostarResponse = RevokeCostarResponses[keyof RevokeCostarResponses];
 
 export type GetDiscardArchivesData = {
     body?: never;
