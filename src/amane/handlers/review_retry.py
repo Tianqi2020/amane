@@ -59,6 +59,7 @@ from ..llm.adjudicator import (
     IdentityQuestion,
     Ruling,
 )
+from ..llm.protocol import Translator
 from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
@@ -253,6 +254,7 @@ class ReviewRetryService:
         get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
         get_order_rule: Callable[[ContentType], OrderRule | None] = lambda content_type: None,
         get_tag_target: Callable[[], Language] = lambda: DEFAULT_TAG_TARGET,
+        get_translator: Callable[[], Translator | None] = lambda: None,
         concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._repo = repo
@@ -260,6 +262,7 @@ class ReviewRetryService:
         self._get_tag_rules = get_tag_rules
         self._get_order_rule = get_order_rule
         self._get_tag_target = get_tag_target
+        self._get_translator = get_translator
         self._get_adjudicator = get_adjudicator
         self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -522,7 +525,9 @@ class ReviewRetryService:
         order = self._get_order_rule(meta.content_type)
         if order is not None:
             # 值或来源已不是导入写下的样子 (用户手改过): 不按规则重定也不解锁, 留待人工.
-            ctx = await build_untouched_context(self._repo, meta, usable, self._get_tag_rules(), self._get_tag_target())
+            ctx = await build_untouched_context(
+                self._repo, meta, usable, self._get_tag_rules(), self._get_tag_target(), self._get_translator()
+            )
             touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r, ctx)]
             for r in touched:
                 assert r.id is not None

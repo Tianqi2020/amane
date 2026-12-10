@@ -189,3 +189,78 @@ async def test_tags_translated_through_the_table_match_stored_tags(repo: Reposit
     assert set(released) == {F.TAGS} and not kept
     assert translator.calls == ["ひみつの写法"]  # 复算没有再问翻译器
     assert len(await repo.list_genre_mappings()) == mappings_before  # 也不记未识别标签
+
+
+class _CachedOutputs:
+    """只认几条译文的翻译器替身 (实现 ``TranslationOutputs``)."""
+
+    def __init__(self, outputs: set[tuple[str, MetadataField]]) -> None:
+        self.outputs = outputs
+
+    async def translate(self, text, target, field, *, use_cache=True):
+        return None
+
+    async def is_cached_output(self, text: str, field: MetadataField) -> bool:
+        return (text, field) in self.outputs
+
+
+@pytest.mark.asyncio
+async def test_cached_translation_of_plot_is_not_a_hand_edit(repo: Repository) -> None:
+    """判定行存翻译前的值, 库里是缓存里的译文: 来源是站点或旧 NFO 的算没动过."""
+    row = _row(F.PLOT, "日本語のあらすじ", "別のあらすじ", NfoReviewChoice.NFO)
+    translator = _CachedOutputs({("中文简介", F.PLOT)})
+    for source in (NFO, "dmm"):
+        meta = Metadata(number="A-1", plot="中文简介", field_sources={"plot": source})
+        meta.id = 1
+        ctx = await build_untouched_context(repo, meta, [row], [], Language.ZH_CN, translator)
+        assert F.PLOT in ctx.translated
+        assert import_untouched(meta, row, ctx) is True
+
+
+@pytest.mark.asyncio
+async def test_chinese_text_outside_the_cache_is_a_hand_edit(repo: Repository) -> None:
+    row = _row(F.PLOT, "日本語のあらすじ", "別のあらすじ", NfoReviewChoice.NFO)
+    meta = Metadata(number="A-1", plot="用户写的简介", field_sources={"plot": NFO})
+    meta.id = 1
+    ctx = await build_untouched_context(repo, meta, [row], [], Language.ZH_CN, _CachedOutputs({("中文简介", F.PLOT)}))
+    assert ctx.translated == frozenset()
+    assert import_untouched(meta, row, ctx) is False
+
+
+@pytest.mark.asyncio
+async def test_manual_marker_beats_the_translation_cache(repo: Repository) -> None:
+    row = _row(F.PLOT, "日本語のあらすじ", "別のあらすじ", NfoReviewChoice.NFO)
+    meta = Metadata(number="A-1", plot="中文简介", field_sources={"plot": MANUAL_FIELD_SOURCE})
+    meta.id = 1
+    ctx = await build_untouched_context(repo, meta, [row], [], Language.ZH_CN, _CachedOutputs({("中文简介", F.PLOT)}))
+    assert ctx.translated == frozenset()
+    assert import_untouched(meta, row, ctx) is False
+
+
+@pytest.mark.asyncio
+async def test_without_a_translation_cache_the_value_counts_as_edited(repo: Repository) -> None:
+    row = _row(F.PLOT, "日本語のあらすじ", "別のあらすじ", NfoReviewChoice.NFO)
+    meta = Metadata(number="A-1", plot="中文简介", field_sources={"plot": NFO})
+    meta.id = 1
+    ctx = await build_untouched_context(repo, meta, [row], [], Language.ZH_CN, None)
+    assert import_untouched(meta, row, ctx) is False
+
+
+@pytest.mark.asyncio
+async def test_merge_selection_is_recorded_as_manual(repo: Repository) -> None:
+    from amane.aggregate import compute_merge_updates
+
+    meta = await repo.upsert_metadata(
+        "ABC-123",
+        title="javdb",
+        tags=["a"],
+        field_sources={"title": "javdb"},
+        raw={"javdb": {"title": "javdb", "tags": ["a"]}, "dmm": {"title": "dmm", "tags": ["b"]}},
+    )
+    assert meta.id is not None
+    updates = compute_merge_updates(meta.raw, meta.field_sources, {"title": "dmm", "tags": "dmm"})
+    merged = await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, **updates)  # type: ignore[arg-type]
+    assert merged is not None
+    assert merged.title == "dmm"
+    assert merged.field_sources["title"] == MANUAL_FIELD_SOURCE
+    assert merged.field_sources["tags"] == MANUAL_FIELD_SOURCE

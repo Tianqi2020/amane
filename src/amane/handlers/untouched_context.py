@@ -5,9 +5,11 @@ from collections.abc import Collection, Sequence
 import structlog
 
 from ..db.models import Metadata, NfoFieldReview, NfoReviewStatus
+from ..db.repo_types import MANUAL_FIELD_SOURCE
 from ..db.repos.nfo_reviews import is_rule_decided
 from ..db.repository import Repository
 from ..enums import Language, MetadataField
+from ..llm.protocol import TranslationOutputs, Translator
 from ..parsing.generated_tags import NfoTagRules
 from .genre_canon import GenreCanonService
 from .legacy_nfo import FIELD_COLUMN, UntouchedContext, import_untouched, union_values
@@ -21,9 +23,10 @@ async def build_untouched_context(
     reviews: Sequence[NfoFieldReview],
     rule_sets: Sequence[NfoTagRules],
     tag_target: Language,
+    translator: Translator | None = None,
 ) -> UntouchedContext:
     """备好比对用的上下文. 标签按刮削的口径收敛 (映射、清洗、查译名表), 但不问翻译器、不记未识别标签;
-    译名表里没有的保留原名, 失败时退回原始集合 (比不上就算动过)."""
+    译名表里没有的保留原名, 失败时退回原始集合 (比不上就算动过). 给了带缓存的翻译器时, 再查标题 / 简介的当前值是不是缓存里的译文."""
     tag_sets: dict[tuple[str, ...], frozenset[str]] = {}
     tag_rows = [r for r in reviews if r.field is MetadataField.TAGS]
     if tag_rows and meta.id is not None:
@@ -46,7 +49,29 @@ async def build_untouched_context(
     if meta.id is not None:
         for record in await repo.list_unmask_records(meta.id):
             restored[record.field] = (record.original, record.restored)
-    return UntouchedContext(tag_sets=tag_sets, restored=restored)
+    translated = await _cached_translations(meta, reviews, translator)
+    return UntouchedContext(tag_sets=tag_sets, restored=restored, translated=translated)
+
+
+async def _cached_translations(
+    meta: Metadata, reviews: Sequence[NfoFieldReview], translator: Translator | None
+) -> frozenset[MetadataField]:
+    """判定行涉及的标题 / 简介里, 当前值是翻译缓存里某条译文且来源是站点或旧 NFO (非手改) 的字段. 没有翻译缓存时为空."""
+    if not isinstance(translator, TranslationOutputs):
+        return frozenset()
+    sources = meta.field_sources or {}
+    found: set[MetadataField] = set()
+    for name, value in ((MetadataField.TITLE, meta.title), (MetadataField.PLOT, meta.plot)):
+        source = sources.get(str(name))
+        if (
+            value
+            and source
+            and source != MANUAL_FIELD_SOURCE
+            and any(row.field is name for row in reviews)
+            and await translator.is_cached_output(value, name)
+        ):
+            found.add(name)
+    return frozenset(found)
 
 
 LockSnapshot = tuple[object, str | None]
