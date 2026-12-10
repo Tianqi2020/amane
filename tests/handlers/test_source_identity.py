@@ -26,6 +26,16 @@ TITLE = "媚薬漬け監禁拘束潮吹きアクメ 愛する妹のために絶�
 OTHER_TITLE = "Angel Kiss ビアンたちの愛情物語"
 
 
+def _hot() -> HotSettings:
+    """旧 NFO 走大模型 / 人工 (order_fields 为空); 来源顺序固定 dmm > javdb > javbus (与站级核对的权威与平票判定对应)."""
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+    hot.scraping.content_routes[ContentType.CENSORED] = [
+        *("dmm", "javdb", "javbus", "official", "faleno", "dahlia", "deeps"),
+        *("gloryquest", "nagae", "waap", "mousouzoku", "aurora"),
+    ]
+    return hot
+
+
 def right(**kw: object) -> MediaMetadata:
     base = {"number": NUMBER, "title": TITLE, "release": "2022-01-04", "runtime": 123, "actors": ["高橋しょう子"]}
     return MediaMetadata.model_validate({**base, **kw})
@@ -64,7 +74,7 @@ def _handler(repo: Repository, resource_store: ResourceStore, crawlers: dict[str
         repo=repo,
         factory=Factory(crawlers),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        pipeline_config=_hot(),
         adjudicator=None,
     )
 
@@ -337,7 +347,7 @@ def _mixed_handler(repo: Repository, resource_store: ResourceStore, crawlers: di
         repo=repo,
         factory=MixedFactory(crawlers),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        pipeline_config=_hot(),
         adjudicator=None,
     )
 
@@ -505,7 +515,7 @@ def _raw_handler(repo: Repository, resource_store: ResourceStore, crawlers: dict
         repo=repo,
         factory=_RawFactory(crawlers),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        pipeline_config=_hot(),
         adjudicator=None,
     )
 
