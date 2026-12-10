@@ -51,10 +51,11 @@ async def test_ensure_indexes_creates_upper_dvd_id_index(monkeypatch: pytest.Mon
 class _RoleConn(_FakeConn):
     """CREATE ROLE 失败时, 驱动异常文本带整条语句 (含明文密码)."""
 
+    async def exec_driver_sql(self, statement: str) -> None:
+        if statement.startswith("CREATE ROLE"):
+            raise RuntimeError(f"permission denied [SQL: {statement}]")
+
     async def execute(self, statement: object, params: object = None) -> MagicMock:
-        sql = str(statement)
-        if sql.startswith("CREATE ROLE"):
-            raise RuntimeError(f"permission denied [SQL: {sql}]")
         result = MagicMock()
         result.scalar.return_value = None
         return result

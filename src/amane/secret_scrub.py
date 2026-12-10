@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import MutableMapping
+from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -18,37 +19,72 @@ SECRET_KEY_PARTS = ("api_key", "apikey", "token", "secret", "password", "cookie"
 # 作为独立词才算, 避免误伤 author / key_xxx 一类字段.
 _SECRET_KEY_WORD = re.compile(r"(?:^|_)(?:auth|authorization|passwd|pwd|bearer)(?:_|$)|(?:^|_)key$")
 
-# 太短的值 (如 cookie 里的 "1") 替换会把日志切碎, 不收集.
+# 登记门槛 (N2): 太短或太像普通词的值 (cookie 里的 "1"、"session" 之类) 按值替换会改坏日志和记录, 不登记.
 _MIN_SECRET_LEN = 6
+_STRONG_SECRET_LEN = 12
+
+# 名字里带 cookie / key / token / proxy 但并不是密钥的日志字段与配置字段 (名字列表、缓存键、开关、数量).
+_NOT_SECRET_KEYS = frozenset(
+    {"cookie_names", "item_key", "cache_key", "sort_key", "primary_key", "max_tokens", "use_proxy"}
+)
 
 _pattern: re.Pattern[str] | None = None
 
 
-def is_secret_key(key: object) -> bool:
-    normalized = str(key).lower().replace("-", "_")
+@lru_cache(maxsize=4096)
+def _is_secret_name(normalized: str) -> bool:
+    if normalized in _NOT_SECRET_KEYS:
+        return False
     return any(part in normalized for part in SECRET_KEY_PARTS) or bool(_SECRET_KEY_WORD.search(normalized))
 
 
+def is_secret_key(key: object) -> bool:
+    return _is_secret_name(str(key).lower().replace("-", "_"))
+
+
+def worth_registering(value: str) -> bool:
+    """长度 >= 12, 或 >= 6 且不是纯字母 / 纯数字、至少含两类字符."""
+    n = len(value)
+    if n < _MIN_SECRET_LEN:
+        return False
+    if n >= _STRONG_SECRET_LEN:
+        return True
+    if value.isalpha() or value.isdigit():
+        return False
+    classes = sum(
+        (
+            any(c.islower() for c in value),
+            any(c.isupper() for c in value),
+            any(c.isdigit() for c in value),
+            any(not c.isalnum() for c in value),
+        )
+    )
+    return classes >= 2
+
+
 def _add_value(out: set[str], value: str) -> None:
-    if len(value) >= _MIN_SECRET_LEN:
-        out.add(value)
     if "://" in value:
+        # URL 只登记其中的凭据 (密码、user:pass、密钥类 query 值), 不登记整串: 没有凭据的代理地址要在日志里原样保留.
         try:
             parts = urlsplit(value)
-            if parts.password:
+            if parts.password and worth_registering(parts.password):
                 out.add(parts.password)
-            if parts.username and parts.password:
+            if parts.username and parts.password and worth_registering(f"{parts.username}:{parts.password}"):
                 out.add(f"{parts.username}:{parts.password}")
             for name, qv in parse_qsl(parts.query):
-                if is_secret_key(name) and len(qv) >= _MIN_SECRET_LEN:
+                if is_secret_key(name) and worth_registering(qv):
                     out.add(qv)
         except ValueError:
             pass
+    elif worth_registering(value):
+        out.add(value)
 
 
 def _collect(value: Any, out: set[str], secret_ctx: bool) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
+            if key == "read_password" and item == value.get("read_user"):
+                continue  # 默认的只读角色密码与用户名同名, 是公开的默认值
             _collect(item, out, secret_ctx or is_secret_key(key))
     elif isinstance(value, list | tuple):
         for item in value:
@@ -94,20 +130,13 @@ def scrub_value(value: Any) -> Any:
     return value
 
 
-def _mask_secret_keyed(value: Any) -> Any:
-    if isinstance(value, str):
-        return PLACEHOLDER if value else value
-    if isinstance(value, list):
-        return [_mask_secret_keyed(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _mask_secret_keyed(v) for k, v in value.items()}
-    return value
-
-
 def _scrub_nested(value: Any, pattern: re.Pattern[str] | None) -> Any:
     """递归: dict 里键名像密钥的值整体遮蔽, 其余字符串替换已知密钥值."""
     if isinstance(value, dict):
-        return {k: _mask_secret_keyed(v) if is_secret_key(k) else _scrub_nested(v, pattern) for k, v in value.items()}
+        return {
+            k: (PLACEHOLDER if isinstance(v, str) and v else v) if is_secret_key(k) else _scrub_nested(v, pattern)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_scrub_nested(v, pattern) for v in value]
     if isinstance(value, str) and pattern is not None:
@@ -120,8 +149,8 @@ def scrub_event_dict(_logger: Any, _method: str, event_dict: MutableMapping[str,
     pattern = _pattern
     for key in list(event_dict):
         value = event_dict[key]
-        if key != "event" and is_secret_key(key):
-            event_dict[key] = _mask_secret_keyed(value)
+        if key != "event" and is_secret_key(key) and isinstance(value, str):
+            event_dict[key] = PLACEHOLDER if value else value  # 只遮蔽字符串值; list / dict 只按值替换
         elif isinstance(value, dict | list):
             event_dict[key] = _scrub_nested(value, pattern)
         elif pattern is not None and isinstance(value, str):
@@ -135,8 +164,12 @@ def redact_proxy(proxy: str) -> str:
     占位符留在 userinfo 位置而非直接删掉: 删掉得到的是另一个合法地址, 读记录的人会以为那就是原配置.
     没有凭据的地址原样返回, 不因脱敏多出一个空标记.
     """
-    parts = urlsplit(proxy)
-    if parts.hostname is None:
+    try:
+        parts = urlsplit(proxy)
+        host = parts.hostname
+    except ValueError:  # 如 "http://[::1" 括号不成对
+        return PLACEHOLDER
+    if host is None:
         return PLACEHOLDER
     userinfo, sep, authority = parts.netloc.rpartition("@")
     if not sep or not userinfo:
@@ -147,8 +180,8 @@ def redact_proxy(proxy: str) -> str:
 
 def redact_url(url: str) -> str:
     """去掉 userinfo (留 ``***@`` 占位) 并把密钥类 query 参数的值换成 ``***``; 解析不出主机时原样返回."""
-    parts = urlsplit(url)
     try:
+        parts = urlsplit(url)
         host = parts.hostname
     except ValueError:
         return PLACEHOLDER

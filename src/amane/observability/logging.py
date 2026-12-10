@@ -119,6 +119,8 @@ class WSEventLogHandler(logging.Handler):
                     if isinstance(value, (str, int, float, bool, list, dict, type(None))):
                         data[key] = value
 
+            data = dict(scrub_event_dict(None, "", data))  # 与文件日志同一道兜底遮蔽
+
             # stdlib 记录没有 structlog 的 TimeStamper, 用 LogRecord 的创建时间补齐.
             data.setdefault("timestamp", _record_timestamp(record.created))
 

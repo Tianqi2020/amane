@@ -311,7 +311,8 @@ class Recorder:
         self.debug("site cache hit", cache_key=cache_key)
 
     def write_raw_cache(self, raw: dict[str, Any]) -> None:
-        self._write_json(self.root / "raw_cache.json", raw)
+        # 上游原始数据: 回放要用, 不做按值替换 (普通词的 cookie 值会把它改坏), 其中本就没有配置密钥
+        self._write_json(self.root / "raw_cache.json", raw, scrub=False)
 
     def finalize(
         self,
@@ -429,10 +430,10 @@ class Recorder:
         self._write_json(self.root / "task.json", snap.model_dump(mode="json"))
 
     @staticmethod
-    def _write_json(path: Path, data: Any) -> None:
+    def _write_json(path: Path, data: Any, *, scrub: bool = True) -> None:
         # 兜底: 任务错误文本、站点 detail 等自由文本里可能带出配置原文, 落盘前遮蔽已知密钥值 (Q116)
         text = json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n"
-        path.write_text(scrub_text(text), encoding="utf-8")
+        path.write_text(scrub_text(text) if scrub else text, encoding="utf-8")
 
 
 def load_http_index(http_dir: Path) -> list[tuple[HttpExchangeMeta, bytes | None]]:
