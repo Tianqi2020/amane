@@ -16401,6 +16401,7 @@
                   "cookie": {},
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
+                  "fallback_route": true,
                   "languages": [
                     "zh",
                     "ja",
@@ -16417,6 +16418,7 @@
                   "cookie": {},
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
+                  "fallback_route": true,
                   "languages": [
                     "zh",
                     "ja",
