@@ -261,6 +261,8 @@
       "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
       "batchAll": "Re-translate all",
       "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "retranslateRejectedTitle": "Latest re-translation was rejected",
+      "retranslateRejectedBody": "The latest re-translation did not pass validation; the previous translation is still shown (reason: {{reason}}).",
       "failedTitle": "Bio translation failed",
       "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
       "failedShort": "Translation failed",

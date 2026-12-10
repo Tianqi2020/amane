@@ -257,6 +257,8 @@
       "batchPendingDesc": "只翻译、不重新抓取; 已翻译的不动",
       "batchAll": "全部重新翻译",
       "batchAllDesc": "忽略已有译文, 跳过缓存重新请求模型, 耗时较长",
+      "retranslateRejectedTitle": "最近一次重新翻译未通过",
+      "retranslateRejectedBody": "最近一次重新翻译没有通过校验, 仍显示旧译文 (原因: {{reason}}).",
       "failedTitle": "简介翻译失败",
       "failedBody": "没有拿到译文, 当前显示的是原文 (原因: {{reason}}).",
       "failedShort": "翻译失败",

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
-from ..llm.term_guard import is_katakana_name, term_pattern
+from ..llm.term_guard import compiled_term, is_katakana_name, squash
 from ..utils.language import has_han
 
 __all__ = ["actor_terms", "film_terms", "known_names_in", "split_parenthetical", "usable_term"]
@@ -34,13 +34,17 @@ def usable_term(name: str, *, own: bool = False) -> bool:
     return len(name) >= _MIN_GLOBAL_LEN or all(has_han(ch) for ch in name)
 
 
-def _in_text(name: str, text: str) -> bool:
-    return name != "" and re.search(term_pattern(name), text) is not None
+def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
+    """名字按词边界出现在文本里. 先做去空格的子串预筛, 命中的才跑 (缓存过的) 带边界的正则."""
+    if not name or name not in (squashed if squashed is not None else squash(text)):
+        return False
+    return compiled_term(name).search(text) is not None
 
 
 def known_names_in(text: str, names: Iterable[str]) -> list[str]:
     """``names`` 中按词边界出现在 ``text`` 里、且够长可全库匹配的名字."""
-    return [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text)]
+    squashed = squash(text)
+    return [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text, squashed)]
 
 
 def split_parenthetical(name: str) -> tuple[str, str | None]:

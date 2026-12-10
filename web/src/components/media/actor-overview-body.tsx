@@ -78,6 +78,23 @@ export function ActorOverviewBody({
 
   return (
     <Stack gap={6}>
+      {record?.status === "ok" && record.error_kind && (
+        <Alert
+          color="yellow"
+          variant="light"
+          icon={<IconAlertTriangle size={16} />}
+          title={t("browse.overviewTranslation.retranslateRejectedTitle")}
+        >
+          <Group gap="xs" align="center">
+            <Text size="sm">
+              {t("browse.overviewTranslation.retranslateRejectedBody", {
+                reason: t(`browse.overviewTranslation.failureKind.${kind}`),
+              })}
+            </Text>
+            {retranslateLink}
+          </Group>
+        </Alert>
+      )}
       {record?.status === "failed" && (
         <Alert
           color="red"

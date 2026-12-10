@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -37,10 +38,10 @@ class Replay:
         field: MetadataField,
         *,
         use_cache: bool = True,
-        glossary: list[str] | None = None,
+        glossary: Sequence[str] = (),
     ) -> str:
         self.calls.append((text, use_cache))
-        self.glossaries.append(glossary or [])
+        self.glossaries.append(list(glossary))
         return self.outputs[min(len(self.calls), len(self.outputs)) - 1]
 
 
@@ -121,7 +122,8 @@ async def test_plot_altered_names_keeps_existing_chinese_plot(repo: Repository, 
 
     meta, failed, _ = await _run(repo, resource_store, translator, existing_plot="库里已有的中文简介。")
 
-    assert meta.plot == "库里已有的中文简介。" and failed == []  # 不用日文原文覆盖
+    # 不用日文原文覆盖; 但仍记进失败字段 (不静默保留)
+    assert meta.plot == "库里已有的中文简介。" and failed == [str(MetadataField.PLOT)]
     # 旧简介不是中文 (仍是日文) 时不算数
     meta, failed, _ = await _run(repo, resource_store, Replay(["木下阳葵"]), existing_plot="日本語の簡介です。")
     assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
@@ -234,3 +236,33 @@ async def test_review_page_translation_builds_terms_from_the_number(
     assert "木下ひまり" not in translator.calls[0][0] and "⟦T1⟧" in translator.calls[0][0]
     assert translator.glossaries == [["マドンナ"]]
     assert (value, failed) == ("木下ひまり是Madonna的演员。", False)
+
+
+@pytest.mark.asyncio
+async def test_plot_existing_plot_with_names_still_counts_as_chinese(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """旧简介里夹着假名人名 (木下ひまり) 也算中文: 先去掉本片人名再判语言."""
+    old = "木下ひまり饰演的OL与春陽モカ相遇。"
+    meta, failed, _ = await _run(repo, resource_store, Replay(["木下阳葵"]), existing_plot=old)
+    assert meta.plot == old and failed == [str(MetadataField.PLOT)]
+
+
+@pytest.mark.asyncio
+async def test_plot_repetitive_existing_plot_not_kept(repo: Repository, resource_store: ResourceStore) -> None:
+    """同一句循环重复的坏译文不当作可保留的旧简介."""
+    loop = "她走进了房间并坐了下来。" * 5
+    meta, failed, _ = await _run(repo, resource_store, Replay(["木下阳葵"]), existing_plot=loop)
+    assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
+
+
+@pytest.mark.asyncio
+async def test_fill_credits_includes_sibling_entries_actors(repo: Repository, resource_store: ResourceStore) -> None:
+    """审核页翻译单个取值: 演员取主条目与同号副条目的并集."""
+    await repo.upsert_metadata("SIB-1", actors=["木下ひまり"])
+    await repo.upsert_metadata("SIB-1", variant="uc", actors=["春陽モカ", "木下ひまり"])
+    meta = AggregatedMetadata(number="SIB-1", plot="x")
+
+    await _handler(repo, resource_store)._fill_credits(meta)
+
+    assert [a.name for a in meta.actors] == ["木下ひまり", "春陽モカ"]
