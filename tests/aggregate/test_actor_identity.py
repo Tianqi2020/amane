@@ -385,6 +385,50 @@ class TestTsubomiMismatchedPage:
         )
         assert resolution.status["minnano"] is SiteStatus.ACCEPTED
 
+    def _held_status(self, page: ActorMetadata, other: dict[str, ActorMetadata]):
+        results = {"minnano": page, **other}
+        return resolve_site_results(results, LIBRARY, display_name="つぼみ", order=["minnano", "avbase", "wikipedia"])
+
+    def test_three_sizes_alone_do_not_hold(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], bust=95, waist=70, hip=99)
+        other = {"avbase": ActorMetadata(name="つぼみ", bust=80, waist=58, hip=85)}
+        res = self._held_status(page, other)
+        assert res.status["minnano"] is SiteStatus.ACCEPTED
+        assert "minnano" in res.alias_only_sites
+
+    def test_height_within_tolerance_does_not_hold_but_beyond_does(self):
+        base = {"name": "真希瀬るな", "aliases": ["つぼみ"]}
+        near = self._held_status(
+            ActorMetadata(**base, height=158), {"avbase": ActorMetadata(name="つぼみ", height=160)}
+        )
+        far = self._held_status(ActorMetadata(**base, height=150), {"avbase": ActorMetadata(name="つぼみ", height=160)})
+        assert near.status["minnano"] is SiteStatus.ACCEPTED
+        assert far.status["minnano"] is SiteStatus.HELD
+
+    def test_same_birthday_as_another_group_is_support(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], birthday="1987-12-25", height=150)
+        other = {"avbase": ActorMetadata(name="つぼみ", birthday="1987-12-25", height=160)}
+        assert self._held_status(page, other).status["minnano"] is SiteStatus.ACCEPTED
+
+    def test_alias_only_page_with_works_and_zero_overlap_is_held(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], film_titles=["別の作品"], films_complete=True)
+        res = resolve_site_results({"minnano": page}, LIBRARY, display_name="つぼみ", order=ORDER)
+        assert res.status["minnano"] is SiteStatus.HELD
+
+    def test_alias_only_page_without_works_is_adopted_but_unverified(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"])
+        res = resolve_site_results({"minnano": page}, LIBRARY, display_name="つぼみ", order=ORDER)
+        assert res.status["minnano"] is SiteStatus.ACCEPTED
+        assert res.alias_only_sites == {"minnano"}
+        assert res.held == []
+
+    def test_adopted_site_resets_identity_unchecked_flag(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], identity_unchecked=True)
+        results = {"minnano": page}
+        res = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER)
+        merged = merge_actor_checked(results, res, profile_sites=ORDER, image_sites=[], known_names=[])
+        assert merged.raw["minnano"]["identity_unchecked"] is False
+
     def test_plain_rename_without_conflict_or_counter_evidence_is_accepted(self):
         results = {"minnano": ActorMetadata(name="筧純", aliases=["鷲尾めい"], birthplace="東京都")}
         resolution = resolve_site_results(results, LIBRARY, display_name="鷲尾めい", order=ORDER)
