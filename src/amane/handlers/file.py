@@ -44,6 +44,7 @@ from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
+from ..media.trailer_retention import sweep_placed_trailers_for
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
@@ -1512,10 +1513,12 @@ async def _download_images_via_store(
             source_dir=str(source_video.parent) if source_video is not None else "",
         )
     if trailer_verified and trailer_url is not None:
+        # 不再落盘即删: 只记下库内位置, 本机文件留到「落盘满 N 天」或库超过门槛时由 sweep_placed_trailers 只删文件
+        # (记录与网址保留, 下架的片之后仍可知道从哪下).
         try:
-            await store.invalidate(trailer_url)
-        except Exception as exc:  # 删缓存是回收空间, 失败 (例如文件被并发任务占用) 不影响整理结果
-            logger.warning("failed to evict trailer cache", url=trailer_url, error=str(exc))
+            await store.mark_placed(trailer_url, trailer_target)
+        except Exception as exc:  # 记落盘位置失败只意味着不会被自动清理, 不影响整理结果
+            logger.warning("failed to record trailer placement", url=trailer_url, error=str(exc))
     return legacy_used
 
 
@@ -1648,7 +1651,13 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         async with AsyncExitStack() as stack:
             for lock_id in lock_ids:
                 await stack.enter_async_context(await self._library_locks.get(lock_id))
-            return await self._handle_unlocked(payload, library, organize_target, misfit_target)
+            result = await self._handle_unlocked(payload, library, organize_target, misfit_target)
+        # 整理结束后顺带清一次到期的预告片本机缓存 (锁外; 出错只记日志, 测试模式开着时整个跳过).
+        hot = self._hot()
+        await sweep_placed_trailers_for(
+            self._resource_store, self._repo, hot, test_mode=hot.test_mode.enabled or get_journal().active
+        )
+        return result
 
     async def _handle_unlocked(
         self,
