@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!--
+  手作最小页面: 只复刻 km-produce.com 作品页 (works/<品番小写带横杠>) 的 DOM 结构, 内容为虚构, 不是任何真实作品.
+  结构依据: 网页存档里 works/mkmp-744 的快照 (div.pagettl h1、p#fulljk、p.intro、dl.first / dl.second 的 dt + dd).
+  页面里被注释掉的剧照块也一并保留 (在 section 末尾), 解析不应读到注释里的内容.
+-->
+<html>
+<head><meta charset="utf-8"><title>テスト作品</title></head>
+<body id="top">
+<div id="main">
+<article id="single">
+<div class="pagettl"><h1>テスト作品 はじめての散歩スペシャル</h1></div>
+<section id="details" class="col">
+<div class="details">
+<p id="fulljk" class="fulljk"><a href="/img/title1/tstk-123.jpg" target="_blank"><img src="/img/title1/tstk-123.jpg" alt="テスト作品"></a></p>
+<div class="information">
+<p class="intro">【テスト】あらすじの一行目。
+
+あらすじの二行目。
+
+『制作・著作　株式会社ケイ・エム・プロデュース』</p>
+<dl class="first">
+<dt>出演女優</dt>
+<dd class="act"><ul><li><a href="https://www.km-produce.com/works/category/x">試験 花子</a></li></ul></dd>
+<dt>監督</dt>
+<dd><ul><li><a href="https://www.km-produce.com/?s=x">監督 太郎</a></li></ul></dd>
+<dt>レーベル</dt>
+<dd><ul><li><a href="./../label?works=test">テストレーベル</a></li></ul></dd>
+<dt>ジャンル</dt>
+<dd><ul><li><a href="https://www.km-produce.com/works/tag/a" rel="tag">ドラマ</a></li><li><a href="https://www.km-produce.com/works/tag/b" rel="tag">単体作品</a></li></ul></dd>
+</dl>
+<dl class="second">
+<dt>発売日</dt>
+<dd>2026/8/11</dd>
+<dt>品番</dt>
+<dd>TSTK-123</dd>
+<dt>メディア</dt>
+<dd>DVD </dd>
+<dt>収録時間</dt>
+<dd>
+                  130分
+</dd>
+</dl>
+</div>
+</div>
+<!-- <div class="sample"><div class="still"><img src="https://www.km-produce.com/wp-content/themes/x/img/now_printing.jpg"></div></div> -->
+</section>
+</article>
+</div>
+</body>
+</html>
