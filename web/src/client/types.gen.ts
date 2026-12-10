@@ -8307,7 +8307,7 @@ export type ScrapingConfig = {
     /**
      * Trailer Offload Video Threshold
      *
-     * 库里存在的影片文件数超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
+     * 库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
      */
     trailer_offload_video_threshold?: number;
     /**

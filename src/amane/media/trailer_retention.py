@@ -259,12 +259,21 @@ SWEEP_MIN_INTERVAL_SECONDS = 3600.0
 
 _last_scheduled: float | None = None
 _background: set[asyncio.Task[TrailerSweepResult | None]] = set()
+_shutting_down = False
+"""应用正在关闭: 置位后 ``schedule_trailer_sweep`` 一律拒绝 (关闭时还在收尾的整理不能再安排新清理)."""
 
 
 def reset_sweep_throttle() -> None:
     """清掉节流记录 (测试用)."""
-    global _last_scheduled
+    global _last_scheduled, _shutting_down
     _last_scheduled = None
+    _shutting_down = False
+
+
+def begin_sweep_shutdown() -> None:
+    """关闭应用开头调用: 此后不再接受新的清理安排 (已在跑的由 ``cancel_background_sweeps`` 取消)."""
+    global _shutting_down
+    _shutting_down = True
 
 
 def schedule_trailer_sweep(
@@ -277,6 +286,8 @@ def schedule_trailer_sweep(
     与整理触发的清理互斥 (不同时跑), 关闭时一并取消.
     """
     global _last_scheduled
+    if _shutting_down:
+        return None
     now = time.monotonic()
     if not startup and _last_scheduled is not None and now - _last_scheduled < SWEEP_MIN_INTERVAL_SECONDS:
         return None
