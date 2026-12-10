@@ -1,6 +1,15 @@
 """人名占位符保护: 替换、词边界、还原、写法偏差容错与译后核对."""
 
-from amane.llm.term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders, protect
+import time
+
+from amane.handlers.translate_terms import known_names_in
+from amane.llm.term_guard import (
+    PLACEHOLDER_NOTE,
+    glossary_note,
+    has_placeholders,
+    protect,
+    unromanized_glossary,
+)
 
 
 def test_protect_replaces_longest_first_without_overlap() -> None:
@@ -101,3 +110,33 @@ def test_notes() -> None:
     assert glossary_note([]) == ""
     note = glossary_note(["マドンナ"])
     assert "マドンナ" in note and "不要音译成汉字" in note
+
+
+def test_short_hiragana_name_after_particle_still_a_name() -> None:
+    """前一个字是 の/と/た/る/に/く 时仍认作名字; 动词词干等仍挡住."""
+    for lead in "のとたるにく":
+        assert protect(f"{lead}ひまり", ["ひまり"]).terms == ("ひまり",)
+    for text, name in [("うっかりさん", "りさ"), ("嫌がりな", "りな"), ("揉ませるか", "るか"), ("とりえな", "えな")]:
+        assert protect(text, [name]).terms == (), text
+    assert protect("は友人のひまりと", ["ひまり"]).terms == ("ひまり",)
+
+
+def test_known_names_in_prefilter_matches_regex_and_is_fast() -> None:
+    names = [f"人物{i:05d}" for i in range(7000)] + ["水谷あおい", "ニック"]
+    text = "水谷あおいは女優。ニックネームもある。人物00007が出た。"
+    assert sorted(known_names_in(text, names)) == sorted(
+        ["水谷あおい", "人物00007"]
+    )  # ニックネーム 里的 ニック 被词边界挡住
+    known_names_in(text, names)  # 预热正则缓存
+    t0 = time.perf_counter()
+    for _ in range(20):
+        known_names_in(text, names)
+    assert (time.perf_counter() - t0) / 20 < 0.1  # 改前每次约 1 秒
+
+
+def test_unromanized_glossary_warns_only_when_name_vanished_without_latin() -> None:
+    assert unromanized_glossary("玛当劳出品。", ["マドンナ"]) == ["マドンナ"]
+    assert unromanized_glossary("Madonna 出品。", ["マドンナ"]) == []
+    assert unromanized_glossary("マドンナ出品。", ["マドンナ"]) == []
+    assert unromanized_glossary("出品。", ["SODクリエイト"]) == []  # 非纯片假名不判
+    assert glossary_note(["b", "a", "b"]) == glossary_note(["a", "b"])  # 排序去重, 提示词稳定
