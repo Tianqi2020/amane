@@ -49,6 +49,27 @@ class _Outcome:
     error: str = ""
     limited_until: datetime | None = None
     limited: bool = False
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class CliAnswer:
+    text: str | None
+    model: str | None = None
+    """实际作答的模型 (结果里 ``modelUsage`` 输出最多的那个); 读不到为 None."""
+
+
+def answer_model(result: dict | None) -> str | None:
+    usage = result.get("modelUsage") if result is not None else None
+    if not isinstance(usage, dict) or not usage:
+        return None
+
+    def output_tokens(name: str) -> float:
+        item = usage.get(name)
+        value = item.get("outputTokens") if isinstance(item, dict) else None
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
+    return max(sorted(usage), key=output_tokens)
 
 
 def is_usage_limited(text: str) -> bool:
@@ -182,7 +203,7 @@ class ClaudeCliClient:
             return _Outcome(error=f"{reason}: {(body or stderr)[:200]}")
         if not body.strip():
             return _Outcome(error="empty result")
-        return _Outcome(text=body)
+        return _Outcome(text=body, model=answer_model(result))
 
     def _enter_cooldown(self, until: datetime | None) -> None:
         now = datetime.now().astimezone()
@@ -201,26 +222,30 @@ class ClaudeCliClient:
 
     async def ask(self, label: str, system: str, user: str) -> str | None:
         """取正文; 失败 (含冷却中、找不到 claude) 返回 None."""
+        return (await self.ask_answer(label, system, user)).text
+
+    async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
+        """同 ``ask``, 另带实际作答的模型."""
         if self.cooling_down():
-            return None
+            return CliAnswer(None)
         exe = self._executable()
         if exe is None:
             if not self._missing_logged:
                 self._missing_logged = True
                 logger.warning("claude executable not found", path=self._path or "claude")
-            return None
+            return CliAnswer(None)
         async with self._semaphore:
             outcome = _Outcome()
             for attempt in range(1, _ATTEMPTS + 1):
                 if self.cooling_down():
-                    return None
+                    return CliAnswer(None)
                 started = time.monotonic()
                 outcome = await asyncio.to_thread(self._run, exe, system, user)
                 if outcome.text is not None:
-                    return outcome.text
+                    return CliAnswer(outcome.text, outcome.model)
                 if outcome.limited:
                     self._enter_cooldown(outcome.limited_until)
-                    return None
+                    return CliAnswer(None)
                 logger.info(
                     "claude cli attempt failed",
                     label=label,
@@ -229,7 +254,7 @@ class ClaudeCliClient:
                     error=outcome.error,
                 )
             logger.warning("claude cli request failed", label=label, error=outcome.error)
-            return None
+            return CliAnswer(None)
 
 
 def build_cli_client(config: NfoImportConfig) -> ClaudeCliClient:
