@@ -8,7 +8,7 @@ import pytest
 
 from amane.db import raw_archive
 from amane.db.models import Actor
-from amane.db.raw_archive import archive_snapshot, payload_sha256, record_field_change
+from amane.db.raw_archive import archive_raw_changes, archive_snapshot, payload_sha256, record_field_change
 from amane.db.repo_types import MetadataFacetChange, WriteMode
 
 if TYPE_CHECKING:
@@ -70,6 +70,28 @@ def test_write_failure_is_logged_not_raised(tmp_path: Path, monkeypatch: pytest.
     blocker.write_text("not a dir", encoding="utf-8")
     monkeypatch.setattr(raw_archive, "_archive_dir", blocker / "archive")
     assert not archive_snapshot(kind="metadata", subject_id=1, subject="x", site="s", reason="r", payload={})
+
+
+def test_archive_raw_changes_never_raises_on_bad_raw(archive_dir: Path) -> None:
+    """raw 不是 dict (或值取不出哈希) 之类的异常只记 error, 不让删除影片 / upsert 失败."""
+    assert archive_raw_changes(kind="metadata", subject_id=1, subject="X", old="not-a-dict", new=None) == 0  # type: ignore[arg-type]
+    assert archive_raw_changes(kind="metadata", subject_id=1, subject="X", old=["a"], new=None) == 0  # type: ignore[arg-type]
+    assert _snapshots(archive_dir) == []
+
+
+def test_archive_raw_changes_writes_all_sites_in_one_open(archive_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    original = raw_archive._append_many
+
+    def spy(prefix: str, rows: Any, *, now: Any) -> bool:
+        calls.append(len(rows))
+        return original(prefix, rows, now=now)
+
+    monkeypatch.setattr(raw_archive, "_append_many", spy)
+    old = {"dmm": {"t": 1}, "javdb": {"t": 2}, "mgs:ja": {"t": 3}}
+    assert archive_raw_changes(kind="metadata", subject_id=1, subject="X", old=old, new=None) == 3
+    assert calls == [3]  # 多站只开一次文件
+    assert {r["site"] for r in _snapshots(archive_dir)} == set(old)
 
 
 class TestMetadataRaw:

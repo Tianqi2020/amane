@@ -44,7 +44,7 @@ from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
-from ..media.trailer_retention import schedule_trailer_sweep
+from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
@@ -2398,8 +2398,15 @@ def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
     """不因缺少 MediaFile 而删除 Metadata."""
 
-    def __init__(self, repo: Repository, resource_store: ResourceStore, video_info: VideoInfoConfig | None = None):
+    def __init__(
+        self,
+        repo: Repository,
+        resource_store: ResourceStore,
+        video_info: VideoInfoConfig | None = None,
+        hot_source: HotSource | None = None,
+    ):
         super().__init__(payload_t=CleanupPayload, result_t=CleanupResult)
+        self._hot_source = hot_source
         self._repo = repo
         self._video_info = video_info
         self._resource_store = resource_store
@@ -2433,7 +2440,12 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:
             live_urls, live_hashes = await collect_live_resource_refs(self._repo)
-            resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
+            # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
+            hot = self._hot_source.hot() if self._hot_source is not None else None
+            skip, ledger_open = await sweep_test_mode_state(hot)
+            resources_removed = await self._resource_store.purge_unreferenced(
+                live_urls, live_hashes, protect_placed=skip or ledger_open
+            )
             # resources-sr 里没有任何记录登记的成品 (记录已删、输出格式换了遗留的) 一并清掉, 计入 resources_removed.
             orphan_products, _ = await self._resource_store.purge_orphan_products()
             resources_removed += orphan_products
