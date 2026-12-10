@@ -234,6 +234,17 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
+    "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),
+    "llm.local_service.command": (
+        "tests/llm/test_local_service.py::test_start_missing_command_is_config_error",
+        "tests/llm/test_local_service.py::test_stop_refuses_when_listener_is_not_the_configured_executable",
+    ),
+    "llm.local_service.args": ("tests/llm/test_local_service.py::test_start_reports_immediate_exit_with_log",),
+    "llm.local_service.env": ("tests/llm/test_local_service.py::test_env_and_log_file_reach_the_service",),
+    "llm.local_service.log_file": ("tests/llm/test_local_service.py::test_env_and_log_file_reach_the_service",),
+    "llm.local_service.start_timeout": (
+        "tests/llm/test_local_service.py::test_start_timeout_reports_log_and_leaves_process",
+    ),
     # --- r18 ---
     "r18.dsn": ("tests/handlers/test_r18_import.py::TestR18ImportHandler::test_disabled_when_no_dsn",),
     "r18.download_url": (
