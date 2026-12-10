@@ -254,3 +254,19 @@ async def test_different_version_held_only_when_content_differs(
     result = await _run(repo, resource_store, lib_id, new_id)
     assert result.conflicted == int(held)
     assert (await repo.get_duplicate_review_by_media(new_id) is not None) is held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sibling_entries_do_not_hold_each_other(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """同号两部片分属两个条目 (兄弟条目): 互不算重复."""
+    lib_id, root = await _library(repo, tmp_path)
+    main_id = await _metadata(repo)
+    other = await repo.upsert_metadata(number=NUMBER, variant="2009")
+    assert other.id is not None
+    await _file(repo, lib_id, root, main_id, f"old/{NUMBER}.mp4")
+    new_id, _ = await _file(repo, lib_id, root, other.id, f"inbox/{NUMBER} a.mp4")
+    result = await _run(repo, resource_store, lib_id, new_id)
+    assert (result.organized, result.conflicted) == (1, 0)
+    assert await repo.get_duplicate_review_by_media(new_id) is None

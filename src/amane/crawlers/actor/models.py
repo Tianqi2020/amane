@@ -34,6 +34,12 @@ class ActorMetadata(BaseModel):
     """来源页面给的备注原文 (如 avbase 的「男優」「男の娘」「ニューハーフ」); 只进 raw, 不参与聚合标量."""
     identity_unchecked: bool = False
     """因性别未知而放行查询、页面没给作品番号 (无法核对是同一个人) 的结果; 只进 raw 待审, 不参与聚合与写入."""
+    film_titles: list[str] = Field(default_factory=list)
+    """来源页面列出的作品标题 (原文); 页面不给番号时与库里影片的原文标题比对 (见 ``aggregate/actor_identity.py``)."""
+    films_complete: bool = False
+    """页面列出的作品是否就是全部; 分页、截断或没认出分页栏时为 False (默认), 此时库里影片都比页面最早一部更早则不能据零重合判定不是同一人."""
+    films_oldest: str | None = None
+    """页面列出的作品里最早的日期 (``YYYY-MM-DD``); 无日期时为空."""
     fetched_at: str | None = None
     """取到该快照的 UTC 时间 (ISO 8601), 存量核对据此判断快照是否过期."""
 
