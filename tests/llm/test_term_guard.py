@@ -140,3 +140,11 @@ def test_unromanized_glossary_warns_only_when_name_vanished_without_latin() -> N
     assert unromanized_glossary("マドンナ出品。", ["マドンナ"]) == []
     assert unromanized_glossary("出品。", ["SODクリエイト"]) == []  # 非纯片假名不判
     assert glossary_note(["b", "a", "b"]) == glossary_note(["a", "b"])  # 排序去重, 提示词稳定
+
+
+def test_known_names_in_matches_names_containing_spaces() -> None:
+    """名字自带空格 (罗马字别名、姓名间空格) 也要过预筛."""
+    from amane.handlers.translate_terms import _in_text
+
+    assert _in_text("水谷 あおい", "水谷 あおいは女優")
+    assert _in_text("Asada Himari", "Asada Himari is an actress")
