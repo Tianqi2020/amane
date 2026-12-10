@@ -1,7 +1,7 @@
 """metadata_variant
 
 Revision ID: d0a4b621e0f5
-Revises: 88252ef6b046
+Revises: 7192fb1c478c
 Create Date: 2026-12-08 21:10:00.000000
 
 同号可以是两部不同的片: 条目加 ``variant`` 列 (空串是主条目, 即现有全部条目), 唯一索引改为
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d0a4b621e0f5"
-down_revision: str | None = "88252ef6b046"
+down_revision: str | None = "7192fb1c478c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -38,3 +38,6 @@ def downgrade() -> None:
     with op.batch_alter_table("metadata") as batch_op:
         batch_op.drop_column("variant")
     op.execute(sa.text("CREATE UNIQUE INDEX ix_metadata_number ON metadata (number COLLATE NOCASE)"))
+    # batch 重建会把 DESC 反射丢掉, 按 6c9faa1bab67 的原定义重建.
+    op.execute(sa.text("DROP INDEX IF EXISTS ix_metadata_updated_at_id"))
+    op.execute(sa.text("CREATE INDEX ix_metadata_updated_at_id ON metadata (updated_at DESC, id)"))
