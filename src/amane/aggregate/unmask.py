@@ -26,7 +26,7 @@ import difflib
 import hashlib
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
@@ -823,3 +823,55 @@ def unmask_metadata(
             FieldUnmask(field=field, original=value, restored=restored, spans=spans, lexicon_version=lexicon.version)
         )
     return results
+
+
+SWAP_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT)
+"""打码还原不了时可以换来源的字段. 系列经治理规则收敛, 取值不能绕过规则, 不在其中."""
+
+
+@dataclass(frozen=True)
+class SourceSwap:
+    """一个字段因打码还原不了而换了来源."""
+
+    field: MetadataField
+    original: str
+    replacement: str
+    """快照键 (``field_sources`` 的取值)."""
+
+
+def swap_masked_sources(
+    meta: AggregatedMetadata,
+    raw: Mapping[str, Mapping[str, object]],
+    unmasked: Sequence[FieldUnmask],
+    candidates: Mapping[MetadataField, Sequence[str]],
+    accept: Callable[[MetadataField, str], bool],
+) -> tuple[list[FieldUnmask], list[SourceSwap]]:
+    """标题或简介仍有未还原的打码 (还原判定里有待审的位置, 或值里仍有打码) 时, 换成 ``candidates`` 里第一个干净的来源.
+
+    ``candidates`` 是各字段的快照键, 已按字段链顺序排好并剔除了被身份核对排除的站. 干净 = 快照里该字段非空、
+    没有打码、且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值).
+    换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; 找不到干净来源的字段原样保留.
+    """
+    remaining = list(unmasked)
+    swaps: list[SourceSwap] = []
+    for field in SWAP_FIELDS:
+        value = _field_value(meta, field)
+        if not value:
+            continue
+        own = meta.field_sources.get(field)
+        if own is not None and base_site(own) in _NOT_A_SOURCE:
+            continue
+        record = next((item for item in remaining if item.field is field), None)
+        if not ((record is not None and record.pending) or has_mask(value)):
+            continue
+        for key in candidates.get(field, ()):
+            snapshot = raw.get(key)
+            text = snapshot.get(str(field)) if snapshot is not None else None
+            if key == own or not isinstance(text, str) or not text.strip() or has_mask(text) or not accept(field, text):
+                continue
+            _set_field_value(meta, field, text)
+            meta.field_sources[str(field)] = key
+            remaining = [item for item in remaining if item.field is not field]
+            swaps.append(SourceSwap(field=field, original=own or "", replacement=key))
+            break
+    return remaining, swaps

@@ -152,6 +152,24 @@ def compile_priority(
     return defaultdict(lambda: list(route_list), overrides)
 
 
+TEXT_ANCHOR_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT)
+"""受首选来源 (``scraping.text_anchor_sites``) 约束的字段."""
+
+
+def anchor_priority(
+    prefer: Mapping[MetadataField, Sequence[SourceName]], anchors: Sequence[SourceName]
+) -> dict[MetadataField, list[SourceName]]:
+    """``prefer`` 的副本, 其中标题与简介的优先站点前置 ``anchors`` (首选来源排在全局 field_priority 之前).
+
+    结果仍交给 ``compile_priority`` 编译: 与 route 求交、黑名单剔除与去重都在那里完成.
+    """
+    out = {field: list(sites) for field, sites in prefer.items()}
+    if anchors:
+        for field in TEXT_ANCHOR_FIELDS:
+            out[field] = [*anchors, *out.get(field, [])]
+    return out
+
+
 class CrawlerLike(Protocol):
     # 可选: 来源提供 ``accepts(query) -> bool`` 时, 引擎对返回 ``False`` 的番号跳过它 (片商专属站按番号前缀路由);
     # 没有该方法的来源 (插件等) 一律参与.
@@ -873,12 +891,12 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 value = getattr(data, field, None)
                 if not value:
                     continue
-                if _acceptable_text(field, value, graph.field_language, strict=True):
+                if acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
                     if field == MetadataField.ACTORS:
                         _resolve_actors(graph, state)
                     break
-                if fallback is None and _acceptable_text(field, value, graph.field_language, strict=False):
+                if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
                 continue
             resolved = resolve_field_value(field, data, applicable)
@@ -913,7 +931,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
 
 
-def _acceptable_text(
+def acceptable_text(
     field: MetadataField, value: object, field_language: Mapping[MetadataField, Language], *, strict: bool
 ) -> bool:
     """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名.
@@ -942,6 +960,16 @@ def _resolve_lang(
 
 def _cache_key(site: str, lang: Language | None) -> SourceKey:
     return f"{site}:{lang}" if lang else site
+
+
+def field_source_key(
+    site: str,
+    field: MetadataField,
+    field_language: FieldLanguage,
+    multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
+) -> SourceKey:
+    """字段取值时 ``site`` 对应的快照键 (``raw`` 与 ``field_sources`` 的键): 多语言站带该字段目标语言的后缀."""
+    return _cache_key(site, _resolve_lang(site, field, field_language, multi_lang_sites=multi_lang_sites))
 
 
 @dataclass
