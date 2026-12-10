@@ -5,12 +5,15 @@
 1. 同一部片其他来源在同一位置的明文, 必须「通配一致」: 等长, 未打码的字逐字相同. 片商改写过的标题
    (凌辱→陥落) 因此不会被拿来填. 来源之间写法不一进审核. 旧 NFO (MDCx) 的完整写法是它按字典补的
    (曾把「強●魔」补成「強制魔」), 不当来源.
-2. 词表里只有一个词能填进这个位置.
+2. 词表里只有一个词能填进这个位置. 词表补字只认 r18dev 全库标题里真出现过的打码样式 (「妖●」从没出现过,
+   「妖●な人妻」不拿妖精来填); 没出现过的进审核.
 3. 几个词都能填时按 (盖住打码两侧紧邻汉字或字母的个数, 露出字数) 取最高: 「輪●された」是輪姦而不是犯され.
    露出的字要不少于打码字.
    × 与 * 多半是分隔符或品牌名, 只认落在词中间的; 两侧都是片假名时不补汉字 (左邻是 ヲ ハ 等假名助词的除外);
    词不跨原值里的空白; 英文缩写 (JK) 紧挨别的字母时不填 (「F●CK」).
 4. 「強●」两候选按右侧上下文分強姦 / 強制, 其余进审核.
+
+涉及未成年的词 (中学生、JK、ロリ 等, 词表 ``minor``) 不论依据都不自动填, 留给人定 (设置 ``unmask.minor_words``).
 
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
@@ -20,11 +23,12 @@
 from __future__ import annotations
 
 import difflib
-import json
+import hashlib
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import lru_cache
 from importlib.resources import files
@@ -74,6 +78,8 @@ _MAKER_SITES = frozenset(
     }
 )
 _NOT_A_SOURCE = frozenset({SiteName.LOCAL_NFO})
+# 词表补字的打码样式在 r18dev 全库标题里至少出现几部才自动填 (见 ``count_attested``).
+MIN_ATTESTED = 3
 
 
 class LexiconClass(StrEnum):
@@ -120,6 +126,8 @@ class UnmaskOptions(BaseModel):
     """没有来源明文时, 词表与规则定下的直接填; 关闭则这些也进审核."""
     maker_masks: bool = True
     """还原片商自己的伏字."""
+    minor_words: bool = False
+    """涉及未成年的词也直接还原; 默认留给人定."""
 
 
 class UnmaskSpan(BaseModel):
@@ -142,6 +150,8 @@ class UnmaskSpan(BaseModel):
     """审核时的候选写法 (只是填进打码位的字)."""
     suggestion: str | None = None
     """未还原时建议的写法 (审核页预选, 或按设置保留的片商伏字)."""
+    seen: int | None = None
+    """按词表补字时, 这个打码样式在 r18dev 全库标题里出现的部数."""
     reason: str = ""
 
 
@@ -150,6 +160,8 @@ class FieldUnmask(BaseModel):
     original: str
     restored: str
     spans: list[UnmaskSpan]
+    lexicon_version: str = ""
+    """判定时用的词表版本 (``Lexicon.version``): 词表改了据此找出要重算的记录."""
 
     @property
     def pending(self) -> int:
@@ -165,18 +177,89 @@ class Lexicon:
     """「強●」右侧以这些开头 → 強制."""
     suggestions: tuple[str, ...]
     """审核时优先建议的词 (2018 年起片商同样打码、统计上多半是它的写法)."""
+    kyousei_left: tuple[str, ...] = ()
+    """「強●」左侧以这些结尾、右侧只是标点或句末时不按強姦定 (「アクメ強●!」)."""
+    minor: frozenset[str] = frozenset()
+    """涉及未成年的词: 不论依据都不自动填 (除非设置放开)."""
+    attested: Mapping[str, int] = dataclass_field(default_factory=dict)
+    """打码样式 (词里打码的字写成 ●) → r18dev 全库标题里出现的部数. 由 ``scripts/unmask_attest.py`` 生成."""
+    censored_genres: tuple[tuple[str, ...], ...] = ()
+    """来源站整词删掉的敏感类别 (JavLibrary 类别代码), 每组是同一回事的几个代码: 见 ``aggregate/unmask_tags.py``."""
+    version: str = ""
+    """词表文件内容的摘要."""
+
+
+class _LexiconFile(BaseModel):
+    site: list[str]
+    maker: list[str]
+    kyou_goukan_right: list[str]
+    kyou_kyousei_right: list[str]
+    kyou_kyousei_left: list[str] = Field(default_factory=list)
+    review_suggestions: list[str]
+    minor: list[str] = Field(default_factory=list)
+    censored_genres: list[list[str]] = Field(default_factory=list)
+    attested: dict[str, int] = Field(default_factory=dict)
+
+
+LEXICON_FILE = "unmask_lexicon.json"
 
 
 @lru_cache(maxsize=1)
 def load_lexicon() -> Lexicon:
-    raw: dict[str, list[str]] = json.loads(files("amane.data").joinpath("unmask_lexicon.json").read_bytes())
-    words = tuple((w, LexiconClass.SITE) for w in raw["site"]) + tuple((w, LexiconClass.MAKER) for w in raw["maker"])
+    data = files("amane.data").joinpath(LEXICON_FILE).read_bytes()
+    raw = _LexiconFile.model_validate_json(data)
+    words = tuple((w, LexiconClass.SITE) for w in raw.site) + tuple((w, LexiconClass.MAKER) for w in raw.maker)
     return Lexicon(
         words=words,
-        goukan_right=tuple(raw["kyou_goukan_right"]),
-        kyousei_right=tuple(raw["kyou_kyousei_right"]),
-        suggestions=tuple(raw["review_suggestions"]),
+        goukan_right=tuple(raw.kyou_goukan_right),
+        kyousei_right=tuple(raw.kyou_kyousei_right),
+        kyousei_left=tuple(raw.kyou_kyousei_left),
+        suggestions=tuple(raw.review_suggestions),
+        minor=frozenset(raw.minor),
+        attested=dict(raw.attested),
+        censored_genres=tuple(tuple(group) for group in raw.censored_genres),
+        version=hashlib.sha256(data).hexdigest()[:12],
     )
+
+
+def masked_form(word: str, start: int, end: int) -> str:
+    """词里 ``[start, end)`` 打了码的样式, 打码字统一写成 ●."""
+    return word[:start] + "●" * (end - start) + word[end:]
+
+
+def lexicon_forms(lexicon: Lexicon) -> dict[str, set[str]]:
+    """词表里每个词可能的打码样式 (词内连续一段打码、露出的字不少于打码字, 与候选条件一致) → 词."""
+    forms: dict[str, set[str]] = {}
+    for word, _ in lexicon.words:
+        n = len(word)
+        for i in range(n):
+            for j in range(i + 1, n + 1):
+                if n - (j - i) >= j - i:
+                    forms.setdefault(masked_form(word, i, j), set()).add(word)
+    return forms
+
+
+def count_attested(titles: Iterable[str], lexicon: Lexicon) -> dict[str, int]:
+    """数词表各打码样式在这些标题里出现的部数 (一部只数一次). 维护词表时用 r18dev 全库标题跑."""
+    forms = lexicon_forms(lexicon)
+    longest = max((len(word) for word, _ in lexicon.words), default=0)
+    counts: dict[str, int] = {}
+    for title in titles:
+        compact = _compact(title)
+        runs = mask_runs(compact.text)
+        if not runs:
+            continue
+        norm = "".join("●" if ch in MASK_CHARS else ch for ch in compact.text)
+        hit: set[str] = set()
+        for s, e in runs:
+            for a in range(max(0, e - longest), s + 1):
+                for b in range(e, min(len(norm), a + longest) + 1):
+                    piece = norm[a:b]
+                    if piece in forms and piece.count("●") == e - s and not any(a < k < b for k in compact.breaks):
+                        hit.add(piece)
+        for piece in hit:
+            counts[piece] = counts.get(piece, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 @dataclass(frozen=True)
@@ -312,6 +395,20 @@ class _Decision:
     options: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
     reason: str = ""
+    seen: int | None = None
+
+
+def _orphaned(text: str, s: int, e: int, cand: _Candidate) -> bool:
+    """只露出与打码同样多的字的词, 却盖不住打码紧挨的任何一个汉字: 多半是那个汉字所在的别的词 (「妖●な」不是幼な)."""
+    neighbors = [p for p in (s - 1, e) if 0 <= p < len(text) and _KANJI.match(text[p])]
+    return bool(neighbors) and cand.visible == e - s and _neighbor_cover(text, s, e, cand) == 0
+
+
+def _seen(lexicon: Lexicon, cand: _Candidate, s: int, e: int) -> int:
+    return lexicon.attested.get(masked_form(cand.word, s - cand.start, e - cand.start), 0)
+
+
+_ORPHAN_REASON = "打码紧挨的汉字不在词里, 可能是别的词"
 
 
 def _decide(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int] = frozenset()) -> _Decision:
@@ -325,30 +422,68 @@ def _decide(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int] 
         cands = [c for c in cands if not _KANJI.search(c.word[s - c.start : e - c.start])]
     if not cands:
         return _Decision(_Verdict.NONE)
+    attested = [c for c in cands if _seen(lexicon, c, s, e) >= MIN_ATTESTED]
+    if not attested:
+        unseen: dict[str, str] = {}
+        for c in cands:
+            unseen.setdefault(c.word[s - c.start : e - c.start], c.word)
+        fills = tuple(sorted(unseen))
+        return _Decision(
+            _Verdict.AMBIGUOUS,
+            options=fills,
+            words=tuple(unseen[f] for f in fills),
+            reason="词表里的词在 r18dev 全库标题里没见过这样打码",
+        )
+    cands = attested
     by_fill: dict[str, list[_Candidate]] = {}
     for cand in cands:
         by_fill.setdefault(cand.word[s - cand.start : e - cand.start], []).append(cand)
     best = {fill: max(cs, key=lambda c: _score(text, s, e, c)) for fill, cs in by_fill.items()}
     if len(best) == 1:
         fill, cand = next(iter(best.items()))
-        return _Decision(_Verdict.UNIQUE, fill, cand.word, cand.cls)
+        if _orphaned(text, s, e, cand):
+            return _Decision(_Verdict.AMBIGUOUS, options=(fill,), words=(cand.word,), reason=_ORPHAN_REASON)
+        return _Decision(_Verdict.UNIQUE, fill, cand.word, cand.cls, seen=_seen(lexicon, cand, s, e))
     top = max(_score(text, s, e, c) for c in best.values())
     tops = sorted(f for f, c in best.items() if _score(text, s, e, c) == top)
     if len(tops) == 1:
         cand = best[tops[0]]
-        return _Decision(_Verdict.CONTEXT, tops[0], cand.word, cand.cls, tuple(sorted(best)))
+        if _orphaned(text, s, e, cand):
+            return _Decision(
+                _Verdict.AMBIGUOUS,
+                options=tuple(sorted(best)),
+                words=tuple(best[f].word for f in sorted(best)),
+                reason=_ORPHAN_REASON,
+            )
+        return _Decision(
+            _Verdict.CONTEXT, tops[0], cand.word, cand.cls, tuple(sorted(best)), seen=_seen(lexicon, cand, s, e)
+        )
     words = tuple(best[f].word for f in tops)
     if set(words) == {"強姦", "強制"} and left == "強" and e - s == 1:
         rest = text[e:]
+        seen = lexicon.attested.get("強●")
         if rest.startswith(lexicon.kyousei_right):
-            return _Decision(_Verdict.RULE, "制", "強制", LexiconClass.SITE, tuple(tops), words, f"右侧「{rest[:4]}」")
+            return _Decision(
+                _Verdict.RULE, "制", "強制", LexiconClass.SITE, tuple(tops), words, f"右侧「{rest[:4]}」", seen
+            )
+        # 右侧只是句末或标点, 左边却是「アクメ強●」这类常接強制的词: 两头说法不一, 留给人定.
+        weak_right = not rest or not _is_word_char(rest[0])
+        if weak_right and text[: s - 1].endswith(lexicon.kyousei_left):
+            return _Decision(
+                _Verdict.AMBIGUOUS,
+                options=tuple(tops),
+                words=words,
+                reason=f"左侧「{text[max(0, s - 4) : s - 1]}」常接強制",
+            )
         if not rest or rest.startswith(lexicon.goukan_right):
-            return _Decision(_Verdict.RULE, "姦", "強姦", LexiconClass.SITE, tuple(tops), words, f"右侧「{rest[:4]}」")
+            return _Decision(
+                _Verdict.RULE, "姦", "強姦", LexiconClass.SITE, tuple(tops), words, f"右侧「{rest[:4]}」", seen
+            )
     return _Decision(_Verdict.AMBIGUOUS, options=tuple(tops), words=words)
 
 
 def _source_grade(sites: Sequence[str]) -> SourceGrade:
-    kinds = [_site_kind(site) for site in sites]
+    kinds = [site_kind(site) for site in sites]
     if SourceGrade.MAKER in kinds:
         return SourceGrade.MAKER
     archives = kinds.count(SourceGrade.ARCHIVE)
@@ -359,7 +494,7 @@ def _source_grade(sites: Sequence[str]) -> SourceGrade:
     return SourceGrade.STORE
 
 
-def _site_kind(source: str) -> SourceGrade:
+def site_kind(source: str) -> SourceGrade:
     site = base_site(source)
     if site in _MAKER_SITES:
         return SourceGrade.MAKER
@@ -473,11 +608,40 @@ class _Where:
         )
 
 
+def _minor_word(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> str | None:
+    """填上 ``fill`` 之后, 盖住这处打码的涉及未成年的词."""
+    restored = text[:s] + fill + text[e:]
+    for word in sorted(lexicon.minor, key=len, reverse=True):
+        at = restored.find(word, max(0, s - len(word) + 1))
+        while at != -1 and at < e:
+            if at + len(word) > s:
+                return word
+            at = restored.find(word, at + 1)
+    return None
+
+
+_MINOR_REASON = "涉及未成年的词「{}」, 按设置留给人定"
+
+
 def _judge(
     base: _Compact, s: int, e: int, where: _Where, fills: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon
 ) -> UnmaskSpan | None:
     if fills:
         distinct = sorted(set(fills.values()))
+        minor = (
+            None if options.minor_words or len(distinct) != 1 else _minor_word(base.text, s, e, distinct[0], lexicon)
+        )
+        if minor is not None:
+            return where.span(
+                UnmaskStatus.REVIEW,
+                method=UnmaskMethod.SOURCE,
+                word=minor,
+                grade=_source_grade(sorted(fills)),
+                sources=dict(fills),
+                options=distinct,
+                suggestion=distinct[0],
+                reason=_MINOR_REASON.format(minor),
+            )
         if len(distinct) == 1:
             return where.span(
                 UnmaskStatus.APPLIED,
@@ -495,15 +659,21 @@ def _judge(
             UnmaskStatus.REVIEW,
             options=list(decision.options),
             suggestion=_suggest(decision.options, decision.words, lexicon),
-            reason="词表里不止一个词能填",
+            reason=decision.reason or "词表里不止一个词能填",
         )
     method = {
         _Verdict.UNIQUE: UnmaskMethod.LEXICON,
         _Verdict.CONTEXT: UnmaskMethod.CONTEXT,
         _Verdict.RULE: UnmaskMethod.RULE,
     }[decision.verdict]
+    assert decision.fill is not None
+    minor = None if options.minor_words else _minor_word(base.text, s, e, decision.fill, lexicon)
+    reason = decision.reason
     if decision.cls is LexiconClass.MAKER and not options.maker_masks:
         status = UnmaskStatus.KEPT
+    elif minor is not None:
+        status = UnmaskStatus.REVIEW
+        reason = "; ".join(r for r in (reason, _MINOR_REASON.format(minor)) if r)
     elif options.lexicon_auto:
         status = UnmaskStatus.APPLIED
     else:
@@ -517,7 +687,8 @@ def _judge(
         word_class=decision.cls,
         options=list(decision.options),
         suggestion=None if applied else decision.fill,
-        reason=decision.reason,
+        seen=decision.seen,
+        reason=reason,
     )
 
 
@@ -648,5 +819,7 @@ def unmask_metadata(
         if not spans:
             continue
         _set_field_value(meta, field, restored)
-        results.append(FieldUnmask(field=field, original=value, restored=restored, spans=spans))
+        results.append(
+            FieldUnmask(field=field, original=value, restored=restored, spans=spans, lexicon_version=lexicon.version)
+        )
     return results
