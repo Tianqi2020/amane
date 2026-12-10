@@ -86,7 +86,7 @@ from .models import (
     TranslationFailure,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .translate_terms import usable_term
+from .translate_terms import split_parenthetical, usable_term
 
 logger = structlog.get_logger()
 
@@ -1344,6 +1344,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         required = [a.name for a in metadata.actors]
         required += [*metadata.directors, *(v for v in (metadata.studio, metadata.publisher, metadata.series) if v)]
         aliases: list[str] = []
+        # 「木下ひまり（花沢ひまり）」这类带括号的写法拆开: 括号前是本名, 括号里是别名.
+        for i, name in enumerate(required):
+            base, inner = split_parenthetical(name)
+            if inner:
+                required[i] = base
+                aliases.append(inner)
         try:
             actors = await self._repo.get_actors_by_names([a.name for a in metadata.actors])
             ids = [a.id for a in actors if a.id is not None]
@@ -1381,7 +1387,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if raw is None:
                 return None
             restored = guarded.restore(raw)
-            if restored is not None and not missing_terms(plot, restored, required):
+            if restored is not None and not (guarded.missing(restored) or missing_terms(plot, restored, required)):
                 return restored
             current().info("plot translation altered names", number=metadata.number, attempt=attempt)
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)

@@ -27,7 +27,7 @@ from ..db.models import ActorOverviewTranslation, OverviewTranslationStatus, Tas
 from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.protocol import OverviewTranslator
-from ..llm.term_guard import missing_terms, protect
+from ..llm.term_guard import protect
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
@@ -286,7 +286,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
                     break
                 restored = guarded.restore(cleaned)
-                if restored is not None and not missing_terms(source.text, restored, required):
+                if restored is not None and not guarded.missing(restored):
                     translated, error_kind = restored, None
                     break
                 error_kind = str(TranslationFailureKind.NAMES_ALTERED)

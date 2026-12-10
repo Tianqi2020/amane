@@ -92,3 +92,43 @@ async def test_plot_altered_names_twice_keeps_original_and_flags(
     assert failed == [str(MetadataField.PLOT)]
     assert failures[-1].kind is TranslationFailureKind.NAMES_ALTERED
     assert len(translator.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_plot_with_kana_only_inside_names_sends_original_and_still_verifies(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """假名只出现在名字里: 占位符化后会被当成中文跳过翻译, 此时送原文, 只靠译后核对把关."""
+    hot = _hot()
+    handler = ScrapeHandler(repo=repo, factory=None, resource_store=resource_store, pipeline_config=hot)  # type: ignore[arg-type]
+    plot = "木下ひまり是OL。"
+    ok = Replay(["木下ひまり是上班族。"])
+    meta = AggregatedMetadata(number="X-1", plot=plot, actors=[FilmActor(name="木下ひまり")])
+
+    out = await handler._translate_plot(ok, meta, hot.scraping.field_language, True, (["木下ひまり"], []))
+
+    assert ok.calls[0][0] == plot  # 送的是原文, 不是占位符文本
+    assert out == "木下ひまり是上班族。"
+    bad = Replay(["木下阳葵是上班族。"])
+    with collect_failures() as recorder:
+        out = await handler._translate_plot(bad, meta, hot.scraping.field_language, True, (["木下ひまり"], []))
+    assert out is None and len(bad.calls) == 2
+    assert recorder.failures[-1].kind is TranslationFailureKind.NAMES_ALTERED
+
+
+def test_split_parenthetical_name() -> None:
+    from amane.handlers.translate_terms import split_parenthetical
+
+    assert split_parenthetical("木下ひまり（花沢ひまり）") == ("木下ひまり", "花沢ひまり")
+    assert split_parenthetical("木下ひまり (花沢ひまり)") == ("木下ひまり", "花沢ひまり")
+    assert split_parenthetical("木下ひまり") == ("木下ひまり", None)
+
+
+@pytest.mark.asyncio
+async def test_plot_terms_split_parenthetical_actor_names(repo: Repository, resource_store: ResourceStore) -> None:
+    handler = ScrapeHandler(repo=repo, factory=None, resource_store=resource_store, pipeline_config=_hot())  # type: ignore[arg-type]
+    meta = AggregatedMetadata(
+        number="X-2", plot=PLOT, studio="マドンナ", actors=[FilmActor(name="木下ひまり（花沢ひまり）")]
+    )
+    required, aliases = await handler._plot_terms(meta)
+    assert required == ["木下ひまり", "マドンナ"] and aliases == ["花沢ひまり"]
