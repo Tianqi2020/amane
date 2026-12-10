@@ -68,3 +68,7 @@ class AggregateResult:
     """兜底放行而实际发了请求的站 (站名): 其它来源全无可用结果时对被前缀跳过的专属站补查的那一轮."""
     fallback_hits: list[str] = field(default_factory=list)
     """兜底放行且取到结果 (番号核对通过) 的站 (站名)."""
+    rescue_sources: list[str] = field(default_factory=list)
+    """第三段 (兜底来源 rescue; 与前缀路由的「兜底放行」不是一回事) 本次请求过的来源键."""
+    rescue_accepted: list[str] = field(default_factory=list)
+    """第三段里被采用 (通过身份核对且确实补上了字段) 的来源键."""
