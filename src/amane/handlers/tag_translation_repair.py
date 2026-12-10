@@ -113,7 +113,9 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             logger.warning("tag repair move skipped by alias rule", old=old, new=new, rule_target=alias_target)
             return
         try:
-            change = await self._repo.move_library_tag(old, new, keep_vr=True, keep_rules=False)
+            change = await self._repo.move_library_tag(
+                old, new, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATION_REPAIR.value
+            )
         except Exception as e:
             run.result.move_failed += 1
             logger.warning("tag repair move failed", old=old, new=new, error=str(e))

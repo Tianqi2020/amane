@@ -3,8 +3,10 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import update
+from sqlmodel import col
 
-from amane.db.models import RETAINED_TASK_NOTE, TaskGroupKind, TaskType
+from amane.db.models import RETAINED_TASK_NOTE, Task, TaskGroupKind, TaskStatus, TaskType
 from tests.helpers import finish_task
 
 if TYPE_CHECKING:
@@ -86,3 +88,55 @@ async def test_nothing_retained_means_no_note(client: AsyncClient, repo: Reposit
     assert res["affected"] == 1
     assert res["skipped_retained"] == 0
     assert res["note"] is None
+
+
+async def _parent_with_done_scrape_child(repo: Repository, group_id: int | None = None) -> tuple[int, int]:
+    parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1}, group_id=group_id)
+    await repo.claim_next_task()
+    [child] = await repo.complete_task_with_followups(
+        parent.id or 0, None, [("k", TaskType.SCRAPE, {"number": "R-1"}, 0)]
+    )
+    assert child.id is not None and parent.id is not None
+    await finish_task(repo, child.id)
+    return parent.id, child.id
+
+
+async def test_batch_parent_kept_for_retained_child_is_not_reported_as_failed(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """父任务因后续刮削任务被保留而留下时, 原因不能写成「后续有失败」."""
+    parent, child = await _parent_with_done_scrape_child(repo)
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    assert res["affected"] == 0
+    assert res["skipped_retained"] == 1
+    assert res["skipped_failed_descendants"] == 0
+    assert res["skipped_pending_descendants"] == 0
+    assert res["skipped_other_descendants"] == 1
+    assert await repo.get_task(parent) is not None
+    assert await repo.get_task(child) is not None
+
+
+async def test_batch_parent_with_failed_child_still_reported_as_failed(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    parent, child = await _parent_with_done_scrape_child(repo)
+    async with repo._write_session() as session:
+        await session.exec(update(Task).where(col(Task.id) == child).values(status=TaskStatus.FAILED, error="boom"))
+        await session.commit()
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    assert res["skipped_failed_descendants"] == 1
+    assert res["skipped_other_descendants"] == 0
+    assert await repo.get_task(parent) is not None
+
+
+async def test_group_clear_parent_kept_for_retained_child_is_not_failed(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
+    gid = group.id or 0
+    parent, _child = await _parent_with_done_scrape_child(repo, gid)
+    res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
+    assert res["skipped_failed_descendants"] == 0
+    assert res["skipped_pending_descendants"] == 0
+    assert res["skipped_retained"] == 1
+    assert await repo.get_task(parent) is not None

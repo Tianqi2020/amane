@@ -17,6 +17,9 @@
     "deleteSkippedFailed": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
     "deleteSkippedFailed_one": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
     "deleteSkippedFailed_other": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
+    "deleteSkippedOther": "Cleared {{count}}, skipped {{skipped}} (follow-ups are outside this clear, e.g. kept scrape tasks)",
+    "deleteSkippedOther_one": "Cleared {{count}}, skipped {{skipped}} (follow-ups are outside this clear, e.g. kept scrape tasks)",
+    "deleteSkippedOther_other": "Cleared {{count}}, skipped {{skipped}} (follow-ups are outside this clear, e.g. kept scrape tasks)",
     "deleteSkipped": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
     "deleteSkipped_one": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
     "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)"
@@ -874,9 +877,7 @@
     "cancelled_other": "{{count}} cancelled",
     "translationFailed_one": "{{count}} translation failed",
     "translationFailed_other": "{{count}} translation failed",
-    "translationFailedFilter": "Translation failed only",
-    "clearRetained_one": "groups.clearRetained",
-    "clearRetained_other": "groups.clearRetained"
+    "translationFailedFilter": "Translation failed only"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",

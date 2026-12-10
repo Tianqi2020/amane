@@ -44,7 +44,7 @@ from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
-from ..media.trailer_retention import sweep_placed_trailers_for
+from ..media.trailer_retention import schedule_trailer_sweep
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
@@ -1516,7 +1516,7 @@ async def _download_images_via_store(
         # 不再落盘即删: 只记下库内位置, 本机文件留到「落盘满 N 天」或库超过门槛时由 sweep_placed_trailers 只删文件
         # (记录与网址保留, 下架的片之后仍可知道从哪下).
         try:
-            await store.mark_placed(trailer_url, trailer_target)
+            await store.mark_placed(trailer_url, trailer_target, test_mode=get_journal().active)
         except Exception as exc:  # 记落盘位置失败只意味着不会被自动清理, 不影响整理结果
             logger.warning("failed to record trailer placement", url=trailer_url, error=str(exc))
     return legacy_used
@@ -1652,11 +1652,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             for lock_id in lock_ids:
                 await stack.enter_async_context(await self._library_locks.get(lock_id))
             result = await self._handle_unlocked(payload, library, organize_target, misfit_target)
-        # 整理结束后顺带清一次到期的预告片本机缓存 (锁外; 出错只记日志, 测试模式开着时整个跳过).
-        hot = self._hot()
-        await sweep_placed_trailers_for(
-            self._resource_store, self._repo, hot, test_mode=hot.test_mode.enabled or get_journal().active
-        )
+        # 整理结束后安排一次到期预告片本机缓存的清理: 后台跑、进程内节流, 不拖整理任务也不改它的状态
+        # (测试模式开着或账本里还有可撤回记录时清理整个跳过, 见 sweep_test_mode_state).
+        schedule_trailer_sweep(self._resource_store, self._repo, self._hot)
         return result
 
     async def _handle_unlocked(
