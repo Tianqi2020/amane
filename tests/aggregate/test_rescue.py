@@ -92,6 +92,8 @@ class TestTriggers:
     def test_primary_missing(self) -> None:
         chain = [(DB, DB), (DMM, DMM), (BUS, BUS)]
         assert primary_missing(chain, {DB: _film(), DMM: None, BUS: _film()}, AUTHORITATIVE_SITES)
+        # 被番号前缀路由跳过 (没请求) 的权威站不算「没结果」, 也不当第一个权威站.
+        assert not primary_missing(chain, {DB: _film(), DMM: None, BUS: _film()}, AUTHORITATIVE_SITES, skipped={DMM})
         assert not primary_missing(chain, {DB: _film(), DMM: _film(), BUS: None}, AUTHORITATIVE_SITES)
 
     def test_primary_is_the_first_authoritative_site_of_the_route(self) -> None:
@@ -272,11 +274,16 @@ class TestEngineThirdPhase:
         assert result.excluded_sources[0]["reason"] == "rescue_unsure"
 
     @pytest.mark.asyncio
-    async def test_no_reference_at_all_discards(self) -> None:
-        crawlers = {DMM: MockCrawler(None), DB: MockCrawler(None), BUS: MockCrawler(None), WB: MockCrawler(_archived())}
+    async def test_no_reference_at_all_requests_nothing(self) -> None:
+        # 前两段完全没有数据: 兜底结果无从核对身份, 一个站都不请求, 任务结果里记原因 (旧行为是请求后丢弃).
+        rescue = MockCrawler(_archived())
+        crawlers = {DMM: MockCrawler(None), DB: MockCrawler(None), BUS: MockCrawler(None), WB: rescue}
         result = await _run(crawlers)
         assert result.metadata.plot is None
-        assert [item["reason"] for item in result.excluded_sources] == ["rescue_no_reference"]
+        assert rescue.fetch_calls == [] and result.excluded_sources == []
+        assert [(r["site"], r["status"], r["reason"]) for r in result.rescue_report] == [
+            (WB, "skipped", "no_reference")
+        ]
 
     @pytest.mark.asyncio
     async def test_no_main_group_compares_with_resolved_scalars(self) -> None:

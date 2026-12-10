@@ -48,7 +48,7 @@ CrawlerFactory (缓存实例)
 
 ## 兜底来源 (第三段)
 
-下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.RESCUE`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_run_rescue`); 它们不在字段链上 (`aggregate()` 建图前把 `rescue_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 它们由设置 `scraping.rescue_routes[类型]` 单独配置 (默认有码 `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase`; 不放进 `content_routes`, 因为配置只存差值, 用户改过任一类路由就会整份落盘, 新默认站不会自动带上); 路由里写了带 `RESCUE` 特性的站时也被挪到第三段. 与 main 的「前缀路由兜底放行」(`fallback_route` / `_fallback_round`) 无关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/rescue.py`.
+下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.RESCUE`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_guarded_rescue` / `_collect_rescue` / `_adopt_rescue`); 它们不在字段链上 (`aggregate()` 建图前把 `rescue_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 它们由设置 `scraping.rescue_routes[类型]` 单独配置 (默认有码 `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase`; 不放进 `content_routes`, 因为配置只存差值, 用户改过任一类路由就会整份落盘, 新默认站不会自动带上); 路由里写了带 `RESCUE` 特性的站时也被挪到第三段. 与 main 的「前缀路由兜底放行」(`fallback_route` / `_fallback_round`) 无关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/rescue.py`.
 
 - **`CrawlerProfile.rescue_fields`** (`None` = 全部字段) 经 `SourceDescriptor.rescue_fields` 输出: 兜底站只补这些字段. avbase 声明 `RESCUE` 且只补 `actors` (男优 note 为「男優」标 MALE, 其余 unknown). `crawlers/site_roles.py::RESCUE_SOURCE_IDS` 是内置兜底站集合.
 - **`ArchiveRef`** (`crawlers/models.py`, `MediaMetadata.archive`): 存档来源产出时记 `service` / `url` (存档页网址, 不带 `id_`) / `original_url` / `archived_at` (ISO 8601 UTC); `source_url` 改为存档页网址. 旧快照没有该键. 存档里没有快照时抛 `SourceError(NOT_FOUND)`, 引擎不把它记成失败站.

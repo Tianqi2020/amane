@@ -153,6 +153,7 @@
     "warningsTitle": "Notes",
     "rescueSummary": "Rescue sources (third phase): requested {{requested}}; used {{accepted}}",
     "rescueNone": "none",
+    "resolvedReference": "the values settled in the first two phases",
     "rescueField": {
       "title": "title",
       "actors": "actors",
@@ -179,7 +180,8 @@
       "skipReason": {
         "nothing_to_fill": "every field it may fill already has a value",
         "no_allowed_fields": "the field blacklist or locked fields leave it nothing to fill",
-        "number_routing": "judged not worth querying for this number / reference"
+        "number_routing": "judged not worth querying for this number / reference",
+        "no_reference": "the first two phases gave nothing to check the identity against"
       }
     },
     "rescueNote": {

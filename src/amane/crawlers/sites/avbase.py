@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import quote
 
 from amane.enums import ActorGender, MetadataField, SiteName
+from amane.net.errors import FailureReason, SourceError
 from amane.plugins.models import SourceTrait
 
 from ..base import Crawler, CrawlerProfile
@@ -71,7 +72,8 @@ class AvbaseCrawler(Crawler):
                 url = await self._search_form(form, key)
                 if url:
                     return url
-        return None
+        # 搜不到 = 站内查无此片, 不是请求出错.
+        raise SourceError(FailureReason.NOT_FOUND, detail=number)
 
     async def _search_form(self, term: str, key: str) -> str | None:
         text = await self.client.get_html(f"{self.base_url}/works?q={quote(term)}", cookies=self.cookies)

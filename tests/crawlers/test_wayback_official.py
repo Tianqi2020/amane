@@ -160,17 +160,20 @@ class TestFetch:
         web = AsyncMock()
         web.get_json.return_value = _snapshot()
         web.get_bytes.return_value = _will_page().replace("TSTA123", "TSTA999").encode()
-        meta = await _crawler(web).fetch(
-            SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
-        )
-        assert meta is None
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(
+                SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
+            )
+        assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
     async def test_soft_404_page_is_rejected(self) -> None:
         web = AsyncMock()
         web.get_json.return_value = _snapshot()
         web.get_bytes.return_value = b"<html><head><title>404 | official</title></head><body>not found</body></html>"
-        assert await _crawler(web).fetch(SearchQuery("SSIS-007")) is None
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery("SSIS-007"))
+        assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
     async def test_no_snapshot_means_no_page_request(self) -> None:
