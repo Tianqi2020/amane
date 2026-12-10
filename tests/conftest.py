@@ -177,3 +177,11 @@ def bmp_bytes() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(buf, "BMP")
     return buf.getvalue()
+
+
+@pytest.fixture
+def retain_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """批量清除默认保留刮削类任务 (``RETAINED_TASK_TYPES``): 测清除机制本身 (状态、后裔保护、跳过原因) 的用例
+    只是借刮削任务造数据, 用它关掉保留; 保留行为另见 ``tests/api/test_task_retention.py``."""
+    monkeypatch.setattr("amane.db.repos.task_groups.RETAINED_TASK_TYPES", frozenset())
+    monkeypatch.setattr("amane.api.support.task_batch.RETAINED_TASK_TYPES", frozenset())

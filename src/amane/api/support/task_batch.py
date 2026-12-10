@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
-from ...db.models import Task, TaskGroupKind, TaskStatus, TaskType
+from ...db.models import RETAINED_TASK_NOTE, RETAINED_TASK_TYPES, Task, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
@@ -70,6 +70,7 @@ async def execute_task_batch(
             log_dir=log_dir,
             found=found,
             missing=missing,
+            retain_scrapes=False,  # 按 id 点名删除是用户手动指认的, 不拦 (界面的单条删除走这里)
         )
 
     effective = _intersect_statuses(statuses, allowed)
@@ -95,6 +96,7 @@ async def execute_task_batch(
         log_dir=log_dir,
         found=found,
         missing=0,
+        retain_scrapes=True,  # 按状态 / 类型筛选的批量清除: 刮削类任务记录暂时保留
     )
 
 
@@ -106,10 +108,17 @@ async def _apply_found(
     log_dir: Path,
     found: Sequence[Task],
     missing: int,
+    retain_scrapes: bool,
 ) -> TaskBatchResponse:
     allowed = _ACTION_STATUSES[action]
     eligible = [task for task in found if task.status in allowed]
-    skipped = len(found) - len(eligible)
+    retained = 0
+    if action == TaskBatchAction.DELETE and retain_scrapes:
+        # 刮削类任务记录暂时保留 (迁移要用各站结果补抓取时间): 按筛选批量清除不碰, 点名删除不受影响.
+        kept = [task for task in eligible if task.type in RETAINED_TASK_TYPES]
+        retained = len(kept)
+        eligible = [task for task in eligible if task.type not in RETAINED_TASK_TYPES]
+    skipped = len(found) - len(eligible) - retained
 
     if action == TaskBatchAction.CANCEL:
         queued_ids = [task.id for task in eligible if task.status == TaskStatus.QUEUED and task.id is not None]
@@ -144,10 +153,12 @@ async def _apply_found(
             blocked_pending = sum(1 for pending, _ in counts.values() if pending)
         return TaskBatchResponse(
             affected=deleted,
-            skipped=skipped + blocked,
+            skipped=skipped + blocked + retained,
             skipped_status=skipped,
             skipped_pending_descendants=blocked_pending,
             skipped_failed_descendants=blocked - blocked_pending,
+            skipped_retained=retained,
+            note=RETAINED_TASK_NOTE if retained else None,
             missing=missing,
         )
 

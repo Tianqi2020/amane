@@ -2,14 +2,19 @@
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from amane.config.manager import HotSettings, ScrapingConfig
+from amane.db.models import MediaFileStatus
 from amane.media import ResourceStore
 from amane.media.resource_store import LOCAL_MISSING, LOCAL_OFFLOADED, LOCAL_PRESENT
-from amane.media.trailer_retention import sweep_placed_trailers
+from amane.media.trailer_retention import sweep_placed_trailers, sweep_placed_trailers_for
 from amane.net.http import WebClient
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
 
 URL = "https://s/trailer.mp4"
 
@@ -224,3 +229,50 @@ class TestMissingAndRedownload:
         assert await resource_store.acquire(URL, cast("WebClient", _Client())) is not None
         assert await resource_store.invalidate(URL) > 0
         assert await resource_store.get_by_url(URL) is None
+
+
+class TestSettings:
+    """设置项 ``scraping.trailer_keep_days`` / ``trailer_offload_video_threshold`` 经 ``sweep_placed_trailers_for`` 生效."""
+
+    @staticmethod
+    async def _offloaded(store: ResourceStore) -> bool:
+        record = await store.get_by_url(URL)
+        assert record is not None
+        return not store.full_path(record).exists()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_keep_days(self, resource_store: ResourceStore, repo: Repository, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=3))
+        await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
+        assert not await self._offloaded(resource_store)  # 刚落盘, 没到 3 天
+
+        hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=0))
+        await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
+        assert await self._offloaded(resource_store)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_video_threshold(self, resource_store: ResourceStore, repo: Repository, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        for i in range(2):
+            await repo.create_media_file(library_id=1, path=f"/video/THR-{i}.mp4", number=f"THR-{i}")
+
+        hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=3, trailer_offload_video_threshold=2))
+        await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
+        assert not await self._offloaded(resource_store)  # 2 部, 不超过门槛 2
+
+        hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=3, trailer_offload_video_threshold=1))
+        await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
+        assert await self._offloaded(resource_store)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_skipped_media_files_not_counted(
+        self, resource_store: ResourceStore, repo: Repository, tmp_path: Path
+    ) -> None:
+        await _place(resource_store, tmp_path)
+        media = await repo.create_media_file(library_id=1, path="/video/SKP-1.mp4", number="SKP-1")
+        assert media.id is not None
+        await repo.update_media_file(media.id, status=MediaFileStatus.SKIP)
+        hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=3, trailer_offload_video_threshold=0))
+        await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
+        assert not await self._offloaded(resource_store)

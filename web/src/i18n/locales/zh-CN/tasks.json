@@ -798,6 +798,7 @@
     "cancelled": "已取消 {{count}}",
     "awaitingReview": "等审核 {{count}}",
     "clearIncludeFailed": "含失败",
+    "clearRetained": "刮削任务记录暂时保留（迁移要用来补抓取时间），已跳过 {{count}} 个",
     "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}",
     "translationFailed": "翻译失败 {{count}}",
     "translationFailedFilter": "只看翻译失败"

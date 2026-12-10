@@ -77,6 +77,14 @@
         "label": "Keep existing images",
         "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
       },
+      "trailer_keep_days": {
+        "label": "Trailer local keep days",
+        "description": "After organizing, keep the local trailer cache file this many days before deleting it (the library copy is untouched; the download URL and record are kept so it can be fetched again). Skipped while test mode is on"
+      },
+      "trailer_offload_video_threshold": {
+        "label": "Trailer drop-after-organize video count",
+        "description": "When the library holds more video files than this, the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
+      },
       "verify_cover": {
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"
