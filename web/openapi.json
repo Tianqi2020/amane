@@ -3250,7 +3250,7 @@
           "facet-dedup-reviews"
         ],
         "summary": "List Facet Dedup Reviews",
-        "description": "按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.",
+        "description": "按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.\n\n``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,\n不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 大标签 (数百部片) 也很快.",
         "operationId": "list_facet_dedup_reviews",
         "parameters": [
           {
@@ -3309,6 +3309,16 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "with_sources",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "With Sources"
             }
           }
         ],
@@ -13714,6 +13724,24 @@
               }
             ],
             "title": "Decided At"
+          },
+          "name_info": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FacetNameBrief"
+            },
+            "type": "object",
+            "title": "Name Info"
+          },
+          "unverified_site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unverified Site"
           }
         },
         "type": "object",
@@ -13876,6 +13904,45 @@
           "source_ids"
         ],
         "title": "FacetMergeRequest"
+      },
+      "FacetNameBrief": {
+        "properties": {
+          "script": {
+            "$ref": "#/components/schemas/NameScript"
+          },
+          "script_basis": {
+            "type": "string",
+            "title": "Script Basis"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "inferred_sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Inferred Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "script",
+          "script_basis",
+          "total",
+          "sources",
+          "inferred_sources"
+        ],
+        "title": "FacetNameBrief",
+        "description": "列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读)."
       },
       "FacetNameFilmItem": {
         "properties": {
@@ -20833,6 +20900,20 @@
         ],
         "title": "MoveMode",
         "description": "整理时将源文件写入模板路径的方式."
+      },
+      "NameScript": {
+        "type": "string",
+        "enum": [
+          "ja",
+          "zh_hans",
+          "zh_hant",
+          "zh",
+          "en",
+          "han",
+          "mixed",
+          "other"
+        ],
+        "title": "NameScript"
       },
       "NetworkConfig": {
         "properties": {

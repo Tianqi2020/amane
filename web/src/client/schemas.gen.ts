@@ -3901,6 +3901,24 @@ export const FacetDedupReviewItemSchema = {
                 }
             ],
             title: 'Decided At'
+        },
+        name_info: {
+            additionalProperties: {
+                $ref: '#/components/schemas/FacetNameBrief'
+            },
+            type: 'object',
+            title: 'Name Info'
+        },
+        unverified_site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Unverified Site'
         }
     },
     type: 'object',
@@ -4071,6 +4089,46 @@ export const FacetMergeRequestSchema = {
         'source_ids'
     ],
     title: 'FacetMergeRequest'
+} as const;
+
+export const FacetNameBriefSchema = {
+    properties: {
+        script: {
+            $ref: '#/components/schemas/NameScript'
+        },
+        script_basis: {
+            type: 'string',
+            title: 'Script Basis'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        inferred_sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Inferred Sources'
+        }
+    },
+    type: 'object',
+    required: [
+        'script',
+        'script_basis',
+        'total',
+        'sources',
+        'inferred_sources'
+    ],
+    title: 'FacetNameBrief',
+    description: '列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读).'
 } as const;
 
 export const FacetNameFilmItemSchema = {
@@ -11152,6 +11210,21 @@ export const MoveModeSchema = {
     ],
     title: 'MoveMode',
     description: '整理时将源文件写入模板路径的方式.'
+} as const;
+
+export const NameScriptSchema = {
+    type: 'string',
+    enum: [
+        'ja',
+        'zh_hans',
+        'zh_hant',
+        'zh',
+        'en',
+        'han',
+        'mixed',
+        'other'
+    ],
+    title: 'NameScript'
 } as const;
 
 export const NetworkConfigSchema = {

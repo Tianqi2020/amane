@@ -521,3 +521,83 @@ async def test_sources_of_handled_review_is_409(client: AsyncClient, repo: Repos
     review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
     await repo.reject_facet_dedup(review_id)
     assert (await client.get(f"facet-dedup-reviews/{review_id}/sources")).status_code == 409
+
+
+async def test_list_with_sources_gives_per_name_counts_and_script(client: AsyncClient, repo: Repository) -> None:
+    """列表带 with_sources 时一个请求给出整页每个写法的站点计数和文字判断; 默认不带来源计数."""
+    async with repo._write_session() as session:
+        session.add(Studio(name="沢北"))
+        session.add(Studio(name="Sawakita"))
+        session.add(
+            Metadata(
+                number="B-1",
+                studio="沢北",
+                field_sources={"studio": "dmm"},
+                raw={"dmm": {"studio": "沢北"}, "javbus": {"studio": "Sawakita"}},
+            )
+        )
+        session.add(Metadata(number="B-2", studio="Sawakita", field_sources={"studio": "javdb"}, raw={}))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.STUDIO,
+        names=["沢北", "Sawakita"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.RULE,
+    )
+    await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"沢北": 1, "Sawakita": 1})])
+
+    bare = (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"][0]
+    assert bare["name_info"]["沢北"]["sources"] == {}
+    assert bare["name_info"]["沢北"]["total"] == 1  # 取自审核行当时的计数
+
+    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})).json()[
+        "items"
+    ]
+    info = item["name_info"]
+    assert info["沢北"]["script"] == "ja"
+    assert "沢" in info["沢北"]["script_basis"]
+    assert info["沢北"]["sources"] == {"dmm": 1}
+    assert info["Sawakita"]["script"] == "en"
+    assert info["Sawakita"]["sources"] == {}
+    assert info["Sawakita"]["inferred_sources"] == {"javdb": 1}
+    assert info["Sawakita"]["total"] == 1
+    assert item["unverified_site"] is None
+
+
+async def test_list_with_sources_limits_queries_to_pending_rows(client: AsyncClient, repo: Repository) -> None:
+    """已处理的项不带 name_info."""
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    await repo.reject_facet_dedup(review_id)
+    items = (await client.get("facet-dedup-reviews", params={"status": "rejected", "with_sources": True})).json()[
+        "items"
+    ]
+    assert items[0]["name_info"] == {}
+
+
+async def test_sougouwiki_pending_is_flagged_unverified(client: AsyncClient, repo: Repository) -> None:
+    """只靠 sougouwiki 别名 / 另一艺名得出的待审建议标「未核实」; 别的来源和已处理的不标."""
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="つぼみ"), Actor(name="石原希望")])
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["つぼみ", "石原希望"],
+        suggested_canonical="つぼみ",
+        confidence=None,
+        reason="sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认",
+        source=FacetDedupSource.SOUGOUWIKI,
+    )
+    added = await repo.add_pending_facet_dedup(draft)
+    assert added is not None
+
+    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]
+    assert item["unverified_site"] == "sougouwiki"
+    assert item["name_info"]["つぼみ"]["script"] == "ja"
+    assert item["name_info"]["石原希望"]["script"] == "han"
+
+    assert added.id is not None
+    await repo.reject_facet_dedup(added.id)
+    [done] = (await client.get("facet-dedup-reviews", params={"status": "rejected"})).json()["items"]
+    assert done["unverified_site"] is None
