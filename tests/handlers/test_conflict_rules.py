@@ -23,6 +23,7 @@ from amane.handlers.conflict_rules import (
     apply_conflict_rules,
     apply_fallback_rules,
     fallback_rule,
+    masked_plot_rule,
     needs_fallback,
 )
 from amane.handlers.legacy_nfo import apply_import, chosen_value, import_untouched
@@ -601,3 +602,51 @@ def test_file_matching_only_dropped_sites_gives_up_but_both_sides_matching_keeps
     # 文件 120: 谁都对不上 -> 一致站的时长与文件不吻合, 都不算一致.
     consistent, _ = split_sites_by_nfo(NFO_SNAP, raw, file_duration=120 * 60)
     assert consistent == set()
+
+
+MASKED_PLOT = compare_field(F.PLOT, "在电车上被痴●的少女。", "痴●電車で…", {"dmm": "痴●電車で…"})
+
+
+@pytest.mark.parametrize(
+    ("nfo", "unresolved", "choice"),
+    [
+        # 网上日文简介没有定不下的打码 -> 选网上 (随后还原并重译).
+        ("在电车上被痴●的少女。", 0, Choice.ONLINE),
+        ("在电车上被痴○的少女。", 0, Choice.ONLINE),
+        # 还有定不下的 -> 留待人工, 不问大模型.
+        ("在电车上被痴●的少女。", 2, Choice.UNDECIDED),
+        # 旧 NFO 简介没有打码 / 只有分隔符 ×; 没开还原或网上不是日文: 不套这条.
+        ("在电车上被痴汉的少女。", 0, None),
+        ("人妻×辣妹的故事。", 0, None),
+        ("在电车上被痴●的少女。", None, None),
+    ],
+)
+def test_masked_plot_rule(nfo: str, unresolved: int | None, choice: Choice | None) -> None:
+    c = compare_field(F.PLOT, nfo, "痴●電車で…", {"dmm": "痴●電車で…"})
+    ruling = masked_plot_rule(c, unresolved)
+    if choice is None:
+        assert ruling is None
+        return
+    assert ruling is not None and ruling.rule and ruling.choice is choice
+    assert ruling.reason.startswith(AUTO_RULE_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_masked_plot_rule_runs_before_the_model() -> None:
+    ctx = RuleContext(_ids({}), _genders({}), plot_unresolved=0)
+    decided, rest = await apply_conflict_rules([MASKED_PLOT, TAGS], ctx)
+    assert decided[F.PLOT].choice is Choice.ONLINE and [c.field for c in rest] == [F.TAGS]
+    # 没开还原 (plot_unresolved 为 None): 照旧交给模型.
+    decided, rest = await apply_conflict_rules([MASKED_PLOT], _ctx())
+    assert decided == {} and rest == [MASKED_PLOT]
+
+
+def test_masked_plot_pending_rule_keeps_nfo_without_confidence() -> None:
+    meta = AggregatedMetadata(number="ABC-123", plot="痴●電車で…", field_sources={"plot": "dmm"})
+    ruling = masked_plot_rule(MASKED_PLOT, 1)
+    assert ruling is not None
+    outcome = apply_import(meta, [MASKED_PLOT], {F.PLOT: ruling}, min_confidence=0.8)
+    assert meta.plot == "在电车上被痴●的少女。" and meta.field_sources["plot"] == "local_nfo"
+    [review] = outcome.reviews
+    assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.PENDING, None, None)
+    assert review.reason == ruling.reason
