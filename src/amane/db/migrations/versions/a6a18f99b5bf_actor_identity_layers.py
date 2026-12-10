@@ -24,7 +24,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("actor_id", sa.Integer(), nullable=False),
         sa.Column("field", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
-        sa.Column("kind", sa.Enum("CONFLICT", "SUSPECT", name="actorfieldreviewkind"), nullable=False),
+        sa.Column("kind", sa.Enum("CONFLICT", "SUSPECT", "UNVERIFIED", name="actorfieldreviewkind"), nullable=False),
         sa.Column("status", sa.Enum("PENDING", "RESOLVED", name="actorfieldreviewstatus"), nullable=False),
         sa.Column("candidates", sa.JSON(), nullable=False),
         sa.Column("kept_value", sa.JSON(), nullable=True),
