@@ -19,10 +19,9 @@ from ..aggregate.actor_identity import (
 from ..aggregate.stale import (
     StalePlan,
     current_sources,
-    is_failure_reason,
     merge_raw_keep_stale,
+    retry_decision,
     stale_marks,
-    stale_reason,
     stale_sites,
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
@@ -291,6 +290,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 field_sources=dict(merged.field_sources),
                 failed_sites=failed_sites,
                 stale_sites=stale_now,
+                stale_fallback_sites=sorted(stale_fallback),
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
             ),
@@ -432,13 +432,15 @@ async def _fetch_site(
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
-    库里带 ``_stale`` 的快照: 原因不是请求失败类 (``aggregate/stale.py``) 的照常当缓存复用; 失败类的先重新请求一次, 请求不到
-    才退回用它 (记入 ``stale_fallback``, 不算缓存命中, 库里保留旧快照并更新标记).
+    库里带 ``_stale`` 的快照按 ``aggregate/stale.py::retry_decision`` 处理: 失败类在冷却期内照常复用 (不请求); 冷却已过与非失败类
+    先重新请求一次, 请求不到才退回用它 (记入 ``stale_fallback``, 不算缓存命中, 库里保留旧快照并更新标记).
     """
     rec = current()
     snapshot = raw_cache.get(site)
-    stale = stale_reason(snapshot)
-    retry_first = stale is not None and is_failure_reason(stale)
+    decision = retry_decision(snapshot)
+    retry_first = decision == "retry"
+    if decision == "refetch":
+        snapshot = None
     cached = _actor_from_raw(snapshot)
     if cached is not None and not retry_first:
         rec.info("actor site cache hit", site=site)

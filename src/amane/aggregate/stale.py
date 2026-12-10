@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
@@ -43,6 +43,47 @@ NON_FAILURE_REASONS = frozenset(
         REASON_NFO_NOT_FOUND,
     }
 )
+
+
+#: 同号分不清 / 线索对不上: 旧快照可能属于另一部片, 永不当缓存复用、永不作为回退快照进聚合; 重新请求再失败也保留这个原因.
+PINNED_REASONS = frozenset({REASON_AMBIGUOUS, REASON_CLUE_MISMATCH})
+
+_HOUR = timedelta(hours=1)
+#: 失败类原因的重试冷却: 自上次**真的发出请求**起这么久之内, 缓存模式照常复用旧快照、不再请求. 不在表里的失败原因取 ``DEFAULT_COOLDOWN``.
+RETRY_COOLDOWN: dict[str, timedelta] = {
+    "login_required": 24 * _HOUR,
+    "cloudflare_challenge": 24 * _HOUR,
+    "cloudflare_blocked": 24 * _HOUR,
+    "no_usable_metadata": 7 * 24 * _HOUR,
+    "not_found": 7 * 24 * _HOUR,
+    "timeout": _HOUR,
+    "network": _HOUR,
+}
+DEFAULT_COOLDOWN = _HOUR
+
+
+def retry_decision(snapshot: object, now: datetime | None = None) -> str:
+    """缓存模式下怎样对待库里的快照: ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
+    ``retry`` (先重新请求一次, 请求不到才退回旧快照: 失败类冷却已过, 或没查 / 路由外这类非失败原因 — 站点现在回到路由里了) /
+    ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回)."""
+    reason = stale_reason(snapshot)
+    if reason is None:
+        return "reuse"
+    if reason in PINNED_REASONS:
+        return "refetch"
+    if not is_failure_reason(reason):
+        return "retry"
+    mark = snapshot.get(STALE_MARK) if isinstance(snapshot, Mapping) else None
+    tried = mark.get("tried_at") if isinstance(mark, Mapping) else None
+    try:
+        tried_at = datetime.fromisoformat(str(tried))
+    except ValueError:
+        return "retry"  # 没有 tried_at (旧标记): 视为冷却已过
+    if tried_at.tzinfo is None:
+        tried_at = tried_at.replace(tzinfo=UTC)
+    if (now or datetime.now(UTC)) - tried_at < RETRY_COOLDOWN.get(reason, DEFAULT_COOLDOWN):
+        return "cooling"
+    return "retry"
 
 
 def is_failure_reason(reason: str) -> bool:
@@ -85,7 +126,12 @@ def stale_marks(
     for key in [*failed_sites, *fallback_sites]:
         site = key.split(":", 1)[0]
         row = by_key.get(key)
-        mark: dict[str, Any] = {"at": stamp, "reason": str(row.reason) if row and row.reason else "unknown"}
+        # tried_at: 这次真的发出了请求 (冷却期从它算起); 只在发出请求时写, 复用旧快照时 ``_refreshed`` 只动 ``at``.
+        mark: dict[str, Any] = {
+            "at": stamp,
+            "tried_at": stamp,
+            "reason": str(row.reason) if row and row.reason else "unknown",
+        }
         if row is not None and row.http_status is not None:
             mark["http_status"] = row.http_status
         if row is not None and row.detail:
@@ -93,7 +139,7 @@ def stale_marks(
         if marks.get(site, {}).get("reason") in (None, REASON_SKIPPED_BY_PREFIX):
             marks[site] = mark
     for key in clue_mismatch:
-        marks[key.split(":", 1)[0]] = {"at": stamp, "reason": REASON_CLUE_MISMATCH}
+        marks[key.split(":", 1)[0]] = {"at": stamp, "tried_at": stamp, "reason": REASON_CLUE_MISMATCH}
     return marks
 
 
@@ -125,6 +171,18 @@ class StalePlan:
     """本次重新请求失败、聚合退回使用旧快照的节点键: 库里的旧快照内容与内部键整份保留, ``_stale`` 换成本次的 ``marks``."""
     exempt_sites: Collection[str] = ()
     """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
+
+
+def _pinned_or(snap: Mapping[str, Any], explicit: Mapping[str, Any], plan: StalePlan) -> dict[str, Any]:
+    """新标记; 旧快照是 ambiguous / clue_mismatch 时保留原因, 本次的失败另记在 ``last_failure`` (这类快照不是这部片, 失败原因不能顶掉它)."""
+    old = snap.get(STALE_MARK)
+    if (
+        isinstance(old, Mapping)
+        and old.get("reason") in PINNED_REASONS
+        and explicit.get("reason") not in PINNED_REASONS
+    ):
+        return {**old, "at": plan.at, "last_failure": dict(explicit)}
+    return dict(explicit)
 
 
 def _refreshed(snap: Mapping[str, Any], plan: StalePlan) -> dict[str, Any]:
@@ -162,7 +220,7 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
             base = {**snap, **(incoming.get(key) or {})}
             merged[key] = {**base, STALE_MARK: dict(explicit or {"at": plan.at, "reason": "unknown"})}
         elif explicit is not None:
-            merged[key] = {**snap, STALE_MARK: dict(explicit)}
+            merged[key] = {**snap, STALE_MARK: _pinned_or(snap, explicit, plan)}
         elif site in exempt and STALE_MARK not in snap:
             merged[key] = snap
         elif STALE_MARK in snap:
