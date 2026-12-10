@@ -17,6 +17,7 @@ import structlog
 
 from ..net.errors import FailureReason
 from ..net.recording import bind_http_recorder_lookup, skip_http_body
+from ..secret_scrub import scrub_text
 from ..version import get_version
 from .logging import SHARED_PROCESSORS
 from .models import (
@@ -160,7 +161,10 @@ class Recorder:
         root.mkdir(parents=True, exist_ok=True)
         (root / "summary.json").unlink(missing_ok=True)  # id 复用时删除残留刮削摘要
         # 旧版本在这里写过明文密钥旁路文件 (Q116); 任务目录从此不存任何密钥原值, id 复用时顺手清掉旧文件.
-        (root / SECRETS_HOT_FILENAME).unlink(missing_ok=True)
+        legacy = root / SECRETS_HOT_FILENAME
+        if legacy.exists():
+            legacy.unlink(missing_ok=True)
+            _log.info("removed legacy plaintext secrets file", path=str(legacy))
         rec = cls(root, task.id)
         rec._task_id_token = _task_id_ctx.set(task.id)
         rec._recorder_token = _recorder_ctx.set(rec)
@@ -401,7 +405,7 @@ class Recorder:
                         item.body = None
                 if item.body is not None and item.meta.body_file:
                     (http_dir / item.meta.body_file).write_bytes(item.body)
-                f.write(item.meta.model_dump_json() + "\n")
+                f.write(scrub_text(item.meta.model_dump_json()) + "\n")
 
     def _discard_http_bodies(self) -> None:
         for item in self._exchanges:
@@ -426,7 +430,9 @@ class Recorder:
 
     @staticmethod
     def _write_json(path: Path, data: Any) -> None:
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+        # 兜底: 任务错误文本、站点 detail 等自由文本里可能带出配置原文, 落盘前遮蔽已知密钥值 (Q116)
+        text = json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n"
+        path.write_text(scrub_text(text), encoding="utf-8")
 
 
 def load_http_index(http_dir: Path) -> list[tuple[HttpExchangeMeta, bytes | None]]:

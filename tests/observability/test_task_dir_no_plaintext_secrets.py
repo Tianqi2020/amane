@@ -1,63 +1,91 @@
 """Q116: 任务目录 (含 archive 归档与导出包) 里任何文件都不得出现配置中的密钥原值."""
 
 import json
+import logging
+import re
 import shutil
 import zipfile
+from io import BytesIO
 from pathlib import Path
+from types import UnionType
+from typing import Any, Union, get_args, get_origin
 
 import pytest
 import structlog
+from pydantic import BaseModel
 
 from amane.config import HotSettings
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.protocol import TaskHandler, TaskResult
+from amane.observability import setup_logging
 from amane.observability.export import build_record_zip
 from amane.observability.recorder import get_recorder, task_dir_for
-from amane.plugins.models import PluginConfig
+from amane.observability.redact import redact_hot
 from amane.scheduler.worker import AsyncWorker
+from amane.secret_scrub import is_secret_key, register_secrets
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 from tests.scheduler.test_worker import recv, stop_worker
 
-# 合成的假密钥, 互相不是子串; 复合值 (代理 / DSN) 的密码部分单独作为标记, 用户名与主机不算密钥.
-SECRETS: dict[str, str] = {
-    "agent.api_key": "FAKE-AGENT-KEY-7f3a91",
-    "llm.api_key": "FAKE-LLM-KEY-2b8c04",
-    "nfo_import.api_key": "FAKE-NFO-KEY-91d5e6",
-    "media_server.api_key": "FAKE-MEDIA-KEY-c40a17",
-    "r18.dsn_password": "FAKE-DSN-PW-5e2b88",
-    "r18.read_password": "FAKE-READ-PW-1a9d33",
-    "network.proxy_password": "FAKE-PROXY-PW-8c7f20",
-    "site.proxy_password": "FAKE-SITEPROXY-PW-3d6e51",
-    "discard.password": "FAKE-RAR-PW-a1b2c3",
-    "discard.previous": "FAKE-OLD-RAR-PW-d4e5f6",
-    "plugin.api_key": "FAKE-PLUGIN-KEY-0f1e2d",
-}
+_URL_FIELD_SUFFIXES = ("url", "dsn", "proxy")
+
+
+def _unwrap(annotation: Any) -> tuple[str, Any]:
+    """把字段类型归成 ("str" | "list_str" | "dict_str" | "model" | "dict_model" | "other", 内部类型)."""
+    origin = get_origin(annotation)
+    args = [a for a in get_args(annotation) if a is not type(None)]
+    if origin in (Union, UnionType) and len(args) == 1:
+        return _unwrap(args[0])
+    if annotation is str:
+        return "str", None
+    if origin is list and args == [str]:
+        return "list_str", None
+    if origin is dict and len(args) == 2:
+        if args[1] is str:
+            return "dict_str", None
+        if isinstance(args[1], type) and issubclass(args[1], BaseModel):
+            return "dict_model", args[1]
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return "model", annotation
+    return "other", None
+
+
+def _fill(model: type[BaseModel], dump: dict[str, Any], path: str, markers: list[str]) -> None:
+    """按模型结构递归: 名字像密钥 / URL 的 str、list[str]、dict[str, str] 字段填唯一假值 (dict 取默认里已有的条目)."""
+    for name, field in model.model_fields.items():
+        kind, inner = _unwrap(field.annotation)
+        here = f"{path}.{name}" if path else name
+        tag = re.sub(r"[^A-Z0-9]", "-", here.upper())
+        secret = is_secret_key(name)
+        urlish = name.endswith(_URL_FIELD_SUFFIXES)
+        if kind == "model" and isinstance(dump.get(name), dict):
+            _fill(inner, dump[name], here, markers)
+        elif kind == "dict_model" and isinstance(dump.get(name), dict):
+            for k, v in dump[name].items():
+                _fill(inner, v, f"{here}.{k}", markers)
+        elif kind in ("str", "list_str", "dict_str") and (secret or urlish):
+            marker = f"FAKE-{tag}-{len(markers):03d}"
+            markers.append(marker)
+            if name.endswith("dsn"):
+                value = f"postgresql://reader:{marker}@db.invalid:5432/r18"
+            elif name.endswith("proxy"):
+                value = f"http://user:{marker}@127.0.0.1:1"
+            elif name.endswith("url"):
+                value = f"https://user:{marker}@example.invalid/p?token={marker}-Q&x=1"
+            else:
+                value = marker
+            dump[name] = [value] if kind == "list_str" else {"k": value} if kind == "dict_str" else value
 
 
 def _fake_hot(*, debug_capture: bool) -> tuple[HotSettings, list[str]]:
-    hot = HotSettings()
-    values = dict(SECRETS)
-    hot.agent.api_key = values["agent.api_key"]
-    hot.llm.api_key = values["llm.api_key"]
-    hot.nfo_import.api_key = values["nfo_import.api_key"]
-    hot.media_server.api_key = values["media_server.api_key"]
-    hot.r18.dsn = f"postgresql://reader:{values['r18.dsn_password']}@db.invalid:5432/r18"
-    hot.r18.read_password = values["r18.read_password"]
-    hot.network.proxy = f"http://user:{values['network.proxy_password']}@127.0.0.1:1"
-    hot.discard.password = values["discard.password"]
-    hot.discard.previous_passwords = [values["discard.previous"]]
-    hot.plugins["acme.fake"] = PluginConfig(config={"api_key": values["plugin.api_key"]})
-    extra: list[str] = []
-    for i, (name, cfg) in enumerate(hot.scraping.site_config.items()):
-        cfg.cookie = {"session": f"FAKE-COOKIE-{i}-{name}"}
-        extra.append(cfg.cookie["session"])
-        if name == "theporndb":
-            cfg.api_token = "FAKE-SITE-TOKEN-6a7b8c"
-            extra.append(cfg.api_token)
-    hot.scraping.site_config["javbus"].proxy = f"http://u:{values['site.proxy_password']}@127.0.0.1:2"
-    hot.logging.debug_capture = debug_capture
-    return hot, [*values.values(), *extra]
+    """按 HotSettings 的模型结构自动给所有密钥 / URL 类字段填假值, 不靠手写名单."""
+    dump = HotSettings().model_dump(mode="json")
+    markers: list[str] = []
+    _fill(HotSettings, dump, "", markers)
+    dump["plugins"] = {"acme.fake": {"enabled": True, "config": {"api_key": "FAKE-PLUGIN-KEY-0f1e2d"}}}
+    markers.append("FAKE-PLUGIN-KEY-0f1e2d")
+    dump["logging"]["debug_capture"] = debug_capture
+    return HotSettings.model_validate(dump), markers
 
 
 class _RecordingHandler(TaskHandler):
@@ -155,22 +183,79 @@ async def test_task_dir_has_no_plaintext_secrets(repo: Repository, tmp_path: Pat
     assert cfg["llm"]["api_key"] == "***"
 
 
-def test_fake_config_covers_every_secret_field():
-    """假配置填满了 HotSettings 里所有名字像密钥的字段: 新增密钥字段没被填进来会让这里失败."""
-    from amane.observability.redact import _is_secret_key
+def test_fake_config_is_structure_driven_and_redact_hot_hides_all():
+    """假值由模型结构自动生成: 新增密钥 / URL 字段会被自动填入, redact_hot 漏处理就失败."""
+    hot, markers = _fake_hot(debug_capture=False)
+    assert len(markers) >= 20  # 站点 cookie / token / proxy 等按站点展开, 数量只会增加
+    dumped = json.dumps(redact_hot(hot.model_dump(mode="json")), ensure_ascii=False)
+    leaked = [m for m in markers if m in dumped]
+    assert leaked == []
+    # 填值确实进了配置 (没被校验器吞掉)
+    raw = json.dumps(hot.model_dump(mode="json"), ensure_ascii=False)
+    assert all(m in raw for m in markers)
 
+
+class _CrashingHandler(TaskHandler):
+    """异常消息里拼进整份配置的 repr, 并在日志里直接记 settings: 模拟「出错时打印 settings」."""
+
+    payload_type = dict
+
+    def __init__(self, hot: HotSettings) -> None:
+        self.hot = hot
+
+    async def handle(self, payload: dict):
+        structlog.get_logger().warning("settings at failure", dump=repr(self.hot), api_key="whatever-value")
+        raise RuntimeError(f"upstream failed with settings {self.hot!r}")
+
+
+@pytest.fixture
+def _logging_to_files(tmp_path: Path):
+    root = logging.getLogger("amane")
+    saved = list(root.handlers)
+    root.handlers.clear()
+    logging.getLogger("amane.request").handlers.clear()
+    structlog.reset_defaults()
+    setup_logging(level="DEBUG", log_dir=tmp_path / "applogs")
+    yield tmp_path / "applogs"
+    for h in list(root.handlers):
+        h.close()
+    root.handlers.clear()
+    root.handlers.extend(saved)
+    structlog.reset_defaults()
+    register_secrets({})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_exception_with_settings_repr_never_reaches_logs(repo: Repository, tmp_path: Path, _logging_to_files):
+    """M2/M3: handler 抛出带 repr(hot) 的异常: task.log / app.log / 任务目录 / 导出包里都没有假密钥."""
     hot, secrets = _fake_hot(debug_capture=False)
+    register_secrets(hot.model_dump(mode="json"))  # 与 ConfigManager 加载 / 变更配置时一致
+    log_dir = tmp_path / "logs"
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.SCRAPE: _CrashingHandler(hot)},
+        poll_interval=0.05,
+        log_dir=log_dir,
+        get_hot=lambda: hot,
+    )
+    task = await repo.create_task(TaskType.SCRAPE, {"number": "ABC-123"})
+    worker.start()
+    try:
+        await recv(worker, 1, timeout=LOAD_TOLERANT_TIMEOUT)
+    finally:
+        await stop_worker(worker)
+    for handler in logging.getLogger("amane").handlers:
+        handler.flush()
 
-    def walk(value: object, path: str, key: str | None) -> list[tuple[str, str]]:
-        if isinstance(value, dict):
-            return [x for k, v in value.items() for x in walk(v, f"{path}.{k}", str(k))]
-        if isinstance(value, list):
-            return [x for v in value for x in walk(v, path, key)]
-        if key is not None and _is_secret_key(key) and isinstance(value, str) and value:
-            return [(path, value)]
-        return []
-
-    leaves = walk(hot.model_dump(mode="json"), "", None)
-    assert leaves
-    uncovered = [path for path, value in leaves if not any(s in value for s in secrets)]
-    assert uncovered == []
+    assert task.id is not None
+    root = task_dir_for(log_dir, task.id)
+    task_log = (root / "task.log").read_text(encoding="utf-8")
+    assert ("settings at failure" in task_log and "task crashed" in task_log) or "upstream failed" in task_log
+    app_log = (tmp_path / "applogs" / "app.log").read_text(encoding="utf-8")
+    assert "upstream failed" in app_log  # 日志确实写了, 只是密钥被遮蔽
+    assert "***" in app_log
+    assert _scan_tree(log_dir, secrets) == []
+    assert _scan_tree(tmp_path / "applogs", secrets) == []
+    export = build_record_zip(log_dir, task.id)
+    with zipfile.ZipFile(BytesIO(export)) as zf:
+        assert not any(s.encode() in zf.read(n) for n in zf.namelist() for s in secrets)

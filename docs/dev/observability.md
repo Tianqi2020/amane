@@ -76,7 +76,13 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 
 ### 脱敏
 
-默认脱敏 (`manifest.redacted=true`), 占位符 `***`; HTTP 索引不收录 Cookie / Authorization; 任务目录 (含启动器移入 `archive/` 的旧日志) 不得出现配置里任何密钥的原值 (Q116): 需要密钥时一律从当前配置现取, 不在任务目录留副本. 旧版本 (Q116 修复前) 每个有密钥的任务目录里写过明文 `.secrets.hot.json`: 新版本不再写、`begin` 遇到同 id 目录里的旧文件会删掉、导出包永远不含它; 已存在的旧文件不会被自动清理, 用 `scripts/list_plaintext_secret_files.py DIR...` (只读, 只列路径 / 大小 / 时间 / 字段路径, 不含值) 清点后由使用者决定如何处理. 回放 (`just repro`) 只读 `config.hot.json`, 不依赖旁路文件, 回放要在线访问时需用当前配置补全占位符. `tests/observability/test_task_dir_no_plaintext_secrets.py` 用合成密钥跑真实 worker + Recorder, 扫描任务目录、归档副本和导出包.
+默认脱敏 (`manifest.redacted=true`), 占位符 `***`; HTTP 索引不收录 Cookie / Authorization; 任务目录 (含启动器移入 `archive/` 的旧日志) 不保存配置里的密钥: `config.hot.json` 只留 `***` 占位, 需要密钥时一律从当前配置现取 (Q116). 防线有三层, 各自的边界要分清:
+
+1. `redact_hot`: 结构化脱敏 `config.hot.json`. 逐段处理已知密钥字段, 再对整份配置兜底: 值是 http(s) / socks / ws URL 的一律去掉 userinfo 并遮蔽密钥类 query 参数; 键名命中 `secret_scrub.is_secret_key` 的字符串字段整体打码. 这一层只管配置快照.
+2. `secret_scrub` 的已知密钥值替换: `ConfigManager` 加载 / 变更 / 回退配置时只读收集配置里的密钥值 (长度不足 6 的不收集, 避免把日志切碎), 编译成一个正则; 日志链 `SHARED_PROCESSORS` 末尾的处理器、`Recorder` 落盘 JSON 和 `http/index.jsonl`、worker 的崩溃错误文本都用它把已知值换成 `***`, 并把键名像密钥的日志字段整体遮蔽. 这是**兜底**: 只认配置里登记过的值, 认不出的新密钥、转义后不再逐字相同的值、低于 6 字符的值、HTTP 响应正文里的内容都挡不住, 不能代替不往日志里写密钥.
+3. 测试 `tests/observability/test_task_dir_no_plaintext_secrets.py`: 按 `HotSettings` 模型结构自动给所有密钥 / URL 类字段填假值, 跑真实 worker + Recorder (含抛出带 `repr(hot)` 的异常), 扫描任务目录、归档副本、导出包和 `app.log`.
+
+旧版本 (Q116 修复前) 在每个有密钥的任务目录里写过明文 `.secrets.hot.json`: 新版本不再写, `begin` 遇到同 id 目录里的旧文件会删掉并记一行 info, 导出包永远不含它; 已存在的旧文件不会被自动清理, 用 `scripts/list_plaintext_secret_files.py DIR...` (只读, 只列路径 / 大小 / 时间 / 字段路径, 不含值) 清点后由使用者决定. 回放 (`just repro`) 只读 `config.hot.json`, 不依赖旁路文件, 要在线访问需用当前配置补全占位符.
 
 `redact_hot` 按 section 硬编码 (`llm` / `nfo_import` / `agent` / `media_server` / `network` / `r18` / `scraping.site_config`), 新增携带凭据的 section 或字段必须同步这里, 否则明文进入 `config.hot.json`. 代理与 DSN 是复合值, 走 `redact_proxy` / `redact_dsn` 保留结构只脱凭据: 代理留 `***@` 在 userinfo 位置, DSN 保留用户名, 以便读记录的人看出该字段被改过; 解析失败整体打码. 没有凭据的值原样保留, 不因脱敏多出标记. `tests/observability/test_redact.py` 的标记串与占位符用例覆盖全部任务类型, 漏改会直接失败.
 
