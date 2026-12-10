@@ -66,6 +66,29 @@ def test_manual_marker_always_means_touched() -> None:
     assert import_untouched(Metadata(number="A-1", title="标题", field_sources={"title": NFO}), row) is True
 
 
+@pytest.mark.parametrize(
+    ("choice", "source", "current", "untouched"),
+    [
+        # 导入沿用旧 NFO 加锁, 判定后来改选网上的值也写不进锁住的字段: 值与来源都还是旧 NFO 的, 没动过.
+        (NfoReviewChoice.ONLINE, NFO, "MOODYZ", True),
+        (NfoReviewChoice.UNION, NFO, "MOODYZ", True),
+        (NfoReviewChoice.CUSTOM, NFO, "MOODYZ", True),
+        # 旧数据里人手把值改回旧 NFO 原值: 手动写入不改来源, 来源仍是网上的站点, 算动过.
+        (NfoReviewChoice.ONLINE, "dmm", "MOODYZ", False),
+        # 选网上的值且库里就是网上的值: 没动过.
+        (NfoReviewChoice.ONLINE, "dmm", "MOODYZ DIVA", True),
+        # 来源是旧 NFO 但值两边都不是: 动过.
+        (NfoReviewChoice.ONLINE, NFO, "用户改的", False),
+    ],
+)
+def test_nfo_value_kept_under_lock_counts_as_untouched_whatever_the_choice(
+    choice: NfoReviewChoice, source: str, current: str, untouched: bool
+) -> None:
+    row = _row(F.PUBLISHER, "MOODYZ", "MOODYZ DIVA", choice)
+    meta = Metadata(number="A-1", publisher=current, field_sources={"publisher": source})
+    assert import_untouched(meta, row) is untouched
+
+
 def test_legacy_data_without_marker_compares_normalized_values() -> None:
     row = _row(F.STUDIO, "ＳＯＤ　クリエイト", "SOD", NfoReviewChoice.NFO)
     assert import_untouched(Metadata(number="A-1", studio="SODクリエイト", field_sources={"studio": NFO}), row) is True
