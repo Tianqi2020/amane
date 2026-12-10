@@ -24,6 +24,7 @@ from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem
 from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
+from ...handlers.discard import backfill_movie_nfo
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
@@ -68,6 +69,8 @@ from ..models import (
     MetadataResponse,
     MetadataUserTagsRequest,
     MetadataUserTagsResponse,
+    MovieNfoBackfillItem,
+    MovieNfoBackfillResponse,
     PartialMetadata,
     SemanticHitInfo,
     UserTagResponse,
@@ -836,6 +839,45 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
             for a, check in zip(record.archives, checks, strict=True)
         ]
     )
+
+
+@router.post("/discard/movie-nfo/backfill")
+async def backfill_discard_movie_nfo(repo: RepoDep, runtime: RuntimeDep) -> MovieNfoBackfillResponse:
+    """给已弃置的影片一次性补写 ``movie.nfo`` (只能由用户触发; 之前弃置的片没有这份副本, Emby 里只剩番号和海报).
+
+    对弃置记录里仍处于弃置状态的影片逐个文件夹处理: 文件夹里只剩这一部片才写; 已有别人写的 ``movie.nfo`` 不覆盖;
+    库里有整理 / 删除 / 弃置任务持锁的文件夹跳过. 不联网、不改数据库. 结果列出补了几部、跳过几部及原因,
+    并提示检测到 Emby 自建 NFO 的文件夹 (请关掉 Emby 的 NFO 保存器并删除它们).
+    """
+    entries = await backfill_movie_nfo(repo, library_locks=runtime.library_locks)
+    skipped = {"skipped_multi", "skipped_foreign", "skipped_source", "no_nfo"}
+    outcomes = [str(entry.outcome) for entry in entries]
+    response = MovieNfoBackfillResponse(
+        written=outcomes.count("written"),
+        unchanged=outcomes.count("unchanged"),
+        skipped=sum(1 for outcome in outcomes if outcome in skipped),
+        failed=outcomes.count("failed"),
+        emby_nfo_warnings=sum(1 for entry in entries if entry.notes),
+        items=[
+            MovieNfoBackfillItem(
+                metadata_id=entry.metadata_id,
+                number=entry.number,
+                folder=entry.folder,
+                outcome=str(entry.outcome),
+                reason=entry.reason,
+                notes=entry.notes,
+            )
+            for entry in entries
+        ],
+    )
+    logger.info(
+        "discard movie nfo backfilled",
+        written=response.written,
+        unchanged=response.unchanged,
+        skipped=response.skipped,
+        failed=response.failed,
+    )
+    return response
 
 
 @router.post("/{metadata_id}/discard/restore", status_code=202)
