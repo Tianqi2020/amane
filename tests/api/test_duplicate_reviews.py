@@ -437,13 +437,74 @@ async def test_different_films_reuses_existing_sibling(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_different_films_without_year_uses_ordinal(
+async def test_different_films_without_any_year_is_rejected(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:
+    """旁边读不出年份且请求没给 year: 409, 不建条目、不改绑定、不入队, 审核项仍待处理."""
     seed = await _seed(repo, tmp_path)
     resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 409, resp.text
+    assert "年份" in resp.json()["detail"]
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
+    new_media = await repo.get_media_file(seed.new_id)
+    assert new_media is not None and new_media.metadata_id == seed.meta_id
+    assert await repo.list_tasks(task_types=[TaskType.SCRAPE]) == []
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_uses_requested_year(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """请求给了 year: variant 用它 (旁边的旧 NFO 年份不同时以请求为准)."""
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2003})
     assert resp.status_code == 200, resp.text
-    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2"]
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2003"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_year_out_of_range_rejected(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 12})
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_failure_midway_can_be_retried(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """入队刮削中途失败: 文件绑回原条目, 审核项仍待处理; 再点一次从头做完, 兄弟条目按年份复用."""
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+    real = repo.submit_scrape_tasks
+    calls = {"n": 0}
+
+    async def flaky(*args: object, **kwargs: object):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(repo, "submit_scrape_tasks", flaky)
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.post(seed.url, json={"action": "different_films"})
+    new_media = await repo.get_media_file(seed.new_id)
+    assert new_media is not None and new_media.metadata_id == seed.meta_id
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    rows = await repo.list_metadata_by_number(NUMBER)
+    assert [m.variant for m in rows] == ["", "2009"]
+    new_media = await repo.get_media_file(seed.new_id)
+    assert new_media is not None and new_media.metadata_id == rows[1].id
+    assert len(resp.json()["scrape_task_ids"]) == 2
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -452,6 +513,7 @@ async def test_different_films_reuses_queued_scrape(
 ) -> None:
     """文件已有排队中的刮削任务时, 分别录入覆盖它的载荷, 不另建任务."""
     seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
     [(queued, _)] = await repo.submit_scrape_tasks(
         [ScrapePayload(number=NUMBER, media_file_id=seed.old_id, use_cache={CacheKind.metadata})]
     )

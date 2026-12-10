@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...db.models import DuplicateResolution, DuplicateReviewStatus
 from ...organize.duplicates import ContentDifference, DuplicateVersion, NfoSummary, VersionSource
@@ -68,6 +68,8 @@ class DuplicateAction(StrEnum):
 
 class DuplicateResolveRequest(BaseModel):
     action: DuplicateAction
+    year: int | None = Field(default=None, ge=1900, le=2100)
+    """仅 ``different_films``: 被拦下的这部片的年份. 它旁边的旧 NFO 读不出年份时必须给, 否则 409; 给了就以它为准."""
 
 
 class DuplicateResolveResponse(BaseModel):
