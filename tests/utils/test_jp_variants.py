@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from amane.utils.jp_variants import MAX_VARIANTS, lookup_variants, to_old_forms, to_standard
+from amane.utils.jp_variants import MAX_VARIANTS, lookup_variants, to_standard
 
 _PAIRS = [
     ("內", "内"),
@@ -25,9 +25,19 @@ def test_to_standard_maps_variants(old: str, new: str) -> None:
     assert to_standard(f"x{old}y") == f"x{new}y"
 
 
-def test_to_old_forms_roundtrip_for_common_char() -> None:
-    assert to_old_forms("沢") == "澤"
-    assert to_standard(to_old_forms("沢井真")) == "沢井真"
+def test_default_direction_is_variant_to_standard_only() -> None:
+    """标准字不会被全表反向展开成旧字体: 「万」在 OpenCC 表里有旧字体「萬」, 但不在人名白名单里."""
+    assert lookup_variants("万田") == ["万田"]
+    # 白名单里的人名旧字体才反向展开 (沢 -> 澤), 且一次只换一处.
+    assert lookup_variants("沢井")[:2] == ["沢井", "澤井"]
+
+
+def test_whitelist_old_forms_are_all_known_variants() -> None:
+    from amane.utils.jp_variants import _TO_OLD
+
+    for standard, olds in _TO_OLD.items():
+        for old in olds:
+            assert to_standard(old) == standard, (standard, old)
 
 
 def test_lookup_variants_original_first_and_deduped() -> None:
