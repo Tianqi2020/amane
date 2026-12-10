@@ -7452,6 +7452,9 @@ export const HotSettingsSchema = {
         discard: {
             $ref: '#/components/schemas/DiscardConfig'
         },
+        legacy_cleanup: {
+            $ref: '#/components/schemas/LegacyCleanupConfig'
+        },
         plugins: {
             additionalProperties: {
                 $ref: '#/components/schemas/PluginConfig'
@@ -8276,6 +8279,434 @@ export const LanguageSchema = {
     title: 'Language'
 } as const;
 
+export const LegacyCleanupConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 清除只把文件挪进源库的回收目录, 可以还原',
+            default: false
+        },
+        after_organize: {
+            type: 'boolean',
+            title: 'After Organize',
+            description: '整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理',
+            default: false
+        },
+        remove_empty_dirs: {
+            type: 'boolean',
+            title: 'Remove Empty Dirs',
+            description: '清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删',
+            default: true
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'LegacyCleanupConfig',
+    description: '清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).\n\n默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录\n(可还原), 旧 NFO 另在数据目录留一份底.'
+} as const;
+
+export const LegacyCleanupFileResponseSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        kind: {
+            $ref: '#/components/schemas/LegacyKind'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'name',
+        'kind',
+        'size'
+    ],
+    title: 'LegacyCleanupFileResponse'
+} as const;
+
+export const LegacyCleanupFilmResponseSchema = {
+    properties: {
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        source_dir: {
+            type: 'string',
+            title: 'Source Dir'
+        },
+        files: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupFileResponse'
+            },
+            type: 'array',
+            title: 'Files'
+        },
+        skips: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupSkipResponse'
+            },
+            type: 'array',
+            title: 'Skips'
+        },
+        total_size: {
+            type: 'integer',
+            title: 'Total Size'
+        },
+        film_skip: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LegacySkipReason'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        film_skip_detail: {
+            type: 'string',
+            title: 'Film Skip Detail',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'media_file_id',
+        'source_dir',
+        'files',
+        'skips',
+        'total_size'
+    ],
+    title: 'LegacyCleanupFilmResponse'
+} as const;
+
+export const LegacyCleanupFilmsPageSchema = {
+    properties: {
+        section: {
+            type: 'string',
+            enum: [
+                'cleanable',
+                'reported'
+            ],
+            title: 'Section'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupFilmResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        offset: {
+            type: 'integer',
+            title: 'Offset'
+        },
+        limit: {
+            type: 'integer',
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'section',
+        'items',
+        'total',
+        'offset',
+        'limit'
+    ],
+    title: 'LegacyCleanupFilmsPage'
+} as const;
+
+export const LegacyCleanupPreviewResponseSchema = {
+    properties: {
+        preview_id: {
+            type: 'string',
+            title: 'Preview Id'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        files: {
+            type: 'integer',
+            title: 'Files'
+        },
+        total_size: {
+            type: 'integer',
+            title: 'Total Size'
+        },
+        by_kind: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/LegacyKind'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        reported_films: {
+            type: 'integer',
+            title: 'Reported Films',
+            default: 0
+        },
+        skipped_files: {
+            type: 'integer',
+            title: 'Skipped Files',
+            default: 0
+        },
+        skip_reasons: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/LegacySkipReason'
+            },
+            type: 'object',
+            title: 'Skip Reasons'
+        },
+        already_clean: {
+            type: 'integer',
+            title: 'Already Clean',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'preview_id',
+        'created_at',
+        'films',
+        'files',
+        'total_size'
+    ],
+    title: 'LegacyCleanupPreviewResponse'
+} as const;
+
+export const LegacyCleanupResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'legacy_cleanup',
+            title: 'Type',
+            default: 'legacy_cleanup'
+        },
+        library_id: {
+            type: 'integer',
+            title: 'Library Id',
+            default: 0
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        moved: {
+            type: 'integer',
+            title: 'Moved',
+            default: 0
+        },
+        moved_bytes: {
+            type: 'integer',
+            title: 'Moved Bytes',
+            default: 0
+        },
+        dirs_removed: {
+            type: 'integer',
+            title: 'Dirs Removed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        excluded: {
+            type: 'integer',
+            title: 'Excluded',
+            default: 0
+        },
+        batches: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Batches'
+        },
+        skips: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupSkip'
+            },
+            type: 'array',
+            title: 'Skips'
+        }
+    },
+    type: 'object',
+    title: 'LegacyCleanupResult'
+} as const;
+
+export const LegacyCleanupSkipSchema = {
+    properties: {
+        reason: {
+            $ref: '#/components/schemas/LegacySkipReason'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Path'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'reason'
+    ],
+    title: 'LegacyCleanupSkip'
+} as const;
+
+export const LegacyCleanupSkipResponseSchema = {
+    properties: {
+        reason: {
+            $ref: '#/components/schemas/LegacySkipReason'
+        },
+        path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Path'
+        },
+        name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Name'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'reason'
+    ],
+    title: 'LegacyCleanupSkipResponse'
+} as const;
+
+export const LegacyCleanupSubmissionSchema = {
+    properties: {
+        library_id: {
+            type: 'integer',
+            title: 'Library Id',
+            description: '预览所属的源媒体库 ID'
+        },
+        preview_id: {
+            type: 'string',
+            title: 'Preview Id',
+            description: '后端生成的预览标识; 不存在或已过期则失败'
+        },
+        include: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Include',
+            description: '要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动'
+        },
+        type: {
+            type: 'string',
+            const: 'legacy_cleanup',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'library_id',
+        'preview_id',
+        'include',
+        'type'
+    ],
+    title: 'LegacyCleanupSubmission'
+} as const;
+
+export const LegacyKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'image',
+        'trailer',
+        'emby',
+        'extrafanart',
+        'actors'
+    ],
+    title: 'LegacyKind'
+} as const;
+
 export const LegacyNfoSummarySchema = {
     properties: {
         nfo_path: {
@@ -8323,6 +8754,34 @@ export const LegacyNfoSummarySchema = {
     },
     type: 'object',
     title: 'LegacyNfoSummary'
+} as const;
+
+export const LegacySkipReasonSchema = {
+    type: 'string',
+    enum: [
+        'media_missing',
+        'not_current',
+        'video_missing',
+        'nfo_missing',
+        'source_video_present',
+        'source_dir_missing',
+        'outside_library',
+        'neighbour_unresolved',
+        'link_in_path',
+        'other_version_present',
+        'library_missing',
+        'subtitle_left',
+        'newer_than_organize',
+        'shared_directory',
+        'library_root',
+        'link',
+        'not_image',
+        'nfo_retain_failed',
+        'changed',
+        'move_failed'
+    ],
+    title: 'LegacySkipReason',
+    description: '跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项.'
 } as const;
 
 export const LibraryAutomationSchema = {
@@ -13248,6 +13707,16 @@ export const OrganizeResultSchema = {
             },
             type: 'array',
             title: 'Conflicts'
+        },
+        legacy_cleaned: {
+            type: 'integer',
+            title: 'Legacy Cleaned',
+            default: 0
+        },
+        legacy_cleanup_problems: {
+            type: 'integer',
+            title: 'Legacy Cleanup Problems',
+            default: 0
         }
     },
     type: 'object',
@@ -18862,6 +19331,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/DeleteSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/LegacyCleanupSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/ScrapeSubmission'
                     },
                     {
@@ -18926,6 +19398,7 @@ export const TaskBatchSubmitRequestSchema = {
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
                         genre_canonicalize: '#/components/schemas/GenreCanonicalizeSubmission',
+                        legacy_cleanup: '#/components/schemas/LegacyCleanupSubmission',
                         nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
                         poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
@@ -19914,6 +20387,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/DeleteResult'
                         },
                         {
+                            $ref: '#/components/schemas/LegacyCleanupResult'
+                        },
+                        {
                             $ref: '#/components/schemas/ScrapeResult'
                         },
                         {
@@ -19992,6 +20468,7 @@ export const TaskResponseSchema = {
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
+                            legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
@@ -20190,7 +20667,8 @@ export const TaskTypeSchema = {
         'nfo_tag_repair',
         'genre_canonicalize',
         'tag_translate_leftover',
-        'actor_overview_translate'
+        'actor_overview_translate',
+        'legacy_cleanup'
     ],
     title: 'TaskType'
 } as const;
@@ -20745,6 +21223,7 @@ export const TrashBatchKindSchema = {
         'duplicate',
         'restore',
         'poster_upscale',
+        'legacy_cleanup',
         'unknown'
     ],
     title: 'TrashBatchKind'
