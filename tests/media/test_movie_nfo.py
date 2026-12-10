@@ -18,6 +18,7 @@ from amane.media.movie_nfo import (
     mirror_source_name,
     remove_movie_nfo,
     render_mirror,
+    sync_after_write,
 )
 from amane.media.nfo_marks import patch_nfo_discard_mark, patch_nfo_rating
 
@@ -356,3 +357,11 @@ async def test_write_nfo_exit_syncs_movie_nfo(tmp_path: Path) -> None:
 
     mirror = (folder / MOVIE_NFO_NAME).read_text(encoding="utf-8")
     assert "新简介" in mirror and mirror_source_name(mirror.encode()) == "ABC-123.nfo"
+
+
+def test_sync_after_write_returns_without_movie_nfo(tmp_path: Path) -> None:
+    folder, _video = _folder(tmp_path)
+
+    assert sync_after_write(folder / "ABC-123.nfo") is None  # 没有 movie.nfo: 不读内容直接返回
+    (folder / "MOVIE.NFO").write_text(NFO, encoding="utf-8")
+    assert sync_after_write(folder / "ABC-123.nfo") is None  # 有但不是副本
