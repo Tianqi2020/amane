@@ -71,6 +71,8 @@ from .models import (
     FieldDisagreement,
     LegacyNfoSummary,
     OrganizePayload,
+    RescueNote,
+    RescueSiteReport,
     ScrapePayload,
     ScrapeResult,
     TranslationFailure,
@@ -351,6 +353,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     fallback_hits=list(result.fallback_hits),
                     rescue_sources=list(result.rescue_sources),
                     rescue_accepted=list(result.rescue_accepted),
+                    rescue_report=[RescueSiteReport.model_validate(i) for i in result.rescue_report],
+                    rescue_fields=dict(result.rescue_fields),
+                    rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
                 ),
             )
 
@@ -583,6 +588,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 fallback_hits=list(result.fallback_hits),
                 rescue_sources=list(result.rescue_sources),
                 rescue_accepted=list(result.rescue_accepted),
+                rescue_report=[RescueSiteReport.model_validate(i) for i in result.rescue_report],
+                rescue_fields=dict(result.rescue_fields),
+                rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,

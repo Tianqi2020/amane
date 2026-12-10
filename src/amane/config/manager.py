@@ -127,7 +127,14 @@ def _languages_schema(schema: dict[str, Any]) -> None:
 #: 各内容类型默认兜底来源 (第三段, 见 ``SourceTrait.RESCUE``): 不进 ``content_routes`` 与字段链, 单独存放, 顺序即请求顺序.
 #: 单独成项的原因: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 ``content_routes`` 落盘, 之后新增的默认站不会自动带上.
 _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
-    ContentType.CENSORED: [SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL, SiteName.AVBASE],
+    ContentType.CENSORED: [
+        SiteName.WAYBACK_DMM,
+        SiteName.WAYBACK_OFFICIAL,
+        SiteName.AVWIKI,
+        SiteName.SOUGOUWIKI_FILM,
+        SiteName.MINNANO_FILM,
+        SiteName.AVBASE,
+    ],
 }
 
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级).
@@ -547,6 +554,11 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
     SiteName.WAYBACK_DMM: {"use_proxy": False, "rate_limit": 0.25},
     SiteName.WAYBACK_OFFICIAL: {"use_proxy": False, "rate_limit": 0.25},
+    # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (25960 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
+    # みんなのAV 作品页每 6 秒一次 (与演员资料来源合计由主机门保证).
+    SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
