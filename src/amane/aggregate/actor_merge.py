@@ -396,3 +396,53 @@ def find_extra_costars(
         )
         for item, written in found
     ]
+
+
+# 只收女优的演员资料站: 演员资料里有它们的快照, 说明该站按女优收录过此人.
+FEMALE_ONLY_ACTOR_SITES = frozenset({"minnano", "gfriends"})
+
+
+def name_keys(name: str) -> frozenset[str]:
+    """名字的比较键 (规范名与括号别名, 全半角与空格不计), 不含演员库别名表; 跨影片对演员标注用."""
+    matcher = _Matcher({})
+    return frozenset(key for key in (gender_key(piece) for piece in matcher.pieces(name)) if key)
+
+
+def film_gender_labels(raw: Mapping[str, object]) -> list[tuple[str, str, ActorGender]]:
+    """一部片各站快照里明确标了性别的演员 (来源键, 名字, 性别); 不含旧 NFO 导入的名单 (那里的性别来自演员库, 不是来源).
+
+    某站快照里一个女性都没标时, 它的男性标注不算: javdb 只按 ``actor-female`` class 区分, 改版换了 class 名时整栏会被标成男,
+    这道检查让整批误标不至于变成「男优证据」(代价是只列了男优的那一份快照不作数).
+    """
+    out: list[tuple[str, str, ActorGender]] = []
+    for key, snapshot in raw.items():
+        if key.split(":", 1)[0] == "local_nfo" or not isinstance(snapshot, Mapping):
+            continue
+        items = snapshot.get("actors")
+        labelled: list[tuple[str, ActorGender]] = []
+        for item in items if isinstance(items, list) else []:
+            name = item.get("name") if isinstance(item, Mapping) else None
+            if not isinstance(name, str) or not name:
+                continue
+            try:
+                gender = ActorGender(item.get("gender") or ActorGender.UNKNOWN)
+            except ValueError:
+                continue
+            if gender != ActorGender.UNKNOWN:
+                labelled.append((name, gender))
+        has_female = any(gender == ActorGender.FEMALE for _, gender in labelled)
+        out.extend((key, name, gender) for name, gender in labelled if has_female or gender != ActorGender.MALE)
+    return out
+
+
+@dataclass
+class GenderEvidence:
+    """一个名字的性别证据, 每条记出处 (如 ``javdb@JUR-247``、``actor#12:avbase``), 只用于写出判断."""
+
+    male: set[str] = field(default_factory=set)
+    female: set[str] = field(default_factory=set)
+
+    @property
+    def is_male(self) -> bool:
+        """有男性证据且没有任何女性证据: 女性证据一票否决."""
+        return bool(self.male) and not self.female

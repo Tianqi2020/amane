@@ -4,7 +4,7 @@ import hashlib
 import os
 import shutil
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -288,7 +288,7 @@ async def _carry_over_subtitles(
         # 与正常整理同口径: 按源路径解析文件信息, 分辨率取有效值; 模板里的 {def?} 等依赖它.
         file_info = parse_file_info(str(source), has_external_subtitle=media.has_external_subtitle)
         file_info = replace(file_info, definition=await sync_effective_definition(repo, media, is_vr=metadata.vr))
-        actor_genders = await repo.get_actor_genders(metadata.actors)
+        actor_genders = await repo.get_film_actor_genders(metadata)
         paths = resolve_paths(
             target,
             metadata,
@@ -700,6 +700,7 @@ async def execute_file_operations(
             source_video=source_path,
             source_library=source_library,
             legacy_context=legacy_context,
+            actor_genders=actor_genders,
         )
 
     # 发现字幕: 必须在视频移动前检查同目录.
@@ -899,7 +900,7 @@ async def apply_file_operations(
     file_info = replace(
         parse_file_info(media_file.path, has_external_subtitle=media_file.has_external_subtitle), definition=definition
     )
-    actor_genders = await repo.get_actor_genders(metadata.actors)
+    actor_genders = await repo.get_film_actor_genders(metadata)
     paths = resolve_paths(
         target_library,
         metadata,
@@ -1468,6 +1469,7 @@ async def _download_images_via_store(
     source_video: Path | None = None,
     source_library: Library | None = None,
     legacy_context: LegacyContext | None = None,
+    actor_genders: Mapping[str, ActorGender] | None = None,
 ) -> list[str]:
     """优先用 Resource 已有文件; 缺失则现场 acquire. 返回改用源目录旧资源的类别.
 
@@ -1533,7 +1535,7 @@ async def _download_images_via_store(
     if source_video is not None and (
         thumb_needed or poster_needed or trailer_needed or extrafanart_needed or fanart_only
     ):
-        legacy = await _find_legacy_assets(source_video, metadata, source_library, paths, legacy_context)
+        legacy = await _find_legacy_assets(source_video, metadata, source_library, paths, legacy_context, actor_genders)
         if thumb_needed:
             # fanart 与 thumb 同源: 没有旧 thumb 时用旧 fanart 顶上.
             thumb_local = legacy.thumb or legacy.fanart
@@ -1634,6 +1636,7 @@ def _find_legacy_assets(
     source_library: Library | None,
     paths: ResolvedPaths,
     context: LegacyContext | None = None,
+    actor_genders: Mapping[str, ActorGender] | None = None,
 ) -> LegacyAssets:
     """旧资源与新位置同一路径 (原地整理) 的候选被跳过; 新位置剧照目录已有内容时不再往里混旧剧照."""
     assets = find_legacy_assets(
@@ -1647,6 +1650,7 @@ def _find_legacy_assets(
         target_extrafanart_dir=paths.extrafanart_dir,
         video_extensions=context.video_extensions if context is not None else (),
         known_titles=context.known_titles if context is not None else None,
+        actor_genders=actor_genders,
     )
     try:
         if assets.extrafanart and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir()):

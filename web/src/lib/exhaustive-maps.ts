@@ -52,6 +52,7 @@ export type SubmittableTaskType = TaskPayload["type"];
 export type PanelOnlyTaskType =
   | "delete"
   | "legacy_cleanup"
+  | "discard_movie_nfo"
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
@@ -130,6 +131,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "legacy_cleanup",
   "discard",
   "discard_restore",
+  "discard_movie_nfo",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",

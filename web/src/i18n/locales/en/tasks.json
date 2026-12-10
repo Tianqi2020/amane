@@ -90,6 +90,7 @@
     "legacy_cleanup": "Clear legacy files",
     "discard": "Discard film",
     "discard_restore": "Undo discard",
+    "discard_movie_nfo": "Backfill movie.nfo",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
@@ -179,6 +180,9 @@
       "not_found": "Rescue source {{site}}: not found (no archived snapshot / no such film on the site)",
       "failed": "Rescue source {{site}}: request failed",
       "timeout": "Rescue source {{site}}: the third phase time limit was reached before it was requested",
+      "fetchTimeout": "Rescue source {{site}}: fetch timed out (the limit excludes time queued at the archive gate); given up",
+      "queueTimeout": "Rescue source {{site}}: queued at the archive gate past the limit, no request was sent",
+      "queued": " (queued {{seconds}} s at the archive gate)",
       "skipped": "Rescue source {{site}}: not requested ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "every field it may fill already has a value",
@@ -444,6 +448,30 @@
       "skipped": "Not needed {{value}}",
       "unchanged": "Unchanged {{value}}",
       "failed": "Failed {{value}}"
+    },
+    "discardMovieNfo": {
+      "label": "movie.nfo",
+      "written": "Written {{value}}",
+      "unchanged": "Up to date {{value}}",
+      "skipped": "Skipped {{value}}",
+      "skippedBusy": "Skipped (library busy) {{value}}",
+      "failed": "Failed {{value}}",
+      "embyNfo": "{{value}} folder(s) contain NFO files created by Emby, which block movie.nfo: turn off Emby's NFO saver and delete them (Amane will not delete them).",
+      "truncated": "Only the first 500 folders are listed; the rest are counted only.",
+      "outcome": {
+        "written": "Written",
+        "unchanged": "Up to date",
+        "no_nfo": "Film NFO not found",
+        "skipped_multi": "Skipped: the folder holds another film",
+        "skipped_foreign": "Skipped: a movie.nfo not written by Amane exists. Emby reads it and cannot see Amane's metadata or the \"discarded\" tag; once you are sure you do not need it, delete or rename it and run this again",
+        "skipped_source": "Skipped: the film's NFO is itself movie.nfo, which Emby already reads",
+        "skipped_busy": "Skipped: a task is running in the library",
+        "removed": "Removed",
+        "not_found": "No movie.nfo",
+        "not_mirror": "Kept: not a copy written by Amane",
+        "failed": "Failed"
+      },
+      "foreignNfo": "{{value}} folder(s) already have a movie.nfo not written by Amane, so nothing was written: Emby reads it and cannot see Amane's metadata or the \"discarded\" tag. Once you are sure you do not need it, delete or rename it and run this again."
     }
   },
   "status": {
@@ -475,6 +503,7 @@
       "legacy_cleanup": "Clear legacy files",
       "discard": "Discard film",
       "discard_restore": "Undo discard",
+      "discard_movie_nfo": "Backfill movie.nfo",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",

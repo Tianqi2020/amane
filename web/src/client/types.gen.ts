@@ -2056,6 +2056,81 @@ export type DiscardConfig = {
 };
 
 /**
+ * DiscardMovieNfoItem
+ */
+export type DiscardMovieNfoItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Folder
+     */
+    folder?: string;
+    outcome: MirrorOutcome;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Notes
+     *
+     * 提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * DiscardMovieNfoResult
+ */
+export type DiscardMovieNfoResult = {
+    /**
+     * Type
+     */
+    type?: 'discard_movie_nfo';
+    /**
+     * Written
+     */
+    written?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Skipped Busy
+     */
+    skipped_busy?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Emby Nfo Folders
+     */
+    emby_nfo_folders?: number;
+    /**
+     * Foreign Folders
+     */
+    foreign_folders?: number;
+    /**
+     * Items
+     */
+    items?: Array<DiscardMovieNfoItem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+};
+
+/**
  * DiscardRecord
  *
  * 弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.
@@ -2108,6 +2183,16 @@ export type DiscardRestoreResult = {
      * Nfo
      */
     nfo?: string;
+    /**
+     * Movie Nfo
+     */
+    movie_nfo?: string;
+    /**
+     * Notes
+     *
+     * 需要用户注意的提示, 如 movie.nfo 没删掉的原因
+     */
+    notes?: Array<string>;
 };
 
 /**
@@ -2140,6 +2225,16 @@ export type DiscardResult = {
      * Nfo
      */
     nfo?: string;
+    /**
+     * Movie Nfo
+     */
+    movie_nfo?: string;
+    /**
+     * Notes
+     *
+     * 需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因
+     */
+    notes?: Array<string>;
     /**
      * Leftovers
      *
@@ -6686,6 +6781,11 @@ export type MetadataUserTagsResponse = {
 };
 
 /**
+ * MirrorOutcome
+ */
+export type MirrorOutcome = 'written' | 'unchanged' | 'no_nfo' | 'skipped_multi' | 'skipped_foreign' | 'skipped_source' | 'skipped_busy' | 'removed' | 'not_found' | 'not_mirror' | 'failed';
+
+/**
  * Mosaic
  *
  * 马赛克标记; 有码是条目类型, 不在此列.
@@ -6760,7 +6860,7 @@ export type NfoConfig = {
     /**
      * Male Actors
      *
-     * NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)
+     * NFO 里也写男演员; 关闭时只写女演员与性别未知者: 演员库标男, 或演员库未定而站点 / 演员资料明确标男且没有女性证据的人不写 (路径模板的 {actress} 同此规则)
      */
     male_actors?: boolean;
     /**
@@ -8582,6 +8682,10 @@ export type RescueSiteReport = {
      * Fields
      */
     fields?: Array<string>;
+    /**
+     * Queue Seconds
+     */
+    queue_seconds?: number | null;
 };
 
 /**
@@ -11675,6 +11779,8 @@ export type TaskResponse = {
     } & DiscardResult) | ({
         type: 'discard_restore';
     } & DiscardRestoreResult) | ({
+        type: 'discard_movie_nfo';
+    } & DiscardMovieNfoResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
@@ -11784,7 +11890,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo';
 
 /**
  * TaskWorkerHoldRequest
@@ -12153,7 +12259,7 @@ export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'discard' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -14294,6 +14400,22 @@ export type GetDiscardArchivesResponses = {
 };
 
 export type GetDiscardArchivesResponse = GetDiscardArchivesResponses[keyof GetDiscardArchivesResponses];
+
+export type BackfillDiscardMovieNfoData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/movie-nfo/backfill';
+};
+
+export type BackfillDiscardMovieNfoResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardTaskResponse;
+};
+
+export type BackfillDiscardMovieNfoResponse = BackfillDiscardMovieNfoResponses[keyof BackfillDiscardMovieNfoResponses];
 
 export type RestoreDiscardData = {
     body: MetadataDiscardRestoreRequest;

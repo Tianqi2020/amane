@@ -733,3 +733,30 @@ async def test_unresolvable_neighbour_products_skip_the_whole_film(env: _Env, mo
     (reported,) = preview.reported
     assert reported.film_skip is LegacySkipReason.NEIGHBOUR_UNRESOLVED
     assert (directory / "AARM-165.nfo").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_products_are_rendered_with_the_film_actor_genders(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """算成品位置 (同目录各片的成品、去向 NFO) 用与整理写出同一份性别表: 模板的 {actress} 才对得上真正的成品."""
+    from amane.enums import ActorGender
+    from amane.handlers import legacy_cleanup as module
+
+    await env.build(in_place=True)
+    await env.add_film("AARM-165", NUMBER, stem="AARM-165-C")
+    raw: dict[str, dict[str, object]] = {
+        "javdb": {"actors": [{"name": "Lead", "gender": "female"}, {"name": "Guy", "gender": "male"}]}
+    }
+    await env.repo.upsert_metadata(number=NUMBER, studio="S1", actors=["Guy", "Lead"], raw=raw)
+    _old(env.src_root / "AARM-165" / "AARM-165-C.nfo")
+    await env.organize(_hot())
+    seen: list[object] = []
+    original = module.resolve_companion_paths
+
+    def spy(library, metadata, video, **kwargs):
+        seen.append(kwargs.get("actor_genders"))
+        return original(library, metadata, video, **kwargs)
+
+    monkeypatch.setattr(module, "resolve_companion_paths", spy)
+    await env.preview(_hot())
+    assert len(seen) >= 2
+    assert all(isinstance(g, dict) and g.get("Guy") is ActorGender.MALE for g in seen)
