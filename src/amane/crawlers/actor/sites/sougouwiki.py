@@ -23,6 +23,7 @@ from amane.plugins.models import SourceCapability
 from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
+from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...parsing import fold_name, is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -184,6 +185,13 @@ def film_numbers_of(works: list[SougouWork]) -> list[str]:
     return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
 
 
+def film_window_of(works: list[SougouWork]) -> tuple[bool, str | None]:
+    """``film_numbers_of`` 截断后的覆盖范围: (是否列全, 留下的作品里最早的日期 ``YYYY-MM-DD``)."""
+    kept = set(film_numbers_of(works))
+    dates = [work.date.replace("/", "-") for work in works if work.number in kept and work.date]
+    return len({work.number for work in works}) <= _MAX_NUMBERS, (min(dates) if dates else None)
+
+
 class SougouWikiActorCrawler(ActorCrawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -213,12 +221,15 @@ class SougouWikiActorCrawler(ActorCrawler):
                 return None
         if not any(is_same_name(candidate, name) for candidate in page.names):
             return None
+        complete, oldest = film_window_of(page.works)
         return ActorMetadata(
             name=page_name,
             aliases=page.names,
             source_url=url,
             current_name=pick_current_name(page.names, page_name, page.works),
             film_numbers=film_numbers_of(page.works),
+            films_complete=complete,
+            films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
 
@@ -227,7 +238,13 @@ class SougouWikiActorCrawler(ActorCrawler):
         if url is None:
             return None
         try:
-            text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+            # 与按作品查的 sougouwiki_film 来源同一主机: 经主机门合计限速.
+            text = await paced(
+                self.client,
+                SEESAAWIKI_HOST,
+                SEESAAWIKI_INTERVAL,
+                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

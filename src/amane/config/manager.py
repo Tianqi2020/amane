@@ -135,6 +135,19 @@ def _languages_schema(schema: dict[str, Any]) -> None:
     schema["x-visible-keys"] = _SITES_WITH_LANGUAGES
 
 
+#: 各内容类型默认兜底来源 (第三段, 见 ``SourceTrait.RESCUE``): 不进 ``content_routes`` 与字段链, 单独存放, 顺序即请求顺序.
+#: 单独成项的原因: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 ``content_routes`` 落盘, 之后新增的默认站不会自动带上.
+_DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
+    ContentType.CENSORED: [
+        SiteName.WAYBACK_DMM,
+        SiteName.WAYBACK_OFFICIAL,
+        SiteName.AVWIKI,
+        SiteName.SOUGOUWIKI_FILM,
+        SiteName.MINNANO_FILM,
+        SiteName.AVBASE,
+    ],
+}
+
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
 #: 不当来源回灌. 旧 NFO 可拖进列表调整位置, 不在列表里时排在最后; 导入旧 NFO 时它不进字段链, 而按这个位置与网上来源比先后
 #: (``nfo_import.order_fields``).
@@ -559,6 +572,14 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+    # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
+    SiteName.WAYBACK_DMM: {"use_proxy": False, "rate_limit": 0.25},
+    SiteName.WAYBACK_OFFICIAL: {"use_proxy": False, "rate_limit": 0.25},
+    # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (25960 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
+    # みんなのAV 作品页每 6 秒一次 (与演员资料来源合计由主机门保证).
+    SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
@@ -646,6 +667,19 @@ class ScrapingConfig(SettingsModel):
     )
     """只允许单源标量字段; 演员合并多源名单, 发行日期有实体日与配信日之分, 都不适用."""
 
+    rescue_routes: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType},
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """该类型的兜底来源 (第三段, 兜底来源只补空字段): 前两段缺关键字段时按此顺序请求. 不是 ``content_routes`` 的一部分,
+    也不进字段链; ``field_priority`` 里写了这些站会被忽略, ``field_blacklist[字段]`` 里列了的站不能补该字段.
+    路由里带 ``SourceTrait.RESCUE`` 的站 (插件声明) 也算兜底来源, 接在这份列表后面."""
+
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
         json_schema_extra=kv(
@@ -691,6 +725,13 @@ class ScrapingConfig(SettingsModel):
     def _complete_preferred_sites(cls, v: Any) -> Any:
         return _complete_frozen_dict(
             v, {ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType}
+        )
+
+    @field_validator("rescue_routes", mode="before")
+    @classmethod
+    def _complete_rescue_routes(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType}
         )
 
     @field_validator("field_language", mode="before")
@@ -748,6 +789,14 @@ class ScrapingConfig(SettingsModel):
             if SiteName.LOCAL_NFO in sites:
                 raise ValueError(f"preferred_sites.{ct}: 旧 NFO 不能作首选来源 (它与网上来源的先后由来源顺序决定)")
             assert_sites_allowed(sites, allowed, field=f"preferred_sites.{ct}", allow_external=True)
+        return v
+
+    @field_validator("rescue_routes")
+    @classmethod
+    def _film_rescue_routes(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
+        allowed = frozenset(FILM_METADATA_SITES)
+        for ct, sites in v.items():
+            assert_sites_allowed(sites, allowed, field=f"rescue_routes.{ct}", allow_external=True)
         return v
 
     @model_validator(mode="before")
@@ -1113,6 +1162,33 @@ class DiscardConfig(SettingsModel):
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
+class LegacyCleanupConfig(SettingsModel):
+    """清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+
+    默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+    (可还原), 旧 NFO 另在数据目录留一份底.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. "
+            "清除只把文件挪进源库的回收目录, 可以还原"
+        ),
+    )
+    after_organize: bool = Field(
+        default=False,
+        description="整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理",
+    )
+    remove_empty_dirs: bool = Field(
+        default=True,
+        description=(
+            "清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). "
+            "库根与回收目录永远不删"
+        ),
+    )
+
+
 class SrConfig(SettingsModel):
     enabled: bool = False
     """是否允许批量超分任务 (``poster_upscale``) 运行. 刮削主流程不再超分, 与此开关无关."""
@@ -1154,6 +1230,78 @@ def _default_translate_fields() -> list[TranslatableField]:
     return [MetadataField.TITLE, MetadataField.PLOT]
 
 
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class LocalServiceConfig(SettingsModel):
+    """本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.
+
+    命令只能来自这里: 启停接口的请求体不接受命令或参数.
+    """
+
+    enabled: bool = False
+    """关闭时设置页不显示启停卡片, 启停接口一律拒绝."""
+    command: str = ""
+    """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
+    args: list[str] = Field(default_factory=lambda: ["serve"])
+    env: dict[str, str] = Field(default_factory=dict)
+    """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
+
+    Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的变量都写在这里.
+    """
+    log_file: str = ""
+    """服务输出追加写到哪里; 空 = 日志目录下的 ``translation-service.log``; 相对路径相对日志目录.
+
+    非空时须以 ``.log`` 结尾、不含 ``..``; 不许落在数据目录里 (那里是数据库与设置).
+    """
+    start_timeout: float = Field(default=60.0, ge=1, le=600)
+    """启动后等它能响应 ``/api/version`` 的秒数."""
+
+    @field_validator("command", "log_file")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("command", "log_file")
+    @classmethod
+    def _no_nul_text(cls, value: str) -> str:
+        if chr(0) in value:
+            raise ValueError("路径不能含空字符")
+        return value
+
+    @field_validator("log_file")
+    @classmethod
+    def _log_file_shape(cls, value: str) -> str:
+        if not value:
+            return value
+        if not value.lower().endswith(".log"):
+            raise ValueError("日志文件必须以 .log 结尾")
+        if ".." in re.split(r"[\\/]", value):
+            raise ValueError("日志文件路径不能含 ..")
+        return value
+
+    @field_validator("args")
+    @classmethod
+    def _args_no_nul(cls, value: list[str]) -> list[str]:
+        if any("\0" in arg for arg in value):
+            raise ValueError("启动参数不能含空字符")
+        return value
+
+    @field_validator("env")
+    @classmethod
+    def _env_names(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, val in value.items():
+            if not _ENV_NAME_RE.fullmatch(key) or "\0" in val:
+                raise ValueError(f"环境变量名不合法: {key!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _command_required_when_enabled(self) -> Self:
+        if self.enabled and not self.command:
+            raise ValueError("启用本机翻译服务时必须填写可执行文件路径")
+        return self
+
+
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
@@ -1192,6 +1340,8 @@ class LLMConfig(SettingsModel):
 
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
+
+    local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
 
     @field_validator("translate_fields")
     @classmethod
@@ -1333,7 +1483,10 @@ class NfoConfig(SettingsModel):
     )
     male_actors: bool = Field(
         default=False,
-        description="NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+        description=(
+            "NFO 里也写男演员; 关闭时只写女演员与性别未知者: 演员库标男, 或演员库未定而站点 / 演员资料明确标男且没有女性证据的人不写"
+            " (路径模板的 {actress} 同此规则)"
+        ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     series_folder_check: bool = Field(
@@ -1823,6 +1976,7 @@ class HotSettings(SettingsModel):
     logging: LoggingConfig = LoggingConfig()
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
+    legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

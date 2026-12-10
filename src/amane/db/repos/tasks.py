@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
@@ -17,6 +17,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..models import (
     MediaFile,
+    Metadata,
     SortOrder,
     Task,
     TaskGroup,
@@ -615,6 +616,46 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return [slot for slot in slots if slot is not None]
 
+    async def queued_scrape_tasks_for_files(self, media_ids: Sequence[int]) -> list[Task]:
+        """这些文件的 QUEUED 刮削任务 (载荷 ``media_file_id`` 命中), 按 id 升序. 过滤在 SQL 里做, 不读其它排队行."""
+        if not media_ids:
+            return []
+        extracted = func.json_extract(col(Task.payload), "$.media_file_id")
+        found: list[Task] = []
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(media_ids))):
+                stmt = (
+                    select(Task)
+                    .where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status) == TaskStatus.QUEUED,
+                        extracted.in_(chunk),
+                    )
+                    .order_by(col(Task.id).asc())
+                )
+                found.extend((await session.exec(stmt)).all())
+        return sorted(found, key=lambda task: task.id or 0)
+
+    async def undo_scrape_submission(self, created: Sequence[int], restored: Mapping[int, dict[str, object]]) -> None:
+        """撤销一次 ``submit_scrape_tasks``: 新建的任务删掉, 被覆盖的任务恢复原载荷; 只动仍在排队 (QUEUED) 的行,
+        已被 worker 认领的不碰. 单个事务."""
+        async with self._write_session() as session:
+            for task_id in created:
+                task = await session.get(Task, task_id)
+                if task is not None and task.status is TaskStatus.QUEUED:
+                    await session.exec(
+                        sqla_delete(TaskLink).where(
+                            (col(TaskLink.parent_task_id) == task_id) | (col(TaskLink.child_task_id) == task_id)
+                        )
+                    )
+                    await session.delete(task)
+            for task_id, payload in restored.items():
+                task = await session.get(Task, task_id)
+                if task is not None and task.status is TaskStatus.QUEUED:
+                    task.payload = payload
+                    session.add(task)
+            await session.commit()
+
     async def queued_scrape_legacy_nfo(self, media_ids: Sequence[int]) -> dict[int, bool]:
         """这些文件各自最早一条 QUEUED 刮削任务载荷里的 ``legacy_nfo``; 没有排队任务的文件不在结果里."""
         out: dict[int, bool] = {}
@@ -652,29 +693,52 @@ class TasksRepoMixin(RepositoryMixinBase):
         if not payloads:
             return []
         dumped = [_payload_dict(payload) for payload in payloads]
-        numbers = sorted({str(d["number"]) for d in dumped})
+        numbers = sorted({str(d["number"]).casefold() for d in dumped})
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             group = await _resolve_group_id(session, group_id)
-            active: dict[str, list[dict[str, object]]] = {}
+            # 同号的两部片 (variant 不同) 是两个条目, 各自的重做互不覆盖; 番号忽略大小写.
+            active: dict[tuple[str, str], list[dict[str, object]]] = {}
             extracted = func.json_extract(col(Task.payload), "$.number")
             for chunk in chunks(numbers):
                 rows = await session.exec(
                     select(extracted, col(Task.payload)).where(
                         col(Task.type) == TaskType.SCRAPE,
                         col(Task.status).in_(_ACTIVE_STATUSES),
-                        extracted.in_(chunk),
+                        func.lower(extracted).in_(chunk),
                     )
                 )
-                for number, payload in rows.all():
-                    active.setdefault(str(number), []).append(payload or {})
+                found = [(str(number), payload or {}) for number, payload in rows.all()]
+                # 按文件发起的刮削载荷里没有 variant: 它刮的是文件当前绑定的条目, 按那个条目的 (番号, variant) 算.
+                bound: dict[int, tuple[str, str]] = {}
+                file_ids = [int(data["media_file_id"]) for _, data in found if data.get("media_file_id")]
+                for id_chunk in chunks(file_ids):
+                    bound_rows = await session.exec(
+                        select(col(MediaFile.id), col(Metadata.number), col(Metadata.variant))
+                        .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+                        .where(col(MediaFile.id).in_(id_chunk))
+                    )
+                    for file_id, bound_number, bound_variant in bound_rows.all():
+                        assert file_id is not None
+                        bound[file_id] = (str(bound_number).casefold(), str(bound_variant))
+                for number, data in found:
+                    file_id = data.get("media_file_id")
+                    film = bound.get(int(file_id)) if file_id else None
+                    if film is None:
+                        film = (number.casefold(), str(data.get("variant") or ""))
+                    active.setdefault(film, []).append(data)
             fresh: list[int] = []
+            seen_in_batch: set[tuple[str, str, object]] = set()
             for index, data in enumerate(dumped):
-                if any(covers(old) for old in active.get(str(data["number"]), ())):
+                film = (str(data["number"]).casefold(), str(data.get("variant") or ""))
+                if any(covers(old) for old in active.get(film, ())):
                     continue
-                # 同一批里同番号的重复请求只留第一条, 也把它当作已有任务.
-                active.setdefault(str(data["number"]), []).append(data)
+                # 同一批里同一部片 (同文件) 的重复请求只留第一条, 也把它当作已有任务.
+                batch_key = (*film, data.get("media_file_id"))
+                if batch_key in seen_in_batch:
+                    continue
+                seen_in_batch.add(batch_key)
                 fresh.append(index)
             created = await _insert_tasks(
                 session, [_PendingTask(TaskType.SCRAPE, dumped[i], 0, None, group) for i in fresh]
