@@ -131,7 +131,7 @@ async def test_nfo_import_min_confidence_gates_llm_ruling(
         repo=repo,
         factory=legacy.Factory(legacy.OnlineCrawler()),  # type: ignore[arg-type]
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence)),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence, order_fields=[])),
         adjudicator=adjudicator,  # type: ignore[arg-type]
     )
     media_id = await legacy._media(repo, tmp_path)
