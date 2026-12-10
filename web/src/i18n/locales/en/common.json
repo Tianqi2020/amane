@@ -189,5 +189,12 @@
     "missing": "",
     "nothing": "",
     "moreFailures": ""
+  },
+  "translationService": {
+    "title": "Translation service is not running",
+    "body": "Newly scraped Japanese text will not be translated (the original is kept). Click Start to launch the local service with the command from Settings.",
+    "start": "Start",
+    "details": "Details",
+    "startFailed": "Translation service failed to start"
   }
 }

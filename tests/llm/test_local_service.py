@@ -1,0 +1,569 @@
+"""本机翻译服务的启停: 配置校验、只对本机生效、不重复起、启动超时、脱离父进程树、核对可执行文件、日志尾部、``/api/ps`` 解析.
+
+服务一律用 ``tests/fake_ollama.py`` 在随机端口上模拟, 日志写进 tmp_path; 不碰真的 Ollama (11434).
+"""
+
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
+from typing import cast
+
+import httpx2
+import pytest
+import pytest_asyncio
+from pydantic import ValidationError
+
+from amane.config import ColdSettings, ConfigManager, HotSettings, LLMConfig
+from amane.config.manager import LocalServiceConfig
+from amane.db.models import TaskType
+from amane.db.repository import Repository
+from amane.llm.local_service import (
+    ErrorCode,
+    LocalServiceError,
+    LocalServiceManager,
+    exe_matches,
+    local_endpoint,
+    parse_loaded_models,
+    read_log_tail,
+)
+from amane.llm.service_process import (
+    SpawnError,
+    build_windows_command_line,
+    listener_pid,
+    pid_alive,
+    process_exe,
+    spawn_detached,
+    terminate_tree,
+)
+
+FAKE = Path(__file__).resolve().parents[1] / "fake_ollama.py"
+WINDOWS = sys.platform == "win32"
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def answers(port: int) -> bool:
+    try:
+        return httpx2.get(f"http://127.0.0.1:{port}/api/version", timeout=2.0, trust_env=False).status_code == 200
+    except httpx2.HTTPError:
+        return False
+
+
+def wait_until(predicate: Callable[[], bool], seconds: float = 20.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.2)
+    return predicate()
+
+
+class _FakeRepo:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int]] = []
+
+    async def count_tasks(self, statuses: object = None, task_types: object = None, **_: object) -> int:
+        names = [s.value for s in cast("list", statuses)]
+        self.calls.append((names[0], len(cast("list", task_types))))
+        return 3 if names == ["queued"] else 1
+
+
+def make_config(tmp_path: Path, port: int, **service: object) -> ConfigManager:
+    local = LocalServiceConfig.model_validate(
+        {"enabled": True, "command": sys.executable, "args": [str(FAKE), str(port)], "start_timeout": 30, **service}
+    )
+    llm = LLMConfig(enabled=True, api_key="k", base_url=f"http://127.0.0.1:{port}/v1", local_service=local)
+    return ConfigManager(cold=ColdSettings(log_dir=tmp_path / "logs"), hot=HotSettings(llm=llm))
+
+
+def make_manager(config: ConfigManager, repo: _FakeRepo | None = None, **kwargs: float) -> LocalServiceManager:
+    return LocalServiceManager(config, cast("Repository", repo or _FakeRepo()), poll_interval=0.1, **kwargs)
+
+
+@pytest.fixture
+def port() -> int:
+    return free_port()
+
+
+@pytest.fixture
+def cleanup_port(port: int) -> Iterator[None]:
+    """用例结束时结束仍占着 ``port`` 的进程 (整棵树)."""
+    yield
+    pid = listener_pid(port)
+    if pid is not None:
+        terminate_tree(pid, force=True)
+        wait_until(lambda: listener_pid(port) is None, 10)
+
+
+@pytest_asyncio.fixture
+async def manager(tmp_path: Path, port: int, cleanup_port: None) -> AsyncIterator[LocalServiceManager]:
+    yield make_manager(make_config(tmp_path, port))
+
+
+# ---------------------------------------------------------------------------- 配置与纯函数
+
+
+@pytest.mark.parametrize(
+    ("payload", "ok"),
+    [
+        ({}, True),
+        ({"enabled": True, "command": "ollama"}, True),
+        ({"enabled": True}, False),
+        ({"enabled": True, "command": "   "}, False),
+        ({"command": "x", "start_timeout": 0.5}, False),
+        ({"command": "x", "start_timeout": 601}, False),
+        ({"env": {"OLLAMA_MODELS": r"C:\m"}}, True),
+        ({"env": {"": "v"}}, False),
+        ({"env": {"A=B": "v"}}, False),
+        ({"env": {"A": "x\0y"}}, False),
+        ({"args": ["serve", "a\0"]}, False),
+        ({"unknown": 1}, False),
+    ],
+)
+def test_local_service_config_validation(payload: dict[str, object], ok: bool) -> None:
+    if ok:
+        LocalServiceConfig.model_validate(payload)
+    else:
+        with pytest.raises(ValidationError):
+            LocalServiceConfig.model_validate(payload)
+
+
+def test_local_service_defaults_are_off() -> None:
+    cfg = LocalServiceConfig()
+    assert (cfg.enabled, cfg.command, cfg.args, cfg.env, cfg.log_file) == (False, "", ["serve"], {}, "")
+    assert LLMConfig().local_service == cfg
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://127.0.0.1:11434/v1", ("127.0.0.1", 11434)),
+        ("http://localhost:11434/v1", ("localhost", 11434)),
+        ("http://LOCALHOST/v1", ("localhost", 80)),
+        ("http://[::1]:8080/v1", ("::1", 8080)),
+        ("https://localhost/v1", ("localhost", 443)),
+        ("http://192.168.5.51:11434/v1", None),
+        ("http://127.0.0.2:11434/v1", None),
+        ("https://api.openai.com/v1", None),
+        ("http://localhost.evil.com:11434/v1", None),
+        ("http://127.0.0.1:notaport/v1", None),
+        ("", None),
+    ],
+)
+def test_local_endpoint_only_loopback(url: str, expected: tuple[str, int] | None) -> None:
+    ep = local_endpoint(url)
+    assert (None if ep is None else (ep.host, ep.port)) == expected
+
+
+def test_parse_loaded_models_skips_malformed() -> None:
+    data = {
+        "models": [
+            {"name": "a", "size_vram": 5, "expires_at": "2026-01-01T00:00:00+00:00"},
+            {"model": "b", "size_vram": "big", "expires_at": 7},
+            {"name": "", "size_vram": 1},
+            "x",
+            {"size_vram": 1},
+            {"name": "c", "size_vram": True},
+        ]
+    }
+    models = parse_loaded_models(data)
+    assert [(m.name, m.size_vram, m.expires_at) for m in models] == [
+        ("a", 5, "2026-01-01T00:00:00+00:00"),
+        ("b", None, None),
+        ("c", None, None),
+    ]
+    assert parse_loaded_models({"models": None}) == []
+    assert parse_loaded_models([]) == []
+
+
+def test_exe_matches_by_path_or_name(tmp_path: Path) -> None:
+    exe = tmp_path / "ollama.exe"
+    assert exe_matches(str(exe), str(exe))
+    assert exe_matches(str(tmp_path / "other" / "OLLAMA.EXE"), str(exe))  # 名字对得上
+    assert exe_matches("/usr/bin/ollama", "ollama")
+    assert not exe_matches(str(tmp_path / "python.exe"), str(exe))
+    assert not exe_matches(None, str(exe))
+    assert not exe_matches("", str(exe))
+
+
+def test_read_log_tail_large_file_and_bad_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "svc.log"
+    with path.open("wb") as fh:
+        for i in range(20000):
+            fh.write(f"line {i:06d} padding padding padding\n".encode())
+        fh.write(b"bad \xff\xfe bytes\n")
+        fh.write("中文行\n".encode())
+    size = path.stat().st_size
+    assert size > 600_000
+    tail = read_log_tail(path, 3)
+    assert tail.lines == ["line 019999 padding padding padding", "bad \ufffd\ufffd bytes", "中文行"]
+    assert tail.size == size and tail.exists and tail.modified_at is not None and tail.truncated
+
+    # 读取窗口小于文件: 窗口起点落在一行中间, 头一行丢弃; 总量有界.
+    small = read_log_tail(path, 2000, max_bytes=1000)
+    assert small.truncated
+    assert 0 < len(small.lines) < 40
+    assert all(line.startswith(("line ", "bad ", "中文")) for line in small.lines)
+
+    short = tmp_path / "short.log"
+    short.write_text("a\nb\n", encoding="utf-8")
+    result = read_log_tail(short, 10)
+    assert result.lines == ["a", "b"] and not result.truncated
+
+    gone = read_log_tail(tmp_path / "nope.log", 5)
+    assert not gone.exists and gone.lines == [] and gone.size == 0
+
+
+def test_windows_command_line_quoting() -> None:
+    line = build_windows_command_line(
+        [r"C:\Program Files\Ollama\ollama.exe", "serve", r"D:\dir with space\\"],
+        {"OLLAMA_MODELS": r"C:\m&m", "OLLAMA_MAX_LOADED_MODELS": "1"},
+        Path(r"C:\logs\svc.log"),
+    )
+    assert line == (
+        'cmd.exe /d /s /c "set "OLLAMA_MODELS=C:\\m&m" & set "OLLAMA_MAX_LOADED_MODELS=1" & '
+        '"C:\\Program Files\\Ollama\\ollama.exe" "serve" "D:\\dir with space\\\\\\\\" >> "C:\\logs\\svc.log" 2>&1"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "env"),
+    [
+        (["a", 'b"c'], {}),
+        (["a", "100%"], {}),
+        (["a", "x\ny"], {}),
+        (["a"], {"K": 'v"'}),
+        (["a"], {"K": "%PATH%"}),
+        (["a"], {"": "v"}),
+        (["a"], {"A=B": "v"}),
+    ],
+)
+def test_windows_command_line_rejects_unescapable(argv: list[str], env: dict[str, str]) -> None:
+    with pytest.raises(SpawnError):
+        build_windows_command_line(argv, env, Path("log.txt"))
+
+
+# ---------------------------------------------------------------------------- 启停 (真实进程)
+
+
+@pytest.mark.asyncio
+async def test_start_spawns_service_logs_and_reports_status(
+    manager: LocalServiceManager, tmp_path: Path, port: int
+) -> None:
+    result = await manager.start()
+    assert result.ok and not result.already_running, result.message
+    assert result.status.running and result.status.version == "0.0.0-fake"
+    assert result.status.process is not None and result.status.process.pid == listener_pid(port)
+    assert [(m.name, m.size_vram) for m in result.status.models] == [
+        ("fake-model:latest", 8_600_000_000),
+        ("no-vram", None),
+    ]
+    assert result.status.last_action is not None and result.status.last_action.action == "start"
+
+    log = (tmp_path / "logs" / "translation-service.log").read_text(encoding="utf-8", errors="replace")
+    assert log.startswith("=== amane 于 ") and " 启动 ===" in log.splitlines()[0]
+    assert wait_until(
+        lambda: (
+            "fake ollama listening"
+            in (tmp_path / "logs" / "translation-service.log").read_text(encoding="utf-8", errors="replace")
+        )
+    )
+    tail = await manager.log_tail(50)
+    assert tail.exists and any("fake ollama" in line for line in tail.lines)
+
+    stopped = await manager.stop()
+    assert stopped.ok and not stopped.status.running
+    assert listener_pid(port) is None
+
+
+@pytest.mark.asyncio
+async def test_start_when_already_running_does_not_spawn_second(
+    manager: LocalServiceManager, tmp_path: Path, port: int
+) -> None:
+    first = await manager.start()
+    pid = listener_pid(port)
+    assert first.ok and pid is not None
+    log = tmp_path / "logs" / "translation-service.log"
+    banners = log.read_text(encoding="utf-8", errors="replace").count("=== amane 于")
+
+    second = await manager.start()
+    assert second.ok and second.already_running
+    assert listener_pid(port) == pid
+    assert log.read_text(encoding="utf-8", errors="replace").count("=== amane 于") == banners
+
+
+@pytest.mark.asyncio
+async def test_start_appends_to_existing_log(manager: LocalServiceManager, tmp_path: Path, port: int) -> None:
+    log = tmp_path / "logs" / "translation-service.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("old line\n", encoding="utf-8")
+    assert (await manager.start()).ok
+    text = log.read_text(encoding="utf-8", errors="replace")
+    assert text.startswith("old line\n=== amane 于 ")
+
+
+@pytest.mark.asyncio
+async def test_start_timeout_reports_log_and_leaves_process(tmp_path: Path, port: int, cleanup_port: None) -> None:
+    pidfile = tmp_path / "pid"
+    config = make_config(
+        tmp_path, port, args=[str(FAKE), str(port), "--no-listen", "--pidfile", str(pidfile)], start_timeout=1.5
+    )
+    manager = make_manager(config)
+    result = await manager.start()
+    try:
+        assert not result.ok
+        assert "1.5 秒" in result.message and "没有被强行结束" in result.message
+        assert any("fake ollama booting" in line for line in result.log_tail)
+        assert not result.status.running
+        assert result.status.last_action is not None and not result.status.last_action.ok
+        pid = int(pidfile.read_text())
+        assert pid_alive(pid)
+    finally:
+        if pidfile.exists():
+            terminate_tree(int(pidfile.read_text()), force=True)
+
+
+@pytest.mark.asyncio
+async def test_start_reports_immediate_exit_with_log(tmp_path: Path, port: int, cleanup_port: None) -> None:
+    config = make_config(tmp_path, port, args=["-c", "import sys; print('boom: bad model dir'); sys.exit(3)"])
+    result = await make_manager(config).start()
+    assert not result.ok
+    assert "马上退出" in result.message
+    assert any("boom: bad model dir" in line for line in result.log_tail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["alpha", "beta"])
+async def test_env_and_log_file_reach_the_service(tmp_path: Path, port: int, cleanup_port: None, value: str) -> None:
+    """``env`` 的取值决定服务看到的环境变量, ``log_file`` 决定输出写到哪里 (相对路径相对日志目录)."""
+    code = "import os; print('ENV=' + os.environ.get('AMANE_TEST_VAR', ''))"
+    config = make_config(
+        tmp_path, port, args=["-c", code], env={"AMANE_TEST_VAR": value}, log_file=f"custom-{value}.log"
+    )
+    result = await make_manager(config).start()
+    assert not result.ok
+    assert any(line.strip() == f"ENV={value}" for line in result.log_tail)
+    assert f"ENV={value}" in (tmp_path / "logs" / f"custom-{value}.log").read_text(encoding="utf-8")
+    assert not (tmp_path / "logs" / "translation-service.log").exists()
+
+
+@pytest.mark.asyncio
+async def test_start_missing_command_is_config_error(tmp_path: Path, port: int) -> None:
+    config = make_config(tmp_path, port, command=str(tmp_path / "no-such-service.exe"))
+    with pytest.raises(LocalServiceError) as err:
+        await make_manager(config).start()
+    assert err.value.code is ErrorCode.CONFIG
+
+
+@pytest.mark.asyncio
+async def test_start_refuses_when_port_taken_by_non_responding_process(tmp_path: Path, port: int) -> None:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
+        sock.listen()
+        result = await make_manager(make_config(tmp_path, port)).start()
+    assert not result.ok and f"端口 {port} 已被进程" in result.message
+
+
+@pytest.mark.asyncio
+async def test_disabled_and_remote_are_rejected(tmp_path: Path, port: int) -> None:
+    disabled = make_config(tmp_path, port, enabled=False)
+    remote_llm = LLMConfig(
+        enabled=True,
+        api_key="k",
+        base_url="http://192.168.5.51:11434/v1",
+        local_service=LocalServiceConfig(enabled=True, command=sys.executable),
+    )
+    remote = ConfigManager(cold=ColdSettings(log_dir=tmp_path), hot=HotSettings(llm=remote_llm))
+    for config, code in ((disabled, ErrorCode.DISABLED), (remote, ErrorCode.NOT_LOCAL)):
+        manager = make_manager(config)
+        for op in (manager.start, manager.stop, manager.restart):
+            with pytest.raises(LocalServiceError) as err:
+                await op()
+            assert err.value.code is code
+    status = await make_manager(remote).status()
+    assert status.local is False and status.running is False and status.warn_not_running is False
+
+
+@pytest.mark.asyncio
+async def test_concurrent_operations_second_is_busy(tmp_path: Path, port: int, cleanup_port: None) -> None:
+    config = make_config(tmp_path, port, args=[str(FAKE), str(port), "--delay", "1.5"])
+    manager = make_manager(config)
+    first = asyncio.create_task(manager.start())
+    await asyncio.sleep(0.5)
+    assert (await manager.status()).busy == "start"
+    with pytest.raises(LocalServiceError) as err:
+        await manager.stop()
+    assert err.value.code is ErrorCode.BUSY
+    assert (await first).ok
+    assert (await manager.status()).busy is None
+
+
+@pytest.mark.asyncio
+async def test_stop_refuses_when_listener_is_not_the_configured_executable(tmp_path: Path, port: int) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, str(FAKE), str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert wait_until(lambda: answers(port))
+        config = make_config(tmp_path, port, command=str(tmp_path / "ollama-not-python.exe"))
+        manager = make_manager(config)
+        with pytest.raises(LocalServiceError) as err:
+            await manager.stop()
+        assert err.value.code is ErrorCode.MISMATCH
+        assert "已拒绝中止" in err.value.message and str(listener_pid(port)) in err.value.message
+        with pytest.raises(LocalServiceError):
+            await manager.restart()
+        assert answers(port)  # 没被动
+        assert (await manager.status()).last_action is not None
+    finally:
+        terminate_tree(proc.pid, force=True)
+        proc.wait(timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_stop_service_started_elsewhere_and_its_children(tmp_path: Path, port: int) -> None:
+    """桌面快捷方式起的那份也要能停: 这里用普通 Popen 起 (不经 Amane), 配置的命令与它同名同路径."""
+    proc = subprocess.Popen(
+        [sys.executable, str(FAKE), str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert wait_until(lambda: answers(port))
+        result = await make_manager(make_config(tmp_path, port)).stop()
+        assert result.ok and not result.status.running
+        assert listener_pid(port) is None
+    finally:
+        terminate_tree(proc.pid, force=True)
+        proc.wait(timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_stop_when_not_running_is_a_noop(manager: LocalServiceManager) -> None:
+    result = await manager.stop()
+    assert result.ok and "没有在运行" in result.message
+
+
+@pytest.mark.asyncio
+async def test_restart_replaces_process(manager: LocalServiceManager, port: int) -> None:
+    assert (await manager.start()).ok
+    old = listener_pid(port)
+    result = await manager.restart()
+    assert result.ok, result.message
+    new = listener_pid(port)
+    assert new is not None and new != old
+    assert result.status.last_action is not None and result.status.last_action.action == "restart"
+
+
+@pytest.mark.skipif(
+    WINDOWS, reason="Windows 上无窗口进程的温和结束不可用, 直接强杀; 这里验证 POSIX 的 SIGTERM 超时后升级 SIGKILL"
+)
+@pytest.mark.asyncio
+async def test_stop_escalates_to_kill_when_term_is_ignored(tmp_path: Path, port: int, cleanup_port: None) -> None:
+    config = make_config(tmp_path, port, args=[str(FAKE), str(port), "--ignore-term"])
+    manager = make_manager(config, stop_grace=1.0)
+    assert (await manager.start()).ok
+    result = await manager.stop()
+    assert result.ok and "强制" in result.message
+    assert listener_pid(port) is None
+
+
+@pytest.mark.asyncio
+async def test_status_warns_only_when_translation_would_run_but_service_is_down(tmp_path: Path, port: int) -> None:
+    config = make_config(tmp_path, port)
+    manager = make_manager(config)
+    down = await manager.status()
+    assert down.enabled and down.llm_enabled and down.local and not down.running and down.warn_not_running
+
+    for update in ({"enabled": False}, {"api_key": None}):
+        llm = config.hot.llm.model_copy(update=update)
+        quiet = make_manager(ConfigManager(cold=config.cold, hot=HotSettings(llm=llm)))
+        assert (await quiet.status()).warn_not_running is False
+    unmanaged = make_config(tmp_path, port, enabled=False)
+    assert (await make_manager(unmanaged).status()).warn_not_running is False
+
+
+@pytest.mark.asyncio
+async def test_impact_counts_llm_tasks_only(tmp_path: Path, port: int) -> None:
+    repo = _FakeRepo()
+    impact = await make_manager(make_config(tmp_path, port), repo).impact()
+    assert (impact.queued, impact.running) == (3, 1)
+    states = [name for name, _ in repo.calls]
+    assert states == ["queued", "running"]
+    # 传给仓库的是 gpu_guard 里「会用 LLM」的类型 (不含 upscale 等).
+    assert 0 < repo.calls[0][1] < len(list(TaskType))
+
+
+# ---------------------------------------------------------------------------- 脱离进程树
+
+_PARENT_SCRIPT = """
+import json, sys, time, socket
+from pathlib import Path
+from amane.llm.service_process import spawn_detached
+port = int(sys.argv[1]); log = Path(sys.argv[2]); fake = sys.argv[3]
+handle = spawn_detached([sys.executable, fake, str(port)], env={}, log_path=log)
+deadline = time.time() + 30
+while time.time() < deadline:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        break
+    except OSError:
+        time.sleep(0.2)
+print(json.dumps({"pid": handle.pid}), flush=True)
+time.sleep(600)
+"""
+
+
+@pytest.mark.asyncio
+async def test_service_survives_parent_process_tree_kill(tmp_path: Path, port: int, cleanup_port: None) -> None:
+    """父进程 (含它的整棵树, 就像开发版重启脚本做的) 被杀后, 按 ``spawn_detached`` 起的服务仍活着."""
+    cmd = [sys.executable, "-I", "-c", _PARENT_SCRIPT, str(port), str(tmp_path / "svc.log"), str(FAKE)]
+    if sys.platform == "win32":
+        parent = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    else:
+        parent = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        assert parent.stdout is not None
+        # 子进程的 structlog 也往标准输出写, 跳过非 JSON 行.
+        line = b""
+        while not line.startswith(b"{"):
+            line = await asyncio.to_thread(parent.stdout.readline)
+            assert line, "父进程没有输出启动结果就退出了"
+        assert json.loads(line)["pid"] > 0
+        assert answers(port)
+        service_pid = listener_pid(port)
+        assert service_pid is not None
+
+        if sys.platform == "win32":
+            # 开发版重启脚本的做法: 按父进程号杀整棵树.
+            subprocess.run(["taskkill", "/PID", str(parent.pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            os.killpg(parent.pid, signal.SIGKILL)
+        parent.wait(timeout=20)
+
+        await asyncio.sleep(1.0)
+        assert not pid_alive(parent.pid)
+        assert answers(port)
+        assert listener_pid(port) == service_pid
+        assert process_exe(service_pid) is not None
+        log = (tmp_path / "svc.log").read_text(encoding="utf-8", errors="replace")
+        assert "fake ollama" in log
+    finally:
+        if parent.poll() is None:
+            terminate_tree(parent.pid, force=True)
+        if parent.stdout is not None:
+            parent.stdout.close()
+
+
+def test_spawn_detached_rejects_empty_command(tmp_path: Path) -> None:
+    with pytest.raises(SpawnError):
+        spawn_detached([], env={}, log_path=tmp_path / "x.log")

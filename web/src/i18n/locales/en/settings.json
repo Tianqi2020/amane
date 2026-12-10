@@ -1355,6 +1355,37 @@
           "tags": "Tags",
           "plot": "Plot"
         }
+      },
+      "local_service": {
+        "label": "Local translation service",
+        "description": "Start, stop and restart a local translation service (such as Ollama) from Amane and read its log. Only applies when the API endpoint above points at this machine (127.0.0.1 / localhost). Amane never starts it on its own; it only acts on the buttons you press.",
+        "enabled": {
+          "label": "Manage start/stop",
+          "description": "When off, the start/stop buttons are hidden and the API refuses. When on and the service is down, the top bar shows a \"translation service not running\" notice"
+        },
+        "command": {
+          "label": "Executable",
+          "description": "Full path, e.g. C:\\Users\\you\\DevTools\\ollama\\ollama.exe. Used to start it, and on stop to check that the process holding the port is this executable; a mismatch is refused"
+        },
+        "args": {
+          "label": "Arguments",
+          "description": "Default: serve"
+        },
+        "env": {
+          "label": "Environment variables",
+          "description": "Extra or overriding variables, e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS",
+          "$": {
+            "label": "Environment variables"
+          }
+        },
+        "log_file": {
+          "label": "Log file",
+          "description": "Service output is appended here; empty = translation-service.log in the log directory; a relative path is relative to the log directory"
+        },
+        "start_timeout": {
+          "label": "Start timeout (s)",
+          "description": "How long to wait for /api/version after starting; on timeout the process is not killed"
+        }
       }
     },
     "agent": {
@@ -1893,5 +1924,42 @@
       "missing_other": "{{count}} films no longer exist",
       "separator": "; "
     }
+  },
+  "llmService": {
+    "title": "Local translation service",
+    "stateRunning": "Running",
+    "stateStopped": "Not running",
+    "notManaged": "Start/stop management of the local translation service (such as Ollama) is off. To start, stop or restart it here and read its log, turn on \"Manage start/stop\" under \"Local translation service\" below and set the executable path.",
+    "notLocal": "The translation service is not on this machine, so it cannot be started or stopped from here (the API endpoint host must be 127.0.0.1 / localhost).",
+    "loadError": "Failed to load translation service status",
+    "port": "Port {{value}}",
+    "version": "version {{value}}",
+    "process": "Process holding the port {{pid}}:",
+    "exeUnknown": "path unreadable",
+    "model": "Loaded model {{name}}, VRAM {{vram}}",
+    "expiresAt": "unloads when idle at {{value}}",
+    "noModels": "No model loaded",
+    "lastAction": "Last action: {{action}} ({{at}}) {{message}}",
+    "busy": {
+      "start": "Start",
+      "stop": "Stop",
+      "restart": "Restart"
+    },
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart",
+    "stopConfirmTitle": "Stop the translation service?",
+    "restartConfirmTitle": "Restart the translation service?",
+    "impactCounts": "{{running}} task(s) that use the LLM are running and {{queued}} are queued right now.",
+    "impactUnknown": "Could not get the number of tasks using the LLM; check the Tasks page first.",
+    "impactEffect": "Translation requests in flight will fail (each request is retried once, then given up): the field keeps its Japanese original, the film is still saved, and the failure is recorded in that task's result (the Tasks page shows a \"translation failed\" mark; filter by \"has translation failures\" to find the affected films). Other steps are unaffected.",
+    "impactRecover": "Failed translations are not cached. After the service is back, select those films in the film list and use \"Scrape\" (not \"Force scrape\") to translate only the missing fields; tasks do not re-translate on their own. Restart stops first, then starts.",
+    "logTitle": "Service log",
+    "autoRefresh": "Auto refresh",
+    "refreshLog": "Refresh",
+    "logTruncated": "showing the tail only",
+    "logMissing": "log file does not exist yet",
+    "logEmpty": "(log is empty)",
+    "logError": "Failed to read the log"
   }
 }

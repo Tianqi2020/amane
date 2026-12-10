@@ -1129,6 +1129,51 @@ def _default_translate_fields() -> list[TranslatableField]:
     return [MetadataField.TITLE, MetadataField.PLOT]
 
 
+class LocalServiceConfig(SettingsModel):
+    """本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.
+
+    命令只能来自这里: 启停接口的请求体不接受命令或参数.
+    """
+
+    enabled: bool = False
+    """关闭时设置页不显示启停卡片, 启停接口一律拒绝."""
+    command: str = ""
+    """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
+    args: list[str] = Field(default_factory=lambda: ["serve"])
+    env: dict[str, str] = Field(default_factory=dict)
+    """在 Amane 的环境之上追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``)."""
+    log_file: str = ""
+    """服务输出追加写到哪里; 空 = 日志目录下的 ``translation-service.log``; 相对路径相对日志目录."""
+    start_timeout: float = Field(default=60.0, ge=1, le=600)
+    """启动后等它能响应 ``/api/version`` 的秒数."""
+
+    @field_validator("command", "log_file")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("args")
+    @classmethod
+    def _args_no_nul(cls, value: list[str]) -> list[str]:
+        if any("\0" in arg for arg in value):
+            raise ValueError("启动参数不能含空字符")
+        return value
+
+    @field_validator("env")
+    @classmethod
+    def _env_names(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, val in value.items():
+            if not key.strip() or "=" in key or "\0" in key or "\0" in val:
+                raise ValueError(f"环境变量名不合法: {key!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _command_required_when_enabled(self) -> Self:
+        if self.enabled and not self.command:
+            raise ValueError("启用本机翻译服务时必须填写可执行文件路径")
+        return self
+
+
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
@@ -1167,6 +1212,8 @@ class LLMConfig(SettingsModel):
 
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
+
+    local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
 
     @field_validator("translate_fields")
     @classmethod
