@@ -23,7 +23,7 @@ from amane.llm.adjudicator import (
     call_signature,
 )
 from amane.llm.claude_cli import answer_model
-from amane.llm.rulings import CallSignature, RulingStore, attach_scope_metadata, ruling_scope
+from amane.llm.rulings import CallSignature, RulingStore, attach_scope_metadata, redact_url, ruling_scope
 
 F = MetadataField
 
@@ -233,6 +233,34 @@ async def test_without_store_every_request_calls_model() -> None:
     await adjudicator.adjudicate("ABC-123", CONFLICTS)
     await adjudicator.adjudicate("ABC-123", CONFLICTS)
     assert scripted.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_base_url_credentials_never_stored_in_plain_text(store: RulingStore, tmp_path: Path) -> None:
+    secret_url = "https://alice:S3cretPass@gw.example:8443/v1?key=SK-QUERY-SECRET#frag"
+    api = NfoImportConfig(provider=NfoLlmProvider.API, model="m1", base_url=secret_url, api_key="SK-API-SECRET")
+    scripted = _Scripted(_answer(), _answer())
+    await _adjudicator(scripted, store, call_signature(api)).adjudicate("ABC-123", CONFLICTS)
+    await store.close()
+
+    [row] = _rows(tmp_path / "llm_rulings.db")
+    assert json.loads(row["params"]) == {"base_url": "https://gw.example:8443/v1"}
+    raw = b"".join(p.read_bytes() for p in tmp_path.glob("llm_rulings.db*"))
+    for secret in (b"alice", b"S3cretPass", b"SK-QUERY-SECRET", b"SK-API-SECRET"):
+        assert secret not in raw
+    # 凭据不同 = 不同的接口身份: 不复用.
+    other = NfoImportConfig(
+        provider=NfoLlmProvider.API, model="m1", base_url="https://bob:x@gw.example:8443/v1", api_key="SK-API-SECRET"
+    )
+    await _adjudicator(scripted, store, call_signature(other)).adjudicate("ABC-123", CONFLICTS)
+    assert scripted.calls == 2
+
+
+def test_redact_url() -> None:
+    assert redact_url("") == ""
+    assert redact_url("https://api.example.com/v1") == "https://api.example.com/v1"
+    assert redact_url("http://u:p@10.0.0.2:8080/x?token=t#f") == "http://10.0.0.2:8080/x"
+    assert redact_url("http://u:p@[::1]:11434/v1") == "http://[::1]:11434/v1"
 
 
 def test_call_signature_has_no_secret() -> None:
