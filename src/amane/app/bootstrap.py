@@ -28,7 +28,12 @@ from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
 from ..media import ResourceStore
-from ..media.trailer_retention import cancel_background_sweeps, schedule_trailer_sweep
+from ..media.trailer_retention import (
+    begin_sweep_shutdown,
+    cancel_background_sweeps,
+    reset_sweep_throttle,
+    schedule_trailer_sweep,
+)
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -81,7 +86,7 @@ class AppSession:
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
-        await cancel_background_sweeps()
+        begin_sweep_shutdown()  # 此后结束的整理不再安排清理; 已在跑的等 stop_workers 之后再取消
         await self.runtime.event_bus.close_all()
         if self._emitter_task is not None:
             self._emitter_task.cancel()
@@ -98,6 +103,8 @@ class AppSession:
         with suppress(asyncio.CancelledError):
             await self._cron_task
         await self.runtime.stop_workers()
+        # stop_workers 限时等进行中的任务, 其间结束的整理可能刚安排过清理: 要在它之后取消, 且先于关数据库引擎.
+        await cancel_background_sweeps()
         if self.runtime.playback_factory is not None:
             await self.runtime.playback_factory.aclose()
         if self.runtime.browser is not None:
@@ -118,6 +125,7 @@ class AppSession:
 
 async def start_app(config: ConfigManager | None = None) -> AppSession:
     """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话."""
+    reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
     cold = config.cold
     hot = config.hot
