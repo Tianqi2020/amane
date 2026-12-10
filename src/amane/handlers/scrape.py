@@ -1,5 +1,5 @@
 import dataclasses
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -12,8 +12,11 @@ from ..aggregate import (
     CrawlerLike,
     FieldLanguage,
     RuleQuery,
+    acceptable_text,
     aggregate,
+    anchor_priority,
     compile_priority,
+    field_source_key,
 )
 from ..aggregate.actor_merge import ActorEntity
 from ..aggregate.reconcile import (
@@ -21,6 +24,7 @@ from ..aggregate.reconcile import (
     DifferenceReason,
     FieldComparison,
     FieldValue,
+    OrderRule,
     Verdict,
     assess_difference,
     base_site,
@@ -28,7 +32,15 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
+from ..aggregate.unmask import (
+    SWAP_FIELDS,
+    FieldUnmask,
+    UnmaskOptions,
+    UnmaskStatus,
+    load_lexicon,
+    swap_masked_sources,
+    unmask_metadata,
+)
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
@@ -196,6 +208,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 设置 nfo_import.auto_on_scrape 开启时, 只要有对应的媒体文件就按旧 NFO 导入流程走,
         # 不依赖载荷标记 (库扫描与重启前已入队的任务载荷里没有它).
         read_legacy_nfo = payload.legacy_nfo or (start_hot.nfo_import.auto_on_scrape and file is not None)
+        # 旧 NFO 与网上比先后用剔除 ``local_nfo`` 之前的来源顺序.
+        order = OrderRule(frozenset(start_hot.nfo_import.order_fields), tuple(route or ()))
         if read_legacy_nfo and route:
             # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
             route = [site for site in route if site != SiteName.LOCAL_NFO]
@@ -234,7 +248,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else None,
         )
 
-        field_priority = compile_priority(route, start_hot.scraping.field_priority, start_hot.scraping.field_blacklist)
+        # 标题与简介: 本类型的首选来源排在全局 field_priority 之前 (与 route 求交、受黑名单剔除都在 compile_priority 里).
+        field_priority = compile_priority(
+            route,
+            anchor_priority(
+                start_hot.scraping.field_priority, start_hot.scraping.text_anchor_sites.get(content_type, [])
+            ),
+            start_hot.scraping.field_blacklist,
+        )
         field_language = start_hot.scraping.field_language
 
         await self.report_progress(0, progress_total, "fetch")
@@ -286,6 +307,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result,
                 copy_seconds,
                 min_confidence=start_hot.nfo_import.min_confidence,
+                order=order,
                 narrow=narrow,
             )
             if isinstance(imported, str):
@@ -314,6 +336,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出.
         unmasked = self._unmask(result, start_hot)
+        unmasked = self._swap_masked_sources(result, unmasked, field_priority, field_language, start_hot)
         restored_tags = await self._restore_tags(result, start_hot)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
@@ -552,6 +575,44 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             followups=[*actor_followups, *organize_followups],
         )
 
+    def _swap_masked_sources(
+        self,
+        result: AggregateResult,
+        unmasked: list[FieldUnmask],
+        field_priority: Mapping[MetadataField, Sequence[str]],
+        field_language: FieldLanguage,
+        hot: HotSettings,
+    ) -> list[FieldUnmask]:
+        """标题或简介的打码还原不了时, 沿该字段的站点链换到第一个干净的来源 (见 ``swap_masked_sources``); 换了的记警告."""
+        if not hot.unmask.enabled:
+            return unmasked
+        excluded = {item["site"] for item in result.excluded_sources}
+        candidates = {
+            field: [
+                field_source_key(site, field, field_language, self._multi_language_sources)
+                for site in field_priority[field]
+                if site not in excluded
+            ]
+            for field in SWAP_FIELDS
+        }
+        remaining, swaps = swap_masked_sources(
+            result.metadata,
+            result.raw,
+            unmasked,
+            candidates,
+            lambda field, text: acceptable_text(field, text, field_language, strict=True),
+        )
+        for swap in swaps:
+            message = (
+                f"{swap.field} 的打码还原不了, 由 {swap.original or '原来源'} 改用 {swap.replacement} 的无打码写法"
+            )
+            result.warnings.append(message)
+            current().info(
+                "masked field source swapped", field=str(swap.field), **{"from": swap.original, "to": swap.replacement}
+            )
+        result.field_sources.update(result.metadata.field_sources)
+        return remaining
+
     async def _restore_tags(self, result: AggregateResult, hot: HotSettings) -> TagRestore | None:
         """按设置补回来源站整词删掉的敏感类别 (见 ``aggregate/unmask_tags.py``), 在类别收敛之前. 出错只记警告, 标签不动."""
         if not (hot.unmask.enabled and hot.unmask.tags):
@@ -688,11 +749,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         min_confidence: float,
         *,
         primary_actors: Sequence[str] | None = None,
+        order: OrderRule | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
-        """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果)."""
+        """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
+
+        ``order`` 指定的字段与发行日期在比对时由规则定值 (``Verdict.RULED``), 不进入 ``asked``; 剩下的冲突才交大模型.
+        """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results)
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(site_raw))
@@ -728,6 +793,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         file_duration: float | None = None,
         *,
         min_confidence: float,
+        order: OrderRule | None = None,
         narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]] | None = None,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
@@ -758,6 +824,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             file_duration,
             min_confidence,
             primary_actors=result.primary_actors or None,
+            order=order,
         )
         finding = outcome.identity
         if (
@@ -810,6 +877,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         file_duration,
                         min_confidence,
                         primary_actors=narrowed.primary_actors or None,
+                        order=order,
                     )
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
