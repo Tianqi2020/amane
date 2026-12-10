@@ -268,6 +268,19 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
         if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT, SiteStatus.HELD) or "需要重刮" in verdict:
             report.rows.append([name, f"站点结果:{site}", meta.name or "", site, verdict, advice])
 
+    for site in sorted(resolution.alias_only_sites):
+        report.stats["身份只靠别名(采用, 未核实)"] += 1
+        report.rows.append(
+            [
+                name,
+                f"站点结果:{site}",
+                snapshots[site].name or "",
+                site,
+                "待审: 身份只靠别名, 未核实",
+                "重刮拿到作品后核对",
+            ]
+        )
+
     bad_sites = {
         s for s, st in resolution.status.items() if st in (SiteStatus.FOREIGN, SiteStatus.SUSPECT, SiteStatus.HELD)
     }
@@ -575,7 +588,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, required=True, help="amane.db 路径")
     parser.add_argument("--out-dir", type=Path, required=True, help="CSV 输出目录")
     parser.add_argument("--apply", action="store_true", help="真的写库 (默认只出报告)")
-    parser.add_argument("--include-suspect", action="store_true", help="--apply 时连疑似错人的别名一并删除")
+    parser.add_argument(
+        "--include-suspect",
+        action="store_true",
+        help="--apply 时连疑似错人 (含仅别名对得上) 的别名一并删除; 重刮拿到作品之前慎用: 存档里没有作品列表的站点结果无法核实, 改名同一人可能被误判",
+    )
     parser.add_argument("--include-pairs", action="store_true", help="--apply 时删除同片共演判为错挂的别名")
     parser.add_argument("--revert", action="store_true", help="还原一个批次的纠正 (须同时给 --batch)")
     parser.add_argument("--batch", help="--revert 要还原的批次号 (``--apply`` 结束时打印)")
