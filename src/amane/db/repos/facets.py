@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_merge import infer_unlisted_males
+from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, ActorEntity, infer_unlisted_males, raw_actor_names
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
@@ -403,14 +403,44 @@ class FacetsRepoMixin(RepositoryMixinBase):
         return out
 
     async def get_film_actor_genders(self, metadata: Metadata) -> dict[str, ActorGender]:
-        """写 NFO 与渲染路径模板用的性别表: 演员库的性别, 再加上按站点名单推断的男优 (见 ``infer_unlisted_males``).
+        """写 NFO 与渲染路径模板用的性别表: 演员库的性别, 再加上按来源名单判为男优的人 (见 ``infer_unlisted_males``).
 
-        推断只给演员库里性别未知的人, 且不写回演员库.
+        判断只给演员库里性别未知的人, 且不写回演员库. 影片名单与各来源名单里的名字一次批量查出演员库实体
+        (展示名与别名), 实体有女性证据 (性别、三围或罩杯、只收女优站的快照) 的人不会被判为男.
         """
-        genders = await self.get_actor_genders(metadata.actors)
-        for name in infer_unlisted_males(metadata.actors, metadata.raw or {}, genders):
-            genders[name] = ActorGender.MALE
-        return genders
+        return (await self.get_films_actor_genders([metadata]))[metadata.id or 0]
+
+    async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
+        """``get_film_actor_genders`` 的批量版: metadata id → 名字 → 性别; 整批只查一轮演员库."""
+        names = list(
+            dict.fromkeys(
+                [n for m in metas for n in m.actors] + [n for m in metas for n in raw_actor_names(m.raw or {})]
+            )
+        )
+        base = await self.get_actor_genders(names)
+        entities = await self.actor_entities_by_names(names)
+        evidence = await self._female_evidence_names(entities)
+        identity = {name: ActorEntity(ids=ids, gender=gender) for name, (ids, gender) in entities.items()}
+        out: dict[int, dict[str, ActorGender]] = {}
+        for meta in metas:
+            genders = {n: g for n, g in base.items() if n in set(meta.actors)}
+            for name in infer_unlisted_males(meta.actors, meta.raw or {}, genders, identity, evidence):
+                genders[name] = ActorGender.MALE
+            out[meta.id or 0] = genders
+        return out
+
+    async def _female_evidence_names(self, entities: Mapping[str, tuple[frozenset[int], ActorGender]]) -> set[str]:
+        """实体有三围 / 罩杯资料, 或资料里有只收女优站的快照的名字."""
+        ids = unique_ids([i for found, _ in entities.values() for i in found])
+        evident: set[int] = set()
+        async with self._session() as session:
+            for batch in chunks(ids):
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    body = (actor.cup, actor.bust, actor.waist, actor.hip)
+                    if any(v is not None for v in body) or FEMALE_ONLY_ACTOR_SITES & set(actor.raw or {}):
+                        assert actor.id is not None
+                        evident.add(actor.id)
+        return {name for name, (found, _) in entities.items() if found & evident}
 
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
