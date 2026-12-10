@@ -15,6 +15,7 @@ from amane.enums import BrowserBackendName, BrowserMode
 from amane.net.challenge import ChallengeMemory, cookie_signature
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
 from amane.net.http import RateLimiters, WebClient
+from tests.helpers import stub_web_session
 
 _URL = "https://www.javlibrary.com/cn/"
 _FAR_FUTURE = 4_000_000_000.0
@@ -275,7 +276,7 @@ def _real_web(monkeypatch: pytest.MonkeyPatch, session: _Session) -> WebClient:
 
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
     web = WebClient(limiters=RateLimiters(default_rate=100))
-    monkeypatch.setattr(web, "_session", session)
+    stub_web_session(monkeypatch, web, session)
     return web
 
 
