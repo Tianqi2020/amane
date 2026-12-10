@@ -198,12 +198,12 @@ async def test_repair_keeps_going_after_a_failed_batch(repo: Repository, monkeyp
     original = type(repo).set_film_tags
     calls = 0
 
-    async def flaky(self: Repository, changes: object) -> object:
+    async def flaky(self: Repository, changes: object, **kwargs: object) -> object:
         nonlocal calls
         calls += 1
         if calls == 2:
             raise RuntimeError("down")
-        return await original(self, changes)  # type: ignore[arg-type]
+        return await original(self, changes, **kwargs)  # type: ignore[arg-type]
 
     with monkeypatch.context() as patch:
         patch.setattr(type(repo), "set_film_tags", flaky)

@@ -154,7 +154,7 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
                 result.nfo_sync_tasks += 1
         replaced: set[str] = set()
         before = {film.metadata_id: film.tags for film in films}
-        for change in await self._repo.set_film_tags(changes):
+        for change in await self._repo.set_film_tags(changes, source=TaskType.NFO_TAG_REPAIR.value):
             plan = plans[change.metadata_id]
             result.films_changed += 1
             result.marks_removed += plan.counts[_Kind.MARK]
