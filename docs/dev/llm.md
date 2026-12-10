@@ -84,6 +84,18 @@
 
 刮削 `use_cache` 的 `trans` 档控制是否读此缓存 (仍回写), 与 `metadata` 档的分工见 [task-system.md](task-system.md); 前端「强制刮削」发 `use_cache=["trans"]`, 即重爬元数据、源文本不变则零 token. 换模型后想重译可直接删除 `translations.db` (model 不在键里); 修改提示词不需要删缓存 (指纹已在键中).
 
+## 裁决答复留存 (台账 Q117)
+
+同一部片同样的输入, 大模型两次裁决会有约一成字段选得不同 (标签、简介居多, 把握度仍在 0.55–0.75, 不转人工). 为让重刮结果可复现, 旧 NFO 冲突裁决的答复按输入留存 (`llm/rulings.py`):
+
+- **键 = sha256(模型标识 + 调用参数 + system 提示词 + user 提示词)**. 模型标识是「方式/设置里的模型名」(`call_signature`: `claude_cli/opus`、`<api_type>/<model>`), 调用参数只有 api 方式的接口地址 (两种方式都没设温度等参数). 接口地址可能带凭据 (`user:pass@`、`?key=`): 库里只存去掉这些后的地址 (`redact_url`), 原值只以摘要进键; 不含 api_key. 输入 (各站值、旧 NFO 值)、模型、提示词任一变化, 键随之变化, 自然重判. CLI 的别名 (如 `opus`) 原样进键, 实际作答的具体模型另记 `model_resolved` (取结果里 `modelUsage` 输出最多的那个). 因此别名改指新模型后仍会复用旧答复; 换模型后要重判, 用审核页「重试」或刮削载荷 `readjudicate`.
+- **存原文, 每次重新解析**: 改解析规则不必作废留存. 只存能严格解析且不含拒答的答复; 请求失败、空答复、解析不出、含拒答的不存, 下次照常重问.
+- **独立 SQLite 文件** (`data_dir/llm_rulings.db`), 不经 Alembic; 属于「项目处理结果」, 只追加不覆盖不删除; 数据管理页归「其他数据」(受保护, 不可清). 以后由数据三层方案的 `lineage.db` 迁入.
+- **记录的字段**: 键、模型、`model_resolved`、调用参数、两段提示词的哈希 (不存原文)、提示词模板版本 (`PROMPT_VERSION`, 两段 system 提示词的摘要)、代码版本 (`build_info.code_version`)、请求种类 (`fields` / `identity`)、问到的字段、番号、文件 id、条目 id、任务号、答复原文、时间、`superseded_by`.
+- **条目 id**: 裁决发生在写库前, 新片此时没有条目 id; 刮削写库后 `attach_scope_metadata` 给本次记下的各条补上. 审核页重试直接带条目 id.
+- **强制重新裁决**: 刮削载荷 `readjudicate=true` 时不读留存, 照常调用模型; 新答复追加一条, 同键旧答复标 `superseded_by` 指向新的 (旧的保留). 新请求失败时旧答复仍是当前那条. 审核页「重试」一律强制重问. 上下文经 `ContextVar` 传递 (`ruling_scope`), 裁决器接口不变.
+- **会话级注入**: `start_app` 创建 → `AppRuntime.ruling_store` → `build_handlers` → `build_adjudicator(store=...)`; 热重载复用同一实例.
+
 ## 语言判定与简繁
 
 判定逻辑在 `src/amane/utils/language.py`, 服务于「是否需要翻译」的决策, 非通用语言识别:
