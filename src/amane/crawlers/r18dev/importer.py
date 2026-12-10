@@ -82,7 +82,9 @@ class R18Importer:
         if not self.config.dsn:
             return False, "r18.dsn 未配置", None
 
-        admin_template = create_async_engine(self.config.admin_url("template1"), isolation_level="AUTOCOMMIT")
+        admin_template = create_async_engine(
+            self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
+        )
         try:
             # 探测远程 dump, 与已导入版本一致则跳过.
             meta = await self.fetch_remote_meta()
@@ -201,7 +203,7 @@ class R18Importer:
     async def _validate(self, db_name: str) -> tuple[bool, str]:
         # 任一探针失败即不兼容, 拒绝换名.
         logger.debug("r18 import validating schema", db=db_name, probes=len(R18Repository.schema_probes()))
-        engine = create_async_engine(self.config.admin_url(db_name))
+        engine = create_async_engine(self.config.admin_url(db_name), hide_parameters=True)
         try:
             async with engine.connect() as conn:
                 for probe in R18Repository.schema_probes():
@@ -215,7 +217,7 @@ class R18Importer:
 
     async def _ensure_indexes(self, db_name: str) -> None:
         """补建查询依赖的索引; 失败只影响查询速度, 不拒绝导入."""
-        engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT")
+        engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT", hide_parameters=True)
         try:
             async with engine.connect() as conn:
                 for statement in R18Repository.index_statements():
@@ -236,14 +238,17 @@ class R18Importer:
             ).scalar()
             if not exists:
                 try:
-                    await conn.execute(text(f"CREATE ROLE {role} LOGIN PASSWORD {pw}"))
+                    # exec_driver_sql: text() 会把密码里的 ":word" 当成绑定参数
+                    await conn.exec_driver_sql(f"CREATE ROLE {role} LOGIN PASSWORD {pw}")
                 except Exception as exc:
                     # PG 不支持参数化 PASSWORD; 驱动异常文本会带整条语句 (含明文密码), 只留类型, 切断异常链.
                     raise RuntimeError(f"创建只读角色失败 ({type(exc).__name__}, 已隐藏语句内容)") from None
                 logger.debug("r18 import readonly role created", role=self.config.read_user)
             await conn.execute(text(f"ALTER ROLE {role} SET statement_timeout = {self.config.read_timeout * 1000}"))
 
-        db_engine = create_async_engine(self.config.admin_url(self.config.db_name), isolation_level="AUTOCOMMIT")
+        db_engine = create_async_engine(
+            self.config.admin_url(self.config.db_name), isolation_level="AUTOCOMMIT", hide_parameters=True
+        )
         try:
             async with db_engine.connect() as conn:
                 await conn.execute(text(f"GRANT CONNECT ON DATABASE {db} TO {role}"))
