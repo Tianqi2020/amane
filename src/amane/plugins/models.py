@@ -68,9 +68,9 @@ class SourceTrait(StrEnum):
     MULTI_LANGUAGE = "multi_language"
     # 刮削前按需计算 oshash, 经 ``SearchQuery.file_hash`` 传入.
     USES_FILE_HASH = "uses_file_hash"
-    # 兜底来源: 不进字段链与前两段, 只在前两段聚合后仍缺关键字段 (或权威站无结果) 时作为第三段请求,
+    # 兜底来源 (rescue, 与「前缀路由兜底放行」不是一回事): 不进字段链与前两段, 只在前两段聚合后仍缺关键字段 (或权威站无结果) 时作为第三段请求,
     # 结果须与主群判为同一片才采用, 只补空字段.
-    FALLBACK = "fallback"
+    RESCUE = "rescue"
 
 
 class SourceDescriptor(BaseModel):

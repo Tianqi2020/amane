@@ -1,4 +1,4 @@
-"""聚合第三段: 兜底来源 (``SourceTrait.FALLBACK``) 的触发条件与身份核对. 纯函数, 不读配置与数据库.
+"""聚合第三段: 兜底来源 (``SourceTrait.RESCUE``) 的触发条件与身份核对. 纯函数, 不读配置与数据库.
 
 兜底来源 (网页存档里的 DMM / 官网旧页等) 不进路由顺序与字段链, 引擎只在前两段结束后按需请求:
 
@@ -25,7 +25,7 @@ RESOLVED_VIEW = "resolved"
 """没有主群时, 用已定值标量合成的参照视图的站名."""
 
 
-class FallbackTrigger(StrEnum):
+class RescueTrigger(StrEnum):
     PRIMARY_MISSING = "primary_missing"
     NO_PLOT = "no_plot"
     NO_POSTER = "no_poster"
@@ -34,30 +34,30 @@ class FallbackTrigger(StrEnum):
     NO_ACTORS = "no_actors"
 
 
-class FallbackReason(StrEnum):
+class RescueReason(StrEnum):
     """兜底结果被丢弃的原因 (写进任务结果的 ``reason``)."""
 
-    CONFLICT = "fallback_conflict"
+    CONFLICT = "rescue_conflict"
     """与参照有维度冲突."""
-    UNSURE = "fallback_unsure"
+    UNSURE = "rescue_unsure"
     """一致的维度不足两个, 比不出是不是同一片."""
-    NO_REFERENCE = "fallback_no_reference"
+    NO_REFERENCE = "rescue_no_reference"
     """前两段没有任何可比的参照."""
 
 
-def missing_fields(result: AggregatedMetadata) -> list[FallbackTrigger]:
+def missing_fields(result: AggregatedMetadata) -> list[RescueTrigger]:
     """聚合后仍为空的关键字段 (简介 / 竖版封面 / 缩略图 / 剧照 / 演员)."""
-    out: list[FallbackTrigger] = []
+    out: list[RescueTrigger] = []
     if not result.plot:
-        out.append(FallbackTrigger.NO_PLOT)
+        out.append(RescueTrigger.NO_PLOT)
     if not result.poster_urls:
-        out.append(FallbackTrigger.NO_POSTER)
+        out.append(RescueTrigger.NO_POSTER)
     if not result.thumb_urls:
-        out.append(FallbackTrigger.NO_THUMB)
+        out.append(RescueTrigger.NO_THUMB)
     if not any(result.extrafanart_urls.values()):
-        out.append(FallbackTrigger.NO_EXTRAFANART)
+        out.append(RescueTrigger.NO_EXTRAFANART)
     if not result.actors:
-        out.append(FallbackTrigger.NO_ACTORS)
+        out.append(RescueTrigger.NO_ACTORS)
     return out
 
 
@@ -87,9 +87,9 @@ def triggers(
     chain: Iterable[tuple[str, str]],
     usable: Mapping[str, MediaMetadata | None],
     authoritative: Collection[str],
-) -> list[FallbackTrigger]:
+) -> list[RescueTrigger]:
     """本次是否该请求兜底来源: 返回触发原因, 空表示不请求."""
-    out = [FallbackTrigger.PRIMARY_MISSING] if primary_missing(chain, usable, authoritative) else []
+    out = [RescueTrigger.PRIMARY_MISSING] if primary_missing(chain, usable, authoritative) else []
     return [*out, *missing_fields(result)]
 
 
@@ -117,7 +117,7 @@ def resolved_view(result: AggregatedMetadata) -> list[SiteView]:
 
 
 @dataclass
-class FallbackExclusion(SiteExclusion):
+class RescueExclusion(SiteExclusion):
     """被丢弃的兜底结果: 在站级排除记录上加丢弃原因."""
 
     reason: str | None = None
@@ -127,19 +127,19 @@ class FallbackExclusion(SiteExclusion):
 
 
 @dataclass(frozen=True)
-class FallbackVerdict:
+class RescueVerdict:
     site: str
     accepted: bool
-    reason: FallbackReason | None
+    reason: RescueReason | None
     agree: tuple[Dimension, ...] = ()
     conflict: tuple[Dimension, ...] = ()
     references: tuple[str, ...] = ()
     conflicts_with: tuple[str, ...] = ()
     comparisons: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
-    def to_exclusion(self) -> FallbackExclusion:
+    def to_exclusion(self) -> RescueExclusion:
         """被丢弃的兜底结果记入任务结果的排除清单 (不是审核项: ``needs_review`` 恒为假)."""
-        return FallbackExclusion(
+        return RescueExclusion(
             site=self.site,
             main_sites=list(self.references),
             conflicts_with=list(self.conflicts_with),
@@ -151,7 +151,7 @@ class FallbackVerdict:
         )
 
 
-def judge_fallback(site: str, meta: MediaMetadata, references: Sequence[SiteView]) -> FallbackVerdict:
+def judge_rescue(site: str, meta: MediaMetadata, references: Sequence[SiteView]) -> RescueVerdict:
     """兜底结果 (站 ``site``) 对一组参照站视图的判定.
 
     各参照分别与它比对 (``identity.compare_views``): 一致维度取并集, 冲突维度取并集. 并集里没有冲突且至少
@@ -160,7 +160,7 @@ def judge_fallback(site: str, meta: MediaMetadata, references: Sequence[SiteView
     """
     views = build_views([(site, meta)])
     if not references or not views:
-        return FallbackVerdict(site, accepted=False, reason=FallbackReason.NO_REFERENCE)
+        return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
     view = views[0]
     pairs = [(ref, compare_views(ref, view)) for ref in references]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
@@ -172,10 +172,10 @@ def judge_fallback(site: str, meta: MediaMetadata, references: Sequence[SiteView
         if pair.agree or pair.conflict
     }
     if conflict:
-        return FallbackVerdict(
+        return RescueVerdict(
             site,
             accepted=False,
-            reason=FallbackReason.CONFLICT,
+            reason=RescueReason.CONFLICT,
             agree=agree,
             conflict=conflict,
             conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
@@ -183,8 +183,8 @@ def judge_fallback(site: str, meta: MediaMetadata, references: Sequence[SiteView
             comparisons=comparisons,
         )
     if len(agree) < MIN_AGREE_DIMENSIONS:
-        reason = FallbackReason.UNSURE if comparisons else FallbackReason.NO_REFERENCE
-        return FallbackVerdict(
+        reason = RescueReason.UNSURE if comparisons else RescueReason.NO_REFERENCE
+        return RescueVerdict(
             site, accepted=False, reason=reason, agree=agree, references=ref_sites, comparisons=comparisons
         )
-    return FallbackVerdict(site, accepted=True, reason=None, agree=agree, references=ref_sites, comparisons=comparisons)
+    return RescueVerdict(site, accepted=True, reason=None, agree=agree, references=ref_sites, comparisons=comparisons)

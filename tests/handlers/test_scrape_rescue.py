@@ -58,7 +58,7 @@ def _payload() -> ScrapePayload:
     return ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, use_cache=set())
 
 
-def test_default_censored_route_ends_with_the_fallback_sources() -> None:
+def test_default_censored_route_ends_with_the_rescue_sources() -> None:
     route = HotSettings().scraping.content_routes[ContentType.CENSORED]
     assert route[-2:] == [SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL]
     # 兜底来源默认直连, 每 4 秒一次.
@@ -67,7 +67,7 @@ def test_default_censored_route_ends_with_the_fallback_sources() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fallback_fills_empty_fields_and_is_stored_in_raw(
+async def test_rescue_fills_empty_fields_and_is_stored_in_raw(
     repo: Repository, resource_store: ResourceStore
 ) -> None:
     archived = _film(plot="存档里的あらすじ", extrafanart=["http://wb/e1.jpg"])
@@ -95,7 +95,7 @@ async def test_different_film_is_reported_not_stored(repo: Repository, resource_
 
     assert result.success is True and result.result is not None
     assert [(e.site, e.reason, e.needs_review) for e in result.result.excluded_sources] == [
-        ("wayback_dmm", "fallback_conflict", False)
+        ("wayback_dmm", "rescue_conflict", False)
     ]
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None
@@ -106,10 +106,10 @@ async def test_different_film_is_reported_not_stored(repo: Repository, resource_
 @pytest.mark.asyncio
 async def test_no_request_when_nothing_is_missing(repo: Repository, resource_store: ResourceStore) -> None:
     full = _film(plot="あらすじ", poster_urls=["http://dmm/p.jpg"], thumb_urls=["http://dmm/t.jpg"], extrafanart=["e"])
-    fallback = _Crawler(_film(plot="x"))
-    factory = _Factory({"dmm": _Crawler(full), "javdb": _Crawler(_film()), "wayback_dmm": fallback})
+    rescue = _Crawler(_film(plot="x"))
+    factory = _Factory({"dmm": _Crawler(full), "javdb": _Crawler(_film()), "wayback_dmm": rescue})
 
     result = await _handler(repo, resource_store, factory).handle(_payload())
 
     assert result.success is True
-    assert fallback.calls == 0
+    assert rescue.calls == 0

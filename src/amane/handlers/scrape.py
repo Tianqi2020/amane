@@ -150,7 +150,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._multi_language_sources = frozenset(d.id for d in catalog if SourceTrait.MULTI_LANGUAGE in d.traits)
         self._partial_sources = frozenset(d.id for d in catalog if SourceTrait.NEEDS_PARTIAL in d.traits)
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
-        self._fallback_sources = frozenset(d.id for d in catalog if SourceTrait.FALLBACK in d.traits)
+        self._rescue_sources = frozenset(d.id for d in catalog if SourceTrait.RESCUE in d.traits)
 
     def _hot(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._config
@@ -249,7 +249,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             multi_lang_sites=self._multi_language_sources,
             deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
             load_rules=self._load_rules,
-            fallback_sites=frozenset(name for name in crawlers if name in self._fallback_sources),
+            rescue_sites=frozenset(name for name in crawlers if name in self._rescue_sources),
             load_actor_identity=self._load_actor_identity,
         )
 
