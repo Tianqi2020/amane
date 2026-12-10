@@ -444,6 +444,35 @@ def test_swap_skips_unclean_empty_missing_and_rejected_candidates() -> None:
     assert remaining == []
 
 
+def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
+    """候选里的旧 NFO 不当来源 (也不当还原依据); 只有 ``nfo_fallback`` 才在候选走完后看旧 NFO."""
+    raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子高生とJK"}}
+    meta = _masked_meta()
+    _, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "local_nfo"]})
+    assert swaps == [] and meta.title == "女子●生とJ●" and remaining
+
+    meta = _masked_meta()
+    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
+    assert [(s.replacement, s.value) for s in swaps] == [("local_nfo", "女子高生とJK")]
+    assert meta.field_sources["title"] == "local_nfo"
+
+
+def test_swap_limits_fields_and_needs_clean_nfo_value() -> None:
+    raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子●生とJ●"}}
+    meta = _masked_meta()
+    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    # 旧 NFO 的值也有打码: 不取.
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
+    assert swaps == []
+    # fields 不含标题: 不换.
+    raw["local_nfo"]["title"] = "女子高生とJK"
+    _, swaps = swap_masked_sources(
+        meta, raw, unmasked, {_TITLE: []}, lambda f, t: True, fields=[_PLOT], nfo_fallback=True
+    )
+    assert swaps == [] and meta.title == "女子●生とJ●"
+
+
 def test_swap_keeps_original_when_no_clean_source() -> None:
     meta = _masked_meta()
     raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": "女子●生とJ●"}}
