@@ -837,6 +837,8 @@ class SourceSwap:
     original: str
     replacement: str
     """快照键 (``field_sources`` 的取值)."""
+    value: str = ""
+    """换来的值."""
 
 
 def swap_masked_sources(
@@ -845,16 +847,21 @@ def swap_masked_sources(
     unmasked: Sequence[FieldUnmask],
     candidates: Mapping[MetadataField, Sequence[str]],
     accept: Callable[[MetadataField, str], bool],
+    *,
+    fields: Sequence[MetadataField] = SWAP_FIELDS,
+    nfo_fallback: bool = False,
 ) -> tuple[list[FieldUnmask], list[SourceSwap]]:
     """标题或简介仍有未还原的打码 (还原判定里有待审的位置, 或值里仍有打码) 时, 换成 ``candidates`` 里第一个干净的来源.
 
     ``candidates`` 是各字段的快照键, 已按字段链顺序排好并剔除了被身份核对排除的站. 干净 = 快照里该字段非空、
-    没有打码、且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值).
+    没有打码、且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
+    ``fields`` 限定可换的字段; ``nfo_fallback`` (旧 NFO 导入时) 为真则候选都不合格时, 再看旧 NFO 的快照
+    (``raw["local_nfo"]``) 是否有干净的值: 候选已由调用方按旧 NFO 在来源顺序里的位置截断, 走到它就轮到旧 NFO.
     换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; 找不到干净来源的字段原样保留.
     """
     remaining = list(unmasked)
     swaps: list[SourceSwap] = []
-    for field in SWAP_FIELDS:
+    for field in fields:
         value = _field_value(meta, field)
         if not value:
             continue
@@ -864,7 +871,10 @@ def swap_masked_sources(
         record = next((item for item in remaining if item.field is field), None)
         if not ((record is not None and record.pending) or has_mask(value)):
             continue
-        for key in candidates.get(field, ()):
+        keys = [key for key in candidates.get(field, ()) if base_site(key) not in _NOT_A_SOURCE]
+        if nfo_fallback:
+            keys.append(str(SiteName.LOCAL_NFO))
+        for key in keys:
             snapshot = raw.get(key)
             text = snapshot.get(str(field)) if snapshot is not None else None
             if key == own or not isinstance(text, str) or not text.strip() or has_mask(text) or not accept(field, text):
@@ -872,6 +882,6 @@ def swap_masked_sources(
             _set_field_value(meta, field, text)
             meta.field_sources[str(field)] = key
             remaining = [item for item in remaining if item.field is not field]
-            swaps.append(SourceSwap(field=field, original=own or "", replacement=key))
+            swaps.append(SourceSwap(field=field, original=own or "", replacement=key, value=text))
             break
     return remaining, swaps
