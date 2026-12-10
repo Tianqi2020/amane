@@ -2,7 +2,8 @@
 
 预告片约 75 MB, 整理落盘到库里之后本机那份只是冗余. 但「落盘即删」会把记录和网址一起丢掉, 重新整理时又要重下
 (下架的片可能已经下不回来). 这里改为: 落盘时只在 ``Resource.meta["placed"]`` 记下库内位置, 本机文件留到
-「落盘满 N 天」或「库里影片文件数超过门槛」时才删, 且只删本机文件, 记录与网址保留 (``ResourceStore.offload_local``).
+「落盘满 N 天」或「库里影片数 (分段文件按影片计一次) 超过门槛」时才删,
+且只删本机文件, 记录与网址保留 (``ResourceStore.offload_local``).
 """
 
 import asyncio
@@ -100,7 +101,7 @@ async def sweep_placed_trailers(
     now: datetime | None = None,
 ) -> TrailerSweepResult:
     """对已落盘的预告片资源, 满足任一条件就只删本机文件: 最早落盘时间距今 >= ``keep_days`` 天, 或
-    ``count_videos()`` (库里存在的影片文件数) > ``video_threshold``.
+    ``count_videos()`` (库里存在的影片数, 分段文件按影片计一次) > ``video_threshold``.
 
     安全条件: 测试模式开着 (或关了但账本里还有可撤回的记录, 见 ``sweep_test_mode_state``) 时整体跳过 (撤回后库里那份会消失);
     测试模式下落盘的条目 (``placed[].test_mode``) 在账本未清空 (``ledger_open``) 前不清; 库里至少一处落盘位置的文件
@@ -143,8 +144,13 @@ async def sweep_placed_trailers(
             logger.warning("trailer kept: library copy not verified", url=record.url)
             result.kept += 1
             continue
+        if record.content_hash is None:
+            logger.warning("trailer kept: no content hash to verify against", url=record.url)
+            result.kept += 1
+            continue
         try:
-            freed = await store.offload_local(record.url, reason)
+            # 把核对时的哈希交给锁内复核: 核对之后整理 / 重下换了本机文件, 就不删新的那份
+            freed = await store.offload_local(record.url, reason, expect_hash=record.content_hash)
         except OSError as exc:
             logger.warning("trailer offload failed", url=record.url, error=str(exc))
             result.failed.append((record.url, str(exc)))
@@ -201,10 +207,11 @@ async def count_existing_films(repo: Repository, *, stop_after: int | None = Non
     return len(seen)
 
 
-async def sweep_test_mode_state(hot: HotSettings) -> tuple[bool, bool]:
+async def sweep_test_mode_state(hot: HotSettings | None) -> tuple[bool, bool]:
     """``(整个清理要跳过, 账本里还有记录)``.
 
     测试模式开着, 或已关但账本里还有可撤回的记录 (撤回不看开关, 撤回后库里那份预告片会消失) 都要跳过.
+    ``hot`` 为 ``None`` (拿不到设置) 时只看账本.
     """
     from ..library.journal import get_journal  # 延迟导入: 避免 media 与 library 包互相导入
 
@@ -215,7 +222,7 @@ async def sweep_test_mode_state(hot: HotSettings) -> tuple[bool, bool]:
         return any(e.effective for e in entries), bool(entries)
 
     pending, any_entries = await asyncio.to_thread(read)
-    return bool(hot.test_mode.enabled or journal.active or pending), any_entries
+    return bool((hot is not None and hot.test_mode.enabled) or journal.active or pending), any_entries
 
 
 async def sweep_placed_trailers_for(
@@ -261,21 +268,32 @@ def reset_sweep_throttle() -> None:
 
 
 def schedule_trailer_sweep(
-    store: ResourceStore, repo: Repository, hot: Callable[[], HotSettings]
+    store: ResourceStore, repo: Repository, hot: Callable[[], HotSettings], *, startup: bool = False
 ) -> asyncio.Task[TrailerSweepResult | None] | None:
     """整理任务结束后调用: 后台跑一次清理, 不阻塞也不影响整理任务的状态 (清理期间取消整理任务不会波及它).
 
     进程内节流: 距上一次安排不到 ``SWEEP_MIN_INTERVAL_SECONDS``, 或上一次还没跑完就不再安排, 返回 ``None``.
-    清理本身出错只记日志.
+    清理本身出错只记日志. ``startup=True`` (应用启动那次) 不受间隔限制也不占额度, 但同样登记进 ``_background``,
+    与整理触发的清理互斥 (不同时跑), 关闭时一并取消.
     """
     global _last_scheduled
     now = time.monotonic()
-    if _last_scheduled is not None and now - _last_scheduled < SWEEP_MIN_INTERVAL_SECONDS:
+    if not startup and _last_scheduled is not None and now - _last_scheduled < SWEEP_MIN_INTERVAL_SECONDS:
         return None
     if any(not task.done() for task in _background):
         return None
-    _last_scheduled = now
+    if not startup:
+        _last_scheduled = now
     task = asyncio.create_task(sweep_placed_trailers_for(store, repo, hot()))
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
+
+
+async def cancel_background_sweeps() -> None:
+    """关闭应用时调用: 取消并等待所有后台清理结束 (之后才能关数据库引擎)."""
+    tasks = [task for task in _background if not task.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)

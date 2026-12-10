@@ -28,7 +28,7 @@ from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
 from ..media import ResourceStore
-from ..media.trailer_retention import sweep_placed_trailers_for
+from ..media.trailer_retention import cancel_background_sweeps, schedule_trailer_sweep
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -78,14 +78,10 @@ class AppSession:
     _feed_service: FeedService
     _feed_task: asyncio.Task[None]
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
-    _trailer_sweep_task: asyncio.Task[object] | None = field(default=None, repr=False)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
-        if self._trailer_sweep_task is not None:
-            self._trailer_sweep_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._trailer_sweep_task
+        await cancel_background_sweeps()
         await self.runtime.event_bus.close_all()
         if self._emitter_task is not None:
             self._emitter_task.cancel()
@@ -371,7 +367,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 启动时清一次到期的预告片本机缓存 (只读库里文件的大小, 后台跑不拖慢启动; 测试模式开着、或关了但账本里
     # 还有可撤回的记录时整个跳过).
-    trailer_sweep_task = asyncio.create_task(sweep_placed_trailers_for(resource_store, repo, hot))
+    # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
+    schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
     logger.info("amane service ready")
     return AppSession(
@@ -382,5 +379,4 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _feed_service=feed_service,
         _feed_task=feed_task,
         _emitter_task=emitter_task,
-        _trailer_sweep_task=trailer_sweep_task,
     )

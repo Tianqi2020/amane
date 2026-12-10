@@ -1,6 +1,7 @@
 """预告片本机缓存: 落盘后记位置, 到期 / 超门槛只删本机文件; 文件丢失保留记录, 重下更新原行."""
 
 import asyncio
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from amane.library.journal import ChangeJournal, JournalOp, set_journal
 from amane.media import ResourceStore, trailer_retention
 from amane.media.resource_store import LOCAL_MISSING, LOCAL_OFFLOADED, LOCAL_PRESENT, UpscaleOutcome
 from amane.media.trailer_retention import (
+    cancel_background_sweeps,
     count_existing_films,
     reset_sweep_throttle,
     schedule_trailer_sweep,
@@ -21,6 +23,7 @@ from amane.media.trailer_retention import (
     sweep_placed_trailers_for,
 )
 from amane.net.http import WebClient
+from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -442,6 +445,7 @@ class TestCandidatesAndLibraryCopy:
         await resource_store.offload_local(URL, "test")
         assert await resource_store.list_placed() == []
 
+    @requires_symlink
     @pytest.mark.asyncio
     async def test_symlink_to_local_cache_is_not_a_library_copy(
         self, resource_store: ResourceStore, tmp_path: Path
@@ -451,11 +455,52 @@ class TestCandidatesAndLibraryCopy:
         assert record is not None
         link = tmp_path / "lib" / "trailer.mp4"
         link.parent.mkdir(parents=True)
-        try:
-            link.symlink_to(resource_store.full_path(record))
-        except OSError:
-            pytest.skip("symlink not permitted")
+        link.symlink_to(resource_store.full_path(record))
         assert await resource_store.mark_placed(URL, link)
+        result = await sweep_placed_trailers(
+            resource_store, keep_days=0, video_threshold=0, count_videos=_counter(0), test_mode=False
+        )
+        assert result.offloaded == 0 and result.kept == 1
+        assert resource_store.full_path(record).exists()
+
+    @pytest.mark.skipif(
+        sys.platform != "win32", reason="目录联接是 Windows 专有, 不需要特权; 其它平台由符号链接用例覆盖"
+    )
+    @pytest.mark.asyncio
+    async def test_junction_into_local_cache_is_not_a_library_copy(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        """库内目录是指向本机缓存目录的联接: 库内路径解析后就是本机文件本身, 不算库里那份 (本机上必真跑)."""
+        assert await resource_store.acquire(URL, cast("WebClient", _Client())) is not None
+        record = await resource_store.get_by_url(URL)
+        assert record is not None
+        local = resource_store.full_path(record)
+        lib_dir = tmp_path / "lib"
+        lib_dir.mkdir()
+        make_junction(lib_dir / "cache", local.parent)
+        assert await resource_store.mark_placed(URL, lib_dir / "cache" / local.name)
+        assert (lib_dir / "cache" / local.name).exists()
+        result = await sweep_placed_trailers(
+            resource_store, keep_days=0, video_threshold=0, count_videos=_counter(0), test_mode=False
+        )
+        assert result.offloaded == 0 and result.kept == 1
+        assert local.exists()
+
+    @pytest.mark.asyncio
+    async def test_resolve_to_local_cache_is_not_a_library_copy(
+        self, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """不依赖链接权限: 让库内路径解析后等于本机缓存文件, 平台无关地覆盖这条判断."""
+        lib = await _place(resource_store, tmp_path)
+        record = await resource_store.get_by_url(URL)
+        assert record is not None
+        local_real = resource_store.full_path(record).resolve()
+        original = Path.resolve
+
+        def fake_resolve(self: Path, strict: bool = False) -> Path:
+            return local_real if self == lib else original(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", fake_resolve)
         result = await sweep_placed_trailers(
             resource_store, keep_days=0, video_threshold=0, count_videos=_counter(0), test_mode=False
         )
@@ -532,6 +577,127 @@ class TestPurgeUnreferenced:
         await _place(resource_store, tmp_path)
         assert await resource_store.purge_unreferenced({URL}, set()) == 0
         assert not await _offloaded(resource_store)
+
+
+class TestPurgeUnreferencedLedger:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_protect_placed_leaves_placed_rows_alone(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        await resource_store.acquire("https://s/plain.mp4", cast("WebClient", _Client()))
+        assert await resource_store.purge_unreferenced(set(), set(), protect_placed=True) == 1  # 只处理没落盘的那条
+        assert not await _offloaded(resource_store)
+        assert await resource_store.get_by_url("https://s/plain.mp4") is None
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_cleanup_task_skips_placed_rows_while_ledger_has_entries(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path, idle_journal: ChangeJournal
+    ) -> None:
+        from amane.handlers import CleanupHandler, CleanupPayload
+
+        await _place(resource_store, tmp_path)
+        handler = CleanupHandler(repo, resource_store)
+        payload = CleanupPayload(remove_missing_files=False)
+        idle_journal.begin(JournalOp.MOVE, path=tmp_path / "a", dest=tmp_path / "b")
+        assert (await handler.handle(payload)).success
+        assert not await _offloaded(resource_store)  # 账本里还有可撤回记录: 本机文件是唯一一份, 不动
+
+        idle_journal.clear()
+        assert (await handler.handle(payload)).success
+        assert await _offloaded(resource_store)
+        assert await resource_store.get_by_url(URL) is not None
+
+
+class TestOffloadExpectHash:
+    @pytest.mark.asyncio
+    async def test_changed_hash_is_not_deleted(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.content_hash
+        stale = "0" * 64  # 核对之后整理 / 重下换了本机文件: 复核的哈希对不上
+        assert await resource_store.offload_local(URL, "test", expect_hash=stale) == 0
+        assert resource_store.full_path(record).exists()
+        after = await resource_store.get_by_url(URL)
+        assert after is not None
+        assert (after.meta or {}).get("local", {}).get("state") != LOCAL_OFFLOADED
+        assert await resource_store.offload_local(URL, "test", expect_hash=record.content_hash) > 0
+        assert not resource_store.full_path(record).exists()
+
+    @pytest.mark.asyncio
+    async def test_cleared_placed_is_not_deleted(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        assert await resource_store.acquire(URL, cast("WebClient", _Client())) is not None  # 没有落盘记录
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.content_hash
+        assert await resource_store.offload_local(URL, "test", expect_hash=record.content_hash) == 0
+        assert resource_store.full_path(record).exists()
+
+    @pytest.mark.asyncio
+    async def test_sweep_passes_checked_hash(
+        self, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """清理核对库里那份之后、拿锁之前本机文件被重下换掉: 新文件不删."""
+        await _place(resource_store, tmp_path)
+        original = resource_store.offload_local
+
+        async def swapped(url: str, reason: str, *, expect_hash: str | None = None) -> int:
+            record = await resource_store.get_by_url(url)
+            assert record is not None
+            resource_store.full_path(record).write_bytes(b"other")
+            async with resource_store._write_session() as session:  # 模拟重下完成: 记录哈希换成新的
+                row = await resource_store.get_by_url(url)
+                assert row is not None
+                row.content_hash = "f" * 64
+                session.add(row)
+                await session.commit()
+            return await original(url, reason, expect_hash=expect_hash)
+
+        monkeypatch.setattr(resource_store, "offload_local", swapped)
+        result = await sweep_placed_trailers(
+            resource_store, keep_days=0, video_threshold=0, count_videos=_counter(0), test_mode=False
+        )
+        assert result.offloaded == 0
+        assert not await _offloaded(resource_store)
+
+
+class TestBackgroundLifecycle:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_startup_sweep_is_registered_and_exclusive(
+        self, resource_store: ResourceStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reset_sweep_throttle()
+        release = asyncio.Event()
+
+        async def slow(*_a: object, **_k: object) -> None:
+            await release.wait()
+
+        monkeypatch.setattr(trailer_retention, "sweep_placed_trailers_for", slow)
+        first = schedule_trailer_sweep(resource_store, repo, _due_hot, startup=True)
+        assert first is not None and first in trailer_retention._background
+        assert schedule_trailer_sweep(resource_store, repo, _due_hot) is None  # 启动那次没跑完, 整理触发的不并行
+        release.set()
+        await first
+        # 启动那次不占节流额度
+        second = schedule_trailer_sweep(resource_store, repo, _due_hot)
+        assert second is not None
+        await second
+        reset_sweep_throttle()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_cancel_background_sweeps_stops_running_tasks(
+        self, resource_store: ResourceStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reset_sweep_throttle()
+
+        async def forever(*_a: object, **_k: object) -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(trailer_retention, "sweep_placed_trailers_for", forever)
+        task = schedule_trailer_sweep(resource_store, repo, _due_hot)
+        assert task is not None
+        await asyncio.sleep(0)
+        await cancel_background_sweeps()
+        assert task.cancelled()
+        assert not trailer_retention._background
+        reset_sweep_throttle()
 
 
 class TestRedownloadKeepsMatchingUpscale:
