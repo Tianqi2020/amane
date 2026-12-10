@@ -719,16 +719,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
             # 手动写入的字段 (含合并对话框选定的来源值) 一律记 manual 来源, 与站点来源区分; 合并带来的来源名在此被覆盖.
             marked = {str(_LOCK_COLUMN_FIELD[column]) for column in updates if column in _LOCK_COLUMN_FIELD}
             if marked:
-                updates = cast(
-                    "MetadataFields",
-                    {
-                        **updates,
-                        "field_sources": {
-                            **(updates.get("field_sources", metadata.field_sources or {})),
-                            **dict.fromkeys(marked, MANUAL_FIELD_SOURCE),
-                        },
-                    },
-                )
+                sources = {
+                    **(updates.get("field_sources", metadata.field_sources or {})),
+                    **dict.fromkeys(marked, MANUAL_FIELD_SOURCE),
+                }
+                updates = updates.copy()
+                updates["field_sources"] = sources
         # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
         if "title" in updates:
             metadata.title = updates["title"]
