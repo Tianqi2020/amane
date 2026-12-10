@@ -90,6 +90,67 @@ export const ActorFieldSchema = {
     description: '演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形.'
 } as const;
 
+export const ActorFieldReviewResponseSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        candidates: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Candidates'
+        },
+        kept_value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kept Value'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'kind',
+        'status',
+        'candidates',
+        'reason',
+        'updated_at'
+    ],
+    title: 'ActorFieldReviewResponse',
+    description: '多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做).'
+} as const;
+
 export const ActorGenderSchema = {
     type: 'string',
     enum: [
@@ -146,6 +207,94 @@ export const ActorGenderBatchResponseSchema = {
         'missing'
     ],
     title: 'ActorGenderBatchResponse'
+} as const;
+
+export const ActorIdentityRecordResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        evidence: {
+            type: 'string',
+            title: 'Evidence'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        common_films: {
+            type: 'integer',
+            title: 'Common Films'
+        },
+        listed_films: {
+            type: 'integer',
+            title: 'Listed Films'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        detail: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Detail'
+        },
+        snapshot_fetched_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshot Fetched At'
+        },
+        assessed_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Assessed At'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'evidence',
+        'status',
+        'common_films',
+        'listed_films',
+        'reason',
+        'detail',
+        'assessed_at'
+    ],
+    title: 'ActorIdentityRecordResponse',
+    description: '一个站点结果的身份核对判定与依据 (只读).'
+} as const;
+
+export const ActorIdentityResponseSchema = {
+    properties: {
+        records: {
+            items: {
+                $ref: '#/components/schemas/ActorIdentityRecordResponse'
+            },
+            type: 'array',
+            title: 'Records'
+        },
+        reviews: {
+            items: {
+                $ref: '#/components/schemas/ActorFieldReviewResponse'
+            },
+            type: 'array',
+            title: 'Reviews'
+        }
+    },
+    type: 'object',
+    required: [
+        'records',
+        'reviews'
+    ],
+    title: 'ActorIdentityResponse'
 } as const;
 
 export const ActorListResponseSchema = {
@@ -3954,6 +4103,17 @@ export const ExcludedSourceSchema = {
             type: 'boolean',
             title: 'Needs Review',
             default: false
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
         }
     },
     type: 'object',
@@ -6408,6 +6568,22 @@ export const HotSettingsSchema = {
                         'freejavbt'
                     ]
                 },
+                rescue_routes: {
+                    amateur: [],
+                    censored: [
+                        'wayback_dmm',
+                        'wayback_official',
+                        'avwiki',
+                        'sougouwiki_film',
+                        'minnano_film',
+                        'avbase'
+                    ],
+                    chinese: [],
+                    fc2: [],
+                    hentai: [],
+                    uncensored: [],
+                    western: []
+                },
                 field_priority: {},
                 field_blacklist: {},
                 field_language: {
@@ -6522,6 +6698,23 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    avwiki: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     c0930: {
                         browser_backend: [],
@@ -6965,6 +7158,23 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    minnano_film: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.16666666666666666,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     mousouzoku: {
                         browser_backend: [],
                         cookie: {},
@@ -7101,6 +7311,23 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    sougouwiki_film: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
+                    },
                     theporndb: {
                         browser_backend: [],
                         cookie: {},
@@ -7134,6 +7361,40 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    wayback_dmm: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.25,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
+                    },
+                    wayback_official: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.25,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     wikipedia: {
                         browser_backend: [],
@@ -15244,6 +15505,121 @@ export const RescrapeTargetSchema = {
     description: '滚动补刮选取的实体种类. 每个已选项各自选取 limit 条.'
 } as const;
 
+export const RescueNoteSchema = {
+    properties: {
+        kind: {
+            type: 'string',
+            enum: [
+                'single_source',
+                'actors_contradict',
+                'field_disagreement'
+            ],
+            title: 'Kind'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        },
+        values: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Values'
+        },
+        chosen: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chosen'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'field'
+    ],
+    title: 'RescueNote',
+    description: '第三段交叉验证的提示.'
+} as const;
+
+export const RescueSiteReportSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'accepted',
+                'unused',
+                'discarded',
+                'not_found',
+                'failed',
+                'skipped',
+                'timeout'
+            ],
+            title: 'Status'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fields'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'key',
+        'status'
+    ],
+    title: 'RescueSiteReport',
+    description: '第三段 (兜底来源) 里一个站这一次的结果.'
+} as const;
+
 export const RestoreItemSchema = {
     properties: {
         batch: {
@@ -16216,6 +16592,44 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Fallback Hits'
         },
+        rescue_sources: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rescue Sources'
+        },
+        rescue_accepted: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rescue Accepted'
+        },
+        rescue_report: {
+            items: {
+                $ref: '#/components/schemas/RescueSiteReport'
+            },
+            type: 'array',
+            title: 'Rescue Report'
+        },
+        rescue_fields: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Rescue Fields'
+        },
+        rescue_notes: {
+            items: {
+                $ref: '#/components/schemas/RescueNote'
+            },
+            type: 'array',
+            title: 'Rescue Notes'
+        },
         legacy_nfo: {
             anyOf: [
                 {
@@ -16426,6 +16840,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -16450,6 +16865,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -16457,8 +16873,11 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
+                        'wayback_dmm',
+                        'wayback_official',
                         'xcity'
                     ]
                 },
@@ -16472,7 +16891,7 @@ export const ScrapingConfigSchema = {
             title: 'Content Routes',
             'x-frozen-keys': true
         },
-        field_priority: {
+        rescue_routes: {
             additionalProperties: {
                 items: {
                     type: 'string',
@@ -16483,6 +16902,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -16507,6 +16927,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -16514,8 +16935,73 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
+                        'wayback_dmm',
+                        'wayback_official',
+                        'xcity'
+                    ]
+                },
+                type: 'array',
+                'x-ordered': true
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/ContentType'
+            },
+            type: 'object',
+            title: 'Rescue Routes',
+            'x-frozen-keys': true
+        },
+        field_priority: {
+            additionalProperties: {
+                items: {
+                    type: 'string',
+                    enum: [
+                        '10musume',
+                        '1pondo',
+                        'airav',
+                        'aurora',
+                        'avbase',
+                        'avsox',
+                        'avwiki',
+                        'c0930',
+                        'caribbeancom',
+                        'dahlia',
+                        'deeps',
+                        'dmm',
+                        'faleno',
+                        'fc2',
+                        'fc2club',
+                        'fc2ppvdb',
+                        'freejavbt',
+                        'getchu',
+                        'giga',
+                        'gloryquest',
+                        'h0930',
+                        'h4610',
+                        'heyzo',
+                        'iqqtv',
+                        'jav321',
+                        'javbus',
+                        'javdb',
+                        'javlibrary',
+                        'kin8',
+                        'local_nfo',
+                        'mgstage',
+                        'minnano_film',
+                        'mousouzoku',
+                        'muramura',
+                        'nagae',
+                        'official',
+                        'pacopacomama',
+                        'prestige',
+                        'r18dev',
+                        'sougouwiki_film',
+                        'theporndb',
+                        'waap',
+                        'wayback_dmm',
+                        'wayback_official',
                         'xcity'
                     ]
                 },
@@ -16540,6 +17026,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -16564,6 +17051,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -16571,8 +17059,11 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
+                        'wayback_dmm',
+                        'wayback_official',
                         'xcity'
                     ]
                 },
@@ -18257,6 +18748,7 @@ export const SiteNameSchema = {
         'aurora',
         'avbase',
         'avsox',
+        'avwiki',
         'c0930',
         'caribbeancom',
         'dahlia',
@@ -18283,6 +18775,7 @@ export const SiteNameSchema = {
         'local_nfo',
         'mgstage',
         'minnano',
+        'minnano_film',
         'mousouzoku',
         'muramura',
         'nagae',
@@ -18291,8 +18784,11 @@ export const SiteNameSchema = {
         'prestige',
         'r18dev',
         'sougouwiki',
+        'sougouwiki_film',
         'theporndb',
         'waap',
+        'wayback_dmm',
+        'wayback_official',
         'wikipedia',
         'xcity'
     ],
@@ -18468,6 +18964,15 @@ export const SourceDescriptorSchema = {
             type: 'array',
             uniqueItems: true,
             title: 'Traits',
+            default: []
+        },
+        rescue_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            uniqueItems: true,
+            title: 'Rescue Fields',
             default: []
         },
         rate_limit: {

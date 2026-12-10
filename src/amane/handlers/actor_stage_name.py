@@ -172,6 +172,13 @@ class StageNameUpdater:
     def _title_names(meta: ActorMetadata) -> list[str]:
         return list(dict.fromkeys(n.strip() for n in (meta.name, *meta.aliases, meta.current_name) if n and n.strip()))
 
+    async def entity_ids_named(self, names: Iterable[str]) -> set[int]:
+        """库里展示名或别名命中 ``names`` 里任一名字的演员实体 (选名字的规则见 ``aggregate.actor_identity.page_entity_names``)."""
+        ids: set[int] = set()
+        for name in names:
+            ids.update(a.id for a in await self._repo.find_actors_like_name(name) if a.id is not None)
+        return ids
+
     async def _page_entity_ids(self, meta: ActorMetadata) -> set[int]:
         """库里与页面那位对应的演员实体: 展示名或别名命中标题里任一艺名的."""
         ids: set[int] = set()

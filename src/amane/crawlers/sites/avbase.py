@@ -15,7 +15,9 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from amane.enums import ActorGender, SiteName
+from amane.enums import ActorGender, MetadataField, SiteName
+from amane.net.errors import FailureReason, SourceError
+from amane.plugins.models import SourceTrait
 
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -50,7 +52,13 @@ _MALE_NOTE = "男優"
 class AvbaseCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.AVBASE, base_url="https://www.avbase.net")
+        # 兜底来源 (第三段): 只补演员. 站点的标题 / 简介是聚合站的二手改写, 不拿来补主链上已有的缺口.
+        return CrawlerProfile(
+            name=SiteName.AVBASE,
+            base_url="https://www.avbase.net",
+            traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset({MetadataField.ACTORS}),
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         number = query.number.strip()
@@ -64,7 +72,8 @@ class AvbaseCrawler(Crawler):
                 url = await self._search_form(form, key)
                 if url:
                     return url
-        return None
+        # 搜不到 = 站内查无此片, 不是请求出错.
+        raise SourceError(FailureReason.NOT_FOUND, detail=number)
 
     async def _search_form(self, term: str, key: str) -> str | None:
         text = await self.client.get_html(f"{self.base_url}/works?q={quote(term)}", cookies=self.cookies)

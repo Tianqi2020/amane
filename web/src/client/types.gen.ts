@@ -68,6 +68,44 @@ export type ActorBatchResponse = {
 export type ActorField = 'gender' | 'birthday' | 'birthplace' | 'height' | 'bust' | 'waist' | 'hip' | 'cup' | 'overview' | 'tagline' | 'image_urls' | 'aliases';
 
 /**
+ * ActorFieldReviewResponse
+ *
+ * 多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做).
+ */
+export type ActorFieldReviewResponse = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Candidates
+     */
+    candidates: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Kept Value
+     */
+    kept_value?: string | number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ActorGender
  *
  * 演员性别 - 用于展示与按站裁剪刮削源.
@@ -108,6 +146,66 @@ export type ActorGenderBatchResponse = {
      * 不存在的演员 id 数
      */
     missing: number;
+};
+
+/**
+ * ActorIdentityRecordResponse
+ *
+ * 一个站点结果的身份核对判定与依据 (只读).
+ */
+export type ActorIdentityRecordResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Evidence
+     */
+    evidence: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Common Films
+     */
+    common_films: number;
+    /**
+     * Listed Films
+     */
+    listed_films: number;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Detail
+     */
+    detail: {
+        [key: string]: unknown;
+    };
+    /**
+     * Snapshot Fetched At
+     */
+    snapshot_fetched_at?: string | null;
+    /**
+     * Assessed At
+     */
+    assessed_at: string;
+};
+
+/**
+ * ActorIdentityResponse
+ */
+export type ActorIdentityResponse = {
+    /**
+     * Records
+     */
+    records: Array<ActorIdentityRecordResponse>;
+    /**
+     * Reviews
+     */
+    reviews: Array<ActorFieldReviewResponse>;
 };
 
 /**
@@ -2281,6 +2379,10 @@ export type ExcludedSource = {
      * Needs Review
      */
     needs_review?: boolean;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 /**
@@ -8172,6 +8274,64 @@ export type RescrapeSubmission = {
 export type RescrapeTarget = 'metadata' | 'actor';
 
 /**
+ * RescueNote
+ *
+ * 第三段交叉验证的提示.
+ */
+export type RescueNote = {
+    /**
+     * Kind
+     */
+    kind: 'single_source' | 'actors_contradict' | 'field_disagreement';
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Sites
+     */
+    sites?: Array<string>;
+    /**
+     * Values
+     */
+    values?: {
+        [key: string]: string | number | Array<string>;
+    };
+    /**
+     * Chosen
+     */
+    chosen?: string | null;
+};
+
+/**
+ * RescueSiteReport
+ *
+ * 第三段 (兜底来源) 里一个站这一次的结果.
+ */
+export type RescueSiteReport = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Status
+     */
+    status: 'accepted' | 'unused' | 'discarded' | 'not_found' | 'failed' | 'skipped' | 'timeout';
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Fields
+     */
+    fields?: Array<string>;
+};
+
+/**
  * RestoreItem
  */
 export type RestoreItem = {
@@ -8759,6 +8919,28 @@ export type ScrapeResult = {
      * Fallback Hits
      */
     fallback_hits?: Array<string>;
+    /**
+     * Rescue Sources
+     */
+    rescue_sources?: Array<string>;
+    /**
+     * Rescue Accepted
+     */
+    rescue_accepted?: Array<string>;
+    /**
+     * Rescue Report
+     */
+    rescue_report?: Array<RescueSiteReport>;
+    /**
+     * Rescue Fields
+     */
+    rescue_fields?: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Rescue Notes
+     */
+    rescue_notes?: Array<RescueNote>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -8880,19 +9062,25 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+    };
+    /**
+     * Rescue Routes
+     */
+    rescue_routes?: {
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Language
@@ -9861,7 +10049,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'theporndb' | 'waap' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -9963,6 +10151,10 @@ export type SourceDescriptor = {
      * Traits
      */
     traits?: Array<string>;
+    /**
+     * Rescue Fields
+     */
+    rescue_fields?: Array<string>;
     /**
      * Rate Limit
      */
@@ -15194,6 +15386,36 @@ export type UpdateActorResponses = {
 };
 
 export type UpdateActorResponse = UpdateActorResponses[keyof UpdateActorResponses];
+
+export type GetActorIdentityData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/identity';
+};
+
+export type GetActorIdentityErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetActorIdentityError = GetActorIdentityErrors[keyof GetActorIdentityErrors];
+
+export type GetActorIdentityResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActorIdentityResponse;
+};
+
+export type GetActorIdentityResponse = GetActorIdentityResponses[keyof GetActorIdentityResponses];
 
 export type SetActorLocksData = {
     body: ActorLocksRequest;
