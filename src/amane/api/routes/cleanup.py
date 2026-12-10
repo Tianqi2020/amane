@@ -261,6 +261,7 @@ async def expand_cleanup_selection(
         metas=metas,
         include_work_dir=req.include_work_dir,
         media_extensions=config.hot.watcher.media_extensions,
+        actor_genders=await repo.get_films_actor_genders(list(metas.values())),
     )
     if not outcome.inventory.entries:
         return SelectionSummaryResponse(exists=False, notices=_notices(outcome.inventory, outcome.notices))
