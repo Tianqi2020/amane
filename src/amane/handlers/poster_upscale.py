@@ -660,7 +660,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         file_info = replace(
             parse_file_info(fresh.path, has_external_subtitle=fresh.has_external_subtitle), definition=definition
         )
-        genders = await self._repo.get_actor_genders(metadata.actors)
+        genders = await self._repo.get_film_actor_genders(metadata)
         target = resolve_companion_paths(
             library,
             metadata,

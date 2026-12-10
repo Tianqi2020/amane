@@ -842,7 +842,7 @@
       },
       "male_actors": {
         "label": "Write male actors to NFO",
-        "description": "When off, the NFO lists only female and gender-unknown actors (gender comes from the actor library); turn on to write everyone"
+        "description": "When off, the NFO lists only female and gender-unknown actors; actors marked male (in the actor library, or explicitly by a site or actor profile with no female evidence) are left out; turn on to write everyone"
       },
       "series_folder_check": {
         "label": "Check series folder",

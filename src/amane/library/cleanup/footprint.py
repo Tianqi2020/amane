@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ...enums import ActorGender
 from ...organize.path_templates import resolve_companion_paths
 from ...parsing import parse_file_info
 from ...utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, path_key
@@ -146,6 +147,7 @@ def build_footprint(
     include_work_dir: bool,
     media_extensions: Collection[str] = (),
     limit: int = MAX_INVENTORY_ENTRIES,
+    actor_genders: Mapping[int, Mapping[str, ActorGender]] | None = None,
 ) -> FootprintOutcome:
     """由选中的媒体文件展开显式来源清单; 只读磁盘, 不访问数据库.
 
@@ -188,7 +190,7 @@ def build_footprint(
             return
         entries.append(entry)
 
-    rendered = [_render_products(library, item, metas) for item in items]
+    rendered = [_render_products(library, item, metas, actor_genders) for item in items]
     attribution = _Attribution(
         root=root,
         items=items,
@@ -263,10 +265,14 @@ def _entry(disk: Path) -> InventoryEntry:
 
 
 def _render_products(
-    library: Library, item: MediaFile, metas: Mapping[int, Metadata]
+    library: Library,
+    item: MediaFile,
+    metas: Mapping[int, Metadata],
+    actor_genders: Mapping[int, Mapping[str, ActorGender]] | None = None,
 ) -> tuple[list[Path], FootprintNotice | None]:
     """按路径模板反解刮削产物: 模板按视频**当前位置**渲染 (已整理的文件, 产物跟着现有视频走; 同号两部片各在各的目录).
 
+    ``actor_genders`` 是写出用性别表 (``Repository.get_films_actor_genders``), 模板的 ``{actress}`` 按它跳过男优.
     这里只给出模板说的位置; 哪些真的进清单由归属判定决定 (见模块文档).
     """
     metadata = metas.get(item.metadata_id) if item.metadata_id is not None else None
@@ -280,6 +286,7 @@ def _render_products(
             source,
             file_info=replace(parse_file_info(item.path), definition=item.definition),
             safe_dirs=None,
+            actor_genders=(actor_genders or {}).get(metadata.id or 0),
         )
     except ValueError as exc:
         return [], FootprintNotice(FootprintNoticeKind.TEMPLATE_ERROR, path=source, detail=str(exc))

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..enums import ActorGender
 from ..media.file_type import detect_media_type, is_image_mime
 from ..utils.path import path_key
 from .path_templates import resolve_companion_paths
@@ -275,6 +276,7 @@ def find_legacy_assets(
     video_extensions: Iterable[str] = (),
     known_titles: Mapping[str, frozenset[str]] | None = None,
     subtitle_extensions: Iterable[str] | None = None,
+    actor_genders: Mapping[str, ActorGender] | None = None,
 ) -> LegacyAssets:
     """同步, 调用方放进线程. ``target_*`` 是新位置的路径, 与旧文件同一路径的候选被跳过.
 
@@ -285,7 +287,9 @@ def find_legacy_assets(
     templated = None
     if source_library is not None:
         try:
-            templated = resolve_companion_paths(source_library, metadata, video, safe_dirs=None)
+            templated = resolve_companion_paths(
+                source_library, metadata, video, safe_dirs=None, actor_genders=actor_genders
+            )
         except Exception as exc:  # 模板渲染失败只丢掉模板这一路, 常见命名照常找
             logger.warning("source library templates unusable for legacy assets", error=str(exc))
 

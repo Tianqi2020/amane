@@ -187,7 +187,11 @@ async def _neighbour_products(
             if metadata is None or library is None:
                 continue
             try:
-                paths = resolve_companion_paths(library, metadata, Path(media.path), safe_dirs=None)
+                # 与整理写出同一份性别表: {actress} 渲染不同, 成品位置就对不上, 会被当成旧文件清掉.
+                genders = await lookup.repo.get_film_actor_genders(metadata)
+                paths = resolve_companion_paths(
+                    library, metadata, Path(media.path), safe_dirs=None, actor_genders=genders
+                )
             except ValueError as exc:
                 logger.warning("legacy cleanup: companion paths not resolvable", path=media.path, error=str(exc))
                 return None
@@ -253,7 +257,10 @@ async def plan_history_rows(
         nfo: Path | None = None
         if dest_library.write_nfo:
             try:
-                nfo = resolve_companion_paths(dest_library, metadata, Path(media.path), safe_dirs=None).nfo
+                genders = await repo.get_film_actor_genders(metadata)
+                nfo = resolve_companion_paths(
+                    dest_library, metadata, Path(media.path), safe_dirs=None, actor_genders=genders
+                ).nfo
             except ValueError as exc:
                 plans.append(_skipped_plan(inputs, LegacySkipReason.NFO_MISSING, str(exc)))
                 continue
