@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +14,7 @@ import structlog
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
-from ..config.token import resolve_api_token, resolve_image_token
+from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
@@ -44,6 +45,14 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
 logger = structlog.get_logger()
+
+
+def _token_log_fields(env_value: str | None, file_path: Path, token: str) -> dict[str, str]:
+    """token 的日志字段: 来源 (env / file)、文件路径、指纹; 不含原值."""
+    fingerprint = hashlib.sha256(token.encode()).hexdigest()[:8]
+    if env_value:
+        return {"source": "env", "fingerprint": fingerprint}
+    return {"source": "file", "path": str(file_path), "fingerprint": fingerprint}
 
 
 def build_safe_dirs(cold: ColdSettings, repo_watch_paths: list[str]) -> list[Path] | None:
@@ -191,10 +200,16 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     api_token = resolve_api_token(cold.token, cold.data_dir)
     # 校验关闭时资源端点免鉴权, 图片 token 无意义.
     image_token = resolve_image_token(cold.image_token, cold.data_dir) if api_token is not None else None
+    # 日志不记 token 原值 (app.log 会被归档, Q116): 只记来源、文件路径与 sha256 前 8 位指纹.
     if api_token is not None:
-        logger.info("api token auth enabled", token=api_token)
+        logger.info(
+            "api token auth enabled", **_token_log_fields(cold.token, cold.data_dir / API_TOKEN_FILE, api_token)
+        )
     if image_token is not None:
-        logger.info("image token auth enabled", token=image_token)
+        logger.info(
+            "image token auth enabled",
+            **_token_log_fields(cold.image_token, cold.data_dir / IMAGE_TOKEN_FILE, image_token),
+        )
 
     library_locks = LibraryTaskLocks()
     inventory_store = InventoryStore()
