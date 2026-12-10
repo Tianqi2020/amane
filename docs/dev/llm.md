@@ -7,7 +7,7 @@
 
 翻译经 pydantic-ai 接入上游: `llm/model.py::build_model` 按 `ApiType` (chat / response / anthropic) 构造 `Model`, 与助理、旧 NFO 冲突裁决 (`llm/adjudicator.py`, 配置 `nfo_import`) 共用同一套 provider 映射, 但三者的凭据与配置各自独立 (见 [agent.md](agent.md)). 裁决器的 `try_adjudicate*` 把请求失败返回为 None, 供手动重试区分「失败」与「没把握」; 刮削路径的 `adjudicate*` 仍把失败当作无法判断.
 
-**冲突审核尽量不转人工 (台账 Q68)**: 旧 NFO 字段冲突的处理顺序如下, 刮削与审核页「重试」走同一套 (`handlers/conflict_rules.py`、`llm/adjudicator.py`):
+**冲突审核尽量不转人工 (台账 Q68)**: `nfo_import.order_fields` 里的字段 (默认不含演员) 与发行日期不进下列流程, 由 `reconcile` 按来源顺序或日期规则直接定值 (`Verdict.RULED`), 审核页「重试」与 `readjudicate` 只处理待审行, 不会把这些字段再交给模型. 其余字段的处理顺序如下, 刮削与审核页「重试」走同一套 (`handlers/conflict_rules.py`、`llm/adjudicator.py`):
 
 - **规则 1 (先于大模型)**: 两边写法不同的演员, 在库里演员别名表里是同一人 (`Repository.actor_ids_by_name`: 展示名或唯一别名命中, 同名歧义不返回; 没有别名时按名字比对键), 归一后两边名单相同 -> 保留 NFO. 只按名字本身比对、不拆括号: 网上写成「新名（旧名）」、只靠括号里的旧名才对上的, 不在模型之前定, 交给模型.
 - **请求**: 一部片的冲突字段 (含简介) 默认合成一次请求 (身份问题照旧带在同一次). 答复为空 / 无法解析 / 含拒答 (选「无法判断」而理由开头是拒绝; 开头可带「抱歉，」; 「I cannot determine / unable to tell / 我无法判断 / 评估 / 确定」这类是正常的无法判断, 不算拒答) 时, 才拆成「简介」与「其余」两组重问; 一组失败不连累另一组. 失败组 (请求失败或答复无法解析) 的裁决带 `Ruling.failed`: 刮削路径当作无法判断, 审核页重试不动记录、计入失败; 拆开后每组都失败才整体返回 None.
