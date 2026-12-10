@@ -186,8 +186,12 @@ export function DuplicateReviews() {
         ),
       });
       if (!ok) return;
-      const year = Number.parseInt(typed.value, 10);
-      decide(item, action, Number.isFinite(year) ? year : undefined);
+      // 只接受留空或 4 位年份 (后端范围 1900-2100).
+      if (typed.value !== "" && !/^(19|20)\d{2}$|^2100$/.test(typed.value)) {
+        notifications.show({ message: t("duplicates.yearInvalid"), color: "red" });
+        return;
+      }
+      decide(item, action, typed.value === "" ? undefined : Number.parseInt(typed.value, 10));
       return;
     }
     const ok = await confirm({
