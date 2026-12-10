@@ -705,7 +705,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
         else:
             metadata.locked_fields = _merge_auto_locks(updates, locked)
-        if mode is WriteMode.MANUAL and "field_sources" not in updates:
+        if mode is WriteMode.MANUAL:
+            # 手动写入的字段 (含合并对话框选定的来源值) 一律记 manual 来源, 与站点来源区分; 合并带来的来源名在此被覆盖.
             marked = {str(_LOCK_COLUMN_FIELD[column]) for column in updates if column in _LOCK_COLUMN_FIELD}
             if marked:
                 updates = cast(
@@ -713,7 +714,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     {
                         **updates,
                         "field_sources": {
-                            **(metadata.field_sources or {}),
+                            **(updates.get("field_sources", metadata.field_sources or {})),
                             **dict.fromkeys(marked, MANUAL_FIELD_SOURCE),
                         },
                     },
