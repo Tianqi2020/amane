@@ -20,6 +20,7 @@ from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
+from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
@@ -281,6 +282,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     worker.start()
+    # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
+    try:
+        await sweep_unscraped_actors(repo, hot)
+    except Exception:
+        logger.warning("unscraped actor sweep failed", exc_info=True)
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
