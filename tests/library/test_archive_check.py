@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -41,8 +42,9 @@ def test_check_archive_states(tmp_path: Path) -> None:
     present.write_bytes(b"x")
 
     assert check_archive(str(present), str(root)).state is ArchiveState.PRESENT
-    # 不同大小写 / 斜杠 / 末尾分隔符的写法仍认作在根下: 缺失
-    shape = str(root).swapcase().replace(BS, "/") + "/"
+    # 不同斜杠 / 末尾分隔符 (Windows 上再加不同大小写) 的写法仍认作在根下: 缺失.
+    # Linux 文件系统分大小写, 换了大小写的根目录本身不存在, 只能判不可达, 所以只在 Windows 上换大小写.
+    shape = (str(root).swapcase() if sys.platform == "win32" else str(root)).replace(BS, "/") + "/"
     assert check_archive(str(root / "gone.rar"), shape).state is ArchiveState.MISSING
     # 路径不在当前根下: 旧位置
     other = tmp_path / "Other"
