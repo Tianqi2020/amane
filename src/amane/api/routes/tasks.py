@@ -9,13 +9,14 @@ from pydantic import BaseModel, TypeAdapter
 from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summarize_unfinished
 from ...db import MediaFile, Repository
 from ...db.models import SortOrder, Task, TaskGroupKind, TaskSortField, TaskStatus, TaskType
-from ...handlers import ActorScrapePayload, RefreshPayload, ScrapePayload
+from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind
 from ...observability import TaskLogPage, build_record_zip, read_task_log
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     ActorScrapeSubmission,
+    LegacyCleanupSubmission,
     RetranslateRequest,
     RetranslateResponse,
     ScrapeSubmission,
@@ -49,7 +50,13 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 _METADATA_TASK_TYPES = (TaskType.DISCARD, TaskType.DISCARD_RESTORE)
 
 # 标题取库名的任务类型: payload 带 `library_id` 的库内任务.
-_LIBRARY_TASK_TYPES = (TaskType.REFRESH, TaskType.ORGANIZE, TaskType.SCAN_INVALID, TaskType.DELETE)
+_LIBRARY_TASK_TYPES = (
+    TaskType.REFRESH,
+    TaskType.ORGANIZE,
+    TaskType.SCAN_INVALID,
+    TaskType.DELETE,
+    TaskType.LEGACY_CLEANUP,
+)
 
 
 async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | None]:
@@ -236,7 +243,9 @@ async def get_task_children(
 
 
 @router.post("", status_code=202)
-async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) -> TaskResponse:
+async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, config: ConfigDep) -> TaskResponse:
+    if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
+        raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
     if task_type is TaskType.SCRAPE:
         # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建. 单部手动刮削归「零散任务」组.
@@ -421,6 +430,8 @@ async def _resolve_batch_submission(
     known_actors: set[int],
 ) -> tuple[TaskType, BaseModel] | None:
     """解析单条提交; 目标实体不存在返回 None (计入 missing), 参数级错误照常抛出."""
+    if isinstance(submission, LegacyCleanupSubmission):
+        raise HTTPException(status_code=422, detail="清除旧文件需要先预览再确认, 不支持批量提交")
     if isinstance(submission, ScrapeSubmission):
         media = files_by_id.get(submission.media_id) if submission.media_id is not None else None
         payload = submission.build_payload(media)

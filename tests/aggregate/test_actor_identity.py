@@ -387,7 +387,9 @@ class TestTsubomiMismatchedPage:
 
     def _held_status(self, page: ActorMetadata, other: dict[str, ActorMetadata]):
         results = {"minnano": page, **other}
-        return resolve_site_results(results, LIBRARY, display_name="つぼみ", order=["minnano", "avbase", "wikipedia"])
+        return resolve_site_results(
+            results, LIBRARY, display_name="つぼみ", order=["minnano", "avbase", "wikipedia", "javdb"]
+        )
 
     def test_three_sizes_alone_do_not_hold(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], bust=95, waist=70, hip=99)
@@ -409,6 +411,33 @@ class TestTsubomiMismatchedPage:
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], birthday="1987-12-25", height=150)
         other = {"avbase": ActorMetadata(name="つぼみ", birthday="1987-12-25", height=160)}
         assert self._held_status(page, other).status["minnano"] is SiteStatus.ACCEPTED
+
+    def test_two_isolated_pages_do_not_vouch_for_each_other(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], birthday="1993-11-11", height=150)
+        other = {"javdb": ActorMetadata(name="花咲いろは", aliases=["つぼみ"], birthday="1993-11-11", height=150)}
+        good = {"wikipedia": ActorMetadata(name="つぼみ", birthday="1987-12-25", height=160)}
+        res = self._held_status(page, {**other, **good})
+        assert res.status["minnano"] is SiteStatus.HELD
+        assert res.status["javdb"] is SiteStatus.HELD
+
+    def test_same_birthday_does_not_skip_the_works_check(self):
+        page = ActorMetadata(
+            name="真希瀬るな",
+            aliases=["つぼみ"],
+            birthday="1987-12-25",
+            height=150,
+            film_titles=["別の作品"],
+            films_complete=True,
+        )
+        other = {"avbase": ActorMetadata(name="つぼみ", birthday="1987-12-25", height=160)}
+        assert self._held_status(page, other).status["minnano"] is SiteStatus.HELD
+
+    def test_same_birthday_as_trusted_source_is_adopted_and_recorded(self):
+        page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], birthday="1987-12-25", height=150)
+        other = {"avbase": ActorMetadata(name="つぼみ", birthday="1987-12-25", height=160)}
+        res = self._held_status(page, other)
+        assert res.status["minnano"] is SiteStatus.ACCEPTED
+        assert "avbase" in res.alias_only_reasons["minnano"]
 
     def test_alias_only_page_with_works_and_zero_overlap_is_held(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], film_titles=["別の作品"], films_complete=True)
