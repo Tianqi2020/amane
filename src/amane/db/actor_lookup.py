@@ -6,12 +6,46 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from sqlalchemy import event
+from sqlalchemy.orm import Mapper, Session, SessionTransaction, object_session
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+
+#: 写会话 ``info`` 里记录本事务新建的演员 id (``set[int]``) 的键.
+#: 记录挂在 Actor 的 ORM ``after_insert`` 事件上, 不依赖调用方走哪个函数: ``resolve_actor_by_name``、批量 get-or-create
+#: (``_ensure_named_entities``)、合并撤销重建 (``_restore_source_actors``) 等只要插入了 Actor 行就会记上.
+#: ``Repository._write_session`` 的提交前钩子取走它, 在同一事务里为新演员入队 ACTOR_SCRAPE (回滚时一起撤销).
+CREATED_ACTORS_KEY = "created_actor_ids"
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _forget_created_actors(session: Session, previous_transaction: SessionTransaction) -> None:
+    """整个事务回滚后, 本事务里记下的新演员 id 作废 (行已不在, 不能入队); SAVEPOINT 的回滚不清, 外层事务仍有效."""
+    if not previous_transaction.nested:
+        session.info.pop(CREATED_ACTORS_KEY, None)
+
+
+@event.listens_for(Session, "after_rollback")
+def _forget_created_actors_on_db_rollback(session: Session) -> None:
+    """真正的数据库回滚之后同样作废 (与 ``after_soft_rollback`` 互为保险)."""
+    session.info.pop(CREATED_ACTORS_KEY, None)
+
+
+@event.listens_for(Actor, "after_insert")
+def _record_created_actor(_mapper: Mapper[Actor], _connection: Connection, target: Actor) -> None:
+    session = object_session(target)
+    if session is not None and target.id is not None:
+        session.info.setdefault(CREATED_ACTORS_KEY, set()).add(target.id)
 
 
 async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
@@ -25,8 +59,21 @@ async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
 
 
 async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[str]:
-    """展示名在前, 随后别名行按 position."""
-    return [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    """展示名在前, 随后别名行按 position, 最后是这些名字的日文异体字写法 (``竹內`` -> ``竹内``, 全演员合计不超过 ``MAX_VARIANTS_PER_ACTOR`` 个).
+
+    异体字写法只用来查站点, 不写回演员名, 也不进别名; 排在所有真名之后, 站点先试真名再试变体.
+    """
+    names = [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    seen = set(names)
+    variants: list[str] = []
+    # 名额先给所有名字的「异体字 -> 标准字」, 再给标准字 -> 旧字体: 前者命中率高, 不被前面名字的旧字体挤掉.
+    for pick in (standard_variants, old_form_variants):
+        for name in names:
+            for variant in pick(name):
+                if variant not in seen and len(variants) < MAX_VARIANTS_PER_ACTOR:
+                    seen.add(variant)
+                    variants.append(variant)
+    return [*names, *variants]
 
 
 async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: bool = False) -> Actor | None:

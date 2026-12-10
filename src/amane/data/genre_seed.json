@@ -2405,7 +2405,7 @@
   "code": "ne",
   "keep_name": null,
   "confidence": 0.9,
-  "reason": "DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 16218 部); 开发版有片商官网的 62 部里 61 部官网标レイプ"
+  "reason": "DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 16218 部); 开发版带 Reluctant 又有片商官网标签的 63 部里 62 部官网标レイプ或強姦, 例外 ATID-231 官网只标凌辱、javlibrary 与 javbus 都标強姦"
  },
  {
   "alias": "エマニエル",
