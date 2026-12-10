@@ -99,7 +99,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |------|---------|------|
 | `MediaFile` 删除 | 不级联 Metadata | Metadata 是一等公民; 文件索引消失不影响元数据条目 |
 | `Metadata` 删除 | **nullify** `MediaFile.metadata_id`, 状态回 `PENDING` | 应用层级联 (`delete_metadata`); 文件本身保留, 可再刮削 |
-| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
+| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance` 与 `unmask_records` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
 | `Metadata` 合并 | 来源的 `MediaFile` / `Comment` / `MetadataUserTag` 改挂 target 并去重, 分类投影与来源条目删除 | `merge_metadata_entries`; target 字段与锁定不变, `raw` 只补目标缺失的站点 (来源之间按传入顺序), 不重新聚合; 请求的 `rescrape` 在合并提交后对目标番号入队 SCRAPE (复用 raw 缓存), 由聚合按当前优先级重建字段与站点级字典 |
 | 弃置 | `Metadata.discarded_at` (带索引) 与 `discard` (JSON, 形状见 `db/discard.py::DiscardRecord`: 原因、评价、每个视频的压缩包与成员) 一并写入, 同一事务删除已移走视频的 `MediaFile` 行 | 元数据与图片保留; 清除状态即还原. 已弃置条目不能合并 (`merge_metadata_entries` 抛 `ValueError`). 见 [task-system.md](task-system.md) 弃置 |
 | `Library` 删除 | **级联删除** `MediaFile` | 应用层级联 (`delete_library` 先 flush 删子表再删库, 无 ORM relationship). 仅删 DB 索引, 不动磁盘文件; 路由层同时 `remove_library` 停止监控 |
@@ -148,7 +148,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
 
-- **步骤**: `aggregate` (查站与字段汇总)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有最近一次实际执行的步骤才有条目: 刮削对本次没跑的 `translate` / `legacy_nfo` / `images` (含图片物化失败) 删掉旧条目 (`record_provenance` 的 `drop`), 因为旧记录对应的结果已不在库里; `nfo_write` 归整理, 刮削不动它.
+- **步骤**: `aggregate` (查站与字段汇总, 含打码还原)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有最近一次实际执行的步骤才有条目: 刮削对本次没跑的 `translate` / `legacy_nfo` / `images` (含图片物化失败) 删掉旧条目 (`record_provenance` 的 `drop`), 因为旧记录对应的结果已不在库里; `nfo_write` 归整理, 刮削不动它.
 - **指纹**: 先对整份热配置脱敏 (`redact_hot`), 再按步骤读取设置值并展平为「叶子路径 -> 值」, 对键排序的规范 JSON 截取 sha256 的前 12 位. 指纹与保存的值同口径, 轮换凭据不改变指纹, 凭据从无到有会改变.
 - **持久化**: `stages` 为 `步骤 -> {fingerprint, at, task_id, code_version}`, `values` 为 `步骤 -> 展平的设置值 (脱敏)`; 行级的 `code_version` / `task_id` / `updated_at` 采用最近一次写入的值. 查询过期影片时用 `values` 与当前值逐键比较得到改动的设置路径 (`changed_keys`).
 - **写入点**: 只经 `handlers/_common.py::record_provenance` / `record_provenance_by_stage`, 采用**任务实际用的那份配置**: 刮削每步各记自己取到的那份 (聚合与旧 NFO 是处理器构造时那一代的, 翻译与图片是各自开始时的), 整理按文件取的那份; 没注入 `HotSource` 的处理器记构造时那份. 取的时机见 [task-system.md](task-system.md) 「任务中途取设置」. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.

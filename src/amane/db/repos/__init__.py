@@ -30,6 +30,7 @@ from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRep
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
+from .unmask import UnmaskRepoMixin
 
 __all__ = [
     "DEDUP_KINDS",
@@ -74,5 +75,6 @@ __all__ = [
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",
     "TasksRepoMixin",
+    "UnmaskRepoMixin",
     "UnresolvedSeries",
 ]
