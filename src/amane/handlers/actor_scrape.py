@@ -336,7 +336,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.UNVERIFIED,
                 candidates={},
                 kept_value=None,
-                reason="身份只靠页面别名, 未核实: 页面主名不是这个演员, 没有作品证据",
+                reason=resolution.alias_only_reasons.get(site)
+                or "身份只靠页面别名, 未核实: 页面主名不是这个演员, 没有作品证据",
             )
             for site in sorted(resolution.alias_only_sites)
         )

@@ -276,7 +276,7 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
                 f"站点结果:{site}",
                 snapshots[site].name or "",
                 site,
-                "待审: 身份只靠别名, 未核实",
+                "待审: " + (resolution.alias_only_reasons.get(site) or "身份只靠别名") + ", 未核实",
                 "重刮拿到作品后核对",
             ]
         )
