@@ -1272,6 +1272,12 @@ class TestParseRetryAfter:
             ("soon", None),
             ("Thu, 01 Jan 1970 00:01:40 GMT", 60.0),
             ("Thu, 01 Jan 1970 00:00:10 GMT", None),
+            ("Thu, 01 Jan 1970 00:01:40 -0000", 60.0),  # 无时区写法: 按 UTC, 不抛 OSError
+            ("Thu, 01 Jan 1970 00:01:40 +0000", 60.0),
+            ("Fri, 31 Dec 9999 23:59:59 GMT", 253402300799.0 - 40.0),
+            ("inf", None),
+            ("nan", None),
+            ("Mon, 99 Foo 2020 99:99:99 GMT", None),
         ],
     )
     def test_parse(self, value: str | None, expected: float | None):

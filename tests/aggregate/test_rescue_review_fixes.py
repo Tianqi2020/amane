@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,6 +13,7 @@ from amane.aggregate.rescue import evidence_raw
 from amane.crawlers import archive
 from amane.crawlers.archive import ArchiveGate
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
+from amane.crawlers.queue_clock import QueueClock
 from amane.db.facet_rules import RuleEntry
 from amane.db.models import FacetRuleAction
 from amane.enums import ActorGender, MetadataField
@@ -300,7 +302,7 @@ class TestGateQueueNotCounted:
                     await asyncio.sleep(hold)
                     return film
 
-                return await gate.run(0.0, work)
+                return await gate.run(0.0, work, queue_limit=archive.GATE_QUEUE_LIMIT)
 
         return Gated()
 
@@ -346,3 +348,32 @@ class TestGateQueueNotCounted:
         assert by_site[WB]["status"] == "accepted"
         assert by_site[WBO]["status"] == "timeout" and by_site[WBO]["reason"] == "queue_timeout"
         assert by_site[WBO]["queue_seconds"] >= 0.14
+
+
+class TestGateReasons:
+    def test_queue_timeout_label_requires_matching_final_failure(self) -> None:
+        clock = QueueClock()
+        clock.abort = "queue_timeout"
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) == "queue_timeout"
+        # 门放弃过, 但最终失败是别的原因 (后来的请求撞上别的错误): 不标排队超时.
+        assert engine._gate_abort_reason(clock, FailureReason.NETWORK) is None
+        assert engine._gate_abort_reason(clock, None) is None
+        clock.abort = "cooldown"
+        assert engine._gate_abort_reason(clock, FailureReason.RATE_LIMITED) == "cooldown"
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) is None
+        clock.abort = None
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) is None
+
+    @pytest.mark.asyncio
+    async def test_cooldown_is_reported(self) -> None:
+        gate = ArchiveGate()
+        gate.cool_down(60)
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+
+        class Cooled:
+            async def fetch(self, query, options=None):
+                return await gate.run(0.0, AsyncMock())
+
+        result = await _run({**main, WB: Cooled()}, [WB])
+        (report,) = result.rescue_report
+        assert report["status"] == "failed" and report["reason"] == "cooldown"

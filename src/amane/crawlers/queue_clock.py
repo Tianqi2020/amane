@@ -22,8 +22,9 @@ class QueueClock:
     def __init__(self) -> None:
         self._total = 0.0
         self._since: float | None = None
-        self.timed_out = False
-        """排队超过上限被门放弃过 (取回因此以超时失败)."""
+        self.abort: str | None = None
+        """门放弃这个任务最近一次请求的原因 (``queue_timeout`` 排队超限 / ``cooldown`` 门在限速冷却); 之后有请求在门里成功就清掉,
+        所以只有最终失败确实出在门上时才留着."""
 
     def begin(self, now: float | None = None) -> None:
         self._since = time.monotonic() if now is None else now
@@ -32,6 +33,10 @@ class QueueClock:
         if self._since is not None:
             self._total += (time.monotonic() if now is None else now) - self._since
             self._since = None
+
+    @property
+    def queueing(self) -> bool:
+        return self._since is not None
 
     def waited(self, now: float | None = None) -> float:
         """累计排队秒数 (含正在进行的一次)."""

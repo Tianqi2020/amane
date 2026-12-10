@@ -39,7 +39,14 @@ RATE_LIMIT_DEFAULT_WAIT = 30.0
 RATE_LIMIT_MAX_WAIT = 60.0
 """门内为 429 最长等多久 (秒): ``Retry-After`` 再大也封顶, 不让一个站把门占死."""
 GATE_QUEUE_LIMIT = 600.0
-"""在门前排队的上限 (秒): 超过就放弃这次请求 (``SourceError(TIMEOUT, detail="queue_timeout")``), 不无限排下去."""
+"""存档请求在门前排一次队的上限 (秒): 超过就放弃这次请求 (``SourceError(TIMEOUT, detail="queue_timeout")``), 不无限排下去.
+只管存档请求 (``_gated``); ``host_gate.paced`` 的门不设上限."""
+QUEUE_TOTAL_LIMIT = 900.0
+"""一个取回任务 (一个兜底站一部片) 累计排队的上限 (秒), 多次进门叠加也不能超过."""
+COOLDOWN_DEFAULT = 60.0
+"""二次 429 且没带 ``Retry-After`` 时, 门冷却多久 (秒)."""
+COOLDOWN_MAX = 3600.0
+"""``Retry-After`` 再大, 冷却也封顶 (秒), 免得常驻进程里门被冷却成一天."""
 
 _sleep = asyncio.sleep
 """等待用的睡眠 (测试里换成假时钟)."""
@@ -84,11 +91,26 @@ def attach_snapshot(meta: MediaMetadata, snapshot: Snapshot) -> MediaMetadata:
 
 
 class ArchiveGate:
-    """串行化存档请求并保证相邻请求至少隔 ``interval`` 秒."""
+    """串行化存档请求并保证相邻请求至少隔 ``interval`` 秒.
+
+    默认排队不设上限 (``host_gate.paced`` 的各个主机门沿用); 存档请求 (``_gated``) 传 ``queue_limit``.
+    门还有一个限速冷却 (``cool_down``): 冷却期内新来的和排队中的请求都不再发出, 直接以 ``rate_limited`` 失败."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._last = 0.0
+        self._cooldown_until = 0.0
+
+    def cool_down(self, seconds: float) -> None:
+        """冷却 ``seconds`` 秒 (已在冷却时取更晚的截止)."""
+        self._cooldown_until = max(self._cooldown_until, time.monotonic() + seconds)
+
+    def _check_cooldown(self) -> None:
+        if time.monotonic() < self._cooldown_until:
+            clock = current_queue_clock()
+            if clock is not None:
+                clock.abort = "cooldown"
+            raise SourceError(FailureReason.RATE_LIMITED, detail="cooldown")
 
     async def run[T](
         self,
@@ -97,21 +119,28 @@ class ArchiveGate:
         *,
         queue_limit: float | None = None,
     ) -> T:
-        """在门里执行 ``call``. 等锁的时间记进当前上下文的 ``QueueClock`` (若有); 排队超过 ``queue_limit`` 秒
-        (默认 ``GATE_QUEUE_LIMIT``) 放弃, 抛 ``SourceError(TIMEOUT, detail="queue_timeout")``, ``call`` 一次也没执行."""
-        await self._acquire(GATE_QUEUE_LIMIT if queue_limit is None else queue_limit)
+        """在门里执行 ``call``. 等锁的时间记进当前上下文的 ``QueueClock`` (若有); ``queue_limit`` (秒, ``None`` = 不限) 内
+        没等到就放弃, 抛 ``SourceError(TIMEOUT, detail="queue_timeout")``; 冷却中抛 ``SourceError(RATE_LIMITED, detail="cooldown")``.
+        两种放弃 ``call`` 都一次也没执行."""
+        self._check_cooldown()
+        await self._acquire(queue_limit)
         try:
+            self._check_cooldown()  # 排队期间别人撞上了限速
             wait = self._last + interval - time.monotonic()
             if wait > 0:
                 await _sleep(wait)
             try:
-                return await call()
+                result = await call()
             finally:
                 self._last = time.monotonic()
+            clock = current_queue_clock()
+            if clock is not None:
+                clock.abort = None
+            return result
         finally:
             self._lock.release()
 
-    async def _acquire(self, limit: float) -> None:
+    async def _acquire(self, limit: float | None) -> None:
         clock = current_queue_clock()
         if clock is not None:
             clock.begin()
@@ -120,7 +149,7 @@ class ArchiveGate:
                 await self._lock.acquire()
         except TimeoutError:
             if clock is not None:
-                clock.timed_out = True
+                clock.abort = "queue_timeout"
             raise SourceError(FailureReason.TIMEOUT, detail="queue_timeout") from None
         finally:
             if clock is not None:
@@ -147,7 +176,11 @@ def rate_limit_wait(retry_after: float | None) -> float:
 
 async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]]) -> T:
     """在存档门里发请求. 429 不交给 ``WebClient`` 的通用重试: 持门按 ``Retry-After`` 等待后重试一次 (别的存档请求不能插队),
-    仍 429 就按 ``rate_limited`` 失败. 其余错误 (含 5xx 的通用重试) 不受影响, 只对存档请求生效."""
+    仍 429 就按 ``rate_limited`` 失败. 其余错误 (含 5xx 的通用重试) 不受影响, 只对存档请求生效.
+
+    熔断: ``Retry-After`` 超过 ``RATE_LIMIT_MAX_WAIT`` (等不起) 或重试后仍 429 时, 给门记冷却 (取 ``Retry-After``, 没有就
+    ``COOLDOWN_DEFAULT``, 封顶 ``COOLDOWN_MAX``); 冷却期内排队中的和新来的存档请求都直接以 ``rate_limited`` (``cooldown``) 失败, 不再发出."""
+    gate = _gate_for(client)
 
     async def attempt() -> T:
         try:
@@ -155,10 +188,24 @@ async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]]) -> 
         except RequestError as exc:
             if exc.http_status != 429:
                 raise
-            await _sleep(rate_limit_wait(exc.failure.retry_after if exc.failure else None))
-            return await request()
+            retry_after = exc.failure.retry_after if exc.failure else None
+            if retry_after is not None and retry_after > RATE_LIMIT_MAX_WAIT:
+                gate.cool_down(min(retry_after, COOLDOWN_MAX))
+                raise
+            await _sleep(rate_limit_wait(retry_after))
+            try:
+                return await request()
+            except RequestError as again:
+                if again.http_status == 429:
+                    second = again.failure.retry_after if again.failure else None
+                    gate.cool_down(min(second if second is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
+                raise
 
-    return await _gate_for(client).run(ARCHIVE_MIN_INTERVAL, attempt)
+    limit = GATE_QUEUE_LIMIT
+    clock = current_queue_clock()
+    if clock is not None:
+        limit = min(limit, max(0.0, QUEUE_TOTAL_LIMIT - clock.waited()))
+    return await gate.run(ARCHIVE_MIN_INTERVAL, attempt, queue_limit=limit)
 
 
 _FAIL_FAST_429 = frozenset({429})
