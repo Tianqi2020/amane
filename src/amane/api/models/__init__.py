@@ -6,6 +6,7 @@ from .actors import (
     ActorGenderBatchResponse,
     ActorListResponse,
     ActorLocksRequest,
+    ActorOverviewTranslationResponse,
     ActorResponse,
     ActorScrapeRequest,
     ActorUpdateRequest,
@@ -144,6 +145,7 @@ from .task_groups import (
     TaskOverviewResponse,
 )
 from .tasks import (
+    ActorOverviewTranslateSubmission,
     ActorPushSubmission,
     ActorScrapeSubmission,
     CleanupSubmission,
@@ -202,6 +204,8 @@ __all__ = [
     "ActorGenderBatchResponse",
     "ActorListResponse",
     "ActorLocksRequest",
+    "ActorOverviewTranslateSubmission",
+    "ActorOverviewTranslationResponse",
     "ActorPushSubmission",
     "ActorResponse",
     "ActorScrapeRequest",

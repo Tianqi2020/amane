@@ -22,3 +22,14 @@ class TranslationOutputs(Protocol):
     """可答「这段文本是不是翻译缓存里的某条译文」的翻译器 (带缓存的实现)."""
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool: ...
+
+
+@runtime_checkable
+class OverviewTranslator(Protocol):
+    """能翻译演员简介的翻译器 (``LLMTranslator``); 与影片字段共用同一个实例的并发上限与缓存."""
+
+    def overview_prompt_digest(self, target: Language) -> str: ...
+
+    async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+        """失败返回 ``None`` (调用方保留原文); 调用方先判过原文确实需要翻译."""
+        ...

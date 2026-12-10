@@ -20,6 +20,7 @@ from ..crawlers.r18dev import R18Database
 from ..db.models import TaskType
 from ..enums import MetadataField, SiteName
 from ..handlers import (
+    ActorOverviewTranslateHandler,
     ActorPushHandler,
     ActorScrapeHandler,
     CleanupHandler,
@@ -825,6 +826,7 @@ def build_handlers(
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(repo, factory, resource_store, hot, web_client),
         TaskType.ACTOR_PUSH: ActorPushHandler(repo, resource_store, hot),
+        TaskType.ACTOR_OVERVIEW_TRANSLATE: ActorOverviewTranslateHandler(repo, hot, translator, hot_source=hot_source),
         TaskType.ORGANIZE: OrganizeHandler(
             repo,
             hot,
