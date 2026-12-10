@@ -949,6 +949,28 @@ class NfoFieldReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class UnmaskRecord(SQLModel, table=True):
+    """影片一个文本字段的打码 (和谐) 还原记录: 每处的判定、依据与待审项. 每部每字段一行, 重刮时整行替换.
+
+    形状见 ``aggregate/unmask.py::FieldUnmask``; ``original`` / ``restored`` 是日文原文还原前后 (简介入库的是译文).
+    """
+
+    __tablename__ = "unmask_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_unmask_records_metadata_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    field: MetadataField
+    original: str
+    restored: str
+    spans: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    pending: int = Field(default=0, index=True)
+    """待审处数."""
+    lexicon_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """判定时用的词表版本 (词表文件摘要); 词表改了据此找出按旧词表算的记录重算."""
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class SeriesFolderReviewStatus(StrEnum):
     PENDING = "pending"
     RESOLVED = "resolved"

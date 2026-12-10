@@ -19,6 +19,7 @@ from amane.observability.models import (
     SECRETS_HOT_FILENAME,
     CaptureReason,
     SiteOutcomeKind,
+    SiteOutcomeRecord,
 )
 from amane.observability.recorder import Recorder, _LogOnly, task_dir_for
 
@@ -373,3 +374,26 @@ def test_capture_sniffs_when_content_type_missing(tmp_path: Path, task: Task):
     stored = _stored_kinds(task_dir_for(tmp_path, 42))
     assert stored["https://e.com/t"][0] is True
     assert stored["https://e.com/u"][0] is False
+
+
+def test_note_fallback_route_marks_existing_outcome_only(tmp_path: Path, task: Task):
+    rec = Recorder.begin(tmp_path, task, HotSettings())
+    try:
+        rec.record_site_outcome(site="giga", outcome=SiteOutcomeKind.OK)
+        rec.note_fallback_route("giga")
+        rec.note_fallback_route("never-ran")  # 没有结果记录的站不凭空造一条
+        assert rec.summary.outcomes["giga"].fallback_route is True
+        assert "never-ran" not in rec.summary.outcomes
+    finally:
+        rec.close()
+
+
+def test_site_outcome_record_reads_old_payload_without_new_fields():
+    from amane.handlers.models import ScrapeResult
+
+    old = {"site": "dmm", "outcome": "ok"}
+    assert SiteOutcomeRecord.model_validate(old).fallback_route is False
+    result = ScrapeResult.model_validate(
+        {"type": "scrape", "metadata_id": 1, "field_sources": {}, "failed_sites": [], "outcomes": [old]}
+    )
+    assert (result.skipped_by_prefix, result.fallback_sites, result.fallback_hits) == ([], [], [])
