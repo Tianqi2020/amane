@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select
 from sqlmodel import col
 
+from ..aggregate.stale import current_sources
 from ..enums import CompletenessItem
 from .models import Metadata
 
@@ -122,8 +123,10 @@ def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
     spec = _SPECS[item]
     snapshots = func.json_each(col(Metadata.raw)).table_valued("value")
     any_key = or_(*(_raw_value_present(snapshots.c.value, spec.kind, key) for key in spec.raw_keys))
-    has_snapshot = exists(select(1).select_from(func.json_each(col(Metadata.raw)).table_valued("value")))
-    return and_(has_snapshot, not_(exists(select(1).select_from(snapshots).where(any_key))))
+    # 带 _stale 的旧快照 (本次没取到、沿用的) 不算「来源」: 见 aggregate/stale.py::current_sources.
+    live = func.json_extract(snapshots.c.value, "$._stale").is_(None)
+    has_snapshot = exists(select(1).select_from(snapshots).where(live))
+    return and_(has_snapshot, not_(exists(select(1).select_from(snapshots).where(live, any_key))))
 
 
 def missing_condition(
@@ -193,7 +196,7 @@ def _entry_missing(meta: Metadata, item: CompletenessItem) -> bool:
 
 def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
     spec = _SPECS[item]
-    snapshots = [snapshot for snapshot in raw.values() if isinstance(snapshot, Mapping)]
+    snapshots = [snapshot for snapshot in current_sources(raw).values() if isinstance(snapshot, Mapping)]
     if not snapshots:
         return False
     return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)

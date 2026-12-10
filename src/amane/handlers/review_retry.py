@@ -41,6 +41,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.stale import current_sources
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     IdentityReview,
@@ -217,6 +218,7 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
 
 async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_duration: float | None) -> bool:
     """条目的站点快照里, 是否有至少 ``CONSISTENT_MIN_SITES`` 个站点与旧 NFO 快照一致且另有不一致的站点."""
+    raw = current_sources(raw)  # 带 _stale 的旧快照不计票
     nfo = raw.get(NFO_SOURCE)
     if not isinstance(nfo, dict):
         return False
@@ -520,7 +522,9 @@ class ReviewRetryService:
             return items(reviews, NfoRetryOutcome.SKIPPED)
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
         # 兜底站没被采用的字段不当证据 (借性别也一样).
-        raw: Mapping[str, Any] = evidence_raw(meta.raw or {}, meta.field_sources or {}, final_actors=meta.actors or [])
+        raw: Mapping[str, Any] = evidence_raw(
+            current_sources(meta.raw), meta.field_sources or {}, final_actors=meta.actors or []
+        )
         # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
         order = self._get_order_rule(meta.content_type)
         if order is not None:

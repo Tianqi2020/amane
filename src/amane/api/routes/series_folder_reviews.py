@@ -7,6 +7,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from ...aggregate.stale import current_sources
 from ...db.models import (
     MediaFile,
     Metadata,
@@ -47,7 +48,7 @@ def _sources(raw: dict[str, dict[str, Any]]) -> dict[str, SourceSeriesInfo]:
             publisher=_text(data.get("publisher")),
             title=_text(data.get("title")),
         )
-        for site, data in raw.items()
+        for site, data in current_sources(raw).items()
     }
 
 
