@@ -35,6 +35,7 @@ class Repository(
     repos.MediaRepoMixin,
     repos.MetadataRepoMixin,
     repos.NfoReviewsRepoMixin,
+    repos.OrganizeHistoryRepoMixin,
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
     repos.ProvenanceRepoMixin,

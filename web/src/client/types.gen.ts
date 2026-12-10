@@ -3755,6 +3755,7 @@ export type HotSettings = {
     logging?: LoggingConfig;
     test_mode?: TestModeConfig;
     discard?: DiscardConfig;
+    legacy_cleanup?: LegacyCleanupConfig;
     /**
      * Plugins
      */
@@ -4205,6 +4206,286 @@ export type LlmConfig = {
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
 
 /**
+ * LegacyCleanupConfig
+ *
+ * 清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+ *
+ * 默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+ * (可还原), 旧 NFO 另在数据目录留一份底.
+ */
+export type LegacyCleanupConfig = {
+    /**
+     * Enabled
+     *
+     * 允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 清除只把文件挪进源库的回收目录, 可以还原
+     */
+    enabled?: boolean;
+    /**
+     * After Organize
+     *
+     * 整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理
+     */
+    after_organize?: boolean;
+    /**
+     * Remove Empty Dirs
+     *
+     * 清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删
+     */
+    remove_empty_dirs?: boolean;
+};
+
+/**
+ * LegacyCleanupFileResponse
+ */
+export type LegacyCleanupFileResponse = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Name
+     */
+    name: string;
+    kind: LegacyKind;
+    /**
+     * Size
+     */
+    size: number;
+};
+
+/**
+ * LegacyCleanupFilmResponse
+ */
+export type LegacyCleanupFilmResponse = {
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Source Dir
+     */
+    source_dir: string;
+    /**
+     * Files
+     */
+    files: Array<LegacyCleanupFileResponse>;
+    /**
+     * Skips
+     */
+    skips: Array<LegacyCleanupSkipResponse>;
+    /**
+     * Total Size
+     */
+    total_size: number;
+    film_skip?: LegacySkipReason | null;
+    /**
+     * Film Skip Detail
+     */
+    film_skip_detail?: string;
+};
+
+/**
+ * LegacyCleanupFilmsPage
+ */
+export type LegacyCleanupFilmsPage = {
+    /**
+     * Section
+     */
+    section: 'cleanable' | 'reported';
+    /**
+     * Items
+     */
+    items: Array<LegacyCleanupFilmResponse>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Limit
+     */
+    limit: number;
+};
+
+/**
+ * LegacyCleanupPreviewResponse
+ */
+export type LegacyCleanupPreviewResponse = {
+    /**
+     * Preview Id
+     */
+    preview_id: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Files
+     */
+    files: number;
+    /**
+     * Total Size
+     */
+    total_size: number;
+    /**
+     * By Kind
+     */
+    by_kind?: {
+        [key in LegacyKind]?: number;
+    };
+    /**
+     * Reported Films
+     */
+    reported_films?: number;
+    /**
+     * Skipped Files
+     */
+    skipped_files?: number;
+    /**
+     * Skip Reasons
+     */
+    skip_reasons?: {
+        [key in LegacySkipReason]?: number;
+    };
+    /**
+     * Already Clean
+     */
+    already_clean?: number;
+};
+
+/**
+ * LegacyCleanupResult
+ */
+export type LegacyCleanupResult = {
+    /**
+     * Type
+     */
+    type?: 'legacy_cleanup';
+    /**
+     * Library Id
+     */
+    library_id?: number;
+    /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Moved
+     */
+    moved?: number;
+    /**
+     * Moved Bytes
+     */
+    moved_bytes?: number;
+    /**
+     * Dirs Removed
+     */
+    dirs_removed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Excluded
+     */
+    excluded?: number;
+    /**
+     * Batches
+     */
+    batches?: Array<string>;
+    /**
+     * Skips
+     */
+    skips?: Array<LegacyCleanupSkip>;
+};
+
+/**
+ * LegacyCleanupSkip
+ */
+export type LegacyCleanupSkip = {
+    reason: LegacySkipReason;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Detail
+     */
+    detail?: string;
+};
+
+/**
+ * LegacyCleanupSkipResponse
+ */
+export type LegacyCleanupSkipResponse = {
+    reason: LegacySkipReason;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Detail
+     */
+    detail?: string;
+};
+
+/**
+ * LegacyCleanupSubmission
+ */
+export type LegacyCleanupSubmission = {
+    /**
+     * Library Id
+     *
+     * 预览所属的源媒体库 ID
+     */
+    library_id: number;
+    /**
+     * Preview Id
+     *
+     * 后端生成的预览标识; 不存在或已过期则失败
+     */
+    preview_id: string;
+    /**
+     * Include
+     *
+     * 要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动
+     */
+    include: Array<number>;
+    /**
+     * Type
+     */
+    type: 'legacy_cleanup';
+};
+
+/**
+ * LegacyKind
+ */
+export type LegacyKind = 'nfo' | 'image' | 'trailer' | 'emby' | 'extrafanart' | 'actors';
+
+/**
  * LegacyNfoSummary
  */
 export type LegacyNfoSummary = {
@@ -4233,6 +4514,13 @@ export type LegacyNfoSummary = {
      */
     identity_held?: boolean;
 };
+
+/**
+ * LegacySkipReason
+ *
+ * 跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项.
+ */
+export type LegacySkipReason = 'media_missing' | 'not_current' | 'video_missing' | 'nfo_missing' | 'source_video_present' | 'source_dir_missing' | 'outside_library' | 'neighbour_unresolved' | 'link_in_path' | 'other_version_present' | 'library_missing' | 'subtitle_left' | 'newer_than_organize' | 'shared_directory' | 'library_root' | 'link' | 'not_image' | 'nfo_retain_failed' | 'changed' | 'move_failed';
 
 /**
  * LibraryAutomation
@@ -6874,6 +7162,14 @@ export type OrganizeResult = {
      * Conflicts
      */
     conflicts: Array<OrganizeConflict>;
+    /**
+     * Legacy Cleaned
+     */
+    legacy_cleaned?: number;
+    /**
+     * Legacy Cleanup Problems
+     */
+    legacy_cleanup_problems?: number;
 };
 
 /**
@@ -10187,7 +10483,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -10798,6 +11094,8 @@ export type TaskResponse = {
     } & ScanInvalidResult) | ({
         type: 'delete';
     } & DeleteResult) | ({
+        type: 'legacy_cleanup';
+    } & LegacyCleanupResult) | ({
         type: 'scrape';
     } & ScrapeResult) | ({
         type: 'cleanup';
@@ -10937,7 +11235,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup';
 
 /**
  * TaskWorkerHoldRequest
@@ -11306,7 +11604,7 @@ export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -12283,6 +12581,85 @@ export type RestoreImageTrashResponses = {
 };
 
 export type RestoreImageTrashResponse = RestoreImageTrashResponses[keyof RestoreImageTrashResponses];
+
+export type CreateLegacyCleanupPreviewData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+    };
+    query?: never;
+    url: '/api/libraries/{library_id}/legacy-cleanup/preview';
+};
+
+export type CreateLegacyCleanupPreviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateLegacyCleanupPreviewError = CreateLegacyCleanupPreviewErrors[keyof CreateLegacyCleanupPreviewErrors];
+
+export type CreateLegacyCleanupPreviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: LegacyCleanupPreviewResponse;
+};
+
+export type CreateLegacyCleanupPreviewResponse = CreateLegacyCleanupPreviewResponses[keyof CreateLegacyCleanupPreviewResponses];
+
+export type ListLegacyCleanupFilmsData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+        /**
+         * Preview Id
+         */
+        preview_id: string;
+    };
+    query?: {
+        /**
+         * Section
+         *
+         * 可清除的影片 / 只报告不清除的影片
+         */
+        section?: 'cleanable' | 'reported';
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/libraries/{library_id}/legacy-cleanup/preview/{preview_id}/films';
+};
+
+export type ListLegacyCleanupFilmsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListLegacyCleanupFilmsError = ListLegacyCleanupFilmsErrors[keyof ListLegacyCleanupFilmsErrors];
+
+export type ListLegacyCleanupFilmsResponses = {
+    /**
+     * Successful Response
+     */
+    200: LegacyCleanupFilmsPage;
+};
+
+export type ListLegacyCleanupFilmsResponse = ListLegacyCleanupFilmsResponses[keyof ListLegacyCleanupFilmsResponses];
 
 export type GetDataUsageData = {
     body?: never;
@@ -16364,6 +16741,8 @@ export type SubmitTaskData = {
     } & ScanInvalidSubmission) | ({
         type: 'delete';
     } & DeleteSubmission) | ({
+        type: 'legacy_cleanup';
+    } & LegacyCleanupSubmission) | ({
         type: 'scrape';
     } & ScrapeSubmission) | ({
         type: 'cleanup';

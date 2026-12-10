@@ -23,9 +23,11 @@
     "test_mode": "Test mode",
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
-    "video_info": "Duration check"
+    "video_info": "Duration check",
+    "legacy_cleanup": "Legacy file cleanup"
   },
   "sections": {
+    "legacy_cleanup": "Old NFOs, images, trailers and thumbnail tracks left in the source folders after organizing. Everything is off by default; cleanup only moves files into the source library's recycle folder (restorable in the library's Replaced images trash), and old NFOs are also kept as a copy in the data directory",
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
     "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
@@ -879,6 +881,7 @@
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
           "delete": "Delete",
+          "legacy_cleanup": "Clear legacy files",
           "semantic_index": "Semantic index",
           "semantic_benchmark": "Semantic benchmark",
           "actor_push": "Actor push",
@@ -908,6 +911,7 @@
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
             "delete": "Delete",
+            "legacy_cleanup": "Clear legacy files",
             "semantic_index": "Semantic index",
             "semantic_benchmark": "Semantic benchmark",
             "actor_push": "Actor push",
@@ -941,6 +945,7 @@
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
           "delete": "Delete",
+          "legacy_cleanup": "Clear legacy files",
           "semantic_index": "Semantic index",
           "semantic_benchmark": "Semantic benchmark",
           "actor_push": "Actor push",
@@ -972,6 +977,7 @@
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
           "delete": "Delete",
+          "legacy_cleanup": "Clear legacy files",
           "semantic_index": "Semantic index",
           "semantic_benchmark": "Semantic benchmark",
           "actor_push": "Actor push",
@@ -1001,6 +1007,7 @@
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
             "delete": "Delete",
+            "legacy_cleanup": "Clear legacy files",
             "semantic_index": "Semantic index",
             "semantic_benchmark": "Semantic benchmark",
             "actor_push": "Actor push",
@@ -1486,6 +1493,20 @@
       "enabled": {
         "label": "Enabled",
         "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
+      }
+    },
+    "legacy_cleanup": {
+      "enabled": {
+        "label": "Allow clearing legacy files",
+        "description": "Off by default. While off, the Clear legacy files button on the library page is disabled and tasks are rejected. When on, nothing runs until you preview and confirm on the library page"
+      },
+      "after_organize": {
+        "label": "Clear automatically after organizing",
+        "description": "Off by default, and only effective when Allow clearing legacy files is also on. When on, each film's legacy files in its source folder are cleared once it is fully written; a cleanup failure does not fail the organize and is only noted in the task result and the organize log's note column"
+      },
+      "remove_empty_dirs": {
+        "label": "Remove folders left empty",
+        "description": "Only folders emptied by this cleanup are removed (a folder with only Thumbs.db / desktop.ini / .DS_Store counts as empty and those are moved to the recycle folder too). Library roots and the recycle folder are never removed"
       }
     },
     "discard": {

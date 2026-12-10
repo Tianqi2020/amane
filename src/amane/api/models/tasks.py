@@ -24,6 +24,8 @@ from ...handlers import (
     FacetDedupResult,
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
+    LegacyCleanupPayload,
+    LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairPayload,
     NfoTagRepairResult,
@@ -72,6 +74,7 @@ TaskResultPayload = Annotated[
     | OrganizeResult
     | ScanInvalidResult
     | DeleteResult
+    | LegacyCleanupResult
     | ScrapeResult
     | CleanupResult
     | UpscaleResult
@@ -323,6 +326,10 @@ class DeleteSubmission(DeletePayload):
     type: Literal["delete"]
 
 
+class LegacyCleanupSubmission(LegacyCleanupPayload):
+    type: Literal["legacy_cleanup"]
+
+
 class ScrapeSubmission(ScrapeRequest):
     type: Literal["scrape"]
 
@@ -411,6 +418,7 @@ TaskSubmission = Annotated[
     | OrganizeSubmission
     | ScanInvalidSubmission
     | DeleteSubmission
+    | LegacyCleanupSubmission
     | ScrapeSubmission
     | CleanupSubmission
     | UpscaleSubmission
