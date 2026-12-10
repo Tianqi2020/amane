@@ -1,10 +1,20 @@
 import asyncio
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
-from ..aggregate import first_known_gender, merge_actor_metadata, merge_actor_scrape_result
+from ..aggregate import first_known_gender, merge_actor_scrape_result
+from ..aggregate.actor_identity import (
+    FilmRefs,
+    Resolution,
+    SiteStatus,
+    known_name_origins,
+    merge_actor_checked,
+    page_entity_names,
+    resolve_site_results,
+)
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
@@ -13,7 +23,8 @@ from ..db.actor_person import (
     filter_locked_person_data,
     locked_fields_of,
 )
-from ..db.models import TaskType
+from ..db.models import Actor, ActorFieldReviewKind, TaskType
+from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..enums import ActorGender, SiteName
 from ..net.errors import FailureReason, SourceError
 from ..observability import current, invoke_source
@@ -169,41 +180,40 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.update_summary(eligible_sites=[*sites, *second], sites_queried=[*sites, *second])
             await _fetch_phase(second)
 
-        await self._drop_foreign_results(payload.actor_id, results)
-
-        # 性别没学到而放行的站: 页面没给作品番号的结果无法核对是同一个人 (minnano 档案、gfriends 头像), 不自动写入头像与
-        # 身体数据, 只在 raw 里留快照并标记待审; 给了番号并核对通过 (库里有该演员的影片且有交集) 的算女性证据.
-        held: dict[SiteName, ActorMetadata] = {}
-        female_evidence: SiteName | None = None
-        has_films = bool(released_blind) and bool(await self._repo.get_actor_film_numbers(payload.actor_id))
-        for site in [s for s in second if s in released_blind]:
-            meta = results.get(site)
-            if meta is None:
-                continue
-            # 没番号, 或库里该演员没有影片可对 (核对不了): 都按未经身份核对处理.
-            if not meta.film_numbers or not has_films:
-                held[site] = meta.model_copy(update={"identity_unchecked": True})
-                results[site] = None
-            elif has_films and female_evidence is None:
-                female_evidence = site
-        if held:
-            rec.update_summary(identity_unchecked_sites=[str(s) for s in held])
-            rec.warning(
-                "actor site result held: identity unchecked", sites=[str(s) for s in held], actor_id=payload.actor_id
-            )
-
         queried = {*sites, *second}
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
+        # 先核对每个站点的结果是不是这个人 (作品重合、独立来源计票), 通不过的整条不用.
+        by_site: dict[str, ActorMetadata | None] = {str(site): meta for site, meta in results.items()}
+        resolution = await self._resolve_identity(
+            actor.id or payload.actor_id,
+            actor.name,
+            by_site,
+            profile_sites,
+            known_names=known_name_origins(
+                await self._repo.get_actor_aliases(payload.actor_id), _stored_snapshots(actor.raw)
+            ),
+            blind_sites={str(site) for site in released_blind},
+        )
         # 本次结果优先写回, 空位由库内值兜底.
-        site_agg = merge_actor_metadata(results, profile_sites=profile_sites, image_sites=image_sites)
-        for site, meta in held.items():
-            site_agg.raw[site] = meta.model_dump(exclude_none=False)
-        if female_evidence is not None and site_agg.gender == ActorGender.UNKNOWN and gender == ActorGender.UNKNOWN:
+        site_agg = merge_actor_checked(
+            by_site,
+            resolution,
+            profile_sites=profile_sites,
+            image_sites=image_sites,
+            known_names=[actor.name],
+        )
+        if (
+            resolution.female_evidence is not None
+            and gender == ActorGender.UNKNOWN
+            and site_agg.gender == ActorGender.UNKNOWN
+        ):
             # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
             site_agg.gender = ActorGender.FEMALE
-            site_agg.field_sources["gender"] = str(female_evidence)
+            site_agg.field_sources["gender"] = resolution.female_evidence
+        if resolution.unchecked_sites or resolution.held:
+            rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
         merged = merge_actor_scrape_result(site_agg, actor_to_aggregated(actor))
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
@@ -229,7 +239,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     outcomes=current().site_outcomes(),
                 ),
             )
-        pushed_actor_id = await self._apply_stage_name(payload.actor_id, results.get(SiteName.SOUGOUWIKI))
+        await self._save_field_reviews(
+            payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
+        )
+        pushed_actor_id = await self._apply_stage_name(payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI))
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -251,15 +264,100 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             followups=self._followups(pushed_actor_id, saved.overview),
         )
 
-    async def _drop_foreign_results(self, actor_id: int, results: dict[SiteName, ActorMetadata | None]) -> None:
-        """来源页面列出的作品与库里该演员的影片没有任何交集, 说明查到的是同名的另一个人: 丢弃该站结果."""
+    async def _resolve_identity(
+        self,
+        actor_id: int,
+        display_name: str,
+        results: dict[str, ActorMetadata | None],
+        profile_sites: Sequence[SiteName],
+        known_names: Mapping[str, frozenset[str]] | None = None,
+        blind_sites: Collection[str] = (),
+    ) -> Resolution:
+        """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
+        refs: dict[str, FilmRefs] = {}
+        present = [meta for meta in results.values() if meta is not None]
         for site, meta in results.items():
-            if meta is None or not meta.film_numbers:
+            if meta is None or not (meta.film_numbers or meta.film_titles):
                 continue
-            if not await self._stage_names.films_match(actor_id, meta):
-                rec.warning("actor site result dropped: no film in common", site=site, actor_id=actor_id)
-                results[site] = None
+            others = await self._stage_names.entity_ids_named(page_entity_names(meta, present))
+            refs[site] = await self._repo.get_actor_film_refs(actor_id, [*others])
+        resolution = resolve_site_results(
+            results,
+            refs,
+            display_name=display_name,
+            order=profile_sites,
+            known_names=known_names,
+            blind_sites=blind_sites,
+        )
+        for site, status in resolution.status.items():
+            if status is not SiteStatus.ACCEPTED:
+                rec.warning(
+                    "actor site result dropped",
+                    site=site,
+                    actor_id=actor_id,
+                    status=status.value,
+                    reason=resolution.reasons.get(site, ""),
+                )
+        for vote in resolution.conflicts:
+            rec.warning(
+                "actor field conflict kept", actor_id=actor_id, field=vote.field, candidates=dict(vote.candidates)
+            )
+        return resolution
+
+    async def _save_field_reviews(
+        self, actor_id: int, actor: Actor, resolution: Resolution, snapshot_times: Mapping[str, str | None]
+    ) -> None:
+        """独立来源无法定论的字段与被判疑似错人的站点记待审; 本次不再有的待审行一并清掉."""
+        drafts = [
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(getattr(actor, vote.field, None)),
+                reason="独立来源各执一词且没有作品佐证, 保留库内原值",
+            )
+            for vote in resolution.conflicts
+        ]
+        drafts.extend(
+            ActorFieldReviewDraft(
+                field=f"source:{site}",
+                kind=ActorFieldReviewKind.SUSPECT,
+                candidates={},
+                kept_value=None,
+                reason=resolution.reasons.get(site, ""),
+            )
+            for site, status in resolution.status.items()
+            if status is SiteStatus.SUSPECT
+        )
+        drafts.extend(
+            ActorFieldReviewDraft(
+                field=f"source:{site}",
+                kind=ActorFieldReviewKind.UNVERIFIED,
+                candidates={},
+                kept_value=None,
+                reason=resolution.alias_only_reasons.get(site)
+                or "身份只靠页面别名, 未核实: 页面主名不是这个演员, 没有作品证据",
+            )
+            for site in sorted(resolution.alias_only_sites)
+        )
+        await self._repo.replace_actor_field_reviews(actor_id, drafts)
+        await self._repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft(
+                    site=site,
+                    evidence=assessment.evidence.value,
+                    status=resolution.status[site].value if site in resolution.status else "",
+                    common_films=assessment.common,
+                    listed_films=assessment.listed,
+                    reason=resolution.reasons.get(site) or assessment.reason,
+                    detail=dict(assessment.detail),
+                    snapshot_fetched_at=snapshot_times.get(site),
+                )
+                for site, assessment in resolution.assessments.items()
+            ],
+        )
 
     async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> int:
         """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回之后要推送到媒体服务器的演员 id."""
@@ -336,6 +434,10 @@ async def _fetch_site(
     return await invoke_source(site, _by_lookup_name), False
 
 
+def _scalar_of(value: object) -> str | int | None:
+    return value if isinstance(value, (str, int)) else None
+
+
 def _actor_from_raw(payload: object) -> ActorMetadata | None:
     """从 Actor.raw 站点快照还原; 非法字段降级为未命中."""
     if not isinstance(payload, dict):
@@ -354,4 +456,16 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
             continue
         seen.add(site)
         out.append(site)
+    return out
+
+
+def _stored_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:
+    """``Actor.raw`` 里存着的站点快照 (写坏的忽略)."""
+    out: dict[str, ActorMetadata] = {}
+    for site, payload in (raw or {}).items():
+        if isinstance(payload, dict):
+            try:
+                out[site] = ActorMetadata.model_validate(payload)
+            except ValidationError:
+                continue
     return out
