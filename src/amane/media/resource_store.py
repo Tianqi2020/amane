@@ -691,7 +691,9 @@ class ResourceStore:
             await session.commit()
             return True
 
-    async def restore_original(self, resource: Resource, client: WebClient) -> RestoreFailure | None:
+    async def restore_original(
+        self, resource: Resource, client: WebClient, *, now: datetime | None = None
+    ) -> RestoreFailure | None:
         """早先就地覆盖了原图的旧资源: 从 ``Resource.url`` 重新下载原图写回原位, 记录改回「未超分」.
 
         成功返回 None, 否则返回失败 (盘上现有那份不动). 只有确定性失败 (``RestoreFailure.permanent``: 占位图、404/410、
@@ -706,10 +708,11 @@ class ResourceStore:
         async with self._serialized(url):
             failure = await self._restore_locked(url, client)
             if failure is not None and failure.permanent:
-                await self._note_restore_failure(url)
+                await self._note_restore_failure(url, now=now)
             return failure
 
-    async def _note_restore_failure(self, url: str) -> None:
+    async def _note_restore_failure(self, url: str, *, now: datetime | None = None) -> None:
+        """记下取回原图的确定性失败; 时间用调用方的时钟 (与 ``restore_due`` 判退避同一个时钟)."""
         async with self._session() as session:
             row = (await session.exec(select(Resource).where(Resource.url == url))).first()
         if row is None:
@@ -717,7 +720,7 @@ class ResourceStore:
         previous = (row.meta or {}).get(META_RESTORE_FAIL)
         count = previous.get("count", 0) if isinstance(previous, dict) else 0
         await self._patch_meta_locked(
-            url, {META_RESTORE_FAIL: {"count": int(count) + 1, "at": datetime.now(UTC).isoformat()}}, ()
+            url, {META_RESTORE_FAIL: {"count": int(count) + 1, "at": (now or datetime.now(UTC)).isoformat()}}, ()
         )
 
     @staticmethod

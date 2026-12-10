@@ -65,6 +65,7 @@ PHASE_OF_TYPE: dict[TaskType, TaskPhase] = {
     TaskType.ORGANIZE: TaskPhase.ORGANIZE,
     TaskType.ACTOR_SCRAPE: TaskPhase.ACTOR,
     TaskType.ACTOR_PUSH: TaskPhase.ACTOR,
+    TaskType.ACTOR_OVERVIEW_TRANSLATE: TaskPhase.ACTOR,
 }
 
 

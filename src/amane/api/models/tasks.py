@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_valid
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
 from ...handlers import (
+    ActorOverviewTranslatePayload,
+    ActorOverviewTranslateResult,
     ActorPushPayload,
     ActorPushResult,
     ActorScrapeResult,
@@ -76,6 +78,7 @@ TaskResultPayload = Annotated[
     | R18ImportResult
     | ActorScrapeResult
     | ActorPushResult
+    | ActorOverviewTranslateResult
     | RescrapeResult
     | SemanticIndexResult
     | SemanticBenchmarkResult
@@ -401,6 +404,10 @@ class ActorScrapeSubmission(BaseModel):
     )
 
 
+class ActorOverviewTranslateSubmission(ActorOverviewTranslatePayload):
+    type: Literal["actor_overview_translate"]
+
+
 class ActorPushSubmission(ActorPushPayload):
     type: Literal["actor_push"]
 
@@ -416,6 +423,7 @@ TaskSubmission = Annotated[
     | R18ImportSubmission
     | ActorScrapeSubmission
     | ActorPushSubmission
+    | ActorOverviewTranslateSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
