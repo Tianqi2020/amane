@@ -14,16 +14,32 @@
   (旧 NFO 比对、站点分票、打码还原的对照文本 / 标签) 都先过它.
 """
 
+import dataclasses
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from ..crawlers.models import MediaMetadata
+from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..enums import ActorGender, MetadataField
-from .identity import Dimension, SiteExclusion, SiteView, build_views, compare_views
+from .actor_merge import gender_key
+from .identity import (
+    DATE_AGREE_DAYS,
+    RUNTIME_TOLERANCE_MINUTES,
+    RUNTIME_TOLERANCE_RATIO,
+    TITLE_AGREE_DICE,
+    TITLE_CONTAINMENT_MIN_CHARS,
+    Dimension,
+    SiteExclusion,
+    SiteView,
+    build_views,
+    compare_views,
+    norm_person_name,
+    parse_date,
+)
 from .models import AggregatedMetadata
+from .reconcile import norm_text
 
 MIN_AGREE_DIMENSIONS = 2
 """兜底结果至少要在这么多个维度上与参照一致才算同一片."""
@@ -54,6 +70,13 @@ class RescueReason(StrEnum):
 def has_non_male_actor(result: AggregatedMetadata) -> bool:
     """名单里是否有至少一个非男优 (性别未知算非男优). 判断前调用方先借各站性别 (``_fill_actor_genders``)."""
     return any(item.gender != ActorGender.MALE for item in result.actors)
+
+
+def known_male_keys(*groups: Iterable[FilmActor]) -> frozenset[str]:
+    """已知的男优 (任一来源标过男) 的比对键: 别的来源没标性别的同一个人也按男优算, 不拿他去核对演员维度."""
+    return frozenset(
+        norm_person_name(a.name) for group in groups for a in group if a.gender == ActorGender.MALE and a.name
+    )
 
 
 def missing_fields(result: AggregatedMetadata) -> list[RescueTrigger]:
@@ -188,7 +211,18 @@ class RescueVerdict:
         )
 
 
-def judge_rescue(site: str, meta: MediaMetadata, references: Sequence[SiteView]) -> RescueVerdict:
+def _non_male_view(view: SiteView, known_male: Collection[str] = ()) -> SiteView:
+    """演员维度只看非男优: 兜底来源是来补缺非男优的, 参照里只有男优 (或没有演员) 时这一维不参与 (既不算一致也不算冲突);
+    只有双方都有非男优名单且完全不相交才是演员冲突."""
+    male = view.male_actors | (view.actors & frozenset(known_male))
+    if not male:
+        return view
+    return dataclasses.replace(view, actors=view.actors - male)
+
+
+def judge_rescue(
+    site: str, meta: MediaMetadata, references: Sequence[SiteView], known_male: Collection[str] = ()
+) -> RescueVerdict:
     """兜底结果 (站 ``site``) 对一组参照站视图的判定.
 
     各参照分别与它比对 (``identity.compare_views``): 一致维度取并集, 冲突维度取并集. 并集里没有冲突且至少
@@ -198,8 +232,8 @@ def judge_rescue(site: str, meta: MediaMetadata, references: Sequence[SiteView])
     views = build_views([(site, meta)])
     if not references or not views:
         return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
-    view = views[0]
-    pairs = [(ref, compare_views(ref, view)) for ref in references]
+    view = _non_male_view(views[0], known_male)
+    pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
     conflict = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.conflict))
     ref_sites = tuple(ref.site for ref in references)
@@ -281,3 +315,245 @@ def _actor_name(item: object) -> str | None:
         name = item.get("name")
         return name if isinstance(name, str) else None
     return item if isinstance(item, str) else None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 多源交叉验证 (第三段: 全查, 互证, 再采用)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class RescueStatus(StrEnum):
+    """每个兜底站这一次的结果 (写进任务结果的 ``rescue_report``)."""
+
+    ACCEPTED = "accepted"
+    """通过身份核对, 字段已被采用 (``fields`` 里列出)."""
+    UNUSED = "unused"
+    """通过身份核对, 但它给的字段都没被采用 (已有值 / 与别的来源矛盾落选等)."""
+    DISCARDED = "discarded"
+    """身份核对没过 (``reason`` 是 ``RescueReason``)."""
+    NOT_FOUND = "not_found"
+    """存档里没有快照 / 站内查无此片."""
+    FAILED = "failed"
+    """请求出错."""
+    SKIPPED = "skipped"
+    """没请求 (``reason``: ``nothing_to_fill`` 允许字段都已有值 / ``no_allowed_fields`` 字段黑名单或锁定字段减光 /
+    ``number_routing`` 按番号路由不该查)."""
+    TIMEOUT = "timeout"
+    """第三段总时限到了, 这个站还没来得及请求."""
+
+
+@dataclass
+class RescueSiteReport:
+    site: str
+    key: str
+    status: RescueStatus
+    reason: str | None = None
+    fields: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "site": self.site,
+            "key": self.key,
+            "status": str(self.status),
+            "reason": self.reason,
+            "fields": list(self.fields),
+        }
+
+
+class RescueNoteKind(StrEnum):
+    SINGLE_SOURCE = "single_source"
+    """这个字段 / 演员名单只有一个兜底来源给出, 没有第二个来源印证."""
+    ACTORS_CONTRADICT = "actors_contradict"
+    """两个以上兜底来源给了非男优名单却没有任何共同的名字: 都不采用."""
+    FIELD_DISAGREEMENT = "field_disagreement"
+    """两个以上兜底来源给了这个字段的值但互相不一致: 取了 ``rescue_routes`` 里靠前的 (或多数一致的那一组)."""
+
+
+def rescue_note(
+    kind: RescueNoteKind, field_name: str, values: Mapping[str, Any], chosen: str | None = None
+) -> dict[str, Any]:
+    """任务结果里的一条第三段提示: ``kind`` / ``field`` / ``values`` (来源键 → 它给的值) / ``chosen`` (采用的来源键)."""
+    return {"kind": str(kind), "field": field_name, "sites": list(values), "values": dict(values), "chosen": chosen}
+
+
+_IMAGE_FIELDS = frozenset({MetadataField.POSTER_URLS, MetadataField.THUMB_URLS, MetadataField.EXTRAFANART})
+_COMPARED_SCALARS = frozenset(
+    {
+        MetadataField.TITLE,
+        MetadataField.RELEASE,
+        MetadataField.RUNTIME,
+        MetadataField.DIRECTORS,
+        MetadataField.SERIES,
+        MetadataField.STUDIO,
+        MetadataField.PUBLISHER,
+        MetadataField.PLOT,
+        MetadataField.TAGS,
+    }
+)
+_FUZZY_TEXT = frozenset({MetadataField.TITLE, MetadataField.PLOT})
+
+
+def is_image_field(name: MetadataField) -> bool:
+    return name in _IMAGE_FIELDS
+
+
+def candidate_value(name: MetadataField, data: MediaMetadata) -> str | int | list[str] | None:
+    """兜底结果在某个字段上的取值 (空视为没有). 演员只给非男优的名字."""
+    match name:
+        case MetadataField.TITLE:
+            return data.title or None
+        case MetadataField.RELEASE:
+            return data.release_physical or data.release_digital or data.release or None
+        case MetadataField.RUNTIME:
+            return data.runtime or None
+        case MetadataField.DIRECTORS:
+            return [x for x in data.directors if x] or None
+        case MetadataField.SERIES:
+            return data.series or None
+        case MetadataField.STUDIO:
+            return data.studio or None
+        case MetadataField.PUBLISHER:
+            return data.publisher or None
+        case MetadataField.PLOT:
+            return data.plot or None
+        case MetadataField.TAGS:
+            return [x for x in data.tags if x] or None
+        case MetadataField.POSTER_URLS:
+            return [x for x in data.poster_urls if x] or None
+        case MetadataField.THUMB_URLS:
+            return [x for x in data.thumb_urls if x] or None
+        case MetadataField.EXTRAFANART:
+            return [x for x in data.extrafanart if x] or None
+        case MetadataField.ACTORS:
+            return [a.name for a in non_male_actors(data.actors)] or None
+        case _:
+            return None
+
+
+def non_male_actors(actors: Iterable[FilmActor]) -> list[FilmActor]:
+    return [a for a in actors if a.name and a.gender != ActorGender.MALE]
+
+
+def _bigram_dice(a: str, b: str) -> float:
+    ga = {a[i : i + 2] for i in range(len(a) - 1)}
+    gb = {b[i : i + 2] for i in range(len(b) - 1)}
+    if not ga or not gb:
+        return 1.0 if a == b else 0.0
+    return 2 * len(ga & gb) / (len(ga) + len(gb))
+
+
+def _texts_agree(a: str, b: str, *, fuzzy: bool) -> bool:
+    x, y = norm_text(a), norm_text(b)
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    if min(len(x), len(y)) >= TITLE_CONTAINMENT_MIN_CHARS and (x in y or y in x):
+        return True
+    return fuzzy and _bigram_dice(x, y) >= TITLE_AGREE_DICE
+
+
+def values_agree(name: MetadataField, a: Any, b: Any) -> bool:
+    """两个兜底来源给的同一字段的值是否算一致 (日期沿用身份核对的容差, 时长同身份核对, 文本归一后比, 名单看有无交集)."""
+    match name:
+        case MetadataField.RELEASE:
+            x, y = parse_date(str(a)), parse_date(str(b))
+            return x is not None and y is not None and abs((x - y).days) <= DATE_AGREE_DAYS
+        case MetadataField.RUNTIME:
+            if not (isinstance(a, int) and isinstance(b, int)):
+                return False
+            return abs(a - b) <= max(RUNTIME_TOLERANCE_MINUTES, max(a, b) * RUNTIME_TOLERANCE_RATIO)
+        case MetadataField.DIRECTORS | MetadataField.TAGS | MetadataField.ACTORS:
+            if not (isinstance(a, list) and isinstance(b, list)):
+                return False
+            return bool({norm_person_name(i) for i in a} & {norm_person_name(i) for i in b} - {""})
+        case _:
+            return isinstance(a, str) and isinstance(b, str) and _texts_agree(a, b, fuzzy=name in _FUZZY_TEXT)
+
+
+class ScalarStatus(StrEnum):
+    AGREED = "agreed"
+    """至少两个来源一致: 采用其中第一个."""
+    SINGLE = "single"
+    """只有一个来源给了值."""
+    DISAGREED = "disagreed"
+    """两个以上来源给了值但没有两个一致: 取 ``rescue_routes`` 里最靠前的; 或多数一致的那一组与别的来源矛盾."""
+    UNCHECKED = "unchecked"
+    """不做一致判断的字段 (标签词汇各站不同): 取最靠前的."""
+
+
+@dataclass(frozen=True)
+class ScalarChoice:
+    status: ScalarStatus
+    order: tuple[str, ...]
+    """试用顺序: 被选中的来源在前 (它的值被治理规则 / 乱码拦下时依次试后面的)."""
+    supporters: tuple[str, ...]
+    """与被选中的来源一致 (含它自己) 的来源."""
+    values: dict[str, Any]
+
+
+def choose_scalar(name: MetadataField, values: Sequence[tuple[str, Any]]) -> ScalarChoice | None:
+    """多个兜底来源 (按 ``rescue_routes`` 顺序) 给了同一标量字段的值时, 决定采用谁的.
+
+    n=1: 采用并标「单一来源」. n>=2: 找出彼此一致的最大一组 (同大小取靠前的), 组内至少两个来源 → 采用组内第一个;
+    没有两个一致 → 取最靠前的, 标「分歧」. 最大组之外还有别的来源时同样标「分歧」(多数与少数矛盾, 前端能看到).
+    """
+    if not values:
+        return None
+    keys = tuple(key for key, _ in values)
+    shown = dict(values)
+    if len(values) == 1:
+        return ScalarChoice(ScalarStatus.SINGLE, keys, keys, shown)
+    clusters: list[list[str]] = []
+    for key, value in values:
+        for cluster in clusters:
+            if values_agree(name, shown[cluster[0]], value):
+                cluster.append(key)
+                break
+        else:
+            clusters.append([key])
+    if name is MetadataField.TAGS:
+        best = max(clusters, key=len)
+        return ScalarChoice(ScalarStatus.UNCHECKED, keys, tuple(best) if len(best) > 1 else (keys[0],), shown)
+    best = max(clusters, key=len)  # max 取第一个最大, 即靠前的那组
+    if len(best) >= 2:
+        chosen = best[0]
+        status = ScalarStatus.AGREED if len(clusters) == 1 else ScalarStatus.DISAGREED
+        order = (chosen, *(k for k in keys if k != chosen))
+        return ScalarChoice(status, order, tuple(best), shown)
+    return ScalarChoice(ScalarStatus.DISAGREED, keys, (keys[0],), shown)
+
+
+@dataclass(frozen=True)
+class ActorConsensus:
+    adopted: list[tuple[FilmActor, tuple[str, ...]]]
+    """采用的演员 (取自第一个给出他的来源) 与给出他的全部来源键."""
+    sources: tuple[str, ...]
+    """给了非男优名单的来源键 (按请求顺序)."""
+    contradict: bool = False
+    """两个以上来源给了名单却没有共同的名字."""
+    single: bool = False
+
+
+def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorConsensus:
+    """通过身份核对的兜底来源里给了非男优名单的 (``lists``, 按请求顺序) 合成采用的名单.
+
+    n=1: 采用该名单 (标单一来源). n>=2: 只采用至少两个来源都有的名字 (按 ``gender_key`` 比; 顺序按第一个出现它的来源,
+    也就是先按第一个来源的顺序, 再接只在后面几个来源里共同出现的); 没有任何共同名字 → 一个都不采用, 标互相矛盾.
+    """
+    given = [(key, non_male_actors(actors)) for key, actors in lists]
+    given = [(key, actors) for key, actors in given if actors]
+    sources = tuple(key for key, _ in given)
+    if not given:
+        return ActorConsensus([], sources)
+    if len(given) == 1:
+        key, actors = given[0]
+        return ActorConsensus([(a, (key,)) for a in actors], sources, single=True)
+    seen: dict[str, tuple[FilmActor, list[str]]] = {}
+    for key, actors in given:
+        for item in actors:
+            entry = seen.setdefault(gender_key(item.name), (item, []))
+            if key not in entry[1]:
+                entry[1].append(key)
+    adopted = [(item, tuple(keys)) for item, keys in seen.values() if len(keys) >= 2]
+    return ActorConsensus(adopted, sources, contradict=not adopted)

@@ -91,7 +91,7 @@
 
 - scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
 - `field_priority` 里出现兜底站: 忽略. `field_blacklist[字段]` 里列了某兜底站: 它不能补该字段. 条目锁定字段同样不补.
-- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
+- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). **avwiki / sougouwiki_film / minnano_film** 不限字段, 主要补标题、日期、演员、片商 / 发行商、时长; 默认顺序见 [crawlers.md](crawlers.md); 全部请求并互证后才采用. 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
 
 ## 官网与 FANZA
 
