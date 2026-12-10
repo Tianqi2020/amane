@@ -685,3 +685,14 @@ async def test_list_with_sources_caches_name_counts(
         ]
         assert items[0]["name_info"]["Foo Bar"]["total"] == 1
     assert calls == 2  # 两个写法各算一次
+
+
+async def test_merge_reject_undo_drop_the_name_brief_cache(client: AsyncClient, repo: Repository) -> None:
+    """合并 / 驳回之后概要缓存清掉, 下次列表重新计数."""
+    from amane.api.routes.facet_dedup_reviews import _BRIEF_CACHES
+
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})
+    assert _BRIEF_CACHES.get(repo)
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 200
+    assert not _BRIEF_CACHES.get(repo)
