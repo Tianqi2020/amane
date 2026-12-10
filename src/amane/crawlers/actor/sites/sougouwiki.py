@@ -23,6 +23,7 @@ from amane.plugins.models import SourceCapability
 from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
+from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...parsing import fold_name, is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -237,7 +238,13 @@ class SougouWikiActorCrawler(ActorCrawler):
         if url is None:
             return None
         try:
-            text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+            # 与按作品查的 sougouwiki_film 来源同一主机: 经主机门合计限速.
+            text = await paced(
+                self.client,
+                SEESAAWIKI_HOST,
+                SEESAAWIKI_INTERVAL,
+                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

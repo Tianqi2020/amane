@@ -20,6 +20,7 @@ from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
+from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -55,7 +56,10 @@ class MinnanoActorCrawler(ActorCrawler):
 
     async def _search(self, name: str) -> str | None:
         search_url = self._search_url(name)
-        text = await self.client.get_html(search_url, cookies=self.cookies)
+        # 与按作品查的 minnano_film 来源同一主机: 经主机门合计限速.
+        text = await paced(
+            self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(search_url, cookies=self.cookies)
+        )
         html = Selector(text=text)
 
         # 精确命中时常 302 到详情页; 跟随重定向后 HTML 已是详情.
@@ -84,8 +88,14 @@ class MinnanoActorCrawler(ActorCrawler):
 
     def _pick_search_hit(self, html: Selector, name: str) -> str | None:
         """行标题与查找名 (去掉注记括号后) 相等才算命中; 确认不了返回 None."""
+        hits = self.search_hits(html, name)
+        return hits[0] if hits else None
+
+    def search_hits(self, html: Selector, name: str) -> list[str]:
+        """搜索结果里行标题与查找名 (去掉注记括号后) 相等的全部演员页地址, 按页面顺序 (同名多人时不止一个)."""
         if not name.strip():
-            return None
+            return []
+        out: list[str] = []
         rows = html.xpath('//table[contains(@class,"tbllist") and contains(@class,"actress")]//tr[td]')
         for row in rows:
             title = extract_text(row, './/h2[contains(@class,"ttl")]/a/text()')
@@ -93,11 +103,15 @@ class MinnanoActorCrawler(ActorCrawler):
             if not title or not href or not _ACTRESS_HREF_RE.search(href):
                 continue
             if is_same_name(_strip_annotations(title), name):
-                return urljoin(self.base_url + "/", href.split("?", 1)[0])
-        return None
+                url = urljoin(self.base_url + "/", href.split("?", 1)[0])
+                if url not in out:
+                    out.append(url)
+        return out
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
-        text = await self.client.get_html(url, cookies=self.cookies)
+        text = await paced(
+            self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
+        )
         return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
 
 

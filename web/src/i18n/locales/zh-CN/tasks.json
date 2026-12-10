@@ -129,7 +129,51 @@
       "ok": "成功",
       "cache_hit": "缓存"
     },
+    "rescue": {
+      "rescue_conflict": "兜底来源 {{site}} 的结果已丢弃: 与 {{main}} 等不是同一部 ({{dimensions}}), 未补任何字段",
+      "rescue_unsure": "兜底来源 {{site}} 的结果已丢弃: 与前两段结果一致的维度不足两个, 比不出是不是同一部, 未补任何字段",
+      "rescue_no_reference": "兜底来源 {{site}} 的结果已丢弃: 前两段没有可比的日期 / 时长 / 演员 / 标题, 未补任何字段"
+    },
     "warningsTitle": "提示",
+    "rescueSummary": "兜底来源 (第三段): 已请求 {{requested}}; 采用 {{accepted}}",
+    "rescueNone": "无",
+    "resolvedReference": "前两段已定的取值",
+    "rescueField": {
+      "title": "标题",
+      "actors": "演员",
+      "tags": "标签",
+      "release": "发售日",
+      "runtime": "时长",
+      "directors": "导演",
+      "series": "系列",
+      "studio": "片商",
+      "publisher": "发行商",
+      "plot": "简介",
+      "poster_urls": "封面",
+      "thumb_urls": "缩略图",
+      "extrafanart": "剧照"
+    },
+    "rescueReport": {
+      "accepted": "兜底来源 {{site}}: 已采用 ({{fields}})",
+      "unused": "兜底来源 {{site}}: 通过身份核对, 但它给的字段都没被采用 (已有值或与其它来源矛盾)",
+      "narrowed": "兜底来源 {{site}}: 按旧 NFO 窄化重聚合, 兜底结果未用",
+      "discarded": "兜底来源 {{site}}: 结果已丢弃 (见「排除的来源」)",
+      "not_found": "兜底来源 {{site}}: 没查到 (存档里没有快照 / 站内查无此片)",
+      "failed": "兜底来源 {{site}}: 请求出错",
+      "timeout": "兜底来源 {{site}}: 第三段总时限到了, 没来得及请求",
+      "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
+      "skipReason": {
+        "nothing_to_fill": "它能补的字段都已有值",
+        "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
+        "number_routing": "按番号 / 参照信息判定不该查",
+        "no_reference": "前两段完全没有可比的数据, 无从核对身份"
+      }
+    },
+    "rescueNote": {
+      "single_source": "{{field}}只有一个兜底来源 ({{site}}) 给出, 没有第二个来源印证, 已采用",
+      "actors_contradict": "兜底来源给出的演员名单互相矛盾 (没有共同的名字), 都没采用: {{values}}",
+      "field_disagreement": "兜底来源在「{{field}}」上互相不一致, 采用了 {{site}} 的 ({{values}})"
+    },
     "actorAdded": "演员由多个来源合并补入: {{name}} (来自 {{sources}})",
     "excludedSeparator": "、",
     "disputed": "存疑 (未排除, 已记身份待审): {{site}} 与 {{main}} 等不是同一部 ({{dimensions}})",

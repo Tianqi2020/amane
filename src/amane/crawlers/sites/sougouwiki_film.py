@@ -1,0 +1,378 @@
+"""素人系総合 wiki (seesaawiki.jp 上的 sougouwiki) 按作品查: 兜底来源 (第三段), 补出演者 / 标题 / 发售日.
+
+和演员资料来源 (``crawlers/actor/sites/sougouwiki``, ``SiteName.SOUGOUWIKI``) 是两个来源, 只复用它的 EUC-JP 页名编码与演员页 / 跳转页解析.
+robots 禁 ``/*search?`` ``/*/e/`` ``/*/diff/`` ``/wiki/``, 所以**只取 ``/d/`` 页**; 每部最多 ``MAX_REQUESTS`` 次请求, 同主机的请求
+(含演员资料来源) 经主机门合计不快于每 ``MIN_INTERVAL`` 秒一次.
+
+- 路径 A (参照里有非男优的演员名时优先): 取演员页 ``/d/<演员名>`` (改名的跳转页跟一次). **演员页的作品条目里列出了本次番号才算命中**
+  (同名不同人的页面不会列出它), 页面标题里的艺名之一也必须与演员名相同. 作品条目是「日期 番号」一行、下一行标题, 可能有「出演者：A ／ B」.
+- 路径 B (没有演员名时): 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
+  选覆盖本番号的子页取一次, 表格行是「品番 / 标题 / 出演者 / 发售日」. 厂牌页本身若就是作品表则直接找; 解析不出号段子页时放弃, 不猜页名.
+  出演栏写「?」= 没有演员信息 (不当作名字); 品番格里带「出演順」时演员顺序即出演顺序.
+
+名字或厂牌名不能按 EUC-JP 编码时不发请求 (跳过, 不算失败). 进程内缓存厂牌页与号段子页 (1 小时).
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass
+from typing import override
+
+from parsel import Selector
+
+from ...enums import ActorGender, MetadataField, SiteName
+from ...net.errors import FailureReason, RequestError, SourceError
+from ...parsing.file_info import ContentType
+from ...plugins.models import SourceTrait
+from ..actor.sites.sougouwiki import _ENCODING, SougouWork, page_url, parse_page
+from ..base import Crawler, CrawlerProfile
+from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
+from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
+from ..parsing import is_same_name
+from ..work_number import canonical_number
+
+HOST = SEESAAWIKI_HOST
+MIN_INTERVAL = SEESAAWIKI_INTERVAL
+MAX_REQUESTS = 3
+"""每部最多请求次数."""
+CACHE_TTL = 3600.0
+
+_DATE = re.compile(r"(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})")
+_RANGE = re.compile(r"^(\d+)\s*[〜~～\-－]\s*(\d+)$")
+_NUMBER = re.compile(r"[A-Za-z0-9]+[-_]?\d+")
+_PREFIX_CELL = re.compile(r"^[A-Za-z0-9]+$")
+_NUMBER_HEADS = ("NO", "品番", "番号")
+_TITLE_HEADS = ("TITLE", "タイトル")
+_CAST_HEADS = ("ACTRESS", "出演", "女優")
+_DATE_HEADS = ("RELEASE", "発売", "配信")
+_NO_CAST = frozenset({"?", "？", ""})
+_ORDERED_MARK = "出演順"
+_DIR = "/w/sougouwiki/d/"
+_MIN_RANGE_CELLS = 3
+
+
+@dataclass(frozen=True)
+class WikiRow:
+    """作品表里的一行 (``NO / TITLE / ACTRESS / RELEASE``)."""
+
+    number: str
+    title: str = ""
+    cast: tuple[str, ...] = ()
+    release: str | None = None
+    ordered: bool = False
+    """品番格里带「出演順」: 出演者的顺序即出演顺序."""
+
+
+@dataclass(frozen=True)
+class RangeLink:
+    """厂牌页里的号段子页: 前缀、起止序号、页面网址."""
+
+    prefix: str
+    low: int
+    high: int
+    url: str
+
+
+@dataclass(frozen=True)
+class TablePage:
+    rows: tuple[WikiRow, ...] = ()
+    ranges: tuple[RangeLink, ...] = ()
+    index_url: str | None = None
+    """页内「作品一覧」链接 (厂牌的总览页)."""
+
+
+_CACHE: dict[str, tuple[float, TablePage]] = {}
+
+
+def clear_cache() -> None:
+    _CACHE.clear()
+
+
+def _cells(row: Selector) -> list[Selector]:
+    return list(row.xpath("./td|./th"))
+
+
+def _text(node: Selector) -> str:
+    return " ".join(node.xpath("string(.)").get("").split())
+
+
+def _column(heads: list[str], wanted: tuple[str, ...]) -> int | None:
+    for index, head in enumerate(heads):
+        if any(head.upper().startswith(prefix) for prefix in wanted):
+            return index
+    return None
+
+
+def _normalize_date(text: str) -> str | None:
+    match = _DATE.search(text)
+    return f"{match.group(1)}-{int(match.group(2)):02d}-{int(match.group(3)):02d}" if match else None
+
+
+def _cast_of(cell: Selector) -> tuple[str, ...]:
+    """出演栏: 链接文字 (没有链接时按「／」切); 「?」= 没有演员信息."""
+    plain = _text(cell)
+    if plain in _NO_CAST:
+        return ()
+    names = [n.strip() for n in cell.xpath(".//a/text()").getall() if n.strip()]
+    if not names:
+        names = [n.strip() for n in re.split(r"[／/、,]", plain) if n.strip()]
+    names = [re.sub(r"^[^：:]{1,6}[：:]", "", n) for n in names]
+    return tuple(dict.fromkeys(n for n in names if n and n not in _NO_CAST))
+
+
+def _strip_cast_suffix(title: str, cast: tuple[str, ...]) -> str:
+    """标题格末尾常附着演员名 (「标题 A B」): 去掉."""
+    text = title.strip()
+    changed = True
+    while changed and text:
+        changed = False
+        for name in sorted(cast, key=len, reverse=True):
+            if text.endswith(name) and len(text) > len(name):
+                text = text[: -len(name)].rstrip(" 　／/、")
+                changed = True
+    return text
+
+
+def _parse_rows(table: Selector) -> list[WikiRow]:
+    rows = table.xpath(".//tr")
+    heads: list[str] = []
+    for tr in rows:
+        cells = _cells(tr)
+        if cells and tr.xpath("./th"):
+            heads = [_text(c) for c in cells]
+            break
+    number_col, title_col = _column(heads, _NUMBER_HEADS), _column(heads, _TITLE_HEADS)
+    cast_col, date_col = _column(heads, _CAST_HEADS), _column(heads, _DATE_HEADS)
+    if number_col is None or (title_col is None and cast_col is None):
+        return []
+    out: list[WikiRow] = []
+    for tr in rows:
+        cells = _cells(tr)
+        if len(cells) <= number_col or tr.xpath("./th"):
+            continue
+        match = _NUMBER.search(_text(cells[number_col]))
+        if match is None:
+            continue
+        cast = _cast_of(cells[cast_col]) if cast_col is not None and cast_col < len(cells) else ()
+        title = _text(cells[title_col]) if title_col is not None and title_col < len(cells) else ""
+        date = _normalize_date(_text(cells[date_col])) if date_col is not None and date_col < len(cells) else None
+        out.append(
+            WikiRow(
+                number=match.group(0).upper(),
+                title=_strip_cast_suffix(title, cast),
+                cast=cast,
+                release=date,
+                ordered=_ORDERED_MARK in _text(cells[number_col]),
+            )
+        )
+    return out
+
+
+def _parse_ranges(html: Selector) -> list[RangeLink]:
+    """厂牌页的号段表: 「前缀 | 001〜200 | 子页链接 | 期间」, 前缀格常用 rowspan 只写在第一行."""
+    out: list[RangeLink] = []
+    for table in html.xpath("//table"):
+        prefix = ""
+        for tr in table.xpath(".//tr"):
+            cells = _cells(tr)
+            texts = [_text(c) for c in cells]
+            if len(cells) > _MIN_RANGE_CELLS and _PREFIX_CELL.match(texts[0]) and _RANGE.match(texts[1]):
+                prefix = texts[0].upper()
+                body = list(zip(cells[1:], texts[1:], strict=True))
+            elif prefix and len(cells) >= _MIN_RANGE_CELLS and _RANGE.match(texts[0]):
+                body = list(zip(cells, texts, strict=True))
+            else:
+                continue
+            span = _RANGE.match(body[0][1])
+            href = next((h for cell, _ in body for h in cell.xpath(".//a/@href").getall() if _DIR in h), None)
+            if span is None or href is None:
+                continue
+            out.append(RangeLink(prefix, int(span.group(1)), int(span.group(2)), href.split("#", 1)[0]))
+    return out
+
+
+def parse_table_page(text: str) -> TablePage:
+    """一页 → 作品表各行 / 号段子页链接 / 总览页链接."""
+    html = Selector(text=text)
+    rows: list[WikiRow] = []
+    for table in html.xpath("//table"):
+        rows.extend(_parse_rows(table))
+    index = next(
+        (
+            href.split("#", 1)[0]
+            for a in html.xpath("//a[contains(string(.), '作品一覧')]")
+            if _DIR in (href := a.xpath("@href").get(""))
+        ),
+        None,
+    )
+    return TablePage(rows=tuple(rows), ranges=tuple(_parse_ranges(html)), index_url=index)
+
+
+def _number_parts(number: str) -> tuple[str, int] | None:
+    canonical = canonical_number(number)
+    head, sep, digits = canonical.partition("-")
+    return (head, int(digits)) if sep and digits.isdigit() else None
+
+
+def pick_range(ranges: tuple[RangeLink, ...], number: str) -> RangeLink | None:
+    """覆盖本番号 (前缀相同、序号落在起止之间) 的号段子页."""
+    parts = _number_parts(number)
+    if parts is None:
+        return None
+    prefix, serial = parts
+    return next((r for r in ranges if r.prefix == prefix and r.low <= serial <= r.high), None)
+
+
+def _find_row(rows: tuple[WikiRow, ...], number: str) -> WikiRow | None:
+    wanted = canonical_number(number)
+    return next((row for row in rows if canonical_number(row.number) == wanted), None)
+
+
+def _metadata(number: str, url: str, *, title: str, release: str | None, cast: tuple[str, ...]) -> MediaMetadata:
+    return MediaMetadata(
+        number=number.upper(),
+        title=title or None,
+        actors=[FilmActor(name=name, gender=ActorGender.UNKNOWN) for name in cast],
+        release=release,
+        release_physical=release,
+        source_url=url,
+    )
+
+
+def _actor_page_metadata(number: str, url: str, work: SougouWork, actor: str) -> MediaMetadata:
+    return _metadata(
+        number,
+        url,
+        title=work.title,
+        release=_normalize_date(work.date),
+        cast=tuple(work.cast) or (actor,),
+    )
+
+
+@dataclass
+class _Budget:
+    total: int
+    used: int = 0
+
+    @property
+    def left(self) -> bool:
+        return self.used < self.total
+
+    def spend(self) -> None:
+        self.used += 1
+
+
+class SougouWikiFilmCrawler(Crawler):
+    """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
+
+    @classmethod
+    def profile(cls) -> CrawlerProfile:
+        return CrawlerProfile(
+            name=SiteName.SOUGOUWIKI_FILM,
+            base_url="https://seesaawiki.jp",
+            traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset({MetadataField.TITLE, MetadataField.RELEASE, MetadataField.ACTORS}),
+        )
+
+    @override
+    def accepts(self, query: SearchQuery) -> bool:
+        if query.content_type not in (None, ContentType.CENSORED):
+            return False
+        return _number_parts(query.number) is not None
+
+    @override
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        budget = _Budget(MAX_REQUESTS)
+        reference = query.partial_result
+        names = [a.name for a in (reference.actors if reference else ()) if a.name and a.gender != ActorGender.MALE]
+        if names:
+            found = await self._by_actor(query.number, names, budget)
+        else:
+            labels = [x for x in ((reference.publisher, reference.studio) if reference else ()) if x]
+            found = await self._by_label(query.number, list(dict.fromkeys(labels)), budget)
+        if found is None:
+            raise SourceError(FailureReason.NOT_FOUND, detail=query.number)
+        return found
+
+    @override
+    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        return None
+
+    @override
+    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return None
+
+    async def _get(self, url: str, budget: _Budget) -> str | None:
+        """取一页 (EUC-JP); 404 返回 ``None``. 每次扣一次请求额度."""
+        budget.spend()
+        try:
+            return await paced(
+                self.client,
+                HOST,
+                MIN_INTERVAL,
+                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+            )
+        except RequestError as exc:
+            if exc.reason is FailureReason.NOT_FOUND:
+                return None
+            raise
+
+    async def _by_actor(self, number: str, names: list[str], budget: _Budget) -> MediaMetadata | None:
+        """路径 A: 演员页 (跳转页跟一次); 页面标题里的艺名要含该演员名, 作品条目要列出本番号."""
+        wanted = canonical_number(number)
+        for name in names:
+            url = page_url(self.base_url, name)
+            if url is None or not budget.left:
+                continue
+            text = await self._get(url, budget)
+            page = parse_page(text) if text is not None else None
+            if page is not None and page.redirect is not None:
+                target = page_url(self.base_url, page.redirect)
+                if target is None or not budget.left:
+                    continue
+                url = target
+                text = await self._get(url, budget)
+                page = parse_page(text) if text is not None else None
+            if page is None or page.redirect is not None or not any(is_same_name(n, name) for n in page.names):
+                continue
+            work = next((w for w in page.works if canonical_number(w.number) == wanted), None)
+            if work is not None:
+                return _actor_page_metadata(number, url, work, name)
+        return None
+
+    async def _by_label(self, number: str, labels: list[str], budget: _Budget) -> MediaMetadata | None:
+        """路径 B: 厂牌页 → 号段子页 (或总览页再找号段); 页面解析不出号段子页就放弃."""
+        for label in labels:
+            first = page_url(self.base_url, label)
+            if first is None or not budget.left:
+                continue
+            todo = [first]
+            seen: set[str] = set()
+            while todo and budget.left:
+                url = todo.pop(0)
+                if url in seen:
+                    continue
+                seen.add(url)
+                page = await self._table_page(url, budget)
+                if page is None:
+                    break
+                if (row := _find_row(page.rows, number)) is not None:
+                    return _metadata(number, url, title=row.title, release=row.release, cast=row.cast)
+                if (sub := pick_range(page.ranges, number)) is not None:
+                    todo.append(sub.url)
+                elif page.index_url is not None:
+                    todo.append(page.index_url)
+        return None
+
+    async def _table_page(self, url: str, budget: _Budget) -> TablePage | None:
+        cached = _CACHE.get(url)
+        if cached is not None and time.monotonic() - cached[0] < CACHE_TTL:
+            return cached[1]
+        text = await self._get(url, budget)
+        if text is None:
+            return None
+        page = parse_table_page(text)
+        _CACHE[url] = (time.monotonic(), page)
+        return page
