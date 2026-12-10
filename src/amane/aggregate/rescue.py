@@ -23,7 +23,7 @@ from typing import Any
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..enums import ActorGender, MetadataField
-from .actor_merge import gender_key
+from .actor_merge import ExtraCostar, gender_key
 from .identity import (
     DATE_AGREE_DAYS,
     RUNTIME_TOLERANCE_MINUTES,
@@ -54,6 +54,8 @@ class RescueTrigger(StrEnum):
     NO_THUMB = "no_thumb"
     NO_EXTRAFANART = "no_extrafanart"
     NO_ACTORS = "no_actors"
+    COSTAR_GAP = "costar_gap"
+    """名单不空, 但前两段有来源列了不在名单里的非男共演: 请第三段的演员来源核实, 见 ``engine._supplement_costars``."""
 
 
 class RescueReason(StrEnum):
@@ -578,3 +580,47 @@ def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorC
                 entry[1].append(key)
     adopted = [(item, tuple(keys)) for item, keys in seen.values() if len(keys) >= 2]
     return ActorConsensus(adopted, sources, contradict=not adopted)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 共演补充 (名单不空但漏了人: 多个独立来源列了、主名单没有的非男共演)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class CostarStatus(StrEnum):
+    ADOPTED = "adopted"
+    """至少两个独立来源 (站点组) 列了, 已补进名单."""
+    PENDING = "pending"
+    """没补, 等人看 (``CostarReason`` 说明为什么定不下)."""
+
+
+class CostarReason(StrEnum):
+    SINGLE_SOURCE = "single_source"
+    """只有一个独立来源列了他."""
+    IDENTITY_AMBIGUOUS = "identity_ambiguous"
+    """名字在演员库里对应多个实体 (同名异人), 身份核对定不下是谁."""
+
+
+MIN_COSTAR_GROUPS = 2
+"""补进名单所需的独立来源 (站点组) 数."""
+
+
+def judge_costar(extra: ExtraCostar) -> tuple[CostarStatus, CostarReason | None]:
+    """一个主名单之外的非男共演: 身份对得上且至少两个站点组都列了才补, 其余进待审 (身份定不下优先于来源数)."""
+    if extra.ambiguous:
+        return CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS
+    if len(extra.groups) < MIN_COSTAR_GROUPS:
+        return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
+    return CostarStatus.ADOPTED, None
+
+
+def costar_entry(extra: ExtraCostar, status: CostarStatus, reason: CostarReason | None) -> dict[str, Any]:
+    """任务结果与第二层记录里的一条共演: 名字、处置、原因、给出他的来源键 / 站点组 / 各来源里的写法."""
+    return {
+        "name": extra.actor.name,
+        "status": str(status),
+        "reason": str(reason) if reason is not None else None,
+        "sources": list(extra.sources),
+        "groups": list(extra.groups),
+        "written": dict(extra.written),
+    }
