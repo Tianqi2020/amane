@@ -55,10 +55,13 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.site_config.*.base_url",
         "scraping.site_config.*.official_routes",
         "scraping.site_config.*.route_by_number",
+        "scraping.site_config.*.fallback_route",
         "scraping.site_config.*.extra_number_prefixes",
         "r18.dsn",
         "r18.db_name",
         "plugins",
+        # 打码还原在旧 NFO 导入之后、翻译之前改写标题、系列、简介原文.
+        "unmask",
     ),
     # 标签翻译开启与否、目标字形同时影响写库归并 (``HotSettings.tag_glyph_target``), 故 field_language 的三项也在此.
     ProvenanceStage.TRANSLATE: (
