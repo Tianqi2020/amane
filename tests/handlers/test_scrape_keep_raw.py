@@ -348,8 +348,14 @@ async def test_local_nfo_snapshot_is_not_marked_without_file(repo: Repository, r
 @pytest.mark.asyncio(loop_scope="function")
 async def test_rating_counts_come_from_stale_snapshot_used_in_aggregate(repo: Repository) -> None:
     """退回使用的旧快照进了聚合 (scores 里有它), 评分人数必须取自这份快照, 不能按假定人数."""
-    base = {"a": {"score": 9.0, "score_count": 5000}, "b": {"score": 5.0, "score_count": 50}}
+    base: dict[str, dict[str, object]] = {
+        "a": {"score": 9.0, "score_count": 5000},
+        "b": {"score": 5.0, "score_count": 50},
+    }
     plain = await repo.upsert_metadata(number="AAA-001", scores={"a": 9.0, "b": 5.0}, raw=base)
-    stale_raw = {**base, "a": {**base["a"], STALE_MARK: {"at": "t", "reason": "timeout"}}}
+    stale_raw: dict[str, dict[str, object]] = {
+        **base,
+        "a": {**base["a"], STALE_MARK: {"at": "t", "reason": "timeout"}},
+    }
     marked = await repo.upsert_metadata(number="AAA-002", scores={"a": 9.0, "b": 5.0}, raw=stale_raw)
     assert marked.rating == plain.rating
