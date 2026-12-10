@@ -24,7 +24,9 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("metadata_id", sa.Integer(), nullable=False),
         sa.Column("name", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
-        sa.Column("status", sa.Enum("ADOPTED", "PENDING", "REVOKED", name="costarstatus"), nullable=False),
+        sa.Column(
+            "status", sa.Enum("ADOPTED", "SOURCE_GONE", "PENDING", "REVOKED", name="costarstatus"), nullable=False
+        ),
         sa.Column("reason", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("sources", sa.JSON(), nullable=False),
         sa.Column("groups", sa.JSON(), nullable=False),

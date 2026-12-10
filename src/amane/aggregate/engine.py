@@ -39,6 +39,7 @@ from .actor_merge import (
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
     ActorEntity,
+    ExtraCostar,
     _Matcher,
     find_extra_costars,
     gender_key,
@@ -65,6 +66,7 @@ from .rescue import (
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
     CostarIdentity,
+    CostarReason,
     CostarStatus,
     RescueNoteKind,
     RescueSiteReport,
@@ -92,8 +94,10 @@ type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
 type LoadRules = Callable[[RuleQuery], Coroutine[Any, Any, RulesByKind | None]]
 # 按名字查演员库里的实体 id (展示名或别名命中); 用来判断不同艺名是否同一人. 查不到的名字可以不出现在结果里.
-# 候选共演的名字 -> 身份核对结果 (``rescue.CostarIdentity`` 的取值); 查不到的名字可以不出现在结果里.
-type CheckCostarIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, str]]]
+# 候选共演 (名字 -> 演员库实体 id) -> (身份核对结果 ``rescue.CostarIdentity`` 的取值, accepted 且演员页作品列表里有本片的站); 没结果的名字可以不出现.
+type CheckCostarIdentity = Callable[
+    [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
+]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
 
 SCALAR_FIELDS: list[MetadataField] = [
@@ -418,11 +422,13 @@ class ExecutionState:
     costar_supplement: bool = True
     """名单不空时是否也核实并补充漏掉的共演 (``scraping.costar_supplement``)."""
     suppressed_costars: tuple[str, ...] = ()
+    """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
     approved_costars: tuple[str, ...] = ()
     """用户在待审里采纳的共演 (名字): 来源里有他就补进名单, 不再要求两个独立来源."""
     costar_triggered: bool = False
-    """本次第三段是因共演缺口 (``costar_gap``) 触发的."""
-    """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
+    """本次第三段是因共演缺口 (``costar_gap``) 触发的, 或名单里还缺用户采纳过的人."""
+    costar_approved_missing: bool = False
+    """用户采纳过的人不在名单里 (要靠第三段找回来): 此时存档站也照常请求, 他可能就是从存档来源采纳的."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
     """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
 
@@ -1533,9 +1539,11 @@ async def _collect_rescue(
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES, skipped)
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
     costar_gap = state.costar_supplement and has_non_male_actor(state.result) and _costar_gap(graph, state)
-    if costar_gap:
+    approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(state))
+    if costar_gap or approved_missing:
         reasons.append(RescueTrigger.COSTAR_GAP)
         state.costar_triggered = True
+        state.costar_approved_missing = approved_missing
     if not reasons:
         return
     current().info("rescue triggered", number=query.number, triggers=[str(r) for r in reasons], sites=list(names))
@@ -1550,9 +1558,9 @@ async def _collect_rescue(
         return
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
-    only_costar = reasons == [RescueTrigger.COSTAR_GAP]
+    only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
     empty = frozenset({MetadataField.ACTORS}) if only_costar else empty_fields(state.result)
-    if costar_gap:
+    if costar_gap or approved_missing:
         empty = empty | {MetadataField.ACTORS}
     nodes = [FetchNode(site=name, lang=None) for name in names]
     kept = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial)
@@ -1735,6 +1743,14 @@ def _costar_gap(graph: FetchGraph, state: ExecutionState) -> bool:
     return bool(find_extra_costars(state.result.actors, front, state.actor_identity, state.suppressed_costars))
 
 
+def _approved_missing(state: ExecutionState) -> bool:
+    """用户采纳过的共演里, 还有人不在目前的名单里 (重刮时要把他找回来)."""
+    matcher = _Matcher(state.actor_identity)
+    return any(
+        not any(matcher.same(item.name, name) for item in state.result.actors) for name in state.approved_costars
+    )
+
+
 async def _supplement_costars(
     graph: FetchGraph,
     state: ExecutionState,
@@ -1761,13 +1777,16 @@ async def _supplement_costars(
     sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
     await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
     extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
-    if not extras:
-        return
     matcher = _Matcher(state.actor_identity)
-    verdicts: Mapping[str, str] = {}
-    if check_costar_identity is not None:
+    verdicts: Mapping[str, tuple[str, frozenset[str]]] = {}
+    if extras and check_costar_identity is not None:
+        wanted: dict[str, frozenset[int]] = {}
+        for extra in extras:
+            for name in extra.written.values():
+                ids = {i for piece in matcher.pieces(name) if (e := state.actor_identity.get(piece)) for i in e.ids}
+                wanted[name] = frozenset(ids)  # 身份已在聚合里查过一次, 这里直接用, 不再按名字查演员库
         try:
-            verdicts = await check_costar_identity(sorted({n for e in extras for n in e.written.values()}))
+            verdicts = await check_costar_identity(wanted)
         except Exception as error:
             current().warning("costar identity check failed, continuing without it", error=str(error))
     adopted: list[tuple[FilmActor, tuple[SourceKey, ...]]] = []
@@ -1776,7 +1795,8 @@ async def _supplement_costars(
         via_rescue = any(key in by_key for key in extra.sources)
         if not via_rescue and not approved and len(extra.groups) >= MIN_COSTAR_GROUPS:
             continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判
-        found = {verdicts.get(n, CostarIdentity.UNKNOWN) for n in extra.written.values()}
+        results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
+        found = {str(verdict) for verdict, _ in results}
         identity = (
             CostarIdentity.CONFIRMED
             if CostarIdentity.CONFIRMED in found
@@ -1784,10 +1804,21 @@ async def _supplement_costars(
             if CostarIdentity.SUSPECT in found
             else CostarIdentity.UNKNOWN
         )
-        status, reason = judge_costar(extra, identity, approved=approved)
+        confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
+        status, reason = judge_costar(extra, identity, approved=approved, confirmed_by=confirmed_by)
         state.costars.append(costar_entry(extra, status, reason))
         if status is CostarStatus.ADOPTED:
             adopted.append((extra.actor, extra.sources))
+    # 用户采纳过、这次来源里却找不到的人: 记「来源已无」, 不能写成已补入; 已经在名单里的 (别的来源也列了) 仍记已补入.
+    covered = [e.actor.name for e in extras]
+    for name in state.approved_costars:
+        if any(matcher.same(name, other) for other in covered):
+            continue
+        listed = any(matcher.same(item.name, name) for item in state.result.actors)
+        gone = ExtraCostar(actor=FilmActor(name=name), written={}, groups=())
+        state.costars.append(
+            costar_entry(gone, CostarStatus.ADOPTED if listed else CostarStatus.SOURCE_GONE, CostarReason.APPROVED)
+        )
     if not adopted:
         current().info("costars pending review", number=state.number, names=[e["name"] for e in state.costars])
         return

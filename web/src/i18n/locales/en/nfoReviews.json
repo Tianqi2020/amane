@@ -310,7 +310,8 @@
     "status": {
       "pending": "Pending",
       "adopted": "Added",
-      "revoked": "Rejected"
+      "revoked": "Rejected",
+      "sourceGone": "Adopted, source gone"
     },
     "columns": {
       "name": "Co-star",
@@ -321,7 +322,8 @@
       "single_source": "Only one independent source",
       "identity_ambiguous": "Name matches several people",
       "identity_suspect": "Identity check failed",
-      "approved": "Adopted"
+      "approved": "Adopted",
+      "identity_confirmed": "Listed on an actor page"
     },
     "actions": {
       "adopt": "Adopt",

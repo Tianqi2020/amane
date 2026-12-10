@@ -13594,6 +13594,7 @@
             "type": "string",
             "enum": [
               "adopted",
+              "source_gone",
               "pending"
             ],
             "title": "Status"
@@ -13606,6 +13607,7 @@
                   "single_source",
                   "identity_ambiguous",
                   "identity_suspect",
+                  "identity_confirmed",
                   "approved"
                 ]
               },
@@ -13685,6 +13687,7 @@
             "type": "string",
             "enum": [
               "adopted",
+              "source_gone",
               "pending",
               "revoked"
             ],
@@ -13698,6 +13701,7 @@
                   "single_source",
                   "identity_ambiguous",
                   "identity_suspect",
+                  "identity_confirmed",
                   "approved"
                 ]
               },
@@ -13773,6 +13777,7 @@
         "type": "string",
         "enum": [
           "adopted",
+          "source_gone",
           "pending",
           "revoked"
         ],

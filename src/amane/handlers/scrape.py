@@ -1,6 +1,6 @@
 import asyncio
 import dataclasses
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -290,8 +290,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
                 approved_costars = await self._repo.approved_costar_names(existing.id)
 
-        async def check_costar_identity(names: Collection[str]) -> dict[str, str]:
-            return await self._repo.costar_identity_check(names, payload.number)
+        async def check_costar_identity(
+            ids_by_name: Mapping[str, Collection[int]],
+        ) -> dict[str, tuple[str, frozenset[str]]]:
+            return await self._repo.costar_identity_check(ids_by_name, payload.number)
 
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
