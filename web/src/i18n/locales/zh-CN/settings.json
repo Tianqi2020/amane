@@ -1355,6 +1355,37 @@
           "tags": "标签",
           "plot": "剧情"
         }
+      },
+      "local_service": {
+        "label": "本机翻译服务",
+        "description": "让 Amane 在本机启动、中止、重启翻译服务 (如 Ollama) 并查看它的日志. 只在上面的 API 端点指向本机 (127.0.0.1 / localhost) 时生效; Amane 从不自动拉起它, 只响应你在设置页点的按钮.",
+        "enabled": {
+          "label": "启用启停管理",
+          "description": "关着时不显示启停按钮, 接口一律拒绝. 开着且服务没在运行时, 顶栏会出现「翻译服务未运行」提示"
+        },
+        "command": {
+          "label": "可执行文件",
+          "description": "完整路径, 如 C:\\Users\\你\\DevTools\\ollama\\ollama.exe. 启动只用它; 中止时也用它核对占着端口的进程确实是它, 对不上就拒绝"
+        },
+        "args": {
+          "label": "启动参数",
+          "description": "默认 serve"
+        },
+        "env": {
+          "label": "环境变量",
+          "description": "追加或覆盖的环境变量, 如 OLLAMA_MODELS、OLLAMA_MAX_LOADED_MODELS",
+          "$": {
+            "label": "环境变量"
+          }
+        },
+        "log_file": {
+          "label": "日志文件",
+          "description": "服务输出追加写到这里; 留空为日志目录下的 translation-service.log; 相对路径相对日志目录"
+        },
+        "start_timeout": {
+          "label": "启动等待 (秒)",
+          "description": "启动后等它响应 /api/version 的最长时间; 超时不会强行结束进程"
+        }
       }
     },
     "agent": {
@@ -1869,5 +1900,42 @@
       "missing": "{{count}} 部影片已不存在",
       "separator": "; "
     }
+  },
+  "llmService": {
+    "title": "本机翻译服务",
+    "stateRunning": "运行中",
+    "stateStopped": "未运行",
+    "notManaged": "本机翻译服务 (如 Ollama) 的启停管理未启用. 要在这里启动 / 中止 / 重启它并看日志, 请在下方「本机翻译服务」里打开「启用启停管理」并填好可执行文件路径.",
+    "notLocal": "翻译服务不在本机, 无法从这里启停 (API 端点的主机须是 127.0.0.1 / localhost).",
+    "loadError": "加载翻译服务状态失败",
+    "port": "端口 {{value}}",
+    "version": "版本 {{value}}",
+    "process": "占用端口的进程 {{pid}}:",
+    "exeUnknown": "路径读不到",
+    "model": "已加载模型 {{name}}, 显存 {{vram}}",
+    "expiresAt": "闲置卸载于 {{value}}",
+    "noModels": "当前没有加载模型",
+    "lastAction": "最近一次操作: {{action}} ({{at}}) {{message}}",
+    "busy": {
+      "start": "启动",
+      "stop": "中止",
+      "restart": "重启"
+    },
+    "start": "启动",
+    "stop": "中止",
+    "restart": "重启",
+    "stopConfirmTitle": "中止翻译服务?",
+    "restartConfirmTitle": "重启翻译服务?",
+    "impactCounts": "此刻有 {{running}} 个会用到 LLM 的任务在运行、{{queued}} 个在排队.",
+    "impactUnknown": "没能取到正在用 LLM 的任务数, 请先到任务页确认.",
+    "impactEffect": "正在发出的翻译请求会失败 (每个请求自动重试一次, 仍失败即放弃): 对应字段保留日文原文, 影片照常保存, 失败原因记进该任务的结果 (任务页显示「翻译失败」标记, 可用「有翻译失败」筛选找出受影响的影片). 其余步骤不受影响.",
+    "impactRecover": "失败的译文不进缓存, 服务恢复后在影片列表选中这些影片, 用「刮削」(不要用「强制刮削」) 即可只补翻没翻成的字段; 任务不会自动补翻. 重启时会先中止, 再启动.",
+    "logTitle": "服务日志",
+    "autoRefresh": "自动刷新",
+    "refreshLog": "刷新",
+    "logTruncated": "只显示末尾部分",
+    "logMissing": "日志文件还不存在",
+    "logEmpty": "(日志为空)",
+    "logError": "读取日志失败"
   }
 }

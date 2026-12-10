@@ -27,6 +27,7 @@ from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
+from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..media import ResourceStore
 from ..observability import get_task_id, setup_logging
@@ -377,6 +378,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             state=playback_state,
         ),
         browser=stack.browser,
+        llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
