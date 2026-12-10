@@ -422,3 +422,24 @@ class MetadataDiscardArchivesResponse(BaseModel):
     """弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回."""
 
     archives: list[DiscardArchiveStatus]
+
+
+class MetadataCostarResponse(BaseModel):
+    """名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``)."""
+
+    name: str
+    status: Literal["adopted", "pending", "revoked"]
+    """``adopted`` 已补进名单 / ``pending`` 没补 (等人看) / ``revoked`` 用户撤回, 重刮不再补."""
+    reason: Literal["single_source", "identity_ambiguous"] | None = None
+    sources: list[str] = []
+    groups: list[str] = []
+    written: dict[str, str] = {}
+    updated_at: datetime
+
+
+class MetadataCostarsResponse(BaseModel):
+    items: list[MetadataCostarResponse]
+
+
+class MetadataCostarRevokeRequest(BaseModel):
+    name: str = Field(min_length=1, description="要撤回的共演名 (记录里的名字)")

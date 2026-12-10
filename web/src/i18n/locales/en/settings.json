@@ -668,6 +668,10 @@
           }
         }
       },
+      "costar_supplement": {
+        "label": "Supplement missing co-stars",
+        "description": "Also check for missing co-stars when the cast list is not empty: if a first-phase source lists a non-male co-star absent from the list, ask the third-phase cast sources to verify. A co-star listed by at least two independent source groups (dmm and r18dev count as one) whose name is not shared by several people in the actor library is added to the list; one listed by a single source or with an unclear identity is recorded as pending and not added. When off, only an empty list is filled"
+      },
       "rescue_routes": {
         "label": "Rescue sources (third phase)",
         "description": "Fallback sources per content type: requested in this order only when the first two phases leave key fields empty; they fill empty fields only and do not take part in field priority",

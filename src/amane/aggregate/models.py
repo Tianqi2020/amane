@@ -78,3 +78,5 @@ class AggregateResult:
     """第三段提示: ``kind`` (单一来源 / 演员互相矛盾 / 字段分歧) / ``field`` / ``values`` (来源键 → 值) / ``chosen``."""
     rescue_fields: dict[str, list[str]] = field(default_factory=dict)
     """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""
+    costars: list[dict[str, Any]] = field(default_factory=list)
+    """名单之外的非男共演的处置 (``rescue.costar_entry``): ``name`` / ``status`` (已补入 / 待审) / ``reason`` / ``sources`` / ``groups`` / ``written``."""

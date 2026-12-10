@@ -103,7 +103,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |------|---------|------|
 | `MediaFile` 删除 | 不级联 Metadata | Metadata 是一等公民; 文件索引消失不影响元数据条目 |
 | `Metadata` 删除 | **nullify** `MediaFile.metadata_id`, 状态回 `PENDING` | 应用层级联 (`delete_metadata`); 文件本身保留, 可再刮削 |
-| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance` 与 `unmask_records` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
+| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance`、`unmask_records` 与 `costar_records` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
 | `Metadata` 合并 | 来源的 `MediaFile` / `Comment` / `MetadataUserTag` 改挂 target 并去重, 分类投影与来源条目删除 | `merge_metadata_entries`; target 字段与锁定不变, `raw` 只补目标缺失的站点 (来源之间按传入顺序), 不重新聚合; 请求的 `rescrape` 在合并提交后对目标番号入队 SCRAPE (复用 raw 缓存), 由聚合按当前优先级重建字段与站点级字典 |
 | 弃置 | `Metadata.discarded_at` (带索引) 与 `discard` (JSON, 形状见 `db/discard.py::DiscardRecord`: 原因、评价、每个视频的压缩包与成员) 一并写入, 同一事务删除已移走视频的 `MediaFile` 行 | 元数据与图片保留; 清除状态即还原. 已弃置条目不能合并 (`merge_metadata_entries` 抛 `ValueError`). 见 [task-system.md](task-system.md) 弃置 |
 | `Library` 删除 | **级联删除** `MediaFile` | 应用层级联 (`delete_library` 先 flush 删子表再删库, 无 ORM relationship). 仅删 DB 索引, 不动磁盘文件; 路由层同时 `remove_library` 停止监控 |
@@ -213,6 +213,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 | `Actor.id` | 人物宿主 (任务、关联、人物字段); `name` UNIQUE **展示名** |
 | `ActorAlias` | ID→名称一对多映射 (查找 / 搜索 / 展示); `(actor_id, name)` 唯一, `name` 列**不全局唯一** |
 | `ActorFieldReview` | 演员刮削多来源取值无法定论 (`conflict`) 或站点结果被判疑似错人 (`suspect`) 的待审行; `(actor_id, field)` 唯一, 每次刮削整组替换待审行, 暂无审核入口 |
+| `CostarRecord` | 第二层: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据: `status` (`adopted` 至少两个独立来源列了已补入 / `pending` 单源或身份定不下 / `revoked` 用户撤回)、`reason`、来源键 `sources`、站点组 `groups`、各来源写法 `written`; 每次刮削按当时的 raw 整组替换 (`revoked` 行保留), `(metadata_id, name)` 唯一; 各来源的原始名单仍在 `Metadata.raw` (第一层). 判定见 `aggregate/rescue.py::judge_costar`, 任务系统文档「共演补充」 |
 | `ActorIdentityRecord` | 第二层: 演员刮削时每个站点结果的身份判定 (`evidence` 作品证据、`status` 处置、作品重合数 / 页面作品数、原因、被判定快照的 `fetched_at`); `(actor_id, site)` 唯一, 每次刮削整组重算替换, 原始结果仍在 `Actor.raw` |
 | `ActorCorrection` | 第二层: 对演员别名与字段的纠正记录 (别名行移出时的名字与位置, 字段回退前的值与来源, 原因与依据); 由存量核对脚本经仓库层写入, 每次执行一个 `batch_id`, 可按批次还原 (字段当前值已变则跳过) |
 | `FacetRule(actor, block)` | 名字永久剔除 (演员仅此一种规则) |
