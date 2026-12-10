@@ -39,6 +39,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.stale import current_sources
 from ..db.models import IdentityReview, IdentityVerdict, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ..enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
@@ -203,6 +204,7 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
 
 async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_duration: float | None) -> bool:
     """条目的站点快照里, 是否有至少 ``CONSISTENT_MIN_SITES`` 个站点与旧 NFO 快照一致且另有不一致的站点."""
+    raw = current_sources(raw)  # 带 _stale 的旧快照不计票
     nfo = raw.get(NFO_SOURCE)
     if not isinstance(nfo, dict):
         return False
@@ -484,7 +486,9 @@ class ReviewRetryService:
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
         comparisons = [comparison_from_review(r) for r in usable]
         # 兜底站没被采用的字段不当证据 (借性别也一样).
-        raw: Mapping[str, Any] = evidence_raw(meta.raw or {}, meta.field_sources or {}, final_actors=meta.actors or [])
+        raw: Mapping[str, Any] = evidence_raw(
+            current_sources(meta.raw), meta.field_sources or {}, final_actors=meta.actors or []
+        )
         # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
         ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(raw))
         rule_rulings, asked = await apply_conflict_rules(comparisons, ctx)

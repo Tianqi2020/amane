@@ -13,6 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
+from ...aggregate.stale import StalePlan, merge_raw_keep_stale, stale_sites
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
@@ -167,7 +168,11 @@ def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
 
 
 def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
-    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值."""
+    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值.
+
+    评分人数取自**全部**快照 (含带 ``_stale`` 的): 权重只对 ``scores`` 里有分的站生效, 而 ``scores`` 是聚合真正用到的站
+    (含重新请求失败后退回使用的旧快照), 人数必须从同一份快照里取, 不能按假定人数 (与 ``current_sources`` 的口径一致: 被聚合用到的就算).
+    """
     return compute_rating(
         meta.scores or {},
         score_counts_from_raw(meta.raw or {}),
@@ -586,6 +591,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
         drop_raw_sites: Collection[str] = (),
+        stale: StalePlan | None = None,
         tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
@@ -596,6 +602,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
         ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
+        ``stale`` 说明本次没带来新快照的站怎么处理: 保留旧快照并标 ``_stale`` (原因见 ``aggregate/stale.py``), 缓存命中的原样不动;
+        只有 ``drop_raw_sites`` 才删快照. 仅 ``merge_raw`` 为真时生效.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
@@ -613,7 +621,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:
-                    fields["raw"] = {**kept_raw, **incoming_raw}
+                    fields["raw"] = merge_raw_keep_stale(
+                        kept_raw, incoming_raw, stale or StalePlan(at=_utcnow().isoformat())
+                    )
                 elif incoming_raw is None and kept_raw != (existing.raw or {}):
                     fields["raw"] = kept_raw
                 _write_columns(existing, fields)
@@ -742,6 +752,46 @@ class MetadataRepoMixin(RepositoryMixinBase):
         )
         await sync_metadata_facets(session, metadata)
         return before
+
+    async def add_raw_snapshots(self, metadata_id: int, snapshots: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """只合并 ``raw`` 这一列: 把 ``snapshots`` 里库里完全没有的站 (含带语言的节点) 放回去, 返回放回的快照键.
+
+        读与写在同一个 ``BEGIN IMMEDIATE`` 写事务里; 不碰任何别的列: 不重算综合评分、不重跑演员名清洗 / 分类规则 /
+        投影同步、不刷新 ``updated_at`` (这是补回原始数据, 不是一次编辑: 刷新会把这部片顶到「最近更新」列表前面).
+        已有的站从不覆盖; 影片不存在返回空列表.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            meta = await session.get(Metadata, metadata_id)
+            if meta is None:
+                return []
+            raw = dict(meta.raw or {})
+            have = {key.split(":", 1)[0] for key in raw}
+            added = [key for key in snapshots if key.split(":", 1)[0] not in have]
+            if not added:
+                return []
+            meta.raw = {**raw, **{key: dict(snapshots[key]) for key in added}}
+            session.add(meta)
+            await session.commit()
+            return added
+
+    async def mark_raw_stale(self, number: str, *, variant: str = "", plan: StalePlan) -> list[str]:
+        """条目存在时, 给 ``raw`` 里没有新快照的站标 ``_stale`` (刮削全部失败、提前返回的路径用); 只写 ``raw`` 一列.
+
+        同 ``add_raw_snapshots``: 一个写事务, 不重算评分、不刷新 ``updated_at``. 返回被标记的快照键 (本次 ``plan.at`` 标的).
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = select(Metadata).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
+            meta = (await session.exec(stmt)).first()
+            if meta is None or not meta.raw:
+                return []
+            merged = merge_raw_keep_stale(meta.raw, {}, plan)
+            if merged != meta.raw:
+                meta.raw = merged
+                session.add(meta)
+                await session.commit()
+            return stale_sites(merged, plan.at)
 
     async def update_metadata(
         self,
