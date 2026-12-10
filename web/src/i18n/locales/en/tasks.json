@@ -96,6 +96,7 @@
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
+    "genre_canonicalize": "Canonicalize tags to genre table",
     "video_info_backfill": "Read video info",
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
@@ -149,6 +150,8 @@
       "fallback_unsure": "Fallback source {{site}} discarded: fewer than two dimensions agree with the earlier phases, so it cannot be told to be the same film; nothing was filled in",
       "fallback_no_reference": "Fallback source {{site}} discarded: the earlier phases had no comparable date / runtime / actors / title; nothing was filled in"
     },
+    "warningsTitle": "Notes",
+    "actorAdded": "Actor added from multiple sources: {{name}} (from {{sources}})",
     "excludedSeparator": ", ",
     "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",
     "excluded": "Excluded: {{site}} (not the same film as {{main}} etc.: {{dimensions}})",
@@ -256,7 +259,15 @@
       "pending": "To review: {{value}}",
       "skipped": "Skipped: {{value}}",
       "llmUnconfigured": "No LLM is configured; only exact-match merges were done",
-      "llmFailed": "The LLM returned nothing usable for some batches; those candidates need manual review"
+      "llmFailed": "The LLM returned nothing usable for some batches; those candidates need manual review",
+      "nameChecked": "Names checked: {{value}}",
+      "nameRenamed": "Switched to latest name: {{value}}",
+      "nameMerged": "Duplicates merged: {{value}}",
+      "namePending": "Name groups to review: {{value}}",
+      "nameNotFound": "Not found: {{value}}",
+      "nameFailed": "Request failed: {{value}}",
+      "nameCheckStopped": "Requests kept failing, so the name check stopped early; failed ones will be checked next time",
+      "nameCheckUnavailable": "The sougouwiki source is unavailable; names were not checked"
     },
     "nfoSync": {
       "patched": "Rewritten {{value}}",
@@ -265,6 +276,21 @@
       "failed": "Failed {{value}}",
       "reorganize": "Reorganize queued {{value}}",
       "skippedUnorganized": "Skipped (staging library) {{value}}"
+    },
+    "genreCanonicalize": {
+      "filmsChanged": "Films changed {{value}}",
+      "tagsBefore": "Tags in use {{value}}",
+      "tagsAfter": "After {{value}}",
+      "mapped": "Renamed to genre {{value}}",
+      "attrDropped": "Attributes dropped {{value}}",
+      "kept": "Renamed to canonical {{value}}",
+      "pendingReview": "Pending review {{value}}",
+      "llmDecided": "Decided by LLM {{value}}",
+      "seeded": "Seeded {{value}}",
+      "translationFailed": "Translation failed {{value}}",
+      "split": "Split from glued tags {{value}}",
+      "blocked": "Blocked by rules {{value}}",
+      "preview": "Preview (nothing written)"
     },
     "tagLeftover": {
       "dryRun": "Dry run, nothing changed",
@@ -320,6 +346,28 @@
       "reviewsCleaned": "Review records cleaned {{value}}",
       "gluedBlocked": "Split names blocked by rules {{value}}",
       "gluedUnknownSkipped": "No evidence, not split {{value}}"
+    },
+    "translationFailed": {
+      "title": "Translation failed at the time; the film kept its original text",
+      "summary": "Translation failed: {{fields}} ({{reasons}})",
+      "separator": ", ",
+      "item": "{{field}}: {{reason}}",
+      "times": ", {{count}} time",
+      "hint": "Once the translation service is back, rescrape this film to fill in the translation. The flag on this old task stays even after a successful rescrape.",
+      "field": {
+        "title": "Title",
+        "plot": "Plot",
+        "tags": "Tags"
+      },
+      "kind": {
+        "unreachable": "translation service unreachable",
+        "timeout": "translation service timed out",
+        "http_error": "translation service returned error {{status}}",
+        "invalid_output": "no usable translation returned",
+        "other": "translation error"
+      },
+      "times_one": ", {{count}} time",
+      "times_other": ", {{count}} times"
     }
   },
   "status": {
@@ -357,6 +405,7 @@
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
+      "genre_canonicalize": "Canonicalize tags to genre table",
       "video_info_backfill": "Read video info",
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
@@ -673,6 +722,20 @@
         "description": "Subscribe this series' catalog; only valid together with a series"
       }
     },
+    "genre_canonicalize": {
+      "dry_run": {
+        "label": "Preview only",
+        "description": "Compute the same numbers without writing the library or using the network"
+      },
+      "use_llm": {
+        "label": "LLM judges unknown tags",
+        "description": "Let the LLM judge tags missing from the genre table and seed (needs the NFO import LLM enabled)"
+      },
+      "tags": {
+        "label": "Tags",
+        "description": "Only films carrying these tags; empty means the whole library"
+      }
+    },
     "video_info_backfill": {
       "library_id": {
         "label": "Library",
@@ -810,7 +873,10 @@
     "awaitingReview_one": "{{count}} awaiting review",
     "awaitingReview_other": "{{count}} awaiting review",
     "cancelled_one": "{{count}} cancelled",
-    "cancelled_other": "{{count}} cancelled"
+    "cancelled_other": "{{count}} cancelled",
+    "translationFailed_one": "{{count}} translation failed",
+    "translationFailed_other": "{{count}} translation failed",
+    "translationFailedFilter": "Translation failed only"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
@@ -819,5 +885,17 @@
     "confirmCounts": "Queued tasks: {{lines}}.",
     "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
     "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
+  },
+  "translationFailed": {
+    "badge": "Translation failed",
+    "badgeTooltip": "Translation failed during this scrape and the film kept its original text then. Expand for fields and reasons. The flag stays on this old task even after a successful rescrape",
+    "descendants": "Translation failed {{count}}",
+    "descendantsTooltip": "{{count}} follow-up scrape failed to translate at the time; the flag stays even after a successful rescrape",
+    "filter": "Translation failed",
+    "descendantsTooltip_one": "{{count}} follow-up scrape failed to translate at the time; the flag stays even after a successful rescrape",
+    "descendantsTooltip_other": "{{count}} follow-up scrapes failed to translate at the time; the flag stays even after a successful rescrape",
+    "descendants_one": "Translation failed {{count}}",
+    "descendants_other": "Translation failed {{count}}",
+    "filterHint": "Combined with the status / type filters (all must match). The flag reflects the result at scrape time and stays on old tasks after a successful rescrape."
   }
 }

@@ -23,6 +23,7 @@ import {
   IconChevronUp,
   IconDots,
   IconFilter,
+  IconLanguageOff,
   IconListDetails,
   IconPlayerPause,
   IconPlayerPlay,
@@ -79,6 +80,8 @@ const MAX_BATCH_SUBMIT = 1000;
 const tasksSearchSchema = z.object({
   status: z.array(z.enum(TASK_STATUSES)).optional(),
   type: z.array(z.enum(TASK_TYPES)).optional(),
+  /** 只看含翻译失败 (影片仍是原文) 的刮削的链. */
+  translationFailed: z.boolean().optional(),
   page: z.coerce.number().int().min(1).catch(1).default(1),
   /** groups: 一次请求一行 (默认); tasks: 旧的全部任务树. */
   view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
@@ -106,9 +109,13 @@ function intersectStatuses(
 }
 
 function filterBatchBody(
-  search: { status?: TaskStatus[]; type?: TaskType[] },
+  search: { status?: TaskStatus[]; type?: TaskType[]; translationFailed?: boolean },
   allowed: TaskStatus[],
 ): { status: TaskStatus[]; type?: TaskType[] } | null {
+  // 批量接口不认「翻译失败」条件: 带着它按状态 / 类型批量操作会波及列表里没显示的任务.
+  if (search.translationFailed === true) {
+    return null;
+  }
   const status = intersectStatuses(search.status, allowed);
   if (status == null) {
     return null;
@@ -271,7 +278,7 @@ function TasksPage() {
   const [submitOpen, setSubmitOpen] = useState(false);
   const statusKey = (search.status ?? []).join(",");
   const typeKey = (search.type ?? []).join(",");
-  const listKey = `${search.page}:${statusKey}:${typeKey}`;
+  const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}`;
   const [opened, setOpened] = useResettingState(() => new Set<number>(), listKey);
   const [focusId, setFocusId] = useResettingState<number | null>(() => null, listKey);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -289,6 +296,7 @@ function TasksPage() {
       query: {
         status: search.status,
         type: search.type,
+        translation_failed: search.translationFailed === true ? true : undefined,
         offset,
         limit,
         sort_by: "created_at",
@@ -387,6 +395,16 @@ function TasksPage() {
     const next = current.includes(type) ? current.filter((tt) => tt !== type) : [...current, type];
     void navigate({
       search: (prev) => ({ ...prev, type: next.length ? next : undefined, page: 1 }),
+    });
+  }
+
+  function toggleTranslationFailed() {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        translationFailed: prev.translationFailed === true ? undefined : true,
+        page: 1,
+      }),
     });
   }
 
@@ -511,9 +529,30 @@ function TasksPage() {
     retryFilter != null ||
     deleteDoneFilter != null ||
     deleteFailedFilter != null;
-  const hasActiveFilter = (search.status?.length ?? 0) > 0 || (search.type?.length ?? 0) > 0;
+  const hasActiveFilter =
+    (search.status?.length ?? 0) > 0 ||
+    (search.type?.length ?? 0) > 0 ||
+    search.translationFailed === true;
 
-  const statusChips = <StatusFilterChips selected={search.status ?? []} onToggle={toggleStatus} />;
+  const statusChips = (
+    <>
+      <StatusFilterChips selected={search.status ?? []} onToggle={toggleStatus} />
+      <Button
+        size="xs"
+        color="orange"
+        variant={search.translationFailed === true ? "filled" : "light"}
+        leftSection={<IconLanguageOff size={14} />}
+        onClick={toggleTranslationFailed}
+      >
+        {t("translationFailed.filter")}
+      </Button>
+      {search.translationFailed === true ? (
+        <Text size="xs" c="dimmed" w="100%">
+          {t("translationFailed.filterHint")}
+        </Text>
+      ) : null}
+    </>
+  );
   const typeChips = <TypeFilterChips selected={search.type ?? []} onToggle={toggleType} />;
 
   const batchActionButtons = (

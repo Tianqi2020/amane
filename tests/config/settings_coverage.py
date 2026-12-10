@@ -68,6 +68,7 @@ _ACTOR_SCRAPE = "tests/handlers/test_actor_scrape.py"
 _WORKER = "tests/scheduler/test_worker.py"
 _WORKER_SWAP = "tests/api/test_worker_swap.py"
 _TRANSLATOR = "tests/llm/test_translator.py"
+_UNMASK = "tests/aggregate/test_unmask.py"
 _DISCARD = "tests/handlers/test_discard.py"
 _SCAN = "tests/library/test_scan.py"
 _CRON = "tests/scheduler/test_cron.py"
@@ -121,6 +122,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.route_by_number": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_route_off_means_unrestricted",
     ),
+    "scraping.site_config.*.fallback_route": ("tests/aggregate/test_prefix_fallback.py::test_fallback_switch_off",),
     "scraping.site_config.*.extra_number_prefixes": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
     ),
@@ -186,6 +188,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_FACET_DEDUP}::test_same_key_groups_merge_without_llm",
         f"{_FACET_DEDUP}::test_sync_nfo_off_queues_nothing",
     ),
+    "facet_dedup.actor_name_check": (
+        "tests/handlers/test_actor_stage_name.py::test_name_check_follows_actor_name_check_setting",
+    ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
@@ -241,6 +246,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.start_interval": (
         f"{_WORKER}::test_worker_start_interval_spaces_claims",
         f"{_WORKER_SWAP}::test_worker_start_interval_triggers_rebuild",
+    ),
+    "worker.start_interval_exempt_types": (
+        "tests/scheduler/test_start_interval_exempt.py::test_exempt_type_claimed_without_waiting_scrape_keeps_interval",
+    ),
+    "worker.type_concurrency": (
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
     ),
     "worker.held_types": (
         "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",
@@ -327,6 +339,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "schedule.payload.rescrape": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.semantic_index": (f"{_CRON}::test_due_semantic_schedule_enqueues_index_task",),
     "schedule.payload.series_refresh": (f"{_CRON}::test_due_series_refresh_schedule_enqueues_task",),
+    "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
+    "unmask.maker_masks": (f"{_UNMASK}::test_options",),
+    "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
+    "unmask.tags": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_censored_tags",),
 }
 
 EXEMPT: dict[str, str] = {

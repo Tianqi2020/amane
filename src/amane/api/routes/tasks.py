@@ -114,6 +114,10 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     descendant_map = await repo.descendant_counts(
         [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
     )
+    translation_map = await repo.translation_failed_descendant_counts(
+        [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
+    )
+    failed_ids = await repo.translation_failed_task_ids([t.id for t in tasks if t.id is not None])
     items: list[T] = []
     for t in tasks:
         child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
@@ -125,6 +129,8 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "child_status": child_status,
                     "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
                     "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
+                    "translation_failed": t.id in failed_ids,
+                    "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
                 }
             )
         )
@@ -159,6 +165,9 @@ async def list_tasks(
     root_task_id: Annotated[
         int | None, Query(description="Filter to a task chain (all tasks sharing the root)")
     ] = None,
+    translation_failed: Annotated[
+        bool, Query(description="Only chains containing a scrape whose translation failed (film kept original text)")
+    ] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     sort_by: Annotated[TaskSortField, Query(description="Sort field")] = TaskSortField.CREATED_AT,
@@ -170,13 +179,22 @@ async def list_tasks(
         await repo.list_tasks_by_root(root_task_id)
         if root_task_id is not None
         else await repo.list_tasks(
-            statuses=status, task_types=type, limit=limit, offset=offset, sort_by=sort_by, order=order, roots_only=True
+            statuses=status,
+            task_types=type,
+            limit=limit,
+            offset=offset,
+            sort_by=sort_by,
+            order=order,
+            roots_only=True,
+            translation_failed=translation_failed,
         )
     )
     total = (
         len(items)
         if root_task_id is not None
-        else await repo.count_tasks(statuses=status, task_types=type, roots_only=True)
+        else await repo.count_tasks(
+            statuses=status, task_types=type, roots_only=True, translation_failed=translation_failed
+        )
     )
     return TaskListResponse(items=await _decorate_tasks(repo, items, TaskListItem), total=total)
 

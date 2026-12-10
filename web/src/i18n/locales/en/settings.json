@@ -2,6 +2,7 @@
   "title": "Settings",
   "tabs": {
     "scraping": "Movie Scraping",
+    "unmask": "Unmasking",
     "rating": "Rating",
     "media_server": "Media server",
     "nfo": "NFO",
@@ -146,6 +147,7 @@
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wayback_dmm": "Archive: DMM",
@@ -194,6 +196,7 @@
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
               "wayback_dmm": "Archive: DMM",
@@ -265,6 +268,7 @@
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wayback_dmm": "Archive: DMM",
@@ -313,6 +317,7 @@
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
               "wayback_dmm": "Archive: DMM",
@@ -394,6 +399,7 @@
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
           "waap": "waap",
           "wayback_dmm": "Archive: DMM",
@@ -459,6 +465,10 @@
           "route_by_number": {
             "label": "Route by number",
             "description": "Query this site only when the number prefix is in the built-in table or the extra prefixes below; off = query every title"
+          },
+          "fallback_route": {
+            "label": "Fallback route",
+            "description": "When no other source returns a result, query this site once more even if the number prefix is not in the table (the result must match the number and is flagged for review)"
           },
           "extra_number_prefixes": {
             "label": "Extra prefixes",
@@ -568,6 +578,7 @@
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wayback_dmm": "Archive: DMM",
@@ -616,6 +627,7 @@
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
               "wayback_dmm": "Archive: DMM",
@@ -892,6 +904,7 @@
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags"
@@ -919,6 +932,98 @@
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
+            "genre_canonicalize": "Canonicalize tags",
+            "video_info_backfill": "Video info backfill",
+            "tag_translate_leftover": "Translate leftover tags",
+            "nfo_tag_repair": "Clean legacy NFO tags"
+          }
+        }
+      },
+      "type_concurrency": {
+        "label": "Per-type concurrency",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        }
+      },
+      "start_interval_exempt_types": {
+        "label": "Types exempt from start interval",
+        "description": "Task types listed here are claimed without waiting for the start interval (empty by default: every type waits). E.g. pick Organize: it rarely touches the network and can be claimed back to back, while scrapes still keep the interval and are not delayed by it; the concurrency limit still applies; takes effect immediately",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        },
+        "$": {
+          "options": {
+            "scrape": "Scrape",
+            "organize": "Organize",
+            "refresh": "Refresh",
+            "cleanup": "Cleanup",
+            "upscale": "Upscale",
+            "r18_import": "R18 import",
+            "actor_scrape": "Actor profile",
+            "rescrape": "Rescrape",
+            "scan_invalid": "Scan invalid",
+            "delete": "Delete",
+            "semantic_index": "Semantic index",
+            "semantic_benchmark": "Semantic benchmark",
+            "actor_push": "Actor push",
+            "test_mode_undo": "Undo test mode",
+            "series_refresh": "Series refresh",
+            "discard": "Discard",
+            "discard_restore": "Discard restore",
+            "facet_dedup": "Facet dedup",
+            "nfo_field_sync": "NFO field sync",
+            "poster_upscale": "Upscale posters",
+            "tag_translation_repair": "Tag translation repair",
+            "genre_canonicalize": "Canonicalize tags",
             "video_info_backfill": "Video info backfill",
             "tag_translate_leftover": "Translate leftover tags",
             "nfo_tag_repair": "Clean legacy NFO tags"
@@ -1231,6 +1336,7 @@
           "javdb": "javdb",
           "minnano": "minnano",
           "mousouzoku": "mousouzoku",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
           "waap": "waap",
           "wikipedia": "wikipedia"
@@ -1241,6 +1347,7 @@
             "javdb": "javdb",
             "minnano": "minnano",
             "mousouzoku": "mousouzoku",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wikipedia": "wikipedia"
@@ -1444,6 +1551,10 @@
         "label": "Rewrite NFO after merging",
         "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
       },
+      "actor_name_check": {
+        "label": "Check actor names when finding duplicates",
+        "description": "When finding duplicate actors, check each actor's name on sougouwiki, switch to the latest stage name and handle duplicates; takes a few seconds per actor, so it can be slow with many actors"
+      },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",
         "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
@@ -1456,6 +1567,28 @@
             "tag": "Tag"
           }
         }
+      }
+    },
+    "unmask": {
+      "enabled": {
+        "label": "Restore masked words",
+        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
+      },
+      "lexicon_auto": {
+        "label": "Fill from the word list when no source has it",
+        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+      },
+      "maker_masks": {
+        "label": "Also restore makers' own masks",
+        "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
+      },
+      "tags": {
+        "label": "Restore deleted sensitive genres",
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
+      },
+      "minor_words": {
+        "label": "Also restore words about minors",
+        "description": "Words about minors (中学生, JK, ロリ, ...) are not restored automatically by default: they always go to review and stay masked in the title (these words end up in organized folder names and Emby). When on they are restored like any other word"
       }
     }
   },

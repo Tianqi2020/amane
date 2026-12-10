@@ -190,12 +190,6 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
 }
 
 
-#: 个别站点的默认设置: 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
-_SITE_DEFAULTS: dict[str, dict[str, Any]] = {
-    str(site): {"use_proxy": False, "rate_limit": 0.25} for site in (SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL)
-}
-
-
 class R18Config(SettingsModel):
     """放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
@@ -486,6 +480,13 @@ class SiteConfig(SettingsModel):
     )
     """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
+    fallback_route: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
+        description="兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)",
+    )
+    """片商专属站的兜底开关; 前缀表是离线导出的, 新厂牌不在表内时靠它不漏刮. ``route_by_number`` 为 ``False`` 时无意义."""
+
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
@@ -535,6 +536,16 @@ class SiteConfig(SettingsModel):
             msg = f"{info.field_name} 不支持 {', '.join(unsupported)}; 可选: {', '.join(WIKI_LANGUAGES)}"
             raise ValueError(msg)
         return languages
+
+
+_SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
+    # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
+    SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+    # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
+    SiteName.WAYBACK_DMM: {"use_proxy": False, "rate_limit": 0.25},
+    SiteName.WAYBACK_OFFICIAL: {"use_proxy": False, "rate_limit": 0.25},
+}
+"""个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 
 class ScrapingConfig(SettingsModel):
@@ -603,7 +614,7 @@ class ScrapingConfig(SettingsModel):
     )
 
     site_config: dict[str, SiteConfig] = Field(
-        default_factory=lambda: {str(site): SiteConfig(**_SITE_DEFAULTS.get(str(site), {})) for site in SiteName},
+        default_factory=lambda: {str(site): SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName},
         json_schema_extra={"x-frozen-keys": True},
     )
     """含影片站与演员站."""
@@ -623,7 +634,7 @@ class ScrapingConfig(SettingsModel):
     @field_validator("site_config", mode="before")
     @classmethod
     def _complete_site_config(cls, v: Any) -> Any:
-        return _complete_frozen_dict(v, {str(site): dict(_SITE_DEFAULTS.get(str(site), {})) for site in SiteName})
+        return _complete_frozen_dict(v, {str(site): dict(_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName})
 
     @field_validator("field_priority")
     @classmethod
@@ -853,7 +864,15 @@ class WorkerConfig(SettingsModel):
     start_interval: float = Field(default=0, ge=0, le=60)
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
 
-    shutdown_timeout: float = Field(default=0, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
+    shutdown_timeout: float = Field(default=3, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
+
+    start_interval_exempt_types: list[TaskType] = Field(default_factory=list)
+    """不受 ``start_interval`` 限制的任务类型 (默认空: 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
+    刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
+
+    type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
+    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制. 默认空.
+    例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
@@ -1361,6 +1380,36 @@ def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
     return ["studio", "publisher", "actor"]
 
 
+class UnmaskConfig(SettingsModel):
+    """刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``."""
+
+    enabled: bool = Field(
+        default=True,
+        description="刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    lexicon_auto: bool = Field(
+        default=True,
+        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    maker_masks: bool = Field(
+        default=True,
+        description="也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    tags: bool = Field(
+        default=True,
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    minor_words: bool = Field(
+        default=False,
+        description="涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1372,6 +1421,10 @@ class FacetDedupConfig(SettingsModel):
     )
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
+    )
+    actor_name_check: bool = Field(
+        default=True,
+        description="演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久",
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
@@ -1597,6 +1650,7 @@ class HotSettings(SettingsModel):
         return data
 
     scraping: ScrapingConfig = ScrapingConfig()
+    unmask: UnmaskConfig = UnmaskConfig()
     rating: RatingConfig = RatingConfig()
     media_server: MediaServerConfig = MediaServerConfig()
     nfo: NfoConfig = NfoConfig()
