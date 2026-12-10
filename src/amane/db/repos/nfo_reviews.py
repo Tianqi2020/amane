@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from sqlalchemy import and_, or_
-from sqlmodel import col, delete, func, select
+from sqlmodel import col, delete, func, select, update
 
 from ...enums import MetadataField
 from ...parsing import ContentType
 from ..models import (
+    LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
     Actor,
     ActorAlias,
@@ -136,22 +137,22 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 out.update({alias: next(iter(ids)) for alias, ids in hits.items() if len(ids) == 1})
         return out
 
-    async def release_import_locks(
+    async def plan_import_lock_release(
         self,
         metadata_id: int,
         fields: Collection[MetadataField],
         *,
         may_unlock: Callable[[Metadata, NfoFieldReview], bool],
     ) -> tuple[set[MetadataField], set[MetadataField]]:
-        """本次由规则定值的字段 ``fields`` 里, 库里仍锁着的: 锁来自旧导入的解开, 其余保持; 返回 (已解开, 仍锁着).
+        """本次由规则定值的字段 ``fields`` 里, 库里仍锁着的: 锁来自旧导入的可解开, 其余要保持; 返回 (可解开, 仍锁着). 只读.
 
-        解开的条件: 该字段没有 ``MANUAL`` 行, 有 ``PENDING`` / ``LLM`` 行, 这些行都不是规则定值的行 (规则行当初没加锁,
+        可解开的条件: 该字段没有 ``MANUAL`` 行, 有 ``PENDING`` / ``LLM`` 行, 这些行都不是规则定值的行 (规则行当初没加锁,
         锁是用户加的), 且 ``may_unlock`` (``legacy_nfo.import_untouched``) 对每一行为真. 没有行 / 拿不准一律保持锁定.
+        解锁本身由 ``upsert_metadata(release_locks=...)`` 与写值同一个事务完成.
         """
         released: set[MetadataField] = set()
         kept: set[MetadataField] = set()
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
+        async with self._session() as session:
             meta = await session.get(Metadata, metadata_id)
             if meta is None:
                 return released, kept
@@ -172,10 +173,6 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     released.add(field)
                 else:
                     kept.add(field)
-            if released:
-                meta.locked_fields = [f for f in meta.locked_fields if f not in {str(x) for x in released}]
-                session.add(meta)
-                await session.commit()
         return released, kept
 
     async def replace_nfo_reviews(
@@ -207,6 +204,17 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             )
             if kept:
                 stmt = stmt.where(col(NfoFieldReview.field).not_in(kept))
+                # 保留的待审行写明原因: 没有它「重新裁决」会把它当成没经过大模型的行反复选中.
+                await session.exec(
+                    update(NfoFieldReview)
+                    .where(
+                        col(NfoFieldReview.metadata_id) == metadata_id,
+                        col(NfoFieldReview.field).in_(kept),
+                        col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
+                        col(NfoFieldReview.reason) == "",
+                    )
+                    .values(reason=LOCKED_FIELD_NOTE)
+                )
             await session.exec(stmt)
             for review in reviews:
                 if review.field in manual or review.field in kept:

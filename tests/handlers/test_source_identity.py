@@ -580,6 +580,12 @@ async def test_fallback_review_is_pending_then_cleared_by_clean_rescrape(
             },
             ["1pondo"],
         ),
+        # FC2: 官方电子市场是权威来源, javdb 认成别的片被排除.
+        (
+            ContentType.FC2,
+            {"fc2": right(), "fc2ppvdb": right(), "javdb": other()},
+            ["javdb"],
+        ),
         # 有码 DMM 没有结果, 按前缀路由的 faleno 排在综合站前且撞号: faleno 不受保护, 被多数排除.
         (
             ContentType.CENSORED,
