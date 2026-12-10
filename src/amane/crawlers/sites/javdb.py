@@ -36,21 +36,14 @@ _LOGIN_FORM = (
 )
 
 
-#: 搜索结果页自带的容器: 演员搜索的 ``#actors``、影片搜索的 ``.movie-list``、空结果的 ``.empty-message``. 结果页即使没有条目
-#: (无命中) 也带容器; 登录墙整页换成登录面板, 没有这些容器. 判据只看页面结构, 不看字节数.
-_RESULT_CONTAINER = '//*[@id="actors" or contains(@class, "movie-list") or contains(@class, "empty-message")]'
-
-
 def reject_login_page(html: Selector, *, url: str) -> None:
     """站点要求登录的页面: 无码条目、无码演员档案, 以及按 IP 限次期间的搜索.
 
     受限时整页渲染登录面板, 状态码与正常页同为 200. 判据取面板自身 (整页渲染的表单), 不取「登入」文案:
-    每个页面的导航都带这个词. 搜索结果页 (有结果容器, 有无条目都算) 不是登录墙: 每页的导航模态框里都带登录弹窗,
-    无命中页因此长得像登录页, 它应交给调用方得到「未命中」而不是 login_required (2026-12-09 对 1007 份真实页面核对,
-    有无结果容器与是否整页登录面板一一对应).
+    每个页面的导航都带这个词.
+    整页登录表单一律判为登录墙, 不再因页面里有搜索结果容器而放行 (表单优先, 避免放宽判断); 无命中页的登录表单在导航模态框里,
+    不命中 ``_LOGIN_FORM``, 自然交给调用方得到「未命中」. 2026-12-09 对 1007 份真实搜索页核对: 整页登录面板与「无结果容器」一一对应.
     """
-    if html.xpath(_RESULT_CONTAINER):
-        return
     if html.xpath(_LOGIN_FORM):
         raise SourceError(
             FailureReason.LOGIN_REQUIRED,
