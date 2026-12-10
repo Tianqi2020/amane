@@ -27,8 +27,8 @@ def _put(db: Path, mid: int, number: str, raw: dict, tasks: list[dict] | None = 
         )
         for i, result in enumerate(tasks or []):
             con.execute(
-                "INSERT INTO tasks (type, status, payload, result, created_at, retries, priority) VALUES ('SCRAPE','DONE','{}',?,?,0,0)",
-                (json.dumps({"metadata_id": mid, **result}), _AFTER),
+                "INSERT INTO tasks (type, status, payload, result, created_at, started_at, finished_at, retries, priority) VALUES ('SCRAPE','DONE','{}',?,?,?,?,0,0)",
+                (json.dumps({"metadata_id": mid, **result}), _NOW, _AFTER, _AFTER),
             )
             del i
 

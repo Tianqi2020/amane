@@ -30,6 +30,32 @@ REASON_NOT_IN_ROUTE = "not_in_route"
 REASON_NOT_FETCHED = "not_fetched"
 REASON_AMBIGUOUS = "ambiguous"
 REASON_CLUE_MISMATCH = "clue_mismatch"
+REASON_NFO_NOT_FOUND = "nfo_not_found"
+
+#: 不是「请求失败」的原因: 这类旧快照缓存模式下不会触发重新请求 (没查 / 路由外 / 不是这部片 / NFO 没读到).
+NON_FAILURE_REASONS = frozenset(
+    {
+        REASON_SKIPPED_BY_PREFIX,
+        REASON_NOT_IN_ROUTE,
+        REASON_NOT_FETCHED,
+        REASON_AMBIGUOUS,
+        REASON_CLUE_MISMATCH,
+        REASON_NFO_NOT_FOUND,
+    }
+)
+
+
+def is_failure_reason(reason: str) -> bool:
+    """``_stale.reason`` 是请求失败类 (``FailureReason`` 的值或 ``unknown``): 缓存模式下值得重新请求一次."""
+    return reason not in NON_FAILURE_REASONS
+
+
+def stale_reason(snapshot: object) -> str | None:
+    """快照的 ``_stale.reason``; 没有标记返回 None."""
+    mark = snapshot.get(STALE_MARK) if isinstance(snapshot, Mapping) else None
+    if isinstance(mark, Mapping):
+        return str(mark.get("reason") or "unknown")
+    return "unknown" if mark is not None else None
 
 
 def is_stale(snapshot: object) -> bool:
@@ -47,6 +73,7 @@ def stale_marks(
     *,
     skipped_by_prefix: Collection[str] = (),
     clue_mismatch: Collection[str] = (),
+    fallback_sites: Collection[str] = (),
     at: datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
     """站名 (去掉语言后缀) -> 旧数据标记. 同一站有多个理由时: 线索对不上 > 失败原因 > 前缀跳过; 一个站有多个节点失败取先到的."""
@@ -55,7 +82,7 @@ def stale_marks(
     marks: dict[str, dict[str, Any]] = {}
     for key in skipped_by_prefix:
         marks.setdefault(key.split(":", 1)[0], {"at": stamp, "reason": REASON_SKIPPED_BY_PREFIX})
-    for key in failed_sites:
+    for key in [*failed_sites, *fallback_sites]:
         site = key.split(":", 1)[0]
         row = by_key.get(key)
         mark: dict[str, Any] = {"at": stamp, "reason": str(row.reason) if row and row.reason else "unknown"}
@@ -93,32 +120,59 @@ class StalePlan:
     routed_sites: Collection[str] | None = None
     """本次路由里的站名; 给出时, 不在其中的站原因记 ``not_in_route``."""
     untouched_sites: Collection[str] = ()
-    """本次是缓存命中的节点键 / 站名: 库里的快照整份保留 (含内部键), 不打标记."""
+    """本次是缓存命中的节点键: 库里的快照整份保留 (含内部键), 不打标记 (本来就带 ``_stale`` 的只更新 ``at``)."""
+    retained_sites: Collection[str] = ()
+    """本次重新请求失败、聚合退回使用旧快照的节点键: 库里的旧快照内容与内部键整份保留, ``_stale`` 换成本次的 ``marks``."""
+    exempt_sites: Collection[str] = ()
+    """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
+
+
+def _refreshed(snap: Mapping[str, Any], plan: StalePlan) -> dict[str, Any]:
+    """已带 ``_stale`` 的快照本次仍没取到: 保留原因, ``at`` 更新为本次."""
+    old = snap.get(STALE_MARK)
+    return {**snap, STALE_MARK: {**(old if isinstance(old, Mapping) else {}), "at": plan.at}}
 
 
 def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], plan: StalePlan) -> dict[str, Any]:
-    """本次真正取到的站整份取代旧快照; 其余旧快照保留, 没有标记的补 ``_stale``, 缓存命中的原样不动 (含 ``_`` 开头的内部键)."""
+    """本次真正取到的站整份取代旧快照; 其余旧快照保留并带 ``_stale`` (本次的 ``at``):
+
+    - 缓存命中 (``untouched_sites``): 以旧快照为底, 本次聚合产出的副本逐键叠上去 (``{**旧, **新}``): 旧快照的内容与 ``_`` 开头的内部键
+      (``_stale`` / ``_restored_from`` / ``_rescue``) 保留 — 副本经 ``model_dump`` 抹掉了它们, 不能整份覆盖; 本次对快照的有意修改
+      (如演员的 ``identity_unchecked``、本次新打的 ``_rescue``) 仍生效. 选这个办法而不是「只保留内部键」, 因为字段的归一化与有意修改
+      都出在副本的同名键上, 叠加既不丢旧内容也不吞本次修改; 本来就带 ``_stale`` 的只更新 ``at``;
+    - 退回旧快照 (``retained_sites``): 同样叠加, ``_stale`` 换成本次的明确标记;
+    - 其余没取到的: 有明确标记用明确标记, 否则 (``exempt_sites`` 除外) 补默认原因; 已带标记的只更新 ``at``.
+    """
     untouched = set(plan.untouched_sites)
+    retained = set(plan.retained_sites)
+    exempt = set(plan.exempt_sites)
     merged: dict[str, Any] = {}
     for key, snap in kept.items():
         site = key.split(":", 1)[0]
-        if key in incoming or key in untouched or not isinstance(snap, Mapping):
+        if key in incoming and key not in untouched and key not in retained:
+            continue  # 被本次新快照取代 (下面 update)
+        if not isinstance(snap, Mapping):
             merged[key] = snap
             continue
-        mark = plan.marks.get(site)
-        if mark is None:
-            if STALE_MARK in snap:
-                merged[key] = snap
-                continue
+        explicit = plan.marks.get(site)
+        if key in untouched:
+            base = {**snap, **(incoming.get(key) or {})}
+            merged[key] = _refreshed(base, plan) if STALE_MARK in snap else base
+        elif key in retained:
+            base = {**snap, **(incoming.get(key) or {})}
+            merged[key] = {**base, STALE_MARK: dict(explicit or {"at": plan.at, "reason": "unknown"})}
+        elif explicit is not None:
+            merged[key] = {**snap, STALE_MARK: dict(explicit)}
+        elif site in exempt and STALE_MARK not in snap:
+            merged[key] = snap
+        elif STALE_MARK in snap:
+            merged[key] = _refreshed(snap, plan)
+        else:
             reason = (
                 REASON_NOT_IN_ROUTE
                 if plan.routed_sites is not None and site not in plan.routed_sites
                 else plan.default_reason
             )
-            mark = {"at": plan.at, "reason": reason}
-        merged[key] = {**snap, STALE_MARK: dict(mark)}
-    merged.update(incoming)
-    for key in untouched:
-        if key in kept:
-            merged[key] = kept[key]
+            merged[key] = {**snap, STALE_MARK: {"at": plan.at, "reason": reason}}
+    merged.update({key: snap for key, snap in incoming.items() if key not in kept or key not in (untouched | retained)})
     return merged
