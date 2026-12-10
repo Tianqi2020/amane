@@ -71,10 +71,18 @@ from ._common import ensure_oshash, finalize_media_file, record_provenance_by_st
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .duration_review import check_durations, release_completed_copy
-from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
+from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService, tag_target
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import source_identity_finding, update_identity
-from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity, narrowed_note
+from .legacy_nfo import (
+    NFO_SOURCE,
+    ImportOutcome,
+    UntouchedContext,
+    apply_import,
+    import_untouched,
+    judge_identity,
+    narrowed_note,
+)
 from .models import (
     ActorScrapePayload,
     CacheKind,
@@ -87,6 +95,7 @@ from .models import (
     TranslationFailure,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .untouched_context import LockSnapshot, build_untouched_context, plan_lock_release
 
 logger = structlog.get_logger()
 
@@ -129,6 +138,13 @@ _PROGRESS_POST_STEPS = 2
 
 class CrawlerFactoryLike(Protocol):
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, CrawlerLike]: ...
+
+
+def _note_rewritten_in_review(outcome: ImportOutcome, item: FieldUnmask) -> None:
+    """换成旧 NFO 的值又被打码还原改写: 判定行的 nfo_value 仍是旧 NFO 原文, 理由注明库里写入的是还原后的值."""
+    for review in outcome.reviews:
+        if review.field is item.field:
+            review.reason = f"{review.reason}; 已按打码还原改写".strip("; ")
 
 
 def _unmask_options(hot: HotSettings) -> UnmaskOptions:
@@ -360,15 +376,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 带旧 NFO 的刮削里本次由规则定值的字段: 库里的锁若来自先前的旧导入 (没被人手改), 写库前解开, 让规则的值写得进去;
         # 拿不准的 (用户手改过、有人工判定、没有判定记录) 保持锁定, 库值与原判定记录都不动.
         held_by_lock: set[MetadataField] = set()
-        released_locks: set[MetadataField] = set()
+        released_locks: dict[MetadataField, LockSnapshot] = {}
         locked_now: set[str] = set()
+        untouched_ctx: UntouchedContext | None = None
         prior = await self._repo.get_metadata_by_number(payload.number)
-        if prior is not None and prior.id is not None and prior.locked_fields:
-            locked_now = set(prior.locked_fields)
-            ruled = {r.field for r in legacy[1].reviews if r.reason.startswith(RULE_REASON_PREFIX)} if legacy else set()
-            if ruled:
-                released, held_by_lock = await self._repo.plan_import_lock_release(
-                    prior.id, ruled, may_unlock=import_untouched
+        if prior is not None and prior.id is not None:
+            locked_now = set(prior.locked_fields or [])
+        if legacy is not None and prior is not None and prior.id is not None and (locked_now or payload.reimport_reset):
+            prior_rows, _ = await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000)
+            untouched_ctx = await build_untouched_context(
+                self._repo,
+                prior,
+                [row.review for row in prior_rows],
+                [start_hot.nfo.tags, NfoConfig().tags],
+                tag_target(start_hot),
+            )
+            ruled = {r.field for r in legacy[1].reviews if r.reason.startswith(RULE_REASON_PREFIX)}
+            if ruled and locked_now:
+                released, held_by_lock = plan_lock_release(
+                    prior, [row.review for row in prior_rows], ruled, untouched_ctx
                 )
                 released_locks = released
                 locked_now -= {str(f) for f in released}
@@ -473,7 +499,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if payload.reimport_reset and legacy is not None:
             existing = await self._repo.get_metadata_by_number(payload.number)
             if existing is not None and existing.id is not None:
-                cleared_reviews = await self._repo.clear_stale_field_reviews([existing.id], may_unlock=import_untouched)
+                ctx = untouched_ctx
+                cleared_reviews = await self._repo.clear_stale_field_reviews(
+                    [existing.id], may_unlock=lambda meta, review: import_untouched(meta, review, ctx)
+                )
                 current().info("stale field reviews cleared", metadata_id=existing.id, cleared=cleared_reviews)
 
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
@@ -525,7 +554,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
-            await self._repo.replace_nfo_reviews(meta.id, outcome.reviews, keep=held_by_lock)
+            # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
+            still_locked = {name for name in released_locks if str(name) in meta.locked_fields}
+            await self._repo.replace_nfo_reviews(meta.id, outcome.reviews, keep={*held_by_lock, *still_locked})
             if outcome.locked:
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
@@ -683,7 +714,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 换成旧 NFO 的值要按旧 NFO 的规矩再还原一遍 (MDCx 按字典猜补的字), 判定记录 (自动还原 / 待审) 照常留下.
         to_nfo = [swap.field for swap in swaps if swap.replacement == NFO_SOURCE]
         if to_nfo:
-            remaining = [*remaining, *unmask_metadata(result.metadata, result.raw, _unmask_options(hot), to_nfo)]
+            rejudged = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), to_nfo)
+            remaining = [*remaining, *rejudged]
+            if outcome is not None:
+                for item in rejudged:
+                    if item.restored != item.original:
+                        _note_rewritten_in_review(outcome, item)
         result.field_sources.update(result.metadata.field_sources)
         return remaining
 
