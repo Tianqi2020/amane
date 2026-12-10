@@ -692,6 +692,8 @@ class ActorFieldReviewKind(StrEnum):
     """独立来源各执一词且没有作品佐证, 刮削保留库内原值."""
     SUSPECT = "suspect"
     """某个站点结果无作品佐证、与别的独立来源冲突、页面名字孤立, 刮削整条没用."""
+    UNVERIFIED = "unverified"
+    """采用了某个站点结果, 但页面主名不是这个演员、身份只靠页面别名撑着, 没有作品证据, 未核实."""
 
 
 class ActorFieldReview(SQLModel, table=True):

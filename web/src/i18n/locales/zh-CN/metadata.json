@@ -329,6 +329,7 @@
     "identity": {
       "title": "资料来源核对",
       "suspect": "疑似错人",
+      "unverified": "身份只靠别名,未核实",
       "conflict": "取值冲突待审",
       "status": {
         "accepted": "已采用(无作品佐证)",

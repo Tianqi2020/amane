@@ -211,8 +211,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
             site_agg.gender = ActorGender.FEMALE
             site_agg.field_sources["gender"] = resolution.female_evidence
-        if resolution.unchecked_sites:
-            rec.update_summary(identity_unchecked_sites=sorted(resolution.unchecked_sites))
+        if resolution.unchecked_sites or resolution.held:
+            rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
         merged = merge_actor_scrape_result(site_agg, actor_to_aggregated(actor))
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
@@ -328,6 +328,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for site, status in resolution.status.items()
             if status is SiteStatus.SUSPECT
+        )
+        drafts.extend(
+            ActorFieldReviewDraft(
+                field=f"source:{site}",
+                kind=ActorFieldReviewKind.UNVERIFIED,
+                candidates={},
+                kept_value=None,
+                reason="身份只靠页面别名, 未核实: 页面主名不是这个演员, 没有作品证据",
+            )
+            for site in sorted(resolution.alias_only_sites)
         )
         await self._repo.replace_actor_field_reviews(actor_id, drafts)
         await self._repo.replace_actor_identity_records(

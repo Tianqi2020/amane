@@ -153,6 +153,8 @@ class Assessment:
     common: int = 0
     listed: int = 0
     reason: str = ""
+    window: int = 0
+    """页面日期窗口内库里的影片数 (页面有作品列表、零重合、窗口已知时才有值, 否则 0)."""
     counter: bool = False
     """反证: 只给标题的站点, 窗口内库里有足够多的影片却一部都对不上 (不够判 ``FOREIGN``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
@@ -194,10 +196,13 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs) -> Assessment:
                 0,
                 listed,
                 f"页面只给标题, 窗口内库里 {window} 部影片一部都对不上 (反证)",
+                window=window,
                 counter=True,
                 detail=detail,
             )
-        return Assessment(Evidence.NONE, 0, listed, "页面只给标题, 标题比对零重合不能判不是同一人", detail=detail)
+        return Assessment(
+            Evidence.NONE, 0, listed, "页面只给标题, 标题比对零重合不能判不是同一人", window=window, detail=detail
+        )
     if oldest is None and not meta.films_complete:
         return Assessment(Evidence.NONE, 0, listed, "页面没列全又没有最早日期, 没有可比的窗口", detail=detail)
     window = sum(1 for date in refs.dates if oldest is None or date >= oldest)
@@ -208,6 +213,7 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs) -> Assessment:
             0,
             listed,
             f"页面窗口内库里只有 {window} 部影片 (不足 {MIN_FOREIGN_FILMS} 部), 证据不够",
+            window=window,
             detail=detail,
         )
     return Assessment(
@@ -299,12 +305,18 @@ class Resolution:
     held_sites: frozenset[str] = frozenset()
     """仍在冲突里、没有作品佐证、页面主名又孤立的站 (冲突各方都孤立时没人被判疑似错人): 它们的别名要别的独立来源也提到才采纳."""
     reasons: dict[str, str] = field(default_factory=dict)
+    alias_only_sites: frozenset[str] = frozenset()
+    """采用了、但身份只靠页面别名撑着 (页面主名不是这个演员, 没有作品证据) 的站: 未核实, 调用方记待审."""
     female_evidence: str | None = None
     """性别未知而放行的女优站里, 作品核对通过 (``CONFIRMED``) 的第一个站: 调用方据此把性别回填为女性."""
 
     @property
     def unchecked_sites(self) -> list[str]:
         return [site for site, status in self.status.items() if status is SiteStatus.UNCHECKED]
+
+    @property
+    def held(self) -> list[str]:
+        return [site for site, status in self.status.items() if status is SiteStatus.HELD]
 
     @property
     def conflicts(self) -> list[FieldVote]:
@@ -368,23 +380,39 @@ def resolve_site_results(
     # 页面主名不是库里的名字、展示名只出现在页面别名里 (同名的另一个人常这样): 没有作品证据, 而且有反证或取值与别的来源冲突, 就不算这个人, 整条不用.
     # 没有冲突也没有反证的纯改名页不动 (它没有任何字段与别的来源相悖).
     live = {site: meta for site, meta in present.items() if site not in res.status}
+    # 取值冲突只看生日与超出容差的身高 (三围各站口径不一, 不算).
     disputed = {
         s
-        for vote in vote_fields(live, evidence, order=order).values()
+        for vote in vote_fields(live, evidence, order=order, fields=_HOLD_FIELDS).values()
         if len(vote.candidates) > 1
         for sites in vote.candidates.values()
         for s in sites
     }
+    alias_only: set[str] = set()
     for site in list(live):
-        if res.assessments[site].evidence is Evidence.CONFIRMED:
-            continue
-        if site not in disputed and site not in counter_sites:
+        a = res.assessments[site]
+        if a.evidence is Evidence.CONFIRMED:
             continue
         if not _main_name_isolated(site, live, display_keys, known):
             continue
-        if _alias_supported(site, live[site], display_keys, known):
+        if not _alias_supported(site, live[site], display_keys, known):
+            continue
+        meta = live[site]
+        group = source_group(site)
+        birthday_agrees = bool(meta.birthday) and any(
+            other.birthday == meta.birthday for s, other in live.items() if source_group(s) != group
+        )
+        if birthday_agrees:
+            continue
+        zero_overlap = a.listed > 0 and a.window >= 1
+        if zero_overlap or (site in disputed) or site in counter_sites:
             res.status[site] = SiteStatus.HELD
-            res.reasons[site] = "页面主名不是这个演员, 展示名只出现在页面别名里, 没有作品证据"
+            res.reasons[site] = "页面主名不是这个演员, 展示名只出现在页面别名里, 没有作品证据" + (
+                "且库里窗口内的影片一部都对不上" if zero_overlap else ""
+            )
+        else:
+            alias_only.add(site)
+    res.alias_only_sites = frozenset(alias_only)
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     votes = vote_fields(usable, evidence, order=order, preferred=prefer)
@@ -420,6 +448,8 @@ def resolve_site_results(
     )
     return res
 
+
+_HOLD_FIELDS = ("birthday", "height")
 
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -593,6 +623,9 @@ def merge_actor_checked(
                 aliases.append(alias)
     out.aliases = aliases
 
+    for site in kept:
+        if site in out.raw and out.raw[site].get("identity_unchecked"):
+            out.raw[site] = {**out.raw[site], "identity_unchecked": False}
     for site, meta in results.items():
         if meta is None or site in out.raw:
             continue

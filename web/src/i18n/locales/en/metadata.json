@@ -348,6 +348,7 @@
     "identity": {
       "title": "Source identity check",
       "suspect": "Possible wrong person",
+      "unverified": "Identity rests on an alias only, unverified",
       "conflict": "Conflicting values (pending review)",
       "status": {
         "accepted": "Used (no work evidence)",

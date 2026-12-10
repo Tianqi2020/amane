@@ -22,7 +22,9 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
           <Badge color="yellow" variant="light">
             {review.kind === "suspect"
               ? t("actors.identity.suspect")
-              : t("actors.identity.conflict")}
+              : review.kind === "unverified"
+                ? t("actors.identity.unverified")
+                : t("actors.identity.conflict")}
           </Badge>
           <Text size="sm">
             {review.field}:{" "}
