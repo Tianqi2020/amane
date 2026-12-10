@@ -13,7 +13,7 @@ from parsel import Selector
 
 from amane.config import SiteConfig
 from amane.crawlers.http import HttpClient, RequestError
-from amane.crawlers.models import FileDuration, SearchQuery
+from amane.crawlers.models import FileDuration, SearchHint, SearchQuery
 from amane.crawlers.sites import dmm_api
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
@@ -648,6 +648,49 @@ async def test_merge_score_count_follows_selected_score() -> None:
     assert (meta.score, meta.score_count) == (4.0, 33)
 
 
+# --- 同号有兄弟条目时按 hint 选页 ---
+
+_OLD_URL = "https://video.dmm.co.jp/av/content/?id=start00331&i3_ref=search"
+_NEW_URL = "https://video.dmm.co.jp/av/content/?id=1start00331&i3_ref=search"
+
+
+def _two_films_client() -> AsyncMock:
+    """搜索命中两个配信页: 排第一的是 2025 年的片, 排第二的是 2009 年的另一部片."""
+    client = _dmm_client((_OLD_URL, _NEW_URL), mono_html="")
+    older: dict[str, object] = {
+        "data": {
+            "ppvContent": {
+                **_DIGITAL_RESPONSE["data"]["ppvContent"],
+                "title": "旧作",
+                "deliveryStartDate": "2009-03-01T00:00:00Z",
+            }
+        }
+    }
+
+    async def post_json(_: str, json: dict[str, object], **__: object) -> dict[str, object]:
+        variables = json["variables"]
+        assert isinstance(variables, dict)
+        return older if variables["id"] == "1start00331" else dict(_DIGITAL_RESPONSE)
+
+    client.post_json.side_effect = post_json
+    return client
+
+
+@pytest.mark.asyncio
+async def test_fetch_with_hint_picks_matching_page() -> None:
+    meta = await DmmCrawler(_two_films_client()).fetch(SearchQuery("START-331", hint=SearchHint(year=2009)))
+    assert meta is not None and meta.title == "旧作"
+
+
+@pytest.mark.asyncio
+async def test_fetch_without_hint_or_unmatched_hint_keeps_first_page() -> None:
+    first_title = _DIGITAL_RESPONSE["data"]["ppvContent"]["title"]
+    plain = await DmmCrawler(_two_films_client()).fetch(SearchQuery("START-331"))
+    assert plain is not None and plain.title == first_title
+    unmatched = await DmmCrawler(_two_films_client()).fetch(SearchQuery("START-331", hint=SearchHint(year=1999)))
+    assert unmatched is not None and unmatched.title == first_title
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("base_url", "expected_prefix"),
@@ -827,3 +870,101 @@ async def test_fetch_keeps_digital_when_derived_page_raises_unexpected_error() -
     client = _moon_client((_MOON_DIGITAL_URL,), mono_error=ValueError("boom"))
     meta = await DmmCrawler(client).fetch(SearchQuery("MOON-003", file_duration=_file(147)))
     assert meta is not None and meta.runtime == 2317
+
+
+def _hint_pages_client(first: dict[str, object] | Exception, second: dict[str, object] | Exception) -> AsyncMock:
+    """搜索命中两个配信页 (``_OLD_URL`` 排第一, ``_NEW_URL`` 排第二); 各自的字段覆盖在样例页上, 异常则抓取时抛出."""
+    client = _dmm_client((_OLD_URL, _NEW_URL), mono_html="")
+    by_id = {"start00331": first, "1start00331": second}
+
+    async def post_json(_: str, json: dict[str, object], **__: object) -> dict[str, object]:
+        variables = json["variables"]
+        assert isinstance(variables, dict)
+        page = by_id[str(variables["id"])]
+        if isinstance(page, Exception):
+            raise page
+        return {"data": {"ppvContent": {**_DIGITAL_RESPONSE["data"]["ppvContent"], **page}}}
+
+    client.post_json.side_effect = post_json
+    return client
+
+
+@pytest.mark.asyncio
+async def test_hint_prefers_exact_year_over_earlier_off_by_one_page() -> None:
+    """排在前面的页只差一年 (片商相符) 也能算吻合, 但后面有年份完全相同的页时先选后者."""
+    client = _hint_pages_client(
+        {"title": "差一年", "deliveryStartDate": "2010-01-02T00:00:00Z"},
+        {"title": "同一年", "deliveryStartDate": "2009-06-01T00:00:00Z"},
+    )
+    hint = SearchHint(year=2009, studio="SODクリエイト")
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", hint=hint))
+    assert meta is not None and meta.title == "同一年"
+    # 没有年份完全相同的页时, 差一年又有片商佐证的页仍可选.
+    client = _hint_pages_client(
+        {"title": "差一年", "deliveryStartDate": "2010-01-02T00:00:00Z"},
+        {"title": "差两年", "deliveryStartDate": "2007-06-01T00:00:00Z"},
+    )
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", hint=hint))
+    assert meta is not None and meta.title == "差一年"
+
+
+@pytest.mark.asyncio
+async def test_hint_without_year_does_not_pick_by_maker_alone() -> None:
+    first_title = _DIGITAL_RESPONSE["data"]["ppvContent"]["title"]
+    client = _hint_pages_client(
+        {"title": "第一页", "deliveryStartDate": "2010-01-02T00:00:00Z"},
+        {"title": "第二页", "deliveryStartDate": "2009-06-01T00:00:00Z"},
+    )
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", hint=SearchHint(studio="SODクリエイト")))
+    # 片商相同不足以挑页: 回到原规则取第一页.
+    assert meta is not None and meta.title == "第一页" and first_title
+
+
+@pytest.mark.asyncio
+async def test_hint_probe_survives_any_page_error_and_does_not_refetch() -> None:
+    """探页时某页抛任何异常都算这页没中; 全都没中回到原规则时, 已抓到的页不重抓."""
+    client = _hint_pages_client(
+        ValueError("page broke"),
+        {"title": "同一年", "deliveryStartDate": "2009-06-01T00:00:00Z"},
+    )
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", hint=SearchHint(year=2009)))
+    assert meta is not None and meta.title == "同一年"
+
+    client = _hint_pages_client(
+        {"title": "第一页", "deliveryStartDate": "2015-01-02T00:00:00Z"},
+        {"title": "第二页", "deliveryStartDate": "2016-06-01T00:00:00Z"},
+    )
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", hint=SearchHint(year=1999)))
+    assert meta is not None and meta.title == "第一页"
+    fetched_ids = [call.kwargs["json"]["variables"]["id"] for call in client.post_json.call_args_list]
+    assert sorted(fetched_ids) == sorted(set(fetched_ids))
+
+
+@pytest.mark.asyncio
+async def test_hint_rejects_mono_page_of_another_film() -> None:
+    """有 hint 时通販页也要与 hint 没有冲突: 另一部片的实体发售日不能混进这一部."""
+    old: dict[str, object] = {
+        "data": {"ppvContent": {**_DIGITAL_RESPONSE["data"]["ppvContent"], "deliveryStartDate": "2009-06-01T00:00:00Z"}}
+    }
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=old)
+    plain = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert plain is not None and plain.release_physical == "2025-07-24"
+    hinted = await DmmCrawler(client).fetch(SearchQuery("START-331", hint=SearchHint(year=2009)))
+    assert hinted is not None
+    assert (hinted.release, hinted.release_physical) == ("2009-06-01", None)
+
+
+@pytest.mark.asyncio
+async def test_hint_rejects_physical_page_of_another_film_when_runtime_differs() -> None:
+    """配信片长与文件差很远时本会改用实体页; 有 hint 且实体页是另一部片时不采用."""
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    response: dict[str, object] = {
+        "data": {"ppvContent": {**base, "duration": 20 * 3600, "deliveryStartDate": "2009-06-01T00:00:00Z"}}
+    }
+    client = _dmm_client((_DIGITAL_URL,), mono_html=_mono_html(), digital=response)
+    mono_only = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono_only is not None and mono_only.runtime
+    query = SearchQuery("START-331", file_duration=_file(mono_only.runtime), hint=SearchHint(year=2009))
+    meta = await DmmCrawler(client).fetch(query)
+    assert meta is not None
+    assert meta.release_physical is None and meta.runtime == 1200

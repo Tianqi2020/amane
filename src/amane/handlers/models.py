@@ -112,6 +112,9 @@ class ScrapePayload(BaseModel):
     use_cache: set[CacheKind] = {CacheKind.metadata, CacheKind.trans}
     legacy_nfo: bool = Field(default=False, exclude_if=lambda v: not v)
     """未开启时不序列化, 普通刮削的任务载荷保持原样. 同时读取视频旁的旧 NFO, 与网上结果逐字段比对; 冲突经大模型裁决, 不能裁决的转人工审核."""
+    variant: str = Field(default="", exclude_if=lambda v: not v)
+    """只给没有文件的按条目重刮用 (同号有多个条目时指明刮哪一个); 为空不序列化, 现有载荷保持原样.
+    带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""

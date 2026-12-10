@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
+import sys
+import unicodedata
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.library import FootprintNotice, FootprintNoticeKind, InventoryEntryKind, InventoryReason, build_footprint
 from amane.library.cleanup import footprint as footprint_module
-from tests.helpers import requires_symlink
+from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -317,3 +319,554 @@ class TestFootprint:
         paths = {entry.path for entry in outcome.inventory.entries}
         assert video in paths
         assert not any(path.name == "secret.nfo" for path in paths)
+
+
+class TestSiblingFootprint:
+    """同号两部片各在各的目录: 删哪一部, 清单只含它自己的视频、NFO 与图片."""
+
+    async def _seed(self, repo: Repository, tmp_path: Path):
+        from amane.db.models import MediaFileStatus
+
+        root = tmp_path / "lib"
+        lib = await repo.create_library(name="t", path=str(root), write_nfo=True)
+        assert lib.id is not None
+        main = await repo.upsert_metadata(number="ABC-123", studio="S1")
+        other = await repo.upsert_metadata(number="ABC-123", variant="2009", studio="S1")
+        assert main.id is not None and other.id is not None
+        files = {}
+        for key, meta, folder in (("main", main, "S1/ABC-123"), ("other", other, "S1/ABC-123 (2009)")):
+            directory = root / folder
+            directory.mkdir(parents=True)
+            video = directory / "ABC-123.mp4"
+            video.write_bytes(b"v")
+            for name in ("ABC-123.nfo", "poster.jpg", "fanart.jpg"):
+                (directory / name).write_bytes(b"x")
+            files[key] = await repo.create_media_file(
+                lib.id, path=str(video), number="ABC-123", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+            )
+        return lib, {main.id: main, other.id: other}, files, root
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("target", ["main", "other"])
+    async def test_only_own_directory_files(self, repo: Repository, tmp_path: Path, target: str) -> None:
+        lib, metas, files, root = await self._seed(repo, tmp_path)
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[files[target]],
+            indexed=[files["main"], files["other"]],
+            metas=metas,
+            include_work_dir=False,
+        )
+        folder = "ABC-123" if target == "main" else "ABC-123 (2009)"
+        listed = sorted(entry.path.relative_to(root).as_posix() for entry in outcome.inventory.entries)
+        assert listed == sorted(
+            f"S1/{folder}/{name}" for name in ("ABC-123.mp4", "ABC-123.nfo", "fanart.jpg", "poster.jpg")
+        )
+        assert outcome.notices == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_product_in_other_films_directory_is_dropped(self, repo: Repository, tmp_path: Path) -> None:
+        """模板把附属文件指到别的影片的视频目录 (绝对写法) 时, 那些文件不进清单."""
+        lib, metas, files, root = await self._seed(repo, tmp_path)
+        updated = await repo.update_library(lib.id or 0, nfo_template=str(root / "S1" / "ABC-123" / "shared.nfo"))
+        assert updated is not None
+        lib = updated
+        (root / "S1" / "ABC-123" / "shared.nfo").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[files["other"]],
+            indexed=[files["main"], files["other"]],
+            metas=metas,
+            include_work_dir=False,
+        )
+        assert all("shared.nfo" not in entry.path.name for entry in outcome.inventory.entries)
+
+
+class TestSharedDirectoryFootprint:
+    """本片视频目录之外、或与别的影片共用的目录里的产物, 宁可留下也不进清单."""
+
+    async def _lib(self, repo: Repository, tmp_path: Path, **templates: Any):
+        root = tmp_path / "lib"
+        root.mkdir()
+        lib = await repo.create_library(name="t", path=str(root), write_nfo=True, **templates)
+        assert lib.id is not None
+        return lib, root
+
+    async def _file(self, repo: Repository, lib_id: int, video: Path, number: str):
+        from amane.db.models import MediaFileStatus
+
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"v")
+        meta = await repo.upsert_metadata(number=number)
+        assert meta.id is not None
+        media = await repo.create_media_file(
+            lib_id, path=str(video), number=number, status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+        )
+        return meta, media
+
+    def _names(self, outcome, root: Path) -> list[str]:
+        return sorted(entry.path.relative_to(root).as_posix() for entry in outcome.inventory.entries)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_unorganized_inbox_with_two_films_keeps_shared_names(self, repo: Repository, tmp_path: Path) -> None:
+        """实测 A: 收件夹里两部片并排, poster / fanart / thumb / extrafanart 不知属于谁, 一概不收."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta_a, a = await self._file(repo, lib.id, root / "inbox" / "ABC-123.mp4", "ABC-123")
+        meta_b, b = await self._file(repo, lib.id, root / "inbox" / "XYZ-001.mp4", "XYZ-001")
+        inbox = root / "inbox"
+        for name in ("poster.jpg", "fanart.jpg", "thumb.jpg", "ABC-123.nfo", "XYZ-001.nfo"):
+            (inbox / name).write_bytes(b"x")
+        (inbox / "extrafanart").mkdir()
+        (inbox / "extrafanart" / "1.jpg").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[a],
+            indexed=[a, b],
+            metas={meta_a.id: meta_a, meta_b.id: meta_b},  # type: ignore[dict-item]
+            include_work_dir=False,
+        )
+        assert self._names(outcome, root) == ["inbox/ABC-123.mp4", "inbox/ABC-123.nfo"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_unindexed_video_beside_also_counts_as_crowded(self, repo: Repository, tmp_path: Path) -> None:
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "inbox" / "ABC-123.mp4", "ABC-123")
+        (root / "inbox" / "OTHER.mkv").write_bytes(b"v")
+        (root / "inbox" / "poster.jpg").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[a],
+            indexed=[a],
+            metas={meta.id or 0: meta},
+            include_work_dir=False,  # type: ignore[dict-item]
+        )
+        assert self._names(outcome, root) == ["inbox/ABC-123.mp4"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_product_above_video_directory_is_not_listed(self, repo: Repository, tmp_path: Path) -> None:
+        """实测 B: 海报模板指到片商目录下共用的 poster.jpg, 在本片目录之外, 不收."""
+        lib, root = await self._lib(repo, tmp_path, poster_template="{video_dir}/../poster.jpg")
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123" / "ABC-123.mp4", "ABC-123")
+        (root / "S1" / "poster.jpg").write_bytes(b"x")
+        (root / "S1" / "ABC-123" / "ABC-123.nfo").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[a],
+            indexed=[a],
+            metas={meta.id or 0: meta},
+            include_work_dir=False,  # type: ignore[dict-item]
+        )
+        assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4", "S1/ABC-123/ABC-123.nfo"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_extrafanart_equal_to_video_directory_is_not_listed(self, repo: Repository, tmp_path: Path) -> None:
+        """实测 G: 剧照目录模板落成视频目录本身, 整树删除会连别的影片一起删, 不收."""
+        lib, root = await self._lib(repo, tmp_path, extrafanart_template="{link_dir}")
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123" / "ABC-123.mp4", "ABC-123")
+        (root / "S1" / "ABC-123" / "other.mkv").write_bytes(b"v")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[a],
+            indexed=[a],
+            metas={meta.id or 0: meta},
+            include_work_dir=False,  # type: ignore[dict-item]
+        )
+        assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_own_directory_products_are_listed(self, repo: Repository, tmp_path: Path) -> None:
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123" / "ABC-123.mp4", "ABC-123")
+        folder = root / "S1" / "ABC-123"
+        for name in ("ABC-123.nfo", "poster.jpg", "fanart.jpg", "thumb.jpg"):
+            (folder / name).write_bytes(b"x")
+        (folder / "extrafanart").mkdir()
+        (folder / "extrafanart" / "1.jpg").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[a],
+            indexed=[a],
+            metas={meta.id or 0: meta},
+            include_work_dir=False,  # type: ignore[dict-item]
+        )
+        assert self._names(outcome, root) == sorted(
+            f"S1/ABC-123/{n}"
+            for n in ("ABC-123.mp4", "ABC-123.nfo", "poster.jpg", "fanart.jpg", "thumb.jpg", "extrafanart")
+        )
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("other", ["indexed", "unindexed", "none"])
+    async def test_unorganized_video_at_library_root(self, repo: Repository, tmp_path: Path, other: str) -> None:
+        """实测 H: 未整理的视频直接在库根 (别的片在 S1/XYZ-001/, 或库里只有它): 库根按共用, 只收带本片名字的文件."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "ABC-123.mp4", "ABC-123")
+        metas = {meta.id or 0: meta}
+        indexed = [a]
+        other_video = root / "S1" / "XYZ-001" / "XYZ-001.mp4"
+        if other == "indexed":
+            meta_b, b = await self._file(repo, lib.id, other_video, "XYZ-001")
+            metas[meta_b.id or 0] = meta_b
+            indexed.append(b)
+        elif other == "unindexed":
+            other_video.parent.mkdir(parents=True)
+            other_video.write_bytes(b"v")
+        for name in ("poster.jpg", "fanart.jpg", "thumb.jpg", "ABC-123.nfo"):
+            (root / name).write_bytes(b"x")
+        (root / "extrafanart").mkdir()
+        (root / "extrafanart" / "1.jpg").write_bytes(b"x")
+        outcome = build_footprint.sync(library=lib, items=[a], indexed=indexed, metas=metas, include_work_dir=False)
+        assert self._names(outcome, root) == ["ABC-123.mp4", "ABC-123.nfo"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("indexed_other", [True, False])
+    async def test_video_directly_in_studio_folder(self, repo: Repository, tmp_path: Path, indexed_other: bool) -> None:
+        """实测 I: S1/ABC-123.mp4 直接在片商目录, S1/XYZ-001/XYZ-001.mp4 在子目录: 片商目录按共用 (整棵子树判断)."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123.mp4", "ABC-123")
+        indexed = [a]
+        other_video = root / "S1" / "XYZ-001" / "XYZ-001.mp4"
+        if indexed_other:
+            _meta_b, b = await self._file(repo, lib.id, other_video, "XYZ-001")
+            indexed.append(b)
+        else:
+            other_video.parent.mkdir(parents=True)
+            other_video.write_bytes(b"v")
+        studio = root / "S1"
+        for name in ("poster.jpg", "fanart.jpg", "thumb.jpg", "ABC-123.nfo"):
+            (studio / name).write_bytes(b"x")
+        (studio / "extrafanart").mkdir()
+        (studio / "extrafanart" / "1.jpg").write_bytes(b"x")
+        (other_video.parent / "poster.jpg").write_bytes(b"x")
+        metas = {meta.id or 0: meta}
+        outcome = build_footprint.sync(library=lib, items=[a], indexed=indexed, metas=metas, include_work_dir=False)
+        assert self._names(outcome, root) == ["S1/ABC-123.mp4", "S1/ABC-123.nfo"]
+
+        # 整目录删除同样不能把片商目录 (连同子目录里的别的片) 整个删掉.
+        whole = build_footprint.sync(library=lib, items=[a], indexed=indexed, metas=metas, include_work_dir=True)
+        assert self._names(whole, root) == ["S1/ABC-123.mp4", "S1/ABC-123.nfo"]
+        expected = (
+            FootprintNotice(FootprintNoticeKind.WORK_DIR_MULTIPLE, path=studio, count=2)
+            if indexed_other
+            else FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=studio)
+        )
+        assert whole.notices == [expected]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("other_name", "configured"),
+        [
+            ("XYZ-001.m4v", ()),
+            ("XYZ-001.RMVB", ()),
+            ("XYZ-001.webm", ()),
+            ("XYZ-001.m2ts", ()),
+            ("XYZ-001.abc", (".abc",)),
+        ],
+    )
+    async def test_unindexed_video_with_uncommon_extension_counts(
+        self, repo: Repository, tmp_path: Path, other_name: str, configured: tuple[str, ...]
+    ) -> None:
+        """实测 J: 同目录没进索引的 .m4v (默认扫描扩展名之外) 也是别的影片; 设置里加的扩展名同样认."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "inbox" / "ABC-123.mp4", "ABC-123")
+        inbox = root / "inbox"
+        (inbox / other_name).write_bytes(b"v")
+        for name in ("poster.jpg", "fanart.jpg", "ABC-123.nfo"):
+            (inbox / name).write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[a],
+            indexed=[a],
+            metas={meta.id or 0: meta},
+            include_work_dir=False,
+            media_extensions=configured,
+        )
+        assert self._names(outcome, root) == ["inbox/ABC-123.mp4", "inbox/ABC-123.nfo"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_extrafanart_holding_uncommon_video_is_not_listed(self, repo: Repository, tmp_path: Path) -> None:
+        """剧照目录里有 .m4v (默认扫描扩展名之外): 不能整树删除, 它也让整个视频目录按共用处理."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123" / "ABC-123.mp4", "ABC-123")
+        folder = root / "S1" / "ABC-123"
+        (folder / "ABC-123.nfo").write_bytes(b"x")
+        (folder / "poster.jpg").write_bytes(b"x")
+        (folder / "extrafanart").mkdir()
+        (folder / "extrafanart" / "XYZ-001.m4v").write_bytes(b"v")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4", "S1/ABC-123/ABC-123.nfo"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("other", ["indexed", "unindexed", "none"])
+    async def test_product_in_subfolder_holding_another_film(
+        self, repo: Repository, tmp_path: Path, other: str
+    ) -> None:
+        """实测 L: 模板 {link_dir}/art/poster.jpg, art/ 里放着别的片: art/poster.jpg 不收; art/ 里没有别的片时照收."""
+        lib, root = await self._lib(repo, tmp_path, poster_template="{link_dir}/art/poster.jpg")
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123" / "ABC-123.mp4", "ABC-123")
+        art = root / "S1" / "ABC-123" / "art"
+        art.mkdir()
+        (art / "poster.jpg").write_bytes(b"x")
+        indexed = [a]
+        if other == "indexed":
+            _meta_b, b = await self._file(repo, lib.id, art / "XYZ-001.mp4", "XYZ-001")
+            indexed.append(b)
+        elif other == "unindexed":
+            (art / "XYZ-001.mp4").write_bytes(b"v")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=indexed, metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        expected = ["S1/ABC-123/ABC-123.mp4"] + (["S1/ABC-123/art/poster.jpg"] if other == "none" else [])
+        assert self._names(outcome, root) == expected
+
+
+class TestFootprintLayouts:
+    """归属口径的其余布局: 多段、同名不同扩展名、名字前缀、预告片、目录链接、写法差异."""
+
+    async def _lib(self, repo: Repository, tmp_path: Path, **templates: Any):
+        root = tmp_path / "lib"
+        root.mkdir()
+        lib = await repo.create_library(name="t", path=str(root), write_nfo=True, **templates)
+        assert lib.id is not None
+        return lib, root
+
+    async def _file(self, repo: Repository, lib_id: int, video: Path, number: str, *, variant: str = "", path=None):
+        from amane.db.models import MediaFileStatus
+
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"v")
+        meta = await repo.upsert_metadata(number=number, variant=variant)
+        assert meta.id is not None
+        media = await repo.create_media_file(
+            lib_id, path=path or str(video), number=number, status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+        )
+        return meta, media
+
+    def _names(self, outcome, root: Path) -> list[str]:
+        return sorted(entry.path.relative_to(root).as_posix() for entry in outcome.inventory.entries)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("both_selected", [True, False])
+    async def test_multi_part_film(self, repo: Repository, tmp_path: Path, both_selected: bool) -> None:
+        """同一部片的 CD1 / CD2 一起删时不算共用, poster 跟着删; 只删 CD1 时 CD2 还在用 poster, 留下."""
+        from amane.db.models import MediaFileStatus
+
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        folder = root / "S1" / "ABC-123"
+        meta, cd1 = await self._file(repo, lib.id, folder / "ABC-123-CD1.mp4", "ABC-123")
+        (folder / "ABC-123-CD2.mp4").write_bytes(b"v")
+        cd2 = await repo.create_media_file(
+            lib.id,
+            path=str(folder / "ABC-123-CD2.mp4"),
+            number="ABC-123",
+            status=MediaFileStatus.SCRAPED,
+            metadata_id=meta.id,
+        )
+        for name in ("ABC-123-CD1.nfo", "ABC-123-CD2.nfo", "poster.jpg", "fanart.jpg"):
+            (folder / name).write_bytes(b"x")
+        items = [cd1, cd2] if both_selected else [cd1]
+        outcome = build_footprint.sync(
+            library=lib, items=items, indexed=[cd1, cd2], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        if both_selected:
+            expected = ["ABC-123-CD1.mp4", "ABC-123-CD1.nfo", "ABC-123-CD2.mp4", "ABC-123-CD2.nfo"]
+            expected += ["fanart.jpg", "poster.jpg"]
+        else:
+            expected = ["ABC-123-CD1.mp4", "ABC-123-CD1.nfo"]
+        assert self._names(outcome, root) == sorted(f"S1/ABC-123/{name}" for name in expected)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("other_indexed", [True, False])
+    async def test_same_stem_other_extension_is_ambiguous(
+        self, repo: Repository, tmp_path: Path, other_indexed: bool
+    ) -> None:
+        """同号两部片在收件夹里同名不同扩展名 (ABC-123.mp4 / ABC-123.mkv): ABC-123.nfo 与 ABC-123.srt 说不清是谁的, 不收."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        inbox = root / "inbox"
+        meta, a = await self._file(repo, lib.id, inbox / "ABC-123.mp4", "ABC-123")
+        indexed = [a]
+        if other_indexed:
+            _sibling, b = await self._file(repo, lib.id, inbox / "ABC-123.mkv", "ABC-123", variant="2009")
+            indexed.append(b)
+        else:
+            (inbox / "ABC-123.mkv").write_bytes(b"v")
+        for name in ("ABC-123.nfo", "ABC-123.srt", "ABC-123.zh.srt"):
+            (inbox / name).write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=indexed, metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert self._names(outcome, root) == ["inbox/ABC-123.mp4"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("same_stem_rival", [True, False])
+    async def test_named_product_in_subfolder_checks_rivals_beside_the_video(
+        self, repo: Repository, tmp_path: Path, same_stem_rival: bool
+    ) -> None:
+        """产物在视频目录的子目录且带 {video_name}: 视频目录里有同名别片 (ABC-123.mkv) 时 art/ABC-123-poster.jpg 说不清是谁的, 不收;
+        没有同名别片时照名字认领, 别的片 (XYZ-001) 的海报不收."""
+        lib, root = await self._lib(repo, tmp_path, poster_template="{link_dir}/art/{video_name}-poster.jpg")
+        assert lib.id is not None
+        inbox = root / "inbox"
+        meta, a = await self._file(repo, lib.id, inbox / "ABC-123.mp4", "ABC-123")
+        (inbox / "XYZ-001.mp4").write_bytes(b"v")
+        if same_stem_rival:
+            (inbox / "ABC-123.mkv").write_bytes(b"v")
+        (inbox / "art").mkdir()
+        for name in ("ABC-123-poster.jpg", "XYZ-001-poster.jpg"):
+            (inbox / "art" / name).write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        expected = ["inbox/ABC-123.mp4"] if same_stem_rival else ["inbox/ABC-123.mp4", "inbox/art/ABC-123-poster.jpg"]
+        assert self._names(outcome, root) == expected
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_longer_name_of_another_film_keeps_its_subtitle(self, repo: Repository, tmp_path: Path) -> None:
+        """别的片 ABC-123.5.mp4 与本片 ABC-123.mp4 并排: ABC-123.5.srt 是它的, 不随本片删除."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        inbox = root / "inbox"
+        meta, a = await self._file(repo, lib.id, inbox / "ABC-123.mp4", "ABC-123")
+        (inbox / "ABC-123.5.mp4").write_bytes(b"v")
+        for name in ("ABC-123.5.srt", "ABC-123.zh.srt"):
+            (inbox / name).write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert self._names(outcome, root) == ["inbox/ABC-123.mp4", "inbox/ABC-123.zh.srt"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_name_prefix_needs_a_separator(self, repo: Repository, tmp_path: Path) -> None:
+        """名字归属要求片名后紧接分隔符: 本片 fan.mp4 不认领共用目录里的 fanart.jpg, 但 fan.nfo 是它的."""
+        lib, root = await self._lib(repo, tmp_path, fanart_template="{link_dir}/fanart.jpg")
+        assert lib.id is not None
+        inbox = root / "inbox"
+        meta, a = await self._file(repo, lib.id, inbox / "fan.mp4", "FAN-001")
+        _other, b = await self._file(repo, lib.id, inbox / "XYZ-001.mp4", "XYZ-001")
+        for name in ("fan.nfo", "fanart.jpg"):
+            (inbox / name).write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a, b], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert self._names(outcome, root) == ["inbox/fan.mp4", "inbox/fan.nfo"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_own_trailer_does_not_make_the_folder_shared(self, repo: Repository, tmp_path: Path) -> None:
+        """模板渲染出的 trailer.mp4 是本片产物, 不是别的影片: 作品目录照样独占, poster / 预告片 / 整目录都收."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        folder = root / "S1" / "ABC-123"
+        meta, a = await self._file(repo, lib.id, folder / "ABC-123.mp4", "ABC-123")
+        for name in ("trailer.mp4", "poster.jpg", "ABC-123.nfo"):
+            (folder / name).write_bytes(b"x")
+        metas = {meta.id or 0: meta}
+        outcome = build_footprint.sync(library=lib, items=[a], indexed=[a], metas=metas, include_work_dir=False)
+        assert self._names(outcome, root) == sorted(
+            f"S1/ABC-123/{name}" for name in ("ABC-123.mp4", "ABC-123.nfo", "poster.jpg", "trailer.mp4")
+        )
+        whole = build_footprint.sync(library=lib, items=[a], indexed=[a], metas=metas, include_work_dir=True)
+        assert whole.notices == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_product_that_is_another_films_video_is_dropped(self, repo: Repository, tmp_path: Path) -> None:
+        """预告片模板 {link_dir}/{video_name}-C.mp4 撞上同目录别的片 (同号的另一部 ABC-123-C.mp4): 索引里的视频不当产物."""
+        lib, root = await self._lib(repo, tmp_path, trailer_template="{link_dir}/{video_name}-C.mp4")
+        assert lib.id is not None
+        inbox = root / "inbox"
+        meta, a = await self._file(repo, lib.id, inbox / "ABC-123.mp4", "ABC-123")
+        _other, b = await self._file(repo, lib.id, inbox / "ABC-123-C.mp4", "ABC-123", variant="2009")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a, b], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert self._names(outcome, root) == ["inbox/ABC-123.mp4"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_directory_link_inside_makes_folder_shared(
+        self, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """作品目录里有目录链接 (看不透): 按共用处理, poster 不收, 也不提供整目录删除."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        folder = root / "S1" / "ABC-123"
+        meta, a = await self._file(repo, lib.id, folder / "ABC-123.mp4", "ABC-123")
+        (folder / "linked").mkdir()
+        (folder / "poster.jpg").write_bytes(b"x")
+        monkeypatch.setattr(footprint_module, "is_name_surrogate_dir", lambda path: Path(path).name == "linked")
+        metas = {meta.id or 0: meta}
+        outcome = build_footprint.sync(library=lib, items=[a], indexed=[a], metas=metas, include_work_dir=False)
+        assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4"]
+        whole = build_footprint.sync(library=lib, items=[a], indexed=[a], metas=metas, include_work_dir=True)
+        assert whole.notices == [FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=folder)]
+        assert self._names(whole, root) == ["S1/ABC-123/ABC-123.mp4"]
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_junction_to_another_films_folder(self, repo: Repository, tmp_path: Path) -> None:
+        """作品目录里的 junction 指向别的片的目录; 海报模板经过它 ({link_dir}/linked/poster.jpg) 会删到别的片的海报."""
+        lib, root = await self._lib(repo, tmp_path, poster_template="{link_dir}/linked/poster.jpg")
+        assert lib.id is not None
+        folder = root / "S1" / "ABC-123"
+        meta, a = await self._file(repo, lib.id, folder / "ABC-123.mp4", "ABC-123")
+        other_folder = root / "S1" / "XYZ-001"
+        _other, b = await self._file(repo, lib.id, other_folder / "XYZ-001.mp4", "XYZ-001")
+        (other_folder / "poster.jpg").write_bytes(b"x")
+        (folder / "fanart.jpg").write_bytes(b"x")
+        make_junction(folder / "linked", other_folder)
+        metas = {meta.id or 0: meta}
+        outcome = build_footprint.sync(library=lib, items=[a], indexed=[a, b], metas=metas, include_work_dir=False)
+        assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4"]
+        whole = build_footprint.sync(library=lib, items=[a], indexed=[a, b], metas=metas, include_work_dir=True)
+        assert whole.notices == [FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=folder)]
+        assert (other_folder / "poster.jpg").exists()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_index_spelling_differs_from_disk(self, repo: Repository, tmp_path: Path) -> None:
+        """索引写成 `/` 分隔的 NFC, 磁盘上是 NFD: 仍认得出这是本片自己的视频, 作品目录照样独占."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        folder = root / "S1" / "ABC-123"
+        nfc_name = unicodedata.normalize("NFC", "ABC-123 Café.mp4")
+        disk_video = folder / unicodedata.normalize("NFD", nfc_name)
+        meta, a = await self._file(
+            repo, lib.id, disk_video, "ABC-123", path=unicodedata.normalize("NFC", (folder / nfc_name).as_posix())
+        )
+        (folder / "poster.jpg").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert sorted(unicodedata.normalize("NFC", name) for name in self._names(outcome, root)) == [
+            f"S1/ABC-123/{nfc_name}",
+            "S1/ABC-123/poster.jpg",
+        ]
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="大小写不敏感的文件系统才有这种写法差异")
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_index_case_differs_from_disk(self, repo: Repository, tmp_path: Path) -> None:
+        """索引里别的片的目录名大小写与磁盘不同: 仍算在本片目录的子树里, 片商目录按共用."""
+        lib, root = await self._lib(repo, tmp_path)
+        assert lib.id is not None
+        meta, a = await self._file(repo, lib.id, root / "S1" / "ABC-123.mp4", "ABC-123")
+        other = root / "S1" / "XYZ-001" / "XYZ-001.mp4"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"v")
+        _meta_b, b = await self._file(
+            repo, lib.id, other, "XYZ-001", path=str(root / "s1" / "xyz-001" / "XYZ-001.MP4").replace("\\", "/")
+        )
+        (root / "S1" / "poster.jpg").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib, items=[a], indexed=[a, b], metas={meta.id or 0: meta}, include_work_dir=False
+        )
+        assert self._names(outcome, root) == ["S1/ABC-123.mp4"]
