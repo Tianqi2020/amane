@@ -1853,7 +1853,7 @@
   "code": "n4",
   "keep_name": null,
   "confidence": 0.8,
-  "reason": "調教"
+  "reason": "調教; DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 13867 部)"
  },
  {
   "alias": "新娘",
@@ -2401,11 +2401,11 @@
  },
  {
   "alias": "Reluctant",
-  "action": "keep",
-  "code": null,
-  "keep_name": "Reluctant",
-  "confidence": 0.5,
-  "reason": "样本有強制わいせつ、凌辱日記、睡眠薬で犯された，讲的是不情愿、被迫，比强奸宽，标准表没有精确对应"
+  "action": "map",
+  "code": "ne",
+  "keep_name": null,
+  "confidence": 0.9,
+  "reason": "DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 16218 部); 开发版带 Reluctant 又有片商官网标签的 63 部里 62 部官网标レイプ或強姦, 例外 ATID-231 官网只标凌辱、javlibrary 与 javbus 都标強姦"
  },
  {
   "alias": "エマニエル",
@@ -2581,7 +2581,31 @@
   "code": "aqla",
   "keep_name": null,
   "confidence": 0.9,
-  "reason": "被打码的 Drunk Girl, 即泥酔"
+  "reason": "被打码的 Drunk Girl, 即泥酔; DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 2432 部)"
+ },
+ {
+  "alias": "G*******g",
+  "action": "map",
+  "code": "cu",
+  "keep_name": null,
+  "confidence": 0.9,
+  "reason": "被打码的 Gangbang, 即輪姦; DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 4312 部)"
+ },
+ {
+  "alias": "Groping",
+  "action": "map",
+  "code": "arkq",
+  "keep_name": null,
+  "confidence": 0.9,
+  "reason": "即痴漢; DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 4727 部)"
+ },
+ {
+  "alias": "H*******m",
+  "action": "map",
+  "code": "aqnq",
+  "keep_name": null,
+  "confidence": 0.9,
+  "reason": "被打码的 Hypnotism, 即催眠; DMM 英文类别, 日文名被 DMM 删掉 (r18dev derived_category 无日文名, 全库 1574 部)"
  },
  {
   "alias": "玩物",

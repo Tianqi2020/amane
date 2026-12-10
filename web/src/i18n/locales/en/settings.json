@@ -1566,7 +1566,7 @@
     "unmask": {
       "enabled": {
         "label": "Restore masked words",
-        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list; unclear cases go to review. The evidence for each restored word is kept on the film"
+        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
       },
       "lexicon_auto": {
         "label": "Fill from the word list when no source has it",
@@ -1575,6 +1575,14 @@
       "maker_masks": {
         "label": "Also restore makers' own masks",
         "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
+      },
+      "tags": {
+        "label": "Restore deleted sensitive genres",
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
+      },
+      "minor_words": {
+        "label": "Also restore words about minors",
+        "description": "Words about minors (中学生, JK, ロリ, ...) are not restored automatically by default: they always go to review and stay masked in the title (these words end up in organized folder names and Emby). When on they are restored like any other word"
       }
     }
   },

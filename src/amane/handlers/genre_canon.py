@@ -169,6 +169,17 @@ class GenreCanonService:
             self._ctx.rows[key] = row
             self._ctx.mappings[key] = MappingRef(row.action, row.code, row.keep_name, row.origin)
 
+    async def codes(self, names: Iterable[str]) -> dict[str, str | None]:
+        """标签 → 映射到的类别代码 (属性类、表外分类、待判与未知为 ``None``). 只查映射, 不翻译、不记未知标签."""
+        todo = list(dict.fromkeys(names))
+        await self._load_rows(todo)
+        canon = await self.canonicalizer()
+        out: dict[str, str | None] = {}
+        for name in todo:
+            decision = canon.decide(name)
+            out[name] = decision.code if decision.outcome is Outcome.MAPPED else None
+        return out
+
     async def resolve(self, names: Iterable[str]) -> None:
         """判定这些 (已清洗的) 标签名: 取库里的映射、过映射表、批量翻译剩下的、译文回判、过治理规则, 并记下未知标签."""
         canon = await self.canonicalizer()

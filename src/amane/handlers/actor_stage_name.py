@@ -20,6 +20,7 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
+from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .nfo_field_sync import nfo_sync_payload
 
@@ -85,6 +86,8 @@ class StageNameUpdater:
             current
             and current != actor.name
             and match_key(current) != match_key(actor.name)
+            # 只是新旧字体 / 异体字写法不同 (异体字变体命中的页面标题): 不是改名, 不据此切换展示名.
+            and to_standard(current) != to_standard(actor.name)
             and not self._declined([actor.name, current], declined)
             and not await self._repo.facet_name_pinned(FacetKind.ACTOR, actor.name)
         ):
