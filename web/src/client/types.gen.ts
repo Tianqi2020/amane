@@ -738,9 +738,10 @@ export type ApprovalsRow = {
 /**
  * ArchiveState
  *
- * 压缩包现在的状态. 判不出来 (盘符不在、共享断开) 不能当成缺失: 缺失会让用户只清状态, 记录一丢压缩包就没人指向了.
+ * 压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:
+ * 缺失会让用户只清状态, 记录一丢压缩包就没人指向了.
  */
-export type ArchiveState = 'present' | 'missing' | 'unreachable';
+export type ArchiveState = 'present' | 'missing' | 'unreachable' | 'relocated';
 
 /**
  * Body_install_plugin
@@ -1644,9 +1645,13 @@ export type DiscardArchiveStatus = {
      */
     exists: boolean;
     /**
-     * present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了
+     * present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 (原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了
      */
     state: ArchiveState;
+    /**
+     * state 为 unreachable 时: root_unset 没设置等待上传文件夹; root_missing 它不存在; disk_offline 盘符或共享未连接
+     */
+    cause?: UnreachableCause | null;
 };
 
 /**
@@ -1808,7 +1813,7 @@ export type DiscardResult = {
  *
  * 批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.
  */
-export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'archive_present' | 'archive_partial' | 'archive_unreachable' | 'plan_changed' | 'record_corrupt';
+export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'archive_present' | 'archive_partial' | 'archive_unreachable' | 'archive_relocated' | 'plan_changed' | 'record_corrupt';
 
 /**
  * DiscardedArchive
@@ -11093,6 +11098,11 @@ export type UndoReportItem = {
      */
     reason: string;
 };
+
+/**
+ * UnreachableCause
+ */
+export type UnreachableCause = 'root_unset' | 'root_missing' | 'disk_offline';
 
 /**
  * UnresolvedSeriesItem
