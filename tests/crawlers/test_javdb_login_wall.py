@@ -29,7 +29,7 @@ def _page(name: str) -> str:
 
 def _no_hit_page() -> str:
     """有结果容器、没有任何演员条目, 导航里仍带登录弹窗."""
-    text = re.sub(r'<div class="box actor-box">.*?</div>\s*</div>', "", _page("actor_search_hit"), flags=re.S)
+    text = re.sub(r'<div class="box actor-box">.*?</div>\s*</div>', "", _page("actor_search_hit"), flags=re.DOTALL)
     assert "actor-box" not in text
     assert 'id="actors"' in text and "/auth/signin" in text
     return text

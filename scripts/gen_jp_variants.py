@@ -31,7 +31,7 @@ _SUPPLEMENT: tuple[tuple[str, str], ...] = (
 
 def _read(src: str) -> str:
     if src.startswith(("http://", "https://")):
-        with urllib.request.urlopen(src, timeout=60) as resp:  # noqa: S310
+        with urllib.request.urlopen(src, timeout=60) as resp:
             return resp.read().decode("utf-8")
     return Path(src).read_text(encoding="utf-8")
 
@@ -71,11 +71,18 @@ def main(src: str) -> None:
         "TO_STANDARD: dict[str, str] = {",
     ]
     lines += [f'    "{v}": "{k}",' for v, k in sorted(to_standard.items())]
-    lines += ["}", "", "#: 标准字 (新字体) -> 其异体字 / 旧字体 (按来源顺序).", "FROM_STANDARD: dict[str, tuple[str, ...]] = {"]
-    lines += [f'    "{k}": ({", ".join(chr(34) + v + chr(34) for v in vs)},),' for k, vs in sorted(from_standard.items())]
+    lines += [
+        "}",
+        "",
+        "#: 标准字 (新字体) -> 其异体字 / 旧字体 (按来源顺序).",
+        "FROM_STANDARD: dict[str, tuple[str, ...]] = {",
+    ]
+    lines += [
+        f'    "{k}": ({", ".join(chr(34) + v + chr(34) for v in vs)},),' for k, vs in sorted(from_standard.items())
+    ]
     lines += ["}", ""]
     OUT.write_text("\n".join(lines), encoding="utf-8")
-    print(f"{len(to_standard)} variants, {len(from_standard)} standard chars -> {OUT}")
+    sys.stdout.write(f"{len(to_standard)} variants, {len(from_standard)} standard chars -> {OUT}\n")
 
 
 if __name__ == "__main__":
