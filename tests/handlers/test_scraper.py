@@ -1728,7 +1728,7 @@ class TestScrapeUnmask:
 
         await _unmask_handler(repo, resource_store).handle(payload)
         meta = await repo.get_metadata_by_number("MIDV-123")
-        assert meta is not None and meta.title == "痴漢電車で女子校生と"
+        assert meta is not None and meta.id is not None and meta.title == "痴漢電車で女子校生と"
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
         assert row.pending == 0
         assert [(s["status"], s["method"]) for s in row.spans] == [("applied", "lexicon"), ("applied", "manual")]
