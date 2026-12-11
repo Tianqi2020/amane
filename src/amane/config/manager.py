@@ -640,6 +640,17 @@ class ScrapingConfig(SettingsModel):
         description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
     )
 
+    trailer_keep_days: int = Field(
+        default=3,
+        ge=0,
+        description="整理落盘后, 预告片的本机缓存文件保留多少天再删 (记录与下载网址保留, 之后需要时可重下); 0 为到期立即清",
+    )
+    trailer_offload_video_threshold: int = Field(
+        default=10000,
+        ge=0,
+        description="库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
+    )
+
     verify_cover: bool = True
     """有码与无码挑选封面时按宽高比检查是否为封套扫描图, 不是则换下一个来源, 都不是则不自动裁切海报."""
 
@@ -1750,12 +1761,12 @@ class UnmaskConfig(SettingsModel):
     )
     tags: bool = Field(
         default=True,
-        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补",
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     minor_words: bool = Field(
-        default=False,
-        description="涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码",
+        default=True,
+        description="涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 

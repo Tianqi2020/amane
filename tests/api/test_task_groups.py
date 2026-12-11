@@ -320,6 +320,7 @@ class TestClearReasonsAndCancel:
         assert res["groups"][0]["removed"] is False
         assert await repo.get_task_group(task.group_id or 0) is not None
 
+    @pytest.mark.usefixtures("retain_nothing")
     async def test_batch_delete_only_prunes_groups_it_touched(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:
@@ -331,6 +332,7 @@ class TestClearReasonsAndCancel:
         assert await repo.get_task_group(gid) is None
         assert await repo.get_task_group(fresh.id or 0) is not None
 
+    @pytest.mark.usefixtures("retain_nothing")
     async def test_cancelled_tasks_are_counted_apart_and_cancel_marks_the_group(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:
@@ -424,6 +426,7 @@ class TestGroupApi:
         # 读列表时缓存状态已校正.
         assert (await client.get("task-groups", params={"status": "active"})).json()["total"] == 0
 
+    @pytest.mark.usefixtures("retain_nothing")
     async def test_clear_only_removes_fully_finished_groups(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:
@@ -454,6 +457,7 @@ class TestGroupApi:
         res = (await client.post("task-groups/clear", json={"include_failed": True})).json()
         assert res["cleared"] == 1 and res["skipped"] == 1 and res["deleted_tasks"] == 1
 
+    @pytest.mark.usefixtures("retain_nothing")
     async def test_clear_respects_the_group_selection(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:

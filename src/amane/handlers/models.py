@@ -1125,6 +1125,25 @@ class GenreCanonicalizeResult(BaseModel):
     """被治理规则屏蔽而没写的标签数 (关联数); 不算属性丢弃."""
     split: int = 0
     """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
+    hit_table: int | None = None
+    """判定命中来源计数 (按清洗后去重的标签名): 类别表名字比对."""
+    hit_seed: int | None = None
+    """内置种子 (含库里来源为种子 / 规则的行)."""
+    hit_manual: int | None = None
+    """库内人工行."""
+    hit_llm: int | None = None
+    """库内大模型行 (此前已判定生效的)."""
+    hit_learned: int | None = None
+    """学到的 JavLibrary 隐藏类别."""
+    new_llm: int | None = None
+    """本次大模型新判生效的标签数."""
+    pending: int | None = None
+    """最终进待审 (仍未判定) 的标签数."""
+    plain: int | None = None
+    """原样保留的 VR 等写法 (不算命中也不算未命中)."""
+    miss_rate: float | None = None
+    """未命中率 = (new_llm + pending) / 判定总数 (清洗后去重的标签名); 没有标签时为 0. 以上各项之和 = 判定总数
+    (``hit_llm`` 是大模型判定前已有的行, ``new_llm`` 是本次新判的). 老结果没有这些字段 (``None``)."""
 
 
 # --- TAG TRANSLATION REPAIR ---
