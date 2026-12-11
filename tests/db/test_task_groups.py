@@ -297,6 +297,7 @@ class TestClearing:
         outcome = await repo.clear_group_tasks(gid)
         assert outcome.deleted == 0 and await repo.get_task(task.id or 0) is not None
 
+    @pytest.mark.usefixtures("retain_nothing")
     async def test_descendant_protection_keeps_the_parent(self, repo: Repository) -> None:
         group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
         gid = group.id or 0
