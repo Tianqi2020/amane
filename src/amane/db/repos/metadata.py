@@ -751,7 +751,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             # 手动写入的字段 (含合并对话框选定的来源值) 一律记 manual 来源, 与站点来源区分; 合并带来的来源名在此被覆盖.
             marked = {str(_LOCK_COLUMN_FIELD[column]) for column in updates if column in _LOCK_COLUMN_FIELD}
             if marked:
-                updates = cast(
+                updates = cast(  # ty: ignore[redundant-cast]  # pyright 需要 cast; ty 能推断出 TypedDict
                     "MetadataFields",
                     {
                         **updates,
