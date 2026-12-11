@@ -19,10 +19,10 @@ from ..aggregate.identity import (
     compare_views,
     witness_view,
 )
-from ..aggregate.stale import current_sources, is_identity_released
+from ..aggregate.stale import current_sources, released_fingerprint
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
-from ..db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
+from ..db.models import IdentityResolution, IdentityReviewStatus
 from ..db.repo_types import MANUAL_FIELD_SOURCE
 from ..enums import MetadataField
 from .legacy_nfo import NFO_SOURCE
@@ -99,6 +99,16 @@ def _overlay_manual(nfo: MediaMetadata, prior: Metadata, manual: Sequence[str]) 
     return nfo.model_copy(update=updates)
 
 
+def _released_sites(prior: Any) -> dict[str, str]:
+    """库里记着放行的站 (站名 → 放行时的内容指纹)."""
+    out: dict[str, str] = {}
+    for key, snap in ((prior.raw or {}) if prior is not None else {}).items():
+        fp = released_fingerprint(snap)
+        if fp is not None:
+            out[key.split(":", 1)[0]] = fp
+    return out
+
+
 async def build_file_witness(
     repo: Repository,
     *,
@@ -139,13 +149,10 @@ async def build_file_witness(
         if (
             review is not None
             and review.status is IdentityReviewStatus.RESOLVED
-            and review.resolution is IdentityResolution.CONFIRMED
-            and review.verdict is IdentityVerdict.NO
-            # 确认时标题与演员取自旧 NFO: 用户确认的是「这份文件就是旧 NFO 那部」 (取现在的来源记录近似确认时的).
-            and sources.get(str(MetadataField.TITLE)) == NFO_SOURCE
-            and sources.get(str(MetadataField.ACTORS)) == NFO_SOURCE
+            and review.resolution is IdentityResolution.NFO
         ):
-            user, note = True, "用户对判为「不是同一部」的身份待审点过确认, 确认时标题与演员取自旧 NFO"
+            # 用户在身份待审上明确选了「是旧 NFO 那部」(「放行整理」不算): 这是用户本人的判断.
+            user, note = True, "用户在身份待审上确认视频就是旧 NFO 那部"
     original_view = None
     if nfo is None and prior is not None:
         nfo = _locked_values(prior, locked)
@@ -161,7 +168,7 @@ async def build_file_witness(
         user=user,
         user_view=user_view,
         original_view=original_view,
-        released=prior is not None and any(is_identity_released(snap) for snap in (prior.raw or {}).values()),
+        released=_released_sites(prior),
         user_note=note,
         file_duration=duration,
         nfo=nfo,

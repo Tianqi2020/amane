@@ -142,19 +142,66 @@ def is_identity_released(snapshot: object) -> bool:
     return isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED
 
 
-def release_identity_marks(raw: Mapping[str, Any], sites: Collection[str], at: str, reason: str) -> dict[str, Any]:
-    """``raw`` 里 ``sites`` (站名, 不含语言后缀) 的快照 (带 held 标记或没标记的) 改记 ``released``; 返回新的 ``raw`` (不改原对象)."""
+def released_fingerprint(snapshot: object) -> str | None:
+    """``released`` 标记里记的内容指纹 (放行时这个站的四个比对维度归一后的哈希); 没有或不是 released 为 None."""
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    if isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED and isinstance(mark.get("fp"), str):
+        return mark["fp"]
+    return None
+
+
+def release_identity_marks(
+    raw: Mapping[str, Any], sites: Collection[str], at: str, reason: str, *, include_excluded: bool = False
+) -> dict[str, Any]:
+    """``raw`` 里 ``sites`` (站名, 不含语言后缀) 的快照 (带 held 标记或没标记的) 改记 ``released``, 并记下该站当前内容的指纹; 返回新的 ``raw``.
+
+    默认不动被排除 (``excluded``) 的快照; ``include_excluded`` 时一并放行 (用户选「是网上那部」: 被文件证据排除的站也算支持方).
+    """
+    from .identity import site_fingerprints  # 延后导入: identity 不依赖本模块, 但这里只在放行时才需要
+
+    targets = {
+        key
+        for key, snap in raw.items()
+        if isinstance(snap, Mapping)
+        and key.split(":", 1)[0] in sites
+        and (
+            include_excluded
+            or not (isinstance(snap.get(IDENTITY_MARK), Mapping) and snap[IDENTITY_MARK].get("state") == "excluded")
+        )
+    }
+    from ..crawlers.models import MediaMetadata
+
+    items: list[tuple[str, MediaMetadata | None]] = []
+    for key in sorted(targets):
+        try:
+            items.append((key, MediaMetadata.model_validate(raw[key])))
+        except ValueError:
+            continue
+    prints = site_fingerprints(items)
     out: dict[str, Any] = {}
     for key, snap in raw.items():
-        if (
-            isinstance(snap, Mapping)
-            and key.split(":", 1)[0] in sites
-            and not (isinstance(snap.get(IDENTITY_MARK), Mapping) and snap[IDENTITY_MARK].get("state") == "excluded")
-        ):
-            out[key] = {**snap, IDENTITY_MARK: identity_mark(IDENTITY_RELEASED, at, {"reason": reason})}
+        if key in targets:
+            detail: dict[str, Any] = {"reason": reason}
+            fp = prints.get(key.split(":", 1)[0])
+            if fp is not None:
+                detail["fp"] = fp
+            out[key] = {**snap, IDENTITY_MARK: identity_mark(IDENTITY_RELEASED, at, detail)}
         else:
             out[key] = snap
     return out
+
+
+def clear_released_marks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """撤销放行: 去掉 ``released`` 标记 (快照数据不动, 下次刮削重新核对); 返回新的 ``raw`` 与被撤销的快照键."""
+    out: dict[str, Any] = {}
+    cleared: list[str] = []
+    for key, snap in raw.items():
+        if is_identity_released(snap):
+            out[key] = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+            cleared.append(key)
+        else:
+            out[key] = snap
+    return out, sorted(cleared)
 
 
 def identity_mark(state: str, at: str, details: Mapping[str, Any] | None = None) -> dict[str, Any]:
