@@ -62,7 +62,8 @@
       "ops": "Run"
     },
     "nfoReviews": "NFO conflict review",
-    "seriesGaps": "Series gaps"
+    "seriesGaps": "Series gaps",
+    "lineage": "Source trace"
   },
   "defaults": {
     "set": "Set as default",
@@ -196,5 +197,23 @@
     "start": "Start",
     "details": "Details",
     "startFailed": "Translation service failed to start"
+  },
+  "verdict": {
+    "accepted": "",
+    "excluded": "",
+    "held": "",
+    "disputed": "",
+    "demoted": "",
+    "released": "",
+    "stale": "",
+    "failed": ""
+  },
+  "origin": {
+    "site": "",
+    "manual": "",
+    "legacy_nfo": "",
+    "derived": "",
+    "unsourced": "",
+    "kept": ""
   }
 }

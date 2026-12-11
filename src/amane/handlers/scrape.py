@@ -77,6 +77,9 @@ from ..db.models import (
 from ..db.repo_types import MANUAL_FIELD_SOURCE
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, Language, MetadataField, SiteName
+from ..lineage import runtime as lineage_runtime
+from ..lineage.guard import lineage_write
+from ..lineage.recorder import record_scrape
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
@@ -93,6 +96,7 @@ from ..net.errors import FailureReason
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
+from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
@@ -306,8 +310,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 启用 metadata 缓存时读取 raw 快照.
         use_metadata_cache = CacheKind.metadata in payload.use_cache
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
+        # 来源追溯的一键重刮: 点名的可疑站不复用库里的快照 (其余站照常用缓存), 强制重新请求.
+        cache_raw = (
+            {key: snap for key, snap in db_data.raw.items() if key.split(":", 1)[0] not in payload.fresh_sites}
+            if db_data is not None and payload.fresh_sites
+            else (db_data.raw if db_data is not None else None)
+        )
         if db_data is not None and db_data.raw:
-            rec.write_raw_cache(db_data.raw)
+            rec.write_raw_cache(cache_raw or {})
 
         # 校验 content_type 路由; 无资格站点则失败.
         route = start_hot.scraping.content_routes.get(content_type)
@@ -450,7 +460,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             {**crawlers, **rescue_crawlers},
             field_priority,
             field_language,
-            db_data.raw if db_data else None,
+            cache_raw,
             on_progress=_on_fetch_progress,
             multi_lang_sites=self._multi_language_sources,
             deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
@@ -696,43 +706,45 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
         stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted)
-        meta = await self._repo.upsert_metadata(
-            number=payload.number,
-            variant=variant,
-            content_type=payload.content_type,
-            actor_genders={item.name: item.gender for item in cast if item.gender != ActorGender.UNKNOWN},
-            title=result.metadata.title,
-            actors=[item.name for item in cast],
-            studio=result.metadata.studio,
-            publisher=result.metadata.publisher,
-            release=result.metadata.release,
-            release_physical=result.metadata.release_physical,
-            release_digital=result.metadata.release_digital,
-            runtime=result.metadata.runtime,
-            tags=result.metadata.tags,
-            series=result.metadata.series,
-            plot=result.metadata.plot,
-            directors=result.metadata.directors,
-            poster_urls=poster_out,
-            thumb_urls=thumb_out,
-            trailer_urls=trailer_out,
-            extrafanart_urls=result.metadata.extrafanart_urls,
-            scores={s.site: s.score for s in result.metadata.scores},
-            external_ids=result.metadata.external_ids,
-            source_urls=result.metadata.source_urls,
-            field_sources=result.field_sources,
-            # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-            raw=self._carry_released({**result.raw, **result.identity_raw}, prior),
-            # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
-            # 失败的站在旧快照里记「最近失败」. 不删任何快照.
-            merge_raw=True,
-            stale=stale_plan,
-            tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
-            release_locks=released_locks,
-        )
+        async with lineage_write("scrape", manual_record=True):
+            meta = await self._repo.upsert_metadata(
+                number=payload.number,
+                variant=variant,
+                content_type=payload.content_type,
+                actor_genders={item.name: item.gender for item in cast if item.gender != ActorGender.UNKNOWN},
+                title=result.metadata.title,
+                actors=[item.name for item in cast],
+                studio=result.metadata.studio,
+                publisher=result.metadata.publisher,
+                release=result.metadata.release,
+                release_physical=result.metadata.release_physical,
+                release_digital=result.metadata.release_digital,
+                runtime=result.metadata.runtime,
+                tags=result.metadata.tags,
+                series=result.metadata.series,
+                plot=result.metadata.plot,
+                directors=result.metadata.directors,
+                poster_urls=poster_out,
+                thumb_urls=thumb_out,
+                trailer_urls=trailer_out,
+                extrafanart_urls=result.metadata.extrafanart_urls,
+                scores={s.site: s.score for s in result.metadata.scores},
+                external_ids=result.metadata.external_ids,
+                source_urls=result.metadata.source_urls,
+                field_sources=result.field_sources,
+                # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
+                raw=self._carry_released({**result.raw, **result.identity_raw}, prior),
+                # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
+                # 失败的站在旧快照里记「最近失败」. 不删任何快照.
+                merge_raw=True,
+                stale=stale_plan,
+                tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
+                release_locks=released_locks,
+            )
 
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
+        await self._record_lineage(meta, result, bound, payload)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw).
         await self._repo.replace_costar_records(meta.id, result.costars)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
@@ -940,6 +952,27 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         _note_rewritten_in_review(outcome, item)
         result.field_sources.update(result.metadata.field_sources)
         return remaining
+
+    async def _record_lineage(
+        self, meta: Metadata, result: AggregateResult, bound: MediaFile | None, payload: ScrapePayload
+    ) -> None:
+        """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
+        store = lineage_runtime.get_store()
+        if store is None or meta.id is None:
+            return
+        try:
+            judgment_id = await record_scrape(
+                store,
+                meta=meta,
+                result=result,
+                snapshots=meta.raw,
+                task_id=get_task_id(),
+                media_file_id=payload.media_file_id,
+                file_duration=bound.duration if bound else None,
+            )
+            await self._repo.set_lineage_judgment(meta.id, judgment_id)
+        except Exception:
+            current().error("lineage record failed", metadata_id=meta.id, exc_info=True)
 
     async def _bound_file(self, number: str, variant: str) -> MediaFile | None:
         """条目 (番号 + variant) 已绑定的文件里第一个能读到副本时长的; 没有条目 / 没绑文件 / 都读不到时长取第一个文件.

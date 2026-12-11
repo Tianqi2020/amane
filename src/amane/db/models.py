@@ -333,6 +333,9 @@ class Metadata(SQLModel, table=True):
     field_sources: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     # 各站原始快照, 供离线重新聚合.
     raw: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON))
+    #: 第二层 (``lineage.db``) 里当前生效的身份判定 id: 这部片现在的库值是在哪次判定之下取的. 第二层写失败时不更新,
+    #: 自检据此把这部片列为「库值无来源记录」; 契约见 docs/dev/lineage.md.
+    lineage_judgment_id: int | None = Field(default=None)
     # 字段级锁定; 契约见 docs/dev/data-model.md.
     locked_fields: list[str] = Field(
         default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
@@ -1337,6 +1340,8 @@ class IdentityReview(SQLModel, table=True):
     status: IdentityReviewStatus = Field(index=True)
     resolution: IdentityResolution | None = None
     group_id: int | None = Field(default=None, index=True)
+    #: 用户点「是旧 NFO 那部 / 是网上那部」前的状态 (status / resolution / 被这次点击放行的 raw 快照键), 撤销时按它恢复.
+    prev_state: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     """拦下它的任务所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -1595,3 +1600,9 @@ event.listen(Actor, "before_update", _sync_overview_hash)
 for _keyed in (Actor, ActorAlias, Tag, Studio, Publisher, Series):
     event.listen(_keyed, "before_insert", _sync_match_key)
     event.listen(_keyed, "before_update", _sync_match_key)
+
+
+# 第二层写库守卫: Metadata 值列的改动必须有 ``lineage_write`` 范围 (见 ``amane.lineage.guard``).
+from amane.lineage.guard import install as _install_lineage_guard  # noqa: E402
+
+_install_lineage_guard()

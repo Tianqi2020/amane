@@ -39,6 +39,7 @@ from amane.db.repo_types import (
 from amane.db.repos.facet_helpers import load_all_rules, load_rules_for_names
 from amane.db.repos.metadata import _merge_raw_snapshots
 from amane.enums import ActorField, ActorGender, LibraryAutomation, MetadataField
+from amane.lineage.guard import lineage_write
 from amane.organize.path_templates import VIDEO_TEMPLATE_DEFAULT
 from amane.parsing import ContentType, Mosaic
 from amane.utils.path import resolved_path
@@ -1562,7 +1563,8 @@ class TestMetadataRepo:
             assert row is not None
             row.actors = ["Blocked", "Keep"]
             session.add(row)
-            await session.commit()
+            async with lineage_write("test"):
+                await session.commit()
 
         updated = await repo.upsert_metadata(number="LOCK-013", actors=["New"])
 

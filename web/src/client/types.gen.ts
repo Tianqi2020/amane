@@ -5378,6 +5378,324 @@ export type LibraryUpdateRequest = {
 };
 
 /**
+ * LineageFieldSource
+ *
+ * 影片详情「字段来源」面板的一行.
+ */
+export type LineageFieldSource = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Item Index
+     */
+    item_index: number;
+    /**
+     * Group
+     */
+    group: string | null;
+    /**
+     * Value
+     */
+    value: unknown;
+    /**
+     * Origin
+     */
+    origin: string;
+    /**
+     * Source Key
+     */
+    source_key: string | null;
+    /**
+     * Verdict
+     */
+    verdict: string | null;
+    /**
+     * Basis
+     */
+    basis: string | null;
+    /**
+     * Locked
+     */
+    locked: boolean;
+    /**
+     * Judged At
+     */
+    judged_at: string;
+};
+
+/**
+ * LineageMovieResponse
+ */
+export type LineageMovieResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Judgment
+     */
+    judgment: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Verdicts
+     */
+    verdicts: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Fields
+     */
+    fields: Array<LineageFieldSource>;
+};
+
+/**
+ * LineageRescrapeRequest
+ *
+ * 对选中的片排刮削: 命中的可疑站关缓存强制重新请求, 其余站照常用缓存. 不落盘、不整理.
+ */
+export type LineageRescrapeRequest = {
+    /**
+     * Suspects
+     */
+    suspects: {
+        [key: string]: Array<string>;
+    };
+};
+
+/**
+ * LineageRescrapeResponse
+ */
+export type LineageRescrapeResponse = {
+    /**
+     * Submitted
+     */
+    submitted: number;
+    /**
+     * Missing
+     */
+    missing: number;
+    /**
+     * Task Ids
+     */
+    task_ids: Array<number>;
+};
+
+/**
+ * LineageSelfCheckIssue
+ */
+export type LineageSelfCheckIssue = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Field
+     */
+    field: string | null;
+    /**
+     * Detail
+     */
+    detail: string;
+};
+
+/**
+ * LineageTraceRequest
+ *
+ * 可以组合的条件 (取交集); 都不给时返回当前所有字段取值 (受 ``limit`` 限制).
+ */
+export type LineageTraceRequest = {
+    /**
+     * Numbers
+     */
+    numbers?: Array<string>;
+    /**
+     * Fields
+     */
+    fields?: Array<string>;
+    /**
+     * Origins
+     */
+    origins?: Array<string>;
+    /**
+     * Sites
+     */
+    sites?: Array<string>;
+    /**
+     * Verdicts
+     */
+    verdicts?: Array<string>;
+    /**
+     * Duration Relations
+     */
+    duration_relations?: Array<string>;
+    /**
+     * Payload Sha256
+     */
+    payload_sha256?: string | null;
+    /**
+     * Since
+     */
+    since?: string | null;
+    /**
+     * Until
+     */
+    until?: string | null;
+    /**
+     * Product Mismatch
+     */
+    product_mismatch?: boolean;
+    /**
+     * Ever Affected
+     */
+    ever_affected?: boolean;
+    /**
+     * Locked Barred
+     */
+    locked_barred?: boolean;
+    /**
+     * Include Superseded
+     */
+    include_superseded?: boolean;
+    /**
+     * Selfcheck
+     */
+    selfcheck?: boolean;
+    /**
+     * Limit
+     */
+    limit?: number;
+};
+
+/**
+ * LineageTraceResponse
+ */
+export type LineageTraceResponse = {
+    /**
+     * Rows
+     */
+    rows: Array<LineageTraceRow>;
+    /**
+     * By Number
+     */
+    by_number: {
+        [key: string]: number;
+    };
+    /**
+     * By Field
+     */
+    by_field: {
+        [key: string]: number;
+    };
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+    /**
+     * Suspect Sites
+     */
+    suspect_sites: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Issues
+     */
+    issues: Array<LineageSelfCheckIssue>;
+};
+
+/**
+ * LineageTraceRow
+ */
+export type LineageTraceRow = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant: string;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Item Index
+     */
+    item_index: number;
+    /**
+     * Value
+     */
+    value: unknown;
+    /**
+     * Origin
+     */
+    origin: string;
+    /**
+     * Source Key
+     */
+    source_key: string | null;
+    /**
+     * Verdict
+     */
+    verdict: string | null;
+    /**
+     * Duration Relation
+     */
+    duration_relation: string | null;
+    /**
+     * Basis
+     */
+    basis: string | null;
+    /**
+     * Product Key
+     */
+    product_key: string | null;
+    /**
+     * Locked
+     */
+    locked: boolean;
+    /**
+     * Judged At
+     */
+    judged_at: string;
+    /**
+     * Written At
+     */
+    written_at: string;
+    /**
+     * Superseded At
+     */
+    superseded_at: string | null;
+    /**
+     * Payload Sha256
+     */
+    payload_sha256: string | null;
+    /**
+     * Task Id
+     */
+    task_id: number | null;
+    /**
+     * Later Verdicts
+     */
+    later_verdicts: Array<string>;
+};
+
+/**
  * LinkMode
  *
  * 整理后在 link_template 位置如何指向真实视频.
@@ -9417,6 +9735,16 @@ export type ScrapeResult = {
      */
     disputed_sources?: Array<ExcludedSource>;
     /**
+     * Demoted Sources
+     */
+    demoted_sources?: Array<ExcludedSource>;
+    /**
+     * Duration Relations
+     */
+    duration_relations?: {
+        [key: string]: string;
+    };
+    /**
      * Held Sources
      */
     held_sources?: Array<ExcludedSource>;
@@ -12899,7 +13227,7 @@ export type WitnessOutcome = {
     /**
      * Decision
      */
-    decision: 'none' | 'discredited' | 'user' | 'file' | 'vote' | 'held';
+    decision: 'none' | 'discredited' | 'user' | 'file' | 'vote' | 'duration' | 'held';
     /**
      * Strength
      */
@@ -15333,6 +15661,86 @@ export type ResolveIdentityReviewResponses = {
 };
 
 export type ResolveIdentityReviewResponse = ResolveIdentityReviewResponses[keyof ResolveIdentityReviewResponses];
+
+export type LineageTraceData = {
+    body: LineageTraceRequest;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/trace';
+};
+
+export type LineageTraceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageTraceError = LineageTraceErrors[keyof LineageTraceErrors];
+
+export type LineageTraceResponses = {
+    /**
+     * Successful Response
+     */
+    200: LineageTraceResponse;
+};
+
+export type LineageTraceResponse2 = LineageTraceResponses[keyof LineageTraceResponses];
+
+export type LineageRescrapeData = {
+    body: LineageRescrapeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/rescrape';
+};
+
+export type LineageRescrapeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageRescrapeError = LineageRescrapeErrors[keyof LineageRescrapeErrors];
+
+export type LineageRescrapeResponses = {
+    /**
+     * Successful Response
+     */
+    202: LineageRescrapeResponse;
+};
+
+export type LineageRescrapeResponse2 = LineageRescrapeResponses[keyof LineageRescrapeResponses];
+
+export type LineageMovieData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/lineage/movie/{metadata_id}';
+};
+
+export type LineageMovieErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageMovieError = LineageMovieErrors[keyof LineageMovieErrors];
+
+export type LineageMovieResponses = {
+    /**
+     * Successful Response
+     */
+    200: LineageMovieResponse;
+};
+
+export type LineageMovieResponse2 = LineageMovieResponses[keyof LineageMovieResponses];
 
 export type BrowserBackendsData = {
     body?: never;

@@ -19,6 +19,7 @@ from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
 from .legacy_cleanup import router as legacy_cleanup_router
 from .libraries import router as libraries_router
+from .lineage import router as lineage_router
 from .llm_service import router as llm_service_router
 from .maintenance import router as maintenance_router
 from .media import router as media_router
@@ -66,6 +67,7 @@ router.include_router(duplicate_reviews_router)
 router.include_router(facet_dedup_reviews_router)
 router.include_router(costars_router)
 router.include_router(identity_reviews_router)
+router.include_router(lineage_router)
 router.include_router(network_router)
 router.include_router(playback_router)
 router.include_router(plugins_router)

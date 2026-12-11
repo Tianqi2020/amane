@@ -10674,6 +10674,560 @@ export const LibraryUpdateRequestSchema = {
     title: 'LibraryUpdateRequest'
 } as const;
 
+export const LineageFieldSourceSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        item_index: {
+            type: 'integer',
+            title: 'Item Index'
+        },
+        group: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group'
+        },
+        value: {
+            title: 'Value'
+        },
+        origin: {
+            type: 'string',
+            title: 'Origin'
+        },
+        source_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Key'
+        },
+        verdict: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Verdict'
+        },
+        basis: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Basis'
+        },
+        locked: {
+            type: 'boolean',
+            title: 'Locked'
+        },
+        judged_at: {
+            type: 'string',
+            title: 'Judged At'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'item_index',
+        'group',
+        'value',
+        'origin',
+        'source_key',
+        'verdict',
+        'basis',
+        'locked',
+        'judged_at'
+    ],
+    title: 'LineageFieldSource',
+    description: '影片详情「字段来源」面板的一行.'
+} as const;
+
+export const LineageMovieResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        judgment: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Judgment'
+        },
+        verdicts: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Verdicts'
+        },
+        fields: {
+            items: {
+                $ref: '#/components/schemas/LineageFieldSource'
+            },
+            type: 'array',
+            title: 'Fields'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'judgment',
+        'verdicts',
+        'fields'
+    ],
+    title: 'LineageMovieResponse'
+} as const;
+
+export const LineageRescrapeRequestSchema = {
+    properties: {
+        suspects: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Suspects'
+        }
+    },
+    type: 'object',
+    required: [
+        'suspects'
+    ],
+    title: 'LineageRescrapeRequest',
+    description: '对选中的片排刮削: 命中的可疑站关缓存强制重新请求, 其余站照常用缓存. 不落盘、不整理.'
+} as const;
+
+export const LineageRescrapeResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted'
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted',
+        'missing',
+        'task_ids'
+    ],
+    title: 'LineageRescrapeResponse'
+} as const;
+
+export const LineageSelfCheckIssueSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        field: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Field'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'variant',
+        'kind',
+        'field',
+        'detail'
+    ],
+    title: 'LineageSelfCheckIssue'
+} as const;
+
+export const LineageTraceRequestSchema = {
+    properties: {
+        numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Numbers'
+        },
+        fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fields'
+        },
+        origins: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Origins'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        },
+        verdicts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Verdicts'
+        },
+        duration_relations: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Duration Relations'
+        },
+        payload_sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Payload Sha256'
+        },
+        since: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Since'
+        },
+        until: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Until'
+        },
+        product_mismatch: {
+            type: 'boolean',
+            title: 'Product Mismatch',
+            default: false
+        },
+        ever_affected: {
+            type: 'boolean',
+            title: 'Ever Affected',
+            default: false
+        },
+        locked_barred: {
+            type: 'boolean',
+            title: 'Locked Barred',
+            default: false
+        },
+        include_superseded: {
+            type: 'boolean',
+            title: 'Include Superseded',
+            default: false
+        },
+        selfcheck: {
+            type: 'boolean',
+            title: 'Selfcheck',
+            default: false
+        },
+        limit: {
+            type: 'integer',
+            maximum: 20000,
+            minimum: 1,
+            title: 'Limit',
+            default: 1000
+        }
+    },
+    type: 'object',
+    title: 'LineageTraceRequest',
+    description: '可以组合的条件 (取交集); 都不给时返回当前所有字段取值 (受 ``limit`` 限制).'
+} as const;
+
+export const LineageTraceResponseSchema = {
+    properties: {
+        rows: {
+            items: {
+                $ref: '#/components/schemas/LineageTraceRow'
+            },
+            type: 'array',
+            title: 'Rows'
+        },
+        by_number: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Number'
+        },
+        by_field: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Field'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        },
+        suspect_sites: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Suspect Sites'
+        },
+        issues: {
+            items: {
+                $ref: '#/components/schemas/LineageSelfCheckIssue'
+            },
+            type: 'array',
+            title: 'Issues'
+        }
+    },
+    type: 'object',
+    required: [
+        'rows',
+        'by_number',
+        'by_field',
+        'truncated',
+        'suspect_sites',
+        'issues'
+    ],
+    title: 'LineageTraceResponse'
+} as const;
+
+export const LineageTraceRowSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        item_index: {
+            type: 'integer',
+            title: 'Item Index'
+        },
+        value: {
+            title: 'Value'
+        },
+        origin: {
+            type: 'string',
+            title: 'Origin'
+        },
+        source_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Key'
+        },
+        verdict: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Verdict'
+        },
+        duration_relation: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Duration Relation'
+        },
+        basis: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Basis'
+        },
+        product_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Product Key'
+        },
+        locked: {
+            type: 'boolean',
+            title: 'Locked'
+        },
+        judged_at: {
+            type: 'string',
+            title: 'Judged At'
+        },
+        written_at: {
+            type: 'string',
+            title: 'Written At'
+        },
+        superseded_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded At'
+        },
+        payload_sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Payload Sha256'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
+        later_verdicts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Later Verdicts'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'number',
+        'variant',
+        'field',
+        'item_index',
+        'value',
+        'origin',
+        'source_key',
+        'verdict',
+        'duration_relation',
+        'basis',
+        'product_key',
+        'locked',
+        'judged_at',
+        'written_at',
+        'superseded_at',
+        'payload_sha256',
+        'task_id',
+        'later_verdicts'
+    ],
+    title: 'LineageTraceRow'
+} as const;
+
 export const LinkModeSchema = {
     type: 'string',
     enum: [
@@ -17510,6 +18064,20 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Disputed Sources'
         },
+        demoted_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Demoted Sources'
+        },
+        duration_relations: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Duration Relations'
+        },
         held_sources: {
             items: {
                 $ref: '#/components/schemas/ExcludedSource'
@@ -23621,6 +24189,7 @@ export const WitnessOutcomeSchema = {
                 'user',
                 'file',
                 'vote',
+                'duration',
                 'held'
             ],
             title: 'Decision'

@@ -1,0 +1,50 @@
+"""进程级的第二层入口: 当前的 ``LineageStore`` 与 ``lineage_write`` 范围结束时的写入."""
+
+from __future__ import annotations
+
+import structlog
+
+from .guard import Scope
+from .rows import expand, value_row
+from .store import LineageStore
+
+logger = structlog.get_logger()
+
+_store: LineageStore | None = None
+
+
+def set_store(store: LineageStore | None) -> None:
+    global _store
+    _store = store
+
+
+def get_store() -> LineageStore | None:
+    return _store
+
+
+async def flush_scope(sc: Scope) -> None:
+    """把范围里的改动写成第二层记录 (``origin`` 即来源类别). 写失败只记 error, 不影响业务."""
+    store = _store
+    if store is None:
+        return
+    try:
+        for (number, variant), changed in sc.changes.items():
+            rows = [
+                value_row(name, index, group, item, origin=sc.origin, locked=0)
+                for name, value in changed.items()
+                for index, group, item in expand(name, value)
+            ]
+            await store.record_changes(
+                number, variant, rows, fields=list(changed), source=sc.origin, decided_by=sc.decided_by, note=sc.note
+            )
+        if sc.bulk:
+            rows = [
+                value_row(name, index, group, item, origin=sc.origin, locked=0)
+                for name, value in sc.bulk.items()
+                for index, group, item in expand(name, value)
+            ]
+            await store.record_changes(
+                "*", "", rows, fields=list(sc.bulk), source=sc.origin, decided_by=sc.decided_by, note=sc.note
+            )
+    except Exception:
+        logger.error("lineage record failed", origin=sc.origin, exc_info=True)
