@@ -1,0 +1,198 @@
+"""共演处置记录 (第二层 ``costar_records``): 仓库层、演员库同一人查询、身份核对、迁移 (台账 Q142)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from alembic import command
+from sqlalchemy import create_engine, inspect, text
+from sqlmodel import select
+
+from amane.db.models import Actor, ActorIdentityRecord, CostarStatus
+from amane.enums import ActorGender
+from tests.helpers import alembic_config
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+def _entry(name: str, status: str, reason: str | None = None) -> dict:
+    return {"name": name, "status": status, "reason": reason, "sources": ["javdb"], "groups": ["javdb"], "written": {}}
+
+
+@pytest.mark.asyncio
+async def test_display_name_and_alias_hits_are_merged_into_one_person(repo: Repository) -> None:
+    """Nia 是 A 的展示名、又是 B (伊東める) 的别名: 两个实体算一个人, 不是同名异人."""
+    await repo.upsert_metadata(number="NN-1", actors=["Nia"])
+    await repo.upsert_metadata(number="NN-2", actors=["伊東める(Nia)"])
+    found = await repo.actor_entities_with_ambiguity(["Nia", "伊東める"])
+    ids, _, ambiguous = found["Nia"]
+    assert len(ids) == 2 and not ambiguous
+    assert found["伊東める"][2] is False
+    assert found["伊東める"][0] <= ids
+
+
+@pytest.mark.asyncio
+async def test_shared_alias_of_unrelated_people_is_ambiguous(repo: Repository) -> None:
+    await repo.upsert_metadata(number="EE-1", actors=["Alpha(Shared)", "Beta(Shared)"])
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["Shared"]))["Shared"]
+    assert ids == frozenset() and ambiguous
+    assert (await repo.actor_entities_by_names(["Shared"]))["Shared"][0] == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_replace_keeps_user_decisions_and_pending_listing(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-123", title="t")
+    other = await repo.upsert_metadata(number="ABC-124", title="u")
+    assert meta.id is not None and other.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("甲", "adopted"), _entry("乙", "pending", "single_source")])
+    await repo.replace_costar_records(other.id, [_entry("丙", "pending", "single_source")])
+    rows, total = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=1)
+    assert total == 2 and len(rows) == 1 and rows[0].number == "ABC-123"
+    page2, _ = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=1, limit=1)
+    assert page2[0].number == "ABC-124"
+
+    pending = next(r for r in await repo.list_costar_records(meta.id) if r.name == "乙")
+    assert pending.id is not None
+    await repo.set_costar_decision(pending.id, CostarStatus.ADOPTED)
+    assert await repo.approved_costar_names(meta.id) == ["乙"]
+    # 重刮: 采纳过的行保留, 同名新行不再写 (不变回待审)
+    await repo.replace_costar_records(meta.id, [_entry("乙", "pending", "single_source"), _entry("丁", "pending")])
+    after = {r.name: (r.status.value, r.reason) for r in await repo.list_costar_records(meta.id)}
+    assert after == {"乙": ("adopted", "approved"), "丁": ("pending", None)}
+
+    # 撤回再撤销撤回: 记录删掉, 重刮按规则重判
+    assert await repo.revoke_costar(meta.id, "丁")
+    revoked = next(r for r in await repo.list_costar_records(meta.id) if r.name == "丁")
+    assert revoked.id is not None and await repo.revoked_costar_names(meta.id) == ["丁"]
+    assert await repo.unrevoke_costar(revoked.id) is True
+    assert await repo.unrevoke_costar(revoked.id) is False
+    assert await repo.revoked_costar_names(meta.id) == []
+
+
+@pytest.mark.asyncio
+async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> None:
+    await repo.upsert_metadata(number="OLD-001", actors=["確認花子", "疑惑花子", "不明花子"])
+    async with repo._write_session() as session:
+        actors = {a.name: a for a in (await session.exec(select(Actor))).all()}
+        ok, bad, unknown = actors["確認花子"], actors["疑惑花子"], actors["不明花子"]
+        assert ok.id and bad.id and unknown.id
+        ids = {"ok": ok.id, "bad": bad.id, "unknown": unknown.id}
+        ok.raw = {"avbase": {"film_numbers": ["ABC-123", "XYZ-001"]}}
+        unknown.raw = {"avbase": {"film_numbers": ["XYZ-001"]}}
+        session.add_all(
+            [
+                ActorIdentityRecord(actor_id=ok.id, site="avbase", evidence="confirmed", status="accepted"),
+                ActorIdentityRecord(actor_id=bad.id, site="minnano", evidence="foreign", status="foreign"),
+                ActorIdentityRecord(actor_id=unknown.id, site="avbase", evidence="confirmed", status="accepted"),
+            ]
+        )
+        session.add_all([ok, unknown])
+        await session.commit()
+    verdicts = await repo.costar_identity_check(
+        {"確認花子": {ids["ok"]}, "疑惑花子": {ids["bad"]}, "不明花子": {ids["unknown"]}, "没有此人": set()}, "abc-123"
+    )
+    assert verdicts == {
+        "確認花子": ("confirmed", frozenset({"avbase"})),
+        "疑惑花子": ("suspect", frozenset()),
+        "不明花子": ("unknown", frozenset()),
+        "没有此人": ("unknown", frozenset()),
+    }
+    _ = ActorGender  # 保持导入 (性别口径见聚合测试)
+
+
+def test_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
+    cfg = alembic_config(tmp_path / "migrate.db")
+    command.upgrade(cfg, "d0a4b621e0f5")
+    engine = create_engine(cfg.get_main_option("sqlalchemy.url") or "")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO metadata (number, variant, content_type, created_at, updated_at) VALUES ('A-1', '', 'censored', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+    assert "costar_records" not in inspect(engine).get_table_names()
+
+    command.upgrade(cfg, "head")
+    insp = inspect(engine)
+    assert {"id", "metadata_id", "name", "status", "reason", "sources", "groups", "written"} <= {
+        c["name"] for c in insp.get_columns("costar_records")
+    }
+    with engine.connect() as conn:  # 已有影片原样
+        assert conn.execute(text("SELECT count(*) FROM metadata")).scalar_one() == 1
+
+    command.downgrade(cfg, "d0a4b621e0f5")
+    assert "costar_records" not in inspect(engine).get_table_names()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM metadata")).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_adopted_row_follows_the_latest_scrape_and_is_not_duplicated_by_a_new_spelling(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-125", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    row = (await repo.list_costar_records(meta.id))[0]
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+    # 重刮: 来源已无 -> 同一行改成「采纳后来源已无」; 换了写法 (括号别名) 也不新增一行
+    await repo.replace_costar_records(meta.id, [_entry("深月めい（深月）", "source_gone", "approved")])
+    rows = await repo.list_costar_records(meta.id)
+    assert [(r.name, r.status.value, r.reason) for r in rows] == [("深月めい", "source_gone", "approved")]
+    assert await repo.approved_costar_names(meta.id) == ["深月めい"]
+    # 来源又列了他 -> 回到已补入
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "adopted", "approved")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.ADOPTED
+    # 撤回的行不被采纳条目改回去
+    assert await repo.revoke_costar(meta.id, "深月めい")
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "adopted", "approved")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.REVOKED
+
+
+def test_same_person_ignores_notes_like_the_aggregation() -> None:
+    from amane.db.repos.costars import _same_person
+
+    assert not _same_person("ひな（仮名）", "ゆい（仮名）")
+    assert not _same_person("みゆ（20）", "あや（20）")
+    assert _same_person("葵つかさ（葵司）", "葵司")
+    assert _same_person("波多野結衣", "波多野结衣")
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_placeholder_name_does_not_swallow_another_person(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-126", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("ひな（仮名）", "pending", "single_source")])
+    assert await repo.revoke_costar(meta.id, "ひな（仮名）")
+    await repo.replace_costar_records(meta.id, [_entry("ゆい（仮名）", "pending", "single_source")])
+    rows = {r.name: r.status for r in await repo.list_costar_records(meta.id)}
+    assert rows == {"ひな（仮名）": CostarStatus.REVOKED, "ゆい（仮名）": CostarStatus.PENDING}
+
+
+@pytest.mark.asyncio
+async def test_source_gone_row_can_be_revoked_and_unrevoked(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-127", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    row = (await repo.list_costar_records(meta.id))[0]
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "source_gone", "approved")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.SOURCE_GONE
+    assert await repo.approved_costar_names(meta.id) == ["深月めい"]
+    # 来源已无的采纳行撤回: 不再算采纳, 重刮也不补
+    revoked = await repo.set_costar_decision(row.id, CostarStatus.REVOKED)
+    assert revoked is not None and revoked.reason is None
+    assert await repo.approved_costar_names(meta.id) == []
+    assert await repo.revoked_costar_names(meta.id) == ["深月めい"]
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.REVOKED
+    # 撤销撤回: 行删掉, 下次重刮按规则重判
+    assert await repo.unrevoke_costar(row.id)
+    assert await repo.list_costar_records(meta.id) == []
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    assert [(r.status, r.reason) for r in await repo.list_costar_records(meta.id)] == [
+        (CostarStatus.PENDING, "single_source")
+    ]

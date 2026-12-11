@@ -105,6 +105,7 @@ from .legacy_nfo import (
 from .models import (
     ActorScrapePayload,
     CacheKind,
+    CostarEntry,
     ExcludedSource,
     FieldDisagreement,
     LegacyNfoSummary,
@@ -343,6 +344,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 fields={name: sorted(str(f) for f in fields) for name, fields in rescue_fields.items()},
             )
 
+        # 共演补充 (Q142): 演员字段锁定时不补人也不记录 (同 ``record_unmask``); 否则带上用户撤回 / 采纳过的名字.
+        suppressed_costars: list[str] = []
+        approved_costars: list[str] = []
+        costar_on = False
+        if rescue_sites and start_hot.scraping.costar_supplement:
+            existing = (
+                db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
+            )
+            costar_on = existing is None or str(MetadataField.ACTORS) not in existing.locked_fields
+            if costar_on and existing is not None and existing.id is not None:
+                suppressed_costars = await self._repo.revoked_costar_names(existing.id)
+                approved_costars = await self._repo.approved_costar_names(existing.id)
+
+        async def check_costar_identity(
+            ids_by_name: Mapping[str, Collection[int]],
+        ) -> dict[str, tuple[str, frozenset[str]]]:
+            return await self._repo.costar_identity_check(ids_by_name, payload.number)
+
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
 
@@ -400,6 +419,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rescue_sites=rescue_sites,
             rescue_fields=rescue_fields,
             load_actor_identity=self._load_actor_identity,
+            costar_supplement=costar_on,
+            suppressed_costars=suppressed_costars,
+            approved_costars=approved_costars,
+            check_costar_identity=check_costar_identity,
         )
 
         if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
@@ -650,6 +673,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
+        # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw).
+        await self._repo.replace_costar_records(meta.id, result.costars)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
         await self._repo.record_unmask(
@@ -764,6 +789,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[RescueSiteReport.model_validate(i) for i in result.rescue_report],
                 rescue_fields=dict(result.rescue_fields),
                 rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
+                costars=[CostarEntry.model_validate(i) for i in result.costars],
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
@@ -1287,6 +1313,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     # 窄化重聚合不跑第三段: 原先靠兜底来源补上的字段随之消失, 任务结果不能再显示它们被采用.
                     result.actor_sources = dict(narrowed.actor_sources)
                     result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
+                    result.costars = []
                     for entry in result.rescue_report:
                         if entry.get("status") == "accepted":
                             entry.update(status="unused", reason="narrowed", fields=[])
@@ -1335,8 +1362,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
-        found = await self._repo.actor_entities_by_names(names)
-        return {name: ActorEntity(ids=ids, gender=gender) for name, (ids, gender) in found.items()}
+        found = await self._repo.actor_entities_with_ambiguity(names)
+        return {
+            name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+            for name, (ids, gender, ambiguous) in found.items()
+        }
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.
