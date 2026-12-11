@@ -1632,7 +1632,7 @@ class TestScrapeUnmask:
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize("tags_on", [True, False])
     async def test_restores_censored_tags(self, repo: Repository, resource_store, tags_on: bool):
-        """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的记成待审; 关闭时不补、不留记录."""
+        """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的也补 (分级记 archive_single); 关闭时不补、不留记录."""
         config = HotSettings()
         config.unmask = config.unmask.model_copy(update={"tags": tags_on})
         # 标签取自路由里第一个有值的站: 固定 dmm 在前.
@@ -1656,12 +1656,12 @@ class TestScrapeUnmask:
             assert rows == [] and len(meta.tags) == 1
             return
         [row] = rows
-        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ", 1)
+        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ\n痴漢", 0)
         assert [(i["code"], i["status"], i["grade"]) for i in row.spans] == [
             ("ne", "applied", "maker"),
-            ("arkq", "review", "archive_single"),
+            ("arkq", "applied", "archive_single"),
         ]
-        assert len(meta.tags) == 2
+        assert len(meta.tags) == 3
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(

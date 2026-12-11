@@ -79,6 +79,14 @@
         "label": "Keep existing images",
         "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
       },
+      "trailer_keep_days": {
+        "label": "Trailer local keep days",
+        "description": "After organizing, keep the local trailer cache file this many days before deleting it (the library copy is untouched; the download URL and record are kept so it can be fetched again). Skipped while test mode is on"
+      },
+      "trailer_offload_video_threshold": {
+        "label": "Trailer drop-after-organize video count",
+        "description": "When the library holds more titles than this (counting only titles whose file exists on disk and is not discarded; a multi-part title counts once), the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
+      },
       "verify_cover": {
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"
@@ -1960,11 +1968,11 @@
       },
       "tags": {
         "label": "Restore deleted sensitive genres",
-        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"
       },
       "minor_words": {
         "label": "Also restore words about minors",
-        "description": "Words about minors (中学生, JK, ロリ, ...) are not restored automatically by default: they always go to review and stay masked in the title (these words end up in organized folder names and Emby). When on they are restored like any other word"
+        "description": "Words about minors (中学生, JK, ロリ, ...) are restored like any other word by default; only ones with several possible readings (J● can be JK/JC/JS) go to review (these words end up in organized folder names and Emby). When off they always go to review and stay masked in the title"
       }
     }
   },
