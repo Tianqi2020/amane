@@ -8,6 +8,7 @@ import {
 import { getConfigSchema } from "@/client/sdk.gen";
 import type { JSONSchemaObject } from "@/components/schema-form/schema";
 import { useAppMutation } from "@/hooks/use-app-mutation";
+import { extractFieldErrors } from "@/lib/api-error";
 
 export function useConfigSchema() {
   return useQuery({
@@ -30,5 +31,13 @@ export function useUpdateConfig() {
     mutationOptions: updateConfigMutation(),
     invalidates: [getConfigQueryKey()],
     successToast: t("toast.configSaved"),
+    // 逐字段错误显示在对应字段下; 弹窗只放第一条中文说明和条数, 不放整段原文.
+    errorMessage: (error) => {
+      const fields = extractFieldErrors(error);
+      if (fields.length === 0) return undefined;
+      return fields.length === 1
+        ? fields[0].message
+        : t("toast.configInvalid", { first: fields[0].message, count: fields.length });
+    },
   });
 }
