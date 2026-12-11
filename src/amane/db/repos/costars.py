@@ -4,8 +4,8 @@ from typing import Any
 
 from sqlmodel import col, delete, func, select
 
+from ...aggregate.actor_merge import costar_pieces
 from ...crawlers.parsing import fold_number
-from ...parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata
@@ -22,12 +22,14 @@ def _protected(row: CostarRecord) -> bool:
 
 
 def _keys(name: str) -> set[str]:
-    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
-    return {key for piece in (name, canonical, *aliases) if (key := match_key(piece))}
+    return {key for piece in costar_pieces(name) if (key := match_key(piece))}
 
 
 def _same_person(a: str, b: str) -> bool:
-    """名字是不是同一个人的写法 (规范名与括号别名、繁简折叠): 用户决定过的行按它去重, 不因换了写法再多一行."""
+    """名字是不是同一个人的写法 (规范名与括号别名、繁简折叠): 用户决定过的行按它去重, 不因换了写法再多一行.
+
+    括号里的注记 (``仮名``、年龄之类, ``aggregate.actor_merge.is_alias_note``) 不算别名, 与聚合里找共演的口径一致:
+    ``ひな（仮名）`` 与 ``ゆい（仮名）`` 是两个人."""
     return bool(_keys(a) & _keys(b))
 
 

@@ -41,6 +41,7 @@ from .actor_merge import (
     ActorEntity,
     ExtraCostar,
     _Matcher,
+    costar_matcher,
     find_extra_costars,
     gender_key,
     is_capped_javlibrary,
@@ -1644,8 +1645,14 @@ async def _collect_rescue(
     skipped = {node.cache_key for node in state.skipped_by_prefix}
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES, skipped)
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
-    costar_gap = state.costar_supplement and has_non_male_actor(state.result) and _costar_gap(graph, state)
-    approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(state))
+    costar_gap = approved_missing = False
+    try:
+        costar_gap = state.costar_supplement and has_non_male_actor(state.result) and _costar_gap(graph, state)
+        approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
+    except Exception:
+        # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.
+        current().exception("costar gap check failed", number=query.number)
+        costar_gap = approved_missing = False
     if costar_gap or approved_missing:
         reasons.append(RescueTrigger.COSTAR_GAP)
         state.costar_triggered = True
@@ -1858,9 +1865,19 @@ def _costar_gap(graph: FetchGraph, state: ExecutionState) -> bool:
     return bool(find_extra_costars(state.result.actors, front, state.actor_identity, state.suppressed_costars))
 
 
-def _approved_missing(state: ExecutionState) -> bool:
-    """用户采纳过的共演里, 还有人不在目前的名单里 (重刮时要把他找回来)."""
-    matcher = _Matcher(state.actor_identity)
+def _costar_lists(
+    state: ExecutionState, sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]]
+) -> list[Sequence[FilmActor]]:
+    """共演比对用的各份名单: 当前名单与各来源 (旧 NFO 不算, 与 ``find_extra_costars`` 一致)."""
+    return [
+        state.result.actors,
+        *(actors for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES),
+    ]
+
+
+def _approved_missing(graph: FetchGraph, state: ExecutionState) -> bool:
+    """用户采纳过的共演里, 还有人不在目前的名单里 (重刮时要把他找回来). 同一人按共演口径比 (繁简、括号别名、演员库实体)."""
+    matcher = costar_matcher(state.actor_identity, _costar_lists(state, _front_sources(graph, state)))
     return any(
         not any(matcher.same(item.name, name) for item in state.result.actors) for name in state.approved_costars
     )
@@ -1892,7 +1909,8 @@ async def _supplement_costars(
     sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
     await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
     extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
-    matcher = _Matcher(state.actor_identity)
+    # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
+    matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
     verdicts: Mapping[str, tuple[str, frozenset[str]]] = {}
     if extras and check_costar_identity is not None:
         wanted: dict[str, frozenset[int]] = {}
