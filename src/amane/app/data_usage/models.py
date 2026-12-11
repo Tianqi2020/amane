@@ -14,7 +14,7 @@ class DataUsageLevel(StrEnum):
     REDOWNLOAD = "redownload"
     """清了需要时会重新下载、重算或重建."""
     LOSSY = "lossy"
-    """清了会丢东西, 不可恢复."""
+    """清了会丢东西, 可能找不回 (上游下架、模型不同): 界面清除前要用户明确确认."""
     PROTECTED = "protected"
     """只显示, 不可清."""
 
@@ -27,6 +27,7 @@ class DataUsageType(StrEnum):
     TRAILER_CACHE = "trailer_cache"
     UNREFERENCED_RESOURCES = "unreferenced_resources"
     UNTRACKED_RESOURCES = "untracked_resources"
+    ARCHIVE = "archive"
     TRANSLATION_CACHE = "translation_cache"
     SEMANTIC_INDEX = "semantic_index"
     SEMANTIC_MODELS = "semantic_models"
@@ -59,19 +60,21 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     DataUsageType.WATERMARKS: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.OTHER_DATA: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.UNTRACKED_RESOURCES: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.ARCHIVE: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.LIBRARY_UNDO: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.DATABASE_BACKUP: TypePolicy(DataUsageLevel.SAFE),
     DataUsageType.UNREFERENCED_RESOURCES: TypePolicy(DataUsageLevel.SAFE, needs_idle_worker=True),
     DataUsageType.APP_LOGS: TypePolicy(DataUsageLevel.SAFE),
     DataUsageType.TASK_LOGS: TypePolicy(DataUsageLevel.SAFE),
-    DataUsageType.IMAGE_CACHE: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
-    DataUsageType.TRAILER_CACHE: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
-    DataUsageType.TRANSLATION_CACHE: TypePolicy(DataUsageLevel.REDOWNLOAD),
     DataUsageType.SEMANTIC_INDEX: TypePolicy(DataUsageLevel.REDOWNLOAD),
     DataUsageType.SEMANTIC_MODELS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
     DataUsageType.SR_TOOLS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
     DataUsageType.SR_POSTERS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
     DataUsageType.GFRIENDS_INDEX: TypePolicy(DataUsageLevel.REDOWNLOAD),
+    # 图片和预告片: 上游已下架的片下不回来; 译文: 换了模型可能复现不出同样的译文. 都按「可能找不回」处理.
+    DataUsageType.IMAGE_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
+    DataUsageType.TRAILER_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
+    DataUsageType.TRANSLATION_CACHE: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.AGENT_SESSIONS: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.LIBRARY_TRASH: TypePolicy(DataUsageLevel.LOSSY),
 }
@@ -89,6 +92,7 @@ DATA_TYPES = frozenset(
         DataUsageType.TRAILER_CACHE,
         DataUsageType.UNREFERENCED_RESOURCES,
         DataUsageType.UNTRACKED_RESOURCES,
+        DataUsageType.ARCHIVE,
         DataUsageType.TRANSLATION_CACHE,
         DataUsageType.SEMANTIC_INDEX,
         DataUsageType.SEMANTIC_MODELS,

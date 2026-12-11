@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlmodel import select
@@ -238,7 +238,7 @@ async def test_move_error_is_recorded_and_others_continue(
     await _seed(repo, {"おねえちゃん": 2, "ツンツン": 1})
     real = repo.move_library_tag
 
-    async def flaky(old: str, new: str, **kwargs: bool):  # type: ignore[no-untyped-def]
+    async def flaky(old: str, new: str, **kwargs: Any):  # type: ignore[no-untyped-def]
         if old == "おねえちゃん":
             raise RuntimeError("db locked")
         return await real(old, new, **kwargs)

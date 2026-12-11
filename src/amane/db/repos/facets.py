@@ -52,6 +52,7 @@ from ..models import (
     TaskType,
     UserTag,
 )
+from ..raw_archive import REASON_ACTOR_CLEARED, archive_raw_changes
 from ..repo_types import (
     ActorBrowseItem,
     ActorBrowseParams,
@@ -180,6 +181,7 @@ async def _apply_actor_updates(
     if "field_sources" in updates:
         actor.field_sources = updates["field_sources"]
     if "raw" in updates:
+        archive_raw_changes(kind="actor", subject_id=actor.id, subject=actor.name, old=actor.raw, new=updates["raw"])
         actor.raw = updates["raw"]
     if mode is WriteMode.MANUAL:
         actor.locked_fields = _merge_written_locks(locked_fields_of(actor), updates.keys())
@@ -207,6 +209,10 @@ async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
     actor.provider_ids = {}
     actor.source_urls = {}
     actor.field_sources = {}
+    # 清空前先把各站快照归档: 重刮拿不回已下架来源的资料.
+    archive_raw_changes(
+        kind="actor", subject_id=actor.id, subject=actor.name, old=actor.raw, new={}, reason=REASON_ACTOR_CLEARED
+    )
     actor.raw = {}
     actor.locked_fields = []
     actor.updated_at = _utcnow()
@@ -734,6 +740,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             locked = locked_fields_of(db)
             if locked:
                 data = filter_locked_person_data(data, locked=locked, current=actor_to_aggregated(db))
+            archive_raw_changes(kind="actor", subject_id=db.id, subject=db.name, old=db.raw, new=data.raw)
             apply_aggregated_to_actor(db, data)
             db.updated_at = _utcnow()
             session.add(db)

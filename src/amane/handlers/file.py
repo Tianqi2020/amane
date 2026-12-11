@@ -45,6 +45,7 @@ from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
+from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
@@ -1608,10 +1609,12 @@ async def _download_images_via_store(
             source_dir=str(source_video.parent) if source_video is not None else "",
         )
     if trailer_verified and trailer_url is not None:
+        # 不再落盘即删: 只记下库内位置, 本机文件留到「落盘满 N 天」或库超过门槛时由 sweep_placed_trailers 只删文件
+        # (记录与网址保留, 下架的片之后仍可知道从哪下).
         try:
-            await store.invalidate(trailer_url)
-        except Exception as exc:  # 删缓存是回收空间, 失败 (例如文件被并发任务占用) 不影响整理结果
-            logger.warning("failed to evict trailer cache", url=trailer_url, error=str(exc))
+            await store.mark_placed(trailer_url, trailer_target, test_mode=get_journal().active)
+        except Exception as exc:  # 记落盘位置失败只意味着不会被自动清理, 不影响整理结果
+            logger.warning("failed to record trailer placement", url=trailer_url, error=str(exc))
     return legacy_used
 
 
@@ -1749,7 +1752,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         async with AsyncExitStack() as stack:
             for lock_id in lock_ids:
                 await stack.enter_async_context(await self._library_locks.get(lock_id))
-            return await self._handle_unlocked(payload, library, organize_target, misfit_target)
+            result = await self._handle_unlocked(payload, library, organize_target, misfit_target)
+        # 整理结束后安排一次到期预告片本机缓存的清理: 后台跑、进程内节流, 不拖整理任务也不改它的状态
+        # (测试模式开着或账本里还有可撤回记录时清理整个跳过, 见 sweep_test_mode_state).
+        schedule_trailer_sweep(self._resource_store, self._repo, self._hot)
+        return result
 
     async def _handle_unlocked(
         self,
@@ -2573,8 +2580,15 @@ def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
     """不因缺少 MediaFile 而删除 Metadata."""
 
-    def __init__(self, repo: Repository, resource_store: ResourceStore, video_info: VideoInfoConfig | None = None):
+    def __init__(
+        self,
+        repo: Repository,
+        resource_store: ResourceStore,
+        video_info: VideoInfoConfig | None = None,
+        hot_source: HotSource | None = None,
+    ):
         super().__init__(payload_t=CleanupPayload, result_t=CleanupResult)
+        self._hot_source = hot_source
         self._repo = repo
         self._video_info = video_info
         self._resource_store = resource_store
@@ -2608,7 +2622,12 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:
             live_urls, live_hashes = await collect_live_resource_refs(self._repo)
-            resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
+            # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
+            hot = self._hot_source.hot() if self._hot_source is not None else None
+            skip, ledger_open = await sweep_test_mode_state(hot)
+            resources_removed = await self._resource_store.purge_unreferenced(
+                live_urls, live_hashes, protect_placed=skip or ledger_open
+            )
             # resources-sr 里没有任何记录登记的成品 (记录已删、输出格式换了遗留的) 一并清掉, 计入 resources_removed.
             orphan_products, _ = await self._resource_store.purge_orphan_products()
             resources_removed += orphan_products

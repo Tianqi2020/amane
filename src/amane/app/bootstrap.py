@@ -18,6 +18,7 @@ from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, 
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
+from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
@@ -30,6 +31,12 @@ from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..media import ResourceStore
+from ..media.trailer_retention import (
+    begin_sweep_shutdown,
+    cancel_background_sweeps,
+    reset_sweep_throttle,
+    schedule_trailer_sweep,
+)
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -90,6 +97,7 @@ class AppSession:
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
+        begin_sweep_shutdown()  # 此后结束的整理不再安排清理; 已在跑的等 stop_workers 之后再取消
         await self.runtime.event_bus.close_all()
         if self._emitter_task is not None:
             self._emitter_task.cancel()
@@ -106,6 +114,8 @@ class AppSession:
         with suppress(asyncio.CancelledError):
             await self._cron_task
         await self.runtime.stop_workers()
+        # stop_workers 限时等进行中的任务, 其间结束的整理可能刚安排过清理: 要在它之后取消, 且先于关数据库引擎.
+        await cancel_background_sweeps()
         if self.runtime.playback_factory is not None:
             await self.runtime.playback_factory.aclose()
         if self.runtime.browser is not None:
@@ -121,12 +131,14 @@ class AppSession:
         if embeddings is not None:
             await embeddings.close()
         await self._engine.dispose()
+        set_archive_dir(None)
         set_journal(ChangeJournal(None))
         logger.info("amane service stopped")
 
 
 async def start_app(config: ConfigManager | None = None) -> AppSession:
     """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话."""
+    reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
     cold = config.cold
     hot = config.hot
@@ -146,6 +158,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     set_journal(journal)
     if hot.test_mode.enabled:
         logger.warning("test mode enabled: library changes are journaled and originals are preserved")
+
+    # 被覆盖 / 被移除前的快照与字段改动记录 (追加 jsonl), 在数据目录下.
+    set_archive_dir(cold.data_dir / ARCHIVE_DIRNAME)
 
     plugin_manager = PluginManager.discover(cold.data_dir)
     for failure in plugin_manager.failures:
@@ -384,6 +399,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     agent_service.bridge.watcher = watcher_service
     agent_service.bridge.cancel_running_task = runtime.cancel_task
     agent_service.bridge.poll_feed = feed_service.poll_one
+
+    # 启动时清一次到期的预告片本机缓存 (只读库里文件的大小, 后台跑不拖慢启动; 测试模式开着、或关了但账本里
+    # 还有可撤回的记录时整个跳过).
+    # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
+    schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
     logger.info("amane service ready")
     return AppSession(

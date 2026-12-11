@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from httpx2 import AsyncClient
 
+    from amane.library.journal import ChangeJournal
+
 
 def _jpeg(size: int) -> bytes:
     buf = io.BytesIO()
@@ -93,6 +95,7 @@ async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: 
     _write(data_dir / "plugins" / "p" / "main.py", 30)
     _write(data_dir / "watermarks" / "x.png", 20)
     _write(data_dir / "stray.txt", 5)
+    _write(data_dir / "archive" / "raw-snapshots-202612.jsonl", 90)
 
     # 日志目录: 当前日志 + 轮转备份 + 三个任务目录.
     _write(log_dir / "app.log", 700)
@@ -154,6 +157,8 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
         "data_dir/plugins": (30, 1, "protected"),
         "data_dir/watermarks": (20, 1, "protected"),
         "data_dir/other_data": (5, 1, "protected"),
+        # 快照归档与改前改后记录: 列出占用, 但不提供清空.
+        "data_dir/archive": (90, 1, "protected"),
         "log_dir/app_logs": (1110, 4, "safe"),
         # 执行中与排队中的任务日志不计入, 只剩已完成的那个.
         "log_dir/task_logs": (800, 1, "safe"),
@@ -175,6 +180,23 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_archive_is_protected_and_cannot_be_cleared(client: AsyncClient, world: World) -> None:
+    items = _by_key((await client.get("data-usage")).json())
+    assert items["data_dir/archive"]["clearable"] is False
+    response = await client.post("data-usage/clear", json={"keys": ["data_dir/archive"]})
+    assert response.status_code >= 400
+    assert (world.data_dir / "archive" / "raw-snapshots-202612.jsonl").exists()
+
+
+def test_cache_levels_mean_may_not_come_back() -> None:
+    from amane.app.data_usage.models import POLICIES, DataUsageLevel, DataUsageType
+
+    for kind in (DataUsageType.IMAGE_CACHE, DataUsageType.TRAILER_CACHE, DataUsageType.TRANSLATION_CACHE):
+        assert POLICIES[kind].level is DataUsageLevel.LOSSY
+    assert POLICIES[DataUsageType.ARCHIVE].level is DataUsageLevel.PROTECTED
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_scan_partitions_resources(client: AsyncClient, world: World) -> None:
     items = _by_key((await client.get("data-usage")).json())
 
@@ -182,7 +204,9 @@ async def test_scan_partitions_resources(client: AsyncClient, world: World) -> N
         len(PAYLOADS[IMAGE_URL]) + len(DERIVED),  # 外部 URL 引用的图 + 内部 URL 引用的派生图
         2,
     )
-    assert items["data_dir/image_cache"]["level"] == "redownload"
+    # 上游下架的图可能下不回来: 与「会丢数据」同级, 界面清除前要用户明确确认.
+    assert items["data_dir/image_cache"]["level"] == "lossy"
+    assert items["data_dir/trailer_cache"]["level"] == "lossy"
     assert (items["data_dir/trailer_cache"]["size_bytes"], items["data_dir/trailer_cache"]["file_count"]) == (5000, 1)
     assert items["data_dir/unreferenced_resources"]["size_bytes"] == len(PAYLOADS[STALE_URL])
     assert items["data_dir/unreferenced_resources"]["level"] == "safe"
@@ -284,6 +308,48 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
     images = await client.post("data-usage/clear", json={"keys": ["data_dir/image_cache"]})
     assert images.json()["results"][0]["removed"] == 2
     assert await store.get_by_url(IMAGE_URL) is None and not image_file.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_unreferenced_resources_keeps_provenance_rows(
+    app: FastAPI, client: AsyncClient, world: World, tmp_path: Path
+) -> None:
+    """未引用资源的清除: 带落盘记录 / 重下历史的行只删本机文件、记录保留; 不带的整行删."""
+    store = app.state.runtime.resource_store
+    lib = _write(tmp_path / "lib" / "stale.mp4", len(PAYLOADS[STALE_URL]))
+    assert await store.mark_placed(STALE_URL, lib)
+    other = "https://img.example/other.jpg"
+    PAYLOADS[other] = _jpeg(6)
+    try:
+        assert await store.acquire(other, _stub_client()) is not None
+        stale = await store.get_by_url(STALE_URL)
+        assert stale is not None
+        stale_file = store.full_path(stale)
+
+        resp = await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+
+        assert resp.status_code == 200
+        kept = await store.get_by_url(STALE_URL)
+        assert kept is not None and kept.meta["placed"] and kept.meta["local"]["state"] == "offloaded"
+        assert kept.meta["local"]["reason"] == "data_page_clear:unreferenced_resources"  # 原因记数据页清除而非整理清理
+        assert not stale_file.exists()
+        assert lib.is_file()
+        assert await store.get_by_url(other) is None  # 不带出处的整行删
+    finally:
+        PAYLOADS.pop(other, None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_unreferenced_resources_skips_placed_while_ledger_has_entries(
+    app: FastAPI, client: AsyncClient, world: World, tmp_path: Path, test_mode_journal: ChangeJournal
+) -> None:
+    store = app.state.runtime.resource_store
+    lib = _write(tmp_path / "lib" / "stale.mp4", len(PAYLOADS[STALE_URL]))
+    assert await store.mark_placed(STALE_URL, lib, test_mode=True)
+    stale = await store.get_by_url(STALE_URL)
+    assert stale is not None
+    await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+    assert store.full_path(stale).exists()  # 测试模式开着: 本机文件是唯一的一份, 不删
 
 
 @pytest.mark.asyncio(loop_scope="function")
