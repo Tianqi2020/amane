@@ -4189,6 +4189,179 @@
         }
       }
     },
+    "/api/unmask-records": {
+      "get": {
+        "tags": [
+          "unmask-records"
+        ],
+        "summary": "List Unmask Records",
+        "operationId": "list_unmask_records",
+        "parameters": [
+          {
+            "name": "pending_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Pending Only"
+            }
+          },
+          {
+            "name": "field",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MetadataField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Field"
+            }
+          },
+          {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmaskRecordListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unmask-records/tag-sources": {
+      "get": {
+        "tags": [
+          "unmask-records"
+        ],
+        "summary": "Unmask Tag Sources",
+        "description": "补回的类别里只有一个收录站给的 (``archive_single``), 按那个来源统计部数与类别数; 用来决定要不要按来源撤回.",
+        "operationId": "unmask_tag_sources",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmaskTagSourcesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unmask-records/{record_id}/resolve": {
+      "post": {
+        "tags": [
+          "unmask-records"
+        ],
+        "summary": "Resolve Unmask Record",
+        "description": "写人工判定 (第二层, 只追加) 并按需给这部片排一次刮削 (复用站点快照与译文缓存), 库值由刮削按判定重新生成.\n\n只能对当前有效的记录判定; 每条判定要对上记录里的一处打码 (起点与打码字) 或一个类别代码.\n填的字要与打码字等长、不含打码字. 标签只能「这类不补」或撤销人工判定.",
+        "operationId": "resolve_unmask_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnmaskResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmaskResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/network/browser": {
       "get": {
         "tags": [
@@ -18684,7 +18857,8 @@
               "lexicon_auto": true,
               "maker_masks": true,
               "tags": true,
-              "minor_words": true
+              "minor_words": true,
+              "tag_exclude_sources": []
             }
           },
           "rating": {
@@ -20375,6 +20549,14 @@
         ],
         "title": "LegacySkipReason",
         "description": "跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项."
+      },
+      "LexiconClass": {
+        "type": "string",
+        "enum": [
+          "site",
+          "maker"
+        ],
+        "title": "LexiconClass"
       },
       "LibraryAutomation": {
         "type": "string",
@@ -30664,6 +30846,16 @@
         "title": "SourceDescriptor",
         "description": "Stable, serializable description of a metadata source."
       },
+      "SourceGrade": {
+        "type": "string",
+        "enum": [
+          "maker",
+          "archive",
+          "archive_single",
+          "store"
+        ],
+        "title": "SourceGrade"
+      },
       "SourceKind": {
         "type": "string",
         "enum": [
@@ -30985,6 +31177,51 @@
         ],
         "title": "StereoFormat",
         "description": "3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体."
+      },
+      "TagRestoreItem": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/UnmaskStatus"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "tag": {
+            "type": "string",
+            "title": "Tag"
+          },
+          "grade": {
+            "$ref": "#/components/schemas/SourceGrade"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "manual": {
+            "type": "boolean",
+            "title": "Manual",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "code",
+          "tag",
+          "grade",
+          "sources"
+        ],
+        "title": "TagRestoreItem",
+        "description": "一个被删的类别: 补没补、补了什么写法、哪些来源给了."
       },
       "TagTranslateLeftoverItem": {
         "properties": {
@@ -33582,12 +33819,489 @@
             "description": "涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码",
             "default": true,
             "x-apply": "new_items"
+          },
+          "tag_exclude_sources": {
+            "items": {
+              "$ref": "#/components/schemas/SiteName"
+            },
+            "type": "array",
+            "title": "Tag Exclude Sources",
+            "description": "补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
+            "x-apply": "new_items"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "UnmaskConfig",
         "description": "刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``."
+      },
+      "UnmaskDecisionAction": {
+        "type": "string",
+        "enum": [
+          "fill",
+          "keep_masked",
+          "skip_category"
+        ],
+        "title": "UnmaskDecisionAction",
+        "description": "打码还原的人工判定动作 (第二层 ``unmask_decisions``)."
+      },
+      "UnmaskDecisionRequestItem": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "masked": {
+            "type": "string",
+            "title": "Masked"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnmaskDecisionAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "masked",
+          "action"
+        ],
+        "title": "UnmaskDecisionRequestItem",
+        "description": "对一处打码 (或一个类别) 的判定. ``action`` 为空表示撤销人工判定、回到自动判定."
+      },
+      "UnmaskDecisionView": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "masked": {
+            "type": "string",
+            "title": "Masked"
+          },
+          "action": {
+            "$ref": "#/components/schemas/UnmaskDecisionAction"
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill"
+          },
+          "decided_by": {
+            "type": "string",
+            "title": "Decided By"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "masked",
+          "action",
+          "fill",
+          "decided_by",
+          "note",
+          "created_at"
+        ],
+        "title": "UnmaskDecisionView",
+        "description": "一条当前有效的人工判定."
+      },
+      "UnmaskMethod": {
+        "type": "string",
+        "enum": [
+          "source",
+          "lexicon",
+          "context",
+          "rule",
+          "manual"
+        ],
+        "title": "UnmaskMethod"
+      },
+      "UnmaskRecordItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "field": {
+            "$ref": "#/components/schemas/MetadataField"
+          },
+          "original": {
+            "type": "string",
+            "title": "Original"
+          },
+          "restored": {
+            "type": "string",
+            "title": "Restored"
+          },
+          "pending": {
+            "type": "integer",
+            "title": "Pending"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskSpan"
+            },
+            "type": "array",
+            "title": "Spans"
+          },
+          "tag_items": {
+            "items": {
+              "$ref": "#/components/schemas/TagRestoreItem"
+            },
+            "type": "array",
+            "title": "Tag Items"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskDecisionView"
+            },
+            "type": "array",
+            "title": "Decisions"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metadata_id",
+          "number",
+          "title",
+          "field",
+          "original",
+          "restored",
+          "pending",
+          "created_at"
+        ],
+        "title": "UnmaskRecordItem",
+        "description": "一部片一个字段当前的还原记录: 原文、还原后, 每处的判定与依据, 以及这份原文上的人工判定."
+      },
+      "UnmaskRecordListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskRecordItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "UnmaskRecordListResponse"
+      },
+      "UnmaskResolveRequest": {
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskDecisionRequestItem"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Decisions"
+          },
+          "rescrape": {
+            "type": "boolean",
+            "title": "Rescrape",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "decisions"
+        ],
+        "title": "UnmaskResolveRequest"
+      },
+      "UnmaskResolveResponse": {
+        "properties": {
+          "written": {
+            "type": "integer",
+            "title": "Written"
+          },
+          "rescrape_task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rescrape Task Id"
+          },
+          "item": {
+            "$ref": "#/components/schemas/UnmaskRecordItem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "written",
+          "rescrape_task_id",
+          "item"
+        ],
+        "title": "UnmaskResolveResponse"
+      },
+      "UnmaskSpan": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End"
+          },
+          "masked": {
+            "type": "string",
+            "title": "Masked"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UnmaskStatus"
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnmaskMethod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "word": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Word"
+          },
+          "word_class": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LexiconClass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceGrade"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          },
+          "seen": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "masked",
+          "context",
+          "status"
+        ],
+        "title": "UnmaskSpan",
+        "description": "一处打码的判定. ``start`` / ``end`` 是原值里的字符下标 (打码字之间夹着空白时只覆盖打码字本身)."
+      },
+      "UnmaskStatus": {
+        "type": "string",
+        "enum": [
+          "applied",
+          "review",
+          "kept",
+          "legacy"
+        ],
+        "title": "UnmaskStatus"
+      },
+      "UnmaskTagSourceCount": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "titles": {
+            "type": "integer",
+            "title": "Titles"
+          },
+          "categories": {
+            "type": "integer",
+            "title": "Categories"
+          },
+          "excluded": {
+            "type": "boolean",
+            "title": "Excluded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "titles",
+          "categories",
+          "excluded"
+        ],
+        "title": "UnmaskTagSourceCount",
+        "description": "只有这一个收录站给了、因此补上的类别: 涉及多少部、多少个类别."
+      },
+      "UnmaskTagSourcesResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskTagSourceCount"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "UnmaskTagSourcesResponse"
       },
       "UnreachableCause": {
         "type": "string",

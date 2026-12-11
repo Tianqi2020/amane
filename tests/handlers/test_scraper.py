@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -9,10 +10,12 @@ import pytest
 from pydantic import ValidationError
 
 from amane.aggregate import AggregatedMetadata
+from amane.aggregate.unmask import original_sha256
 from amane.config import HotSettings, ScrapingConfig
 from amane.crawlers.models import FetchOptions, FileDuration, MediaMetadata, SearchQuery
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
-from amane.enums import MetadataField, SiteName
+from amane.db.repos import UnmaskDecisionInput
+from amane.enums import MetadataField, SiteName, UnmaskDecisionAction
 from amane.handlers import CacheKind, RefreshHandler, RefreshPayload, ScanMode, ScrapeHandler, ScrapePayload
 from amane.library import CleanupInventory, InventorySource, InventoryStore, LibraryFileKind, LibraryHit, scan_inventory
 from amane.net.errors import FailureKind, RequestError, RequestFailure
@@ -1704,3 +1707,74 @@ class TestScrapeUnmask:
 
         await _unmask_handler(repo, resource_store, enabled=False).handle(payload)
         assert await repo.list_unmask_records(meta.id) == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_manual_decision_applies_on_rescrape(self, repo: Repository, resource_store):
+        """人工判定 (第二层) 存着, 重刮时套进还原: 待审那处按人工填的字, 记录里标人工审定; 撤销后回到自动判定."""
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await _unmask_handler(repo, resource_store).handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        decision = UnmaskDecisionInput(
+            field=MetadataField.TITLE,
+            original_sha256=original_sha256("痴●電車で女子●生と"),
+            start=7,
+            masked="●",
+            action=UnmaskDecisionAction.FILL,
+            fill="校",
+        )
+        await repo.record_unmask_decisions(meta.id, [decision])
+
+        await _unmask_handler(repo, resource_store).handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.title == "痴漢電車で女子校生と"
+        [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
+        assert row.pending == 0
+        assert [(s["status"], s["method"]) for s in row.spans] == [("applied", "lexicon"), ("applied", "manual")]
+
+        await repo.record_unmask_decisions(meta.id, [dataclasses.replace(decision, action=None, fill=None)])
+        await _unmask_handler(repo, resource_store).handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.title == "痴漢電車で女子●生と"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_tag_exclude_sources_and_skip_decision(self, repo: Repository, resource_store):
+        """设置里不采信的来源只靠它给的类别不补; 人工定为不补的类别也不补、记为人工."""
+        config = HotSettings()
+        config.unmask = config.unmask.model_copy(update={"tag_exclude_sources": [SiteName.JAVBUS]})
+        config.scraping.content_routes[ContentType.CENSORED] = ["dmm", "official", "javbus"]
+        crawlers = {
+            "dmm": _TagsCrawler(["巨乳"]),
+            "official": _TagsCrawler(["レイプ", "巨乳"]),
+            "javbus": _TagsCrawler(["痴漢"]),
+        }
+        h = ScrapeHandler(
+            repo=repo, factory=FakeFactory(crawlers), resource_store=resource_store, pipeline_config=config
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await h.handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TAGS]
+        assert [i["code"] for i in row.spans] == ["ne"]
+
+        await repo.record_unmask_decisions(
+            meta.id,
+            [
+                UnmaskDecisionInput(
+                    field=MetadataField.TAGS,
+                    original_sha256="",
+                    start=-1,
+                    masked="ne",
+                    action=UnmaskDecisionAction.SKIP_CATEGORY,
+                )
+            ],
+        )
+        await h.handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert len(meta.tags) == 1
+        [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TAGS]
+        assert [(i["code"], i["status"], i["manual"]) for i in row.spans] == [("ne", "kept", True)]
