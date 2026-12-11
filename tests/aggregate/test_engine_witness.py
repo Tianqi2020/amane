@@ -189,6 +189,38 @@ class TestIdentityMarkedCache:
         assert state.result.title is None
 
     @pytest.mark.asyncio
+    async def test_skipped_identity_marked_site_is_noted_in_the_task_summary(self, tmp_path) -> None:
+        """跳过 (_identity + 冷却) 的站在任务摘要里记一笔 (failed, 不带失败原因, 说明里写明原因), 不算「确定没有」."""
+        from datetime import UTC, datetime
+
+        from amane.aggregate.engine import SKIPPED_IDENTITY_COOLING_DETAIL
+        from amane.aggregate.stale import identity_mark
+        from amane.config import HotSettings
+        from amane.db.models import Task, TaskStatus, TaskType
+        from amane.observability import Recorder, SiteOutcomeKind
+
+        now = datetime.now(UTC).isoformat()
+        snap = lunatics().model_dump()
+        snap["_identity"] = identity_mark("held", now)
+        snap["_stale"] = {"reason": "timeout", "at": now, "tried_at": now}
+        rec = Recorder.begin(
+            tmp_path, Task(id=9, type=TaskType.SCRAPE, status=TaskStatus.RUNNING, payload={}), HotSettings()
+        )
+        try:
+            await execute_graph(
+                build_graph(_priority([DMM]), {}),
+                {DMM: MockCrawler(yonaka())},
+                SearchQuery(NUMBER),
+                db_cache={DMM: snap},
+            )
+            rows = {row.site: row for row in rec.site_outcomes(include_unqueried=True)}
+        finally:
+            rec.close()
+        assert rows[DMM].outcome is SiteOutcomeKind.FAILED
+        assert rows[DMM].reason is None
+        assert rows[DMM].detail == SKIPPED_IDENTITY_COOLING_DETAIL
+
+    @pytest.mark.asyncio
     async def test_identity_marked_snapshot_without_cooldown_is_refetched(self) -> None:
         from amane.aggregate.stale import identity_mark
 

@@ -254,3 +254,54 @@ def test_identity_marked_and_cooling_stale_snapshot_is_skipped() -> None:
     old = {**snap, "_stale": {"reason": "timeout", "at": now, "tried_at": "2020-01-01T00:00:00+00:00"}}
     assert retry_decision(old) == "refetch"
     assert retry_decision({"title": "x", "_identity": identity_mark("held", now)}) == "refetch"
+
+
+class TestManualSubView:
+    """手改锁只让手改的字段 (``user_view``) 有强度 USER; 旧 NFO 其余字段 (``view``) 仍是强度 NFO."""
+
+    @staticmethod
+    def _witness(nfo: MediaMetadata, manual: MediaMetadata) -> FileWitness:
+        return FileWitness(view=witness_view(nfo), user_view=witness_view(manual), nfo=nfo, user_note="手改")
+
+    def test_manual_title_matching_the_sites_discredits_the_old_nfo(self) -> None:
+        """旧 NFO 是 YONAKA, 用户只把标题改成了 LUNATICS 的: 不能拿旧 NFO 的演员 / 片长去排除 LUNATICS 的站."""
+        nfo = yonaka(title=lunatics().title)  # 叠上手改的标题
+        manual = MediaMetadata(number=NUMBER, title=lunatics().title)
+        judgement = judge_sites(
+            _views({"dmm": lunatics(), "r18dev:jp": lunatics()}), witness=self._witness(nfo, manual)
+        )
+        assert judgement.excluded == {} and judgement.held == {}
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.DISCREDITED
+
+    def test_manual_values_contradicting_a_site_still_have_user_strength(self) -> None:
+        """手改的演员与发行日本身就和 dmm 组对不上: 仍按强度 USER 排除 (证据行只列手改的字段)."""
+        manual = MediaMetadata(number=NUMBER, actors=yonaka().actors, release=yonaka().release)
+        judgement = judge_sites(_views(MOON003), witness=self._witness(yonaka(), manual))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.USER
+        assert judgement.witness.strength is WitnessStrength.USER
+        rows = {row["field"] for row in judgement.excluded["dmm"].differences}
+        assert "runtime" not in rows
+
+
+def test_candidate_counts_site_groups_not_sites() -> None:
+    """dmm 与 r18dev 是同一份数据, 只算一票: 主群里它俩判「不同片」、mgstage 与 javlibrary 判「同一片」时是 1 组对 3 组,
+    不到一半, 不排除 (按站数是 2 对 4, 正好一半, 会排除)."""
+    from amane.aggregate.identity import _candidate
+
+    other = MediaMetadata.model_validate(
+        {"number": NUMBER, "title": "別の作品のタイトルがここに入る", "actors": ["別人"], "release": "2015-05-05"}
+    )
+    views = _views(
+        {
+            "dmm": lunatics(),
+            "r18dev:jp": lunatics(),
+            "mgstage": other,
+            "javlibrary": other,
+            "javbus": other,
+        }
+    )
+    by_site = {v.site: v for v in views}
+    main = [by_site[s] for s in ("dmm", "r18dev", "mgstage", "javlibrary")]
+    assert _candidate(by_site["javbus"], main) is None
+    assert _candidate(by_site["javbus"], main[:3]) is not None  # 1 组对 2 组: 正好一半, 照旧排除

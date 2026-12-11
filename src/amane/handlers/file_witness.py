@@ -128,9 +128,13 @@ async def build_file_witness(
     sources = dict(prior.field_sources or {}) if prior is not None else {}
     user, note = False, ""
     manual = [f for f in IDENTITY_FIELDS if f in locked and sources.get(f) == MANUAL_FIELD_SOURCE]
-    if manual:
-        user, note = True, f"用户手动改过并锁定了 {'、'.join(manual)}"
-    elif prior is not None and bound is not None and bound.id is not None:
+    # 手改锁: 强度 USER 只给手改的字段组成的子视图 (``user_view``); 旧 NFO 的其余字段仍按强度 NFO 参与 (``view``).
+    # 只改了标题时, 旧 NFO 里用户没碰过的演员、发行日不能借手改锁变成「用户本人的判断」去排除站点.
+    manual_values = _locked_values(prior, set(manual)) if manual and prior is not None else None
+    user_view = witness_view(manual_values) if manual_values is not None else None
+    if user_view is not None:
+        note = f"用户手动改过并锁定了 {'、'.join(manual)}"
+    if prior is not None and bound is not None and bound.id is not None:
         review = await repo.get_identity_review_by_media(bound.id)
         if (
             review is not None
@@ -150,7 +154,7 @@ async def build_file_witness(
     if view is None:
         return None
     duration = FileDuration(copy_seconds, duration_percent, duration_minutes) if copy_seconds else None
-    return FileWitness(view=view, user=user, user_note=note, file_duration=duration, nfo=nfo)
+    return FileWitness(view=view, user=user, user_view=user_view, user_note=note, file_duration=duration, nfo=nfo)
 
 
 def _value(source: Any, attr: str) -> Any:
