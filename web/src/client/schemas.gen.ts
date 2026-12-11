@@ -3446,6 +3446,22 @@ export const DeleteResultSchema = {
             title: 'Freed Bytes',
             default: 0
         },
+        trashed_bytes: {
+            type: 'integer',
+            title: 'Trashed Bytes',
+            default: 0
+        },
+        trash_batch: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trash Batch'
+        },
         hardlink_items: {
             type: 'integer',
             title: 'Hardlink Items',
@@ -8183,6 +8199,9 @@ export const HotSettingsSchema = {
         },
         legacy_cleanup: {
             $ref: '#/components/schemas/LegacyCleanupConfig'
+        },
+        trash: {
+            $ref: '#/components/schemas/TrashConfig'
         },
         plugins: {
             additionalProperties: {
@@ -22762,6 +22781,7 @@ export const TrashBatchKindSchema = {
         'poster_upscale',
         'legacy_cleanup',
         'discard',
+        'delete',
         'unknown'
     ],
     title: 'TrashBatchKind'
@@ -22802,6 +22822,17 @@ export const TrashBatchManifestSchema = {
             type: 'string',
             format: 'date-time',
             title: 'Started At'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
         }
     },
     type: 'object',
@@ -22811,6 +22842,31 @@ export const TrashBatchManifestSchema = {
     ],
     title: 'TrashBatchManifest',
     description: '批次清单: 回收目录里批次目录的自描述, 随首次挪入创建.'
+} as const;
+
+export const TrashConfigSchema = {
+    properties: {
+        retention_days: {
+            type: 'integer',
+            maximum: 3650,
+            minimum: 0,
+            title: 'Retention Days',
+            description: '删除后在回收目录里保留的天数, 超过即永久清理. 0 表示不按时间清理 (只能在回收站里手动清空)',
+            default: 30
+        },
+        max_gb: {
+            type: 'number',
+            maximum: 1000000,
+            minimum: 0,
+            title: 'Max Gb',
+            description: '每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理',
+            default: 0
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'TrashConfig',
+    description: '库内回收目录 (``.amane_trash``) 里「删除」内容的自动清理.\n\n删除不再永久: 清单删除与零散删除的文件整个挪进库内回收目录 (同卷改名, 可在回收站还原), 到这里设的期限或\n容量才永久清理. 只管删除挪进来的批次; 旧图片回收站等其它批次不自动清理.'
 } as const;
 
 export const TrashEntrySchema = {
@@ -22835,6 +22891,54 @@ export const TrashEntrySchema = {
         'original_exists'
     ],
     title: 'TrashEntry'
+} as const;
+
+export const TrashPurgeRequestSchema = {
+    properties: {
+        batches: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            maxItems: 5000,
+            title: 'Batches'
+        },
+        expired: {
+            type: 'boolean',
+            title: 'Expired',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'TrashPurgeRequest',
+    description: '永久清理回收站里的批次: 指定批次名, 或按设置清理到期 / 超容量的删除批次.'
+} as const;
+
+export const TrashPurgeResponseSchema = {
+    properties: {
+        batches: {
+            type: 'integer',
+            title: 'Batches'
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes'
+        },
+        failed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Failed'
+        }
+    },
+    type: 'object',
+    required: [
+        'batches',
+        'bytes',
+        'failed'
+    ],
+    title: 'TrashPurgeResponse'
 } as const;
 
 export const TrashSummaryResponseSchema = {

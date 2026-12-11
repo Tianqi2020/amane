@@ -25,6 +25,7 @@ from amane.library import (
     scan_inventory,
 )
 from amane.library.cleanup import inventory as inventory_module
+from amane.library.cleanup.orphan import JunkKind, classify_junk
 from tests.helpers import make_junction, requires_symlink
 
 # 判定用的固定时刻; 夹具文件的 mtime 统一设成它, 冷却期因此不影响默认用例.
@@ -797,3 +798,23 @@ class TestProtectedDirs:
         assert "ABC-123" not in reasons
         assert "ABC-123/ad-1.mp4" in reasons
         assert "ABC-123/ABC-123.nfo" not in reasons
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("a.mp4.part", JunkKind.VETO),
+        ("a.crdownload", JunkKind.VETO),
+        ("a.mkv.!qB", JunkKind.VETO),
+        ("a.!ut", JunkKind.VETO),
+        ("a.mp4.aria2", JunkKind.VETO),
+        ("a.bc!", JunkKind.VETO),
+        ("a.td", JunkKind.VETO),
+        # .tmp 仍是可随目录删除的系统产物.
+        ("a.tmp", JunkKind.DELETABLE),
+        ("Thumbs.db", JunkKind.DELETABLE),
+        ("a.nfo", None),
+    ],
+)
+def test_classify_junk_download_progress_vetoes_the_directory(name: str, kind: JunkKind | None) -> None:
+    assert classify_junk(Path(name), is_dir=False) is kind

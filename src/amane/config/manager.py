@@ -1221,6 +1221,27 @@ class LegacyCleanupConfig(SettingsModel):
     )
 
 
+class TrashConfig(SettingsModel):
+    """库内回收目录 (``.amane_trash``) 里「删除」内容的自动清理.
+
+    删除不再永久: 清单删除与零散删除的文件整个挪进库内回收目录 (同卷改名, 可在回收站还原), 到这里设的期限或
+    容量才永久清理. 只管删除挪进来的批次; 旧图片回收站等其它批次不自动清理.
+    """
+
+    retention_days: int = Field(
+        default=30,
+        ge=0,
+        le=3650,
+        description="删除后在回收目录里保留的天数, 超过即永久清理. 0 表示不按时间清理 (只能在回收站里手动清空)",
+    )
+    max_gb: float = Field(
+        default=0,
+        ge=0,
+        le=1_000_000,
+        description="每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理",
+    )
+
+
 class SrConfig(SettingsModel):
     enabled: bool = False
     """是否允许批量超分任务 (``poster_upscale``) 运行. 刮削主流程不再超分, 与此开关无关."""
@@ -2019,6 +2040,7 @@ class HotSettings(SettingsModel):
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
+    trash: TrashConfig = Field(default_factory=TrashConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod
