@@ -418,12 +418,13 @@ def _build(
 def _candidate(
     view: SiteView, main_views: Sequence[SiteView], anchors: Collection[str] | None = None
 ) -> SiteExclusion | None:
-    """该站是否该被排除: 判为「不同片」的主群成员数 >= max(1, 能与它比出数据的主群成员数的一半);
-    有权威锚 (``anchors`` 非 None) 时至少要与一个锚判为不同片."""
+    """该站是否该被排除: 判为「不同片」的主群站点组数 >= max(1, 能与它比出数据的主群站点组数的一半)
+    (按站点组计票: dmm 与 r18dev 是同一份数据, 只算一票); 有权威锚 (``anchors`` 非 None) 时至少要与一个锚判为不同片."""
     pairs = [(m, compare_views(m, view)) for m in main_views]
     different = [(m, p) for m, p in pairs if p.relation is Relation.DIFFERENT]
-    with_data = [1 for _, p in pairs if p.agree or p.conflict]
-    if not different or len(different) * 2 < len(with_data):
+    different_groups = {site_group(m.site) for m, _ in different}
+    data_groups = {site_group(m.site) for m, p in pairs if p.agree or p.conflict}
+    if not different or len(different_groups) * 2 < len(data_groups):
         return None
     if anchors is not None and not any(m.site in anchors for m, _ in different):
         return None
@@ -596,7 +597,11 @@ class FileWitness:
     view: SiteView | None
     """旧 NFO (没有时是锁定字段的值) 的比对视图; None 表示没有可比的值, 证据不参与判定."""
     user: bool = False
-    """强度 USER 的条件是否成立 (手改锁 / 确认过「是旧 NFO 那部」)."""
+    """用户确认过「这份文件就是旧 NFO 那部」(身份待审点过确认): 整个 ``view`` 都按强度 USER 比对.
+    只手改了部分字段时不设它, 改用 ``user_view``."""
+    user_view: SiteView | None = None
+    """只由手改锁成立的字段组成的比对视图: 强度 USER 只给这几个字段; 旧 NFO 的其余字段 (``view``) 仍按强度 NFO 参与.
+    手改一个标题不能让旧 NFO 里用户没碰过的演员、发行日也变成「用户本人的判断」."""
     user_note: str = ""
     file_duration: FileDuration | None = None
     """文件 (多段取合计) 的实际时长与容差."""
@@ -650,9 +655,24 @@ class _WitnessPlan:
     pairs: dict[str, PairComparison]
 
 
-def witness_relation(witness: FileWitness, view: SiteView) -> Relation:
-    """一个站与用户文件证据的关系 (第二段新站用)."""
-    return Relation.UNSURE if witness.view is None else compare_views(witness.view, view).relation
+def user_basis(witness: FileWitness) -> SiteView | None:
+    """强度 USER 适用的比对视图: 确认过整份旧 NFO 时是 ``view``, 只手改了部分字段时是 ``user_view``; 都没有时 None."""
+    if witness.user:
+        return witness.view
+    return witness.user_view
+
+
+def decision_basis(witness: FileWitness, decision: WitnessDecision | None) -> SiteView | None:
+    """某个判定所依据的比对视图: ``USER`` 只看用户本人定的字段 (``user_basis``), 其余判定看 ``view``."""
+    if decision is WitnessDecision.USER:
+        return user_basis(witness) or witness.view
+    return witness.view
+
+
+def witness_relation(witness: FileWitness, view: SiteView, decision: WitnessDecision | None = None) -> Relation:
+    """一个站与用户文件证据的关系 (第二段新站用); ``decision`` 是第一段的判定, 决定拿哪个视图去比 (见 ``decision_basis``)."""
+    basis = decision_basis(witness, decision)
+    return Relation.UNSURE if basis is None else compare_views(basis, view).relation
 
 
 def _plan_witness(
@@ -669,22 +689,45 @@ def _plan_witness(
     pairs = {v.site: compare_views(w, v) for v in views}
     sup = [v for v in views if pairs[v.site].relation is Relation.SAME]
 
-    # 对立方: 与旧 NFO 判为不同片; 另加一条不依赖旧 NFO 对不对的文件时长判据: 站点片长与文件相差很远, 又在别的维度与旧 NFO 冲突.
-    def is_opposing(v: SiteView) -> bool:
-        if v.site in already_excluded:
-            return False
-        if pairs[v.site].relation is Relation.DIFFERENT:
-            return True
-        return (
-            fd is not None
-            and fd.far_from(v.runtime) is True
-            and any(d is not Dimension.RUNTIME for d in pairs[v.site].conflict)
-        )
+    # 对立方: 与比对视图判为不同片; 另加一条不依赖视图对不对的文件时长判据: 站点片长与文件相差很远, 又在别的维度与视图冲突.
+    def opposing_to(basis_pairs: Mapping[str, PairComparison]) -> list[SiteView]:
+        def is_opposing(v: SiteView) -> bool:
+            if v.site in already_excluded:
+                return False
+            if basis_pairs[v.site].relation is Relation.DIFFERENT:
+                return True
+            return (
+                fd is not None
+                and fd.far_from(v.runtime) is True
+                and any(d is not Dimension.RUNTIME for d in basis_pairs[v.site].conflict)
+            )
 
-    opp = [v for v in views if is_opposing(v)]
+        return [v for v in views if is_opposing(v)]
+
+    opp = opposing_to(pairs)
+    # 整份视图经用户确认时其余判定也记强度 USER; 只手改了部分字段时, 旧 NFO 的其余字段是强度 NFO.
+    base = WitnessStrength.USER if witness.user else WitnessStrength.NFO
+
+    # 强度 USER 只看用户本人定的字段 (确认过整份旧 NFO 时就是 ``view``): 与它判为不同片的站排除, 权威站也不例外.
+    uv = user_basis(witness)
+    upairs = pairs
+    if uv is not None:
+        upairs = pairs if uv is w else {v.site: compare_views(uv, v) for v in views}
+        uopp = opp if uv is w else opposing_to(upairs)
+        if uopp:
+            gone = {v.site for v in uopp}
+            usup = [v for v in sup if v.site not in gone]
+            note = witness.user_note or "用户已确认文件就是旧 NFO 那部"
+            return _WitnessPlan(
+                WitnessReport(
+                    WitnessDecision.USER, WitnessStrength.USER, [v.site for v in usup], [v.site for v in uopp], note
+                ),
+                usup,
+                uopp,
+                dict(upairs),
+            )
     sup_groups = {site_group(v.site) for v in sup}
     opp_groups = {site_group(v.site) for v in opp}
-    base = WitnessStrength.USER if witness.user else WitnessStrength.NFO
     supporting = [v.site for v in sup]
     opposing = [v.site for v in opp]
 
@@ -693,10 +736,15 @@ def _plan_witness(
 
     if not opp:
         return report(WitnessDecision.NONE, base, "")
+    if uv is not None and uv is not w:
+        # 用户手改的字段与对立站一致、毫无冲突 (例如把旧 NFO 的标题改成了站点给的那个): 旧 NFO 被用户本人纠正过, 不作为判据.
+        backed = [v.site for v in opp if upairs[v.site].agree and not upairs[v.site].conflict]
+        if backed:
+            return report(
+                WitnessDecision.DISCREDITED, base, f"用户手改的值与 {'、'.join(backed)} 一致, 旧 NFO 不作为判据"
+            )
     close = [v for v in opp if fd is not None and fd.matches(v.runtime) is True]
     nfo_off = fd is not None and fd.matches(w.runtime) is False
-    if witness.user:
-        return report(WitnessDecision.USER, WitnessStrength.USER, witness.user_note or "用户已确认文件就是旧 NFO 那部")
     if close and nfo_off:
         return report(
             WitnessDecision.DISCREDITED,
@@ -729,9 +777,15 @@ def _plan_witness(
     )
 
 
-def exclude_by_witness(view: SiteView, witness: FileWitness, main_sites: Iterable[str] = ()) -> SiteExclusion:
-    """站与用户文件证据判为不同片 (排除或 held 都用它记): 差异行的 ``nfo`` 一侧是旧 NFO 的值, ``basis`` 标 ``file_witness``."""
-    w = witness.view
+def exclude_by_witness(
+    view: SiteView,
+    witness: FileWitness,
+    main_sites: Iterable[str] = (),
+    decision: WitnessDecision | None = None,
+) -> SiteExclusion:
+    """站与用户文件证据判为不同片 (排除或 held 都用它记): 差异行的 ``nfo`` 一侧是比对视图的值 (``USER`` 判定只有用户定的字段),
+    ``basis`` 标 ``file_witness``."""
+    w = decision_basis(witness, decision)
     assert w is not None
     pair = compare_views(w, view)
     cand = _build(view, [w], [(w, pair)], [(w, pair)], needs_review=False)
@@ -753,7 +807,7 @@ def witness_excludes_new_sites(
     if plan.report.decision not in (WitnessDecision.USER, WitnessDecision.FILE):
         return {}
     sites = list(main_sites)
-    return {v.site: exclude_by_witness(v, witness, sites) for v in plan.opp}
+    return {v.site: exclude_by_witness(v, witness, sites, plan.report.decision) for v in plan.opp}
 
 
 def judge_sites(
@@ -778,7 +832,9 @@ def judge_sites(
         return plain
     opposing = {v.site for v in plan.opp}
     if report.overrides:
-        excluded = {v.site: exclude_by_witness(v, witness, (u.site for u in plan.sup)) for v in plan.opp}
+        excluded = {
+            v.site: exclude_by_witness(v, witness, (u.site for u in plan.sup), report.decision) for v in plan.opp
+        }
         main_views = list(plan.sup)
         sup_sites = {v.site for v in main_views}
         for v in views:

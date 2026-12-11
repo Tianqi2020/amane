@@ -314,3 +314,40 @@ async def test_manual_correction_overrides_the_old_nfo_in_the_witness(
     assert {e.site for e in result.result.excluded_sources} == {"javlibrary", "javbus", "javdb"}
     after = await repo.get_metadata_by_number(NUMBER)
     assert after is not None and after.title == lunatics().title and after.runtime == 2317
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["title", "release"])
+@pytest.mark.parametrize("only_dmm", [False, True])
+async def test_partial_manual_correction_does_not_lend_user_strength_to_the_old_nfo(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, field: str, only_dmm: bool
+) -> None:
+    """旧 NFO 是 A (YONAKA), 站点全是 B (LUNATICS); 用户只把标题 (或只把发行日) 手改成了 B 的值, 其余字段没碰.
+
+    强度 USER 只给手改的那一个字段, 旧 NFO 里没被碰过的演员 / 片长 / 发行日不能借手改锁去排除 B 的站;
+    手改值与对立站一致 = 用户本人纠正过旧 NFO: 旧 NFO 失信, 站点照常取值, 既不排除也不 held.
+    只剩 dmm / r18dev 一组站、文件读不到时长时同样如此 (否则会是 held).
+    """
+    media_id = await _bound_file(repo, tmp_path)
+    if only_dmm:
+        await repo.update_media_file(media_id, duration=None)
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    target = lunatics()
+    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, **{field: getattr(target, field)})
+    data = _all_sites()
+    if only_dmm:
+        data = {k: v for k, v in data.items() if k in ("dmm", "r18dev")}
+    else:
+        data = {**data, **{k: with_extras(lunatics(), k) for k in ("javlibrary", "javbus", "javdb")}}
+
+    result = await _handler(repo, resource_store, data).handle(_by_number())
+
+    assert result.success and result.result is not None
+    assert result.result.excluded_sources == []
+    assert result.result.held_sources == []
+    assert result.result.witness is not None and result.result.witness.decision == "discredited"
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert getattr(after, field) == getattr(target, field)
+    assert after.runtime == 2317 and after.actors == [a.name for a in target.actors]
