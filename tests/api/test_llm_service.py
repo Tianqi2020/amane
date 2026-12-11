@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import TaskStatus, TaskType
+from amane.llm.service_detect import Candidate, DetectResult, DetectSource
 from amane.llm.service_process import listener_pid, terminate_tree
 
 if TYPE_CHECKING:
@@ -78,9 +79,51 @@ async def test_remote_base_url_is_refused_with_clear_reason(client: AsyncClient)
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_enabling_without_command_is_a_config_error(client: AsyncClient) -> None:
-    resp = await client.patch("config", json={"llm": {"local_service": {"enabled": True}}})
+async def test_enabling_without_command_is_a_config_error(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("amane.api.routes.config.detect_local_service", lambda _port: DetectResult())
+    body = {"llm": {"base_url": "http://127.0.0.1:11434/v1", "local_service": {"enabled": True}}}
+    resp = await client.patch("config", json=body)
     assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail == [{"field_path": "llm.local_service.command", "message": detail[0]["message"]}]
+    assert "自动检测" in detail[0]["message"] and "Value error" not in detail[0]["message"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_enabling_without_command_fills_detected_executable(
+    client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "ollama.exe"
+    exe.write_bytes(b"")
+    found = DetectResult(candidates=[Candidate(path=str(exe), source=DetectSource.PATH)])
+    ports: list[int] = []
+
+    def fake(port: int) -> DetectResult:
+        ports.append(port)
+        return found
+
+    monkeypatch.setattr("amane.api.routes.config.detect_local_service", fake)
+    body = {"llm": {"base_url": "http://127.0.0.1:11434/v1", "local_service": {"enabled": True}}}
+    resp = await client.patch("config", json=body)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["llm"]["local_service"]["command"] == str(exe)
+    assert ports == [11434]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_detect_endpoint_is_read_only_and_handles_remote(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = Path(sys.executable)
+    result = DetectResult(kind="ollama", candidates=[Candidate(path=str(exe), source=DetectSource.PATH)])
+    monkeypatch.setattr("amane.llm.local_service.detect_local_service", lambda _port: result)
+    assert (await client.patch("config", json={"llm": {"base_url": "http://127.0.0.1:11434/v1"}})).status_code == 200
+    body = (await client.get("llm/service/detect")).json()
+    assert body["kind"] == "ollama" and body["candidates"][0]["source"] == "path"
+    assert (await client.get("llm/service")).json()["enabled"] is False  # 探测不改配置
+    assert (await client.patch("config", json={"llm": {"base_url": "http://192.168.5.51:11434/v1"}})).status_code == 200
+    remote = (await client.get("llm/service/detect")).json()
+    assert remote["candidates"] == [] and "不在本机" in remote["notes"][0]
 
 
 @pytest.mark.asyncio(loop_scope="function")

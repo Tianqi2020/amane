@@ -1545,7 +1545,7 @@
         },
         "command": {
           "label": "可执行文件",
-          "description": "完整路径, 如 C:\\Users\\你\\DevTools\\ollama\\ollama.exe. 启动只用它; 中止时也用它核对占着端口的进程确实是它, 对不上就拒绝"
+          "description": "服务程序的完整路径, 如 Ollama 的 ollama.exe. 打开「启用启停管理」后留空保存, 会自动按「正在运行的进程 → PATH → 常见安装位置」查找并填入; 也可在上方卡片点「自动检测」. 启动只用它; 中止时也用它核对占着端口的进程确实是它, 对不上就拒绝"
         },
         "args": {
           "label": "启动参数",
@@ -1553,7 +1553,7 @@
         },
         "env": {
           "label": "环境变量",
-          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线), 如 OLLAMA_MODELS、OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
+          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线). 如果模型放在非默认目录, 必须填 OLLAMA_MODELS (模型所在目录), 否则启动后看不到已下载的模型; 并发等可填 OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
           "$": {
             "label": "环境变量"
           }
@@ -2129,7 +2129,18 @@
     "logMissing": "日志文件还不存在",
     "logEmpty": "(日志为空)",
     "logError": "读取日志失败",
-    "logUnreadable": "无法读取日志: {{value}}"
+    "logUnreadable": "无法读取日志: {{value}}",
+    "detect": {
+      "button": "自动检测",
+      "use": "使用并启用",
+      "failed": "检测失败",
+      "env": "检测到环境变量 {{name}} = {{value}} (使用时会一并填入)",
+      "source": {
+        "listening_process": "正在运行的进程",
+        "path": "PATH 里找到",
+        "install_dir": "常见安装位置"
+      }
+    }
   },
   "discardMovieNfo": {
     "description": "弃置后番号文件夹里只剩预告片, Emby 会把它当成影片, 读不到简介、标签、演员和评分. 新弃置的影片会自动补一份 movie.nfo; 这里给之前已经弃置的影片一次性补上 (文件夹里只剩这一部片时才写, 已有别人写的 movie.nfo 不覆盖).",
