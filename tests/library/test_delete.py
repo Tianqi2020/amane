@@ -33,7 +33,9 @@ class TestDeleteTarget:
 
         assert not target.exists()
         assert (tally.deleted, tally.changed, tally.failed) == (1, 0, 0)
-        assert tally.freed_bytes == 10
+        # 删除挪进回收目录, 不释放空间.
+        assert tally.freed_bytes == 0
+        assert tally.trashed_bytes == 10
         assert tally.hardlink_items == 0
 
     def test_missing_target_is_changed(self, tmp_path: Path) -> None:
@@ -55,7 +57,7 @@ class TestDeleteTarget:
 
         assert not (lib / "work").exists()
         assert (tally.deleted, tally.failed) == (1, 0)
-        assert tally.freed_bytes == 6
+        assert (tally.freed_bytes, tally.trashed_bytes) == (0, 6)
 
     @requires_symlink
     def test_broken_symlink_removes_link_only(self, tmp_path: Path) -> None:
@@ -100,7 +102,8 @@ class TestDeleteTarget:
 
         assert not (lib / "work").exists()
         assert (outside / "keep.mkv").read_bytes() == b"keep"
-        assert tally.freed_bytes == 4
+        # 挪进回收目录, 不释放空间; 字节数记在 trashed_bytes, 链接那头的内容原样.
+        assert (tally.freed_bytes, tally.trashed_bytes) == (0, 4)
 
     @requires_symlink
     def test_target_through_directory_alias_refused(self, tmp_path: Path) -> None:
@@ -243,8 +246,10 @@ class TestDeleteTally:
     def test_freed_bytes_requires_all_hardlinks(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         lib.mkdir()
-        first = lib / "a.mkv"
-        second = lib / "a(1).mkv"
+        # 释放空间只在永久删除时才有: 回收目录里的内容经面板清理.
+        (lib / ".amane_trash").mkdir()
+        first = lib / ".amane_trash" / "a.mkv"
+        second = lib / ".amane_trash" / "a(1).mkv"
         first.write_bytes(b"0123456789")
         os.link(first, second)
 
@@ -257,11 +262,11 @@ class TestDeleteTally:
         assert both.freed_bytes == 10
 
     def test_failed_target_keeps_removed_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """目录删除中途失败: 已删文件仍计入统计, 目标记失败."""
+        """清理回收目录里的目录时中途失败: 已删文件仍计入统计, 目标记失败."""
         lib = tmp_path / "lib"
-        (lib / "work").mkdir(parents=True)
-        (lib / "work" / "a.mkv").write_bytes(b"aaaa")
-        (lib / "work" / "b.mkv").write_bytes(b"bb")
+        (lib / ".amane_trash" / "work").mkdir(parents=True)
+        (lib / ".amane_trash" / "work" / "a.mkv").write_bytes(b"aaaa")
+        (lib / ".amane_trash" / "work" / "b.mkv").write_bytes(b"bb")
         calls = 0
         real_rmdir = os.rmdir
 
@@ -274,7 +279,7 @@ class TestDeleteTally:
 
         monkeypatch.setattr(os, "rmdir", flaky_rmdir)
 
-        tally = _delete(lib / "work", lib, DeleteTally())
+        tally = _delete(lib / ".amane_trash" / "work", lib, DeleteTally())
 
         assert (tally.deleted, tally.failed) == (0, 1)
         assert tally.freed_bytes == 6

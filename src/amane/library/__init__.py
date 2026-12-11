@@ -45,6 +45,7 @@ from .delete import (
     prune_empty_dirs,
     same_path,
 )
+from .recycle import RecycleBatch
 from .rules import (
     DEFAULT_SUBTITLE_EXTENSIONS,
     DEFAULT_TRAILER_PATTERN,
@@ -78,6 +79,7 @@ from .trash import (
     restore_from_trash,
     undo_trash,
 )
+from .trash_janitor import PurgeSummary, purge_batches, purge_expired
 
 __all__ = [
     "BATCH_MANIFEST_NAME",
@@ -116,6 +118,8 @@ __all__ = [
     "OrphanScan",
     "OrphanVerdict",
     "PruneResult",
+    "PurgeSummary",
+    "RecycleBatch",
     "RestoreItem",
     "RestoreOutcome",
     "RestoreResult",
@@ -143,6 +147,8 @@ __all__ = [
     "normalize_subtitle_extensions",
     "optional_cloud_path",
     "prune_empty_dirs",
+    "purge_batches",
+    "purge_expired",
     "resolve_ingest_cloud_path",
     "restore_from_trash",
     "same_path",
