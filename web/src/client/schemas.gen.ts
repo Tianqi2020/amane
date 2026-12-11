@@ -6480,6 +6480,7 @@ export const FootprintNoticeKindSchema = {
         'work_dir_is_root',
         'work_dir_multiple',
         'work_dir_shared',
+        'snapshot_unreadable',
         'template_error'
     ],
     title: 'FootprintNoticeKind',

@@ -3790,7 +3790,7 @@ export type FilePhaseSummary = {
  *
  * 未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.
  */
-export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'template_error';
+export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'snapshot_unreadable' | 'template_error';
 
 /**
  * GenreCanonicalizeResult
