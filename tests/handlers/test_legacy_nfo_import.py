@@ -1272,7 +1272,7 @@ async def test_released_held_sites_stay_released_on_the_next_rescrape_by_number(
     after = await repo.get_metadata_by_number("ABC-123")
     assert after is not None and after.title == title
     assert after.raw["javdb"]["_identity"]["state"] == "released"
-    assert after.raw["javdb"]["_identity"]["fp"]  # 重新取到后记录仍在 (再刮一次也不会变回 held)
+    assert after.raw["javdb"]["_identity"]["dims"]  # 重新取到后记录仍在 (再刮一次也不会变回 held)
     assert (await repo.get_identity_review_by_media(media_id)) is None
 
 

@@ -10,8 +10,6 @@
 """
 
 import dataclasses
-import hashlib
-import json
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -160,6 +158,30 @@ def _title_core(title: str | None, actors: Sequence[str]) -> tuple[str, bool]:
     visible = [ch for ch in core if not ch.isspace()]
     kana_ok = bool(visible) and sum(1 for ch in visible if _is_kana(ch)) / len(visible) >= KANA_MIN_RATIO
     return core, kana_ok
+
+
+class DurationRelation(StrEnum):
+    """站点标称片长与文件实际时长的关系."""
+
+    MATCH = "match"
+    """落在容差内."""
+    NEAR = "near"
+    """超出容差、但没到差很远."""
+    FAR = "far"
+    """差很远 (``FileDuration.far_from``)."""
+    NONE = "none"
+    """不判: 站点没有片长, 或文件时长未知 (多段缺段、没读到)."""
+
+
+def duration_relation(fd: FileDuration | None, runtime: int | None) -> DurationRelation:
+    if fd is None:
+        return DurationRelation.NONE
+    matched = fd.matches(runtime)
+    if matched is None:
+        return DurationRelation.NONE
+    if matched:
+        return DurationRelation.MATCH
+    return DurationRelation.FAR if fd.far_from(runtime) else DurationRelation.NEAR
 
 
 @dataclass(frozen=True)
@@ -374,6 +396,10 @@ class Judgement:
     """用户文件的证据定不下来时, 与它判为不同片的站: 不排除 (快照留着), 但不给任何影片字段供值, 也不进共演补充; 记身份待审."""
     witness: WitnessReport | None = None
     """用户文件证据参与判定的记录 (没有证据或没有对立站时也带着, ``decision`` 为 ``none``)."""
+    demoted: dict[str, SiteExclusion] = field(default_factory=dict)
+    """同作品、不同商品的站 (片长与文件差很远, 其余维度对得上或比不出): 不排除, 但商品字段不取它 (除非别的站都没有值)."""
+    duration: dict[str, DurationRelation] = field(default_factory=dict)
+    """每个站的片长与文件时长的关系 (文件时长未知时为空)."""
 
 
 def _title_key(view: SiteView) -> str:
@@ -444,11 +470,13 @@ def _as_dispute(exclusion: SiteExclusion) -> SiteExclusion:
     return exclusion
 
 
-def _judge_plain(views: Sequence[SiteView], first_site: str | None = None) -> Judgement:
+def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, proven: Collection[str] = ()) -> Judgement:
     """对一批站做完整核对 (站与站之间, 不看用户文件).
 
     - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
       确定排除; 权威之间判为不同片时不排除任何站, 只记存疑.
+    - ``proven``: 已确认的站 (时长与文件吻合的站, 或放行记录仍有效的站): 其中的权威站直接算已确认锚, 不走单锚的扎堆保险
+      (扎堆的站自己也在 ``proven`` 里时, 时长分不出谁对, 保险照旧); 权威站之间判为不同片时以已确认的一边为准, 另一边排除.
     - 没有权威来源: 多数群严格大于其它群、且不会排掉受保护的站 (``first_site``, 见 ``protected_first_site``; 默认
       ``views`` 的第一个; ``NO_PROTECTED_SITE`` 表示没有) 才排除少数站; 平票或会排掉受保护的站时不排除, 只记存疑.
     """
@@ -460,12 +488,28 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None) -> Ju
 
     if auth:
         disputed: dict[str, SiteExclusion] = {}
+        proven_set = set(proven)
         for i, v in enumerate(auth):
             pairs = [(m, compare_views(m, v)) for m in auth[:i]]
             different = [(m, p) for m, p in pairs if p.relation is Relation.DIFFERENT]
             if different:
                 disputed[v.site] = _build(v, auth[:i], pairs, different, needs_review=True)
         if disputed:
+            # 已确认的权威站与别的权威站判为不同片: 以已确认的一边为准, 另一边 (没被确认的) 排除, 不再整批存疑.
+            proven_auth = [a for a in auth if a.site in proven_set]
+            loser = {site: ex for site, ex in disputed.items() if site not in proven_set}
+            if (
+                proven_auth
+                and loser
+                and all(site_group(a.site) == site_group(proven_auth[0].site) for a in proven_auth)
+            ):
+                rest = [v for v in views if v.site not in loser]
+                inner = _judge_plain(rest, first_site, proven)
+                for ex in loser.values():
+                    ex.needs_review = False
+                    ex.basis = "confirmed_anchor"
+                inner.excluded = {**inner.excluded, **loser}
+                return inner
             return Judgement(main=(), excluded={}, disputed=disputed, settled=False)
         # 权威站之间能互相印证 (与另一个**不同站点组**的权威站同一片: dmm 与 r18dev 是同一份数据, 不算互证) 的才算「已确认」;
         # 只有一组权威站时它们合起来就是锚. 权威站之间比不出结论时, 谁也不能当锚: 聚合站只与已确认的权威站同一片才并入主群,
@@ -477,7 +521,8 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None) -> Ju
             else [
                 a
                 for a in auth
-                if any(
+                if a.site in proven_set
+                or any(
                     compare_views(a, b).relation is Relation.SAME
                     for b in auth
                     if b is not a and site_group(b.site) != site_group(a.site)
@@ -512,7 +557,11 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None) -> Ju
         deferred: dict[str, SiteExclusion] = {}
         if single_anchor:
             # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
+            # 例外: 锚全是已确认的 (时长吻合 / 放行), 而扎堆的站自己没有被确认时, 是扎堆的站错了, 照排.
+            anchors_proven = bool(anchors) and anchors <= proven_set
             for site in _same_film_clusters(excluded, by_site):
+                if anchors_proven and site not in proven_set:
+                    continue
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
         return Judgement(
@@ -587,11 +636,15 @@ class WitnessDecision(StrEnum):
     """文件时长印证旧 NFO: 对立站排除, 不留待审."""
     VOTE = "vote"
     """旧 NFO 加上至少两个独立站点组 (且多于对立方) 支持: 对立站排除, 但没有文件印证, 留一条身份待审."""
+    DURATION = "duration"
+    """没有旧 NFO (或旧 NFO 不参与) 时, 文件时长与某些站差很远、与其余站吻合, 且与吻合的站判为不同片: 对立站排除, 不留待审."""
     HELD = "held"
     """定不下: 不排除, 对立站 held (不供值), 记身份待审 ``witness_conflict``."""
 
 
-OVERRIDE_DECISIONS = frozenset({WitnessDecision.USER, WitnessDecision.FILE, WitnessDecision.VOTE})
+OVERRIDE_DECISIONS = frozenset(
+    {WitnessDecision.USER, WitnessDecision.FILE, WitnessDecision.VOTE, WitnessDecision.DURATION}
+)
 """用户文件胜出、对立站被排除的判定."""
 
 MIN_WITNESS_SUPPORT_GROUPS = 2
@@ -610,9 +663,10 @@ class FileWitness:
     user_view: SiteView | None = None
     """只由手改锁成立的字段组成的比对视图: 强度 USER 只给这几个字段; 旧 NFO 的其余字段 (``view``) 仍按强度 NFO 参与.
     手改一个标题不能让旧 NFO 里用户没碰过的演员、发行日也变成「用户本人的判断」."""
-    released: Mapping[str, str] = field(default_factory=dict)
-    """放行过的站 (站名 → 内容指纹 ``view_fingerprint``): 库里记着「这些站被判为同一部」(大模型确认, 或用户选了「是网上那部」).
-    指纹与这次取到的内容相同的站当支持方; 内容变了 (站点改版) 或没记过的站照常比对, 不因此让整份旧 NFO 失效."""
+    released: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    """放行过的站 (站名 → 放行时这个站的比对维度 ``view_dims``): 用户选了「是网上那部」或大模型确认过同一部.
+    这次取到的内容与放行时的维度比 (``compare_views``) 判为同一部、或比不出且没有冲突维时放行仍有效; 有冲突维 (站点换了片)
+    时失效, 这个站照常比对 (见 ``released_status``)."""
     original_view: SiteView | None = None
     """旧 NFO 在叠上手改值之前的原视图 (``view`` 已含手改值): 判断手改值与旧 NFO 原值是否不同时用; None 时按 ``view`` 比."""
     user_note: str = ""
@@ -623,23 +677,66 @@ class FileWitness:
     nfo_values: Mapping[str, Any] = field(default_factory=dict)
 
 
-def view_fingerprint(view: SiteView) -> str:
-    """一个站内容的指纹: 四个比对维度归一后的值 (日期、片长、演员比对键、标题核) 的哈希; 放行记录凭它判断站点内容有没有变."""
-    payload = json.dumps(
-        [sorted(d.isoformat() for d in view.dates), view.runtime, sorted(view.actors), view.title_core],
-        ensure_ascii=False,
+def view_dims(view: SiteView) -> dict[str, Any]:
+    """一个站内容的比对维度 (日期、片长、演员比对键与原名、标题核与全文): 放行记录存它, 之后用 ``compare_views`` 判内容有没有换成别的片."""
+    return {
+        "dates": sorted(d.isoformat() for d in view.dates),
+        "runtime": view.runtime,
+        "actors": sorted(view.actors),
+        "males": sorted(view.male_actors),
+        "actor_names": list(view.actor_names),
+        "title_core": view.title_core,
+        "title_comparable": view.title_comparable,
+        "title_text": view.title_text,
+        "release_text": view.release_text,
+    }
+
+
+def view_from_dims(site: str, dims: Mapping[str, Any]) -> SiteView:
+    return SiteView(
+        site=site,
+        dates=tuple(date.fromisoformat(d) for d in dims.get("dates", ())),
+        runtime=dims.get("runtime"),
+        actors=frozenset(dims.get("actors", ())),
+        male_actors=frozenset(dims.get("males", ())),
+        title_core=str(dims.get("title_core") or ""),
+        title_comparable=bool(dims.get("title_comparable")),
+        release_text=dims.get("release_text"),
+        title_text=dims.get("title_text"),
+        actor_names=tuple(dims.get("actor_names", ())),
     )
-    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass
+class ReleasedStatus:
+    valid: set[str] = field(default_factory=set)
+    invalid: dict[str, list[str]] = field(default_factory=dict)
+    """失效的站 → 冲突的维度名."""
+
+
+def released_status(views: Iterable[SiteView], released: Mapping[str, Mapping[str, Any]]) -> ReleasedStatus:
+    """放行记录还有效吗: 与放行时的维度比, 同一部或 (比不出且没有冲突维) 有效; 有冲突维失效."""
+    out = ReleasedStatus()
+    for v in views:
+        dims = released.get(v.site)
+        if dims is None:
+            continue
+        pair = compare_views(view_from_dims(v.site, dims), v)
+        if pair.relation is Relation.SAME or (pair.relation is Relation.UNSURE and not pair.conflict):
+            out.valid.add(v.site)
+        else:
+            out.invalid[v.site] = [str(d) for d in pair.conflict]
+    return out
 
 
 def released_sites(views: Iterable[SiteView], witness: FileWitness) -> set[str]:
-    """放行记录还有效的站: 库里记过放行, 且这次取到的内容指纹与放行时相同."""
-    return {v.site for v in views if witness.released.get(v.site) == view_fingerprint(v)}
+    """放行记录仍有效的站."""
+    return released_status(views, witness.released).valid
 
 
-def site_fingerprints(items: Iterable[tuple[str, MediaMetadata | None]]) -> dict[str, str]:
-    """站名 (去掉语言后缀) → 指纹; 同站多个语言节点合并成一个视图."""
-    return {v.site: view_fingerprint(v) for v in build_views((k.split(":", 1)[0], m) for k, m in items)}
+def site_dims(items: Iterable[tuple[str, MediaMetadata | None]]) -> dict[str, dict[str, Any]]:
+    """站名 (去掉语言后缀) → 比对维度; 同站多个语言节点合并成一个视图."""
+    return {v.site: view_dims(v) for v in build_views((k.split(":", 1)[0], m) for k, m in items)}
 
 
 def witness_view(meta: MediaMetadata) -> SiteView | None:
@@ -838,6 +935,70 @@ def _plan_witness(
     )
 
 
+@dataclass
+class DurationScreen:
+    """文件时长对一批站的初筛 (``duration_screen``)."""
+
+    relations: dict[str, DurationRelation] = field(default_factory=dict)
+    matched: set[str] = field(default_factory=set)
+    """片长与文件吻合的站."""
+    excluded: dict[str, SiteExclusion] = field(default_factory=dict)
+    """差很远、且与吻合组判为不同片的站 (只在没有旧 NFO 视图时排除; 有旧 NFO 时由旧 NFO 的判定处置)."""
+    demoted: dict[str, SiteExclusion] = field(default_factory=dict)
+    """差很远、但与吻合组判为同一部或比不出的站: 同作品、不同商品."""
+
+
+def duration_screen(
+    views: Sequence[SiteView], witness: FileWitness | None, *, exclude: bool | None = None
+) -> DurationScreen:
+    """每个站先过文件时长 (有没有旧 NFO 都做; 按站判, 不按站点组判).
+
+    - 吻合组 = 片长吻合的站, 加上旧 NFO 视图 (它的片长就是文件时长, 不与文件矛盾时算组员). **没有吻合组就一律不动**
+      (文件本身可能是截断 / 特典版, 不能因为谁都对不上就把谁排掉; 「片长不符」待审照常出).
+    - 差很远的站与吻合组里每个**站点组**比 ``compare_views``: 至少一组判为不同片、没有组判为同一部 => 排除
+      (``exclude`` 为假时只记不排: 有旧 NFO 时排除交给旧 NFO 的判定); 有组判为同一部、没有组判为不同片 => 降级 (同作品、不同商品);
+      比不出 => 降级并记存疑. 差一点的站不动 (STARS-414: 片长字段不取它).
+    - 不对称原则: 时长**对不上**并且别的维度冲突才足以排除; 时长**对得上**只解除怀疑, 不跳过站间核对.
+    """
+    out = DurationScreen()
+    fd = witness.file_duration if witness is not None else None
+    if fd is None:
+        return out
+    out.relations = {v.site: duration_relation(fd, v.runtime) for v in views}
+    out.matched = {site for site, rel in out.relations.items() if rel is DurationRelation.MATCH}
+    members = [v for v in views if v.site in out.matched]
+    nfo = witness.view if witness is not None else None
+    if nfo is not None and fd.matches(nfo.runtime) is not False:
+        members.append(nfo)
+    if not members:
+        return out
+    do_exclude = (nfo is None) if exclude is None else exclude
+    for v in views:
+        if out.relations[v.site] is not DurationRelation.FAR:
+            continue
+        pairs = [(m, compare_views(m, v)) for m in members if m.site != v.site]
+        groups_diff = {site_group(m.site) for m, p in pairs if p.relation is Relation.DIFFERENT}
+        groups_same = {site_group(m.site) for m, p in pairs if p.relation is Relation.SAME}
+        if groups_diff and not groups_same:
+            if do_exclude:
+                cand = _build(
+                    v,
+                    members,
+                    pairs,
+                    [(m, p) for m, p in pairs if p.relation is Relation.DIFFERENT],
+                    needs_review=False,
+                )
+                cand.basis = "file_duration"
+                out.excluded[v.site] = cand
+            continue
+        if groups_diff:
+            continue  # 吻合组内部意见不一: 不动
+        cand = _build(v, members, pairs, [], needs_review=not groups_same)
+        cand.basis = "file_duration"
+        out.demoted[v.site] = cand
+    return out
+
+
 def exclude_by_witness(
     view: SiteView,
     witness: FileWitness,
@@ -872,10 +1033,15 @@ def witness_excludes_new_sites(
 
 
 def judge_sites(
-    views: Sequence[SiteView], first_site: str | None = None, witness: FileWitness | None = None
+    views: Sequence[SiteView],
+    first_site: str | None = None,
+    witness: FileWitness | None = None,
+    proven: Collection[str] = (),
 ) -> Judgement:
     """站级身份核对; ``witness`` (用户文件的证据) 先于站与站之间的核对:
 
+    - 文件时长先行 (``duration_screen``): 与文件吻合的站算已确认 (``proven``, 权威站可当已确认锚); 没有旧 NFO 视图时,
+      差很远且与吻合组判为不同片的站直接排除 (``DURATION``, 不进待审); 差很远但同作品的站降级 (``Judgement.demoted``).
     - 没有对立站 / 旧 NFO 失信: 照 ``_judge_plain`` (站与站之间), 记录里带着判定.
     - 用户文件胜出 (``USER`` / ``FILE`` / ``VOTE``): 对立站确定排除 (权威站也不例外), 主群是与它同片的站; 与主群比不出结论的站
       再按站与站之间的口径核对.
@@ -883,9 +1049,38 @@ def judge_sites(
     """
     if not views:
         return Judgement(main=(), excluded={})
+    screen = duration_screen(views, witness)
+    released = released_sites(views, witness) if witness is not None else set()
+    proven_all = {*proven, *screen.matched, *released}
+    judgement = _judge_with_witness(views, first_site, witness, proven_all, screen)
+    judgement.duration = dict(screen.relations)
+    judgement.demoted = {site: ex for site, ex in screen.demoted.items() if site not in judgement.excluded}
+    if screen.excluded:
+        judgement.excluded = {**judgement.excluded, **screen.excluded}
+        if judgement.witness is None or judgement.witness.decision is WitnessDecision.NONE:
+            judgement.witness = WitnessReport(
+                WitnessDecision.DURATION,
+                WitnessStrength.FILE,
+                sorted(screen.matched),
+                sorted(screen.excluded),
+                f"文件时长与 {'、'.join(sorted(screen.matched))} 吻合, 与 {'、'.join(sorted(screen.excluded))} 差很远且判为不同片",
+            )
+    return judgement
+
+
+def _judge_with_witness(
+    views: Sequence[SiteView],
+    first_site: str | None,
+    witness: FileWitness | None,
+    proven: Collection[str],
+    screen: DurationScreen,
+) -> Judgement:
+    views = [v for v in views if v.site not in screen.excluded]
+    if not views:
+        return Judgement(main=(), excluded={})
     if witness is None or witness.view is None:
-        return _judge_plain(views, first_site)
-    plain = _judge_plain(views, first_site)
+        return _judge_plain(views, first_site, proven)
+    plain = _judge_plain(views, first_site, proven)
     plan = _plan_witness(views, witness, plain.excluded)
     report = plan.report
     if report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED):
@@ -907,7 +1102,7 @@ def judge_sites(
                 excluded[v.site] = cand
         return Judgement(main=tuple(v.site for v in main_views), excluded=excluded, witness=report)
     rest = [v for v in views if v.site not in opposing]
-    inner = _judge_plain(rest, first_site) if rest else Judgement(main=(), excluded={})
+    inner = _judge_plain(rest, first_site, proven) if rest else Judgement(main=(), excluded={})
     inner_main = [v for v in rest if v.site in inner.main]
     return Judgement(
         main=inner.main,

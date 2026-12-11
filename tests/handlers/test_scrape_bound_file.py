@@ -80,7 +80,9 @@ async def test_rescrape_by_number_updates_identity_review_of_bound_file(
     assert meta.id is not None
     await repo.update_media_file(media_id, metadata_id=meta.id)
 
-    await _handler(repo, resource_store, TIE_SITES).handle(_by_number())
+    # 平票, 且站点都没有片长 (文件时长分不出谁对): 只记站级存疑的待审.
+    sites = {site: data.model_copy(update={"runtime": None}) for site, data in TIE_SITES.items()}
+    await _handler(repo, resource_store, sites).handle(_by_number())
 
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING

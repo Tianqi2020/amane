@@ -19,7 +19,7 @@ from ..aggregate.identity import (
     compare_views,
     witness_view,
 )
-from ..aggregate.stale import current_sources, released_fingerprint
+from ..aggregate.stale import current_sources, released_dims
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.models import IdentityResolution, IdentityReviewStatus
@@ -99,13 +99,13 @@ def _overlay_manual(nfo: MediaMetadata, prior: Metadata, manual: Sequence[str]) 
     return nfo.model_copy(update=updates)
 
 
-def _released_sites(prior: Any) -> dict[str, str]:
-    """库里记着放行的站 (站名 → 放行时的内容指纹)."""
-    out: dict[str, str] = {}
+def _released_sites(prior: Any) -> dict[str, dict[str, Any]]:
+    """库里记着放行的站 (站名 → 放行时的比对维度)."""
+    out: dict[str, dict[str, Any]] = {}
     for key, snap in ((prior.raw or {}) if prior is not None else {}).items():
-        fp = released_fingerprint(snap)
-        if fp is not None:
-            out[key.split(":", 1)[0]] = fp
+        dims = released_dims(snap)
+        if dims is not None:
+            out[key.split(":", 1)[0]] = dims
     return out
 
 
@@ -160,15 +160,16 @@ async def build_file_witness(
         original_view = witness_view(nfo)
         nfo = _overlay_manual(nfo, prior, manual)
     view = witness_view(nfo) if nfo is not None else None
-    if view is None:
-        return None
     duration = FileDuration(copy_seconds, duration_percent, duration_minutes) if copy_seconds else None
+    released = _released_sites(prior)
+    if view is None and duration is None and not released:
+        return None  # 既没有可比的值、也没有文件时长、也没有放行记录: 没有证据
     return FileWitness(
         view=view,
         user=user,
         user_view=user_view,
         original_view=original_view,
-        released=_released_sites(prior),
+        released=released,
         user_note=note,
         file_duration=duration,
         nfo=nfo,
