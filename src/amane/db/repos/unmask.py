@@ -1,5 +1,4 @@
 import hashlib
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -12,6 +11,7 @@ from ...aggregate.unmask_tags import TagRestore
 from ...build_info import code_version
 from ...enums import MetadataField, UnmaskDecisionAction
 from ..models import Metadata, UnmaskDecision, UnmaskRecord
+from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -22,11 +22,9 @@ def record_code_version() -> str:
 
 
 def source_payload_sha256(snapshot: Mapping[str, object]) -> str:
-    """站点快照的哈希, 取法同第一层 ``raw_archive.payload_sha256``: 去掉 ``_`` 开头的标记 (``_stale`` / ``_identity`` 等)
-    再对规范 JSON (键排序、不转义非 ASCII、紧凑分隔) 算 sha256."""
-    payload = {key: value for key, value in snapshot.items() if not key.startswith("_")}
-    text = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
-    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+    """站点快照的哈希: 去掉 ``_`` 开头的标记 (``_stale`` / ``_identity`` 等, 只是旁注, 不算内容) 后用第一层
+    ``raw_archive.payload_sha256`` 算 (规范 JSON、同一编码口径). 快照没带标记时与归档行的 ``payload_sha256`` 相同."""
+    return payload_sha256({key: value for key, value in snapshot.items() if not key.startswith("_")})
 
 
 def current_unmask_decisions() -> SelectOfScalar[UnmaskDecision]:
