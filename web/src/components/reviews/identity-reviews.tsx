@@ -331,12 +331,30 @@ function ReviewRow({
             {item.difference_reasons.length === 1 &&
             item.difference_reasons[0] === "source_conflict"
               ? t("identity.sourceConflict")
-              : t(VERDICT_I18N_KEY[item.verdict])}
+              : item.difference_reasons.length === 1 &&
+                  item.difference_reasons[0] === "witness_conflict"
+                ? t("identity.witnessConflict")
+                : item.difference_reasons.length === 1 &&
+                    item.difference_reasons[0] === "witness_override"
+                  ? t("identity.witnessOverride")
+                  : t(VERDICT_I18N_KEY[item.verdict])}
           </Badge>
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("source_conflict") && (
               <Badge size="sm" variant="outline" color="orange">
                 {t("identity.sourceConflictTag")}
+              </Badge>
+            )}
+          {item.difference_reasons.length > 1 &&
+            item.difference_reasons.includes("witness_conflict") && (
+              <Badge size="sm" variant="outline" color="orange">
+                {t("identity.witnessConflictTag")}
+              </Badge>
+            )}
+          {item.difference_reasons.length > 1 &&
+            item.difference_reasons.includes("witness_override") && (
+              <Badge size="sm" variant="outline" color="orange">
+                {t("identity.witnessOverrideTag")}
               </Badge>
             )}
           {item.confidence != null && (

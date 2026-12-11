@@ -1,0 +1,207 @@
+"""用户文件的证据参与站级身份核对 (``FileWitness`` / 判定表 a–e 档), 纯函数部分."""
+
+import pytest
+
+from amane.aggregate.identity import (
+    FileWitness,
+    WitnessDecision,
+    WitnessStrength,
+    build_views,
+    judge_sites,
+    witness_view,
+)
+from amane.crawlers.models import MediaMetadata
+from tests.aggregate.moon_data import NUMBER, file_duration, lunatics, yonaka
+from tests.aggregate.test_identity import fns004, midv023
+
+
+def _views(results: dict[str, MediaMetadata]):
+    return build_views([(key.split(":")[0], meta) for key, meta in results.items()])
+
+
+def _witness(nfo: MediaMetadata | None = None, *, minutes: float | None = None, user: bool = False) -> FileWitness:
+    nfo = nfo or yonaka()
+    view = witness_view(nfo)
+    assert view is not None
+    return FileWitness(
+        view=view, user=user, file_duration=file_duration(minutes) if minutes else None, nfo=nfo, user_note="用户确认"
+    )
+
+
+MOON003 = {
+    "dmm": lunatics(),
+    "r18dev:jp": lunatics(),
+    "javlibrary": yonaka(),
+    "javbus": yonaka(),
+    "javdb": yonaka(),
+}
+
+
+class TestMoon003:
+    def test_without_witness_dmm_group_is_a_single_anchor_and_only_disputes(self) -> None:
+        """第 2 步之后: 没有用户文件证据时 dmm + r18dev 一组, 单锚保险生效 (不排除, 只记存疑)."""
+        judgement = judge_sites(_views(MOON003))
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javlibrary", "javbus", "javdb"}
+
+    def test_file_duration_confirms_nfo_and_excludes_the_dmm_group(self) -> None:
+        judgement = judge_sites(_views(MOON003), witness=_witness(minutes=147))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.main == ("javlibrary", "javbus", "javdb")
+        assert judgement.disputed == {} and judgement.held == {} and judgement.settled
+        assert judgement.witness is not None
+        assert judgement.witness.decision is WitnessDecision.FILE
+        assert judgement.witness.strength is WitnessStrength.FILE
+        assert not judgement.witness.needs_review
+        exclusion = judgement.excluded["dmm"]
+        assert exclusion.basis == "file_witness" and not exclusion.needs_review
+        assert exclusion.conflicts_with == ["file_witness"]
+        rows = {row["field"]: row for row in exclusion.differences}
+        assert rows["runtime"]["nfo"] == 147 and rows["runtime"]["online"] == 2317
+
+    def test_user_confirmation_alone_is_enough_without_file_duration(self) -> None:
+        judgement = judge_sites(_views(MOON003), witness=_witness(user=True))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.USER
+        assert judgement.witness.strength is WitnessStrength.USER
+
+    def test_cache_only_with_file_duration_excludes_both_and_main_is_empty(self) -> None:
+        """现在库里只剩 dmm / r18dev: 文件 147 分对 2317 分, 足以排除 (字段随后回退到旧 NFO)."""
+        views = _views({"dmm": lunatics(), "r18dev:jp": lunatics()})
+        judgement = judge_sites(views, witness=_witness(minutes=147))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.main == ()
+
+    def test_cache_only_with_user_confirmation(self) -> None:
+        views = _views({"dmm": lunatics(), "r18dev:jp": lunatics()})
+        judgement = judge_sites(views, witness=_witness(user=True))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+
+    def test_cache_only_with_only_the_old_nfo_is_undecided_and_held(self) -> None:
+        views = _views({"dmm": lunatics(), "r18dev:jp": lunatics()})
+        judgement = judge_sites(views, witness=_witness())
+        assert judgement.excluded == {} and judgement.disputed == {}
+        assert set(judgement.held) == {"dmm", "r18dev"}
+        assert not judgement.settled
+        assert judgement.witness is not None
+        assert judgement.witness.decision is WitnessDecision.HELD and judgement.witness.needs_review
+
+    def test_three_aggregator_groups_back_the_old_nfo_without_file_evidence_override_with_review(self) -> None:
+        judgement = judge_sites(_views(MOON003), witness=_witness())
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.witness is not None
+        assert judgement.witness.decision is WitnessDecision.VOTE and judgement.witness.needs_review
+        assert judgement.witness.strength is WitnessStrength.NFO
+
+
+class TestMoon001And004:
+    def test_moon001_dmm_mgstage_javlibrary_right_r18dev_javbus_wrong(self) -> None:
+        views = _views(
+            {
+                "dmm": yonaka(),
+                "r18dev:jp": lunatics(),
+                "mgstage": yonaka(),
+                "javlibrary": yonaka(),
+                "javbus": lunatics(),
+            }
+        )
+        # 站与站之间: dmm 与 r18dev 判为不同片, 整体只记存疑 (现状的 source_conflict 待审).
+        assert judge_sites(views).disputed
+        judgement = judge_sites(views, witness=_witness(minutes=147))
+        assert set(judgement.excluded) == {"r18dev", "javbus"}
+        assert judgement.main == ("dmm", "mgstage", "javlibrary")
+        assert judgement.disputed == {} and judgement.witness is not None
+        assert not judgement.witness.needs_review
+
+    def test_moon004_mgstage_javbus_javdb_right_dmm_r18dev_wrong(self) -> None:
+        views = _views(
+            {
+                "dmm": lunatics(),
+                "r18dev:jp": lunatics(),
+                "mgstage": yonaka(),
+                "javbus": yonaka(),
+                "javdb": yonaka(),
+            }
+        )
+        judgement = judge_sites(views, witness=_witness(minutes=147))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.main == ("mgstage", "javbus", "javdb")
+        assert judgement.disputed == {}
+
+
+class TestCounterExamples:
+    def test_old_nfo_of_another_film_all_sites_agree_and_file_fits_the_sites_is_not_overturned(self) -> None:
+        """旧 NFO 是另一部片, 所有站一致, 文件时长吻合站点: 旧 NFO 失信, 照现行规则, 站点都留着."""
+        views = _views({"dmm": lunatics(), "r18dev:jp": lunatics(), "javbus": lunatics(), "javdb": lunatics()})
+        judgement = judge_sites(views, witness=_witness(yonaka(), minutes=2317))
+        assert judgement.excluded == {} and judgement.held == {} and judgement.disputed == {}
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.DISCREDITED
+        assert set(judgement.main) == {"dmm", "r18dev", "javbus", "javdb"}
+
+    def test_wrong_old_nfo_with_only_one_group_backing_it_is_not_overturned(self) -> None:
+        """旧 NFO 错, 只有 javlibrary 一组附和: 对立方 (dmm 组 + official) 组数更多, 旧 NFO 失信, 锚照旧."""
+        results = midv023()
+        wrong_nfo = results["javbus"].model_copy(update={"number": "MIDV-023"})
+        views = _views(
+            {
+                "dmm": results["dmm"],
+                "r18dev:jp": results["r18dev:jp"],
+                "official": results["official"],
+                "javlibrary": results["javlibrary"],
+            }
+        )
+        witness = FileWitness(view=witness_view(wrong_nfo), nfo=wrong_nfo)
+        judgement = judge_sites(views, witness=witness)
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.DISCREDITED
+        # 与现行规则一致: 三个权威站定主群, javlibrary 被排除.
+        assert judgement.main == ("dmm", "r18dev", "official")
+        assert set(judgement.excluded) == {"javlibrary"}
+        assert judgement.held == {}
+
+    def test_wrong_old_nfo_two_groups_agree_and_file_duration_cannot_tell_overturns_but_keeps_review(self) -> None:
+        results = midv023()
+        wrong_nfo = results["javbus"].model_copy(update={"number": "MIDV-023"})
+        wrong = results["javbus"]
+        views = _views({"dmm": results["dmm"], "r18dev:jp": results["r18dev:jp"], "javbus": wrong, "javlibrary": wrong})
+        # javlibrary 与 javbus 日期不同 (2007 / 2010), 为凑两组附和, 把 javlibrary 改成与 javbus 同一部.
+        views = _views({"dmm": results["dmm"], "r18dev:jp": results["r18dev:jp"], "javbus": wrong, "javdb": wrong})
+        witness = FileWitness(view=witness_view(wrong_nfo), nfo=wrong_nfo)
+        judgement = judge_sites(views, witness=witness)
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.VOTE
+        assert judgement.witness.needs_review
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+
+    def test_fns004_only_actors_conflict_triggers_nothing(self) -> None:
+        """旧 NFO 演员写错 (蜜美杏), 标题 / 片长 / 日期都一致: 只有一维冲突, 判不成不同片, 证据什么都不触发."""
+        results = fns004()
+        wrong_nfo = MediaMetadata.model_validate({**results["dmm"].model_dump(), "actors": ["蜜美杏"]})
+        views = _views(results)
+        plain = judge_sites(views)
+        judgement = judge_sites(views, witness=FileWitness(view=witness_view(wrong_nfo), nfo=wrong_nfo))
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.NONE
+        assert judgement.main == plain.main and set(judgement.excluded) == set(plain.excluded) == {"javlibrary"}
+        assert judgement.held == {} and judgement.disputed == plain.disputed
+
+    def test_no_opposing_sites_changes_nothing(self) -> None:
+        views = _views({"dmm": yonaka(), "javbus": yonaka()})
+        judgement = judge_sites(views, witness=_witness(minutes=147))
+        assert judgement.excluded == {} and judgement.held == {}
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.NONE
+
+    def test_witness_without_comparable_values_is_ignored(self) -> None:
+        assert witness_view(MediaMetadata(number=NUMBER)) is None
+        judgement = judge_sites(_views(MOON003), witness=FileWitness(view=None))
+        assert judgement.witness is None
+
+    @pytest.mark.parametrize("minutes", [147, None])
+    def test_site_far_from_file_and_conflicting_elsewhere_is_not_this_file_even_with_wrong_nfo_runtime(
+        self, minutes: float | None
+    ) -> None:
+        """独立判据: 站点片长与文件相差很远、又在别的维度与旧 NFO 冲突 => 不是这份文件 (不依赖旧 NFO 的片长对不对)."""
+        nfo = yonaka(runtime=None)  # 旧 NFO 没写片长: 站与 NFO 只靠日期 / 演员判不出「不同片」之外的第三维
+        views = _views({"dmm": lunatics(runtime=2317, release="2021-12-10"), "javbus": yonaka(), "javdb": yonaka()})
+        judgement = judge_sites(views, witness=_witness(nfo, minutes=minutes))
+        assert "dmm" in judgement.excluded
+        assert judgement.witness is not None
+        # 有文件时长印证的不留待审; 没有时是旧 NFO 加两个独立站点组的多数, 留一条待审.
+        assert judgement.witness.needs_review is (minutes is None)
