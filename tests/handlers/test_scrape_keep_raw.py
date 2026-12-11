@@ -147,10 +147,10 @@ async def test_excluded_site_snapshot_is_dropped(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_cache_hit_keeps_internal_keys_and_refreshes_non_failure_stale(
+async def test_cache_hit_keeps_internal_keys_and_non_failure_stale_is_retried(
     repo: Repository, resource_store: ResourceStore
 ) -> None:
-    """H2: 缓存命中的快照整份保留 (含 _ 开头的内部键); 非失败类的旧数据标记 (没查) 缓存复用时只更新时间, 原因不变."""
+    """H2: 缓存命中的快照整份保留 (含 _ 开头的内部键); 非失败类标记 (没查 / 不在路由) 的站回到路由后先重试, 成功就清掉标记."""
     javdb, dmm = _Counting("javdb title"), _Counting("dmm title")
     handler = _handler(repo, resource_store, javdb=javdb, dmm=dmm)
     await _run(handler)
@@ -158,21 +158,92 @@ async def test_cache_hit_keeps_internal_keys_and_refreshes_non_failure_stale(
     assert meta is not None
     raw = {
         **meta.raw,
-        "javdb": {**meta.raw["javdb"], STALE_MARK: {"at": "2026-01-01T00:00:00+00:00", "reason": "not_fetched"}},
+        "javdb": {**meta.raw["javdb"], STALE_MARK: {"at": "2026-01-01T00:00:00+00:00", "reason": "not_in_route"}},
+        "dmm": {**meta.raw["dmm"], "_restored_from": {"backup": "x.bak"}},
     }
-    raw["dmm"] = {**raw["dmm"], "_restored_from": {"backup": "x.bak"}}
     await repo.upsert_metadata(number="MIDV-123", raw=raw)
 
     javdb.calls = dmm.calls = 0
-    result = await _run(handler, use_cache={CacheKind.metadata})
-    assert javdb.calls == 0 and dmm.calls == 0  # 都是缓存命中
+    javdb.title = "javdb back in route"
+    await _run(handler, use_cache={CacheKind.metadata})
     after = await repo.get_metadata_by_number("MIDV-123")
     assert after is not None
+    assert dmm.calls == 0  # 缓存命中
     assert after.raw["dmm"]["_restored_from"] == {"backup": "x.bak"}  # 内部键没被 model_dump 的副本冲掉
-    mark = after.raw["javdb"][STALE_MARK]
-    assert mark["reason"] == "not_fetched"
-    assert mark["at"] > "2026-01-01"
+    assert javdb.calls == 1  # 站点回到路由: 先重试一次
+    assert after.raw["javdb"]["title"] == "javdb back in route"
+    assert STALE_MARK not in after.raw["javdb"]
+
+
+async def _stale_javdb(repo: Repository, store: ResourceStore, mark: dict[str, Any]) -> tuple[ScrapeHandler, _Counting]:
+    javdb, dmm = _Counting("javdb title"), _Counting("dmm title")
+    handler = _handler(repo, store, javdb=javdb, dmm=dmm)
+    await _run(handler)
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    await repo.upsert_metadata(number="MIDV-123", raw={**meta.raw, "javdb": {**meta.raw["javdb"], STALE_MARK: mark}})
+    javdb.calls = 0
+    return handler, javdb
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failure_stale_cooldown_by_reason(repo: Repository, resource_store: ResourceStore) -> None:
+    """失败类旧快照按原因冷却: 冷却期内缓存模式复用、不请求, 只更新 at (tried_at 不变); 过了冷却或没有 tried_at 先重试."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    recent = (now - timedelta(minutes=30)).isoformat()
+    handler, javdb = await _stale_javdb(
+        repo, resource_store, {"at": recent, "tried_at": recent, "reason": "login_required"}
+    )
+    javdb.mode = FailureReason.LOGIN_REQUIRED
+    await _run(handler, use_cache={CacheKind.metadata})
+    assert javdb.calls == 0  # 登录墙冷却 24 小时
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    mark = meta.raw["javdb"][STALE_MARK]
+    assert mark["tried_at"] == recent
+    assert mark["at"] > recent
+
+    # 超时只冷却 1 小时: 30 分钟前试过仍在冷却, 2 小时前试过就要重试.
+    old = (now - timedelta(hours=2)).isoformat()
+    handler, javdb = await _stale_javdb(repo, resource_store, {"at": old, "tried_at": old, "reason": "timeout"})
+    javdb.mode = FailureReason.TIMEOUT
+    await _run(handler, use_cache={CacheKind.metadata})
+    assert javdb.calls == 1
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    mark = meta.raw["javdb"][STALE_MARK]
+    assert mark["tried_at"] > old  # 真的发出了请求才更新 tried_at
+
+    # 旧标记没有 tried_at: 视为冷却已过.
+    handler, javdb = await _stale_javdb(repo, resource_store, {"at": recent, "reason": "login_required"})
+    javdb.mode = FailureReason.LOGIN_REQUIRED
+    result = await _run(handler, use_cache={CacheKind.metadata})
+    assert javdb.calls == 1
+    assert "javdb" in result.stale_fallback_sites
     assert "javdb" in result.stale_sites
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pinned_stale_snapshot_never_falls_back_and_keeps_reason(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """P4: clue_mismatch / ambiguous 的旧快照重新请求又失败: 原因保留、失败另记 last_failure, 不作为回退快照进聚合."""
+    handler, javdb = await _stale_javdb(
+        repo, resource_store, {"at": "2026-01-01T00:00:00+00:00", "reason": "clue_mismatch"}
+    )
+    javdb.mode = FailureReason.TIMEOUT
+    result = await _run(handler, use_cache={CacheKind.metadata})
+    assert javdb.calls == 1
+    assert "javdb" not in result.stale_fallback_sites
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    mark = meta.raw["javdb"][STALE_MARK]
+    assert mark["reason"] == "clue_mismatch"
+    assert mark["last_failure"]["reason"] == "timeout"
+    assert "javdb" not in meta.scores  # 没进聚合
+    assert meta.title == "dmm title"
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -303,7 +374,20 @@ async def test_cache_mode_retries_failure_stale_snapshot(repo: Repository, resou
     assert first is not None
     at1 = first.raw["javdb"][STALE_MARK]["at"]
 
+    # 刚失败过: 冷却期内缓存模式照常复用旧快照、不请求; 把 tried_at 拨到两天前才重试.
     javdb.calls = 0
+    await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})
+    assert javdb.calls == 0
+    await repo.upsert_metadata(
+        number="MIDV-123",
+        raw={
+            **first.raw,
+            "javdb": {
+                **first.raw["javdb"],
+                STALE_MARK: {**first.raw["javdb"][STALE_MARK], "tried_at": "2026-01-01T00:00:00+00:00"},
+            },
+        },
+    )
     result = await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})
     second = await repo.get_metadata_by_number("MIDV-123")
     assert second is not None
@@ -315,6 +399,16 @@ async def test_cache_mode_retries_failure_stale_snapshot(repo: Repository, resou
     assert "javdb" in result.stale_sites
     assert "javdb" in second.scores  # 退回的旧快照进了聚合
 
+    await repo.upsert_metadata(
+        number="MIDV-123",
+        raw={
+            **second.raw,
+            "javdb": {
+                **second.raw["javdb"],
+                STALE_MARK: {**second.raw["javdb"][STALE_MARK], "tried_at": "2026-01-01T00:00:00+00:00"},
+            },
+        },
+    )
     javdb.mode = "ok"
     javdb.title = "javdb fresh"
     await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})

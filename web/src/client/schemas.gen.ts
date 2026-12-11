@@ -1055,6 +1055,13 @@ export const ActorScrapeResultSchema = {
             type: 'array',
             title: 'Stale Sites'
         },
+        stale_fallback_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Stale Fallback Sites'
+        },
         image_count: {
             type: 'integer',
             title: 'Image Count'
@@ -17042,6 +17049,13 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Stale Sites'
+        },
+        stale_fallback_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Stale Fallback Sites'
         },
         outcomes: {
             items: {
