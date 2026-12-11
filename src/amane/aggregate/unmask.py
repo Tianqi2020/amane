@@ -352,6 +352,11 @@ def has_mask(text: str) -> bool:
     return bool(mask_runs(_compact(text).text))
 
 
+def is_plain_fill(fill: str) -> bool:
+    """人工填的字能不能用: 不空、不含打码字与空白."""
+    return bool(fill) and not any(ch in MASK_CHARS or ch.isspace() for ch in unicodedata.normalize("NFKC", fill))
+
+
 def has_word_mask(text: str) -> bool:
     """有盖住字的打码. 只由 × * 组成的段不算: 它们多半是分隔符 (「人妻×ギャル」), 译文里更分不清."""
     compact = _compact(text).text
@@ -621,7 +626,7 @@ def _manual(span: UnmaskSpan, decision: SpanDecision | None, width: int) -> Unma
             }
         )
     fill = decision.fill
-    if decision.action is not DecisionAction.FILL or fill is None or len(fill) != width or has_mask(fill):
+    if decision.action is not DecisionAction.FILL or fill is None or len(fill) != width or not is_plain_fill(fill):
         return span
     return span.model_copy(
         update={

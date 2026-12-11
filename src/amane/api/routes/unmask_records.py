@@ -6,7 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...aggregate.reconcile import base_site
-from ...aggregate.unmask import SourceGrade, UnmaskSpan, has_mask, original_sha256
+from ...aggregate.unmask import SourceGrade, UnmaskSpan, is_plain_fill, original_sha256
 from ...aggregate.unmask_tags import TagRestoreItem
 from ...db.models import UnmaskDecision, UnmaskRecord
 from ...db.repos import UnmaskDecisionInput, UnmaskRecordRow
@@ -154,7 +154,7 @@ async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo:
             raise HTTPException(status_code=422, detail="「这类不补」只用于标签")
         if decision.action is UnmaskDecisionAction.FILL:
             assert decision.fill is not None
-            if len(decision.fill) != targets[key] or has_mask(decision.fill):
+            if len(decision.fill) != targets[key] or not is_plain_fill(decision.fill):
                 raise HTTPException(status_code=422, detail="填的字要与打码字等长, 且不能含打码字")
         items.append(
             UnmaskDecisionInput(
