@@ -1018,6 +1018,17 @@ async def test_actor_stale_failure_snapshot_is_retried_in_cache_mode(repo: Repos
     assert result.result is not None
     assert "minnano" in result.result.stale_sites
 
+    # 刚试过: 失败原因的冷却期内缓存模式不再请求 (login_required 24 小时); 把 tried_at 拨到两天前才重试.
+    calls = len(minnano.calls)
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
+    assert len(minnano.calls) == calls
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    saved.raw = {
+        **saved.raw,
+        "minnano": {**saved.raw["minnano"], "_stale": {**saved.raw["minnano"]["_stale"], "tried_at": old_at}},
+    }
+    await repo.save_actor(saved)
     minnano._hits = {"Retry": ActorMetadata(name="Retry", overview="新")}
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
     assert result.success
