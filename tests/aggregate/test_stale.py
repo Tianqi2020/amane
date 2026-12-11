@@ -110,3 +110,24 @@ def test_merge_keeps_identity_mark_of_snapshot_not_refetched() -> None:
     # 本次重新取到: 整份被新快照取代, 标记随之消失.
     fresh = merge_raw_keep_stale({"javbus": marked}, {"javbus": {"title": "new"}}, StalePlan(at="t2"))
     assert fresh == {"javbus": {"title": "new"}}
+
+
+def test_released_identity_mark_is_a_record_not_a_filter() -> None:
+    from amane.aggregate.stale import (
+        IDENTITY_RELEASED,
+        is_identity_marked,
+        is_identity_released,
+        release_identity_marks,
+    )
+
+    held = {"title": "x", IDENTITY_MARK: identity_mark("held", "t")}
+    excluded = {"title": "y", IDENTITY_MARK: identity_mark("excluded", "t")}
+    out = release_identity_marks(
+        {"dmm": held, "r18dev:jp": {"title": "z"}, "javbus": excluded}, {"dmm", "r18dev", "javbus"}, "t2", "理由"
+    )
+    assert is_identity_released(out["dmm"]) and not is_identity_marked(out["dmm"])
+    assert out["dmm"][IDENTITY_MARK]["state"] == IDENTITY_RELEASED
+    assert is_identity_released(out["r18dev:jp"])
+    assert is_identity_marked(out["javbus"]) and not is_identity_released(out["javbus"])  # 被排除的不动
+    assert current_sources(out).keys() == {"dmm", "r18dev:jp"}
+    assert retry_decision(out["dmm"]) == "reuse"

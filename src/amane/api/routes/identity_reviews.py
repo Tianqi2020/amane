@@ -5,6 +5,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...aggregate.reconcile import DifferenceReason
 from ...db.models import IdentityResolution, IdentityReview, IdentityReviewKind, IdentityReviewStatus
 from ...db.repos import IdentityReviewRow
 from ...handlers.duration_review import enqueue_organize_for_files
@@ -87,6 +88,10 @@ async def resolve_identity_review(
     resolved = await repo.resolve_identity(review_id, IdentityResolution.CONFIRMED)
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
+    if str(DifferenceReason.WITNESS_CONFLICT) in (review.difference_reasons or []):
+        # 用户在「用户文件与一部分来源不是同一部」上确认视频就是网上那部: 扣着不用的站 (held) 改记 released, 之后刮削不再扣.
+        released = await repo.release_held_snapshots(review.metadata_id, reason="用户在身份待审上确认视频就是网上那部")
+        logger.info("held sources released by user", review_id=review_id, sites=released)
 
     task_ids: list[int] = []
     library = await repo.get_library(media.library_id)

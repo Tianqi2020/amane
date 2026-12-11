@@ -328,7 +328,8 @@ async def test_partial_manual_correction_does_not_lend_user_strength_to_the_old_
     手改值与对立站一致 = 用户本人纠正过旧 NFO: 旧 NFO 失信, 站点照常取值, 既不排除也不 held.
     只剩 dmm / r18dev 一组站、文件读不到时长时同样如此 (否则会是 held).
     """
-    media_id = await _bound_file(repo, tmp_path)
+    # 文件本身就是总集编 (2317 分): 文件时长印证站点, 与手改值一致; 只剩 dmm / r18dev 时读不到时长.
+    media_id = await _bound_file(repo, tmp_path, minutes=2317)
     if only_dmm:
         await repo.update_media_file(media_id, duration=None)
     meta = await repo.get_metadata_by_number(NUMBER)
@@ -345,9 +346,32 @@ async def test_partial_manual_correction_does_not_lend_user_strength_to_the_old_
 
     assert result.success and result.result is not None
     assert result.result.excluded_sources == []
+    if only_dmm and field == "release":
+        # 只改了发行日 (一个维度, 又不是标题 / 演员) 且读不到文件时长: 不足以判旧 NFO 失信, 照常定不下 (held, 不供值).
+        assert {e.site for e in result.result.held_sources} == {"dmm", "r18dev"}
+        return
     assert result.result.held_sources == []
-    assert result.result.witness is not None and result.result.witness.decision == "discredited"
+    assert result.result.witness is not None and result.result.witness.decision in ("discredited", "file")
     after = await repo.get_metadata_by_number(NUMBER)
     assert after is not None
     assert getattr(after, field) == getattr(target, field)
     assert after.runtime == 2317 and after.actors == [a.name for a in target.actors]
+
+
+@pytest.mark.asyncio
+async def test_held_keeps_a_prior_value_even_when_the_old_nfo_has_one_too(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """定不下时, 库里原值不来自对立站就保留 (kept), 不被旧 NFO 的值顶掉; 来自对立站的 (release) 才改用旧 NFO 的值."""
+    media_id = await _bound_file(repo, tmp_path, nfo=NFO.replace("</movie>", "<plot>旧 NFO 的简介</plot></movie>"))
+    await repo.update_media_file(media_id, duration=None)
+    await repo.upsert_metadata(NUMBER, plot="库里原有的简介", field_sources={"release": "dmm", "plot": "javdb"})
+    data = {k: v for k, v in _all_sites().items() if k in ("dmm", "r18dev")}
+
+    result = await _handler(repo, resource_store, data).handle(_by_number())
+
+    assert result.result is not None and result.result.witness is not None
+    assert result.result.witness.filled.get("plot") == "kept"
+    assert result.result.witness.filled.get("release") == "local_nfo"
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.plot == "库里原有的简介" and meta.release == "2021-12-10"

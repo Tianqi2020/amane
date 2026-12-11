@@ -63,6 +63,7 @@ from .identity import (
     WitnessReport,
     build_views,
     compare_views,
+    decision_basis,
     exclude_by_witness,
     exclusions_by_key,
     judge_new_sites,
@@ -2133,14 +2134,15 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
         for view in build_views((c.node.site, c.data) for c in state.rescue_candidates)
     ]
     # 用户文件的证据胜出时它也是参照 (对立站已被排除, 兜底结果不能又是对立那部).
-    witness = (
-        [state.witness.view]
+    # 参照取该判定所依据的视图: USER 档只用手改的字段 (``user_view``), 不把旧 NFO 里用户没碰过的字段也当参照.
+    basis = (
+        decision_basis(state.witness, state.witness_report.decision)
         if state.witness is not None
-        and state.witness.view is not None
         and state.witness_report is not None
         and state.witness_report.decision in OVERRIDE_DECISIONS
-        else []
+        else None
     )
+    witness = [basis] if basis is not None else []
     return [*(views or resolved_view(state.result)), *witness, *extra, *earlier]
 
 

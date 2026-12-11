@@ -13,7 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
-from ...aggregate.stale import StalePlan, merge_raw_keep_stale, stale_sites
+from ...aggregate.stale import IDENTITY_MARK, StalePlan, merge_raw_keep_stale, release_identity_marks, stale_sites
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
@@ -810,6 +810,31 @@ class MetadataRepoMixin(RepositoryMixinBase):
             session.add(meta)
             await session.commit()
             return added
+
+    async def release_held_snapshots(self, metadata_id: int, *, reason: str, at: str | None = None) -> list[str]:
+        """条目 ``raw`` 里身份未定 (``_identity.state == held``) 的快照改记 ``released``: 站点数据照常当证据用, 下次刮削不再 held.
+
+        用户在 witness_conflict 待审上确认「是网上那部」时调用; 只写 ``raw`` 一列 (同 ``mark_raw_stale``). 返回被改的快照键.
+        """
+        stamp = at or _utcnow().isoformat()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            meta = await session.get(Metadata, metadata_id)
+            if meta is None or not meta.raw:
+                return []
+            held = {
+                key
+                for key, snap in meta.raw.items()
+                if isinstance(snap, dict)
+                and isinstance(snap.get(IDENTITY_MARK), dict)
+                and snap[IDENTITY_MARK].get("state") == "held"
+            }
+            if not held:
+                return []
+            meta.raw = release_identity_marks(meta.raw, {k.split(":", 1)[0] for k in held}, stamp, reason)
+            session.add(meta)
+            await session.commit()
+            return sorted(held)
 
     async def mark_raw_stale(self, number: str, *, variant: str = "", plan: StalePlan) -> list[str]:
         """条目存在时, 给 ``raw`` 里没有新快照的站标 ``_stale`` (刮削全部失败、提前返回的路径用); 只写 ``raw`` 一列.

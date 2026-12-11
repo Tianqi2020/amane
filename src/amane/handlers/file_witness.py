@@ -19,7 +19,7 @@ from ..aggregate.identity import (
     compare_views,
     witness_view,
 )
-from ..aggregate.stale import current_sources
+from ..aggregate.stale import current_sources, is_identity_released
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
@@ -146,15 +146,26 @@ async def build_file_witness(
             and sources.get(str(MetadataField.ACTORS)) == NFO_SOURCE
         ):
             user, note = True, "用户对判为「不是同一部」的身份待审点过确认, 确认时标题与演员取自旧 NFO"
+    original_view = None
     if nfo is None and prior is not None:
         nfo = _locked_values(prior, locked)
     elif nfo is not None and prior is not None and manual:
+        original_view = witness_view(nfo)
         nfo = _overlay_manual(nfo, prior, manual)
     view = witness_view(nfo) if nfo is not None else None
     if view is None:
         return None
     duration = FileDuration(copy_seconds, duration_percent, duration_minutes) if copy_seconds else None
-    return FileWitness(view=view, user=user, user_view=user_view, user_note=note, file_duration=duration, nfo=nfo)
+    return FileWitness(
+        view=view,
+        user=user,
+        user_view=user_view,
+        original_view=original_view,
+        released=prior is not None and any(is_identity_released(snap) for snap in (prior.raw or {}).values()),
+        user_note=note,
+        file_duration=duration,
+        nfo=nfo,
+    )
 
 
 def _value(source: Any, attr: str) -> Any:
@@ -166,9 +177,9 @@ async def apply_witness_fallback(
 ) -> dict[str, str]:
     """用户文件的证据胜出 (对立站已排除) 或定不下 (对立站 held) 后, 没有站可取值的字段怎么办; 返回 字段 → ``local_nfo`` / ``kept``.
 
-    - 取旧 NFO 的值 (来源记 ``local_nfo``): 与 ``_fallback_local_nfo`` 同口径; 旧 NFO 导入已经定过值的字段不会走到这里.
-    - 定不下时旧 NFO 也没有值的字段: 库里原值来自对立站 (另一部片) 的不留, 否则保留原值, 不清空 (免得 Emby 丢信息).
-    - 证据胜出时旧 NFO 也没有值的字段留空 (原值若是对立站给的就该清掉).
+    - 定不下 (held) 时: 库里原值不来自对立站就保留 (``kept``, 不清空); 原值来自对立站才改用旧 NFO 的值 (来源记 ``local_nfo``, 与 ``_fallback_local_nfo`` 同口径); 旧 NFO 也没有则留空.
+    - 证据胜出时: 没有站可取的字段取旧 NFO 的值, 旧 NFO 也没有的留空 (原值若是对立站给的就该清掉).
+    旧 NFO 导入已经定过值的字段不会走到这里.
     """
     report = result.witness
     if witness is None or report is None:
@@ -184,6 +195,18 @@ async def apply_witness_fallback(
     for field_name, attrs in _FILL_ATTRS.items():
         if _value(meta, attrs[0]):
             continue
+        if held and prior is not None and _value(prior, attrs[0]):
+            # 定不下: 库里原值不来自对立站就保留 (不清空, 也不用旧 NFO 顶掉); 来自对立站的才往下改用旧 NFO 的值.
+            origin = str(prior.field_sources.get(field_name) or "").split(":", 1)[0]
+            if origin not in opposing:
+                for attr in attrs:
+                    value = _value(prior, attr)
+                    setattr(meta, attr, [FilmActor(name=n) for n in value] if attr == "actors" else value)
+                filled[field_name] = KEPT
+                if origin:
+                    result.field_sources[field_name] = origin
+                    meta.field_sources[field_name] = origin
+                continue
         nfo_value = _value(witness.nfo, attrs[0]) if witness.nfo is not None else None
         if nfo_value:
             for attr in attrs:
@@ -191,17 +214,4 @@ async def apply_witness_fallback(
             filled[field_name] = NFO_SOURCE
             result.field_sources[field_name] = NFO_SOURCE
             meta.field_sources[field_name] = NFO_SOURCE
-            continue
-        if not held or prior is None:
-            continue
-        origin = str(prior.field_sources.get(field_name) or "").split(":", 1)[0]
-        if origin in opposing or not _value(prior, attrs[0]):
-            continue
-        for attr in attrs:
-            value = _value(prior, attr)
-            setattr(meta, attr, [FilmActor(name=n) for n in value] if attr == "actors" else value)
-        filled[field_name] = KEPT
-        if origin:
-            result.field_sources[field_name] = origin
-            meta.field_sources[field_name] = origin
     return filled

@@ -124,9 +124,37 @@ def is_stale(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and STALE_MARK in snapshot
 
 
+IDENTITY_RELEASED = "released"
+"""``_identity.state`` 的取值之一: 身份未定 (held) 的站后来被判为同一部 (大模型确认, 或用户在待审上确认): 站点数据照常当证据用,
+标记只留作记录 (``build_file_witness`` 据此不再把它们 held)."""
+
+
 def is_identity_marked(snapshot: object) -> bool:
-    """快照带 ``_identity`` 标记 (被站级身份核对排除, 或身份未定而不供值)."""
-    return isinstance(snapshot, Mapping) and IDENTITY_MARK in snapshot
+    """快照带有效的 ``_identity`` 标记 (被站级身份核对排除, 或身份未定而不供值). ``released`` 的只是记录, 不算."""
+    if not isinstance(snapshot, Mapping) or IDENTITY_MARK not in snapshot:
+        return False
+    mark = snapshot[IDENTITY_MARK]
+    return not (isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED)
+
+
+def is_identity_released(snapshot: object) -> bool:
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED
+
+
+def release_identity_marks(raw: Mapping[str, Any], sites: Collection[str], at: str, reason: str) -> dict[str, Any]:
+    """``raw`` 里 ``sites`` (站名, 不含语言后缀) 的快照 (带 held 标记或没标记的) 改记 ``released``; 返回新的 ``raw`` (不改原对象)."""
+    out: dict[str, Any] = {}
+    for key, snap in raw.items():
+        if (
+            isinstance(snap, Mapping)
+            and key.split(":", 1)[0] in sites
+            and not (isinstance(snap.get(IDENTITY_MARK), Mapping) and snap[IDENTITY_MARK].get("state") == "excluded")
+        ):
+            out[key] = {**snap, IDENTITY_MARK: identity_mark(IDENTITY_RELEASED, at, {"reason": reason})}
+        else:
+            out[key] = snap
+    return out
 
 
 def identity_mark(state: str, at: str, details: Mapping[str, Any] | None = None) -> dict[str, Any]:

@@ -126,7 +126,10 @@ def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
     # 带 _stale 的旧快照 (本次没取到、沿用的) 不算「来源」: 见 aggregate/stale.py::current_sources.
     live = and_(
         func.json_extract(snapshots.c.value, "$._stale").is_(None),
-        func.json_extract(snapshots.c.value, "$._identity").is_(None),
+        or_(
+            func.json_extract(snapshots.c.value, "$._identity").is_(None),
+            func.json_extract(snapshots.c.value, "$._identity.state") == "released",
+        ),
     )
     has_snapshot = exists(select(1).select_from(snapshots).where(live))
     return and_(has_snapshot, not_(exists(select(1).select_from(snapshots).where(live, any_key))))

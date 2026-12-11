@@ -98,3 +98,42 @@ async def test_same_reuses_queued_organize(client: AsyncClient, repo: Repository
     assert resp.status_code == 200, resp.text
     assert resp.json()["organize_task_ids"] == [queued.id]
     assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirming_a_witness_conflict_releases_the_held_snapshots(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """用户在「用户文件与一部分来源不是同一部」上确认视频就是网上那部: 被扣着的站 (held) 改记 released, 之后刮削不再扣."""
+    meta = await repo.upsert_metadata(
+        NUMBER,
+        title="标题",
+        raw={
+            "dmm": {"title": "网上", "_identity": {"state": "held", "at": "t"}},
+            "javbus": {"title": "排除", "_identity": {"state": "excluded", "at": "t"}},
+            "local_nfo": {"title": "旧"},
+        },
+    )
+    library = await repo.create_library(name="lib", path="/lib", auto_organize=False)
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(library.id, path=f"/lib/{NUMBER}.mp4", metadata_id=meta.id, number=NUMBER)
+    assert media.id is not None
+    review = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.NO,
+        confidence=None,
+        reason="用户文件与一部分网上来源不是同一部",
+        file_duration=None,
+        difference_reasons=["witness_conflict"],
+        differences=[],
+    )
+    assert review.id is not None
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "same"})
+
+    assert resp.status_code == 200, resp.text
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert after.raw["dmm"]["_identity"]["state"] == "released"
+    assert after.raw["javbus"]["_identity"]["state"] == "excluded"  # 被排除的不动
