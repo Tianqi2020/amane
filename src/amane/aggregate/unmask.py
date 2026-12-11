@@ -40,6 +40,7 @@ from ..utils.language import has_kana, looks_chinese_not_japanese
 from .models import AggregatedMetadata
 from .reconcile import base_site
 from .rescue import is_rescue_snapshot
+from .stale import is_identity_marked
 
 MASK_CHARS = frozenset("●○〇◯×*■□◎")
 # 多半是分隔符或品牌名的一部分 (「人妻×ギャル」「kawaii*」): 只认落在词中间的.
@@ -720,7 +721,12 @@ def field_sources_text(
     """``raw`` 快照里可以拿来对照的同字段文本: 去掉旧 NFO、本值自己的来源与兜底来源 (第三段的结果不当打码对照的证据)."""
     out: dict[str, str] = {}
     for key, snapshot in raw.items():
-        if key == own or base_site(key) in _NOT_A_SOURCE or is_rescue_snapshot(key, snapshot):
+        if (
+            key == own
+            or base_site(key) in _NOT_A_SOURCE
+            or is_rescue_snapshot(key, snapshot)
+            or is_identity_marked(snapshot)  # 被排除 / 身份未定的站可能是另一部片, 不当打码对照的证据
+        ):
             continue
         value = snapshot.get(str(field))
         if isinstance(value, str) and value:

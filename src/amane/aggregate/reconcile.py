@@ -344,6 +344,11 @@ class DifferenceReason(StrEnum):
     两者靠理由里有没有「已改用…」那一行区分 (``handlers.legacy_nfo.NARROWED_NOTE_PREFIX``)."""
     SOURCE_CONFLICT = "source_conflict"
     """网上来源之间认成了不同的片, 站级身份核对没有足够把握排除 (平票 / 权威来源之间冲突 / 会排掉路由第一站)."""
+    WITNESS_CONFLICT = "witness_conflict"
+    """用户文件 (旧 NFO / 锁定值 / 文件时长) 与一部分网上来源不是同一部片, 又定不下哪边对: 对立站没有排除, 但它们的值不进任何字段.
+    这类待审挡住整理, 直到人工确认."""
+    WITNESS_OVERRIDE = "witness_override"
+    """用户文件的证据 (旧 NFO 加至少两个独立站点组) 推翻了站级核对的锚, 但没有文件时长印证: 排除了对立站, 留待人工确认."""
 
 
 @dataclass(frozen=True)

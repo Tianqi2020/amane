@@ -4195,7 +4195,7 @@
           "identity-reviews"
         ],
         "summary": "Resolve Identity Review",
-        "description": "确认视频就是这部片 (或确认片长不符可以接受): 记为已确认; 所在的库开了自动整理时补排整理.\n\n旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排. 排出的整理任务仍过整理处理器里的门卡: 同一个文件另一种审核还待确认就照样被拦.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409.",
+        "description": "处理一条身份待审; 三个动作各管各的 (放行整理都一样: 库开了自动整理时补排整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
         "operationId": "resolve_identity_review",
         "parameters": [
           {
@@ -7193,6 +7193,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/genres/learned": {
+      "get": {
+        "tags": [
+          "genres"
+        ],
+        "summary": "List Learned Genres",
+        "description": "学到的 JavLibrary 类别: 来自作品页、类别页未列出, 内置表没有; 标签收敛已把它们当类别, 供以后并入内置表.",
+        "operationId": "list_learned_genres",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearnedGenreListResponse"
                 }
               }
             }
@@ -15334,6 +15356,17 @@
               }
             ],
             "title": "Reason"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
           }
         },
         "type": "object",
@@ -17279,6 +17312,105 @@
             "type": "integer",
             "title": "Split",
             "default": 0
+          },
+          "hit_table": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Table"
+          },
+          "hit_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Seed"
+          },
+          "hit_manual": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Manual"
+          },
+          "hit_llm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Llm"
+          },
+          "hit_learned": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Learned"
+          },
+          "new_llm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Llm"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          },
+          "plain": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plain"
+          },
+          "miss_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Miss Rate"
           }
         },
         "type": "object",
@@ -18938,7 +19070,10 @@
       "IdentityAction": {
         "type": "string",
         "enum": [
-          "same"
+          "same",
+          "nfo",
+          "online",
+          "undo"
         ],
         "title": "IdentityAction"
       },
@@ -19012,6 +19147,8 @@
         "type": "string",
         "enum": [
           "confirmed",
+          "nfo",
+          "online",
           "recheck_passed"
         ],
         "title": "IdentityResolution"
@@ -19755,6 +19892,68 @@
           "message"
         ],
         "title": "LastAction"
+      },
+      "LearnedGenreItem": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GenreKind"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "description": "来源站点, 目前只有 javlibrary"
+          },
+          "first_number": {
+            "type": "string",
+            "title": "First Number",
+            "description": "首次见到它的影片番号"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "kind",
+          "source",
+          "first_number",
+          "created_at"
+        ],
+        "title": "LearnedGenreItem",
+        "description": "从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读."
+      },
+      "LearnedGenreListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LearnedGenreItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "LearnedGenreListResponse"
       },
       "LegacyCleanupConfig": {
         "properties": {
@@ -24031,6 +24230,7 @@
               }
             ],
             "title": "Proxy",
+            "x-rebind-confirm": true,
             "x-secret": "url",
             "x-secret-bound-to": "/network.browser.solver_url"
           },
@@ -26313,11 +26513,15 @@
           },
           "db_name": {
             "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             "title": "Db Name",
             "default": "r18dev"
           },
           "read_user": {
             "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             "title": "Read User",
             "default": "r18dev_readonly",
             "x-apply": "next_import"
@@ -28024,6 +28228,23 @@
             },
             "type": "array",
             "title": "Disputed Sources"
+          },
+          "held_sources": {
+            "items": {
+              "$ref": "#/components/schemas/ExcludedSource"
+            },
+            "type": "array",
+            "title": "Held Sources"
+          },
+          "witness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WitnessOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "field_disagreements": {
             "items": {
@@ -30092,6 +30313,7 @@
             ],
             "title": "Proxy",
             "description": "该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
+            "x-rebind-confirm": true,
             "x-secret": "url",
             "x-secret-bound-to": "/network.browser.solver_url"
           },
@@ -30122,7 +30344,9 @@
             "title": "Cookie",
             "x-secret-bound-to": [
               "base_url",
-              "/network.browser.solver_url"
+              "/network.browser.solver_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
             ]
           },
           "cookie_expires": {
@@ -30144,7 +30368,11 @@
             ],
             "title": "Api Token",
             "x-secret": true,
-            "x-secret-bound-to": "base_url",
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ],
             "x-visible-keys": [
               "theporndb"
             ]
@@ -34035,6 +34263,64 @@
         ],
         "title": "WatermarkKind",
         "description": "整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p."
+      },
+      "WitnessOutcome": {
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "none",
+              "discredited",
+              "user",
+              "file",
+              "vote",
+              "held"
+            ],
+            "title": "Decision"
+          },
+          "strength": {
+            "type": "string",
+            "enum": [
+              "user",
+              "file",
+              "nfo"
+            ],
+            "title": "Strength"
+          },
+          "supporting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supporting"
+          },
+          "opposing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Opposing"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "filled": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Filled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "decision",
+          "strength"
+        ],
+        "title": "WitnessOutcome",
+        "description": "用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."
       },
       "WorkerConfig": {
         "properties": {

@@ -4550,6 +4550,17 @@ export const ExcludedSourceSchema = {
                 }
             ],
             title: 'Reason'
+        },
+        basis: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Basis'
         }
     },
     type: 'object',
@@ -6547,6 +6558,105 @@ export const GenreCanonicalizeResultSchema = {
             type: 'integer',
             title: 'Split',
             default: 0
+        },
+        hit_table: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Table'
+        },
+        hit_seed: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Seed'
+        },
+        hit_manual: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Manual'
+        },
+        hit_llm: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Llm'
+        },
+        hit_learned: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Learned'
+        },
+        new_llm: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Llm'
+        },
+        pending: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Pending'
+        },
+        plain: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Plain'
+        },
+        miss_rate: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Miss Rate'
         }
     },
     type: 'object',
@@ -8221,7 +8331,10 @@ export const HotSettingsSchema = {
 export const IdentityActionSchema = {
     type: 'string',
     enum: [
-        'same'
+        'same',
+        'nfo',
+        'online',
+        'undo'
     ],
     title: 'IdentityAction'
 } as const;
@@ -8297,6 +8410,8 @@ export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
         'confirmed',
+        'nfo',
+        'online',
         'recheck_passed'
     ],
     title: 'IdentityResolution'
@@ -9060,6 +9175,70 @@ export const LastActionSchema = {
         'message'
     ],
     title: 'LastAction'
+} as const;
+
+export const LearnedGenreItemSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        kind: {
+            $ref: '#/components/schemas/GenreKind'
+        },
+        source: {
+            type: 'string',
+            title: 'Source',
+            description: '来源站点, 目前只有 javlibrary'
+        },
+        first_number: {
+            type: 'string',
+            title: 'First Number',
+            description: '首次见到它的影片番号'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'code',
+        'name',
+        'kind',
+        'source',
+        'first_number',
+        'created_at'
+    ],
+    title: 'LearnedGenreItem',
+    description: '从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读.'
+} as const;
+
+export const LearnedGenreListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/LearnedGenreItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'LearnedGenreListResponse'
 } as const;
 
 export const LegacyCleanupConfigSchema = {
@@ -13415,6 +13594,7 @@ export const NetworkConfigSchema = {
                 }
             ],
             title: 'Proxy',
+            'x-rebind-confirm': true,
             'x-secret': 'url',
             'x-secret-bound-to': '/network.browser.solver_url'
         },
@@ -15756,11 +15936,15 @@ export const R18ConfigSchema = {
         },
         db_name: {
             type: 'string',
+            maxLength: 63,
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
             title: 'Db Name',
             default: 'r18dev'
         },
         read_user: {
             type: 'string',
+            maxLength: 63,
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
             title: 'Read User',
             default: 'r18dev_readonly',
             'x-apply': 'next_import'
@@ -17507,6 +17691,23 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Disputed Sources'
+        },
+        held_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Held Sources'
+        },
+        witness: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/WitnessOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         field_disagreements: {
             items: {
@@ -19620,6 +19821,7 @@ export const SiteConfigSchema = {
             ],
             title: 'Proxy',
             description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理',
+            'x-rebind-confirm': true,
             'x-secret': 'url',
             'x-secret-bound-to': '/network.browser.solver_url'
         },
@@ -19650,7 +19852,9 @@ export const SiteConfigSchema = {
             title: 'Cookie',
             'x-secret-bound-to': [
                 'base_url',
-                '/network.browser.solver_url'
+                '/network.browser.solver_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
             ]
         },
         cookie_expires: {
@@ -19672,7 +19876,11 @@ export const SiteConfigSchema = {
             ],
             title: 'Api Token',
             'x-secret': true,
-            'x-secret-bound-to': 'base_url',
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
+            ],
             'x-visible-keys': [
                 'theporndb'
             ]
@@ -23668,6 +23876,65 @@ export const WatermarkKindSchema = {
     ],
     title: 'WatermarkKind',
     description: '整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.'
+} as const;
+
+export const WitnessOutcomeSchema = {
+    properties: {
+        decision: {
+            type: 'string',
+            enum: [
+                'none',
+                'discredited',
+                'user',
+                'file',
+                'vote',
+                'held'
+            ],
+            title: 'Decision'
+        },
+        strength: {
+            type: 'string',
+            enum: [
+                'user',
+                'file',
+                'nfo'
+            ],
+            title: 'Strength'
+        },
+        supporting: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Supporting'
+        },
+        opposing: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Opposing'
+        },
+        note: {
+            type: 'string',
+            title: 'Note',
+            default: ''
+        },
+        filled: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Filled'
+        }
+    },
+    type: 'object',
+    required: [
+        'decision',
+        'strength'
+    ],
+    title: 'WitnessOutcome',
+    description: '用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``).'
 } as const;
 
 export const WorkerConfigSchema = {

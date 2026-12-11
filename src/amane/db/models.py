@@ -977,6 +977,26 @@ class GenreMapping(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class LearnedGenre(SQLModel, table=True):
+    """从 JavLibrary 作品页学到的类别: 类别页 (genres.php) 没列出、内置类别表里也没有的「隐藏类别」.
+
+    标签收敛把它当类别表的扩展 (认得名字、显示名取 ``name``), 之后以此为据并入内置表.
+    """
+
+    __tablename__ = "learned_genres"  # type: ignore[assignment]
+
+    code: str = Field(primary_key=True)
+    """JavLibrary 的类别代码 (``vl_genre.php?g=`` 的值)."""
+    name: str = Field(nullable=False)
+    """作品页上当时那种语言页给出的名字 (默认简中)."""
+    kind: str = Field(default="content", sa_column_kwargs={"server_default": "content"})
+    """``content`` 或 ``attr`` (名字命中属性写法时)."""
+    source: str = Field(default="javlibrary", sa_column_kwargs={"server_default": "javlibrary"})
+    first_number: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """首次见到它的影片番号."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class GenreNameOverride(SQLModel, table=True):
     """用户在界面改的类别中文显示名, 覆盖内置值; 删行即恢复默认."""
 
@@ -1304,7 +1324,11 @@ class IdentityReviewKind(StrEnum):
 
 class IdentityResolution(StrEnum):
     CONFIRMED = "confirmed"
-    """人工确认是同一部片."""
+    """人工放行整理 (「只放行整理」): 不改变身份判定, 只让这个文件不再被这条待审拦着."""
+    NFO = "nfo"
+    """人工确认视频就是旧 NFO 那部 (用户本人的判断): 下次刮削按用户强度排除与旧 NFO 对立的站."""
+    ONLINE = "online"
+    """人工确认视频就是网上那部: 扣着 / 被排除的站放行当支持方 (按站记指纹), 旧 NFO 在这几站上不作判据."""
     RECHECKED = "recheck_passed"
     """重新刮削后判定是同一部 (或已无明显差别)."""
 

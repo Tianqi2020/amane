@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _f
+from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from structlog.contextvars import bind_contextvars
@@ -53,15 +54,23 @@ from .disagreement import find_field_disagreements
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
+    OVERRIDE_DECISIONS,
+    FileWitness,
     Relation,
     SiteExclusion,
     SiteView,
+    WitnessDecision,
+    WitnessReport,
     build_views,
     compare_views,
+    decision_basis,
+    exclude_by_witness,
     exclusions_by_key,
     judge_new_sites,
     judge_sites,
     protected_first_site,
+    witness_excludes_new_sites,
+    witness_relation,
 )
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 from .rescue import (
@@ -90,7 +99,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
-from .stale import retry_decision
+from .stale import IDENTITY_MARK, identity_mark, retry_decision
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -264,6 +273,7 @@ async def aggregate(
     suppressed_costars: Collection[str] = (),
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
+    witness: FileWitness | None = None,
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -287,6 +297,7 @@ async def aggregate(
         suppressed_costars=suppressed_costars,
         approved_costars=approved_costars,
         check_costar_identity=check_costar_identity,
+        witness=witness,
     )
 
     if not state.fetched:
@@ -311,9 +322,23 @@ async def aggregate(
         )
 
     # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
-    # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里.
+    # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里. 快照本身不再丢掉: 打 ``_identity`` 标记放进 identity_raw,
+    # 由调用方随 raw 一起落库保留 (``current_sources`` 跳过它, 见 aggregate/stale.py).
     raw: dict[str, dict] = {
         k: v.model_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
+    }
+    stamp = datetime.now(UTC).isoformat()
+    # held 的站快照留在 raw 里 (它是否同片还没定, 旧 NFO 比对要看到它), 但打 ``_identity`` 标记: 落库后不当证据、缓存模式重新请求.
+    for key, exclusion in state.held.items():
+        if key in raw:
+            raw[key][IDENTITY_MARK] = identity_mark("held", stamp, _mark_details(exclusion))
+    identity_raw: dict[str, dict] = {
+        k: {
+            **v.model_dump(),
+            IDENTITY_MARK: identity_mark("excluded", stamp, _mark_details(state.excluded[k])),
+        }
+        for k, v in state.fetched.items()
+        if v is not None and k in state.excluded
     }
     # 本次实际请求过的兜底来源: 快照打标记, 下游 (证据过滤 / 旧 NFO 比对 / 审核重试) 据此判断, 不靠静态站名清单.
     for key in state.rescue_requested:
@@ -334,11 +359,18 @@ async def aggregate(
         failed_sites=list(state.failed),
         sites_queried=state.sites_queried,
         raw=raw,
+        identity_raw=identity_raw,
         log="\n".join(warnings),
         warnings=warnings,
         primary_actors=state.primary_actors,
         actor_sources=state.actor_sources,
         excluded_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.excluded)],
+        held_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.held)],
+        witness=(
+            state.witness_report.to_dict()
+            if state.witness_report is not None and state.witness_report.decision is not WitnessDecision.NONE
+            else None
+        ),
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
@@ -353,6 +385,16 @@ async def aggregate(
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
         costars=list(state.costars),
     )
+
+
+def _mark_details(exclusion: SiteExclusion) -> dict[str, Any]:
+    """``_identity`` 标记里留的摘要: 谁排的、与谁冲突、哪几维 (差异行的原值不重复存, 快照本身就是原值)."""
+    return {
+        "site": exclusion.site,
+        "conflicts_with": list(exclusion.conflicts_with),
+        "dimensions": list(exclusion.dimensions),
+        "main_sites": list(exclusion.main_sites),
+    }
 
 
 def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName]) -> FieldPriority:
@@ -440,10 +482,18 @@ class ExecutionState:
     """第一段里路由顺序第一个有结果的站."""
     identity_frozen: bool = False
     """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
+    judged: bool = False
+    """用户文件的证据已在第一段做过处置 (胜出或 held): 之后的新站先与它比, 权威站不撤销它定下的排除."""
     deferred: dict[str, SiteExclusion] = _f(default_factory=dict)
     """第一段推迟确定排除的站 (单权威锚 + 聚合站扎堆, 已记成存疑): 第二段权威站与锚同一片时改成确定排除."""
     disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
+    witness: FileWitness | None = None
+    """用户文件的证据 (旧 NFO / 锁定值 / 文件时长 / 用户确认), 由调用方从库里构建; 没有时站级核对只看站与站."""
+    witness_report: WitnessReport | None = None
+    """第一段核对时用户文件证据的判定; 第二段新站按它处置 (胜出 => 对立的新站排除; 定不下 => 对立的新站 held)."""
+    held: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """用户文件证据定不下时与它判为不同片的节点: 不排除 (快照与 raw 照留), 但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
     stale_fallback: set[SourceKey] = _f(default_factory=set)
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
@@ -482,8 +532,15 @@ class ExecutionState:
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
-        """取值用的结果视图: 被排除的节点记成空结果 (键仍在, 不会中断字段链)."""
-        return {key: (None if key in self.excluded else data) for key, data in self.fetched.items()}
+        """取值用的结果视图: 被排除与 held 的节点记成空结果 (键仍在, 不会中断字段链)."""
+        return {key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()}
+
+    @property
+    def witness_decided(self) -> bool:
+        """用户文件的证据已经对第一段做过处置 (胜出或 held): 第二段新站按它处置, 第二段权威站不撤销已定的排除."""
+        return self.witness_report is not None and (
+            self.witness_report.decision in OVERRIDE_DECISIONS or self.witness_report.decision is WitnessDecision.HELD
+        )
 
     def __post_init__(self):
         if not self.result.number:
@@ -505,6 +562,7 @@ async def execute_graph(
     suppressed_costars: Collection[str] = (),
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
+    witness: FileWitness | None = None,
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -513,6 +571,7 @@ async def execute_graph(
         costar_supplement=costar_supplement,
         suppressed_costars=tuple(suppressed_costars),
         approved_costars=tuple(approved_costars),
+        witness=witness,
     )
     deferred = {str(site) for site in deferred_sites}
     field_total = len(SCALAR_FIELDS)
@@ -602,6 +661,12 @@ async def execute_graph(
             fields=[item["field"] for item in state.disagreements],
         )
     return state
+
+
+SKIPPED_IDENTITY_COOLING_DETAIL = (
+    "站点跳过 (_identity+冷却): 上次判为另一部片或身份未定, 且仍在失败冷却期内, 本次不请求也不复用旧快照"
+)
+"""``retry_decision`` 返回 ``skip`` 时任务摘要里这个站的说明 (结果记 ``failed``、不带失败原因, 不算「确定没有」)."""
 
 
 #: 通用站的这两种失败是「站点确实没有这部」的确定答复; 网络 / 过盾 / 年龄验证 / 限流等是「没问成」, 不能据此断定前缀表漏了.
@@ -756,12 +821,79 @@ def _prefix_routed(crawler: object) -> bool:
 def _check_identity(
     graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
 ) -> bool:
-    """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
+    """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比.
+
+    有用户文件的证据 (``state.witness``) 时它先于站与站之间的核对 (``judge_sites``): 证据胜出的, 对立站排除 (权威站也不例外),
+    之后第二段的权威站不再撤销已定的排除; 定不下的, 对立站 held. 第二段新站先与证据比: 判为不同片的按第一段的处置排除 / held.
+    """
     views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
     if not views:
         return False
+    keys = [(node.site, node.cache_key) for node in phase_nodes]
+    forced: dict[str, SiteExclusion] = {}
+    held: dict[str, SiteExclusion] = {}
+    if state.judged and state.witness is not None and state.witness_report is not None:
+        # 第二段 / 兜底放行的新站: 与用户文件证据判为不同片的, 按第一段的处置办 (胜出 => 排除, 定不下 => held).
+        rest: list[SiteView] = []
+        decision = state.witness_report.decision
+        for view in views:
+            if witness_relation(state.witness, view, decision) is Relation.DIFFERENT:
+                (held if decision is WitnessDecision.HELD else forced)[view.site] = exclude_by_witness(
+                    view, state.witness, state.main_sites, decision
+                )
+            else:
+                rest.append(view)
+        views = rest
+    elif state.witness is not None and state.main_sites:
+        # 第一段没有对立站 (证据没出过手): 第二段新站里用户本人的判断 / 文件时长足以排除的, 照排.
+        forced = witness_excludes_new_sites(views, state.witness, state.main_sites)
+        views = [v for v in views if v.site not in forced]
+    found: dict[str, SiteExclusion] = {}
+    disputed: dict[str, SiteExclusion] = {}
+    reopened = False
+    if views:
+        reopened, found, disputed = _judge_phase(graph, state, views, phase_nodes, crawlers)
+    found = {**found, **forced}
+    state.excluded.update(exclusions_by_key(found, keys))
+    state.disputed.update(disputed)
+    state.held.update(exclusions_by_key(held, keys))
+    for exclusion in found.values():
+        current().warning(
+            "source excluded by identity check",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+            basis=exclusion.basis or None,
+        )
+    for exclusion in disputed.values():
+        current().warning(
+            "source identity disputed, nothing excluded",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+        )
+    for exclusion in held.values():
+        current().warning(
+            "source held by file witness",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+        )
+    return reopened
+
+
+def _judge_phase(
+    graph: FetchGraph,
+    state: ExecutionState,
+    views: Sequence[SiteView],
+    phase_nodes: Sequence[FetchNode],
+    crawlers: Mapping[str, CrawlerLike],
+) -> tuple[bool, dict[str, SiteExclusion], dict[str, SiteExclusion]]:
+    """站与站之间 (加上第一段的用户文件证据) 的核对一段; 返回 (是否撤销了已有排除, 确定排除, 存疑)."""
     if state.identity_frozen:
-        return _resolve_deferred(graph, state, views, phase_nodes)
+        return _resolve_deferred(graph, state, views, phase_nodes), {}, {}
     if state.main_sites:
         by_site = {
             v.site: v
@@ -772,37 +904,24 @@ def _check_identity(
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
         found, disputed = judge_new_sites(views, main_views, state.first_site)
     else:
-        judgement = judge_sites(views, protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site))))
+        first = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
+        judgement = judge_sites(views, first, None if state.judged else state.witness)
         state.main_sites = judgement.main
         state.identity_frozen = not judgement.settled
-        state.first_site = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
+        state.first_site = first
         state.deferred = dict(judgement.deferred)
+        state.witness_report = judgement.witness
+        state.judged = state.witness_decided
+        state.held.update(exclusions_by_key(judgement.held, [(n.site, n.cache_key) for n in phase_nodes]))
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
-    reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed)
+    # 用户文件的证据已经胜出时例外: 排除是证据定的, 不是锚定的, 第二段的权威站不撤销它.
+    overridden = state.witness_report is not None and state.witness_report.decision in OVERRIDE_DECISIONS
+    reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed) and not overridden
     if reopened:
         _reopen_exclusions(state)
         found = {}
-    keys = [(node.site, node.cache_key) for node in phase_nodes]
-    state.excluded.update(exclusions_by_key(found, keys))
-    state.disputed.update(disputed)
-    for exclusion in found.values():
-        current().warning(
-            "source excluded by identity check",
-            site=exclusion.site,
-            number=state.number,
-            dimensions=exclusion.dimensions,
-            conflicts_with=exclusion.conflicts_with,
-        )
-    for exclusion in disputed.values():
-        current().warning(
-            "source identity disputed, nothing excluded",
-            site=exclusion.site,
-            number=state.number,
-            dimensions=exclusion.dimensions,
-            conflicts_with=exclusion.conflicts_with,
-        )
-    return reopened
+    return reopened, found, disputed
 
 
 def _reopen_exclusions(state: ExecutionState) -> None:
@@ -833,6 +952,10 @@ def _resolve_deferred(
     }
     anchors = [by_site[s] for s in state.main_sites if s in by_site and s in AUTHORITATIVE_SITES]
     relations = [compare_views(a, v).relation for a in anchors for v in new_auth]
+    # 与锚同站点组的新权威站 (r18dev 对 dmm) 是同一份数据, 判同一片不算独立印证.
+    independent = [
+        compare_views(a, v).relation for a in anchors for v in new_auth if site_group(a.site) != site_group(v.site)
+    ]
     if Relation.DIFFERENT in relations:
         _, disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site)
         state.disputed.update(disputed)
@@ -848,7 +971,7 @@ def _resolve_deferred(
         reopened = bool(state.excluded)
         _reopen_exclusions(state)
         return reopened
-    if Relation.SAME not in relations:
+    if Relation.SAME not in independent:
         return False
     nodes = [(node.site, node.cache_key) for node in graph.nodes]
     state.excluded.update(exclusions_by_key(state.deferred, nodes))
@@ -1484,6 +1607,15 @@ async def _fetch_one(
     retry_first = False
     if cached:
         decision = retry_decision(cached)
+        if decision == "skip":
+            # 上次判为另一部片 / 身份未定 (_identity), 又在失败冷却期内: 不请求也不复用; 任务摘要里记一笔, 说明这个站本次没数据的原因.
+            current().info("site skipped: identity-marked snapshot in failure cooldown", site=site, lang=lang)
+            current().record_site_outcome(
+                site=node.cache_key,
+                outcome=SiteOutcomeKind.FAILED,
+                detail=SKIPPED_IDENTITY_COOLING_DETAIL,
+            )
+            return node, None
         if decision == "refetch":
             cached = None
         elif decision == "retry":
@@ -2001,7 +2133,17 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
         dataclasses.replace(view, actors=frozenset(), male_actors=frozenset())
         for view in build_views((c.node.site, c.data) for c in state.rescue_candidates)
     ]
-    return [*(views or resolved_view(state.result)), *extra, *earlier]
+    # 用户文件的证据胜出时它也是参照 (对立站已被排除, 兜底结果不能又是对立那部).
+    # 参照取该判定所依据的视图: USER 档只用手改的字段 (``user_view``), 不把旧 NFO 里用户没碰过的字段也当参照.
+    basis = (
+        decision_basis(state.witness, state.witness_report.decision)
+        if state.witness is not None
+        and state.witness_report is not None
+        and state.witness_report.decision in OVERRIDE_DECISIONS
+        else None
+    )
+    witness = [basis] if basis is not None else []
+    return [*(views or resolved_view(state.result)), *witness, *extra, *earlier]
 
 
 async def _adopt_rescue(
