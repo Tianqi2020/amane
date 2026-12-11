@@ -662,6 +662,12 @@ async def execute_graph(
     return state
 
 
+SKIPPED_IDENTITY_COOLING_DETAIL = (
+    "站点跳过 (_identity+冷却): 上次判为另一部片或身份未定, 且仍在失败冷却期内, 本次不请求也不复用旧快照"
+)
+"""``retry_decision`` 返回 ``skip`` 时任务摘要里这个站的说明 (结果记 ``failed``、不带失败原因, 不算「确定没有」)."""
+
+
 #: 通用站的这两种失败是「站点确实没有这部」的确定答复; 网络 / 过盾 / 年龄验证 / 限流等是「没问成」, 不能据此断定前缀表漏了.
 _DEFINITE_MISS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
 
@@ -828,10 +834,11 @@ def _check_identity(
     if state.judged and state.witness is not None and state.witness_report is not None:
         # 第二段 / 兜底放行的新站: 与用户文件证据判为不同片的, 按第一段的处置办 (胜出 => 排除, 定不下 => held).
         rest: list[SiteView] = []
+        decision = state.witness_report.decision
         for view in views:
-            if witness_relation(state.witness, view) is Relation.DIFFERENT:
-                (held if state.witness_report.decision is WitnessDecision.HELD else forced)[view.site] = (
-                    exclude_by_witness(view, state.witness, state.main_sites)
+            if witness_relation(state.witness, view, decision) is Relation.DIFFERENT:
+                (held if decision is WitnessDecision.HELD else forced)[view.site] = exclude_by_witness(
+                    view, state.witness, state.main_sites, decision
                 )
             else:
                 rest.append(view)
@@ -1600,6 +1607,13 @@ async def _fetch_one(
     if cached:
         decision = retry_decision(cached)
         if decision == "skip":
+            # 上次判为另一部片 / 身份未定 (_identity), 又在失败冷却期内: 不请求也不复用; 任务摘要里记一笔, 说明这个站本次没数据的原因.
+            current().info("site skipped: identity-marked snapshot in failure cooldown", site=site, lang=lang)
+            current().record_site_outcome(
+                site=node.cache_key,
+                outcome=SiteOutcomeKind.FAILED,
+                detail=SKIPPED_IDENTITY_COOLING_DETAIL,
+            )
             return node, None
         if decision == "refetch":
             cached = None
