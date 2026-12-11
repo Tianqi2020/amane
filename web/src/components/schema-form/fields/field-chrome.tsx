@@ -1,9 +1,11 @@
 import { Group, Input, Stack, Text } from "@mantine/core";
 import type * as React from "react";
+import { useContext } from "react";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import type { FieldVariant } from "../schema";
 import { ApplyNote } from "./apply-note";
 import classes from "./field-chrome.module.css";
+import { FieldServerErrorContext } from "./server-errors";
 
 /**
  * Layout direction of the label/description relative to the control.
@@ -47,8 +49,10 @@ export function FieldChrome({
   label,
   description,
   children,
-  error,
+  error: validationError,
 }: FieldChromeProps) {
+  const serverError = useContext(FieldServerErrorContext);
+  const error = validationError ?? serverError;
   const narrow = useNarrowViewport();
 
   if (variant === "bare") {

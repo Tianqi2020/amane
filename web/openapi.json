@@ -12990,6 +12990,12 @@
             "title": "Running",
             "description": "就是现在占着服务端口的那个进程",
             "default": false
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "description": "文件名确实是 ollama; 否则只是占着端口的某个程序, 无法确认是翻译服务, 不会被自动填写",
+            "default": false
           }
         },
         "type": "object",

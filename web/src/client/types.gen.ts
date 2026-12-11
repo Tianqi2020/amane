@@ -1229,6 +1229,12 @@ export type Candidate = {
      * 就是现在占着服务端口的那个进程
      */
     running?: boolean;
+    /**
+     * Confirmed
+     *
+     * 文件名确实是 ollama; 否则只是占着端口的某个程序, 无法确认是翻译服务, 不会被自动填写
+     */
+    confirmed?: boolean;
 };
 
 /**

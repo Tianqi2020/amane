@@ -40,10 +40,13 @@ def test_listening_process_comes_first_then_path_then_install_dir(tmp_path: Path
 
 
 def test_install_dirs_come_from_environment_not_a_fixed_user(tmp_path: Path) -> None:
-    home = tmp_path / "someone"
-    exe = touch(home / "DevTools" / "ollama" / "ollama.exe")
-    assert run(environ={"USERPROFILE": str(home)}).best == exe
-    assert run(environ={"USERPROFILE": str(tmp_path / "other")}).best is None
+    local = tmp_path / "someone" / "AppData"
+    exe = touch(local / "Programs" / "Ollama" / "ollama.exe")
+    assert run(environ={"LOCALAPPDATA": str(local)}).best == exe
+    assert run(environ={"LOCALAPPDATA": str(tmp_path / "other")}).best is None
+    # 用户个人的目录结构不在探测范围内
+    touch(tmp_path / "home" / "DevTools" / "ollama" / "ollama.exe")
+    assert run(environ={"USERPROFILE": str(tmp_path / "home")}).best is None
 
 
 def test_missing_files_and_duplicates_are_skipped(tmp_path: Path) -> None:
@@ -73,10 +76,22 @@ def test_models_hint_when_not_found_and_unreadable_process_is_ignored() -> None:
     assert MODELS_HINT in result.notes
 
 
-def test_unknown_service_uses_only_listening_process(tmp_path: Path) -> None:
+def test_non_ollama_listener_is_listed_but_never_auto_fillable(tmp_path: Path) -> None:
     exe = touch(tmp_path / "vllm.exe")
     other = touch(tmp_path / "bin" / "ollama.exe")
     result = run(port=8000, which=lambda _n: other, listener=lambda _p: 9, exe_of=lambda _p: exe)
-    assert [c.path for c in result.candidates] == [exe] and result.kind is None
-    assert run(port=8000).candidates == []
-    assert run(port=None).candidates == []
+    assert [(c.path, c.confirmed) for c in result.candidates] == [(exe, False)] and result.kind is None
+    assert result.best is None
+    assert run(port=8000).candidates == [] and run(port=None).candidates == []
+
+
+def test_ollama_port_held_by_other_program_is_not_confirmed(tmp_path: Path) -> None:
+    exe = touch(tmp_path / "nginx.exe")
+    result = run(port=11434, listener=lambda _p: 9, exe_of=lambda _p: exe)
+    assert result.candidates[0].running and not result.candidates[0].confirmed
+    assert result.best is None
+    real = touch(tmp_path / "bin" / "ollama.exe")
+    again = run(
+        port=11434, which=lambda n: real if n == "ollama" else None, listener=lambda _p: 9, exe_of=lambda _p: exe
+    )
+    assert again.best == real  # 确认的候选排在无关进程之后也照样被选中

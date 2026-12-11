@@ -37,6 +37,9 @@ class Candidate(BaseModel):
     path: str
     source: DetectSource
     running: bool = Field(default=False, description="就是现在占着服务端口的那个进程")
+    confirmed: bool = Field(
+        default=False, description="文件名确实是 ollama; 否则只是占着端口的某个程序, 无法确认是翻译服务, 不会被自动填写"
+    )
 
 
 class DetectResult(BaseModel):
@@ -47,7 +50,8 @@ class DetectResult(BaseModel):
 
     @property
     def best(self) -> str | None:
-        return self.candidates[0].path if self.candidates else None
+        """可以自动填写的路径: 只认文件名确实是 ollama 的候选, 占着端口的无关程序不算."""
+        return next((c.path for c in self.candidates if c.confirmed), None)
 
 
 def _install_dirs(environ: Mapping[str, str]) -> list[Path]:
@@ -62,8 +66,6 @@ def _install_dirs(environ: Mapping[str, str]) -> list[Path]:
             out.append(Path(base) / "Ollama")
     home = environ.get("USERPROFILE") or environ.get("HOME")
     if home:
-        out.append(Path(home) / "DevTools" / "ollama")
-        out.append(Path(home) / "ollama")
         out.append(Path(home) / ".local" / "bin")
     out += [
         Path("/usr/local/bin"),
@@ -125,7 +127,9 @@ def detect_local_service(
         if not p.is_file():
             return
         seen.add(key)
-        result.candidates.append(Candidate(path=str(p), source=source, running=running))
+        result.candidates.append(
+            Candidate(path=str(p), source=source, running=running, confirmed=p.stem.lower() == "ollama")
+        )
 
     pid: int | None = None
     exe: str | None = None

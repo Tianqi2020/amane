@@ -1,5 +1,6 @@
 import { Alert, Box, Code, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
+import { useContext } from "react";
 import { devLog } from "@/lib/dev-logger";
 import { useSchemaI18n } from "../hooks";
 import type { FieldVariant, JSONSchemaObject, SchemaFormInstance } from "../schema";
@@ -16,6 +17,7 @@ import {
   isText,
 } from "../schema";
 import { ApplyTimingContext } from "./apply-note";
+import { FieldServerErrorContext, ServerErrorsContext } from "./server-errors";
 import { BoolField } from "./bool-field";
 import { DictField } from "./dict-field";
 import { EnumArrayField } from "./enum-array-field";
@@ -68,9 +70,12 @@ function siblingName(name: string, field: string): string {
  */
 export function FieldRouter(props: FieldRouterProps) {
   const { name, schema, form } = props;
+  const serverErrors = useContext(ServerErrorsContext);
   const body = (
     <ApplyTimingContext.Provider value={schema["x-apply"]}>
-      <FieldRouterBody {...props} />
+      <FieldServerErrorContext.Provider value={serverErrors[name]}>
+        <FieldRouterBody {...props} />
+      </FieldServerErrorContext.Provider>
     </ApplyTimingContext.Provider>
   );
   const when = schema["x-visible-when"];

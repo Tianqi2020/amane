@@ -2147,7 +2147,8 @@
         "listening_process": "正在运行的进程",
         "path": "PATH 里找到",
         "install_dir": "常见安装位置"
-      }
+      },
+      "unconfirmed": "无法确认是翻译服务"
     }
   },
   "discardMovieNfo": {

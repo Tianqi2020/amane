@@ -105,6 +105,14 @@ class TestTokenAuth:
         assert (await client.get("libraries")).status_code == 200
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_llm_service_detect_requires_token(self, token_client):
+        client, _ = token_client
+        assert (await client.get("llm/service/detect")).status_code == 401
+        assert (await client.get("llm/service/detect", headers={"Authorization": "Bearer wrong"})).status_code == 401
+        ok = await client.get("llm/service/detect", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert ok.status_code == 200
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_image_token_scope(self, token_client):
         client, app = token_client
         h = await _derived_hash(app)
