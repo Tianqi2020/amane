@@ -2171,7 +2171,8 @@
         "listening_process": "running process",
         "path": "found on PATH",
         "install_dir": "common install location"
-      }
+      },
+      "unconfirmed": "Cannot confirm this is a translation service"
     }
   },
   "discardMovieNfo": {
