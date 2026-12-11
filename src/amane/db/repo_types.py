@@ -1,4 +1,5 @@
 import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -296,6 +297,8 @@ class TagFilmRaw:
     tags: list[str]
     raw_tags: list[str]
     number: str = ""
+    genre_codes: list[tuple[str, str]] = field(default_factory=list)
+    """``raw.javlibrary.genre_codes``: 作品页的 (类别代码, 名字); 老数据没有这个字段时为空."""
 
 
 @dataclass(frozen=True)
@@ -766,3 +769,19 @@ class FacetBatchResult(NamedTuple):
     changed: int
     unchanged: int
     missing: int
+
+
+def parse_genre_codes(value: object) -> list[tuple[str, str]]:
+    """``raw.javlibrary.genre_codes`` (JSON 文本或已解析的列表) → ``[(代码, 名字)]``; 形状不对的项丢弃."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if not isinstance(value, list):
+        return []
+    return [
+        (item[0], item[1])
+        for item in value
+        if isinstance(item, list | tuple) and len(item) == 2 and all(isinstance(x, str) and x for x in item)
+    ]
