@@ -136,6 +136,16 @@ TIE_SITES = {"javdb": right(), "javbus": other()}
 THREE_SITES = {"dmm": right(), "javdb": right(), "javbus": other()}
 
 
+@pytest.fixture
+def no_file_witness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只测旧 NFO 导入自己的身份流程: 关掉用户文件证据 (它的判定另见 test_scrape_witness.py)."""
+
+    async def none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("amane.handlers.scrape.build_file_witness", none)
+
+
 @pytest.mark.asyncio
 async def test_tie_holds_identity_and_keeps_values(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
@@ -197,7 +207,7 @@ async def test_clear_majority_excludes_without_holding(
 
 @pytest.mark.asyncio
 async def test_legacy_nfo_without_finding_does_not_clear_source_conflict(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path, SMALL_NFO)
 
@@ -242,7 +252,7 @@ async def test_no_conclusion_clears_source_conflict_review(
 
 @pytest.mark.asyncio
 async def test_no_conclusion_with_legacy_nfo_clears_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path, SMALL_NFO)
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id, legacy=True))
