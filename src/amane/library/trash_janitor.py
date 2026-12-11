@@ -16,7 +16,7 @@ import structlog
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import TrashBatchKind, last_ledger_time, read_manifest, remove_batch, store_refusal, tree_size
+from .recycle import TrashBatchKind, is_reparse, last_ledger_time, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
@@ -70,7 +70,7 @@ def purge_expired(
         logger.warning("trash purge refused", trash=str(trash_dir), reason=refusal)
         return summary
     try:
-        children = [child for child in trash_dir.iterdir() if child.is_dir() and not child.is_symlink()]
+        children = [child for child in trash_dir.iterdir() if child.is_dir() and not is_reparse(child)]
     except OSError:
         return summary
     batches: list[tuple[datetime, Path]] = []
@@ -124,7 +124,7 @@ def purge_batches(library_root: Path, names: list[str], *, reason: str) -> Purge
         if not name or name in {".", ".."} or any(ch in name for ch in "/\\:") or read_manifest(batch_dir) is None:
             summary.failed.append(f"{name}: 不是回收站里的批次")
             continue
-        if batch_dir.is_symlink() or batch_dir.is_junction():
+        if is_reparse(batch_dir):
             summary.failed.append(f"{name}: 批次目录是链接")
             continue
         size = tree_size(batch_dir)
