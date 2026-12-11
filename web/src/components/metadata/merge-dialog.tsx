@@ -213,6 +213,8 @@ function inferScoreSource(metadata: MetadataResponse, entries: FieldEntry[]): st
 
 /** 快照里的内部键: 本次没取到、库里沿用的旧快照带它 (后端 `aggregate/stale.py`). */
 const STALE_KEY = "_stale";
+/** 站级身份核对留下的标记: 快照是另一部片 (被排除) 或身份未定的数据, 不能当来源选 (后端 `aggregate/stale.py`). */
+const IDENTITY_KEY = "_identity";
 
 interface FieldEntry {
   source: string;
@@ -251,7 +253,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
   } = useMemo(() => {
     const raw: Record<string, Record<string, unknown>> = {};
     for (const [site, data] of Object.entries(metadata.raw ?? {})) {
-      if (isRecord(data)) raw[site] = data;
+      if (isRecord(data) && !isRecord(data[IDENTITY_KEY])) raw[site] = data;
     }
     const byField: Record<string, FieldEntry[]> = {};
     // 带 `_stale` 的快照是本次没取到、沿用的旧数据: 来源名后标「旧数据」, 不会被默认选中.

@@ -12,6 +12,12 @@
 不能当作这部片现在的证据 (审核比对、完整性、分类 / 标签统计、评分人数、系列文件夹审核)、也不应让用户当现值去选.
 唯一的例外是缓存复用: 重刮复用库里快照时, 带 ``_stale`` 的快照照常可用 (理由: 它是最后一次真正取到的数据, 总好过没有; 复用后
 任务结果把它记为缓存命中, 库里的标记不被冲掉, 见 ``handlers/scrape.py``).
+
+站级身份核对排除 (``excluded_sources``) 的站不再删快照, 而是保留并打 ``_identity`` 标记 (``identity_mark``): 快照记的是
+「另一部片」的数据, 留着是为了事后能追溯 (谁排的、依据哪几维、当时的原值), 但它不是这部片的证据. ``current_sources`` 跳过它,
+缓存模式遇到它一律重新请求 (``retry_decision`` 返回 ``refetch``): 站点可能这次就给对了 (带上文件时长挑到实体版等).
+与数据三层第 0 期 (覆盖 / 删除前先归档, PR 124) 的关系: 本机制只是不再删除, 第 0 期合入后「覆盖旧快照前先归档」对它照常生效,
+不需要为排除站另开分支.
 """
 
 from __future__ import annotations
@@ -24,6 +30,9 @@ from typing import Any
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
 STALE_MARK = "_stale"
+IDENTITY_MARK = "_identity"
+"""站级身份核对留下的标记 ``{state: excluded | held, at, conflicts_with, dimensions, ...}``: 快照属于另一部片 (excluded) 或
+身份尚未判定、不供值 (held). 不是 ``MediaMetadata`` 字段, 反序列化时被忽略; 站点下次取到时整份快照被新的取代, 标记随之消失."""
 
 REASON_SKIPPED_BY_PREFIX = "skipped_by_prefix"
 REASON_NOT_IN_ROUTE = "not_in_route"
@@ -67,9 +76,17 @@ DEFAULT_COOLDOWN = _HOUR
 
 
 def retry_decision(snapshot: object, now: datetime | None = None) -> str:
-    """缓存模式下怎样对待库里的快照: ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
+    """缓存模式下怎样对待库里的快照: ``refetch`` 也适用于带 ``_identity`` 的快照 (另一部片 / 身份未定); ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
     ``retry`` (先重新请求一次, 请求不到才退回旧快照: 失败类冷却已过, 或没查 / 路由外这类非失败原因 — 站点现在回到路由里了) /
-    ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回)."""
+    ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回) / ``skip`` (带 ``_identity`` 又在失败冷却期内: 不请求、不复用, 当空)."""
+    if is_identity_marked(snapshot):
+        # 另一部片 / 身份未定的快照不当缓存: 重新请求. 但它同时带 _stale 且仍在失败冷却期内时, 站点刚请求失败过 —
+        # 不发请求, 也不复用这份可能属于另一部片的旧快照, 本次当空结果 (``skip``).
+        if isinstance(snapshot, Mapping) and is_stale(snapshot):
+            bare = {k: v for k, v in snapshot.items() if k != IDENTITY_MARK}
+            if retry_decision(bare, now) == "cooling":
+                return "skip"
+        return "refetch"
     reason = stale_reason(snapshot)
     if reason is None:
         return "reuse"
@@ -107,8 +124,101 @@ def is_stale(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and STALE_MARK in snapshot
 
 
+IDENTITY_RELEASED = "released"
+"""``_identity.state`` 的取值之一: 身份未定 (held) 的站后来被判为同一部 (大模型确认, 或用户在待审上确认): 站点数据照常当证据用,
+标记只留作记录 (``build_file_witness`` 据此不再把它们 held)."""
+
+
+def is_identity_marked(snapshot: object) -> bool:
+    """快照带有效的 ``_identity`` 标记 (被站级身份核对排除, 或身份未定而不供值). ``released`` 的只是记录, 不算."""
+    if not isinstance(snapshot, Mapping) or IDENTITY_MARK not in snapshot:
+        return False
+    mark = snapshot[IDENTITY_MARK]
+    return not (isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED)
+
+
+def is_identity_released(snapshot: object) -> bool:
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED
+
+
+def released_fingerprint(snapshot: object) -> str | None:
+    """``released`` 标记里记的内容指纹 (放行时这个站的四个比对维度归一后的哈希); 没有或不是 released 为 None."""
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    if isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED and isinstance(mark.get("fp"), str):
+        return mark["fp"]
+    return None
+
+
+def release_identity_marks(
+    raw: Mapping[str, Any], sites: Collection[str], at: str, reason: str, *, include_excluded: bool = False
+) -> dict[str, Any]:
+    """``raw`` 里 ``sites`` (站名, 不含语言后缀) 的快照 (带 held 标记或没标记的) 改记 ``released``, 并记下该站当前内容的指纹; 返回新的 ``raw``.
+
+    默认不动被排除 (``excluded``) 的快照; ``include_excluded`` 时一并放行 (用户选「是网上那部」: 被文件证据排除的站也算支持方).
+    """
+    from .identity import site_fingerprints  # 延后导入: identity 不依赖本模块, 但这里只在放行时才需要
+
+    targets = {
+        key
+        for key, snap in raw.items()
+        if isinstance(snap, Mapping)
+        and key.split(":", 1)[0] in sites
+        and (
+            include_excluded
+            or not (isinstance(snap.get(IDENTITY_MARK), Mapping) and snap[IDENTITY_MARK].get("state") == "excluded")
+        )
+    }
+    from ..crawlers.models import MediaMetadata
+
+    items: list[tuple[str, MediaMetadata | None]] = []
+    for key in sorted(targets):
+        try:
+            items.append((key, MediaMetadata.model_validate(raw[key])))
+        except ValueError:
+            continue
+    prints = site_fingerprints(items)
+    out: dict[str, Any] = {}
+    for key, snap in raw.items():
+        if key in targets:
+            detail: dict[str, Any] = {"reason": reason}
+            fp = prints.get(key.split(":", 1)[0])
+            if fp is not None:
+                detail["fp"] = fp
+            out[key] = {**snap, IDENTITY_MARK: identity_mark(IDENTITY_RELEASED, at, detail)}
+        else:
+            out[key] = snap
+    return out
+
+
+def clear_released_marks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """撤销放行: 去掉 ``released`` 标记 (快照数据不动, 下次刮削重新核对); 返回新的 ``raw`` 与被撤销的快照键."""
+    out: dict[str, Any] = {}
+    cleared: list[str] = []
+    for key, snap in raw.items():
+        if is_identity_released(snap):
+            out[key] = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+            cleared.append(key)
+        else:
+            out[key] = snap
+    return out, sorted(cleared)
+
+
+def identity_mark(state: str, at: str, details: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``_identity`` 标记的内容; ``state`` 是 ``excluded`` / ``held``, ``details`` 一般是 ``SiteExclusion.to_dict()`` 的摘要."""
+    return {"state": state, "at": at, **(dict(details) if details else {})}
+
+
 def current_sources(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """``raw`` 去掉带 ``_stale`` 的快照: 读库证据一律用它."""
+    """``raw`` 去掉带 ``_stale`` 与 ``_identity`` 的快照: 读库证据一律用它."""
+    return {key: snap for key, snap in (raw or {}).items() if not is_stale(snap) and not is_identity_marked(snap)}
+
+
+def vote_sources(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """``raw`` 去掉带 ``_stale`` 的快照, 但保留带 ``_identity`` 的 (被排除 / 定不下的站): 窄化重聚合按全部站点投票.
+
+    被身份核对排除的站正是「与旧 NFO 不一致」的那一票; 只数留下来的站会把窄化的前提 (几个站与旧 NFO 一致、另有不一致的站) 数歪.
+    """
     return {key: snap for key, snap in (raw or {}).items() if not is_stale(snap)}
 
 

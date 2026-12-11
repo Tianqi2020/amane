@@ -696,3 +696,40 @@ async def test_merge_reject_undo_drop_the_name_brief_cache(client: AsyncClient, 
     assert _BRIEF_CACHES.get(repo)
     assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 200
     assert not _BRIEF_CACHES.get(repo)
+
+
+@pytest.mark.asyncio
+async def test_sources_per_name_skip_identity_marked_snapshots(client: AsyncClient, repo: Repository) -> None:
+    """被站级身份核对排除 / 身份未定的站 (``_identity``) 可能是另一部片, 不当这个写法的来源证据."""
+    async with repo._write_session() as session:
+        session.add(Studio(name="Foo Bar"))
+        session.add(Studio(name="FooBar"))
+        session.add(
+            Metadata(
+                number="I-1",
+                studio="Foo Bar",
+                field_sources={"studio": "dmm"},
+                raw={
+                    "dmm": {"studio": "Foo Bar"},
+                    "javbus": {
+                        "studio": "Foo Bar",
+                        "_identity": {"state": "excluded", "at": "2026-12-11T00:00:00+00:00"},
+                    },
+                },
+            )
+        )
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.STUDIO,
+        names=["Foo Bar", "FooBar"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"Foo Bar": 1, "FooBar": 0})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["Foo Bar"]["sources"] == {"dmm": 1}
+    assert await repo.facet_name_sites(FacetKind.STUDIO, "Foo Bar") == ["dmm"]
