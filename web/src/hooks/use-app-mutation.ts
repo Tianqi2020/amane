@@ -9,6 +9,8 @@ export interface AppMutationConfig<TData, TError, TVars> {
   invalidates?: QueryKey[];
   successToast?: string | ((data: TData, vars: TVars) => string | null);
   onSuccess?: (data: TData, vars: TVars) => void;
+  /** 自定义失败提示; 返回 null 表示不弹 (调用方自己在界面上显示). */
+  errorMessage?: (error: TError) => string | null | undefined;
 }
 
 export function useAppMutation<TData, TError, TVars>(
@@ -36,10 +38,13 @@ export function useAppMutation<TData, TError, TVars>(
       config.onSuccess?.(data, vars);
     },
     onError: (error, vars, onMutateResult, context) => {
-      notifications.show({
-        color: "red",
-        message: extractErrorMessage(error, t("toast.operationFailed")),
-      });
+      const custom = config.errorMessage?.(error);
+      if (custom !== null) {
+        notifications.show({
+          color: "red",
+          message: custom ?? extractErrorMessage(error, t("toast.operationFailed")),
+        });
+      }
       config.mutationOptions.onError?.(error, vars, onMutateResult, context);
     },
   });
