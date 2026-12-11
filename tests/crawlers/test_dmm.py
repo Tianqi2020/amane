@@ -13,7 +13,7 @@ from parsel import Selector
 
 from amane.config import SiteConfig
 from amane.crawlers.http import HttpClient, RequestError
-from amane.crawlers.models import FileDuration, SearchHint, SearchQuery
+from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
 from amane.crawlers.sites import dmm_api
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
@@ -968,3 +968,52 @@ async def test_hint_rejects_physical_page_of_another_film_when_runtime_differs()
     meta = await DmmCrawler(client).fetch(query)
     assert meta is not None
     assert meta.release_physical is None and meta.runtime == 1200
+
+
+_SPLIT = "https://video.dmm.co.jp/av/content/?id=1abcd00010c&i3_ref=search"
+_NORMAL = "https://video.dmm.co.jp/av/content/?id=abcd00010&i3_ref=search"
+
+
+def _page(runtime: int, title: str = "作品") -> MediaMetadata:
+    return MediaMetadata.model_validate({"number": "ABCD-010", "title": title, "runtime": runtime})
+
+
+def _crawler_with_pages(pages: dict[str, MediaMetadata], urls: list[str]) -> tuple[DmmCrawler, list[str]]:
+    crawler = DmmCrawler(AsyncMock(spec=HttpClient))
+    scraped: list[str] = []
+
+    async def search(_query: SearchQuery) -> list[str]:
+        return urls
+
+    async def scrape(url: str, _options: object) -> MediaMetadata | None:
+        scraped.append(url)
+        return pages.get(url)
+
+    crawler._search_urls = search  # type: ignore[method-assign]
+    crawler._scrape = scrape  # type: ignore[method-assign]
+    return crawler, scraped
+
+
+@pytest.mark.asyncio
+async def test_fetch_picks_the_candidate_whose_runtime_matches_the_file() -> None:
+    """搜索排第一的是分割版商品 (cid 带字母后缀, 49 分钟), 文件 117 分钟: 挑片长吻合的普通版; 同一页只抓一次."""
+    crawler, scraped = _crawler_with_pages(
+        {_SPLIT: _page(49, "分割版"), _NORMAL: _page(117, "本編")}, [_SPLIT, _NORMAL]
+    )
+    meta = await crawler.fetch(SearchQuery("ABCD-010", file_duration=_file(117)))
+    assert meta is not None and meta.runtime == 117 and meta.title == "本編"
+    assert len(scraped) == len(set(scraped))
+
+
+@pytest.mark.asyncio
+async def test_fetch_without_file_duration_keeps_search_order() -> None:
+    crawler, _ = _crawler_with_pages({_SPLIT: _page(49, "分割版"), _NORMAL: _page(117, "本編")}, [_SPLIT, _NORMAL])
+    meta = await crawler.fetch(SearchQuery("ABCD-010"))
+    assert meta is not None and meta.runtime == 49
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_first_candidate_when_none_matches_the_file() -> None:
+    crawler, _ = _crawler_with_pages({_SPLIT: _page(49, "分割版"), _NORMAL: _page(117, "本編")}, [_SPLIT, _NORMAL])
+    meta = await crawler.fetch(SearchQuery("ABCD-010", file_duration=_file(300)))
+    assert meta is not None and meta.runtime == 49

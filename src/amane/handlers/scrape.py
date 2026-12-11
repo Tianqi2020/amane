@@ -22,7 +22,7 @@ from ..aggregate import (
     field_source_key,
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
-from ..aggregate.identity import site_fingerprints
+from ..aggregate.identity import build_views, released_status
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     DifferenceReason,
@@ -44,7 +44,7 @@ from ..aggregate.stale import (
     StalePlan,
     identity_mark,
     release_identity_marks,
-    released_fingerprint,
+    released_dims,
     stale_marks,
     stale_sites,
 )
@@ -869,6 +869,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
                 disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
                 held_sources=[ExcludedSource.model_validate(item) for item in result.held_sources],
+                demoted_sources=[ExcludedSource.model_validate(item) for item in result.demoted_sources],
+                duration_relations=dict(result.duration_relations),
                 witness=WitnessOutcome.model_validate({**result.witness, "filled": result.witness_filled})
                 if result.witness is not None
                 else None,
@@ -1527,22 +1529,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _carry_released(raw: dict[str, dict[str, Any]], prior: Any) -> dict[str, dict[str, Any]]:
         """库里记着 ``released`` 的站这次重新取到数据 (新快照整份取代旧的, 标记会丢) 且这次没有被排除 / 扣住:
-        内容指纹与放行时相同才把原来的记录带过去; 站点内容变了 (改版) 就不带, 照常重新核对."""
+        内容与放行时的比对维度仍是同一部 (或比不出且没有冲突维) 才把原来的记录带过去; 站点换成了别的片就不带, 照常重新核对."""
         old = (prior.raw or {}) if prior is not None else {}
         out = dict(raw)
+        released: dict[str, dict[str, Any]] = {}
         candidates: list[tuple[str, MediaMetadata | None]] = []
         for key, snap in raw.items():
             before = old.get(key)
-            if isinstance(before, dict) and released_fingerprint(before) is not None and IDENTITY_MARK not in snap:
+            dims = released_dims(before)
+            if dims is not None and IDENTITY_MARK not in snap:
                 try:
-                    candidates.append((key, MediaMetadata.model_validate(snap)))
+                    candidates.append((key.split(":", 1)[0], MediaMetadata.model_validate(snap)))
                 except ValueError:
                     continue
-        now = site_fingerprints(candidates)
-        for key, _ in candidates:
-            before = old[key]
-            if now.get(key.split(":", 1)[0]) == released_fingerprint(before):
-                out[key] = {**raw[key], IDENTITY_MARK: before[IDENTITY_MARK]}
+                released[key.split(":", 1)[0]] = dims
+        valid = released_status(build_views(candidates), released).valid
+        for key in raw:
+            carry = key.split(":", 1)[0] in valid and key in old and released_dims(old[key]) is not None
+            if carry and IDENTITY_MARK not in raw[key]:
+                out[key] = {**raw[key], IDENTITY_MARK: old[key][IDENTITY_MARK]}
         return out
 
     async def _try_release_held(

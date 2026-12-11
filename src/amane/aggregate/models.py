@@ -65,6 +65,12 @@ class AggregateResult:
     没有证据或没有对立站时为 None."""
     witness_filled: dict[str, str] = field(default_factory=dict)
     """用户文件的证据处置后没有站可取值的字段 → 改用的值 (``local_nfo`` 取旧 NFO / ``kept`` 保留库里原值); 由调用方 (刮削处理器) 填."""
+    demoted_sources: list[dict[str, Any]] = field(default_factory=list)
+    """同作品、不同商品的站 (片长与文件差很远): 商品字段不取它, 数据照常当证据 (JSON 可序列化, 同 ``excluded_sources``)."""
+    duration_relations: dict[str, str] = field(default_factory=dict)
+    """每个站的片长与文件时长的关系 (match / near / far / none); 文件时长未知时为空."""
+    released_invalid: dict[str, list[str]] = field(default_factory=dict)
+    """放行记录失效的站 → 冲突的维度 (站点换成了别的片)."""
     identity_raw: dict[str, dict] = field(default_factory=dict)
     """被排除站的快照 (节点键 → 带 ``_identity`` 标记的快照): 不进 ``raw`` (下游按 raw 现算的路径不会把另一部片带回来), 只供落库保留."""
     identity_disputes: list[dict[str, Any]] = field(default_factory=list)

@@ -309,9 +309,10 @@ async def test_manual_correction_overrides_the_old_nfo_in_the_witness(
 
     result = await _handler(repo, resource_store, _all_sites()).handle(_by_number())
 
-    assert result.result is not None and result.result.witness is not None
-    assert result.result.witness.decision == "user"
+    assert result.result is not None
+    # 文件 2317 分与 dmm 组吻合: 时长吻合的权威站是已确认锚 (A4), 扎堆的 javlibrary / javbus / javdb (差很远) 照排, 不论证据怎么说.
     assert {e.site for e in result.result.excluded_sources} == {"javlibrary", "javbus", "javdb"}
+    assert result.result.duration_relations["dmm"] == "match" and result.result.duration_relations["javdb"] == "far"
     after = await repo.get_metadata_by_number(NUMBER)
     assert after is not None and after.title == lunatics().title and after.runtime == 2317
 
@@ -451,7 +452,7 @@ async def test_action_online_makes_the_next_scrape_use_the_online_sites_and_surv
         assert again.result.witness is None
         after = await repo.get_metadata_by_number(NUMBER)
         assert after is not None and after.title == lunatics().title
-        assert after.raw["dmm"]["_identity"]["state"] == "released" and after.raw["dmm"]["_identity"]["fp"]
+        assert after.raw["dmm"]["_identity"]["state"] == "released" and after.raw["dmm"]["_identity"]["dims"]
     assert (await repo.get_identity_review_by_media(media_id)) is not None  # 待审记录还在 (已处理)
 
 

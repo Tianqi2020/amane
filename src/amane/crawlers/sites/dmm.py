@@ -23,7 +23,16 @@ from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..hint import actors_match, hint_conflict, hint_matches, year_gap
 from ..http import RequestError
-from ..models import FetchOptions, MediaMetadata, SearchHint, SearchQuery, SeriesRef, SeriesWork, film_actors
+from ..models import (
+    FetchOptions,
+    FileDuration,
+    MediaMetadata,
+    SearchHint,
+    SearchQuery,
+    SeriesRef,
+    SeriesWork,
+    film_actors,
+)
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -95,6 +104,10 @@ _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PR
 
 #: 同号配信候选最多抓几个 (含排在最前的那个), 控制每次刮削多出的请求数.
 _MAX_PRIMARY_CANDIDATES = 3
+_DURATION_PROBE_LIMIT = 4
+
+_SPLIT_CID_SUFFIX = re.compile(r"cid=[^/&]*\d[a-z]/?")
+"""cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面."""
 
 
 _PERFORMER_URL_RE = re.compile(r"""url:\s*['"]([^'"]*/detail/performer/[^'"]*)['"]""")
@@ -332,6 +345,17 @@ class DmmCrawler(Crawler):
                 result = merge_digital_mono(primary_page, partner_page) if partner_page is not None else primary_page
         else:
             primary = urls[0]
+            if (
+                query.file_duration is not None
+                and len(urls) > 1
+                and self._mono_partner(primary, urls, exact_ids) is None
+            ):
+                # 没有实体页可核对、又知道文件时长: 在前几个候选里挑片长吻合的商品 (分割版 / 特别版 cid 后缀的排后), 抓过的页复用 ``cache``.
+                chosen = await self._pick_by_duration(urls, query.file_duration, options, cache)
+                if chosen is not None and chosen != primary:
+                    self.logger.info("primary chosen by file duration", url=chosen, first=primary)
+                    primary = chosen
+                    urls = [chosen, *(u for u in urls if u != chosen)]
             self.logger.info("search hit", number=query.number, url=primary)
 
             partner = self._mono_partner(primary, urls, exact_ids)
@@ -450,6 +474,28 @@ class DmmCrawler(Crawler):
             if len(out) == _MAX_PRIMARY_CANDIDATES:
                 break
         return out
+
+    async def _pick_by_duration(
+        self,
+        urls: Sequence[str],
+        file_duration: FileDuration,
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> str | None:
+        """前 ``_DURATION_PROBE_LIMIT`` 个候选里, 第一个标称片长与文件吻合的商品; 没有 (或都抓不到) 返回 None, 调用方照原排序."""
+        head = list(urls[:_DURATION_PROBE_LIMIT])
+        ordered = [u for u in head if not _SPLIT_CID_SUFFIX.search(u)] + [
+            u for u in head if _SPLIT_CID_SUFFIX.search(u)
+        ]
+        for url in ordered:
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("duration probe page failed, skipped", url=url, error=str(exc))
+                continue
+            if page is not None and file_duration.matches(page.runtime) is True:
+                return url
+        return None
 
     def _pick_primary(
         self,
