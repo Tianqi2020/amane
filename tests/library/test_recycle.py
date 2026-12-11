@@ -44,7 +44,8 @@ from amane.library.recycle import (
     PURGING_PREFIX,
     TrashBatchManifest,
     TrashLedgerItem,
-    _is_reparse,
+    is_reparse,
+    remove_batch,
     store_refusal,
 )
 from amane.library.rules import is_in_reserved_dir
@@ -783,6 +784,90 @@ class TestPurgeSurvivesFailure:
         assert _trash_batches(lib) == []
 
 
+class TestBatchDirectoryThatIsALink:
+    """批次目录本身是 junction / 符号链接: 顺着它进去删的是链接指向的库内容. 任何清理入口都只能拒绝或只删链接."""
+
+    @staticmethod
+    def _setup(tmp_path: Path) -> tuple[Path, Path, Path]:
+        lib = tmp_path / "lib"
+        film = _write(lib / "rescued" / "Movie" / "film.mp4", b"precious")
+        old = datetime.now(UTC) - timedelta(days=90)
+        (lib / "rescued" / "Movie" / BATCH_MANIFEST_NAME).write_text(
+            json.dumps({"kind": "delete", "started_at": old.isoformat()}), encoding="utf-8"
+        )
+        link = lib / TRASH_DIRNAME / "linked"
+        link.parent.mkdir(parents=True)
+        _junction_into(link, lib / "rescued" / "Movie")
+        return lib, film, link
+
+    def test_background_purge_does_not_follow_the_junction(self, tmp_path: Path) -> None:
+        lib, film, link = self._setup(tmp_path)
+
+        summary = purge_expired.sync(lib, retention_days=30, max_bytes=0)
+
+        assert summary.batches == 0
+        assert film.read_bytes() == b"precious"
+        assert os.path.lexists(link)
+
+    def test_manual_purge_refuses_the_junction(self, tmp_path: Path) -> None:
+        lib, film, _link = self._setup(tmp_path)
+
+        summary = purge_batches.sync(lib, ["linked"], reason="t")
+
+        assert summary.batches == 0
+        assert len(summary.failed) == 1
+        assert film.read_bytes() == b"precious"
+
+    def test_panel_clear_removes_only_the_link(self, tmp_path: Path) -> None:
+        lib, film, link = self._setup(tmp_path)
+
+        outcome = delete_target.sync(link, library_root=lib)
+
+        assert outcome.status == "deleted"
+        assert not os.path.lexists(link)
+        assert film.read_bytes() == b"precious"
+        assert (film.parent / BATCH_MANIFEST_NAME).is_file()
+
+    def test_remove_batch_refuses_a_junction_directly(self, tmp_path: Path) -> None:
+        _lib, film, link = self._setup(tmp_path)
+        removed: list[Path] = []
+
+        with pytest.raises(ValueError, match="链接"):
+            remove_batch(link, removed.append)
+
+        assert removed == []
+        assert os.path.lexists(link)
+        assert film.read_bytes() == b"precious"
+
+    def test_remove_batch_refuses_a_symlink_directly(self, tmp_path: Path) -> None:
+        target = tmp_path / "real"
+        _write(target / "x.bin")
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("不能建符号链接")
+
+        with pytest.raises(ValueError, match="链接"):
+            remove_batch(link, lambda _p: None)
+
+        assert (target / "x.bin").is_file()
+
+    def test_listing_and_restore_do_not_use_a_linked_batch(self, tmp_path: Path) -> None:
+        lib, film, _link = self._setup(tmp_path)
+        (lib / "rescued" / "Movie" / BATCH_MANIFEST_NAME).write_text(
+            json.dumps({"kind": "delete", "started_at": datetime.now(UTC).isoformat()}), encoding="utf-8"
+        )
+
+        assert list_image_trash.sync(lib).batches == []
+        results = restore_from_trash.sync(
+            lib, [RestoreItem(batch="linked", path="film.mp4")], TrashBatch.start(TrashBatchKind.RESTORE)
+        )
+
+        assert [r.outcome for r in results] == [RestoreOutcome.FAILED]
+        assert film.read_bytes() == b"precious"
+
+
 class TestPurgeRefusalIsReportedNotRaised:
     """回收目录是链接 (junction) 时, 清理逐批记失败, 不把异常抛出去 (否则整轮后台清理与接口都崩)."""
 
@@ -848,13 +933,13 @@ class TestReparseDetection:
         fake = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=tag, st_file_attributes=attributes)
         monkeypatch.setattr(os, "lstat", lambda _path: fake)
 
-        assert _is_reparse(tmp_path / "x") is expected
+        assert is_reparse(tmp_path / "x") is expected
 
     def test_symlink_mode_counts(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         fake = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
         monkeypatch.setattr(os, "lstat", lambda _path: fake)
 
-        assert _is_reparse(tmp_path / "x") is True
+        assert is_reparse(tmp_path / "x") is True
 
     def test_store_with_cloud_placeholder_ancestor_is_not_refused(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

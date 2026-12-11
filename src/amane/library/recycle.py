@@ -162,7 +162,7 @@ def in_store(path: Path, library_root: Path | None) -> bool:
     return ".." in parts or any(part in RESERVED_DIRNAMES for part in parts)
 
 
-def _is_reparse(path: Path) -> bool:
+def is_reparse(path: Path) -> bool:
     """符号链接或目录链接 (Windows 的 junction、挂载点); 云盘占位符、去重标记等别的重解析点不算. 读不到返回 False."""
     try:
         st = os.lstat(path)
@@ -191,7 +191,7 @@ def store_refusal(path: Path, library_root: Path) -> str | None:
     store_root = library_root / relative.parts[0]
     chain = [store_root, *(store_root.joinpath(*relative.parts[1:index]) for index in range(2, len(relative.parts)))]
     for ancestor in chain:
-        if _is_reparse(ancestor):
+        if is_reparse(ancestor):
             return f"回收目录内的上级目录是链接: {ancestor}"
     real_store = os.path.normcase(os.path.realpath(store_root))
     if real_store != os.path.normcase(Path(os.path.realpath(library_root)) / relative.parts[0]):
@@ -378,8 +378,11 @@ def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
     """永久删除一个批次: 先改名成 ``.purging-*``, 再逐个删内容 (``remove_child``), 最后才删台账与清单和目录.
 
     改名让同一时刻正在进行的零散删除另开新批次, 不会把东西挪进正在清理的目录. 中途失败 (文件被占用等) 时
+    批次目录本身是符号链接或 junction 时拒绝 (``ValueError``): 顺着它进去删的是链接那头的内容.
     ``.purging-*`` 仍带清单, 照常出现在回收站里, 下一轮清理按同一个清单重试 (已带前缀的不再改名), 不会成为孤儿.
     """
+    if is_reparse(batch_dir):
+        raise ValueError(f"批次目录是链接, 不清理: {batch_dir}")
     if not batch_dir.name.startswith(PURGING_PREFIX):
         counter = 0
         while True:
