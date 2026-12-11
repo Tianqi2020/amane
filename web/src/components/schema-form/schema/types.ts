@@ -20,6 +20,11 @@ export interface AmaneVisibleWhen {
 export interface AmaneBaseExtensions {
   "x-widget"?: AmaneWidget;
   "x-hidden"?: boolean;
+  /**
+   * 凭据字段 (后端 `config/secrets.py`). `true`: 服务端不回传原值, 已设置时值是 `SECRET_PLACEHOLDER`,
+   * 前端显示「已设置」, 留空 = 不改; `"dsn"` / `"url"`: 只遮蔽地址里的密码 / userinfo, 其余照常显示; `"by-key"`: 自由格式字典里键名像密钥的值被遮蔽.
+   */
+  "x-secret"?: boolean | "dsn" | "url" | "by-key";
   "x-readonly"?: boolean;
   /**
    * 在 dict 上下文中, 仅当 key 匹配时显示此子字段

@@ -4,6 +4,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
 
 from ...config import ConfigManager, PluginConfig
+from ...config.secrets import redact_by_key, restore_by_key
 from ...plugins.manager import PluginManager
 from ..deps import ConfigDep, PluginManagerDep, RuntimeDep
 from ..models.plugins import PluginConfigUpdate, PluginListResponse, PluginResponse
@@ -19,7 +20,7 @@ def _plugin_response(manager: PluginManager, config: PluginConfig, plugin_id: st
         raise HTTPException(status_code=404, detail="插件不存在")
     return PluginResponse(
         descriptor=descriptor,
-        config=config,
+        config=PluginConfig(enabled=config.enabled, config=redact_by_key(config.config)),
         config_schema=manager.plugin_config_schema(plugin_id),
         path=origin.path if origin is not None else None,
     )
@@ -88,7 +89,8 @@ async def update_plugin(
         raise HTTPException(status_code=404, detail="插件不存在")
     current = config.hot.plugins.get(plugin_id, PluginConfig())
     merged = PluginConfig(
-        enabled=current.enabled if req.enabled is None else req.enabled, config={**current.config, **req.config}
+        enabled=current.enabled if req.enabled is None else req.enabled,
+        config={**current.config, **restore_by_key(req.config, current.config)},
     )
     patch = {"plugins": {plugin_id: merged.model_dump(mode="json")}}
     try:

@@ -134,3 +134,18 @@ class TestPluginsApi:
         assert response.status_code == 201, response.text
         ids = [item["descriptor"]["id"] for item in response.json()["items"]]
         assert "acme.extra" in ids
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_plugin_config_url_credentials_are_redacted_and_restored(self, client, app):
+        secret = "FAKE-PLUGIN-PASSWORD"
+        url = f"https://user:{secret}@plugin.example.test/"
+        saved = await client.patch("plugins/acme.fake", json={"config": {"endpoint": url}})
+        assert saved.status_code == 200, saved.text
+        assert secret not in saved.text
+        assert app.state.runtime.config.hot.plugins["acme.fake"].config["endpoint"] == url
+        shown = saved.json()["config"]["config"]["endpoint"]
+        assert secret not in (await client.get("plugins")).text
+        # 前端把看到的遮蔽值原样提交回来: 原值不变
+        again = await client.patch("plugins/acme.fake", json={"config": {"endpoint": shown}})
+        assert again.status_code == 200 and secret not in again.text
+        assert app.state.runtime.config.hot.plugins["acme.fake"].config["endpoint"] == url

@@ -8,9 +8,11 @@ from pydantic import ValidationError
 
 from ...app.runtime import AppRuntime
 from ...config import ConfigManager, HotSettings
+from ...config.secrets import redact_secrets, restore_secrets
 from ...db import Repository
 from ...events import Event, EventType
 from ...library.discard import DiscardError, ensure_outside_libraries
+from ...secret_scrub import scrub_text
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
 
 logger = structlog.get_logger()
@@ -26,14 +28,24 @@ async def _check_archive_root(archive_root: str, repo: Repository) -> None:
     await asyncio.to_thread(ensure_outside_libraries, Path(archive_root), [Path(lib.path) for lib in libraries])
 
 
-@router.get("")
-async def get_config(config: ConfigDep) -> HotSettings:
-    return config.hot
+def public_config(config: ConfigManager) -> dict[str, Any]:
+    """对外的设置: 凭据按模型上的 ``x-secret`` 标注遮蔽 (见 ``config/secrets.py``), 其余原样.
+
+    已设置的密钥字段是 ``SECRET_PLACEHOLDER``, 空值保持空; dsn / 代理 / 服务地址只遮蔽密码与 userinfo.
+    """
+    return redact_secrets(HotSettings, config.hot.model_dump(mode="json"))
+
+
+@router.get("", response_model=None, responses={200: {"model": HotSettings}})
+async def get_config(config: ConfigDep) -> dict[str, Any]:
+    return public_config(config)
 
 
 async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``."""
     changed_sections = list(req.keys())
+    # 前端把没动过的密钥原样带回占位: 换回当前原值, 占位永远不写进配置. 空串 / null 才是清除.
+    req = restore_secrets(HotSettings, req, config.hot.model_dump(mode="json"))
     logger.info("config update requested", sections=changed_sections)
 
     try:
@@ -44,7 +56,7 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
             await _check_archive_root(preview.discard.archive_root, repo)
     except (KeyError, ValidationError, ValueError, DiscardError) as e:
         logger.warning("config update rejected", error=str(e), sections=changed_sections)
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        raise HTTPException(status_code=422, detail=scrub_text(str(e))) from e
 
     snapshot = config.snapshot()
     config.update(req)
@@ -60,7 +72,7 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
             await runtime.apply_rebuild()
         except Exception:
             logger.error("runtime rebuild after rollback failed", exc_info=True)
-        raise HTTPException(status_code=422, detail=f"新设置无法应用, 已恢复为原有设置: {e}") from e
+        raise HTTPException(status_code=422, detail=scrub_text(f"新设置无法应用, 已恢复为原有设置: {e}")) from e
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
@@ -72,10 +84,10 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
     await runtime.event_bus.broadcast(Event(type=EventType.LOG, data={"type": "config.updated"}))
 
 
-@router.patch("")
-async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> HotSettings:
+@router.patch("", response_model=None, responses={200: {"model": HotSettings}})
+async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> dict[str, Any]:
     await save_config_patch(req, config, runtime, repo)
-    return config.hot
+    return public_config(config)
 
 
 @router.get("/schema")

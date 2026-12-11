@@ -51,6 +51,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .secrets import SecretText
 
 logger = structlog.get_logger()
 
@@ -226,7 +227,7 @@ class R18Config(SettingsModel):
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
     """
 
-    dsn: str | None = None
+    dsn: str | None = Field(default=None, json_schema_extra={"x-secret": "dsn"})
     """超级用户连接串, 须具备 CREATEDB/CREATEROLE. 为空 = 禁用 r18 (爬虫返回 None, 导入任务报错跳过)."""
 
     db_name: str = "r18dev"
@@ -235,13 +236,15 @@ class R18Config(SettingsModel):
     read_user: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
     """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
 
-    read_password: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    read_password: str = Field(
+        default="r18dev_readonly", json_schema_extra={"x-secret": True, **_apply(ApplyTiming.NEXT_IMPORT)}
+    )
     """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
     """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
 
-    download_url: str | None = None
+    download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
 
     psql_path: str = "psql"
@@ -429,7 +432,7 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
 
 
 class SiteConfig(SettingsModel):
-    base_url: str | None = None
+    base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
         default=True,
         description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
@@ -438,6 +441,7 @@ class SiteConfig(SettingsModel):
     proxy: str | None = Field(
         default=None,
         description="该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
+        json_schema_extra={"x-secret": "url"},
     )
     """该站点的专用代理; 留空使用 ``network.proxy``. 浏览器渲染后端: patchright / camoufox 按来源 context 设置, solver 写入请求体与会话,
     bsk 驱动用户自己的浏览器, 不接受代理."""
@@ -446,7 +450,7 @@ class SiteConfig(SettingsModel):
     browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
-    cookie: dict[str, str] = {}
+    cookie: dict[str, SecretText] = {}
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
     """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
 
@@ -498,7 +502,9 @@ class SiteConfig(SettingsModel):
         """去重并丢弃 ``off``; 不可用的引擎不拒绝, 运行期失败会切到下一个."""
         return [_require_browser_engine(b, strict=False) for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
 
-    api_token: str | None = Field(default=None, json_schema_extra={"x-visible-keys": _SITES_WITH_API_TOKEN})
+    api_token: str | None = Field(
+        default=None, json_schema_extra={"x-secret": True, "x-visible-keys": _SITES_WITH_API_TOKEN}
+    )
     official_routes: dict[str, Manufacturer] = Field(
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
     )
@@ -950,7 +956,9 @@ class BrowserConfig(SettingsModel):
     """``bsk`` CLI 的路径; 桌面壳的 PATH 不含登录 shell 条目, 留空时从 PATH 查找."""
     timeout: int = Field(default=60000, ge=5000, le=120000)
     """页面导航默认超时 (毫秒); 单次渲染可覆盖."""
-    solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
+    solver_url: str = Field(
+        default="http://127.0.0.1:8191", pattern=r"^https?://.+", json_schema_extra={"x-secret": "url"}
+    )
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
     solver_concurrency: int = Field(default=2, ge=1, le=16)
     """同时发给 solver 的页面请求数上限 (全站合计). 服务不支持会话时同一网站也并行; 支持会话时同一网站仍串行.
@@ -958,7 +966,7 @@ class BrowserConfig(SettingsModel):
     solver_reuse_clearance: bool = True
     """solver 过盾成功后记下 cookie 与 UA, 同来源后续请求由本机直连 (同 UA、同族 TLS 指纹) 取页, 不再经 solver;
     遇到挑战或出错时丢弃并回退 solver. cf_clearance 绑定出口 IP, 须与 solver 同出口."""
-    solver_reuse_proxy: str = ""
+    solver_reuse_proxy: str = Field(default="", json_schema_extra={"x-secret": "url"})
     """直连复用所用代理; 留空不走代理 (与 solver 同出口, 如 solver 与本程序在同一网络)."""
 
     @field_validator("backend", mode="before")
@@ -984,7 +992,7 @@ class BrowserConfig(SettingsModel):
 
 
 class NetworkConfig(SettingsModel):
-    proxy: str | None = None
+    proxy: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -1121,8 +1129,9 @@ class DiscardConfig(SettingsModel):
             "rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. "
             "改密码后, 旧密码会自动保留用于解开之前的压缩包."
         ),
+        json_schema_extra={"x-secret": True},
     )
-    previous_passwords: list[str] = Field(
+    previous_passwords: list[SecretText] = Field(
         default_factory=list,
         description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
         json_schema_extra={"x-hidden": True},
@@ -1251,7 +1260,7 @@ class LocalServiceConfig(SettingsModel):
     command: str = ""
     """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
     args: list[str] = Field(default_factory=lambda: ["serve"])
-    env: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] = Field(default_factory=dict, json_schema_extra={"x-secret": "by-key"})
     """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
 
     Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的变量都写在这里.
@@ -1330,11 +1339,11 @@ class LLMConfig(SettingsModel):
     可用 ``{target_lang}`` 引用目标语言名. 未列出的字段使用内置说明.
     """
 
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True})
     """为空时即使 enabled 也不翻译."""
 
     api_type: ApiType = ApiType.CHAT
-    base_url: str = "https://api.openai.com/v1"
+    base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     model: str = ""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
@@ -1385,8 +1394,8 @@ class AgentConfig(SettingsModel):
     """与 llm 翻译 section 分离: 凭据/模型/限速各自独立."""
 
     api_type: ApiType = ApiType.RESPONSE
-    api_key: str | None = None
-    base_url: str = "https://api.openai.com/v1"
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True})
+    base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     """可指向自建/第三方代理; anthropic 须填 Anthropic 端点."""
 
     model: str = "gpt-4o-mini"
@@ -1621,9 +1630,9 @@ class NfoImportConfig(SettingsModel):
     provider: NfoLlmProvider = Field(
         default=NfoLlmProvider.API, description="裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code"
     )
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True})
     api_type: ApiType = ApiType.ANTHROPIC
-    base_url: str = "https://api.anthropic.com"
+    base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
     model: str = "claude-opus-5-5"
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
@@ -1759,8 +1768,10 @@ class VideoInfoConfig(SettingsModel):
 class MediaServerConfig(SettingsModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
-    url: str | None = Field(default=None, description="服务器地址, 含协议、端口与可选子路径")
-    api_key: str | None = Field(default=None, description="管理员 API Key")
+    url: str | None = Field(
+        default=None, description="服务器地址, 含协议、端口与可选子路径", json_schema_extra={"x-secret": "url"}
+    )
+    api_key: str | None = Field(default=None, description="管理员 API Key", json_schema_extra={"x-secret": True})
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
 
     @field_validator("url")

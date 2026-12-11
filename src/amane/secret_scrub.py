@@ -13,6 +13,8 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from sqlalchemy.engine.url import make_url
+
 PLACEHOLDER = "***"
 
 SECRET_KEY_PARTS = ("api_key", "apikey", "token", "secret", "password", "cookie", "credential", "dsn", "proxy")
@@ -210,3 +212,11 @@ def redact_url(url: str) -> str:
         if any(is_secret_key(k) and v for k, v in pairs):
             query = urlencode([(k, PLACEHOLDER if is_secret_key(k) and v else v) for k, v in pairs], safe="*")
     return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def redact_dsn(dsn: str) -> str:
+    """数据库连接串只把密码换成 ``***`` (主机、库名保留); 解析失败整体打码."""
+    try:
+        return make_url(dsn).render_as_string(hide_password=True)
+    except Exception:
+        return PLACEHOLDER
