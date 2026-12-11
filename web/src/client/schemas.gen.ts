@@ -8203,7 +8203,10 @@ export const HotSettingsSchema = {
 export const IdentityActionSchema = {
     type: 'string',
     enum: [
-        'same'
+        'same',
+        'nfo',
+        'online',
+        'undo'
     ],
     title: 'IdentityAction'
 } as const;
@@ -8279,6 +8282,8 @@ export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
         'confirmed',
+        'nfo',
+        'online',
         'recheck_passed'
     ],
     title: 'IdentityResolution'

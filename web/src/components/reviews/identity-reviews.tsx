@@ -21,6 +21,7 @@ import {
   resolveIdentityReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  IdentityAction,
   IdentityDifference,
   IdentityResolution,
   IdentityReviewItem,
@@ -44,6 +45,8 @@ const STATUS_I18N_KEY = exhaustiveRecord<IdentityReviewStatus>()({
 
 const RESOLUTION_I18N_KEY = exhaustiveRecord<IdentityResolution>()({
   confirmed: "identity.resolution.confirmed",
+  nfo: "identity.resolution.nfo",
+  online: "identity.resolution.online",
   recheck_passed: "identity.resolution.recheck_passed",
 } as const satisfies Record<IdentityResolution, ParseKeys<"nfoReviews">>);
 
@@ -185,8 +188,8 @@ export function IdentityReviews() {
                   retrying={retry.isBusyIdentity(item.id)}
                   retryDisabled={retry.submitting}
                   onRetry={() => retry.retry({ identity_review_ids: [item.id] })}
-                  onSame={() =>
-                    resolve.mutate({ path: { review_id: item.id }, body: { action: "same" } })
+                  onAction={(action) =>
+                    resolve.mutate({ path: { review_id: item.id }, body: { action } })
                   }
                 />
               ))}
@@ -221,7 +224,7 @@ function DurationDifference({ item }: { item: IdentityReviewItem }) {
 function ReviewRow({
   item,
   busy,
-  onSame,
+  onAction,
   selectable,
   selected,
   onSelect,
@@ -231,7 +234,7 @@ function ReviewRow({
 }: {
   item: IdentityReviewItem;
   busy: boolean;
-  onSame: () => void;
+  onAction: (action: IdentityAction) => void;
   selectable: boolean;
   selected: boolean;
   onSelect: (on: boolean) => void;
@@ -373,8 +376,38 @@ function ReviewRow({
         {item.status === "pending" ? (
           <Stack gap={4}>
             <Group gap={4}>
-              <Button size="compact-xs" variant="light" disabled={busy} onClick={onSame}>
-                {t("identity.actions.same")}
+              {item.kind !== "duration" && (
+                <>
+                  <Button
+                    size="compact-xs"
+                    variant="light"
+                    disabled={busy}
+                    title={t("identity.actionHints.nfo")}
+                    onClick={() => onAction("nfo")}
+                  >
+                    {t("identity.actions.nfo")}
+                  </Button>
+                  <Button
+                    size="compact-xs"
+                    variant="light"
+                    disabled={busy}
+                    title={t("identity.actionHints.online")}
+                    onClick={() => onAction("online")}
+                  >
+                    {t("identity.actions.online")}
+                  </Button>
+                </>
+              )}
+              <Button
+                size="compact-xs"
+                variant="light"
+                disabled={busy}
+                title={item.kind !== "duration" ? t("identity.actionHints.release") : undefined}
+                onClick={() => onAction("same")}
+              >
+                {item.kind !== "duration"
+                  ? t("identity.actions.release")
+                  : t("identity.actions.same")}
               </Button>
               <Button
                 size="compact-xs"
@@ -400,9 +433,22 @@ function ReviewRow({
           </Stack>
         ) : (
           item.resolution != null && (
-            <Badge size="sm" variant="light">
-              {t(RESOLUTION_I18N_KEY[item.resolution])}
-            </Badge>
+            <Stack gap={4}>
+              <Badge size="sm" variant="light">
+                {t(RESOLUTION_I18N_KEY[item.resolution])}
+              </Badge>
+              {item.resolution === "online" && (
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  disabled={busy}
+                  title={t("identity.actionHints.undo")}
+                  onClick={() => onAction("undo")}
+                >
+                  {t("identity.actions.undo")}
+                </Button>
+              )}
+            </Stack>
           )
         )}
       </Table.Td>

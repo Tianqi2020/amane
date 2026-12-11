@@ -131,3 +131,16 @@ def test_released_identity_mark_is_a_record_not_a_filter() -> None:
     assert is_identity_marked(out["javbus"]) and not is_identity_released(out["javbus"])  # 被排除的不动
     assert current_sources(out).keys() == {"dmm", "r18dev:jp"}
     assert retry_decision(out["dmm"]) == "reuse"
+
+
+def test_clear_released_marks_keeps_the_data_and_other_marks() -> None:
+    from amane.aggregate.stale import clear_released_marks, is_identity_released, release_identity_marks
+
+    excluded = {"title": "y", IDENTITY_MARK: identity_mark("excluded", "t")}
+    released = release_identity_marks(
+        {"dmm": {"title": "x", IDENTITY_MARK: identity_mark("held", "t")}}, {"dmm"}, "t2", "r"
+    )
+    assert is_identity_released(released["dmm"])
+    out, cleared = clear_released_marks({**released, "javbus": excluded})
+    assert cleared == ["dmm"]
+    assert out["dmm"] == {"title": "x"} and out["javbus"] == excluded

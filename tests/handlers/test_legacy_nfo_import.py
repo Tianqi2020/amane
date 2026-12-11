@@ -847,6 +847,47 @@ async def test_held_then_narrowed_by_the_second_import_clears_held_and_witness(
     assert await repo.get_identity_review_by_media(media_id) is None
 
 
+class FirstNoThenYes(IdentityFake):
+    """第一次问身份答「不是」, 之后答「是」."""
+
+    async def adjudicate_identity(self, number, conflicts, question) -> Adjudication:
+        self.ruling = IdentityRuling(
+            same_film=SameFilm.NO if not self.questions else SameFilm.YES, confidence=0.95, reason="理由"
+        )
+        return await super().adjudicate_identity(number, conflicts, question)
+
+
+@pytest.mark.asyncio
+async def test_narrowing_asks_identity_again_and_a_yes_answer_leaves_no_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复审员的探针: dmm / mgstage 给合集, javdb / javbus 与旧 NFO 同片, 读不到时长; 试判答「不是」, 窄化后重新问, 这次答「是」.
+    端到端: 一共问了 2 次身份 (窄化后不沿用试判的答复), 最后没有待审."""
+    _force_assessment(monkeypatch, large=True)
+    adjudicator = FirstNoThenYes(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory(
+            {
+                "dmm": BundleCrawler(),
+                "mgstage": BundleCrawler(),
+                "javdb": SameFilmCrawler(),
+                "javbus": SameFilmCrawler(),
+            }
+        ),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert len(adjudicator.questions) == 2
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("reuse_identity", "expect_same_film"), [(True, SameFilm.NO), (False, SameFilm.YES)])
 async def test_memo_identity_answer_is_reused_unless_narrowing_changed_the_sites(
@@ -1227,10 +1268,11 @@ async def test_released_held_sites_stay_released_on_the_next_rescrape_by_number(
 
     assert again.result is not None
     assert again.result.held_sources == []
-    assert again.result.witness is not None and again.result.witness.decision == "discredited"
+    assert again.result.witness is None  # 放行过的站当支持方, 没有对立站, 旧 NFO 的证据不再起作用
     after = await repo.get_metadata_by_number("ABC-123")
     assert after is not None and after.title == title
-    assert after.raw["javdb"]["_identity"]["state"] == "released"  # 重新取到后记录仍在 (再刮一次也不会变回 held)
+    assert after.raw["javdb"]["_identity"]["state"] == "released"
+    assert after.raw["javdb"]["_identity"]["fp"]  # 重新取到后记录仍在 (再刮一次也不会变回 held)
     assert (await repo.get_identity_review_by_media(media_id)) is None
 
 
