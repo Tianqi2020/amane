@@ -9,9 +9,12 @@ from pydantic import ValidationError
 from ...app.runtime import AppRuntime
 from ...config import ConfigManager, HotSettings
 from ...config.secrets import (
+    CONFIRM_KEY,
+    check_cross_bindings,
     collect_submitted_secrets,
     redact_secrets,
     redact_urls_fallback,
+    restore_masked_urls,
     restore_secrets,
     scrub_with,
 )
@@ -51,7 +54,14 @@ async def get_config(config: ConfigDep) -> dict[str, Any]:
 
 
 async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
-    """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``."""
+    """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
+
+    请求体里的保留键 ``_confirm_rebind`` (``CONFIRM_KEY``): 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址.
+    """
+    req = dict(req)
+    confirmed = req.pop(CONFIRM_KEY, None) or []
+    if not isinstance(confirmed, list) or not all(isinstance(x, str) for x in confirmed):
+        raise HTTPException(status_code=422, detail=f"{CONFIRM_KEY} 须是路径列表")
     changed_sections = list(req.keys())
     # 本次提交的凭据值 (不论长短) 与已登记的密钥一起用来给错误文本和日志脱敏
     submitted = collect_submitted_secrets(HotSettings, req)
@@ -64,9 +74,15 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
     try:
         # 前端把没动过的密钥原样带回占位: 换回当前原值, 占位永远不写进配置. 空串 / null 才是清除.
         # 地址变了而密钥没重填 (或占位指向了别的主机) 抛 SecretConfigError (ValueError), 回 422.
-        req = restore_secrets(HotSettings, req, config.hot.model_dump(mode="json"))
+        current = config.hot.model_dump(mode="json")
+        req = restore_secrets(HotSettings, req, current)
+        # GET 兜底遮蔽过、模型上没标注的地址: 原样带回换回原值, 仍带 *** 的拒绝
+        req = restore_masked_urls(req, current)
         preview = config.preview(req)
-        submitted = [*submitted, *collect_secret_values(preview.model_dump(mode="json"))]
+        preview_dump = preview.model_dump(mode="json")
+        submitted = [*submitted, *collect_secret_values(preview_dump)]
+        # 跨段绑定: solver 地址改了而站点 cookie / 代理凭据会被沿用, 须带确认
+        check_cross_bindings(HotSettings, preview_dump, current, frozenset(confirmed))
         if runtime.plugin_manager is not None:
             runtime.plugin_manager.validate_hot_settings(preview, require_available=False)
         if "discard" in req:
