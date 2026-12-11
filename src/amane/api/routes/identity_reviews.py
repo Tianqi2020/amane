@@ -104,6 +104,7 @@ async def _after_click(
         variant=metadata.variant,
         media_file_id=review.media_file_id,
         legacy_nfo=True,
+        no_organize=True,
     )
     task = await repo.create_task(TaskType.SCRAPE, payload)
     return [task.id] if task.id is not None else []

@@ -28,6 +28,7 @@ export const Route = createFileRoute("/lineage")({
 
 const PRESETS = [
   "barred",
+  "disputed",
   "durationFar",
   "everAffected",
   "productMismatch",
@@ -37,7 +38,8 @@ const PRESETS = [
 type Preset = (typeof PRESETS)[number];
 
 const PRESET_BODY: Record<Preset, Partial<LineageTraceRequest>> = {
-  barred: { verdicts: ["excluded", "held", "disputed"] },
+  barred: { verdicts: ["excluded", "held"] },
+  disputed: { verdicts: ["disputed"] },
   durationFar: { duration_relations: ["far"] },
   everAffected: { ever_affected: true },
   productMismatch: { product_mismatch: true },
@@ -97,6 +99,7 @@ function LineagePage() {
   const labels = useLineageLabels();
   const presetLabels: Record<Preset, string> = {
     barred: t("preset.barred"),
+    disputed: t("preset.disputed"),
     durationFar: t("preset.durationFar"),
     everAffected: t("preset.everAffected"),
     productMismatch: t("preset.productMismatch"),

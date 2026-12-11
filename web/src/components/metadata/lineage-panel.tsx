@@ -99,6 +99,9 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
               majority: shown((d.majority as { value?: unknown } | null)?.value),
             })}
           </Text>
+          <Text size="xs" c="dimmed" mt={4}>
+            {t("disagree.lockNote")}
+          </Text>
           <Group gap="xs" mt="xs">
             {d.candidate_sites.map((site) => (
               <Button

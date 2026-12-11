@@ -14,7 +14,8 @@
     "everAffected": "曾经受影响",
     "productMismatch": "商品编号不一致",
     "lockedBarred": "锁定值的来源有问题",
-    "selfcheck": "库值无来源记录"
+    "selfcheck": "库值无来源记录",
+    "disputed": "存疑的来源（照常供值，可一键换源）"
   },
   "filter": {
     "numbers": "番号（空格分隔）",
@@ -85,6 +86,7 @@
   "disagree": {
     "title": "「{{field}}」各来源不一致",
     "body": "当前取自 {{chosen}}，多数独立来源给的是：{{majority}}",
-    "useSite": "改用 {{site}}（并锁定）"
+    "useSite": "改用 {{site}}（并锁定）",
+    "lockNote": "换源后这个字段会锁定，不再随刮削更新，可在详情页解锁。"
   }
 }

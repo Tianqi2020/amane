@@ -14,7 +14,8 @@
     "everAffected": "Ever affected",
     "productMismatch": "Product id mismatch",
     "lockedBarred": "Locked value, bad source",
-    "selfcheck": "Values without a source record"
+    "selfcheck": "Values without a source record",
+    "disputed": "Disputed sources (still supply values; one-click switch)"
   },
   "filter": {
     "numbers": "Numbers (space separated)",
@@ -89,6 +90,7 @@
   "disagree": {
     "title": "Sources disagree on \"{{field}}\"",
     "body": "Currently from {{chosen}}; the majority of independent sources give: {{majority}}",
-    "useSite": "Use {{site}} (and lock)"
+    "useSite": "Use {{site}} (and lock)",
+    "lockNote": "After switching, this field is locked and no longer follows scrapes; unlock it on the detail page."
   }
 }
