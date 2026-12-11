@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-PREVIOUS, TARGET = "c0571a2e9b13", "e1f4a9c7b3d2"
+PREVIOUS, TARGET = "d7a3e9b1c4f6", "e1f4a9c7b3d2"
 
 _META = (
     "INSERT INTO metadata (id, number, content_type, tags, actors, directors, poster_urls, thumb_urls, trailer_urls, "
