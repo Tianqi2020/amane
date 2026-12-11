@@ -167,14 +167,20 @@ def archive_snapshot(
 
 _STALE_MARK = "_stale"
 """同 ``amane.aggregate.stale.STALE_MARK`` (不在此 import, 免得 db 层引入 aggregate 包); 测试守着两者一致."""
+_IDENTITY_MARK = "_identity"
+"""同 ``amane.aggregate.stale.IDENTITY_MARK``: 身份核对给被排除 / 搁置的站快照打的标记, 快照本身保留在 raw 里."""
+_MARK_KEYS = frozenset({_STALE_MARK, _IDENTITY_MARK})
 
 
 def _same_content(new: Any, old: Any) -> bool:
-    """新旧快照内容相同: 只差 ``_stale`` 标记 (沿用旧快照、每次任务都会刷新 ``at``) 不算改动, 旧内容仍在 ``raw`` 里, 不必归档."""
+    """新旧快照内容相同: 只差 ``_stale`` (沿用旧快照、每次任务都刷新 ``at``) 或 ``_identity`` (身份核对标记) 不算改动,
+    旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍)."""
     if new == old:
         return True
     if isinstance(new, Mapping) and isinstance(old, Mapping):
-        return {k: v for k, v in new.items() if k != _STALE_MARK} == {k: v for k, v in old.items() if k != _STALE_MARK}
+        return {k: v for k, v in new.items() if k not in _MARK_KEYS} == {
+            k: v for k, v in old.items() if k not in _MARK_KEYS
+        }
     return False
 
 

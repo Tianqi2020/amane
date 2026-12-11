@@ -372,10 +372,11 @@ class TestMoveLibraryTagRecords:
 
 
 def test_stale_mark_constant_matches_aggregate() -> None:
-    from amane.aggregate.stale import STALE_MARK
+    from amane.aggregate.stale import IDENTITY_MARK, STALE_MARK
     from amane.db import raw_archive
 
     assert raw_archive._STALE_MARK == STALE_MARK
+    assert raw_archive._IDENTITY_MARK == IDENTITY_MARK
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -385,3 +386,14 @@ async def test_only_stale_mark_change_is_not_archived(repo: Repository, archive_
     await repo.upsert_metadata(number="ARC-STALE", merge_raw=True, raw={"javdb": {"title": "j2"}})
     rows = _snapshots(archive_dir)
     assert {r["site"] for r in rows} == {"javdb"}
+
+
+def test_only_identity_mark_change_is_not_archived(archive_dir: Path) -> None:
+    """身份核对只给快照加 / 改 ``_identity`` 标记: 内容没变, 不归档; 内容变了照常归档."""
+    old = {"dmm": {"title": "t"}, "javdb": {"title": "j"}}
+    new = {
+        "dmm": {"title": "t", "_identity": {"state": "excluded"}},
+        "javdb": {"title": "j2", "_identity": {"state": "held"}},
+    }
+    raw_archive.archive_raw_changes(kind="metadata", subject_id=1, subject="ARC-ID", old=old, new=new)
+    assert {r["site"] for r in _snapshots(archive_dir)} == {"javdb"}
