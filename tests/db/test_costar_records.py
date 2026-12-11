@@ -149,3 +149,50 @@ async def test_adopted_row_follows_the_latest_scrape_and_is_not_duplicated_by_a_
     assert await repo.revoke_costar(meta.id, "深月めい")
     await repo.replace_costar_records(meta.id, [_entry("深月めい", "adopted", "approved")])
     assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.REVOKED
+
+
+def test_same_person_ignores_notes_like_the_aggregation() -> None:
+    from amane.db.repos.costars import _same_person
+
+    assert not _same_person("ひな（仮名）", "ゆい（仮名）")
+    assert not _same_person("みゆ（20）", "あや（20）")
+    assert _same_person("葵つかさ（葵司）", "葵司")
+    assert _same_person("波多野結衣", "波多野结衣")
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_placeholder_name_does_not_swallow_another_person(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-126", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("ひな（仮名）", "pending", "single_source")])
+    assert await repo.revoke_costar(meta.id, "ひな（仮名）")
+    await repo.replace_costar_records(meta.id, [_entry("ゆい（仮名）", "pending", "single_source")])
+    rows = {r.name: r.status for r in await repo.list_costar_records(meta.id)}
+    assert rows == {"ひな（仮名）": CostarStatus.REVOKED, "ゆい（仮名）": CostarStatus.PENDING}
+
+
+@pytest.mark.asyncio
+async def test_source_gone_row_can_be_revoked_and_unrevoked(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="ABC-127", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    row = (await repo.list_costar_records(meta.id))[0]
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "source_gone", "approved")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.SOURCE_GONE
+    assert await repo.approved_costar_names(meta.id) == ["深月めい"]
+    # 来源已无的采纳行撤回: 不再算采纳, 重刮也不补
+    revoked = await repo.set_costar_decision(row.id, CostarStatus.REVOKED)
+    assert revoked is not None and revoked.reason is None
+    assert await repo.approved_costar_names(meta.id) == []
+    assert await repo.revoked_costar_names(meta.id) == ["深月めい"]
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.REVOKED
+    # 撤销撤回: 行删掉, 下次重刮按规则重判
+    assert await repo.unrevoke_costar(row.id)
+    assert await repo.list_costar_records(meta.id) == []
+    await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
+    assert [(r.status, r.reason) for r in await repo.list_costar_records(meta.id)] == [
+        (CostarStatus.PENDING, "single_source")
+    ]
