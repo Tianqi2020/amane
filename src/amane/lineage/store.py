@@ -23,6 +23,7 @@ from typing import Any
 import aiosqlite
 import structlog
 
+from ..db import raw_archive
 from . import append_only as ao
 
 logger = structlog.get_logger()
@@ -64,10 +65,9 @@ def value_hash(value: Any) -> str:
 
 
 def payload_sha256(snapshot: Mapping[str, Any]) -> str:
-    """快照内容的哈希: 先去掉 ``_`` 开头的标记键 (``_stale`` / ``_identity`` / ``_rescue`` ...) 再算, 与第一层归档的口径一致,
-    同一份快照只因多了个标记不会对不上."""
-    body = {k: v for k, v in snapshot.items() if not str(k).startswith("_")}
-    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    """快照内容的哈希: 先去掉 ``_`` 开头的标记键 (``_stale`` / ``_identity`` / ``_rescue`` ...) 再按第一层归档的口径算
+    (``db.raw_archive.payload_sha256``), 与它的 ``_same_content`` 一致: 同一份快照只因多了个标记不会对不上."""
+    return raw_archive.payload_sha256({k: v for k, v in snapshot.items() if not str(k).startswith("_")})
 
 
 def dumps(value: Any) -> str | None:
