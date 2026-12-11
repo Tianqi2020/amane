@@ -983,13 +983,13 @@ async def test_masked_nfo_plot_waits_for_review_when_japanese_ambiguous(
 async def test_masked_nfo_plot_rule_off_when_unmask_disabled(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """关闭打码还原: 不套这条规则, 简介照旧交给大模型."""
+    """关闭打码还原: 不套这条规则, 简介照旧交给大模型 (简介不在 order_fields 里时)."""
     adjudicator = FakeAdjudicator(Choice.NFO)
     handler = ScrapeHandler(
         repo=repo,
         factory=Factory(PlotCrawler("痴●電車で少女が…")),
         resource_store=resource_store,
-        pipeline_config=HotSettings(unmask=UnmaskConfig(enabled=False)),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[]), unmask=UnmaskConfig(enabled=False)),
         adjudicator=adjudicator,
     )
 
