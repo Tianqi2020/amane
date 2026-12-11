@@ -47,7 +47,13 @@ class IdentityReviewListResponse(BaseModel):
 
 class IdentityAction(StrEnum):
     SAME = "same"
-    """确认视频就是这部片: 清掉待审, 库开了自动整理时提交整理."""
+    """只放行整理: 清掉待审, 库开了自动整理时提交整理; 不改变身份判定, 也不动库里的站点快照."""
+    NFO = "nfo"
+    """是旧 NFO 那部: 记为用户本人的判断, 之后刮削排除与旧 NFO 对立的站 (放行整理同上)."""
+    ONLINE = "online"
+    """是网上那部: 扣着 / 被排除的站放行当支持方 (按站记指纹), 清掉「是旧 NFO 那部」的含义 (放行整理同上)."""
+    UNDO = "undo"
+    """撤销上面「是网上那部」的放行 (去掉站点上的放行记录, 待审回到待确认); 只对已选过「是网上那部」的项有效."""
 
 
 class IdentityResolveRequest(BaseModel):
