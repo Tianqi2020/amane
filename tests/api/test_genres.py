@@ -203,3 +203,23 @@ async def test_rename_to_another_genres_old_name_explains_it(client: AsyncClient
     clash = await client.put(f"genres/{NTR}/name", json={"zh_cn": "荡妇型"})
 
     assert clash.status_code == 409 and "旧名" in clash.json()["detail"] and "痴女" in clash.json()["detail"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_learned_genres_list_and_usable_as_target(client: AsyncClient, repo: Repository) -> None:
+    await repo.add_learned_genres([("zzqq", "测试隐藏类别", "content")], "T-1")
+    listed = (await client.get("genres/learned")).json()
+    assert listed["total"] == 1
+    item = listed["items"][0]
+    assert {k: item[k] for k in ("code", "name", "kind", "source", "first_number")} == {
+        "code": "zzqq",
+        "name": "测试隐藏类别",
+        "kind": "content",
+        "source": "javlibrary",
+        "first_number": "T-1",
+    }
+    mapped = await client.put("genres/mappings", json={"source_name": "某写法", "action": "map", "code": "zzqq"})
+    assert mapped.status_code == 204
+    renamed = await client.put("genres/zzqq/name", json={"zh_cn": "新名字"})
+    assert renamed.status_code == 200 and renamed.json()["item"]["zh_cn"] == "新名字"
+    assert (await client.put("genres/nope/name", json={"zh_cn": "x"})).status_code == 404
