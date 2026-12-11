@@ -14,6 +14,8 @@ from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
 from ...library.recycle import IGNORE_FILE_NAME
 from ...library.rules import TRASH_DIRNAME
+from ...media.resource_store import META_PLACED
+from ...media.trailer_retention import sweep_test_mode_state
 from ...utils.threads import in_thread
 from .fs import files_usage, remove_entry
 from .models import (
@@ -203,8 +205,19 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
     """资源记录与文件一起经 ``ResourceStore`` 删; 范围按此刻的引用情况重新判定, 不信任之前的扫描."""
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
     rows = await runtime.resource_store.list_all()
-    urls = [row.url for row in rows if classify_resource(row, live_urls, live_hashes) is kind]
-    purged = await runtime.resource_store.purge_urls(urls)
+    # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
+    skip, ledger_open = await sweep_test_mode_state(runtime.config.hot)
+    protect = skip or ledger_open
+    urls = [
+        row.url
+        for row in rows
+        if classify_resource(row, live_urls, live_hashes) is kind
+        and not (protect and (row.meta or {}).get(META_PLACED))
+    ]
+    # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
+    purged = await runtime.resource_store.purge_urls(
+        urls, keep_provenance=True, protect_placed=protect, reason=f"data_page_clear:{kind.value}"
+    )
     return _Outcome(
         freed=purged.freed_bytes,
         removed=purged.removed,
