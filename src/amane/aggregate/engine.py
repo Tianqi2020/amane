@@ -833,6 +833,10 @@ def _resolve_deferred(
     }
     anchors = [by_site[s] for s in state.main_sites if s in by_site and s in AUTHORITATIVE_SITES]
     relations = [compare_views(a, v).relation for a in anchors for v in new_auth]
+    # 与锚同站点组的新权威站 (r18dev 对 dmm) 是同一份数据, 判同一片不算独立印证.
+    independent = [
+        compare_views(a, v).relation for a in anchors for v in new_auth if site_group(a.site) != site_group(v.site)
+    ]
     if Relation.DIFFERENT in relations:
         _, disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site)
         state.disputed.update(disputed)
@@ -848,7 +852,7 @@ def _resolve_deferred(
         reopened = bool(state.excluded)
         _reopen_exclusions(state)
         return reopened
-    if Relation.SAME not in relations:
+    if Relation.SAME not in independent:
         return False
     nodes = [(node.site, node.cache_key) for node in graph.nodes]
     state.excluded.update(exclusions_by_key(state.deferred, nodes))
