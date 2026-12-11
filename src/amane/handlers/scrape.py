@@ -98,9 +98,10 @@ from ._common import ensure_oshash, finalize_media_file, record_provenance_by_st
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .duration_review import check_durations, release_completed_copy
+from .file_witness import apply_witness_fallback, build_file_witness
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService, tag_target
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
-from .identity import source_identity_finding, update_identity
+from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
     NFO_SOURCE,
     ImportOutcome,
@@ -123,6 +124,7 @@ from .models import (
     ScrapePayload,
     ScrapeResult,
     TranslationFailure,
+    WitnessOutcome,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import film_terms, split_parenthetical
@@ -400,6 +402,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else None,
         )
 
+        # 用户文件的证据 (旧 NFO / 锁定值 / 用户确认 / 文件时长): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
+        witness = (
+            None
+            if ambiguous
+            else await build_file_witness(
+                self._repo,
+                number=payload.number,
+                variant=variant,
+                bound=bound,
+                copy_seconds=copy_seconds,
+                duration_percent=start_hot.video_info.duration_tolerance_percent,
+                duration_minutes=start_hot.video_info.duration_tolerance_minutes,
+                tag_rules=[self._config.nfo.tags, NfoConfig().tags],
+            )
+        )
+
         # 首选来源适用的字段: 本类型的首选来源排在全局 field_priority 之前 (与 route 求交、受黑名单剔除都在 compile_priority 里).
         field_priority = compile_priority(
             route,
@@ -436,6 +454,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             suppressed_costars=suppressed_costars,
             approved_costars=approved_costars,
             check_costar_identity=check_costar_identity,
+            witness=witness,
         )
 
         if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
@@ -479,6 +498,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_failure = imported if payload.legacy_nfo else None
             else:
                 legacy = imported
+
+        # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
+        result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
         if not result.raw and not result.identity_raw:
@@ -695,7 +717,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             tags=None if str(MetadataField.TAGS) in locked else restored_tags,
         )
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
-        site_finding = source_identity_finding(result.identity_disputes, bound.duration if bound else None)
+        site_finding = merge_identity_findings(
+            source_identity_finding(result.identity_disputes, bound.duration if bound else None),
+            witness_identity_finding(
+                result.witness, result.held_sources, result.excluded_sources, bound.duration if bound else None
+            ),
+        )
         unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
@@ -781,6 +808,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rescue_accepted=result.rescue_accepted,
             excluded_sources=[item["site"] for item in result.excluded_sources],
             disputed_sources=[item["site"] for item in result.identity_disputes],
+            held_sources=[item["site"] for item in result.held_sources],
+            witness=result.witness["decision"] if result.witness is not None else None,
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
@@ -813,6 +842,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
                 disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
+                held_sources=[ExcludedSource.model_validate(item) for item in result.held_sources],
+                witness=WitnessOutcome.model_validate({**result.witness, "filled": result.witness_filled})
+                if result.witness is not None
+                else None,
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
             followups=[*actor_followups, *organize_followups],
@@ -840,7 +873,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fields = [
             field for field in SWAP_FIELDS if str(field) not in locked and (order is None or field in order.fields)
         ]
-        excluded = {item["site"] for item in result.excluded_sources}
+        excluded = {item["site"] for item in [*result.excluded_sources, *result.held_sources]}
         candidates = {
             field: [
                 field_source_key(site, field, field_language, self._multi_language_sources)

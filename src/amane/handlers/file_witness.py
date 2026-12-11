@@ -1,0 +1,176 @@
+"""用户文件的证据 (``aggregate.identity.FileWitness``) 的构建与处置后的回退取值.
+
+证据只回答「哪些站是这部片」: 旧 NFO (文件旁的, 没有文件时取 raw 里未标旧的 ``local_nfo``)、锁定字段的值、用户本人的判断
+(手改锁 / 对「判为不是」的身份待审点过「是同一部」) 与文件实际时长. 它不直接给字段供值, 旧 NFO 的值仍只经导入与锁进来;
+唯一的例外是证据胜出或定不下之后某字段已经没有站可取 (``apply_witness_fallback``), 与 ``_fallback_local_nfo`` 同一个口径.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..aggregate.identity import OVERRIDE_DECISIONS, FileWitness, WitnessDecision, witness_view
+from ..aggregate.stale import current_sources
+from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
+from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
+from ..db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
+from ..db.repo_types import MANUAL_FIELD_SOURCE
+from ..enums import MetadataField
+from .legacy_nfo import NFO_SOURCE
+
+if TYPE_CHECKING:
+    from ..aggregate import AggregateResult
+    from ..db.models import MediaFile, Metadata
+    from ..db.repository import Repository
+
+#: 手改锁 / 锁定值算身份证据的字段 (其余字段的锁不说明「这份文件是哪部片」).
+IDENTITY_FIELDS = tuple(
+    str(f)
+    for f in (
+        MetadataField.TITLE,
+        MetadataField.ACTORS,
+        MetadataField.RUNTIME,
+        MetadataField.RELEASE,
+        MetadataField.STUDIO,
+        MetadataField.PUBLISHER,
+    )
+)
+
+#: 回退取值的标量字段 → 聚合结果 / 旧 NFO / 库里对应的属性.
+_FILL_ATTRS: dict[str, tuple[str, ...]] = {
+    str(MetadataField.TITLE): ("title",),
+    str(MetadataField.ACTORS): ("actors",),
+    str(MetadataField.TAGS): ("tags",),
+    str(MetadataField.RELEASE): ("release", "release_physical", "release_digital"),
+    str(MetadataField.RUNTIME): ("runtime",),
+    str(MetadataField.DIRECTORS): ("directors",),
+    str(MetadataField.SERIES): ("series",),
+    str(MetadataField.STUDIO): ("studio",),
+    str(MetadataField.PUBLISHER): ("publisher",),
+    str(MetadataField.PLOT): ("plot",),
+}
+
+KEPT = "kept"
+"""``AggregateResult.witness_filled`` 的取值之一: 保留库里原值 (另一个是 ``NFO_SOURCE``)."""
+
+
+def _locked_values(prior: Metadata, locked: set[str]) -> MediaMetadata | None:
+    """没有旧 NFO 时, 用锁定字段的当前库值合成一份比对用的内容 (没有任何锁定的身份字段则 None)."""
+    values: dict[str, Any] = {}
+    if str(MetadataField.TITLE) in locked and prior.title:
+        values["title"] = prior.title
+    if str(MetadataField.ACTORS) in locked and prior.actors:
+        values["actors"] = [FilmActor(name=n) for n in prior.actors]
+    if str(MetadataField.RUNTIME) in locked and prior.runtime:
+        values["runtime"] = prior.runtime
+    if str(MetadataField.RELEASE) in locked and prior.release:
+        values["release"] = prior.release
+    if str(MetadataField.STUDIO) in locked and prior.studio:
+        values["studio"] = prior.studio
+    if str(MetadataField.PUBLISHER) in locked and prior.publisher:
+        values["publisher"] = prior.publisher
+    return MediaMetadata(number=prior.number, **values) if values else None
+
+
+async def build_file_witness(
+    repo: Repository,
+    *,
+    number: str,
+    variant: str,
+    bound: MediaFile | None,
+    copy_seconds: float | None,
+    duration_percent: float,
+    duration_minutes: float,
+    tag_rules: Sequence[Any] = (),
+) -> FileWitness | None:
+    """从库里构建用户文件的证据; 不依赖载荷带不带文件 (按条目重刮时 ``bound`` 是条目已绑定的文件). 没有可比的值时 None."""
+    prior = await repo.get_metadata_by_number(number, variant)
+    nfo: MediaMetadata | None = None
+    if bound is not None:
+        found = await find_legacy_nfo(Path(bound.path), number)
+        if found is not None:
+            nfo = parse_nfo(found[1], number, tag_rules=list(tag_rules))
+    if nfo is None and prior is not None:
+        snapshot = current_sources(prior.raw).get(NFO_SOURCE)
+        if isinstance(snapshot, Mapping):
+            try:
+                nfo = MediaMetadata.model_validate(snapshot)
+            except ValueError:
+                nfo = None
+    locked = set(prior.locked_fields or []) if prior is not None else set()
+    sources = dict(prior.field_sources or {}) if prior is not None else {}
+    user, note = False, ""
+    manual = [f for f in IDENTITY_FIELDS if f in locked and sources.get(f) == MANUAL_FIELD_SOURCE]
+    if manual:
+        user, note = True, f"用户手动改过并锁定了 {'、'.join(manual)}"
+    elif prior is not None and bound is not None and bound.id is not None:
+        review = await repo.get_identity_review_by_media(bound.id)
+        if (
+            review is not None
+            and review.status is IdentityReviewStatus.RESOLVED
+            and review.resolution is IdentityResolution.CONFIRMED
+            and review.verdict is IdentityVerdict.NO
+            # 确认时标题与演员取自旧 NFO: 用户确认的是「这份文件就是旧 NFO 那部」 (取现在的来源记录近似确认时的).
+            and sources.get(str(MetadataField.TITLE)) == NFO_SOURCE
+            and sources.get(str(MetadataField.ACTORS)) == NFO_SOURCE
+        ):
+            user, note = True, "用户对判为「不是同一部」的身份待审点过确认, 确认时标题与演员取自旧 NFO"
+    if nfo is None and prior is not None:
+        nfo = _locked_values(prior, locked)
+    view = witness_view(nfo) if nfo is not None else None
+    if view is None:
+        return None
+    duration = FileDuration(copy_seconds, duration_percent, duration_minutes) if copy_seconds else None
+    return FileWitness(view=view, user=user, user_note=note, file_duration=duration, nfo=nfo)
+
+
+def _value(source: Any, attr: str) -> Any:
+    return getattr(source, attr, None)
+
+
+async def apply_witness_fallback(
+    repo: Repository, result: AggregateResult, witness: FileWitness | None, number: str, variant: str
+) -> dict[str, str]:
+    """用户文件的证据胜出 (对立站已排除) 或定不下 (对立站 held) 后, 没有站可取值的字段怎么办; 返回 字段 → ``local_nfo`` / ``kept``.
+
+    - 取旧 NFO 的值 (来源记 ``local_nfo``): 与 ``_fallback_local_nfo`` 同口径; 旧 NFO 导入已经定过值的字段不会走到这里.
+    - 定不下时旧 NFO 也没有值的字段: 库里原值来自对立站 (另一部片) 的不留, 否则保留原值, 不清空 (免得 Emby 丢信息).
+    - 证据胜出时旧 NFO 也没有值的字段留空 (原值若是对立站给的就该清掉).
+    """
+    report = result.witness
+    if witness is None or report is None:
+        return {}
+    decision = WitnessDecision(report["decision"])
+    held = decision is WitnessDecision.HELD
+    if decision not in OVERRIDE_DECISIONS and not held:
+        return {}
+    prior = await repo.get_metadata_by_number(number, variant) if held else None
+    opposing = set(report.get("opposing", []))
+    meta = result.metadata
+    filled: dict[str, str] = {}
+    for field_name, attrs in _FILL_ATTRS.items():
+        if _value(meta, attrs[0]):
+            continue
+        nfo_value = _value(witness.nfo, attrs[0]) if witness.nfo is not None else None
+        if nfo_value:
+            for attr in attrs:
+                setattr(meta, attr, _value(witness.nfo, attr))
+            filled[field_name] = NFO_SOURCE
+            result.field_sources[field_name] = NFO_SOURCE
+            meta.field_sources[field_name] = NFO_SOURCE
+            continue
+        if not held or prior is None:
+            continue
+        origin = str(prior.field_sources.get(field_name) or "").split(":", 1)[0]
+        if origin in opposing or not _value(prior, attrs[0]):
+            continue
+        for attr in attrs:
+            value = _value(prior, attr)
+            setattr(meta, attr, [FilmActor(name=n) for n in value] if attr == "actors" else value)
+        filled[field_name] = KEPT
+        if origin:
+            result.field_sources[field_name] = origin
+            meta.field_sources[field_name] = origin
+    return filled

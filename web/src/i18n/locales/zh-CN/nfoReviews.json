@@ -170,6 +170,10 @@
     "sourceNote": "左: 主群来源, 右: 该来源",
     "sourceConflict": "来源之间不是同一部片",
     "sourceConflictTag": "来源之间不一致",
+    "witnessConflict": "用户文件与一部分来源不是同一部",
+    "witnessOverride": "用户文件的证据推翻了来源的多数",
+    "witnessConflictTag": "文件与来源不一致",
+    "witnessOverrideTag": "文件推翻来源",
     "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "待确认",

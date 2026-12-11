@@ -170,6 +170,10 @@
     "sourceNote": "Left: main-group sources. Right: this source",
     "sourceConflict": "Sources disagree on which film this is",
     "sourceConflictTag": "Sources disagree",
+    "witnessConflict": "Your file disagrees with some sources",
+    "witnessOverride": "Your file's evidence overrode the sources",
+    "witnessConflictTag": "File vs sources",
+    "witnessOverrideTag": "File overrode sources",
     "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "Pending",
