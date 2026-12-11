@@ -102,7 +102,7 @@ class SelectionNoticeResponse(BaseModel):
     """涉及的路径: 库内为相对路径, 库外为绝对路径, 与清单节点同一约定."""
     count: int | None = None
     detail: str | None = None
-    """解析器给出的原因; 只有模板解析失败带出."""
+    """原因: 模板解析失败时是解析器给出的, 作品目录共用时是不独占的原因."""
 
 
 class SelectionSummaryResponse(BaseModel):
@@ -120,6 +120,22 @@ class ImageTrashRestoreRequest(BaseModel):
     """还原请求: 条目取自列表接口, 一个请求共用一个还原批次."""
 
     items: list[RestoreItem] = Field(min_length=1, max_length=IMAGE_TRASH_LIST_LIMIT)
+
+
+class TrashPurgeRequest(BaseModel):
+    """永久清理回收站里的批次: 指定批次名, 或按设置清理到期 / 超容量的删除批次."""
+
+    batches: list[str] = Field(default_factory=list, max_length=IMAGE_TRASH_LIST_LIMIT)
+    """要永久清理的批次名 (取自列表接口)."""
+    expired: bool = False
+    """按「回收站」设置 (保留天数、容量上限) 清理删除批次."""
+
+
+class TrashPurgeResponse(BaseModel):
+    batches: int
+    """清理掉的批次数."""
+    bytes: int
+    failed: list[str]
 
 
 class ImageTrashRestoreResponse(BaseModel):

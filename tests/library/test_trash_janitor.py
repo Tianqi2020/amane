@@ -1,0 +1,99 @@
+"""回收目录的后台清理 (``TrashJanitor``) 与「回收站」设置: 保留天数、容量上限按库执行."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.app.trash_janitor import TrashJanitor
+from amane.config import ColdSettings, ConfigManager, HotSettings
+from amane.handlers import LibraryTaskLocks
+from amane.library import TRASH_DIRNAME
+from amane.library.recycle import BATCH_MANIFEST_NAME
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+GB = 1024**3
+
+
+def _batch(root: Path, name: str, *, age_days: float, size: int = 100, kind: str = "delete") -> None:
+    batch_dir = root / TRASH_DIRNAME / name
+    batch_dir.mkdir(parents=True)
+    (batch_dir / "a.bin").write_bytes(b"z" * size)
+    started = datetime.now(UTC) - timedelta(days=age_days)
+    (batch_dir / BATCH_MANIFEST_NAME).write_text(
+        json.dumps({"kind": kind, "started_at": started.isoformat()}), encoding="utf-8"
+    )
+
+
+def _left(root: Path) -> list[str]:
+    trash = root / TRASH_DIRNAME
+    return sorted(p.name for p in trash.iterdir() if p.is_dir()) if trash.is_dir() else []
+
+
+def _config(**trash: float) -> ConfigManager:
+    return ConfigManager(ColdSettings(), HotSettings.model_validate({"trash": trash}))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_janitor_retention_days_setting(repo: Repository, tmp_path: Path) -> None:
+    """保留天数: 设 5 天清掉 10 天前的, 设 30 天留着, 设 0 不按时间清."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    _batch(root, "old", age_days=10)
+    _batch(root, "new", age_days=1)
+    locks = LibraryTaskLocks()
+
+    assert await TrashJanitor(repo, _config(retention_days=0), locks).run_once() == {}
+    assert _left(root) == ["new", "old"]
+    assert await TrashJanitor(repo, _config(retention_days=30), locks).run_once() == {}
+    assert _left(root) == ["new", "old"]
+
+    results = await TrashJanitor(repo, _config(retention_days=5), locks).run_once()
+
+    assert _left(root) == ["new"]
+    assert results[lib.id].batches == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_janitor_max_gb_setting(repo: Repository, tmp_path: Path) -> None:
+    """容量上限 (GB): 设得很小从最旧的批次开始清, 设 0 不按容量清."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    _batch(root, "older", age_days=3, size=2000)
+    _batch(root, "newer", age_days=1, size=2000)
+    locks = LibraryTaskLocks()
+
+    assert await TrashJanitor(repo, _config(retention_days=0, max_gb=0), locks).run_once() == {}
+    assert _left(root) == ["newer", "older"]
+
+    # 3000 字节上限折成 GB.
+    results = await TrashJanitor(repo, _config(retention_days=0, max_gb=3000 / GB), locks).run_once()
+
+    assert _left(root) == ["newer"]
+    assert results[lib.id].batches == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_janitor_skips_library_whose_lock_is_held(repo: Repository, tmp_path: Path) -> None:
+    """同库有整理 / 删除任务持锁时这一轮跳过, 不排队等."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    _batch(root, "old", age_days=90)
+    locks = LibraryTaskLocks()
+    lock = await locks.get(lib.id)
+
+    async with lock:
+        assert await TrashJanitor(repo, _config(retention_days=5), locks).run_once() == {}
+    assert _left(root) == ["old"]

@@ -26,7 +26,11 @@ from ..library import (
     prune_empty_dirs,
     same_path,
 )
+from ..library.cleanup.footprint import LIKELY_VIDEO_EXTENSIONS
+from ..library.cleanup.inventory import InventoryEntryKind
 from ..library.cleanup.orphan import JunkKind, classify_junk
+from ..library.cleanup.tree_check import file_refusal, tree_refusal
+from ..library.recycle import RecycleBatch, TrashBatchKind
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.threads import in_thread, path_is_dir
 from ._common import LibraryTaskLocks
@@ -45,11 +49,16 @@ logger = structlog.get_logger()
 class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
     """执行一份清单; 不重新扫描, 不重新生成清单.
 
-    描述会变的事实的条目是例外, 执行前就地复验一次:
+    清单有 24 小时有效期, 预览到确认之间磁盘会变, 因此每个条目执行前都就地复验一次:
 
-    - 残留条目: 清单有 24 小时有效期, 而「目录里没有正片」随时会变, 扫描之后落进正片的目录
-      会连同索引行一起被删;
-    - 空目录条目: 执行侧删目录是递归的, 后来落进去的内容会一起没.
+    - 文件条目: 大小或修改时间变了就不删;
+    - 目录条目 (含手动选中的剧照目录): 出现影片文件、下载进行中的文件、目录链接, 或预览时不在的新内容就不删,
+      执行侧挪目录是整体的, 后来落进去的内容会一起走;
+    - 残留条目: 「目录里没有正片」随时会变, 扫描之后落进正片的目录会连同索引行一起被删;
+    - 空目录条目: 后来落进去的内容同样会一起走.
+
+    删除不是永久的: 条目整个挪进库内回收目录 (类型 ``delete`` 的批次, 一次任务一个批次), 可在回收站还原,
+    之后按保留设置自动清理 (``library/trash_janitor.py``). 复验不通过与挪不动的条目记失败, 不删.
 
     输入是清单标识、排除项与纳入项, 执行集合恒为清单的子集: 清单之外的路径不可能被删除.
     同库执行期与 ORGANIZE 共用一把锁.
@@ -128,18 +137,25 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         removed_paths: list[Path] = []
         reverify_rejected = 0
         total = len(targets)
+        film_extensions = _film_extensions(self._config)
+        task_id = structlog.contextvars.get_contextvars().get("task_id")
+        batch = RecycleBatch.start(TrashBatchKind.DELETE, task_id=task_id if isinstance(task_id, int) else None)
         await self.report_progress(0, total, "delete")
         for i, entry in enumerate(targets, start=1):
-            if probe is not None:
-                refusal = await _reverify(entry, probe=probe, container=_host_container(entry.path, containers))
-                if refusal is not None:
-                    # 记成 failed 而不是跳过: 用户确认过的条目没有删除, 结果里必须看得见.
-                    tally.record(DeleteOutcome(status="failed", error=refusal))
-                    reverify_rejected += 1
-                    logger.warning("delete reverify rejected", path=str(entry.path), reason=refusal)
-                    await self.report_progress(i, total, entry.path.name)
-                    continue
-            outcome = await delete_target(entry.path, library_root=library_root)
+            refusal = await _reverify(
+                entry,
+                probe=probe,
+                container=_host_container(entry.path, containers),
+                film_extensions=film_extensions,
+            )
+            if refusal is not None:
+                # 记成 failed 而不是跳过: 用户确认过的条目没有删除, 结果里必须看得见.
+                tally.record(DeleteOutcome(status="failed", error=refusal))
+                reverify_rejected += 1
+                logger.warning("delete reverify rejected", path=str(entry.path), reason=refusal)
+                await self.report_progress(i, total, entry.path.name)
+                continue
+            outcome = await delete_target(entry.path, library_root=library_root, batch=batch)
             tally.record(outcome)
             if outcome.status != "failed":
                 removed_paths.append(entry.path)
@@ -165,6 +181,8 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             changed=tally.changed,
             failed=tally.failed,
             freed_bytes=tally.freed_bytes,
+            trashed_bytes=tally.trashed_bytes,
+            trash_batch=batch.names[0] if batch.names else None,
             hardlink_items=tally.hardlink_items,
             pruned_dirs=pruned,
             excluded=excluded,
@@ -178,6 +196,8 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 changed=tally.changed,
                 failed=tally.failed,
                 freed_bytes=tally.freed_bytes,
+                trashed_bytes=tally.trashed_bytes,
+                trash_batch=batch.names[0] if batch.names else None,
                 hardlink_items=tally.hardlink_items,
                 pruned_dirs=pruned,
                 excluded=excluded,
@@ -346,13 +366,30 @@ def _host_container(path: Path, containers: dict[str, Path]) -> Path | None:
     return None
 
 
+def _film_extensions(config: HotSettings | None) -> frozenset[str]:
+    """复核认作影片的扩展名: 与预览时的独占判定同一口径 (设置里的视频扩展名并上常见视频扩展名)."""
+    configured = (
+        frozenset(ext.lower() for ext in config.watcher.media_extensions) if config is not None else frozenset()
+    )
+    return configured | MEDIA_EXTENSIONS | LIKELY_VIDEO_EXTENSIONS
+
+
 @in_thread
-def _reverify(entry: InventoryEntry, *, probe: _MediaProbe, container: Path | None) -> str | None:
+def _reverify(
+    entry: InventoryEntry,
+    *,
+    probe: _MediaProbe | None,
+    container: Path | None,
+    film_extensions: frozenset[str],
+) -> str | None:
     """条目是否仍然成立; 不成立时返回原因.
 
     判定复用扫描侧的谓词 (``orphan.py``), 事实就地读取; 遍历另写一份, 见
     ``_reverify_subtree``, 两处的判定顺序必须一致:
 
+    - 文件条目: 大小或修改时间与预览时不同即拒绝 (``tree_check.file_refusal``);
+    - 目录条目 (手动选中的, 含剧照目录): 与预览时的独占判定同口径 (``tree_check.tree_refusal``) — 出现影片文件、
+      下载进行中的文件、目录链接, 或预览时不在的新内容即拒绝;
     - 残留条目: 宿主容器的整棵子树复验一次 (子树里出现媒体、不可删除的子项、未识别的文件
       都不再成立), 再加上每一级祖先的直接子项 — 祖先旁边出现媒体同样不再成立;
     - 库根与扫描范围目录的条目没有容器: 扫描时只看本层, 复验同样只看本层 (含下载进度);
@@ -362,7 +399,13 @@ def _reverify(entry: InventoryEntry, *, probe: _MediaProbe, container: Path | No
     """
     if entry.reason is InventoryReason.EMPTY_DIR:
         return _reverify_empty_dir(entry.path)
-    if entry.reason is not InventoryReason.ORPHAN:
+    if entry.kind is InventoryEntryKind.FILE:
+        refusal = file_refusal(entry.path, size=entry.size, mtime_ns=entry.mtime_ns)
+        if refusal is not None:
+            return refusal
+    elif entry.kind is InventoryEntryKind.DIR and entry.reason is not InventoryReason.ORPHAN:
+        return tree_refusal(entry.path, snapshot=entry.snapshot, film_extensions=film_extensions)
+    if entry.reason is not InventoryReason.ORPHAN or probe is None:
         return None
     if container is not None:
         refusal = probe.subtree_refusal(container)

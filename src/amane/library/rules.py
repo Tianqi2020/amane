@@ -45,6 +45,42 @@ TRASH_DIRNAME = ".amane_trash"
 UNDO_DIRNAME = ".amane_undo"
 RESERVED_DIRNAMES = frozenset({TRASH_DIRNAME, UNDO_DIRNAME})
 
+# 下载工具的进行中文件 (半截下载、控制文件): 无论多大都不是已完成的内容, 也可能是别的影片的一部分.
+# 比较一律按小写; ``.!qB`` / ``.!ut`` 的 ``!`` 属于扩展名.
+DOWNLOAD_EXTENSIONS = frozenset(
+    {
+        ".part",
+        ".!qb",
+        ".!ut",
+        ".crdownload",
+        ".tmp",
+        ".aria2",
+        ".bc!",
+        ".td",
+        ".downloading",
+        ".opdownload",
+        ".xltd",
+        ".partial",
+    }
+)
+
+# 判定「目录里还有别的影片」的体积兜底: 不属于本片、又不小于该值的文件一律按别的影片算, 不看扩展名.
+# 取库的最小视频大小与它之间较小的一个, 但不低于 ``FOREIGN_FILE_SIZE_FLOOR_MIN`` (海报、字幕、NFO 不会触线).
+FOREIGN_FILE_SIZE_CAP = 50 * 1024 * 1024
+FOREIGN_FILE_SIZE_FLOOR_MIN = 8 * 1024 * 1024
+
+
+def foreign_file_size_floor(min_file_size: int) -> int:
+    """别的影片的体积下限; ``min_file_size`` 是库的最小视频大小 (0 表示未设置)."""
+    candidate = min(min_file_size, FOREIGN_FILE_SIZE_CAP) if min_file_size > 0 else FOREIGN_FILE_SIZE_CAP
+    return max(candidate, FOREIGN_FILE_SIZE_FLOOR_MIN)
+
+
+def is_download_in_progress(path: Path) -> bool:
+    """文件名带下载进行中的扩展名 (大小写不敏感)."""
+    return path.suffix.lower() in DOWNLOAD_EXTENSIONS
+
+
 # 整理到别的库时写在库根的工作文件 (记录与进度, 见 ``organize/worklog.py``): 不是媒体, 也不是清理对象.
 WORK_LOG_FILENAME = "_amane整理记录.csv"
 WORK_PROGRESS_FILENAME = "_amane整理进度.txt"

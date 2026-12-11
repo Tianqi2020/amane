@@ -31,7 +31,7 @@
   "imageTrash": {
     "tooltip": "Replaced images trash",
     "title": "Replaced images trash",
-    "hint": "With Keep existing images off, images, trailers and stills replaced during organizing are moved here; old NFOs, images and trailers moved by Clear legacy files are here too (batch kind Legacy file cleanup). When restoring, files currently at the original location are moved into a new restore batch first.",
+    "hint": "With Keep existing images off, images, trailers and stills replaced during organizing are moved here; old NFOs, images and trailers moved by Clear legacy files are here too (batch kind Legacy file cleanup); deleted files and folders are moved here first as well (batch kind Delete) and are only purged for good after the retention period in Settings > Trash. When restoring, files currently at the original location are moved into a new restore batch first.",
     "empty": "No replaced images to restore",
     "truncated": "Too many files; only the most recent {{num}} are shown at a time. Restore a batch and reopen to see the rest (it takes several rounds)",
     "searchPlaceholder": "Search by path or file name",
@@ -55,7 +55,8 @@
       "poster_upscale": "Poster upscale",
       "legacy_cleanup": "Legacy file cleanup",
       "unknown": "Other",
-      "discard": "Discard"
+      "discard": "Discard",
+      "delete": "Delete"
     }
   },
   "legacyCleanup": {
@@ -368,7 +369,7 @@
       "outside_root": "Outside the library root; save the library path again: {{path}}",
       "work_dir_is_root": "This folder is the library root; deleting it is not offered",
       "work_dir_multiple": "The folder (with its subfolders) holds {{count}} indexed media files; deleting it is not offered: {{path}}",
-      "work_dir_shared": "The folder or its subfolders hold other films, folder links or unreadable folders; deleting it is not offered: {{path}}",
+      "work_dir_shared": "The folder or its subfolders hold other films, downloads in progress, large unrecognized files, folder links or unreadable folders; deleting it is not offered: {{path}} ({{detail}})",
       "template_error": "Template cannot be resolved; products were left out: {{path}} ({{detail}})"
     },
     "confirmMessage_one": "{{count}} items, about {{size}}, will be deleted. This cannot be undone; index rows go with them.",
