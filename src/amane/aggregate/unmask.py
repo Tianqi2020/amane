@@ -18,6 +18,9 @@
 
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
+人工判定 (第二层 ``unmask_decisions``) 按 (字段, 原文 sha256, 起点, 打码字) 对上这一处时优先于以上各步:
+填人工选的字 (``UnmaskMethod.MANUAL``) 或保留打码 (``UnmaskStatus.KEPT``). 原文变了 (哈希对不上) 的判定不套用.
+
 词表 ``data/unmask_lexicon.json`` 按 r18dev 全库标题统计定 (全库几乎没有明文、大量以打码出现的词), 不按某个片库.
 """
 
@@ -36,7 +39,7 @@ from importlib.resources import files
 
 from pydantic import BaseModel, Field
 
-from ..enums import MetadataField, SiteName
+from ..enums import MetadataField, SiteName, UnmaskDecisionAction
 from ..utils.language import has_kana, looks_chinese_not_japanese
 from .models import AggregatedMetadata
 from .reconcile import base_site
@@ -101,6 +104,8 @@ class UnmaskMethod(StrEnum):
     """几个词能填, 按盖住的紧邻汉字与露出字数选出一个."""
     RULE = "rule"
     """「強●」按右侧上下文定."""
+    MANUAL = "manual"
+    """人工审定 (第二层 ``unmask_decisions``)."""
 
 
 class UnmaskStatus(StrEnum):
@@ -122,6 +127,32 @@ class SourceGrade(StrEnum):
     """只有一个收录站."""
     STORE = "store"
     """DMM 的另一个版本或 MGS."""
+
+
+DecisionAction = UnmaskDecisionAction
+
+
+@dataclass(frozen=True)
+class SpanDecision:
+    """一处打码 (或一个类别) 的当前人工判定."""
+
+    action: DecisionAction
+    fill: str | None = None
+
+
+SpanKey = tuple[int, str]
+"""(起点下标, 打码字) — 同一份原文里定位一处打码."""
+
+FieldDecisions = Mapping[SpanKey, SpanDecision]
+"""一个字段的人工判定: 只含针对当前这份原文 (哈希对上) 的."""
+
+Decisions = Mapping[tuple[MetadataField, str], FieldDecisions]
+"""(字段, 原文 sha256) → 那份原文上的人工判定."""
+
+
+def original_sha256(text: str) -> str:
+    """原文的 sha256 (十六进制 64 位), 人工判定据此认定针对的是同一份原文."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class UnmaskOptions(BaseModel):
@@ -572,12 +603,47 @@ def _suggest(options: Sequence[str], words: Sequence[str], lexicon: Lexicon) -> 
     return None
 
 
+_MANUAL_FILL_REASON = "人工审定"
+_MANUAL_KEEP_REASON = "人工定为保留打码"
+
+
+def _manual(span: UnmaskSpan, decision: SpanDecision | None, width: int) -> UnmaskSpan:
+    """把人工判定套到这一处: 填的字数要等于打码字数且不含打码字, 对不上的判定不套 (原判定照旧)."""
+    if decision is None:
+        return span
+    if decision.action is DecisionAction.KEEP_MASKED:
+        return span.model_copy(
+            update={
+                "status": UnmaskStatus.KEPT,
+                "fill": None,
+                "method": UnmaskMethod.MANUAL,
+                "reason": _MANUAL_KEEP_REASON,
+            }
+        )
+    fill = decision.fill
+    if decision.action is not DecisionAction.FILL or fill is None or len(fill) != width or has_mask(fill):
+        return span
+    return span.model_copy(
+        update={
+            "status": UnmaskStatus.APPLIED,
+            "fill": fill,
+            "method": UnmaskMethod.MANUAL,
+            "reason": _MANUAL_FILL_REASON,
+        }
+    )
+
+
 def unmask_text(
-    value: str, others: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon | None = None
+    value: str,
+    others: Mapping[str, str],
+    options: UnmaskOptions,
+    lexicon: Lexicon | None = None,
+    decisions: FieldDecisions | None = None,
 ) -> tuple[str, list[UnmaskSpan]]:
     """还原 ``value`` 里的打码, 返回 (还原后的值, 每处判定). ``others`` = 来源 → 同一字段的值 (不含旧 NFO 与本值的来源).
 
     词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 不记录. 原值里的空白与全角半角原样保留, 只替换打码字.
+    ``decisions`` 是这份原文上的人工判定 (见 ``SpanDecision``), 对上的那处按人工的来.
     """
     lex = lexicon or load_lexicon()
     base = _compact(value)
@@ -594,6 +660,8 @@ def unmask_text(
         span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex)
         if span is None:
             continue
+        if decisions:
+            span = _manual(span, decisions.get((span.start, span.masked)), e - s)
         if span.status is UnmaskStatus.APPLIED and span.fill is not None:
             for k, ch in zip(range(s, e), span.fill, strict=True):
                 chars[base.index[k]] = ch
@@ -758,20 +826,24 @@ def _legacy_guesses(value: str, others: Mapping[str, str]) -> dict[int, str]:
 
 
 def _unmask_legacy(
-    value: str, others: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon
+    value: str,
+    others: Mapping[str, str],
+    options: UnmaskOptions,
+    lexicon: Lexicon,
+    decisions: FieldDecisions | None = None,
 ) -> tuple[str, list[UnmaskSpan]]:
     """取值来自旧 NFO 时, 把 MDCx 补过的位置按别的来源重新打码再判定: 能定的换成判定的字 (「強制魔」实为強姦魔),
     定不了的沿用旧 NFO 的写法并记下 (待审或没有依据)."""
     guessed = _legacy_guesses(value, others)
     remasked = "".join(guessed.get(i, ch) for i, ch in enumerate(value))
-    restored, spans = unmask_text(remasked, others, options, lexicon)
+    restored, spans = unmask_text(remasked, others, options, lexicon, decisions)
     chars = list(restored)
     covered: set[int] = set()
     out: list[UnmaskSpan] = []
     for span in spans:
         positions = [i for i in range(span.start, span.end) if i in guessed]
         covered.update(range(span.start, span.end))
-        if not positions:
+        if not positions or span.method is UnmaskMethod.MANUAL:
             out.append(span)
             continue
         nfo_fill = value[span.start : span.end]
@@ -789,17 +861,22 @@ def _unmask_legacy(
         chars[i] = value[i]
     for start, end in _ranges(sorted(set(guessed) - covered)):
         context = value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS]
-        out.append(
-            UnmaskSpan(
-                start=start,
-                end=end,
-                masked="".join(guessed[i] for i in range(start, end)),
-                context=context,
-                status=UnmaskStatus.LEGACY,
-                suggestion=value[start:end],
-                reason="旧 NFO 补的字, 别的来源同一位置打码, 词表里也没有",
-            )
+        span = UnmaskSpan(
+            start=start,
+            end=end,
+            masked="".join(guessed[i] for i in range(start, end)),
+            context=context,
+            status=UnmaskStatus.LEGACY,
+            suggestion=value[start:end],
+            reason="旧 NFO 补的字, 别的来源同一位置打码, 词表里也没有",
         )
+        if decisions:
+            span = _manual(span, decisions.get((start, span.masked)), end - start)
+            if span.method is UnmaskMethod.MANUAL:
+                kept = span.status is UnmaskStatus.KEPT
+                for k, i in enumerate(range(start, end)):
+                    chars[i] = span.masked[k] if kept else (span.fill or "")[k]
+        out.append(span)
     out.sort(key=lambda span: span.start)
     return "".join(chars), out
 
@@ -830,9 +907,10 @@ def unmask_metadata(
     raw: Mapping[str, Mapping[str, object]],
     options: UnmaskOptions,
     fields: Sequence[MetadataField] = UNMASK_FIELDS,
+    decisions: Decisions | None = None,
 ) -> list[FieldUnmask]:
     """就地还原 ``meta`` 的标题、系列、简介 (或 ``fields`` 限定的几个), 返回有判定的字段.
-    只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动."""
+    只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动. ``decisions`` 是这部的人工判定 (按原文哈希对上才套)."""
     lexicon = load_lexicon()
     results: list[FieldUnmask] = []
     for field in fields:
@@ -841,10 +919,11 @@ def unmask_metadata(
             continue
         own = meta.field_sources.get(field)
         others = field_sources_text(raw, field, own)
+        mine = decisions.get((field, original_sha256(value))) if decisions else None
         if own is not None and base_site(own) in _NOT_A_SOURCE:
-            restored, spans = _unmask_legacy(value, others, options, lexicon)
+            restored, spans = _unmask_legacy(value, others, options, lexicon, mine)
         else:
-            restored, spans = unmask_text(value, others, options, lexicon)
+            restored, spans = unmask_text(value, others, options, lexicon, mine)
         if not spans:
             continue
         _set_field_value(meta, field, restored)
