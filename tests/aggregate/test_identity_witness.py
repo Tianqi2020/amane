@@ -1,5 +1,7 @@
 """用户文件的证据参与站级身份核对 (``FileWitness`` / 判定表 a–e 档), 纯函数部分."""
 
+import dataclasses
+
 import pytest
 
 from amane.aggregate.identity import (
@@ -8,6 +10,7 @@ from amane.aggregate.identity import (
     WitnessStrength,
     build_views,
     judge_sites,
+    view_fingerprint,
     witness_view,
 )
 from amane.crawlers.models import FilmActor, MediaMetadata
@@ -295,6 +298,69 @@ class TestManualSubView:
         assert judgement.witness.strength is WitnessStrength.USER
         rows = {row["field"] for row in judgement.excluded["dmm"].differences}
         assert "runtime" not in rows
+
+    def test_dropping_a_reading_bracket_is_not_a_correction(self) -> None:
+        """旧 NFO 标题带读音括号, 用户只是去掉了括号 (标题核不变): 不算纠正, 读不到文件时长时照常定不下 (held)."""
+        original = yonaka(title=f"{lunatics().title}(そうしゅうへん)")
+        manual = MediaMetadata(number=NUMBER, title=lunatics().title)
+        nfo = original.model_copy(update={"title": lunatics().title})
+        judgement = judge_sites(
+            _views({"dmm": lunatics(), "r18dev:jp": lunatics()}), witness=self._witness(nfo, manual, original=original)
+        )
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.HELD
+        assert set(judgement.held) == {"dmm", "r18dev"}
+
+    def test_reordering_or_respacing_actors_is_not_a_correction(self) -> None:
+        """演员只是调了顺序 / 空格 (归一后的名字集合没变): 不算纠正."""
+        original = yonaka(actors=["枢木あおい", "白石茉莉奈"])
+        manual = MediaMetadata(number=NUMBER, actors=[FilmActor(name=n) for n in ("白石 茉莉奈", "枢木あおい")])
+        judgement = judge_sites(
+            _views({"dmm": lunatics(), "r18dev:jp": lunatics()}),
+            witness=self._witness(original, manual, original=original),
+        )
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.HELD
+
+    def test_actors_edited_to_names_the_sites_do_not_have_is_not_a_correction(self) -> None:
+        """手改后新加的名字与对立站没有交集: 用户不是把旧 NFO 改成站点的人."""
+        original = yonaka(actors=["松本いちか"])
+        manual = MediaMetadata(number=NUMBER, actors=[FilmActor(name=n) for n in ("松本いちか", "別の誰か")])
+        judgement = judge_sites(
+            _views({"dmm": lunatics(), "r18dev:jp": lunatics()}),
+            witness=self._witness(original, manual, original=original),
+        )
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.HELD
+
+
+class TestReleasedSites:
+    """放行记录按站、带内容指纹: 只对记过且内容没变的站有效, 其余的站 (新站、改版的站) 照常比对."""
+
+    @staticmethod
+    def _released(results: dict[str, MediaMetadata], *sites: str) -> dict[str, str]:
+        return {v.site: view_fingerprint(v) for v in _views(results) if v.site in sites}
+
+    def test_released_sites_are_neither_opposing_nor_excluded(self) -> None:
+        witness = dataclasses.replace(_witness(minutes=147), released=self._released(MOON003, "dmm", "r18dev"))
+        judgement = judge_sites(_views(MOON003), witness=witness)
+        assert judgement.excluded == {} and judgement.held == {}
+
+    def test_another_new_site_with_a_third_film_is_still_held(self) -> None:
+        """标记过的站之外又有新站返回另一部片, 读不到时长: 照常定不下 (held), 放行记录不让整份证据作废."""
+        third = yonaka(
+            title="全く別の作品のタイトルがここに入ります", actors=["別の女優"], release="2019-01-01", runtime=90
+        )
+        results = {"dmm": lunatics(), "r18dev:jp": lunatics(), "mgstage": third}
+        witness = dataclasses.replace(_witness(), released=self._released(results, "dmm", "r18dev"))
+        judgement = judge_sites(_views(results), witness=witness)
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.HELD
+        assert set(judgement.held) == {"mgstage"}
+
+    def test_a_changed_site_no_longer_counts_as_released(self) -> None:
+        """站点内容改版 (指纹变了): 放行记录失效, 照常比对."""
+        witness = dataclasses.replace(_witness(), released=self._released(MOON003, "dmm", "r18dev"))
+        changed = {**MOON003, "dmm": lunatics(runtime=2000), "r18dev:jp": lunatics(runtime=2000)}
+        judgement = judge_sites(_views(changed), witness=witness)
+        assert judgement.witness is not None and judgement.witness.decision is not WitnessDecision.NONE
+        assert {"dmm", "r18dev"} & (set(judgement.held) | set(judgement.excluded))
 
 
 def test_candidate_counts_site_groups_not_sites() -> None:
