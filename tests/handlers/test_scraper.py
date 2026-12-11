@@ -713,7 +713,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class StubTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return f"[{target}]{text}"
 
         config = HotSettings()
@@ -739,7 +739,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class BrokenTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 raise RuntimeError("llm down")
 
         config = HotSettings()
@@ -769,7 +769,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class FailingTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return None
 
         config = HotSettings()
@@ -804,7 +804,7 @@ class TestScrapeTranslation:
             def __init__(self) -> None:
                 self.calls: list[tuple[str, MetadataField]] = []
 
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 self.calls.append((text, field))
                 return f"[{target}]{text}"
 
@@ -841,7 +841,7 @@ class TestScrapeTranslation:
         from amane.enums import Language
 
         class FailingTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return None
 
         config = HotSettings()
@@ -873,7 +873,7 @@ class TestScrapeTranslation:
         from amane.llm.failures import TranslationFailureKind, record_failure
 
         class DownTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 record_failure(field, TranslationFailureKind.UNREACHABLE)
                 return
 
@@ -937,7 +937,7 @@ class TestScrapeTranslation:
         class Flaky:
             up = False
 
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 if self.up:
                     record_success()
                     return "译文"

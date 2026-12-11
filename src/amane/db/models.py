@@ -713,7 +713,7 @@ class ActorOverviewTranslation(SQLModel, table=True):
     prompt_digest: str | None = None
     """翻译时系统提示词的摘要 (SHA-256 前 12 位); 简繁转换为 ``zhconv``."""
     error_kind: str | None = None
-    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / other)."""
+    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / names_altered / other)."""
     error_status_code: int | None = None
     attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
     """对这段原文累计的翻译次数 (任务内部的自动重试不计)."""

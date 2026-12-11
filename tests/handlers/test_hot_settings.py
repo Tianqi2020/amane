@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -79,7 +80,15 @@ class _Translator:
     def __init__(self) -> None:
         self.fields: list[MetadataField] = []
 
-    async def translate(self, value: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self,
+        value: str,
+        target: Language,
+        field: MetadataField,
+        *,
+        use_cache: bool = True,
+        glossary: Sequence[str] = (),
+    ) -> str:
         self.fields.append(field)
         return value
 
