@@ -69,6 +69,11 @@ export function LlmServiceDetect() {
               <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
                 {t(`llmService.detect.source.${c.source}`)}
               </Text>
+              {c.confirmed ? null : (
+                <Text size="xs" c="orange" style={{ whiteSpace: "nowrap" }}>
+                  {t("llmService.detect.unconfirmed")}
+                </Text>
+              )}
               <Button size="compact-xs" loading={save.isPending} onClick={() => apply(c.path)}>
                 {t("llmService.detect.use")}
               </Button>
