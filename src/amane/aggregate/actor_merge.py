@@ -6,7 +6,7 @@
 
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
@@ -52,6 +52,11 @@ def site_group(key: str) -> str:
     同一网站的演员资料来源与影片来源), 其余按站点名, 各语言节点同组."""
     base = key.split(":", 1)[0]
     return _SITE_GROUPS.get(base, base)
+
+
+def independent_count(keys: Iterable[str]) -> int:
+    """来源键里独立的站点组数 (dmm 与 r18dev 同源只算一个): 「几个站站在旧 NFO 一边」按它数, 不按站数."""
+    return len({site_group(k) for k in keys})
 
 
 def is_capped_javlibrary(key: str, actors: Sequence[object]) -> bool:
