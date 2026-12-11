@@ -447,7 +447,11 @@ class DeleteResult(BaseModel):
     changed: int
     failed: int
     freed_bytes: int = 0
-    """按 inode 归并后的释放空间; 硬链接名字不齐时不计入."""
+    """按 inode 归并后的释放空间; 硬链接名字不齐时不计入. 删除挪进回收目录, 不释放空间, 因此恒为 0, 只有清理回收目录时非 0."""
+    trashed_bytes: int = 0
+    """本次挪进回收目录的字节数 (可在回收站还原, 到期自动清理)."""
+    trash_batches: list[str] = Field(default_factory=list)
+    """回收目录里本次删除的批次名 (含同名项溢出的批次); 没有挪过东西时为空."""
     hardlink_items: int = 0
     """已删除但不释放空间的硬链接项数."""
     pruned_dirs: int = 0

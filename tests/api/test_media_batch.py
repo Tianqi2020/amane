@@ -71,9 +71,14 @@ class TestMediaBatchRestoreNfo:
         bare_dir.mkdir()
         (bare_dir / "ABC-004.nfo").write_text("新写出", encoding="utf-8")
 
+        # 库根取 tmp_path (默认的 "/" 库会让回收目录落在文件系统根上, 没有写权限).
+        library = await seed_library.create_library(name="restore", path=str(tmp_path))
+        assert library.id is not None
         ids: list[int] = []
         for directory in (restored_dir, renamed_dir, ambiguous_dir, bare_dir):
-            media = await seed_library.create_media_file(library_id=1, path=str(directory / f"{directory.name}.mp4"))
+            media = await seed_library.create_media_file(
+                library_id=library.id, path=str(directory / f"{directory.name}.mp4")
+            )
             assert media.id is not None
             ids.append(media.id)
 
