@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import html
 import re
+import zlib
 
 _LINE_BREAK = re.compile(r"(?i)<br\s*/?>")
 _BLOCK_END = re.compile(r"(?i)</(?:p|div|li|h[1-6]|tr|td|section|article)\s*>")
@@ -154,3 +155,22 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     text = _ZH_START_NOTE.sub("", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return _BLANK_RUN.sub("\n\n", text).strip() or None
+
+
+_SENTENCE_SPLIT = re.compile(r"[。！？!?\n]+")
+
+
+def looks_repetitive(value: str | None, *, min_sentence: int = 6, max_repeats: int = 3) -> bool:
+    """文本是否像模型的循环输出 (同一句反复出现, 或整体压缩率极低): 这种译文不算可用, 也不该被当作「已有中文简介」保留."""
+    text = (value or "").strip()
+    if not text:
+        return False
+    counts: dict[str, int] = {}
+    for sentence in _SENTENCE_SPLIT.split(text):
+        sentence = sentence.strip()
+        if len(sentence) >= min_sentence:
+            counts[sentence] = counts.get(sentence, 0) + 1
+    if any(n >= max_repeats for n in counts.values()):
+        return True
+    raw = text.encode()
+    return len(raw) >= 400 and len(zlib.compress(raw)) / len(raw) < 0.15
