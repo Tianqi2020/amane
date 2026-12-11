@@ -32,6 +32,7 @@ from .orphan import (
     OrphanScan,
     classify_junk,
 )
+from .tree_check import SnapshotItem
 
 if TYPE_CHECKING:
     from re import Pattern
@@ -84,6 +85,10 @@ class InventoryEntry:
     dev: int | None = None
     ino: int | None = None
     nlink: int | None = None
+    mtime_ns: int | None = None
+    """文件条目生成时的修改时间; 执行前复核用 (``tree_check.file_refusal``)."""
+    snapshot: tuple[SnapshotItem, ...] | None = None
+    """目录条目生成时的内容快照; 执行前复核用 (``tree_check.tree_refusal``). 没有快照 (超过上限) 时只按规则复核."""
     expandable: bool = False
     """容器条目: 执行时展开为它的子条目, 自身不作为删除目标.
 
@@ -689,6 +694,7 @@ def _register_orphan(
                 kind=InventoryEntryKind.SYMLINK if stat.S_ISLNK(listed_stat.st_mode) else InventoryEntryKind.FILE,
                 reason=InventoryReason.ORPHAN,
                 size=listed_stat.st_size,
+                mtime_ns=listed_stat.st_mtime_ns,
                 dev=listed_stat.st_dev,
                 ino=listed_stat.st_ino,
                 nlink=listed_stat.st_nlink,
@@ -745,6 +751,7 @@ def _register_scope_files(
             kind=InventoryEntryKind.SYMLINK if stat.S_ISLNK(child_stat.st_mode) else InventoryEntryKind.FILE,
             reason=InventoryReason.ORPHAN,
             size=child_stat.st_size,
+            mtime_ns=child_stat.st_mtime_ns,
             dev=child_stat.st_dev,
             ino=child_stat.st_ino,
             nlink=child_stat.st_nlink,
@@ -763,6 +770,7 @@ def _file_entry(
         kind=InventoryEntryKind.SYMLINK if is_symlink else InventoryEntryKind.FILE,
         reason=_REASONS[kind],
         size=child_stat.st_size,
+        mtime_ns=child_stat.st_mtime_ns,
         dev=child_stat.st_dev,
         ino=child_stat.st_ino,
         nlink=child_stat.st_nlink,
@@ -982,7 +990,9 @@ def _walk_explicit(directory: Path, *, state: _ScanState) -> _DirResult | None:
             if sub is None:
                 continue
             if sub.children == 0:
-                entry = InventoryEntry(path=path, kind=InventoryEntryKind.DIR, reason=InventoryReason.EXPLICIT)
+                entry = InventoryEntry(
+                    path=path, kind=InventoryEntryKind.DIR, reason=InventoryReason.EXPLICIT, snapshot=()
+                )
                 if _record_entry(entry, state=state):
                     entries += 1
                     removed += 1
@@ -998,6 +1008,7 @@ def _walk_explicit(directory: Path, *, state: _ScanState) -> _DirResult | None:
             kind=InventoryEntryKind.SYMLINK if stat.S_ISLNK(child_stat.st_mode) else InventoryEntryKind.FILE,
             reason=InventoryReason.EXPLICIT,
             size=child_stat.st_size,
+            mtime_ns=child_stat.st_mtime_ns,
             dev=child_stat.st_dev,
             ino=child_stat.st_ino,
             nlink=child_stat.st_nlink,

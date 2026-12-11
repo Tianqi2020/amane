@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -597,7 +598,7 @@ class TestSharedDirectoryFootprint:
             if indexed_other
             else FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=studio)
         )
-        assert whole.notices == [expected]
+        assert [replace(n, detail=None) for n in whole.notices] == [expected]
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
@@ -850,7 +851,9 @@ class TestFootprintLayouts:
         outcome = build_footprint.sync(library=lib, items=[a], indexed=[a], metas=metas, include_work_dir=False)
         assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4"]
         whole = build_footprint.sync(library=lib, items=[a], indexed=[a], metas=metas, include_work_dir=True)
-        assert whole.notices == [FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=folder)]
+        assert [replace(n, detail=None) for n in whole.notices] == [
+            FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=folder)
+        ]
         assert self._names(whole, root) == ["S1/ABC-123/ABC-123.mp4"]
 
     @pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
@@ -870,7 +873,9 @@ class TestFootprintLayouts:
         outcome = build_footprint.sync(library=lib, items=[a], indexed=[a, b], metas=metas, include_work_dir=False)
         assert self._names(outcome, root) == ["S1/ABC-123/ABC-123.mp4"]
         whole = build_footprint.sync(library=lib, items=[a], indexed=[a, b], metas=metas, include_work_dir=True)
-        assert whole.notices == [FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=folder)]
+        assert [replace(n, detail=None) for n in whole.notices] == [
+            FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=folder)
+        ]
         assert (other_folder / "poster.jpg").exists()
 
     @pytest.mark.asyncio(loop_scope="function")
@@ -911,3 +916,112 @@ class TestFootprintLayouts:
             library=lib, items=[a], indexed=[a, b], metas={meta.id or 0: meta}, include_work_dir=False
         )
         assert self._names(outcome, root) == ["S1/ABC-123.mp4"]
+
+
+class TestForeignContentGuard:
+    """扩展名清单不可能穷尽: 下载进行中的文件与体积很大的未识别文件, 都让作品目录判为共用 (整目录删除会带走别人的内容)."""
+
+    async def _seed(self, repo: Repository, tmp_path: Path, *, min_file_size: int = 0):
+        from amane.db.models import MediaFileStatus
+
+        root = tmp_path / "lib"
+        video_dir = root / "Studio" / "NSFS-039"
+        video_dir.mkdir(parents=True)
+        video = video_dir / "NSFS-039.mp4"
+        video.write_bytes(b"v" * 100)
+        (video_dir / "NSFS-039.nfo").write_text("nfo")
+        (video_dir / "cover.jpg").write_bytes(b"cover")
+        lib = await repo.create_library(name="t", path=str(root), write_nfo=True, min_file_size=min_file_size)
+        assert lib.id is not None
+        meta = await repo.upsert_metadata(number="NSFS-039", studio="Studio")
+        assert meta.id is not None
+        item = await repo.create_media_file(
+            lib.id, path=str(video), number="NSFS-039", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+        )
+        return lib, {meta.id: meta}, item, video_dir
+
+    @staticmethod
+    def _expand(lib: Any, metas: Any, item: Any):
+        return build_footprint.sync(library=lib, items=[item], indexed=[item], metas=metas, include_work_dir=True)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "name",
+        ["X-001.mp4.part", "X-001.mkv.!qB", "x.!ut", "y.crdownload", "z.tmp", "w.mp4.aria2", "v.bc!", "u.td", "U.PART"],
+    )
+    @pytest.mark.parametrize("nested", [False, True])
+    async def test_download_in_progress_makes_directory_shared(
+        self, repo: Repository, tmp_path: Path, name: str, nested: bool
+    ) -> None:
+        lib, metas, item, video_dir = await self._seed(repo, tmp_path)
+        where = video_dir / "extras" if nested else video_dir
+        where.mkdir(exist_ok=True)
+        # 0 字节也算: 下载工具先建空文件占位.
+        (where / name).write_bytes(b"")
+
+        outcome = self._expand(lib, metas, item)
+
+        (notice,) = outcome.notices
+        assert notice.kind is FootprintNoticeKind.WORK_DIR_SHARED
+        assert notice.path == video_dir
+        assert notice.detail is not None
+        assert name in notice.detail
+        assert "下载" in notice.detail
+        # 不提供整目录删除, 只收本片文件与产物.
+        assert sorted(e.path.name for e in outcome.inventory.entries) == ["NSFS-039.mp4", "NSFS-039.nfo"]
+        assert (where / name).exists()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("min_file_size", "size", "shared"),
+        [
+            (0, 51 * 1024 * 1024, True),
+            (0, 49 * 1024 * 1024, False),
+            (10 * 1024 * 1024, 11 * 1024 * 1024, True),
+            (10 * 1024 * 1024, 9 * 1024 * 1024, False),
+            # 库的最小视频大小很小时, 判线不低于 8 MiB: 海报、字幕不会触线.
+            (1, 7 * 1024 * 1024, False),
+            (1, 9 * 1024 * 1024, True),
+            # 库的最小视频大小比 50 MB 大时, 取 50 MB.
+            (500 * 1024 * 1024, 51 * 1024 * 1024, True),
+        ],
+    )
+    @pytest.mark.parametrize("name", ["other.xyz", "Other-Film.RMVB.bak"])
+    async def test_large_unrecognized_file_counts_as_another_film(
+        self, repo: Repository, tmp_path: Path, min_file_size: int, size: int, shared: bool, name: str
+    ) -> None:
+        lib, metas, item, video_dir = await self._seed(repo, tmp_path, min_file_size=min_file_size)
+        with (video_dir / name).open("wb") as f:
+            f.seek(size - 1)
+            f.write(b"\0")
+
+        outcome = self._expand(lib, metas, item)
+
+        if shared:
+            (notice,) = outcome.notices
+            assert notice.kind is FootprintNoticeKind.WORK_DIR_SHARED
+            assert notice.detail is not None
+            assert name in notice.detail
+            assert name not in [e.path.name for e in outcome.inventory.entries]
+        else:
+            assert outcome.notices == []
+            assert name in [e.path.name for e in outcome.inventory.entries]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_own_files_never_trip_the_size_guard(self, repo: Repository, tmp_path: Path) -> None:
+        """本片自己的文件 (再大也是本片) 与小文件不触发兜底."""
+        lib, metas, item, video_dir = await self._seed(repo, tmp_path)
+        with (video_dir / "NSFS-039.mp4").open("wb") as f:
+            f.seek(80 * 1024 * 1024 - 1)
+            f.write(b"\0")
+        (video_dir / "readme.txt").write_text("notes")
+
+        outcome = self._expand(lib, metas, item)
+
+        assert outcome.notices == []
+        assert sorted(e.path.name for e in outcome.inventory.entries) == [
+            "NSFS-039.mp4",
+            "NSFS-039.nfo",
+            "cover.jpg",
+            "readme.txt",
+        ]
