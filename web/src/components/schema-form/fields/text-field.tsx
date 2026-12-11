@@ -63,7 +63,11 @@ function SecretTextField({
   const empty = nullable ? null : "";
   // 表单里出现过占位 = 这个字段已设置; 点「清除」后才算未设置.
   const wasSet = useRef(false);
-  const bound = schema["x-secret-bound-to"];
+  // 只提示同一对象里的兄弟地址; 跨段 (`/` 开头) 的在保存时由设置页弹窗确认.
+  const boundRaw = schema["x-secret-bound-to"];
+  const bound = (Array.isArray(boundRaw) ? boundRaw : boundRaw ? [boundRaw] : []).find(
+    (target) => !target.startsWith("/"),
+  );
 
   return (
     <form.Field name={name}>
