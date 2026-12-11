@@ -62,6 +62,11 @@ class TestExcludedSources:
         assert meta.release == "2022-01-04"
         # 被排除站的快照不进 raw, 下游按 raw 现算的路径不会把错片带回来.
         assert set(result.raw) == {DMM, R18, OFF}
+        # 快照不丢: 带 _identity 标记放进 identity_raw (由调用方随 raw 落库).
+        assert set(result.identity_raw) == {BUS, LIB}
+        assert result.identity_raw[BUS]["_identity"]["state"] == "excluded"
+        assert result.identity_raw[BUS]["_identity"]["conflicts_with"] == [DMM, R18, OFF]
+        assert result.identity_raw[BUS]["title"] == data[BUS].title
         assert {item["site"] for item in result.excluded_sources} == {BUS, LIB}
         bus = next(item for item in result.excluded_sources if item["site"] == BUS)
         assert bus["conflicts_with"] == [DMM, R18, OFF]
@@ -164,14 +169,24 @@ class TestDisputedSources:
 
     @pytest.mark.asyncio
     async def test_two_authorities_exclude_aggregators_on_the_wrong_film(self) -> None:
+        """dmm 与 official 来自不同站点组, 互相印证: 两个聚合站即使彼此同一片也被确定排除."""
+        data = _midv()
+        crawlers = _crawlers({"javdb": data[BUS], BUS: data[BUS], DMM: data[DMM], OFF: data[OFF]})
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS, DMM, OFF]))
+        assert {item["site"] for item in result.excluded_sources} == {"javdb", BUS}
+        assert result.identity_disputes == []
+        assert set(result.raw) == {DMM, OFF}
+        assert result.metadata.field_sources["title"] == DMM
+        assert result.metadata.series is None
+
+    @pytest.mark.asyncio
+    async def test_dmm_and_r18dev_are_one_group_not_two_confirming_authorities(self) -> None:
+        """dmm 与 r18dev 是同一份数据: 两个聚合站彼此同一片却与它们不同时, 仍是单锚的存疑 (MOON-003 的形状)."""
         data = _midv()
         crawlers = _crawlers({"javdb": data[BUS], BUS: data[BUS], DMM: data[DMM], R18: data[R18]})
         result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS, DMM, R18]))
-        assert {item["site"] for item in result.excluded_sources} == {"javdb", BUS}
-        assert result.identity_disputes == []
-        assert set(result.raw) == {DMM, R18}
-        assert result.metadata.field_sources["title"] == DMM
-        assert result.metadata.series is None
+        assert result.excluded_sources == []
+        assert {item["site"] for item in result.identity_disputes} == {"javdb", BUS}
 
     @pytest.mark.asyncio
     async def test_single_authority_with_two_aggregators_on_another_film_only_disputes(self) -> None:
@@ -203,6 +218,22 @@ class TestDisputedSources:
         assert result.excluded_sources == []
         assert set(result.raw) == {DMM, "javdb", OFF}
         assert {item["site"] for item in result.identity_disputes} == {"javdb", OFF}
+
+    @pytest.mark.asyncio
+    async def test_second_phase_mirror_authority_does_not_confirm_the_deferred_exclusion(self) -> None:
+        """第一段 dmm 单锚 + 两个聚合站扎堆在另一部片上 (推迟); 第二段 r18dev 与 dmm 同一片, 但同组不算独立印证: 仍只是存疑."""
+        data = _midv()
+        order = [DMM, "javdb", BUS, R18]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({DMM: data[DMM], "javdb": data[BUS], BUS: data[BUS], R18: data[R18]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({R18}))
+        assert state.excluded == {}
+        assert set(state.disputed) == {"javdb", BUS}
+
+        crawlers = _crawlers({DMM: data[DMM], "javdb": data[BUS], BUS: data[BUS], OFF: data[OFF]})
+        graph = build_graph(_priority([DMM, "javdb", BUS, OFF]), {})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert set(state.excluded) == {"javdb", BUS}
 
     @pytest.mark.asyncio
     async def test_reopen_when_chain_head_is_the_excluded_site(self) -> None:

@@ -4534,6 +4534,17 @@ export const ExcludedSourceSchema = {
                 }
             ],
             title: 'Reason'
+        },
+        basis: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Basis'
         }
     },
     type: 'object',
@@ -8202,7 +8213,10 @@ export const HotSettingsSchema = {
 export const IdentityActionSchema = {
     type: 'string',
     enum: [
-        'same'
+        'same',
+        'nfo',
+        'online',
+        'undo'
     ],
     title: 'IdentityAction'
 } as const;
@@ -8278,6 +8292,8 @@ export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
         'confirmed',
+        'nfo',
+        'online',
         'recheck_passed'
     ],
     title: 'IdentityResolution'
@@ -17494,6 +17510,23 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Disputed Sources'
         },
+        held_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Held Sources'
+        },
+        witness: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/WitnessOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         field_disagreements: {
             items: {
                 $ref: '#/components/schemas/FieldDisagreement'
@@ -23576,6 +23609,65 @@ export const WatermarkKindSchema = {
     ],
     title: 'WatermarkKind',
     description: '整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.'
+} as const;
+
+export const WitnessOutcomeSchema = {
+    properties: {
+        decision: {
+            type: 'string',
+            enum: [
+                'none',
+                'discredited',
+                'user',
+                'file',
+                'vote',
+                'held'
+            ],
+            title: 'Decision'
+        },
+        strength: {
+            type: 'string',
+            enum: [
+                'user',
+                'file',
+                'nfo'
+            ],
+            title: 'Strength'
+        },
+        supporting: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Supporting'
+        },
+        opposing: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Opposing'
+        },
+        note: {
+            type: 'string',
+            title: 'Note',
+            default: ''
+        },
+        filled: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Filled'
+        }
+    },
+    type: 'object',
+    required: [
+        'decision',
+        'strength'
+    ],
+    title: 'WitnessOutcome',
+    description: '用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``).'
 } as const;
 
 export const WorkerConfigSchema = {

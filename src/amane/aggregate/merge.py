@@ -2,6 +2,7 @@
 
 from ..crawlers.models import normalize_score
 from .engine import RAW_TO_DB_FIELD, SCALAR_FIELD_NAMES
+from .stale import is_identity_marked
 
 
 def _actor_names_from_raw(value: object) -> object:
@@ -42,7 +43,8 @@ def compute_merge_updates(
     field_sources_updates: dict[str, str] = {}
 
     for field, source in selections.items():
-        if source not in raw:
+        if source not in raw or is_identity_marked(raw[source]):
+            # 被身份核对排除 / 身份未定的快照是另一部片的数据, 不能当来源选.
             raise ValueError(f"source '{source}' not found in raw data")
         if field not in raw[source]:
             raise ValueError(f"field '{field}' not found for source '{source}'")
