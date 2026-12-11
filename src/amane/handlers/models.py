@@ -153,6 +153,24 @@ class ExcludedSource(BaseModel):
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """兜底来源 (第三段) 的结果被丢弃的原因: ``rescue_conflict`` 与参照冲突 / ``rescue_unsure`` 一致维度不足 /
     ``rescue_no_reference`` 没有可比的参照; 站级核对的排除没有该字段. 丢弃不进审核."""
+    basis: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """判定依据: ``file_witness`` 是用户文件的证据 (旧 NFO / 锁定值 / 文件时长) 判它与这份文件不是同一部; 站与站之间的核对没有该字段."""
+
+
+class WitnessOutcome(BaseModel):
+    """用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."""
+
+    decision: Literal["none", "discredited", "user", "file", "vote", "held"]
+    """``user`` 用户本人定的 / ``file`` 文件时长印证 / ``vote`` 旧 NFO 加多个独立站点组 (无文件印证, 留待审) /
+    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则."""
+    strength: Literal["user", "file", "nfo"]
+    supporting: list[str] = Field(default_factory=list)
+    """与用户文件判为同一片的站."""
+    opposing: list[str] = Field(default_factory=list)
+    """与用户文件判为不同片的站."""
+    note: str = ""
+    filled: dict[str, str] = Field(default_factory=dict)
+    """没有站可取值的字段 → 改用的值: ``local_nfo`` 取旧 NFO 的值 / ``kept`` 保留库里原值 (定不下时, 原值不是对立站给的)."""
 
 
 class RescueSiteReport(BaseModel):
@@ -283,6 +301,10 @@ class ScrapeResult(BaseModel):
     """站级身份核对排除的站; 没有时不出现在载荷里."""
     disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """站级身份核对存疑的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 没有排除, 只记了身份待审; 没有时不出现在载荷里."""
+    held_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """用户文件的证据定不下时与它判为不同片的站: 快照留着但不给任何字段供值, 记了身份待审 (``witness_conflict``); 没有时不出现在载荷里."""
+    witness: WitnessOutcome | None = Field(default=None, exclude_if=lambda v: v is None)
+    """用户文件的证据参与身份核对的结果; 没有证据或没有对立站时不出现在载荷里."""
     field_disagreements: list[FieldDisagreement] = Field(default_factory=list, exclude_if=lambda v: not v)
     """字段级比对记录 (只记录, 不改值); 没有时不出现在载荷里."""
 
@@ -1098,6 +1120,25 @@ class GenreCanonicalizeResult(BaseModel):
     """被治理规则屏蔽而没写的标签数 (关联数); 不算属性丢弃."""
     split: int = 0
     """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
+    hit_table: int | None = None
+    """判定命中来源计数 (按清洗后去重的标签名): 类别表名字比对."""
+    hit_seed: int | None = None
+    """内置种子 (含库里来源为种子 / 规则的行)."""
+    hit_manual: int | None = None
+    """库内人工行."""
+    hit_llm: int | None = None
+    """库内大模型行 (此前已判定生效的)."""
+    hit_learned: int | None = None
+    """学到的 JavLibrary 隐藏类别."""
+    new_llm: int | None = None
+    """本次大模型新判生效的标签数."""
+    pending: int | None = None
+    """最终进待审 (仍未判定) 的标签数."""
+    plain: int | None = None
+    """原样保留的 VR 等写法 (不算命中也不算未命中)."""
+    miss_rate: float | None = None
+    """未命中率 = (new_llm + pending) / 判定总数 (清洗后去重的标签名); 没有标签时为 0. 以上各项之和 = 判定总数
+    (``hit_llm`` 是大模型判定前已有的行, ``new_llm`` 是本次新判的). 老结果没有这些字段 (``None``)."""
 
 
 # --- TAG TRANSLATION REPAIR ---

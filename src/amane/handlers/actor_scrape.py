@@ -438,6 +438,10 @@ async def _fetch_site(
     rec = current()
     snapshot = raw_cache.get(site)
     decision = retry_decision(snapshot)
+    if decision == "skip":
+        # 只有影片快照会带 _identity; 演员快照万一带了 (另一个人 / 身份未定) 又在失败冷却期内: 不请求也不当缓存用.
+        rec.info("actor site skipped: identity-marked snapshot in failure cooldown", site=site)
+        return None, False
     retry_first = decision == "retry"
     if decision == "refetch":
         snapshot = None

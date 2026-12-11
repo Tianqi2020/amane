@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from amane.aggregate.stale import STALE_MARK, StalePlan, current_sources, merge_raw_keep_stale, stale_marks, stale_sites
+from amane.aggregate.stale import (
+    IDENTITY_MARK,
+    STALE_MARK,
+    StalePlan,
+    current_sources,
+    identity_mark,
+    merge_raw_keep_stale,
+    retry_decision,
+    stale_marks,
+    stale_sites,
+)
 
 
 def test_marks_reason_priority() -> None:
@@ -75,3 +85,62 @@ def test_persistent_failure_reasons_cool_down_a_day() -> None:
         tried = (now - timedelta(hours=25)).isoformat()
         snap = {"title": "x", STALE_MARK: {"at": tried, "tried_at": tried, "reason": reason}}
         assert retry_decision(snap, now) == "retry", reason
+
+
+def test_identity_marked_snapshot_is_not_current_and_is_always_refetched() -> None:
+    marked = {"title": "另一部片", IDENTITY_MARK: identity_mark("excluded", "t", {"conflicts_with": ["dmm"]})}
+    assert current_sources({"javbus": marked, "dmm": {"title": "ok"}}) == {"dmm": {"title": "ok"}}
+    assert retry_decision(marked) == "refetch"
+    # 同时带 _stale: 另一部片的快照永不当缓存复用; 失败冷却期内不发请求也不复用 (skip), 冷却已过照常重新请求.
+    assert (
+        retry_decision({**marked, STALE_MARK: {"at": "t", "reason": "timeout", "tried_at": "2999-01-01T00:00:00"}})
+        == "skip"
+    )
+    assert (
+        retry_decision({**marked, STALE_MARK: {"at": "t", "reason": "timeout", "tried_at": "2000-01-01T00:00:00"}})
+        == "refetch"
+    )
+    assert retry_decision({"title": "ok"}) == "reuse"
+
+
+def test_merge_keeps_identity_mark_of_snapshot_not_refetched() -> None:
+    marked = {"title": "x", IDENTITY_MARK: {"state": "excluded", "at": "t"}}
+    merged = merge_raw_keep_stale({"javbus": marked}, {}, StalePlan(at="t2"))
+    assert merged["javbus"][IDENTITY_MARK] == {"state": "excluded", "at": "t"}
+    # 本次重新取到: 整份被新快照取代, 标记随之消失.
+    fresh = merge_raw_keep_stale({"javbus": marked}, {"javbus": {"title": "new"}}, StalePlan(at="t2"))
+    assert fresh == {"javbus": {"title": "new"}}
+
+
+def test_released_identity_mark_is_a_record_not_a_filter() -> None:
+    from amane.aggregate.stale import (
+        IDENTITY_RELEASED,
+        is_identity_marked,
+        is_identity_released,
+        release_identity_marks,
+    )
+
+    held = {"title": "x", IDENTITY_MARK: identity_mark("held", "t")}
+    excluded = {"title": "y", IDENTITY_MARK: identity_mark("excluded", "t")}
+    out = release_identity_marks(
+        {"dmm": held, "r18dev:jp": {"title": "z"}, "javbus": excluded}, {"dmm", "r18dev", "javbus"}, "t2", "理由"
+    )
+    assert is_identity_released(out["dmm"]) and not is_identity_marked(out["dmm"])
+    assert out["dmm"][IDENTITY_MARK]["state"] == IDENTITY_RELEASED
+    assert is_identity_released(out["r18dev:jp"])
+    assert is_identity_marked(out["javbus"]) and not is_identity_released(out["javbus"])  # 被排除的不动
+    assert current_sources(out).keys() == {"dmm", "r18dev:jp"}
+    assert retry_decision(out["dmm"]) == "reuse"
+
+
+def test_clear_released_marks_keeps_the_data_and_other_marks() -> None:
+    from amane.aggregate.stale import clear_released_marks, is_identity_released, release_identity_marks
+
+    excluded = {"title": "y", IDENTITY_MARK: identity_mark("excluded", "t")}
+    released = release_identity_marks(
+        {"dmm": {"title": "x", IDENTITY_MARK: identity_mark("held", "t")}}, {"dmm"}, "t2", "r"
+    )
+    assert is_identity_released(released["dmm"])
+    out, cleared = clear_released_marks({**released, "javbus": excluded})
+    assert cleared == ["dmm"]
+    assert out["dmm"] == {"title": "x"} and out["javbus"] == excluded

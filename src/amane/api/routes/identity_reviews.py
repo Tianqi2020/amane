@@ -65,14 +65,19 @@ async def list_identity_reviews(
 async def resolve_identity_review(
     review_id: int, req: IdentityResolveRequest, repo: RepoDep
 ) -> IdentityResolveResponse:
-    """确认视频就是这部片 (或确认片长不符可以接受): 记为已确认; 所在的库开了自动整理时补排整理.
+    """处理一条身份待审; 三个动作各管各的 (放行整理都一样: 库开了自动整理时补排整理).
+
+    - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
+    - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.
+    - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
+    - ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).
 
     旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的
-    全部文件补排整理, 已有排队整理任务的不重复排. 排出的整理任务仍过整理处理器里的门卡: 同一个文件另一种审核还待确认就照样被拦.
+    全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.
     确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
 
     「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
-    已处理的项返回 409.
+    已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).
     """
     review = await repo.get_identity_review(review_id)
     if review is None:
@@ -81,12 +86,36 @@ async def resolve_identity_review(
     metadata = await repo.get_metadata(review.metadata_id)
     if media is None or media.id is None or metadata is None:
         raise HTTPException(status_code=404, detail="影片或文件不存在")
+    if req.action is IdentityAction.UNDO:
+        if review.status is not IdentityReviewStatus.RESOLVED or review.resolution is not IdentityResolution.ONLINE:
+            raise HTTPException(status_code=409, detail="该项没有选过「是网上那部」, 无可撤销")
+        cleared = await repo.clear_released_snapshots(review.metadata_id)
+        reopened = await repo.reopen_identity(review_id)
+        if reopened is None:
+            raise HTTPException(status_code=404, detail="待确认项不存在")
+        logger.info("identity release undone", review_id=review_id, sites=cleared)
+        return IdentityResolveResponse(
+            review=_item(reopened, number=metadata.number, title=metadata.title, path=media.path),
+            organize_task_ids=[],
+        )
     if review.status is not IdentityReviewStatus.PENDING:
         raise HTTPException(status_code=409, detail="该项已处理")
-    assert req.action is IdentityAction.SAME
-    resolved = await repo.resolve_identity(review_id, IdentityResolution.CONFIRMED)
+    if review.kind is IdentityReviewKind.DURATION and req.action is not IdentityAction.SAME:
+        raise HTTPException(status_code=422, detail="片长不符只能「只放行整理」")
+    resolution = {
+        IdentityAction.SAME: IdentityResolution.CONFIRMED,
+        IdentityAction.NFO: IdentityResolution.NFO,
+        IdentityAction.ONLINE: IdentityResolution.ONLINE,
+    }[req.action]
+    resolved = await repo.resolve_identity(review_id, resolution)
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
+    if req.action is IdentityAction.ONLINE:
+        # 用户确认视频就是网上那部: 扣着不用的、被文件证据排除的站都改记 released (带内容指纹), 之后刮削当支持方.
+        released = await repo.release_held_snapshots(
+            review.metadata_id, reason="用户在身份待审上选了「是网上那部」", include_excluded=True
+        )
+        logger.info("sources released by user", review_id=review_id, sites=released)
 
     task_ids: list[int] = []
     library = await repo.get_library(media.library_id)
