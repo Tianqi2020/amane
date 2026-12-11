@@ -21,7 +21,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..rules import DEFAULT_SUBTITLE_EXTENSIONS, MEDIA_EXTENSIONS, compile_skip_patterns, is_in_reserved_dir
+from ..rules import (
+    DEFAULT_SUBTITLE_EXTENSIONS,
+    DOWNLOAD_EXTENSIONS,
+    MEDIA_EXTENSIONS,
+    compile_skip_patterns,
+    is_in_reserved_dir,
+)
 
 if TYPE_CHECKING:
     from re import Pattern
@@ -64,7 +70,8 @@ _VETO_DIRNAMES = frozenset(
     {".amane_trash", ".amane_undo", "#recycle", ".stversions", ".stfolder", "@eadir", ".appledouble"}
 )
 # 暂停或排队中的下载进度: 冷却期只保护正在写入的那一个, 删掉不可恢复.
-_VETO_EXTENSIONS = frozenset({".part", ".crdownload"})
+# ``.tmp`` 先按系统产物处理 (``classify_junk`` 里先于否决项判断), 其余下载进行中的扩展名一律否决.
+_VETO_EXTENSIONS = DOWNLOAD_EXTENSIONS - _JUNK_EXTENSIONS
 
 
 class JunkKind(StrEnum):

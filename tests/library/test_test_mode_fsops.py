@@ -91,8 +91,11 @@ def test_primitives_pass_through_when_inactive(inactive_journal: ChangeJournal, 
     fsops.remove(dst, library_root=root, missing_ok=True)
     fsops.rmdir(root / "a" / "b", library_root=root)
 
-    assert tree_snapshot(root)["dirs"] == {"a": ""}
-    assert tree_snapshot(root)["files"] == {}
+    # 关闭时删除也不永久: 同卷改名进回收目录 (``.amane_trash``), 其余原语直通.
+    snapshot = tree_snapshot(root)
+    assert {name for name in snapshot["dirs"] if not name.startswith(".amane_trash")} == {"a"}
+    assert [name for name in snapshot["files"] if name.startswith(".amane_trash") and name.endswith("a/b/dst.txt")]
+    assert not [name for name in snapshot["files"] if not name.startswith(".amane_trash")]
     assert inactive_journal.path is not None and not inactive_journal.path.exists()
     assert not (root / UNDO_DIRNAME).exists()
     with pytest.raises(FileNotFoundError):

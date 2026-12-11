@@ -281,6 +281,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",
     ),
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
+    "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
+    "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
     # --- 日志 ---
     "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
     "logging.debug_capture": (

@@ -1,0 +1,294 @@
+"""库内回收目录 ``.amane_trash`` 的批次与「挪进回收目录」原语.
+
+不依赖 ``fsops`` (``fsops`` 与 ``trash`` 都建在它上面), 因此这里的写盘不记测试模式的账:
+测试模式开启时删除走 ``fsops`` 的存放处 (``.amane_undo``), 不会来到这里.
+
+布局与旧图片回收站一致: ``{库根}/.amane_trash/{批次}/{相对库根的路径}``, 批次目录带清单 ``.amane-batch.json``;
+删除批次另有逐条台账 ``.amane-items.jsonl`` (原路径、存放路径、大小、时间、任务 id). 挪动只用同卷改名,
+跨卷、权限、路径过长一律抛 ``OSError`` 让调用方记失败, 不退回复制或永久删除.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Literal
+
+import structlog
+from pydantic import BaseModel, ValidationError
+
+from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME
+
+logger = structlog.get_logger()
+
+BATCH_MANIFEST_NAME = ".amane-batch.json"
+"""批次目录内的清单文件名; 带清单的目录才是回收站管理的批次."""
+
+BATCH_LEDGER_NAME = ".amane-items.jsonl"
+"""删除批次的逐条台账 (追加写, 一行一条)."""
+
+PURGE_LOG_NAME = ".amane-purge.jsonl"
+"""回收目录根下的清理记录 (追加写): 永久删除了什么、什么时候、为什么."""
+
+BATCH_NAME_FORMAT = "%Y%m%d-%H%M%S"
+
+BATCH_META_NAMES = frozenset({BATCH_MANIFEST_NAME, BATCH_LEDGER_NAME})
+"""批次目录顶层的元数据文件: 不是被挪入的内容, 列出与还原都跳过."""
+
+DEFAULT_BATCH_TTL_SECONDS = 3600.0
+"""没有任务批次的零散删除共用一个批次, 每过这么久换一个新的."""
+
+
+class TrashBatchKind(StrEnum):
+    ORGANIZE = "organize"
+    FILE_MARKS = "file_marks"
+    DUPLICATE = "duplicate"
+    RESTORE = "restore"
+    POSTER_UPSCALE = "poster_upscale"
+    LEGACY_CLEANUP = "legacy_cleanup"
+    DISCARD = "discard"
+    DELETE = "delete"
+    """删除任务与零散删除 (``fsops.remove``) 挪进回收目录的内容."""
+    UNKNOWN = "unknown"
+
+
+class TrashBatchManifest(BaseModel):
+    """批次清单: 回收目录里批次目录的自描述, 随首次挪入创建."""
+
+    kind: TrashBatchKind
+    started_at: datetime
+    task_id: int | None = None
+    """产生该批次的任务 id; 没有任务 (零散删除) 或旧批次为空."""
+
+
+class TrashLedgerItem(BaseModel):
+    """删除批次台账的一条: 一次被挪进回收目录的文件、目录或符号链接."""
+
+    original: str
+    """原路径, 相对库根 (库外目标为绝对路径), 一律 ``/`` 分隔."""
+    stored: str
+    """存放路径, 相对回收目录, 一律 ``/`` 分隔: ``{批次}/{相对库根的路径}``."""
+    kind: Literal["file", "dir", "symlink"]
+    size: int
+    """文件大小; 目录为其下全部文件之和; 符号链接为 0."""
+    time: datetime
+    task_id: int | None = None
+
+
+class PurgeRecord(BaseModel):
+    """回收目录清理记录的一条."""
+
+    path: str
+    """被永久删除的路径, 相对回收目录 (或库内绝对路径)."""
+    size: int
+    time: datetime
+    reason: str
+
+
+def read_manifest(batch_dir: Path) -> TrashBatchManifest | None:
+    try:
+        return TrashBatchManifest.model_validate_json((batch_dir / BATCH_MANIFEST_NAME).read_bytes())
+    except OSError, ValidationError:
+        return None
+
+
+def trash_location(target: Path, library_root: Path | None) -> tuple[Path, Path]:
+    """返回 (回收目录, 批次目录内的相对路径).
+
+    目标在库根内用库根下的回收目录并保留相对路径; 库外 (链接树等) 或无库时用目标所在目录旁的回收目录.
+    """
+    if library_root is not None:
+        try:
+            relative = target.relative_to(library_root)
+        except ValueError:
+            pass
+        else:
+            return library_root / TRASH_DIRNAME, relative
+    return target.parent / TRASH_DIRNAME, Path(target.name)
+
+
+def in_store(path: Path, library_root: Path | None) -> bool:
+    """路径落在回收目录或测试模式存放处之内 (任意深度的保留目录名都算)."""
+    if library_root is not None:
+        try:
+            parts = path.relative_to(library_root).parts
+        except ValueError:
+            parts = path.parts
+    else:
+        parts = path.parts
+    return any(part in RESERVED_DIRNAMES for part in parts)
+
+
+def tree_size(path: Path) -> int:
+    """文件大小, 或目录下全部普通文件之和; 不跟随链接, 读不到的子项按 0 算 (只用于记账与统计)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return 0
+    if not _is_real_dir(st):
+        return 0 if _is_link(st) else st.st_size
+    total = 0
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as scanned:
+                children = list(scanned)
+        except OSError:
+            continue
+        for child in children:
+            try:
+                child_stat = child.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if _is_real_dir(child_stat):
+                stack.append(Path(child.path))
+            elif not _is_link(child_stat):
+                total += child_stat.st_size
+    return total
+
+
+def _is_link(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode)
+
+
+def _is_real_dir(st: os.stat_result) -> bool:
+    return stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+
+
+@dataclass
+class RecycleBatch:
+    """一次任务 (或一段时间内零散删除) 的回收批次.
+
+    批次目录名取开始的本地时间, 同一个回收目录里已有同名目录时加数字后缀; 目录与清单在该回收目录首次挪入时创建.
+    """
+
+    kind: TrashBatchKind
+    started_at: datetime
+    task_id: int | None = None
+    _names: dict[str, str] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @classmethod
+    def start(cls, kind: TrashBatchKind = TrashBatchKind.DELETE, task_id: int | None = None) -> RecycleBatch:
+        return cls(kind=kind, started_at=datetime.now().astimezone(), task_id=task_id)
+
+    @property
+    def names(self) -> list[str]:
+        """已创建的批次目录名 (按回收目录各一个; 没挪过东西时为空)."""
+        with self._lock:
+            return list(self._names.values())
+
+    def directory(self, trash_dir: Path) -> Path:
+        """``trash_dir`` 下本批次的目录; 不存在时创建并写入清单."""
+        with self._lock:
+            key = str(trash_dir)
+            name = self._names.get(key)
+            if name is None:
+                base = self.started_at.strftime(BATCH_NAME_FORMAT)
+                name = base
+                trash_dir.mkdir(parents=True, exist_ok=True)
+                suffix = 0
+                while True:
+                    try:
+                        (trash_dir / name).mkdir()
+                        break
+                    except FileExistsError:
+                        suffix += 1
+                        name = f"{base}-{suffix}"
+                manifest = TrashBatchManifest(kind=self.kind, started_at=self.started_at, task_id=self.task_id)
+                (trash_dir / name / BATCH_MANIFEST_NAME).write_text(manifest.model_dump_json(), encoding="utf-8")
+                self._names[key] = name
+            return trash_dir / name
+
+
+@dataclass
+class _DefaultBatches:
+    """零散删除共用的批次: 按库根缓存, 过期换新, 否则一次整理里每个被替换的 NFO 都会开一个批次目录."""
+
+    items: dict[str, tuple[RecycleBatch, float]] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def get(self, key: str) -> RecycleBatch:
+        now = time.monotonic()
+        with self.lock:
+            cached = self.items.get(key)
+            if cached is not None and now - cached[1] < DEFAULT_BATCH_TTL_SECONDS:
+                return cached[0]
+            batch = RecycleBatch.start(TrashBatchKind.DELETE)
+            self.items[key] = (batch, now)
+            return batch
+
+
+_DEFAULTS = _DefaultBatches()
+
+
+def default_batch(library_root: Path | None) -> RecycleBatch:
+    """没有任务批次时的共用批次."""
+    return _DEFAULTS.get(str(library_root) if library_root is not None else "")
+
+
+def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Path:
+    """把 ``path`` (文件、目录或符号链接) 同卷改名挪进 ``batch``, 返回存放位置并追加台账.
+
+    目标位置已被占用抛 ``FileExistsError``; 跨卷、权限、路径过长等抛 ``OSError``, ``path`` 保持原样.
+    台账写不进去只记警告: 文件已挪走, 目录布局本身记着原位置, 仍可还原.
+    """
+    trash_dir, relative = trash_location(path, library_root)
+    batch_dir = batch.directory(trash_dir)
+    dest = batch_dir / relative
+    if os.path.lexists(dest):
+        raise FileExistsError(f"回收目录里已有同名项: {dest}")
+    st = path.lstat()
+    size = tree_size(path)
+    kind: Literal["file", "dir", "symlink"] = "symlink" if _is_link(st) else "dir" if _is_real_dir(st) else "file"
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(dest)
+    except OSError:
+        _discard_if_unused(batch_dir)
+        raise
+    try:
+        original = relative.as_posix() if library_root is not None and trash_dir.parent == library_root else str(path)
+        item = TrashLedgerItem(
+            original=original,
+            stored=f"{batch_dir.name}/{relative.as_posix()}",
+            kind=kind,
+            size=size,
+            time=datetime.now(UTC),
+            task_id=batch.task_id,
+        )
+        with (batch_dir / BATCH_LEDGER_NAME).open("a", encoding="utf-8") as ledger:
+            ledger.write(item.model_dump_json() + "\n")
+    except OSError as exc:
+        logger.warning("trash ledger append failed", batch=str(batch_dir), error=str(exc))
+    logger.info("moved to recycle", source=str(path), dest=str(dest), size=size)
+    return dest
+
+
+def _discard_if_unused(batch_dir: Path) -> None:
+    """挪动失败后, 批次目录里只有自己刚写的清单时把它清掉 (空批次没有用处, 也不会被列出)."""
+    try:
+        names = {child.name for child in batch_dir.iterdir()}
+        if names <= BATCH_META_NAMES:
+            for name in names:
+                (batch_dir / name).unlink()
+            batch_dir.rmdir()
+    except OSError:
+        pass
+
+
+def append_purge_record(trash_dir: Path, record: PurgeRecord) -> None:
+    """追加一条清理记录; 写不进去只记警告, 不影响已完成的清理."""
+    try:
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        with (trash_dir / PURGE_LOG_NAME).open("a", encoding="utf-8") as log:
+            log.write(record.model_dump_json() + "\n")
+    except OSError as exc:
+        logger.warning("purge log append failed", trash=str(trash_dir), error=str(exc))

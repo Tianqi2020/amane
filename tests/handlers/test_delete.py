@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,17 @@ from amane.config import HotSettings
 from amane.handlers import DeleteHandler, DeletePayload, ScanInvalidHandler, ScanInvalidPayload
 from amane.handlers import delete as delete_module
 from amane.library import ORPHAN_COOLDOWN_SECONDS, InventoryStore, OrphanScan
+from amane.library.cleanup.inventory import (
+    CleanupInventory,
+    InventoryEntry,
+    InventoryEntryKind,
+    InventoryReason,
+    InventorySource,
+    new_inventory_id,
+)
+from amane.library.cleanup.tree_check import snapshot_tree
+from amane.library.recycle import TrashBatchKind, TrashBatchManifest
+from tests.helpers import make_junction
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -59,7 +71,10 @@ async def test_delete_executes_inventory(repo: Repository, tmp_path: Path) -> No
     assert result.result is not None
     assert result.result.deleted == 2
     assert result.result.failed == 0
-    assert result.result.freed_bytes == 10
+    # 删除挪进回收目录: 不释放空间, 挪走的字节另计.
+    assert result.result.freed_bytes == 0
+    assert result.result.trashed_bytes == 10
+    assert result.result.trash_batch is not None
     assert result.result.indexed == 1
     assert result.result.pruned_dirs == 1
     assert not ad.exists()
@@ -648,8 +663,8 @@ async def test_delete_reverify_ignores_cooldown(repo: Repository, tmp_path: Path
     _age_for_orphan(lib_root)
     inventory_id = await _inventory_id(repo, store, lib.id)
 
-    # 扫描之后被重新写入: 扫描侧的冷却期此刻会否决这个目录.
-    os.utime(nfo, None)
+    # 扫描之后目录被动过 (文件本身没变): 扫描侧的冷却期此刻会否决这个目录.
+    os.utime(old, None)
 
     result = await DeleteHandler(repo, store, HotSettings()).handle(
         DeletePayload(library_id=lib.id, inventory_id=inventory_id)
@@ -753,3 +768,221 @@ def test_reverify_subtree_reports_unreadable(tmp_path: Path, mode: int, expected
 
     assert refusal is not None
     assert refusal.startswith(expected)
+
+
+# --- 预览之后的变动: 执行前复核所有条目 (含手动选中的目录) ---
+
+
+def _explicit_inventory(library_id: int, root: Path, entries: list[InventoryEntry]) -> CleanupInventory:
+    return CleanupInventory(
+        inventory_id=new_inventory_id(),
+        library_id=library_id,
+        root=root,
+        scope_path=None,
+        recursive=True,
+        patterns=(),
+        source=InventorySource.EXPLICIT,
+        created_at=datetime.now(UTC),
+        entries=entries,
+    )
+
+
+def _file_entry(path: Path) -> InventoryEntry:
+    st = path.lstat()
+    return InventoryEntry(
+        path=path,
+        kind=InventoryEntryKind.FILE,
+        reason=InventoryReason.EXPLICIT,
+        size=st.st_size,
+        mtime_ns=st.st_mtime_ns,
+    )
+
+
+def _dir_entry(path: Path) -> InventoryEntry:
+    return InventoryEntry(
+        path=path, kind=InventoryEntryKind.DIR, reason=InventoryReason.EXPLICIT, snapshot=snapshot_tree(path)
+    )
+
+
+async def _run_delete(repo: Repository, root: Path, entries: list[InventoryEntry], config: HotSettings | None = None):
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    store = InventoryStore()
+    inventory = _explicit_inventory(lib.id, root, entries)
+    store.put(inventory)
+    result = await DeleteHandler(repo, store, config).handle(
+        DeletePayload(library_id=lib.id, inventory_id=inventory.inventory_id)
+    )
+    assert result.success is True
+    assert result.result is not None
+    return result.result
+
+
+def _trashed_files(root: Path) -> list[str]:
+    trash = root / ".amane_trash"
+    if not trash.is_dir():
+        return []
+    return sorted(
+        p.relative_to(trash).parts[-1] for p in trash.rglob("*") if p.is_file() and not p.name.startswith(".amane-")
+    )
+
+
+def _junction_into(link: Path, target: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("junction 只在 Windows 上有")
+    make_junction(link, target)
+
+
+def _make_fanart_dir(root: Path) -> Path:
+    fanart = root / "Studio" / "ABC-1" / "extrafanart"
+    _write_bytes(fanart / "fanart1.jpg", b"1111")
+    _write_bytes(fanart / "fanart2.jpg", b"2222")
+    return fanart
+
+
+def _write_bytes(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("mutation", "refused"),
+    [
+        ("none", False),
+        ("new_jpg", True),
+        ("new_video", True),
+        ("new_part", True),
+        ("new_qb", True),
+        ("new_subdir", True),
+        ("junction", True),
+        ("changed_content", True),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_reverifies_explicit_directory_entries(
+    repo: Repository, tmp_path: Path, mutation: str, refused: bool
+) -> None:
+    """预览到确认之间放进剧照目录的东西: 影片、下载中的文件、目录链接、任何新内容都让这一条失败, 目录原样不动."""
+    root = tmp_path / "lib"
+    fanart = _make_fanart_dir(root)
+    entry = _dir_entry(fanart)
+    outside = tmp_path / "outside"
+    _write_bytes(outside / "precious.mkv", b"precious")
+    match mutation:
+        case "new_jpg":
+            _write_bytes(fanart / "fanart3.jpg", b"3")
+        case "new_video":
+            _write_bytes(fanart / "other.mkv", b"v")
+        case "new_part":
+            _write_bytes(fanart / "x.mp4.part", b"")
+        case "new_qb":
+            _write_bytes(fanart / "x.mkv.!qB", b"")
+        case "new_subdir":
+            (fanart / "fresh").mkdir()
+        case "junction":
+            _junction_into(fanart / "linked", outside)
+        case "changed_content":
+            _write_bytes(fanart / "fanart1.jpg", b"changed-bigger")
+        case _:
+            pass
+
+    result = await _run_delete(repo, root, [entry])
+
+    assert (outside / "precious.mkv").read_bytes() == b"precious"
+    if refused:
+        assert (result.deleted, result.failed, result.reverify_rejected) == (0, 1, 1)
+        assert (fanart / "fanart1.jpg").exists()
+        assert (fanart / "fanart2.jpg").read_bytes() == b"2222"
+        assert not (root / ".amane_trash").exists()
+    else:
+        assert (result.deleted, result.failed, result.reverify_rejected) == (1, 0, 0)
+        assert not fanart.exists()
+        assert _trashed_files(root) == ["fanart1.jpg", "fanart2.jpg"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_directory_reverify_without_snapshot_still_applies_rules(repo: Repository, tmp_path: Path) -> None:
+    """快照超过上限没有记时, 复核仍按规则拒绝影片、下载中的文件与目录链接 (只是不再比对新增的普通文件)."""
+    root = tmp_path / "lib"
+    fanart = _make_fanart_dir(root)
+    entry = InventoryEntry(path=fanart, kind=InventoryEntryKind.DIR, reason=InventoryReason.EXPLICIT, snapshot=None)
+    _write_bytes(fanart / "new.mkv", b"v")
+
+    result = await _run_delete(repo, root, [entry])
+
+    assert (result.deleted, result.failed, result.reverify_rejected) == (0, 1, 1)
+    assert (fanart / "new.mkv").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_directory_reverify_uses_configured_video_extensions(repo: Repository, tmp_path: Path) -> None:
+    """设置里的视频扩展名也算影片 (与预览时的独占判定同口径)."""
+    root = tmp_path / "lib"
+    fanart = _make_fanart_dir(root)
+    entry = InventoryEntry(path=fanart, kind=InventoryEntryKind.DIR, reason=InventoryReason.EXPLICIT, snapshot=None)
+    _write_bytes(fanart / "odd.weirdvid", b"v")
+    config = HotSettings()
+    config.watcher.media_extensions = [".weirdvid"]
+
+    refused = await _run_delete(repo, root, [entry], config)
+    assert refused.reverify_rejected == 1
+
+    allowed = await _run_delete(repo, tmp_path / "lib2", [_dir_entry(_make_fanart_dir(tmp_path / "lib2"))], config)
+    assert allowed.deleted == 1
+
+
+@pytest.mark.parametrize(
+    ("mutation", "refused"),
+    [("none", False), ("size", True), ("mtime", True), ("same_size_new_mtime", True), ("gone", False)],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_reverifies_file_entries(repo: Repository, tmp_path: Path, mutation: str, refused: bool) -> None:
+    """单个文件: 预览之后大小或修改时间变了就不删; 已经不在了按「已不存在」记账."""
+    root = tmp_path / "lib"
+    target = _write_bytes(root / "Studio" / "ABC-1" / "ABC-1.nfo", b"0123456789")
+    entry = _file_entry(target)
+    match mutation:
+        case "size":
+            target.write_bytes(b"0123456789-and-more")
+        case "mtime":
+            st = target.stat()
+            os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        case "same_size_new_mtime":
+            target.write_bytes(b"abcdefghij")
+            st = target.stat()
+            os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 3_000_000_000))
+        case "gone":
+            target.unlink()
+        case _:
+            pass
+
+    result = await _run_delete(repo, root, [entry])
+
+    if refused:
+        assert (result.deleted, result.failed, result.reverify_rejected) == (0, 1, 1)
+        assert target.exists()
+        assert not (root / ".amane_trash").exists()
+    elif mutation == "gone":
+        assert (result.deleted, result.changed, result.failed) == (0, 1, 0)
+    else:
+        assert (result.deleted, result.failed, result.reverify_rejected) == (1, 0, 0)
+        assert not target.exists()
+        assert _trashed_files(root) == ["ABC-1.nfo"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_result_reports_trash_and_survives_a_second_batch(repo: Repository, tmp_path: Path) -> None:
+    """成功的条目挪进回收目录 (类型 delete 的批次, 带任务 id 字段), 结果里给出字节数与批次名, 不释放空间."""
+    root = tmp_path / "lib"
+    target = _write_bytes(root / "a" / "x.nfo", b"12345")
+
+    result = await _run_delete(repo, root, [_file_entry(target)])
+
+    assert (result.deleted, result.freed_bytes, result.trashed_bytes) == (1, 0, 5)
+    assert result.trash_batch is not None
+    batch_dir = root / ".amane_trash" / result.trash_batch
+    manifest = TrashBatchManifest.model_validate_json((batch_dir / ".amane-batch.json").read_bytes())
+    assert manifest.kind is TrashBatchKind.DELETE
+    assert (batch_dir / "a" / "x.nfo").read_bytes() == b"12345"
+    assert not (root / "a" / "x.nfo").exists()
