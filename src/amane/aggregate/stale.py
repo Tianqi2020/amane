@@ -79,7 +79,7 @@ def retry_decision(snapshot: object, now: datetime | None = None) -> str:
     """缓存模式下怎样对待库里的快照: ``refetch`` 也适用于带 ``_identity`` 的快照 (另一部片 / 身份未定); ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
     ``retry`` (先重新请求一次, 请求不到才退回旧快照: 失败类冷却已过, 或没查 / 路由外这类非失败原因 — 站点现在回到路由里了) /
     ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回) / ``skip`` (带 ``_identity`` 又在失败冷却期内: 不请求、不复用, 当空)."""
-    if is_identity_marked(snapshot):
+    if is_identity_marked(snapshot) or needs_refetch_mark(snapshot):
         # 另一部片 / 身份未定的快照不当缓存: 重新请求. 但它同时带 _stale 且仍在失败冷却期内时, 站点刚请求失败过 —
         # 不发请求, 也不复用这份可能属于另一部片的旧快照, 本次当空结果 (``skip``).
         if isinstance(snapshot, Mapping) and is_stale(snapshot):
@@ -124,6 +124,12 @@ def is_stale(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and STALE_MARK in snapshot
 
 
+IDENTITY_DEMOTED = "demoted"
+"""``_identity.state`` 的取值之一: 同作品、不同商品的站 (片长与文件差很远): 站点数据当证据照常用, 但商品字段不取; 缓存模式重新请求."""
+IDENTITY_DISPUTED = "disputed"
+"""``_identity.state`` 的取值之一: 存疑的站 (没有足够把握排除): 站点数据照常用, 但缓存模式重新请求 (复用缓存修不好错商品)."""
+_RECORD_STATES = frozenset({"released", IDENTITY_DEMOTED, IDENTITY_DISPUTED})
+
 IDENTITY_RELEASED = "released"
 """``_identity.state`` 的取值之一: 身份未定 (held) 的站后来被判为同一部 (大模型确认, 或用户在待审上确认): 站点数据照常当证据用,
 标记只留作记录 (``build_file_witness`` 据此不再把它们 held)."""
@@ -134,7 +140,13 @@ def is_identity_marked(snapshot: object) -> bool:
     if not isinstance(snapshot, Mapping) or IDENTITY_MARK not in snapshot:
         return False
     mark = snapshot[IDENTITY_MARK]
-    return not (isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED)
+    return not (isinstance(mark, Mapping) and mark.get("state") in _RECORD_STATES)
+
+
+def needs_refetch_mark(snapshot: object) -> bool:
+    """快照带 ``demoted`` / ``disputed`` 记录: 数据照常当证据, 但缓存模式不复用它 (``released`` 的才复用)."""
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return isinstance(mark, Mapping) and mark.get("state") in (IDENTITY_DEMOTED, IDENTITY_DISPUTED)
 
 
 def is_identity_released(snapshot: object) -> bool:
@@ -142,11 +154,11 @@ def is_identity_released(snapshot: object) -> bool:
     return isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED
 
 
-def released_fingerprint(snapshot: object) -> str | None:
-    """``released`` 标记里记的内容指纹 (放行时这个站的四个比对维度归一后的哈希); 没有或不是 released 为 None."""
+def released_dims(snapshot: object) -> dict[str, Any] | None:
+    """``released`` 标记里记的比对维度 (放行时这个站的日期、片长、演员、标题); 没有或不是 released 为 None."""
     mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
-    if isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED and isinstance(mark.get("fp"), str):
-        return mark["fp"]
+    if isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED and isinstance(mark.get("dims"), Mapping):
+        return dict(mark["dims"])
     return None
 
 
@@ -157,7 +169,7 @@ def release_identity_marks(
 
     默认不动被排除 (``excluded``) 的快照; ``include_excluded`` 时一并放行 (用户选「是网上那部」: 被文件证据排除的站也算支持方).
     """
-    from .identity import site_fingerprints  # 延后导入: identity 不依赖本模块, 但这里只在放行时才需要
+    from .identity import site_dims  # 延后导入: identity 不依赖本模块, 但这里只在放行时才需要
 
     targets = {
         key
@@ -177,14 +189,14 @@ def release_identity_marks(
             items.append((key, MediaMetadata.model_validate(raw[key])))
         except ValueError:
             continue
-    prints = site_fingerprints(items)
+    prints = site_dims(items)
     out: dict[str, Any] = {}
     for key, snap in raw.items():
         if key in targets:
             detail: dict[str, Any] = {"reason": reason}
-            fp = prints.get(key.split(":", 1)[0])
-            if fp is not None:
-                detail["fp"] = fp
+            dims = prints.get(key.split(":", 1)[0])
+            if dims is not None:
+                detail["dims"] = dims
             out[key] = {**snap, IDENTITY_MARK: identity_mark(IDENTITY_RELEASED, at, detail)}
         else:
             out[key] = snap

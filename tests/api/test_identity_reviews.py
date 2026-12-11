@@ -161,7 +161,7 @@ async def test_three_actions_each_do_one_thing(
     assert after is not None
     assert {k: v for k, v in _states(after.raw).items() if k != "local_nfo"} == states
     if action == "online":
-        assert after.raw["dmm"]["_identity"]["fp"]  # 放行记录带内容指纹
+        assert after.raw["dmm"]["_identity"]["dims"]  # 放行记录带内容指纹
 
 
 @pytest.mark.asyncio(loop_scope="function")
