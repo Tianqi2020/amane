@@ -602,6 +602,10 @@ class FileWitness:
     user_view: SiteView | None = None
     """只由手改锁成立的字段组成的比对视图: 强度 USER 只给这几个字段; 旧 NFO 的其余字段 (``view``) 仍按强度 NFO 参与.
     手改一个标题不能让旧 NFO 里用户没碰过的演员、发行日也变成「用户本人的判断」."""
+    released: bool = False
+    """这批站里有被判为「同一部」放行过的 (大模型确认, 或用户在 witness_conflict 待审上确认, 库里快照记 ``released``): 旧 NFO 不再作判据."""
+    original_view: SiteView | None = None
+    """旧 NFO 在叠上手改值之前的原视图 (``view`` 已含手改值): 判断手改值与旧 NFO 原值是否不同时用; None 时按 ``view`` 比."""
     user_note: str = ""
     file_duration: FileDuration | None = None
     """文件 (多段取合计) 的实际时长与容差."""
@@ -675,6 +679,10 @@ def witness_relation(witness: FileWitness, view: SiteView, decision: WitnessDeci
     return Relation.UNSURE if basis is None else compare_views(basis, view).relation
 
 
+MIN_CORRECTED_DIMENSIONS = 2
+"""手改值与对立站一致、且与旧 NFO 原值不同的维度里没有标题 / 演员时, 至少要这么多个维度, 才算用户把旧 NFO 纠正成了站点的值."""
+
+
 def _plan_witness(
     views: Sequence[SiteView], witness: FileWitness, already_excluded: Collection[str] = ()
 ) -> _WitnessPlan:
@@ -736,13 +744,6 @@ def _plan_witness(
 
     if not opp:
         return report(WitnessDecision.NONE, base, "")
-    if uv is not None and uv is not w:
-        # 用户手改的字段与对立站一致、毫无冲突 (例如把旧 NFO 的标题改成了站点给的那个): 旧 NFO 被用户本人纠正过, 不作为判据.
-        backed = [v.site for v in opp if upairs[v.site].agree and not upairs[v.site].conflict]
-        if backed:
-            return report(
-                WitnessDecision.DISCREDITED, base, f"用户手改的值与 {'、'.join(backed)} 一致, 旧 NFO 不作为判据"
-            )
     close = [v for v in opp if fd is not None and fd.matches(v.runtime) is True]
     nfo_off = fd is not None and fd.matches(w.runtime) is False
     if close and nfo_off:
@@ -762,6 +763,27 @@ def _plan_witness(
             WitnessStrength.FILE,
             f"文件时长 {minutes} 分与旧 NFO 吻合, 与 {'、'.join(v.site for v in far)} 的片长相差很远",
         )
+    if witness.released:
+        return report(WitnessDecision.DISCREDITED, base, "这批站已被判为同一部 (大模型或用户确认过), 旧 NFO 不作为判据")
+    orig = witness.original_view or w
+    if uv is not None and uv is not w:
+        edited: SiteView = uv
+
+        # 用户把旧 NFO 改成了站点给的值: 手改值在至少两个维度上与旧 NFO 原值不同、且与对立站一致、毫无冲突 -> 旧 NFO 已被用户本人纠正,
+        # 不作为判据. 排在文件时长印证之后 (文件时长优先); 只手改了没变的值 (演员写法不变、发行日差不多、片长差一点) 不算.
+        def corrected(v: SiteView) -> bool:
+            comp = upairs[v.site]
+            if comp.conflict:
+                return False
+            moved = [d for d in comp.agree if _display_value(edited, d) != _display_value(orig, d)]
+            # 标题或演员改成了站点的值就足够明确; 只改发行日 / 片长 (两个站常差几天、几分钟) 要至少两个维度才算.
+            return bool({Dimension.TITLE, Dimension.ACTORS} & set(moved)) or len(moved) >= MIN_CORRECTED_DIMENSIONS
+
+        backed = [v.site for v in opp if corrected(v)]
+        if backed:
+            return report(
+                WitnessDecision.DISCREDITED, base, f"用户手改的值与 {'、'.join(backed)} 一致, 旧 NFO 不作为判据"
+            )
     if len(sup_groups) >= MIN_WITNESS_SUPPORT_GROUPS and len(sup_groups) > len(opp_groups):
         return report(
             WitnessDecision.VOTE,

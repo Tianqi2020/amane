@@ -42,6 +42,8 @@ from ..aggregate.stale import (
     REASON_NFO_NOT_FOUND,
     StalePlan,
     identity_mark,
+    is_identity_released,
+    release_identity_marks,
     stale_marks,
     stale_sites,
 )
@@ -211,6 +213,10 @@ def _note_swap_in_review(outcome: ImportOutcome, swap: SourceSwap) -> None:
         else:
             review.online_value = swap.value
         review.reason = f"{review.reason}; 打码还原不了, 改用 {swap.replacement}".strip("; ")
+
+
+RELEASE_MIN_CONFIDENCE = 0.8
+"""解除 held 的身份答复至少要有的把握 (与 ``nfo_import.min_confidence`` 取较大者): 解除会让另一部片的值进库, 比一般的字段裁决更谨慎."""
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -715,7 +721,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             source_urls=result.metadata.source_urls,
             field_sources=result.field_sources,
             # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-            raw={**result.raw, **result.identity_raw},
+            raw=self._carry_released({**result.raw, **result.identity_raw}, prior),
             # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
             # 失败的站在旧快照里记「最近失败」. 不删任何快照.
             merge_raw=True,
@@ -1242,11 +1248,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         primary_actors: Sequence[str] | None = None,
         order: OrderRule | None = None,
         memo: JudgeMemo | None = None,
+        reuse_identity: bool = True,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
         ``order`` 指定的字段与发行日期在比对时由规则定值 (``Verdict.RULED``), 不进入 ``asked``; 剩下的冲突才交大模型.
-        ``memo`` 是同一次刮削里前一次比对的答复: 不再问身份 (沿用它的答复), 两边值都没变的字段沿用它的裁决, 其余字段才问.
+        ``memo`` 是同一次刮削里前一次比对的答复: 两边值都没变的字段沿用它的裁决, 其余字段才问; 身份答复默认也沿用 (不再问),
+        ``reuse_identity=False`` (窄化后站点集合变了, 比的是另一批站) 时差别大就重新问身份.
         """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
@@ -1270,7 +1278,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     asked_rulings[c.field] = prev[2]
                 else:
                     fresh.append(c)
-            if fresh and adjudicator is not None:
+            if not reuse_identity and assessment.large and isinstance(adjudicator, IdentityAdjudicator):
+                question = IdentityQuestion(
+                    file_duration_minutes=file_duration / 60 if file_duration is not None else None,
+                    comparisons=comparisons,
+                )
+                answer = await adjudicator.adjudicate_identity(number, fresh, question)
+                asked_rulings.update(answer.rulings)
+                identity = answer.identity
+            elif fresh and adjudicator is not None:
                 asked_rulings.update(await adjudicator.adjudicate(number, fresh))
         elif assessment.large and isinstance(adjudicator, IdentityAdjudicator):
             question = IdentityQuestion(
@@ -1472,6 +1488,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         primary_actors=narrowed.primary_actors or None,
                         order=order,
                         memo=memo,
+                        reuse_identity=False,
                     )
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
@@ -1505,6 +1522,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             online_found=online_found,
         )
         return summary, outcome
+
+    @staticmethod
+    def _carry_released(raw: dict[str, dict[str, Any]], prior: Any) -> dict[str, dict[str, Any]]:
+        """库里记着 ``released`` 的站这次重新取到数据 (新快照整份取代旧的, 标记会丢) 且这次没有被排除 / 扣住: 把原来的记录带过去."""
+        old = (prior.raw or {}) if prior is not None else {}
+        out = dict(raw)
+        for key, snap in raw.items():
+            before = old.get(key)
+            if isinstance(before, dict) and is_identity_released(before) and IDENTITY_MARK not in snap:
+                out[key] = {**snap, IDENTITY_MARK: before[IDENTITY_MARK]}
+        return out
 
     async def _try_release_held(
         self,
@@ -1548,17 +1576,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         if isinstance(outcome, str):
             return False, outcome
-        if held_sites & flagged or not from_held or not outcome[1].identity_confirmed:
+        answer = outcome[1].memo.identity if outcome[1].memo is not None else None
+        sure = (
+            outcome[1].identity_confirmed
+            and answer is not None
+            and answer.confidence >= max(min_confidence, RELEASE_MIN_CONFIDENCE)
+        )
+        if held_sites & flagged or not from_held or not sure:
             current().info(
                 "held sources kept",
                 number=number,
                 held=sorted(held_sites),
                 lead_source=lead,
-                confirmed=outcome[1].identity_confirmed,
+                confirmed=sure,
             )
             return False, outcome
         current().info("held sources released by identity check", number=number, sites=sorted(sites))
-        result.raw, result.identity_raw = dict(trial.raw), dict(trial.identity_raw)
+        # 持久记录: 这些站被判为同一部 (下次按条目重刮时 ``build_file_witness`` 读到 released, 不再 held).
+        reason = (
+            f"旧 NFO 导入的身份判定: 视频就是这些站的那部 (把握 {answer.confidence:.2f})" if answer is not None else ""
+        )
+        result.raw = release_identity_marks(trial.raw, held_sites, datetime.now(UTC).isoformat(), reason)
+        result.identity_raw = dict(trial.identity_raw)
         result.metadata, result.field_sources = trial.metadata, trial.field_sources
         result.excluded_sources, result.held_sources, result.witness = list(trial.excluded_sources), [], None
         result.identity_disputes, result.field_disagreements = trial.identity_disputes, trial.field_disagreements
