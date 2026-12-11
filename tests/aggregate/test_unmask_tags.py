@@ -2,7 +2,7 @@
 
 import pytest
 
-from amane.aggregate.unmask import SourceGrade, UnmaskStatus, load_lexicon
+from amane.aggregate.unmask import DecisionAction, SourceGrade, SpanDecision, UnmaskStatus, load_lexicon
 from amane.aggregate.unmask_tags import restore_censored_tags, source_tags
 from amane.enums import Language
 from amane.parsing.genre_canon import GenreCanonicalizer, Outcome
@@ -100,3 +100,19 @@ def test_source_tags_skip_own_and_legacy_nfo() -> None:
         "javbus": {"title": "t"},
     }
     assert source_tags(raw, "dmm") == {"official": ["レイプ"]}
+
+
+def test_manual_skip_category_keeps_it_out() -> None:
+    """人工定为不补 (同组任一代码对上即算): 不补, 记成 kept 并标人工."""
+    tags, others = ["巨乳"], {"official": ["レイプ"]}
+    codes = _codes(*tags, "レイプ")
+    restore = restore_censored_tags(
+        tags, others, codes, load_lexicon(), {"ne": SpanDecision(DecisionAction.SKIP_CATEGORY)}
+    )
+    assert restore is not None
+    assert restore.tags == ["巨乳"]
+    [item] = restore.items
+    assert (item.code, item.status, item.manual, item.reason) == ("ne", S.KEPT, True, "人工定为不补")
+    # 别的动作对类别不起作用.
+    restore = restore_censored_tags(tags, others, codes, load_lexicon(), {"ne": SpanDecision(DecisionAction.FILL, "x")})
+    assert restore is not None and restore.tags == ["巨乳", "レイプ"]
