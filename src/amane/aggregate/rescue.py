@@ -23,7 +23,7 @@ from typing import Any
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..enums import ActorGender, MetadataField
-from .actor_merge import gender_key
+from .actor_merge import ExtraCostar, gender_key, site_group
 from .identity import (
     DATE_AGREE_DAYS,
     RUNTIME_TOLERANCE_MINUTES,
@@ -54,6 +54,8 @@ class RescueTrigger(StrEnum):
     NO_THUMB = "no_thumb"
     NO_EXTRAFANART = "no_extrafanart"
     NO_ACTORS = "no_actors"
+    COSTAR_GAP = "costar_gap"
+    """名单不空, 但前两段有来源列了不在名单里的非男共演: 请第三段的演员来源核实, 见 ``engine._supplement_costars``."""
 
 
 class RescueReason(StrEnum):
@@ -582,3 +584,83 @@ def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorC
                 entry[1].append(key)
     adopted = [(item, tuple(keys)) for item, keys in seen.values() if len(keys) >= 2]
     return ActorConsensus(adopted, sources, contradict=not adopted)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 共演补充 (名单不空但漏了人: 多个独立来源列了、主名单没有的非男共演)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class CostarStatus(StrEnum):
+    ADOPTED = "adopted"
+    """至少两个独立来源 (站点组) 列了 (或用户采纳了), 已补进名单."""
+    SOURCE_GONE = "source_gone"
+    """用户采纳了, 但这次各来源里都找不到他 (来源已不再列), 没补进名单."""
+    PENDING = "pending"
+    """没补, 等人看 (``CostarReason`` 说明为什么定不下)."""
+
+
+class CostarReason(StrEnum):
+    SINGLE_SOURCE = "single_source"
+    """只有一个独立来源列了他."""
+    IDENTITY_AMBIGUOUS = "identity_ambiguous"
+    """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁."""
+    IDENTITY_SUSPECT = "identity_suspect"
+    """演员库里这个人的站点结果身份核对 (Q108) 都不通过 (suspect / foreign), 不能当作是这个人."""
+    APPROVED = "approved"
+    """``ADOPTED`` / ``SOURCE_GONE`` 的原因: 用户在待审里采纳的."""
+    IDENTITY_CONFIRMED = "identity_confirmed"
+    """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
+
+
+class CostarIdentity(StrEnum):
+    """候选共演的身份核对结果 (``db.repos.costars.costar_identity_check``)."""
+
+    CONFIRMED = "confirmed"
+    SUSPECT = "suspect"
+    UNKNOWN = "unknown"
+
+
+MIN_COSTAR_GROUPS = 2
+"""补进名单所需的独立来源 (站点组) 数."""
+
+
+def judge_costar(
+    extra: ExtraCostar,
+    identity: CostarIdentity = CostarIdentity.UNKNOWN,
+    *,
+    approved: bool = False,
+    confirmed_by: Collection[str] = (),
+) -> tuple[CostarStatus, CostarReason | None]:
+    """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补, 其余进待审.
+
+    身份定不下 (同名多人、或站点结果身份核对不通过) 优先于来源数. 身份核对为 ``CONFIRMED`` 时, 演员页作品列表 (``confirmed_by``,
+    站名) 里有本片的那些站, 只要不属于已列了他的站点组, 就多算一个独立来源: 一个站点组列了、另一个站的演员页也有本片, 即补入.
+    """
+    if approved:
+        return CostarStatus.ADOPTED, CostarReason.APPROVED
+    if extra.ambiguous:
+        return CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS
+    if identity is CostarIdentity.SUSPECT:
+        return CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT
+    if len(extra.groups) >= MIN_COSTAR_GROUPS:
+        return CostarStatus.ADOPTED, None
+    if (
+        identity is CostarIdentity.CONFIRMED
+        and extra.groups
+        and {site_group(site) for site in confirmed_by} - set(extra.groups)
+    ):
+        return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
+    return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
+
+
+def costar_entry(extra: ExtraCostar, status: CostarStatus, reason: CostarReason | None) -> dict[str, Any]:
+    """任务结果与第二层记录里的一条共演: 名字、处置、原因、给出他的来源键 / 站点组 / 各来源里的写法."""
+    return {
+        "name": extra.actor.name,
+        "status": str(status),
+        "reason": str(reason) if reason is not None else None,
+        "sources": list(extra.sources),
+        "groups": list(extra.groups),
+        "written": dict(extra.written),
+    }
