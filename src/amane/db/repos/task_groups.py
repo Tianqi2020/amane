@@ -17,6 +17,7 @@ from sqlalchemy.sql.selectable import Exists
 from sqlmodel import col, select
 
 from ..models import (
+    RETAINED_TASK_TYPES,
     TASK_CANCEL_ERROR,
     DuplicateReview,
     DuplicateReviewStatus,
@@ -137,6 +138,8 @@ class GroupClearOutcome:
     protected_ids: list[int] = field(default_factory=list)
     kept_status: int = 0
     """状态不可清而留下的任务: 排队 / 运行中, 以及 (未勾含失败时) 失败的."""
+    kept_retained: int = 0
+    """本可清除、但属于刮削类 (``RETAINED_TASK_TYPES``) 而留下的任务."""
     remaining: int = 0
     """清完后组里还剩的任务数; 0 才删组行."""
 
@@ -467,9 +470,11 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         clearable = col(Task.status) == TaskStatus.DONE
         failed_clause = col(Task.status) == TaskStatus.FAILED
         if include_failed:
-            candidates_where = or_(clearable, failed_clause)
+            status_where = or_(clearable, failed_clause)
         else:
-            candidates_where = or_(clearable, and_(failed_clause, col(Task.error) == TASK_CANCEL_ERROR))
+            status_where = or_(clearable, and_(failed_clause, col(Task.error) == TASK_CANCEL_ERROR))
+        # 刮削类任务的记录暂时保留 (迁移要用各站 outcomes 补抓取时间): 批量清除不碰.
+        candidates_where = and_(status_where, col(Task.type).not_in(list(RETAINED_TASK_TYPES)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
             group = await session.get(TaskGroup, group_id)
@@ -483,7 +488,21 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 if i is not None
             ]
             total = (await session.exec(select(count()).select_from(Task).where(col(Task.group_id) == group_id))).one()
-            outcome.kept_status = int(total or 0) - len(cand_ids)
+            outcome.kept_retained = int(
+                (
+                    await session.exec(
+                        select(count())
+                        .select_from(Task)
+                        .where(
+                            col(Task.group_id) == group_id,
+                            status_where,
+                            col(Task.type).in_(list(RETAINED_TASK_TYPES)),
+                        )
+                    )
+                ).one()
+                or 0
+            )
+            outcome.kept_status = int(total or 0) - len(cand_ids) - outcome.kept_retained
             protected = await _ids_with_external_descendants(session, cand_ids)
             deletable = [i for i in cand_ids if i not in protected]
             await session.rollback()  # 只读: 释放写锁, 删除交给下面逐批的事务
