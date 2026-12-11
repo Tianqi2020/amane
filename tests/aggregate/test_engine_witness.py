@@ -168,3 +168,47 @@ class TestSecondPhase:
         )
         assert OFF in state.excluded
         assert state.excluded[OFF].basis == "file_witness"
+
+
+class TestIdentityMarkedCache:
+    @pytest.mark.asyncio
+    async def test_identity_marked_snapshot_in_failure_cooldown_is_neither_requested_nor_reused(self) -> None:
+        from datetime import UTC, datetime
+
+        from amane.aggregate.stale import identity_mark
+
+        now = datetime.now(UTC).isoformat()
+        snap = lunatics().model_dump()
+        snap["_identity"] = identity_mark("excluded", now)
+        snap["_stale"] = {"reason": "timeout", "at": now, "tried_at": now}
+        crawler = MockCrawler(yonaka())
+        state = await execute_graph(
+            build_graph(_priority([DMM]), {}), {DMM: crawler}, SearchQuery(NUMBER), db_cache={DMM: snap}
+        )
+        assert crawler.fetch_calls == []
+        assert state.result.title is None
+
+    @pytest.mark.asyncio
+    async def test_identity_marked_snapshot_without_cooldown_is_refetched(self) -> None:
+        from amane.aggregate.stale import identity_mark
+
+        snap = lunatics().model_dump()
+        snap["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00")
+        crawler = MockCrawler(yonaka())
+        state = await execute_graph(
+            build_graph(_priority([DMM]), {}), {DMM: crawler}, SearchQuery(NUMBER), db_cache={DMM: snap}
+        )
+        assert len(crawler.fetch_calls) == 1
+        assert state.result.title == yonaka().title
+
+
+def test_identity_marked_snapshots_are_not_unmask_or_tag_evidence() -> None:
+    from amane.aggregate.stale import identity_mark
+    from amane.aggregate.unmask import field_sources_text
+    from amane.aggregate.unmask_tags import source_tags
+    from amane.enums import MetadataField
+
+    marked = {"title": "別の片", "tags": ["巨乳"], "_identity": identity_mark("held", "2026-12-11T00:00:00+00:00")}
+    plain = {"title": "同じ片", "tags": ["美少女"]}
+    assert field_sources_text({"dmm": marked, "javbus": plain}, MetadataField.TITLE, None) == {"javbus": "同じ片"}
+    assert set(source_tags({"dmm": marked, "javbus": plain}, None)) == {"javbus"}

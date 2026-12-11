@@ -78,8 +78,14 @@ DEFAULT_COOLDOWN = _HOUR
 def retry_decision(snapshot: object, now: datetime | None = None) -> str:
     """缓存模式下怎样对待库里的快照: ``refetch`` 也适用于带 ``_identity`` 的快照 (另一部片 / 身份未定); ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
     ``retry`` (先重新请求一次, 请求不到才退回旧快照: 失败类冷却已过, 或没查 / 路由外这类非失败原因 — 站点现在回到路由里了) /
-    ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回)."""
+    ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回) / ``skip`` (带 ``_identity`` 又在失败冷却期内: 不请求、不复用, 当空)."""
     if is_identity_marked(snapshot):
+        # 另一部片 / 身份未定的快照不当缓存: 重新请求. 但它同时带 _stale 且仍在失败冷却期内时, 站点刚请求失败过 —
+        # 不发请求, 也不复用这份可能属于另一部片的旧快照, 本次当空结果 (``skip``).
+        if isinstance(snapshot, Mapping) and is_stale(snapshot):
+            bare = {k: v for k, v in snapshot.items() if k != IDENTITY_MARK}
+            if retry_decision(bare, now) == "cooling":
+                return "skip"
         return "refetch"
     reason = stale_reason(snapshot)
     if reason is None:
