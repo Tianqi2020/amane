@@ -30,7 +30,12 @@ import {
   type AffectedFocus,
   useStageLabels,
 } from "@/components/provenance/affected-films-card";
-import { isHidden, type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
+import {
+  isDict,
+  isHidden,
+  type JSONSchemaObject,
+  resolveSchema,
+} from "@/components/schema-form/schema";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
@@ -56,9 +61,10 @@ function rebindTargets(
   current: unknown,
   path: string,
 ): string[] {
-  if (!isRecord(patch) || !schema.properties) return [];
+  if (!isRecord(patch)) return [];
   const out: string[] = [];
-  for (const [name, sub] of Object.entries(schema.properties)) {
+  const properties = "properties" in schema ? (schema.properties ?? {}) : {};
+  for (const [name, sub] of Object.entries(properties)) {
     if (typeof sub === "boolean" || !(name in patch)) continue;
     const here = `${path}.${name}`;
     const next = patch[name];
@@ -67,6 +73,14 @@ function rebindTargets(
       if (next !== before) out.push(`/${here}`);
     } else {
       out.push(...rebindTargets(sub, next, before, here));
+    }
+  }
+  // 字典里的模型条目 (如 scraping.site_config.<站点>.proxy): 逐个条目往下找
+  const entry = isDict(schema) ? schema.additionalProperties : undefined;
+  if (entry && typeof entry !== "boolean") {
+    for (const [key, value] of Object.entries(patch)) {
+      const before = isRecord(current) ? current[key] : undefined;
+      out.push(...rebindTargets(entry, value, before, `${path}.${key}`));
     }
   }
   return out;
@@ -225,6 +239,8 @@ function SettingsPage() {
             </Button>
             <Button
               color="orange"
+              disabled={saveMutation.isPending}
+              loading={saveMutation.isPending}
               onClick={() => {
                 if (rebind) void submit(rebind.key, rebind.patch, rebind.targets);
                 setRebind(null);

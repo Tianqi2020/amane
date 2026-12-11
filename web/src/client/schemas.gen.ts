@@ -13412,6 +13412,7 @@ export const NetworkConfigSchema = {
                 }
             ],
             title: 'Proxy',
+            'x-rebind-confirm': true,
             'x-secret': 'url',
             'x-secret-bound-to': '/network.browser.solver_url'
         },
@@ -15753,11 +15754,15 @@ export const R18ConfigSchema = {
         },
         db_name: {
             type: 'string',
+            maxLength: 63,
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
             title: 'Db Name',
             default: 'r18dev'
         },
         read_user: {
             type: 'string',
+            maxLength: 63,
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
             title: 'Read User',
             default: 'r18dev_readonly',
             'x-apply': 'next_import'
@@ -19634,6 +19639,7 @@ export const SiteConfigSchema = {
             ],
             title: 'Proxy',
             description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理',
+            'x-rebind-confirm': true,
             'x-secret': 'url',
             'x-secret-bound-to': '/network.browser.solver_url'
         },
@@ -19664,7 +19670,9 @@ export const SiteConfigSchema = {
             title: 'Cookie',
             'x-secret-bound-to': [
                 'base_url',
-                '/network.browser.solver_url'
+                '/network.browser.solver_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
             ]
         },
         cookie_expires: {
@@ -19686,7 +19694,11 @@ export const SiteConfigSchema = {
             ],
             title: 'Api Token',
             'x-secret': true,
-            'x-secret-bound-to': 'base_url',
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
+            ],
             'x-visible-keys': [
                 'theporndb'
             ]
