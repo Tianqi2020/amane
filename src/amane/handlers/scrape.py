@@ -22,6 +22,7 @@ from ..aggregate import (
     field_source_key,
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
+from ..aggregate.identity import site_fingerprints
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     DifferenceReason,
@@ -42,8 +43,8 @@ from ..aggregate.stale import (
     REASON_NFO_NOT_FOUND,
     StalePlan,
     identity_mark,
-    is_identity_released,
     release_identity_marks,
+    released_fingerprint,
     stale_marks,
     stale_sites,
 )
@@ -563,7 +564,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         released_locks: dict[MetadataField, LockSnapshot] = {}
         locked_now: set[str] = set()
         untouched_ctx: UntouchedContext | None = None
-        prior = await self._repo.get_metadata_by_number(payload.number)
+        prior = await self._repo.get_metadata_by_number(payload.number, variant)
         if prior is not None and prior.id is not None:
             locked_now = set(prior.locked_fields or [])
         if legacy is not None and prior is not None and prior.id is not None and (locked_now or payload.reimport_reset):
@@ -1525,13 +1526,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _carry_released(raw: dict[str, dict[str, Any]], prior: Any) -> dict[str, dict[str, Any]]:
-        """库里记着 ``released`` 的站这次重新取到数据 (新快照整份取代旧的, 标记会丢) 且这次没有被排除 / 扣住: 把原来的记录带过去."""
+        """库里记着 ``released`` 的站这次重新取到数据 (新快照整份取代旧的, 标记会丢) 且这次没有被排除 / 扣住:
+        内容指纹与放行时相同才把原来的记录带过去; 站点内容变了 (改版) 就不带, 照常重新核对."""
         old = (prior.raw or {}) if prior is not None else {}
         out = dict(raw)
+        candidates: list[tuple[str, MediaMetadata | None]] = []
         for key, snap in raw.items():
             before = old.get(key)
-            if isinstance(before, dict) and is_identity_released(before) and IDENTITY_MARK not in snap:
-                out[key] = {**snap, IDENTITY_MARK: before[IDENTITY_MARK]}
+            if isinstance(before, dict) and released_fingerprint(before) is not None and IDENTITY_MARK not in snap:
+                try:
+                    candidates.append((key, MediaMetadata.model_validate(snap)))
+                except ValueError:
+                    continue
+        now = site_fingerprints(candidates)
+        for key, _ in candidates:
+            before = old[key]
+            if now.get(key.split(":", 1)[0]) == released_fingerprint(before):
+                out[key] = {**raw[key], IDENTITY_MARK: before[IDENTITY_MARK]}
         return out
 
     async def _try_release_held(

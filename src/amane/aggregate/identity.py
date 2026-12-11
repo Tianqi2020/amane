@@ -10,6 +10,8 @@
 """
 
 import dataclasses
+import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -374,6 +376,12 @@ class Judgement:
     """用户文件证据参与判定的记录 (没有证据或没有对立站时也带着, ``decision`` 为 ``none``)."""
 
 
+def _title_key(view: SiteView) -> str:
+    """手改比较用的标题核: 去掉括号 (读音注记) 及其内容后再归一; 没有标题时空串."""
+    text = _BRACKETS.sub("", unicodedata.normalize("NFKC", view.title_text or ""))
+    return _title_core(text, view.actor_names)[0]
+
+
 def _display_value(view: SiteView, dim: Dimension) -> Any:
     match dim:
         case Dimension.DATE:
@@ -602,8 +610,9 @@ class FileWitness:
     user_view: SiteView | None = None
     """只由手改锁成立的字段组成的比对视图: 强度 USER 只给这几个字段; 旧 NFO 的其余字段 (``view``) 仍按强度 NFO 参与.
     手改一个标题不能让旧 NFO 里用户没碰过的演员、发行日也变成「用户本人的判断」."""
-    released: bool = False
-    """这批站里有被判为「同一部」放行过的 (大模型确认, 或用户在 witness_conflict 待审上确认, 库里快照记 ``released``): 旧 NFO 不再作判据."""
+    released: Mapping[str, str] = field(default_factory=dict)
+    """放行过的站 (站名 → 内容指纹 ``view_fingerprint``): 库里记着「这些站被判为同一部」(大模型确认, 或用户选了「是网上那部」).
+    指纹与这次取到的内容相同的站当支持方; 内容变了 (站点改版) 或没记过的站照常比对, 不因此让整份旧 NFO 失效."""
     original_view: SiteView | None = None
     """旧 NFO 在叠上手改值之前的原视图 (``view`` 已含手改值): 判断手改值与旧 NFO 原值是否不同时用; None 时按 ``view`` 比."""
     user_note: str = ""
@@ -612,6 +621,25 @@ class FileWitness:
     nfo: MediaMetadata | None = None
     """旧 NFO 的完整内容 (回退取值用, 判定本身只看 ``view``)."""
     nfo_values: Mapping[str, Any] = field(default_factory=dict)
+
+
+def view_fingerprint(view: SiteView) -> str:
+    """一个站内容的指纹: 四个比对维度归一后的值 (日期、片长、演员比对键、标题核) 的哈希; 放行记录凭它判断站点内容有没有变."""
+    payload = json.dumps(
+        [sorted(d.isoformat() for d in view.dates), view.runtime, sorted(view.actors), view.title_core],
+        ensure_ascii=False,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def released_sites(views: Iterable[SiteView], witness: FileWitness) -> set[str]:
+    """放行记录还有效的站: 库里记过放行, 且这次取到的内容指纹与放行时相同."""
+    return {v.site for v in views if witness.released.get(v.site) == view_fingerprint(v)}
+
+
+def site_fingerprints(items: Iterable[tuple[str, MediaMetadata | None]]) -> dict[str, str]:
+    """站名 (去掉语言后缀) → 指纹; 同站多个语言节点合并成一个视图."""
+    return {v.site: view_fingerprint(v) for v in build_views((k.split(":", 1)[0], m) for k, m in items)}
 
 
 def witness_view(meta: MediaMetadata) -> SiteView | None:
@@ -695,12 +723,14 @@ def _plan_witness(
     assert w is not None
     fd = witness.file_duration
     pairs = {v.site: compare_views(w, v) for v in views}
-    sup = [v for v in views if pairs[v.site].relation is Relation.SAME]
+    # 放行过的站 (库里记着「判为同一部」且内容指纹没变): 不算对立方、不被证据排除; 别的站 (没记过的、内容变了的新站) 照常比对.
+    released = released_sites(views, witness)
+    sup = [v for v in views if pairs[v.site].relation is Relation.SAME and v.site not in released]
 
     # 对立方: 与比对视图判为不同片; 另加一条不依赖视图对不对的文件时长判据: 站点片长与文件相差很远, 又在别的维度与视图冲突.
     def opposing_to(basis_pairs: Mapping[str, PairComparison]) -> list[SiteView]:
         def is_opposing(v: SiteView) -> bool:
-            if v.site in already_excluded:
+            if v.site in already_excluded or v.site in released:
                 return False
             if basis_pairs[v.site].relation is Relation.DIFFERENT:
                 return True
@@ -763,8 +793,6 @@ def _plan_witness(
             WitnessStrength.FILE,
             f"文件时长 {minutes} 分与旧 NFO 吻合, 与 {'、'.join(v.site for v in far)} 的片长相差很远",
         )
-    if witness.released:
-        return report(WitnessDecision.DISCREDITED, base, "这批站已被判为同一部 (大模型或用户确认过), 旧 NFO 不作为判据")
     orig = witness.original_view or w
     if uv is not None and uv is not w:
         edited: SiteView = uv
@@ -775,9 +803,20 @@ def _plan_witness(
             comp = upairs[v.site]
             if comp.conflict:
                 return False
-            moved = [d for d in comp.agree if _display_value(edited, d) != _display_value(orig, d)]
+            moved: set[Dimension] = set()
+            for d in comp.agree:
+                if d is Dimension.TITLE:
+                    # 标题按核比 (去掉读音括号、归一后): 只去括号、只调整写法不算改过.
+                    if _title_key(edited) != _title_key(orig):
+                        moved.add(d)
+                elif d is Dimension.ACTORS:
+                    # 演员按归一后的名字集合比, 且手改后新加的名字要在对立站里出现 (用户真的把旧 NFO 改成了站点的人).
+                    if (edited.actors - orig.actors) & v.actors:
+                        moved.add(d)
+                elif _display_value(edited, d) != _display_value(orig, d):
+                    moved.add(d)
             # 标题或演员改成了站点的值就足够明确; 只改发行日 / 片长 (两个站常差几天、几分钟) 要至少两个维度才算.
-            return bool({Dimension.TITLE, Dimension.ACTORS} & set(moved)) or len(moved) >= MIN_CORRECTED_DIMENSIONS
+            return bool({Dimension.TITLE, Dimension.ACTORS} & moved) or len(moved) >= MIN_CORRECTED_DIMENSIONS
 
         backed = [v.site for v in opp if corrected(v)]
         if backed:
@@ -859,8 +898,9 @@ def judge_sites(
         }
         main_views = list(plan.sup)
         sup_sites = {v.site for v in main_views}
+        released = released_sites(views, witness)
         for v in views:
-            if v.site in opposing or v.site in sup_sites or not main_views:
+            if v.site in opposing or v.site in sup_sites or v.site in released or not main_views:
                 continue
             cand = _candidate(v, main_views)
             if cand is not None:

@@ -100,17 +100,15 @@ async def test_same_reuses_queued_organize(client: AsyncClient, repo: Repository
     assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
 
 
-@pytest.mark.asyncio(loop_scope="function")
-async def test_confirming_a_witness_conflict_releases_the_held_snapshots(
-    client: AsyncClient, repo: Repository, stop_worker: None
-) -> None:
-    """用户在「用户文件与一部分来源不是同一部」上确认视频就是网上那部: 被扣着的站 (held) 改记 released, 之后刮削不再扣."""
+async def _witness_conflict(repo: Repository):
+    """条目里 dmm 被扣着 (held)、javbus 被排除 (excluded); 一条 witness_conflict 待审. 返回 (metadata, review)."""
+    snap = {"number": NUMBER, "title": "网上", "runtime": 100}
     meta = await repo.upsert_metadata(
         NUMBER,
         title="标题",
         raw={
-            "dmm": {"title": "网上", "_identity": {"state": "held", "at": "t"}},
-            "javbus": {"title": "排除", "_identity": {"state": "excluded", "at": "t"}},
+            "dmm": {**snap, "_identity": {"state": "held", "at": "t"}},
+            "javbus": {**snap, "_identity": {"state": "excluded", "at": "t"}},
             "local_nfo": {"title": "旧"},
         },
     )
@@ -129,11 +127,78 @@ async def test_confirming_a_witness_conflict_releases_the_held_snapshots(
         differences=[],
     )
     assert review.id is not None
+    return meta, review
 
-    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "same"})
+
+def _states(raw: dict) -> dict[str, str | None]:
+    return {k: (v.get("_identity") or {}).get("state") for k, v in raw.items()}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("action", "resolution", "states"),
+    [
+        ("same", IdentityResolution.CONFIRMED, {"dmm": "held", "javbus": "excluded"}),  # 只放行整理, 站点快照不动
+        ("nfo", IdentityResolution.NFO, {"dmm": "held", "javbus": "excluded"}),  # 用户强度靠待审记录, 不动快照
+        ("online", IdentityResolution.ONLINE, {"dmm": "released", "javbus": "released"}),  # 扣着的与被排除的都放行
+    ],
+)
+async def test_three_actions_each_do_one_thing(
+    client: AsyncClient,
+    repo: Repository,
+    stop_worker: None,
+    action: str,
+    resolution: IdentityResolution,
+    states: dict[str, str],
+) -> None:
+    _meta, review = await _witness_conflict(repo)
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": action})
 
     assert resp.status_code == 200, resp.text
+    assert resp.json()["review"]["resolution"] == resolution.value
     after = await repo.get_metadata_by_number(NUMBER)
     assert after is not None
-    assert after.raw["dmm"]["_identity"]["state"] == "released"
-    assert after.raw["javbus"]["_identity"]["state"] == "excluded"  # 被排除的不动
+    assert {k: v for k, v in _states(after.raw).items() if k != "local_nfo"} == states
+    if action == "online":
+        assert after.raw["dmm"]["_identity"]["fp"]  # 放行记录带内容指纹
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_online_release_can_be_undone(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    _meta, review = await _witness_conflict(repo)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})).status_code == 200
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["review"]["status"] == IdentityReviewStatus.PENDING.value
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert _states(after.raw)["dmm"] is None and _states(after.raw)["javbus"] is None  # 记录去掉, 数据留着
+    assert after.raw["dmm"]["title"] == "网上"
+    # 没选过「是网上那部」的项没有可撤销的.
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_duration_reviews_only_accept_same(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    meta, review = await _witness_conflict(repo)
+    from amane.db.models import IdentityReview, IdentityReviewKind
+
+    assert meta.id is not None
+    async with repo._write_session() as session:
+        row = IdentityReview(
+            media_file_id=review.media_file_id,
+            kind=IdentityReviewKind.DURATION,
+            metadata_id=meta.id,
+            verdict=IdentityVerdict.DURATION,
+            status=IdentityReviewStatus.PENDING,
+        )
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+
+    resp = await client.post(f"identity-reviews/{row.id}/resolve", json={"action": "online"})
+
+    assert resp.status_code == 422

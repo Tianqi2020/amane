@@ -4122,7 +4122,7 @@ export type HotSettings = {
 /**
  * IdentityAction
  */
-export type IdentityAction = 'same';
+export type IdentityAction = 'same' | 'nfo' | 'online' | 'undo';
 
 /**
  * IdentityDifference
@@ -4148,7 +4148,7 @@ export type IdentityDifference = {
 /**
  * IdentityResolution
  */
-export type IdentityResolution = 'confirmed' | 'recheck_passed';
+export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
 
 /**
  * IdentityResolveRequest
