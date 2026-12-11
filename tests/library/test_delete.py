@@ -102,7 +102,8 @@ class TestDeleteTarget:
 
         assert not (lib / "work").exists()
         assert (outside / "keep.mkv").read_bytes() == b"keep"
-        assert tally.freed_bytes == 4
+        # 挪进回收目录, 不释放空间; 字节数记在 trashed_bytes, 链接那头的内容原样.
+        assert (tally.freed_bytes, tally.trashed_bytes) == (0, 4)
 
     @requires_symlink
     def test_target_through_directory_alias_refused(self, tmp_path: Path) -> None:
