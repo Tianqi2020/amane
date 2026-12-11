@@ -16,6 +16,23 @@
 否则抛 ``SecretConfigError`` (接口回 422): 密码不能被悄悄装到另一个地址上.
 
 遍历按类型注解进行; 遇到不认识的容器 / 联合类型 (多模型联合、``Any`` 等) 直接抛 ``UnsupportedSecretShape``, 不原样放过.
+
+``x-secret-bound-to`` 的取值是字段名或字段名列表: 不带 ``/`` 的是同一模型里的兄弟字段; 以 ``/`` 开头的是从设置根算起的路径
+(跨段, 如 ``/network.browser.solver_url``: 站点 cookie 与代理凭据经浏览器渲染时会发给 solver). 跨段的目标字段须标
+``x-rebind-confirm``: 它改了地址而已保存的凭据会被沿用时, 保存须带 ``_confirm_rebind: [<目标路径>]`` (设置页弹窗确认),
+否则拒绝 (``check_cross_bindings``). 绑定指向不存在的字段抛 ``SecretSchemaError`` (设置模型写错了, 不是用户输入的问题).
+
+GET 的兜底 (``redact_urls_fallback``) 遮蔽过、而模型上没标注的地址, 原样带回时换回原值; 仍带遮蔽标记的拒绝 (``restore_masked_urls``).
+
+威胁模型 (写明边界, 免得把加固当成隔离):
+
+- 持有 API token 的人就是管理员: 能上传插件 (任意 Python 代码), 能把 ``llm.local_service.command`` / ``r18.psql_path`` /
+  ``discard.rar_path`` / ``network.browser.bsk_path`` / ``nfo_import.cli_path`` 改成任意可执行文件 (运行时带着密钥),
+  也能直接读本机的 config.toml. 这里的任何检查都挡不住这样的人.
+- GET 遮蔽防的是「意外看到」: 设置页截图、脚本或 AI 线程 curl 接口、日志与任务记录、错误详情.
+- PATCH 的还原与绑定是加固: 防止误操作或自动化脚本把已保存的凭据带去另一个地址; 不是安全隔离.
+- 插件配置目前只按键名与值的形状判断 (by-key); 插件在自己的配置模型里声明 ``x-secret`` / ``x-secret-bound-to``
+  由后端按 schema 处理, 尚未实现 (跟进项).
 """
 
 from __future__ import annotations
@@ -71,6 +88,16 @@ class SecretConfigError(ValueError):
 
 class UnsupportedSecretShape(TypeError):
     """设置模型里出现了遍历不认识的类型, 无法保证不漏掉凭据."""
+
+
+class SecretSchemaError(TypeError):
+    """设置模型上的凭据标注写错了 (``x-secret-bound-to`` 指向不存在的字段等); 是代码问题, 不回 422."""
+
+
+CONFIRM_KEY = "_confirm_rebind"
+"""PATCH /api/config 请求体里的保留键: 用户已确认「这些地址改了, 已保存的凭据照旧发往新地址」. 取值为目标路径列表."""
+
+REBIND_CONFIRM_KEY = "x-rebind-confirm"
 
 
 # ---- 类型形状 ----
@@ -183,7 +210,8 @@ def _address_key(kind: object, value: object) -> tuple[Any, ...] | None:
     try:
         if kind == "dsn":
             url = make_url(value)
-            return ((url.host or "").lower(), url.port)
+            # 参数整串算进去: ``?host=`` / ``hostaddr`` / ``service`` 都能改变实际连接的主机
+            return ((url.host or "").lower(), url.port, _dsn_query(url))
         parts = urlsplit(value.strip())
         return (parts.scheme.lower(), (parts.hostname or "").lower(), parts.port)
     except Exception:
@@ -192,6 +220,15 @@ def _address_key(kind: object, value: object) -> tuple[Any, ...] | None:
 
 def _has_mask(value: str) -> bool:
     return _MASK in value
+
+
+def _dsn_query(url: Any) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return tuple(sorted((k, (v,) if isinstance(v, str) else tuple(v)) for k, v in url.query.items()))
+
+
+def _dsn_target(url: Any) -> tuple[Any, ...]:
+    """连接串除密码与库名以外的全部: 驱动、主机、端口、用户名、全部参数. 占位只在这些都不变时还原."""
+    return (url.drivername, (url.host or "").lower(), url.port, url.username, _dsn_query(url))
 
 
 def _restore_dsn(value: str, old: object) -> str:
@@ -226,6 +263,8 @@ def _restore_dsn(value: str, old: object) -> str:
                 raise SecretConfigError("连接串参数里的密码是占位, 但原来没有可沿用的值, 请重新填写")
             query[key] = old_url.query[key]
         url = url.set(query=query)
+    if _dsn_target(url) != _dsn_target(old_url):
+        raise SecretConfigError("连接参数改了 (含 host / hostaddr / service 等), 请重新填写密码")
     return url.render_as_string(hide_password=False)
 
 
@@ -587,18 +626,183 @@ class _Walker:
     ) -> None:
         fields = model.model_fields
         for name, info in fields.items():
-            bound = _field_extra(info).get(BOUND_KEY)
-            if not bound or bound not in fields:
-                continue
-            addr_kind = _field_extra(fields[bound]).get(SECRET_KEY)
-            new_addr = out.get(bound) if bound in patch else (old.get(bound) if merged else None)
-            if _address_key(addr_kind, new_addr) == _address_key(addr_kind, old.get(bound)):
-                continue
-            if name in patch:
-                if _contains_placeholder(patch[name]):
+            for bound in bound_targets(_field_extra(info)):
+                if bound.startswith("/"):
+                    continue  # 跨段绑定由 check_cross_bindings 在合并后的整份设置上检查
+                if bound not in fields:
+                    raise SecretSchemaError(f"{model.__name__}.{name} 的 x-secret-bound-to 指向不存在的字段 {bound}")
+                addr_kind = _field_extra(fields[bound]).get(SECRET_KEY)
+                new_addr = out.get(bound) if bound in patch else (old.get(bound) if merged else None)
+                if _address_key(addr_kind, new_addr) == _address_key(addr_kind, old.get(bound)):
+                    continue
+                if name in patch:
+                    if _contains_placeholder(patch[name]):
+                        raise SecretConfigError(f"{bound} 改了, 请重新填写 {name}")
+                elif merged and old.get(name) and old.get(name) != info.default:  # 默认值是公开的, 不算凭据
                     raise SecretConfigError(f"{bound} 改了, 请重新填写 {name}")
-            elif merged and old.get(name) and old.get(name) != info.default:  # 默认值是公开的, 不算凭据
-                raise SecretConfigError(f"{bound} 改了, 请重新填写 {name}")
+
+
+def bound_targets(extra: dict[str, Any]) -> list[str]:
+    """``x-secret-bound-to`` 的取值统一成列表 (字段名或 ``/`` 开头的根路径)."""
+    raw = extra.get(BOUND_KEY)
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list | tuple) and all(isinstance(x, str) for x in raw):
+        return list(raw)
+    raise SecretSchemaError(f"x-secret-bound-to 须是字段名或字段名列表: {raw!r}")
+
+
+# ---- 跨段绑定 ----
+
+
+def iter_field_extras(model: type[BaseModel]) -> list[tuple[str, dict[str, Any], type[BaseModel], str]]:
+    """模型树里每个字段: (路径, 扩展键, 所在模型, 字段名). 字典值用 ``*``, 列表元素用 ``[]``; by-key / env / args 不再往下."""
+    found: list[tuple[str, dict[str, Any], type[BaseModel], str]] = []
+
+    def visit_model(m: type[BaseModel], prefix: str) -> None:
+        for name, info in m.model_fields.items():
+            path = f"{prefix}.{name}" if prefix else name
+            extra = _field_extra(info)
+            found.append((path, extra, m, name))
+            if extra.get(SECRET_KEY) in ("by-key", "env", "args"):
+                continue
+            visit_type(info.annotation, path)
+
+    def visit_type(annotation: Any, path: str) -> None:
+        shape, inner = shape_of(annotation)
+        if shape == "model":
+            visit_model(inner, path)
+        elif shape == "dict":
+            visit_type(inner, f"{path}.*")
+        elif shape == "list":
+            visit_type(inner, f"{path}[]")
+
+    visit_model(model, "")
+    return found
+
+
+def resolve_root_path(model: type[BaseModel], path: str) -> tuple[type[BaseModel], str]:
+    """``/a.b.c`` → (c 所在的模型, "c"); 中间只许经过子模型. 找不到抛 ``SecretSchemaError``."""
+    parts = path.lstrip("/").split(".")
+    current = model
+    for i, part in enumerate(parts):
+        info = current.model_fields.get(part)
+        if info is None:
+            raise SecretSchemaError(f"绑定路径 {path} 不存在 ({part})")
+        if i == len(parts) - 1:
+            return current, part
+        shape, inner = shape_of(info.annotation)
+        if shape != "model":
+            raise SecretSchemaError(f"绑定路径 {path} 只能经过子模型 ({part} 不是)")
+        current = inner
+    raise SecretSchemaError(f"绑定路径为空: {path!r}")
+
+
+def _get_path(dump: Any, parts: list[str]) -> Any:
+    node = dump
+    for part in parts:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _extract(dump: Any, parts: list[str]) -> Any:
+    """只保留 ``parts`` (可含 ``*``) 指到的值的剪枝副本; 没有则 None."""
+    if not parts:
+        return dump
+    if not isinstance(dump, dict):
+        return None
+    head, rest = parts[0], parts[1:]
+    keys = list(dump) if head == "*" else [head] if head in dump else []
+    out = {}
+    for k in keys:
+        sub = _extract(dump[k], rest)
+        if sub is not None:
+            out[k] = sub
+    return out or None
+
+
+def check_cross_bindings(
+    model: type[BaseModel], result: dict[str, Any], current: dict[str, Any], confirmed: set[str] | frozenset[str]
+) -> None:
+    """跨段绑定: 目标地址 (如 solver_url) 改了, 而合并后的设置里仍有沿用的旧凭据会发往那里, 且没有确认时拒绝.
+
+    ``result`` 是合并后的整份设置 (``preview.model_dump(mode='json')``), ``current`` 是保存前的. 「沿用」= 合并后仍在、
+    保存前也在同一处的凭据值; 本次新填的不算. 只比路径与凭据是否相同, 错误消息不含任何值.
+    """
+    by_target: dict[str, list[str]] = {}
+    for path, extra, _m, _name in iter_field_extras(model):
+        for target in bound_targets(extra):
+            if target.startswith("/"):
+                by_target.setdefault(target, []).append(path)
+    for target, secret_paths in by_target.items():
+        if any("[]" in path for path in secret_paths):
+            raise SecretSchemaError(f"跨段绑定暂不支持列表里的字段: {secret_paths}")
+        owner, field = resolve_root_path(model, target)
+        target_extra = _field_extra(owner.model_fields[field])
+        if not target_extra.get(REBIND_CONFIRM_KEY):
+            raise SecretSchemaError(f"跨段绑定的目标 {target} 须标 {REBIND_CONFIRM_KEY}")
+        kind = target_extra.get(SECRET_KEY)
+        parts = target.lstrip("/").split(".")
+        if _address_key(kind, _get_path(result, parts)) == _address_key(kind, _get_path(current, parts)):
+            continue
+        if target in confirmed:
+            continue
+        carried: list[str] = []
+        for path in secret_paths:
+            tokens = path.split(".")
+            new_sub, old_sub = _extract(result, tokens), _extract(current, tokens)
+            if new_sub is None or old_sub is None:
+                continue
+            new_vals = set(_collect_values(model, new_sub))
+            old_vals = set(_collect_values(model, old_sub))
+            if new_vals & old_vals:
+                carried.append(path)
+        if carried:
+            raise SecretConfigError(
+                f"{target.lstrip('/')} 改了: 已保存的凭据 ({', '.join(carried)}) 会发往新地址, 请确认后再保存"
+            )
+
+
+def _collect_values(model: type[BaseModel], sub: dict[str, Any]) -> list[str]:
+    walker = _Walker("collect")
+    walker.model(model, sub, {}, merged=True)
+    return [v for v in walker.sink if v]
+
+
+def restore_masked_urls(patch: Any, current: Any) -> Any:
+    """GET 兜底遮蔽过的地址 (模型上没标注的字段): 原样带回 = 不改, 换回原值; 仍带 ``***`` 标记的拒绝, 不把遮蔽标记写进设置.
+
+    在 ``restore_secrets`` 之后调用: 标注过的字段那时已是原值.
+    """
+    if isinstance(patch, dict):
+        cur = current if isinstance(current, dict) else {}
+        return {k: restore_masked_urls(v, cur.get(k)) for k, v in patch.items()}
+    if isinstance(patch, list):
+        cur_list = current if isinstance(current, list) else []
+        return [restore_masked_urls(v, cur_list[i] if i < len(cur_list) else None) for i, v in enumerate(patch)]
+    if isinstance(patch, str) and "://" in patch and patch != current:
+        if isinstance(current, str) and redact_urls_fallback(current) == patch:
+            return current
+        if _looks_masked_url(patch):
+            raise SecretConfigError("地址里有遮蔽标记 ***, 请重新填写完整地址")
+    return patch
+
+
+def _looks_masked_url(value: str) -> bool:
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    userinfo, sep, _ = parts.netloc.rpartition("@")
+    if sep and (userinfo == _MASK or parts.password == _MASK):
+        return True
+    if any(seg in (_MASK, "bot" + _MASK) for seg in parts.path.split("/")):
+        return True
+    return any(v == _MASK for text in (parts.query, parts.fragment) for _, v in parse_qsl(text, keep_blank_values=True))
 
 
 # ---- 对外接口 ----
