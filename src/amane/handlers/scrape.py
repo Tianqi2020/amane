@@ -21,7 +21,7 @@ from ..aggregate import (
     compile_priority,
     field_source_key,
 )
-from ..aggregate.actor_merge import ActorEntity
+from ..aggregate.actor_merge import ActorEntity, independent_count
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     DifferenceReason,
@@ -417,8 +417,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 tag_rules=[self._config.nfo.tags, NfoConfig().tags],
             )
         )
-        if witness is not None and read_legacy_nfo and file is not None:
-            witness = dataclasses.replace(witness, llm_decides=True)
 
         # 首选来源适用的字段: 本类型的首选来源排在全局 field_priority 之前 (与 route 求交、受黑名单剔除都在 compile_priority 里).
         field_priority = compile_priority(
@@ -485,16 +483,37 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
 
             assert file.id is not None
+            # 证据定不下 (对立站 held) 时, 旧 NFO 导入的「是不是这部」判定是第二个证据: 先在不带证据的重聚合 (全部站) 上跑一遍,
+            # 判为同一部且把握够就解除 held (采用这次重聚合); 否则保持 held, 只把这次的身份结论带进待审.
+            trial_imported: tuple[LegacyNfoSummary, ImportOutcome] | str | None = None
+            if result.held_sources:
+                trial_imported = await self._try_release_held(
+                    payload.number, file.path, result, copy_seconds, start_hot.nfo_import.min_confidence, order, narrow
+                )
             # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
-            imported = await self._import_legacy_nfo(
-                payload.number,
-                file.path,
-                result,
-                copy_seconds,
-                min_confidence=start_hot.nfo_import.min_confidence,
-                order=order,
-                narrow=narrow,
+            released = trial_imported is not None and not isinstance(trial_imported, str) and not result.held_sources
+            imported = (
+                trial_imported
+                if released and trial_imported is not None
+                else await self._import_legacy_nfo(
+                    payload.number,
+                    file.path,
+                    result,
+                    copy_seconds,
+                    min_confidence=start_hot.nfo_import.min_confidence,
+                    order=order,
+                    narrow=narrow,
+                )
             )
+            if (
+                not isinstance(imported, str)
+                and isinstance(trial_imported, tuple)
+                and result.held_sources
+                and trial_imported[1].identity is not None
+            ):
+                # 保持 held: 身份结论取重聚合那次的 (它比的是站点真实的值), 字段导入取这次的.
+                imported[1].identity = trial_imported[1].identity
+                imported = (imported[0].model_copy(update={"identity_held": True}), imported[1])
             if isinstance(imported, str):
                 # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                 legacy_failure = imported if payload.legacy_nfo else None
@@ -1351,7 +1370,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in voters.values()))
             ids = await self._repo.actor_ids_by_name(names)
             consistent, others = split_sites_by_nfo(nfo_snapshot, voters, actor_ids=ids, file_duration=file_duration)
-            if len(consistent) >= CONSISTENT_MIN_SITES and others:
+            if independent_count(consistent) >= CONSISTENT_MIN_SITES and others:
                 rec.info(
                     "identity no: re-aggregate with nfo-consistent sites",
                     kept=sorted(consistent),
@@ -1448,6 +1467,47 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             online_found=online_found,
         )
         return summary, outcome
+
+    async def _try_release_held(
+        self,
+        number: str,
+        video_path: str,
+        result: AggregateResult,
+        file_duration: float | None,
+        min_confidence: float,
+        order: OrderRule | None,
+        narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]],
+    ) -> tuple[LegacyNfoSummary, ImportOutcome] | str | None:
+        """用户文件证据定不下、对立站 held: 在不带证据的全站重聚合上做一遍旧 NFO 导入的身份判定.
+
+        判为同一部 (没有搁置) 时采用这次重聚合的结果, 解除 held; 否则 ``result`` 不动, 返回这次判定 (调用方取它的身份结论).
+        重聚合只用库里的快照 (全部在本次聚合刚拿到, 缓存命中), 失败或没有结论时按保持 held 处理.
+        """
+        cached = {
+            key: {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+            for key, snap in {**result.raw, **result.identity_raw}.items()
+            if key != NFO_SOURCE
+        }
+        sites = {base_site(key) for key in cached}
+        try:
+            trial = await narrow(sites, cached)
+        except Exception:
+            current().warning("held release re-aggregation failed, staying held", number=number)
+            return None
+        outcome = await self._import_legacy_nfo(
+            number, video_path, trial, file_duration, min_confidence=min_confidence, order=order, narrow=narrow
+        )
+        if isinstance(outcome, str) or outcome[0].identity_held:
+            return outcome
+        current().info("held sources released by identity check", number=number, sites=sorted(sites))
+        result.raw, result.identity_raw = dict(trial.raw), dict(trial.identity_raw)
+        result.metadata, result.field_sources = trial.metadata, trial.field_sources
+        result.excluded_sources, result.held_sources, result.witness = list(trial.excluded_sources), [], None
+        result.identity_disputes, result.field_disagreements = trial.identity_disputes, trial.field_disagreements
+        result.actor_sources = dict(trial.actor_sources)
+        result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
+        result.costars = []
+        return outcome
 
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
