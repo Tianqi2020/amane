@@ -407,13 +407,13 @@ export type ActorOverviewTranslationResponse = {
     /**
      * Translated At
      *
-     * 最近一次翻译尝试的时间 (成功或失败, UTC)
+     * 最近一次翻译尝试的时间 (成功或失败, UTC); 强制重译被校验挡下时不变, 仍是现有译文的生成时间
      */
     translated_at?: string | null;
     /**
      * Error Kind
      *
-     * 失败原因, 仅 failed
+     * 失败原因. status 为 failed 时是这次翻译失败的原因; status 为 ok 时有值表示最近一次强制重译未通过 (如 names_altered), 仍显示旧译文
      */
     error_kind?: string | null;
     /**
@@ -12337,7 +12337,7 @@ export type TranslationFailure = {
 /**
  * TranslationFailureKind
  */
-export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 'invalid_output' | 'other';
+export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 'invalid_output' | 'names_altered' | 'other';
 
 /**
  * TrashBatchKind
