@@ -272,6 +272,8 @@
       "legacyProblems_other": "Legacy cleanup incomplete for {{count}} films"
     },
     "detailTruncated": "Truncated",
+    "staleFallback": "old snapshot used",
+    "staleSites": "Stale (not fetched this time, old snapshot kept)",
     "loadFailed": "Failed to load details",
     "noResultHint": "No result payload for this task; the task record keeps the full detail",
     "semanticIndexed": "{{value}} indexed",
