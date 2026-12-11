@@ -21,7 +21,7 @@ import structlog
 
 from ..config import HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
-from ..db.models import FacetKind
+from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, MetadataFacetChange
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
@@ -350,7 +350,9 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
                 if not dropped:
                     return self._canonical_item(item, Status.SKIPPED, "没有可改的影片 (标签已不存在)")
                 return self._canonical_item(item, Status.CHANGED)
-            change = await self._repo.move_library_tag(item.source, item.name, keep_vr=True, keep_rules=False)
+            change = await self._repo.move_library_tag(
+                item.source, item.name, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATE_LEFTOVER.value
+            )
         except Exception as e:
             logger.warning("tag translate leftover canonical failed", tag=item.source, error=str(e))
             return self._canonical_item(item, Status.FAILED, f"改库出错: {e}")
@@ -370,7 +372,14 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
             for film in films
             if wanted & set(film.tags)
         ]
-        return {change.metadata_id for change in await self._repo.set_film_tags(changes)} if changes else set()
+        return (
+            {
+                change.metadata_id
+                for change in await self._repo.set_film_tags(changes, source=TaskType.TAG_TRANSLATE_LEFTOVER.value)
+            }
+            if changes
+            else set()
+        )
 
     @staticmethod
     def _tally(result: TagTranslateLeftoverResult) -> None:
@@ -398,7 +407,9 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
     async def _apply(self, planned: _Planned, target: Language, applied: _Applied) -> TagTranslateLeftoverItem:
         source, new_name = planned.source, planned.new_name
         try:
-            change = await self._repo.move_library_tag(source, new_name, keep_vr=True, keep_rules=False)
+            change = await self._repo.move_library_tag(
+                source, new_name, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATE_LEFTOVER.value
+            )
         except Exception as e:
             logger.warning("tag translate leftover move failed", old=source, new=new_name, error=str(e))
             return self._item(planned, Status.FAILED, f"改名出错: {e}")
@@ -428,7 +439,9 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
     async def _follow_table(self, old: str, new: str, table_value: str, applied: _Applied) -> tuple[str, bool]:
         """译名表里已有不同的译名时, 把库里刚改的名字再改到表里的那个; 返回写进结果的说明与是否改成."""
         try:
-            second = await self._repo.move_library_tag(old, new, keep_vr=True, keep_rules=False)
+            second = await self._repo.move_library_tag(
+                old, new, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATE_LEFTOVER.value
+            )
         except Exception as e:
             logger.warning("tag translate leftover follow table failed", old=old, new=new, error=str(e))
             return f"译名表里已有不同的译名 {table_value}, 库里未改过去: {e}", False

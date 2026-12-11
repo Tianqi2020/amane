@@ -91,11 +91,11 @@
     },
     "image_cache": {
       "name": "Image cache",
-      "note": "Covers, posters and stills used by titles and actors. Downloaded again on the next organize or browse; images removed upstream may be unrecoverable."
+      "note": "Covers, posters and stills used by titles and actors. Downloaded again on the next organize or browse; images of titles taken down upstream may not come back."
     },
     "trailer_cache": {
       "name": "Trailer cache",
-      "note": "Downloaded trailer videos, usually the biggest item. Downloaded again when organizing."
+      "note": "Downloaded trailer videos, usually the biggest item. Downloaded again when organizing; trailers of titles taken down upstream may not come back."
     },
     "unreferenced_resources": {
       "name": "Unreferenced resources",
@@ -105,9 +105,13 @@
       "name": "Untracked files in resources",
       "note": "Files in the resources folder with no database record, such as interrupted downloads. Cannot be cleared here."
     },
+    "archive": {
+      "name": "Snapshot archive and change log",
+      "note": "Per-site raw data saved before it was overwritten or removed, plus before/after records of field changes (monthly jsonl files). Needed for later migration. Cannot be cleared."
+    },
     "translation_cache": {
       "name": "Translation cache",
-      "note": "Texts already translated. Clearing means translating them again, which uses LLM quota."
+      "note": "Texts already translated. Clearing means translating them again, which uses LLM quota, and a different model may not reproduce the same translations."
     },
     "semantic_index": {
       "name": "Semantic search index",

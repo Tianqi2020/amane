@@ -59,6 +59,17 @@ META_PLACE_PENDING = "sr_place_pending"
 META_RECROP = "sr_recrop"
 META_RECROP_FAILED = "sr_recrop_failed"
 """无法自动重建的派生资源 (手动裁切框等): 记原因, 之后不再重试、不再重复记备注."""
+META_LOCAL = "local"
+"""``meta["local"]``: 本机文件状态 ``{"state": "present" | "missing" | "offloaded", "at": ISO, ...}``.
+``missing`` 是文件不在盘上 (记录保留, 需要时按 URL 重下); ``offloaded`` 是主动只删本机文件 (如整理落盘后的预告片到期清理)."""
+META_PLACED = "placed"
+"""``meta["placed"]``: 已落盘到库里的位置 ``[{"path": 库内目标路径, "at": ISO}]``, 到期清理据此确认库里那份还在."""
+META_HISTORY = "history"
+"""``meta["history"]``: 重新下载前旧内容的哈希与时间 (旧到新追加, 不覆盖)."""
+LOCAL_PRESENT = "present"
+LOCAL_MISSING = "missing"
+LOCAL_OFFLOADED = "offloaded"
+OFFLOAD_REASON_UNREFERENCED = "unreferenced"
 ORPHAN_MIN_AGE_SECONDS = 30 * 60
 """``resources-sr`` 里修改时间不到这么久的文件一律不当孤儿 (可能是正在跑的超分刚写出、还没登记的成品)."""
 
@@ -106,6 +117,14 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
 
 def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
+
+
+def _has_provenance(record: Resource) -> bool:
+    """记录本身有保留价值: 带落盘位置 / 重下历史, 或本机文件已被清 / 已丢."""
+    meta = record.meta or {}
+    local = meta.get(META_LOCAL)
+    state = local.get("state") if isinstance(local, dict) else None
+    return bool(meta.get(META_PLACED) or meta.get(META_HISTORY) or state in (LOCAL_OFFLOADED, LOCAL_MISSING))
 
 
 def _is_placeholder_url(url: str) -> bool:
@@ -259,14 +278,20 @@ class ResourceStore:
         full_path = self.full_path(record)
         if full_path.exists():
             return full_path
-        logger.warning("resource file missing, invalidating record", url=url, path=str(full_path))
-        await self._delete_record(record)
+        # 文件不在不等于记录没用: URL 与哈希、下载时间留着, 之后按 URL 重下并更新同一行 (见 ``_acquire_locked``).
+        logger.warning("resource file missing, record kept", url=url, path=str(full_path))
+        await self._note_local_state(record, LOCAL_MISSING)
         return None
 
-    async def _delete_record(self, record: Resource) -> None:
-        async with self._write_session() as session:
-            await session.delete(record)
-            await session.commit()
+    async def _note_local_state(self, record: Resource, state: str, **extra: object) -> None:
+        """记下本机文件状态; 已是 ``offloaded`` 的不降为 ``missing`` (主动清理的原因比「丢了」更有信息); 状态没变不写库."""
+        current = (record.meta or {}).get(META_LOCAL)
+        current_state = current.get("state") if isinstance(current, dict) else None
+        if current_state == state or (state == LOCAL_MISSING and current_state == LOCAL_OFFLOADED):
+            return
+        await self._patch_meta_locked(
+            record.url, {META_LOCAL: {"state": state, "at": datetime.now(UTC).isoformat(), **extra}}, ()
+        )
 
     async def acquire(
         self,
@@ -335,21 +360,64 @@ class ResourceStore:
             if image_only and not is_image_mime(mime):
                 logger.warning("resource is not an image", url=url, mime=mime)
                 return None
-            record = Resource(
-                url=url,
-                file_path=self._relative_path(dest),
-                content_hash=self._hash_file(tmp),
-                size=tmp.stat().st_size,
-                mime_type=mime,
-            )
+            new_hash = self._hash_file(tmp)
+            new_size = tmp.stat().st_size
             async with self._write_session() as session:
-                session.add(record)
+                # 同 URL 已有记录 (文件丢了 / 被主动清掉) 时更新原行并把旧内容记进 history, 不插新行 (url 唯一).
+                row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+                if row is None:
+                    row = Resource(
+                        url=url,
+                        file_path=self._relative_path(dest),
+                        content_hash=new_hash,
+                        size=new_size,
+                        mime_type=mime,
+                    )
+                else:
+                    row.meta = self._meta_after_redownload(row, new_hash)
+                    row.file_path = self._relative_path(dest)
+                    row.content_hash = new_hash
+                    row.size = new_size
+                    row.mime_type = mime
+                    row.downloaded_at = datetime.now(UTC)
+                session.add(row)
                 await session.flush()
                 tmp.replace(dest)
                 await session.commit()
             return dest
         finally:
             tmp.unlink(missing_ok=True)
+
+    @staticmethod
+    def _meta_after_redownload(row: Resource, new_hash: str) -> dict:
+        """重新下载后的 ``meta``: 旧哈希 / 下载时间 / 落盘记录追加进 ``history``, 超分标记等只对旧字节有意义的键去掉,
+        ``local`` 改回 present. 例外: 新下的字节与成品记的原图哈希 (``src_sha256``) 相同时, 成品仍是由这份原图做出的,
+        ``sr`` 保留 (成品文件还在 ``sr_dir``, 不必重做超分)."""
+        old = dict(row.meta or {})
+        history = [h for h in old.get(META_HISTORY, []) if isinstance(h, dict)]
+        downloaded = row.downloaded_at
+        if downloaded is not None and downloaded.tzinfo is None:
+            downloaded = downloaded.replace(tzinfo=UTC)
+        entry: dict = {
+            "content_hash": row.content_hash,
+            "size": row.size,
+            "downloaded_at": downloaded.isoformat() if downloaded is not None else None,
+            "replaced_at": datetime.now(UTC).isoformat(),
+        }
+        if old.get(META_PLACED):
+            entry["placed"] = old[META_PLACED]
+        history.append(entry)
+        meta = {
+            k: v
+            for k, v in old.items()
+            if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_PLACED, META_HISTORY, META_LOCAL}
+        }
+        sr = old.get("sr")
+        if isinstance(sr, dict) and isinstance(sr.get("file"), dict) and sr.get("src_sha256") == new_hash:
+            meta["sr"] = sr
+        meta[META_HISTORY] = history
+        meta[META_LOCAL] = {"state": LOCAL_PRESENT, "at": datetime.now(UTC).isoformat()}
+        return meta
 
     async def resolve_source(self, url: str, client: WebClient) -> ResolvedSource | None:
         """处理入口的源解析: 内部 URL 定位既有 Resource, 外部仅接受 http(s), 其余返回 None."""
@@ -812,28 +880,100 @@ class ResourceStore:
         async with gate:
             return await self.acquire(url, client)
 
+    async def mark_placed(self, url: str, path: Path | str, *, test_mode: bool = False) -> bool:
+        """记下这条资源已落盘到库里的 ``path`` (按路径去重, 保留最早的落盘时间); 无此行返回假.
+
+        ``test_mode`` 为真表示这次落盘发生在测试模式下 (账本里可撤回), 记为 ``"test_mode": true``;
+        到期清理在账本里还有记录时不碰这样的条目 (撤回后库里那份会消失, 本机这份就是唯一的).
+        """
+        target = str(path)
+        async with self._serialized(url), self._write_session() as session:
+            row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+            if row is None:
+                return False
+            meta = dict(row.meta or {})
+            placed = [p for p in meta.get(META_PLACED, []) if isinstance(p, dict)]
+            if any(p.get("path") == target for p in placed):
+                return True
+            entry: dict[str, object] = {"path": target, "at": datetime.now(UTC).isoformat()}
+            if test_mode:
+                entry["test_mode"] = True
+            placed.append(entry)
+            meta[META_PLACED] = placed
+            row.meta = meta
+            session.add(row)
+            await session.commit()
+            return True
+
+    async def list_placed(self) -> list[Resource]:
+        """有落盘记录、且本机文件没被主动清掉的资源行 (到期清理的候选); 在 SQL 里筛, 不把全部资源行读出来."""
+        placed = func.json_extract(col(Resource.meta), "$.placed")
+        state = func.json_extract(col(Resource.meta), "$.local.state")
+        async with self._session() as session:
+            result = await session.exec(
+                select(Resource).where(placed.is_not(None), func.coalesce(state, "") != LOCAL_OFFLOADED)
+            )
+            return list(result.all())
+
+    async def _offload_locked(self, session: AsyncSession, record: Resource, reason: str) -> int | None:
+        """已在 URL 锁与写会话内: 只删本机文件并把记录标成 offloaded; 返回释放的字节数, 文件已不在盘上返回 ``None`` (不改记录)."""
+        path = self.full_path(record)
+        try:
+            freed = path.stat().st_size
+        except FileNotFoundError:
+            return None
+        path.unlink()
+        meta = dict(record.meta or {})
+        meta[META_LOCAL] = {"state": LOCAL_OFFLOADED, "at": datetime.now(UTC).isoformat(), "reason": reason}
+        record.meta = meta
+        session.add(record)
+        await session.commit()
+        return freed
+
+    async def _invalidate_locked(self, session: AsyncSession, record: Resource) -> int:
+        """已在 URL 锁与写会话内: 删记录与文件, 返回释放的字节数. 文件删不掉时抛 ``OSError``, 记录保留."""
+        path = self.full_path(record)
+        try:
+            freed = path.stat().st_size
+        except FileNotFoundError:
+            freed = 0
+        await session.delete(record)
+        await session.flush()
+        # 先删成品再删原图: 成品只要落在 sr_dir 内就删 (哪怕已失效); 原图删不掉时抛错, 记录保留.
+        product = self._sr_any_path(record)
+        if product is not None:
+            with suppress(OSError):
+                freed += product.stat().st_size
+                product.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+        await session.commit()
+        return freed
+
+    async def offload_local(self, url: str, reason: str, *, expect_hash: str | None = None) -> int:
+        """只删本机文件, 记录 (URL、哈希、下载时间等) 保留, ``meta["local"]`` 记为 offloaded 与原因; 返回释放的字节数.
+
+        文件已不在盘上返回 0 且不改记录. 文件删不掉时抛 ``OSError``, 记录不变.
+        ``expect_hash`` 给出时在锁内复核: 落盘记录仍在且 ``content_hash`` 与它一致才删, 否则不删 (返回 0, 记日志):
+        调用方核对库里那份之后、拿到锁之前, 整理 / 重下可能已换了本机文件或清了落盘记录.
+        """
+        async with self._serialized(url), self._write_session() as session:
+            record = (await session.exec(select(Resource).where(Resource.url == url))).first()
+            if record is None:
+                return 0
+            if expect_hash is not None and (
+                not (record.meta or {}).get(META_PLACED) or record.content_hash != expect_hash
+            ):
+                logger.info("offload skipped: record changed since check", url=url)
+                return 0
+            return await self._offload_locked(session, record, reason) or 0
+
     async def invalidate(self, url: str) -> int:
         """删除记录与文件, 返回释放的字节数 (无记录或文件已不在盘上为 0). 文件删不掉时抛 ``OSError``, 记录保留."""
         async with self._serialized(url), self._write_session() as session:
             record = (await session.exec(select(Resource).where(Resource.url == url))).first()
             if record is None:
                 return 0
-            path = self.full_path(record)
-            try:
-                freed = path.stat().st_size
-            except FileNotFoundError:
-                freed = 0
-            await session.delete(record)
-            await session.flush()
-            # 先删成品再删原图: 成品只要落在 sr_dir 内就删 (哪怕已失效); 原图删不掉时抛错, 记录保留.
-            product = self._sr_any_path(record)
-            if product is not None:
-                with suppress(OSError):
-                    freed += product.stat().st_size
-                    product.unlink(missing_ok=True)
-            path.unlink(missing_ok=True)
-            await session.commit()
-            return freed
+            return await self._invalidate_locked(session, record)
 
     async def _sr_registered(self, path: Path) -> bool:
         """某条成品路径此刻是否被记录登记 (直接查库, 不用旧快照)."""
@@ -892,28 +1032,79 @@ class ResourceStore:
             freed += size
         return removed, freed
 
-    async def purge_urls(self, urls: Iterable[str]) -> ResourcePurge:
-        """逐条删除指定 locator 的记录与文件; 单条失败 (文件被占用等) 记入结果, 该条记录保留, 不中断其余."""
+    async def _purge_row(
+        self, url: str, reason: str, *, keep_provenance: bool, protect_placed: bool = False
+    ) -> tuple[int, bool]:
+        """在 URL 锁内重读该行再判断后清掉; 返回 (释放字节数, 是否算作清除一条).
+
+        判断和删除在同一把锁里: 判断之后整理才给记录加了落盘记录, 也不会整行连本机文件被删.
+        - ``protect_placed`` 且行带落盘记录: 跳过, 不算清除.
+        - ``keep_provenance`` 且行带出处 (``_has_provenance``): 只删本机文件、记录保留; 本机文件本来就不在盘上
+          (已清过) 不算清除、释放 0.
+        - 其余整行删 (无记录算不清除).
+        """
+        async with self._serialized(url), self._write_session() as session:
+            record = (await session.exec(select(Resource).where(Resource.url == url))).first()
+            if record is None:
+                return 0, False
+            if protect_placed and (record.meta or {}).get(META_PLACED):
+                return 0, False
+            if keep_provenance and _has_provenance(record):
+                freed = await self._offload_locked(session, record, reason)
+                return (freed or 0), freed is not None
+            return await self._invalidate_locked(session, record), True
+
+    async def purge_urls(
+        self,
+        urls: Iterable[str],
+        *,
+        keep_provenance: bool = False,
+        protect_placed: bool = False,
+        reason: str = OFFLOAD_REASON_UNREFERENCED,
+    ) -> ResourcePurge:
+        """逐条删除指定 locator 的记录与文件; 单条失败 (文件被占用等) 记入结果, 该条记录保留, 不中断其余.
+
+        ``keep_provenance``: 带落盘记录 / 重下历史 / 已清已丢标记的行只删本机文件、记录保留 (同 ``purge_unreferenced``),
+        ``reason`` 写进 ``meta["local"]["reason"]``; 本机文件本来就不在的这类行不计入 ``removed``.
+        ``protect_placed``: 带落盘记录的行不动 (判断在锁内、删除前重做).
+        """
         result = ResourcePurge()
         for url in urls:
             try:
-                freed = await self.invalidate(url)
+                freed, counted = await self._purge_row(
+                    url, reason, keep_provenance=keep_provenance, protect_placed=protect_placed
+                )
             except OSError as exc:
                 logger.warning("resource purge failed", url=url, error=str(exc))
                 result.failed.append((url, str(exc)))
                 continue
-            result.removed += 1
-            result.freed_bytes += freed
+            if counted:
+                result.removed += 1
+                result.freed_bytes += freed
         return result
 
-    async def purge_unreferenced(self, live_urls: set[str], live_hashes: set[str]) -> int:
-        # 存活: url 在 live_urls, 或 url_hash 在 live_hashes (内部相对 URL /api/resources/{hash}).
+    async def purge_unreferenced(
+        self, live_urls: set[str], live_hashes: set[str], *, protect_placed: bool = False
+    ) -> int:
+        """清掉没被任何影片 / 演员引用的资源; 返回处理条数.
+
+        ``protect_placed``: 测试模式开着、或账本里还有可撤回记录时为真 (撤回后库里那份会消失, 本机文件是唯一的一份),
+        带落盘记录的行一律不动 (比只看 ``placed[].test_mode`` 更保守).
+
+        存活: url 在 ``live_urls``, 或 url_hash 在 ``live_hashes`` (内部相对 URL ``/api/resources/{hash}``).
+        带落盘记录 (``placed``) 、重下历史 (``history``) 或本机文件已被清 / 已丢 (``offloaded`` / ``missing``) 的行,
+        记录是「下架后还能知道从哪下、库里那份是什么」的唯一线索, 只删本机文件 (若还在), 记录保留.
+        存活判断用开头读出的快照 (引用关系不在锁内), 出处 / 保护判断在 URL 锁内重做.
+        """
         removed = 0
         for resource in await self.list_all():
             if resource.url in live_urls or _url_hash(resource.url) in live_hashes:
                 continue
-            await self.invalidate(resource.url)
-            removed += 1
+            _, counted = await self._purge_row(
+                resource.url, OFFLOAD_REASON_UNREFERENCED, keep_provenance=True, protect_placed=protect_placed
+            )
+            if counted:
+                removed += 1
         return removed
 
     @staticmethod
