@@ -100,7 +100,7 @@ async def test_same_reuses_queued_organize(client: AsyncClient, repo: Repository
     assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
 
 
-async def _witness_conflict(repo: Repository):
+async def _witness_conflict(repo: Repository, *, auto_organize: bool = False):
     """条目里 dmm 被扣着 (held)、javbus 被排除 (excluded); 一条 witness_conflict 待审. 返回 (metadata, review)."""
     snap = {"number": NUMBER, "title": "网上", "runtime": 100}
     meta = await repo.upsert_metadata(
@@ -112,7 +112,7 @@ async def _witness_conflict(repo: Repository):
             "local_nfo": {"title": "旧"},
         },
     )
-    library = await repo.create_library(name="lib", path="/lib", auto_organize=False)
+    library = await repo.create_library(name="lib", path="/lib", auto_organize=auto_organize)
     assert meta.id is not None and library.id is not None
     media = await repo.create_media_file(library.id, path=f"/lib/{NUMBER}.mp4", metadata_id=meta.id, number=NUMBER)
     assert media.id is not None
@@ -294,3 +294,21 @@ async def test_choice_is_recorded_in_lineage_as_user_decision(
     )
     history = await store.rows(JUDGMENTS, {"number": meta.number}, current=False)
     assert len(history) == 2 and history[0]["superseded_by"] == current[0]["id"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("action", "ready"), [("nfo", True), ("online", True), ("same", False)])
+async def test_which_film_answers_never_queue_organize_even_with_auto_organize(
+    client: AsyncClient, repo: Repository, stop_worker: None, action: str, ready: bool
+) -> None:
+    """「是网上那部」「是旧 NFO 那部」只回答是哪部片: 库开了自动整理也不排整理 (整理只由用户本人发起, 且可能先于重刮写出旧值), 只提示可以去整理;
+    「只放行整理」是用户明确点的整理, 照旧排."""
+    _meta, review = await _witness_conflict(repo, auto_organize=True)
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": action})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["organize_ready"] is ready
+    organize = await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    assert (len(organize) == 1) is (action == "same") and (body["organize_task_ids"] == []) is (action != "same")

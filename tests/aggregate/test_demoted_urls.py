@@ -73,3 +73,26 @@ async def test_only_demoted_site_has_images_then_it_is_used() -> None:
     )
     assert result.metadata.poster_urls == ["http://dmm/p.jpg"]
     assert result.metadata.item_sources["poster_urls"] == {"http://dmm/p.jpg": DMM}
+
+
+@pytest.mark.asyncio
+async def test_poster_is_left_empty_for_cropping_when_others_have_a_cover() -> None:
+    """别的站有封面、没有海报: 海报留空 (物化时从封面裁切), 不拿降级站 (另一个商品) 的海报兜底; 封面本身仍不取降级站的."""
+
+    def cover_only(runtime: int, site: str) -> MediaMetadata:
+        return _film(runtime, site).model_copy(update={"poster_urls": []})
+
+    result = await _run({DMM: _film(49, DMM), R18: cover_only(115, R18), BUS: cover_only(117, BUS)}, [DMM, R18, BUS])
+    meta = result.metadata
+    assert meta.poster_urls == [] and meta.thumb_urls == ["http://r18dev/t.jpg", "http://javbus/t.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_poster_falls_back_to_demoted_site_only_when_no_cover_anywhere_else() -> None:
+    """别的站海报和封面都没有: 才轮到降级站的海报."""
+
+    def bare(runtime: int) -> MediaMetadata:
+        return _film(runtime, "x", images=False)
+
+    result = await _run({DMM: _film(49, DMM), R18: bare(115), BUS: bare(117)}, [DMM, R18, BUS])
+    assert result.metadata.poster_urls == ["http://dmm/p.jpg"]

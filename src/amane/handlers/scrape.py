@@ -1003,7 +1003,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 settings_fingerprint=settings_fingerprint(self._hot().scraping),
                 reused_sites={
                     *(o.site for o in current().site_outcomes() if o.outcome is SiteOutcomeKind.CACHE_HIT),
-                    *result.stale_fallback_sites,
+                    *result.stale_fallback_keys,
                 },
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)

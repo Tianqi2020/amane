@@ -8524,6 +8524,11 @@ export const IdentityResolveResponseSchema = {
             },
             type: 'array',
             title: 'Organize Task Ids'
+        },
+        organize_ready: {
+            type: 'boolean',
+            title: 'Organize Ready',
+            default: false
         }
     },
     type: 'object',

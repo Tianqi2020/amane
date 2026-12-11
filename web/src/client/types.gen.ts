@@ -4271,6 +4271,10 @@ export type IdentityResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Organize Ready
+     */
+    organize_ready?: boolean;
 };
 
 /**

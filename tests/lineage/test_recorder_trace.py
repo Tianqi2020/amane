@@ -267,3 +267,24 @@ async def test_judgment_records_the_real_main_group_not_the_field_source_sites(s
     )
     [judgment] = await store.rows("identity_judgments", {"number": "ABC-001"})
     assert judgment["main_sites"] == '["siteA"]'
+
+
+@pytest.mark.asyncio
+async def test_reused_sites_are_matched_by_snapshot_key_with_language_suffix(store: LineageStore) -> None:
+    """复用旧快照的节点按快照键 (带语言后缀) 记 cached=1, 不能拿站名去对."""
+    good = _snap("good", 120, poster="https://img.example/good.jpg")
+    raw = {"siteA:ja": good, "siteB:zh_cn": _snap("zh", 120, poster="https://img.example/zh.jpg")}
+    result = _result(field_sources={"title": "siteA:ja"})
+    result.raw = dict(raw)
+    await record_scrape(
+        store,
+        meta=_meta(raw),
+        result=result,
+        snapshots=raw,
+        task_id=5,
+        media_file_id=None,
+        file_duration=None,
+        reused_sites={"siteB:zh_cn"},
+    )
+    by_site = {v["site_key"]: v for v in await store.rows("identity_site_verdicts", {"number": "ABC-001"})}
+    assert (by_site["siteA:ja"]["cached"], by_site["siteB:zh_cn"]["cached"]) == (0, 1)

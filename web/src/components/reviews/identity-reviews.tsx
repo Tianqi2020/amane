@@ -109,6 +109,9 @@ export function IdentityReviews() {
     ...resolveIdentityReviewMutation(),
     onSuccess: (res) => {
       notifications.show({ message: t("identity.confirmed"), color: "teal" });
+      if (res.organize_ready) {
+        notifications.show({ message: t("identity.readyToOrganize"), color: "blue" });
+      }
       if (res.organize_task_ids.length > 0) {
         notifications.show({
           message: t("organizeQueued", { num: res.organize_task_ids.length }),

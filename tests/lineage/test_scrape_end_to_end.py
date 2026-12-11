@@ -18,6 +18,7 @@ from amane.lineage.trace import TraceQuery, selfcheck, trace
 from amane.parsing import ContentType
 from tests.aggregate.moon_data import lunatics, with_extras, yonaka
 from tests.aggregate.test_engine import MockCrawler
+from tests.media.test_pipeline import FakeClient
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -147,4 +148,80 @@ async def test_excluded_other_film_never_leaks_and_a_deliberate_leak_is_traceabl
     assert leaked.rows, "故意泄漏必须能被追溯查出来"
     assert {(r.source_key or "").split(":")[0] for r in leaked.rows} <= {DMM, "r18dev"}
     assert {r.field for r in leaked.rows} & {"poster_urls", "thumb_urls", "trailer_urls"}
+    # 发行日 (release_digital / release_physical 没有自己的 field_sources) 的泄漏也要记到来源站名下, 不是 unsourced.
+    dates = [r for r in await _rows(store) if r["field"] in ("release_digital", "release_physical")]
+    assert dates and all(
+        r["origin"] == "site" and (r["source_key"] or "").split(":")[0] in {DMM, "r18dev"} for r in dates
+    )
+    assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
     assert leaked.suspect_sites[NUMBER] and set(leaked.suspect_sites[NUMBER]) <= {DMM, "r18dev"}
+
+
+async def _scrape_with_images(
+    repo: Repository, resource_store: ResourceStore, data: dict[str, MediaMetadata], routes: list[str], minutes: float
+) -> int:
+    """走真实物化与裁切: 网络客户端换成伪的, 按地址写出预设尺寸的图."""
+    sizes = {u: (800, 538) for m in data.values() for u in [*m.thumb_urls, *m.poster_urls]}
+    cfg = _config()
+    cfg.scraping.content_routes = {ContentType.CENSORED: routes}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory(data),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=FakeClient(sizes),  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=minutes * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success and result.result is not None
+    return result.result.metadata_id or 0
+
+
+def _cover_only(meta: MediaMetadata) -> MediaMetadata:
+    """只有封面 (横版), 没有海报."""
+    return meta.model_copy(update={"poster_urls": []})
+
+
+@pytest.mark.asyncio
+async def test_cropped_poster_points_back_to_the_site_whose_cover_it_was_cut_from(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """dmm 被降级 (别的商品) 且带着自己的海报; 别的站只有封面: 海报从别站的封面裁出, 不拿 dmm 的海报兜底;
+    裁切出的本地地址在第二层记原网址和原站."""
+    data = {
+        DMM: _extras(yonaka(runtime=49), DMM),
+        BUS: _cover_only(_extras(yonaka(runtime=147), BUS)),
+        DB: _cover_only(_extras(yonaka(runtime=147), DB)),
+    }
+    metadata_id = await _scrape_with_images(repo, resource_store, data, [DMM, BUS, DB], 147)
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.poster_urls and meta.poster_urls[0].startswith("/api/resources/")
+    poster = next(r for r in await _rows(store) if r["field"] == "poster_urls")
+    assert (poster["origin"], poster["source_key"]) == ("site", BUS)
+    assert poster["resource_url"] == f"http://{BUS}/t.jpg"
+    assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
+
+
+@pytest.mark.asyncio
+async def test_leaked_cover_cut_into_a_poster_is_traceable_to_the_excluded_site(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """故意泄漏: 被排除的总集编站的封面被裁成海报写进库; 第二层把它记到那个站名下, 追溯 (按被排除) 查得出来, 并带原网址."""
+    from amane.aggregate import engine
+
+    data = {
+        DMM: _cover_only(_extras(lunatics(), DMM)),
+        "r18dev": _cover_only(_extras(lunatics(), "r18dev")),
+        BUS: _extras(yonaka(), BUS).model_copy(update={"poster_urls": [], "thumb_urls": []}),
+        DB: _extras(yonaka(), DB).model_copy(update={"poster_urls": [], "thumb_urls": []}),
+    }
+    monkeypatch.setattr(engine.ExecutionState, "usable", property(lambda self: dict(self.fetched)))
+    await _scrape_with_images(repo, resource_store, data, [DMM, "r18dev", BUS, DB], 147)
+    leaked = await trace(store, TraceQuery(verdicts=["excluded", "held"], fields=["poster_urls", "thumb_urls"]))
+    assert leaked.rows
+    posters = [r for r in leaked.rows if r.field == "poster_urls"]
+    assert posters and posters[0].source_key and posters[0].source_key.split(":")[0] in {DMM, "r18dev"}
+    rows = [r for r in await _rows(store) if r["field"] == "poster_urls"]
+    assert rows[0]["resource_url"].startswith("http://") and rows[0]["resource_url"].endswith("/t.jpg")
