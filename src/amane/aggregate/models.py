@@ -40,6 +40,11 @@ class AggregatedMetadata:
     external_ids: dict[str, str] = field(default_factory=dict)
     source_urls: dict[str, str] = field(default_factory=dict)
     field_sources: dict[str, str] = field(default_factory=dict)
+    item_sources: dict[str, dict[str, str]] = field(default_factory=dict)
+    """列表字段每一项来自哪个站 (字段 -> {项: 来源站键}): 引擎取值时逐项记下 (图片 / 预告逐个地址, 演员逐个人名), 第二层直接用,
+    不事后按值反推. 没有逐项记录的列表字段 (标签、导演) 整份来自 ``field_sources`` 里的那个站."""
+    item_origins: dict[str, str] = field(default_factory=dict)
+    """物化后的本地地址 -> 它的原始网址 (裁切出的海报指回被裁的封面); 第二层记原网址."""
 
 
 @dataclass
@@ -69,6 +74,8 @@ class AggregateResult:
     """同作品、不同商品的站 (片长与文件差很远): 商品字段不取它, 数据照常当证据 (JSON 可序列化, 同 ``excluded_sources``)."""
     duration_relations: dict[str, str] = field(default_factory=dict)
     """每个站的片长与文件时长的关系 (match / near / far / none); 文件时长未知时为空."""
+    main_sites: list[str] = field(default_factory=list)
+    """站级核对认定的主群 (站名): 与文件 / 彼此判为同一部的站; 第二层记它, 不由字段来源反推."""
     released_invalid: dict[str, list[str]] = field(default_factory=dict)
     """放行记录失效的站 → 冲突的维度 (站点换成了别的片)."""
     identity_raw: dict[str, dict] = field(default_factory=dict)

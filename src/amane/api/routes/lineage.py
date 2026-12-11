@@ -105,6 +105,7 @@ async def lineage_rescrape(req: LineageRescrapeRequest, repo: RepoDep) -> Lineag
                 content_type=meta.content_type,
                 variant=meta.variant,
                 fresh_sites=sorted({s.split(":", 1)[0] for s in sites}),
+                no_organize=True,
             )
             for meta in entries
         )

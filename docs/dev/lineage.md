@@ -23,6 +23,9 @@
 
 - `unmask_decisions` 与 `unmask_records` 改用底座 helper 并迁进 `lineage.db` (统一格式; `unmask_records` 里的 `record_code_version` 一并改用 `build_info.code_version()`).
 - `llm_rulings.db` 的 `rulings` 表原样搬进 `lineage.db` (补通用列 `source` / `reason`); 搬完后 `identity_site_verdicts.ruling_id` 才能填 (现在大模型裁决记在 `llm_rulings.db`, 两库之间没有稳定的外键, 所以这一列本期留空).
+- 用户的选择只从一处读: 现在刮削读 `identity_reviews.resolution`, 第二层 `decided_by=user` 的判定是同一刻写的留痕; 要合成一处 (刮削改读第二层的用户判定、`resolution` 变成它的投影) 需要先迁移存量待审, 留到下一期.
+- 重读 `prior` 与 `upsert` 放进同一个事务: 本期没做. 放行标记的带过 (`_carry_released`) 要对新旧 raw 做比对 (`released_status`), 是纯函数但要在 `upsert_metadata` 的写锁内回调, 而 `upsert_metadata` 有大量调用者, 改它的合并路径风险大; 现在把读 prior 挪到写库前一刻, 窗口从「整个翻译 / 下载图片」缩到毫秒级.
+- lineage 写入量只增不减: 需要归档或压缩策略 (例如被取代超过 N 个月的行转存压缩文件、逐站结论只留变化行), 本期不做.
 - 切换到正式版的脚本提示 (脚本在 amane 仓库之外).
 - 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
 
@@ -32,7 +35,7 @@
 
 ## 用户的选择与换源
 
-- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo`, 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它.
+- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用 (判定记录里 `cached` 如实记缓存复用, `snapshot_task_id` 沿用上一条判定里同一份内容记的任务, `main_sites` 记引擎认定的主群)、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo` 和 `no_organize`: 库开了自动整理也不链整理, 来源追溯的一键重刮同样带它; 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它.
 - 刮削写库前重读库里这部片 (`prior`), 其间用户的放行点击不会被开头读到的旧值冲掉.
 - 详情页「字段来源」: 锁定值的来源站被判成另一部时给红色提示和「改用 X 站」按钮 (也可直接解锁); 字段分歧 (多个独立站点组与取值站不一致) 给黄色卡片和一键换源 (`POST /api/lineage/movie/{id}/choose-source`: 取该站快照里的值写入, `field_sources` 记这个站, 第二层记 `decided_by=user`、`steps=["user_chose_source"]`). 被排除 / 定不下 / 存疑 / 旧数据的站不能当来源.
 - 其它入口的轻量记录: 手改 (`update_metadata`, MANUAL) 与分类批量改名 / 去掉 (`facet_rename` / `facet_delete`) 记 `decided_by=user`、`origin`、改前值 (`field_values.before_value`) 和新值; 规则批量应用 (`facet_rewrite`) 记 `decided_by=system` 加改前值. `settings_fingerprint` 取判定时刮削设置的指纹 (`recorder.settings_fingerprint`). `ruling_id` 见上一节后续项.
@@ -44,6 +47,10 @@
 - `GET /api/lineage/movie/{metadata_id}`: 影片详情「字段来源」面板.
 - 界面: 「来源追溯」页 (`/lineage`) 与影片详情的「字段来源」面板.
 - 商品编号规则 (`lineage.product`): 从 DMM 一系的来源网址和图片网址里取 cid, 拆成「厂牌前缀数字 + 字母 + 数字 + 后缀」, 数字按整数比, 前缀数字或后缀不同算不同商品.
+
+**来源怎么记** (第 1 轮修补): 引擎取值时逐项记下列表字段每一项来自哪个站 (`AggregatedMetadata.item_sources`: 图片 / 预告逐个地址, 演员逐个人名), 物化 (裁切海报) 产生的本地地址记在 `item_origins` (本地地址 -> 原网址), 第二层直接用, 不事后按值反推; 没有逐项记录的项 (标签翻译后、库里保留的旧值) 才在快照里按值找支持它的站, 先找没被禁用的站, 找不到再找被禁用的站——值万一进了库, 记到那个站名下并标 `barred:<状态>`, `trace(verdicts=["excluded"])` 就查得出来. 降级站的商品图片 / 预告只在别的站都没有值时才兜底 (`_assemble_url_fields`, 段间调用同样传 `demoted`).
+
+**禁用与存疑**: `BARRED_STATES` / `BARRED_VERDICTS` 只有 `excluded`、`held`; 存疑 (`disputed`) 站照常供值, 只记录并给一键换源 (choose-source 可选存疑站), 追溯里「存疑」是单独的预设条件. 一键重刮只取被禁用与存疑的站 (`SUSPECT_VERDICTS`), 不关正常站的缓存.
 
 **自检** (`lineage.trace.selfcheck`): 列出没有判定记录 / 指针不是当前判定 / 某字段库里有值却没有来源记录 / 记录里的值与库里对不上 / 值来自被排除、定不下、存疑的站 / 找不到来源的值.
 
