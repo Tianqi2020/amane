@@ -91,6 +91,12 @@ class TaskStatus(StrEnum):
     FAILED = "failed"
 
 
+RETAINED_TASK_TYPES = frozenset({TaskType.SCRAPE, TaskType.ACTOR_SCRAPE})
+"""批量清除任务时保留的类型: 它们的结果里带各站 ``outcomes`` (抓取时间与结果), 迁移到新表补各站抓取时间要用.
+单条手动删除不受影响."""
+RETAINED_TASK_NOTE = "刮削任务记录暂时保留 (迁移要用来补抓取时间), 批量清除时已跳过"
+
+
 class FeedItemState(StrEnum):
     ACTIVE = "active"
     IGNORED = "ignored"
@@ -975,6 +981,26 @@ class GenreMapping(SQLModel, table=True):
     """这个落库名字是从哪些原文翻出来的 (待审行: 影片上可能还留着原文, 改判生效时按原文一并找影片)."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class LearnedGenre(SQLModel, table=True):
+    """从 JavLibrary 作品页学到的类别: 类别页 (genres.php) 没列出、内置类别表里也没有的「隐藏类别」.
+
+    标签收敛把它当类别表的扩展 (认得名字、显示名取 ``name``), 之后以此为据并入内置表.
+    """
+
+    __tablename__ = "learned_genres"  # type: ignore[assignment]
+
+    code: str = Field(primary_key=True)
+    """JavLibrary 的类别代码 (``vl_genre.php?g=`` 的值)."""
+    name: str = Field(nullable=False)
+    """作品页上当时那种语言页给出的名字 (默认简中)."""
+    kind: str = Field(default="content", sa_column_kwargs={"server_default": "content"})
+    """``content`` 或 ``attr`` (名字命中属性写法时)."""
+    source: str = Field(default="javlibrary", sa_column_kwargs={"server_default": "javlibrary"})
+    first_number: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """首次见到它的影片番号."""
+    created_at: datetime = Field(default_factory=_utcnow)
 
 
 class GenreNameOverride(SQLModel, table=True):

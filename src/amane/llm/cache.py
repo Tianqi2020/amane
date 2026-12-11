@@ -1,6 +1,6 @@
 """翻译结果缓存. 独立 SQLite, 不写入主 ``amane.db``, 不经 Alembic.
 
-仅 ``CREATE TABLE IF NOT EXISTS``; 删除文件即清空, 下次自动重建. 与 per-site 爬取缓存正交.
+仅 ``CREATE TABLE IF NOT EXISTS``; 删除文件即清空, 下次自动重建. 表结构变化时旧表改名保留, 不删. 与 per-site 爬取缓存正交.
 
 缓存键 = (源文本 hash, 目标语言, 字段, system 提示词 hash):
 - 不含 number: 译文只取决于文本本身, 跨番号去重.
@@ -13,6 +13,7 @@
 
 import asyncio
 import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import aiosqlite
@@ -61,12 +62,21 @@ class TranslationCache:
 
     @staticmethod
     async def _drop_foreign_schema(conn: aiosqlite.Connection) -> None:
-        """旧版键不含提示词, 列集合不符时整表重建: 纯缓存, 无迁移负担."""
+        """旧版键不含提示词, 列集合不符时重建. 旧表不删, 改名保留 (``translations_old_<UTC 时间>``):
+        换了模型可能复现不出同样的译文, 旧译文不能随表结构变化就丢掉; 之后由 ``_SCHEMA`` 建新表."""
         async with conn.execute("PRAGMA table_info(translations)") as cur:
             columns = {str(row[1]) async for row in cur}
         if columns and columns != _COLUMNS:
-            await conn.execute("DROP TABLE translations")
-            logger.info("translation cache dropped", reason="incompatible schema")
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            async with conn.execute("SELECT name FROM sqlite_master WHERE type='table'") as cur:
+                taken = {str(row[0]) async for row in cur}
+            name = f"translations_old_{stamp}"
+            suffix = 1
+            while name in taken:
+                suffix += 1
+                name = f"translations_old_{stamp}_{suffix}"
+            await conn.execute(f'ALTER TABLE translations RENAME TO "{name}"')
+            logger.warning("translation cache table kept under new name", reason="incompatible schema", renamed_to=name)
 
     @staticmethod
     def _hash(text: str) -> str:

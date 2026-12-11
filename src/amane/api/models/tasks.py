@@ -196,13 +196,19 @@ class TaskBatchRequest(BaseModel):
 class TaskBatchResponse(BaseModel):
     affected: int = 0
     skipped: int = 0
-    """未处理的总数 = skipped_status + skipped_pending_descendants + skipped_failed_descendants (delete 时)."""
+    """未处理的总数 = skipped_status + 三类「后续任务」跳过 + skipped_retained (delete 时)."""
     skipped_status: int = 0
     """状态不适用该操作 (如删除排队中的任务)."""
     skipped_pending_descendants: int = 0
     """仅 delete: 还有排队/运行中的后续任务, 为保住链根而跳过."""
     skipped_failed_descendants: int = 0
     """仅 delete: 后续任务有失败且本次没一起清除, 为保住链根而跳过."""
+    skipped_other_descendants: int = 0
+    """仅 delete: 后续任务都已完成, 但不在本次清除范围内 (如被保留的刮削类任务、别的任务共享), 为保住链根而跳过; 不算失败."""
+    skipped_retained: int = 0
+    """仅 delete: 刮削类任务暂时保留 (迁移要用各站结果补抓取时间), 批量删除时留下."""
+    note: str | None = None
+    """有刮削类任务被保留时的一句说明."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)
