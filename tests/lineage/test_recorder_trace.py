@@ -10,7 +10,7 @@ import pytest_asyncio
 
 from amane.aggregate.models import AggregatedMetadata, AggregateResult
 from amane.lineage.product import product_key_of_url
-from amane.lineage.recorder import build_values, record_scrape
+from amane.lineage.recorder import build_values, build_verdicts, record_scrape
 from amane.lineage.store import LineageStore, payload_sha256
 from amane.lineage.trace import TraceQuery, selfcheck, trace
 
@@ -68,7 +68,7 @@ def _result(**kw: Any) -> AggregateResult:
         metadata=AggregatedMetadata(number="ABC-001"),
         field_sources=kw.pop(
             "field_sources",
-            {"title": "siteA", "runtime": "siteA", "actors": "siteA", "poster_urls": "siteA", "tags": "siteA"},
+            {"title": "siteA", "runtime": "siteA", "actors": "siteA", "tags": "siteA"},
         ),
         failed_sites=[],
         sites_queried=["siteA", "siteB"],
@@ -98,12 +98,31 @@ async def test_values_are_recorded_per_item_with_their_sources(store: LineageSto
 
 @pytest.mark.asyncio
 async def test_excluded_site_never_supplies_an_item(store: LineageStore) -> None:
-    """图片只在被排除的站里有: 找不到未被排除的来源, 标 processed 并退回字段来源站, 不会把被排除的站记成来源."""
+    """图片只在被排除的站里有 (泄漏): 值必须记到那个站名下并标 barred, 追溯 (按被排除的站查) 才找得出来; 不能改记成别的站."""
     raw = _raw()
     meta = _meta(raw, poster_urls=["https://img.example/bad.jpg"])
     rows = build_values(meta, _result().field_sources, raw, task_id=None)
     poster = next(r for r in rows if r["field"] == "poster_urls")
-    assert poster["source_key"] == "siteA" and poster["steps"] is not None and "processed" in poster["steps"]
+    assert (poster["origin"], poster["source_key"]) == ("site", "siteB")
+    assert poster["steps"] is not None and "barred:excluded" in poster["steps"]
+
+
+@pytest.mark.asyncio
+async def test_engine_declared_item_source_wins_over_value_lookup(store: LineageStore) -> None:
+    """引擎逐项记下的来源优先 (两个站有同一个地址时, 记引擎实际取用的那个), 物化出的本地地址记原网址."""
+    raw = _raw()
+    raw["siteB"] = _snap("good", 120, poster="https://img.example/good.jpg")  # 同一个地址两个站都有
+    meta = _meta(raw, poster_urls=["/api/resources/abc"])
+    rows = build_values(
+        meta,
+        _result().field_sources,
+        raw,
+        task_id=None,
+        item_sources={"poster_urls": {"/api/resources/abc": "siteB"}},
+        item_origins={"/api/resources/abc": "https://img.example/good.jpg"},
+    )
+    poster = next(r for r in rows if r["field"] == "poster_urls")
+    assert (poster["source_key"], poster["resource_url"]) == ("siteB", "https://img.example/good.jpg")
 
 
 @pytest.mark.asyncio
@@ -121,7 +140,7 @@ async def test_record_and_trace_by_verdict_and_history(store: LineageStore) -> N
     barred = await trace(store, TraceQuery(verdicts=["excluded"]))
     assert barred.rows == []
     accepted = await trace(store, TraceQuery(sites=["siteA"], fields=["title"]))
-    assert [r.value for r in accepted.rows] == ["good"] and accepted.suspect_sites == {"ABC-001": ["siteA"]}
+    assert [r.value for r in accepted.rows] == ["good"] and accepted.suspect_sites == {}  # 正常站不是重刮对象
 
     # 第二次刮削把 siteA 判成另一部: 当前行来源被排除, 历史行 (曾经受影响) 能查到当时写了什么、之后被判成什么.
     raw2 = {**raw, "siteA": {**raw["siteA"], "_identity": {"state": "excluded", "at": "t2"}}}
@@ -203,3 +222,48 @@ def test_product_key_rule_is_generic() -> None:
     assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") != product_key_of_url(
         "https://pics.dmm.co.jp/digital/video/1abcd00010c/x.jpg"
     )
+
+
+def test_verdicts_record_cache_reuse_and_the_task_the_snapshot_really_came_from() -> None:
+    """复用缓存的站记 cached=1, snapshot_task_id 沿用上一条判定里同一份内容记的任务 (内容变了就留空, 不冒认这次任务); 新请求的记这次任务."""
+    raw = _raw()
+    old_sha = payload_sha256(raw["siteA"])
+    verdicts = build_verdicts(
+        raw,
+        excluded=[],
+        held=[],
+        disputes=[],
+        demoted=[],
+        durations={},
+        failed_sites=[],
+        task_id=9,
+        fresh={"siteB"},
+        prior={"siteA": (old_sha, 4), "siteB": ("other", 3)},
+    )
+    by_site = {v["site_key"]: v for v in verdicts}
+    assert (by_site["siteA"]["cached"], by_site["siteA"]["snapshot_task_id"]) == (1, 4)
+    assert (by_site["siteB"]["cached"], by_site["siteB"]["snapshot_task_id"]) == (0, 9)
+    changed = build_verdicts(
+        raw,
+        excluded=[],
+        held=[],
+        disputes=[],
+        demoted=[],
+        durations={},
+        failed_sites=[],
+        task_id=9,
+        fresh=set(),
+        prior={"siteA": ("different", 4)},
+    )
+    assert {v["site_key"]: v["snapshot_task_id"] for v in changed}["siteA"] is None
+
+
+@pytest.mark.asyncio
+async def test_judgment_records_the_real_main_group_not_the_field_source_sites(store: LineageStore) -> None:
+    raw = _raw()
+    result = _result(main_sites=["siteA"], field_sources={"title": "siteB"})
+    await record_scrape(
+        store, meta=_meta(raw), result=result, snapshots=raw, task_id=1, media_file_id=None, file_duration=None
+    )
+    [judgment] = await store.rows("identity_judgments", {"number": "ABC-001"})
+    assert judgment["main_sites"] == '["siteA"]'

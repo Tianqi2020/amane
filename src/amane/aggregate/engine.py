@@ -388,6 +388,7 @@ async def aggregate(
         demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
+        main_sites=list(state.main_sites),
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
@@ -626,7 +627,9 @@ async def execute_graph(
         # 链上未执行的节点会中断对应字段, 第二段结果不会被段间解析抢先定值.
         partial = copy.deepcopy(state.result)
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
-        _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
+        _assemble_url_fields(
+            graph, state.usable, partial, cache_keys={node.cache_key for node in first}, demoted=state.demoted
+        )
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
@@ -1321,6 +1324,10 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         kept = {item.name for item in merged.actors}
         merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
     state.result.actors = merged.actors
+    state.result.item_sources["actors"] = {
+        item.name: (merged.added_by[item.name][0] if merged.added_by.get(item.name) else merged.source)
+        for item in merged.actors
+    }
     state.result.field_sources[field] = merged.source
     state.primary_actors = [item.name for item in merged.primary_actors]
     state.actor_sources = merged.added_by
@@ -1555,10 +1562,9 @@ def _assemble_url_fields(
     """
     for field, dst in URL_FIELD_MAP.items():
         urls: list[str] = []
-        chain = graph.field_chains[field]
-        if demoted:  # 降级 (同作品、不同商品) 的站的封面 / 预告排到最后: 别的站有就先用别的
-            chain = [n for n in chain if n.cache_key not in demoted] + [n for n in chain if n.cache_key in demoted]
-        for node in chain:
+        sources: dict[str, str] = {}
+        late: list[tuple[str, str]] = []  # 降级站的地址: 前面没有任何站有值时才兜底
+        for node in graph.field_chains[field]:
             if cache_keys is not None and node.cache_key not in cache_keys:
                 continue
             data = fetched.get(node.cache_key)
@@ -1568,8 +1574,21 @@ def _assemble_url_fields(
             if not value:
                 continue
             items = [value] if isinstance(value, str) else value
-            urls.extend(v for v in items if v)
-        setattr(result, dst, list(dict.fromkeys(urls)))
+            for item in items:
+                if not item:
+                    continue
+                if node.cache_key in demoted:
+                    late.append((item, node.cache_key))
+                elif item not in sources:
+                    urls.append(item)
+                    sources[item] = node.cache_key
+        if not urls:  # 降级 (同作品、不同商品) 的站的封面 / 预告只在别的站都没有时才用
+            for item, key in late:
+                if item not in sources:
+                    urls.append(item)
+                    sources[item] = key
+        setattr(result, dst, urls)
+        result.item_sources[dst] = sources
 
 
 def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
@@ -2354,9 +2373,11 @@ async def _fill_from_rescue(
         result.release_digital = result.release_digital or data.release_digital
     if MetadataField.POSTER_URLS in fields and not result.poster_urls and data.poster_urls:
         result.poster_urls = list(dict.fromkeys(data.poster_urls))
+        result.item_sources["poster_urls"] = dict.fromkeys(result.poster_urls, key)
         filled.add(MetadataField.POSTER_URLS)
     if MetadataField.THUMB_URLS in fields and not result.thumb_urls and data.thumb_urls:
         result.thumb_urls = list(dict.fromkeys(data.thumb_urls))
+        result.item_sources["thumb_urls"] = dict.fromkeys(result.thumb_urls, key)
         filled.add(MetadataField.THUMB_URLS)
     if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}

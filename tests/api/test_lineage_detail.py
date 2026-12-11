@@ -80,3 +80,36 @@ async def test_choose_source_refuses_barred_site_and_missing_value(client: Async
     assert (
         await client.post(f"lineage/movie/{meta.id}/choose-source", json={"field": "number", "site": "good"})
     ).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_disputed_site_is_not_barred_it_can_be_chosen_and_is_no_issue(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """存疑站照常供值: 锁定值来自存疑站不算问题, 也能被选为来源 (只记录, 给一键换源)."""
+    raw = {
+        "good": {"number": NUMBER, "title": "好站标题"},
+        "doubt": {
+            "number": NUMBER,
+            "title": "存疑站标题",
+            "_identity": {"state": "disputed", "at": "2026-01-01T00:00:00+00:00"},
+        },
+    }
+    meta = await repo.upsert_metadata(NUMBER, title="存疑站标题", field_sources={"title": "doubt"}, raw=raw)
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, {MetadataField.TITLE})
+    body = (await client.get(f"lineage/movie/{meta.id}")).json()
+    assert body["issues"] == []
+    resp = await client.post(f"lineage/movie/{meta.id}/choose-source", json={"field": "title", "site": "doubt"})
+    assert resp.status_code == 200
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lineage_rescrape_never_chains_organize(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from amane.db.models import TaskType
+
+    await repo.upsert_metadata(NUMBER, title="x", raw=_raw())
+    resp = await client.post("lineage/rescrape", json={"suspects": {NUMBER: ["bad"]}})
+    assert resp.status_code == 202
+    [task] = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    assert task.payload["no_organize"] is True and task.payload["fresh_sites"] == ["bad"]

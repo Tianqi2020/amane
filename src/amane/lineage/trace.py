@@ -19,7 +19,10 @@ from . import fields as lineage_fields
 from .rows import expand
 from .store import VALUES, VERDICTS, LineageStore, value_hash
 
-BARRED_VERDICTS = ("excluded", "held", "disputed")
+BARRED_VERDICTS = ("excluded", "held")
+"""不能给库值供值的结论; 存疑 (disputed) 照常供值, 单独查, 不在这里."""
+SUSPECT_VERDICTS = ("excluded", "held", "disputed")
+"""一键重刮的对象: 被禁用的与存疑的站 (别的站的缓存不动)."""
 ALL_VERDICTS = ("accepted", "excluded", "held", "disputed", "demoted", "released", "stale", "failed")
 
 
@@ -194,7 +197,7 @@ async def trace(store: LineageStore, q: TraceQuery) -> TraceResult:
         )
     suspects: dict[str, set[str]] = {}
     for row in rows:
-        if row.source_key and row.origin == "site":
+        if row.source_key and row.origin == "site" and row.verdict in SUSPECT_VERDICTS:
             suspects.setdefault(row.number, set()).add(row.source_key.split(":", 1)[0])
     return TraceResult(
         rows=rows,
