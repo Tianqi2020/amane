@@ -2010,6 +2010,11 @@
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
+  "secretField": {
+    "set": "Set (leave empty to keep)",
+    "unset": "Not set",
+    "clear": "Clear"
+  },
   "siteCookie": {
     "title": "Import cookies",
     "import": "Import cookies",

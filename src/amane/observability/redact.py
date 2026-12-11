@@ -5,9 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from sqlalchemy.engine.url import make_url
-
-from ..secret_scrub import is_secret_key, redact_proxy, redact_url
+from ..secret_scrub import is_secret_key, redact_dsn, redact_proxy, redact_url
 from .models import REDACTION_PLACEHOLDER
 
 # scrape 回放只需这些 section; watcher/worker/logging/sr 对解析无贡献
@@ -83,6 +81,12 @@ def redact_hot(data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(plugin, dict):
                 plugin["config"] = _redact_secret_values(plugin.get("config"))
 
+    # 模型上标了 ``x-secret`` 的字段 (含 llm.local_service.env 等自由格式字典) 按标注统一遮蔽, 新增凭据字段不必在此登记.
+    from ..config import HotSettings
+    from ..config.secrets import redact_secrets
+
+    out = redact_secrets(HotSettings, out, placeholder=REDACTION_PLACEHOLDER)
+
     # 兜底: 其余 URL 类字段 (solver_url / solver_reuse_proxy / media_server.url / download_url / base_url ...)
     # 统一去掉 userinfo 并遮蔽密钥类 query 参数; 新增 URL 字段不必逐个登记.
     result = _redact_urls(out)
@@ -119,10 +123,3 @@ def _redact_secret_values(value: object, *, key: object | None = None) -> object
     if isinstance(value, list):
         return [_redact_secret_values(item) for item in value]
     return value
-
-
-def redact_dsn(dsn: str) -> str:
-    try:
-        return make_url(dsn).render_as_string(hide_password=True)
-    except Exception:
-        return REDACTION_PLACEHOLDER

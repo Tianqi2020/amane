@@ -2002,6 +2002,11 @@
     "new_items": "只影响之后新处理的影片, 已处理的不会重做"
   },
   "saveNote": "保存后, 之后开始的任务使用新设置; 正在运行的任务接下来的步骤也使用新设置, 已经完成的步骤仍是旧设置.",
+  "secretField": {
+    "set": "已设置 (留空不修改)",
+    "unset": "未设置",
+    "clear": "清除"
+  },
   "siteCookie": {
     "title": "导入 Cookie",
     "import": "导入 Cookie",
