@@ -91,6 +91,12 @@ class TaskStatus(StrEnum):
     FAILED = "failed"
 
 
+RETAINED_TASK_TYPES = frozenset({TaskType.SCRAPE, TaskType.ACTOR_SCRAPE})
+"""批量清除任务时保留的类型: 它们的结果里带各站 ``outcomes`` (抓取时间与结果), 迁移到新表补各站抓取时间要用.
+单条手动删除不受影响."""
+RETAINED_TASK_NOTE = "刮削任务记录暂时保留 (迁移要用来补抓取时间), 批量清除时已跳过"
+
+
 class FeedItemState(StrEnum):
     ACTIVE = "active"
     IGNORED = "ignored"
