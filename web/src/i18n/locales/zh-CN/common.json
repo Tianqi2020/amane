@@ -179,5 +179,12 @@
     "missing": "fileMarks.missing",
     "nothing": "fileMarks.nothing",
     "moreFailures": "fileMarks.moreFailures"
+  },
+  "translationService": {
+    "title": "翻译服务未运行",
+    "body": "新刮削的日文不会被翻译 (保留原文). 点「启动」按设置里的命令启动本机翻译服务.",
+    "start": "启动",
+    "details": "查看详情",
+    "startFailed": "翻译服务启动失败"
   }
 }

@@ -9,14 +9,14 @@
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
 from typing import Any
 
 from ..crawlers.models import MediaMetadata
-from ..enums import SiteName
+from ..enums import ActorGender, SiteName
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -65,6 +65,30 @@ AUTHORITATIVE_SITES: frozenset[str] = frozenset(
 """权威来源: 片商 / 发行方自己的数据. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase、airav、jav321、
 freejavbt、xcity、getchu 等) 靠人工或抓取收录, 可能把同番号的另一部片认成这部, 不算. 
 有权威来源有结果时它们定主群, 聚合站与之冲突才会被确定排除."""
+
+SAME_FORMAT_SITES: frozenset[str] = frozenset(
+    str(site) for site in (SiteName.ONEPONDO, SiteName.PACOPACOMAMA, SiteName.MURAMURA)
+)
+"""番号格式相同、同一个番号常对应不同片的无码站 (「六位_三位」): 不当作路由第一站来保护."""
+
+NO_PROTECTED_SITE = ""
+"""``first_site`` 取它表示没有可保护的站: 多数群严格大于其它群就排除少数, 平票只记存疑."""
+
+
+def protected_first_site(views: Sequence[SiteView], is_prefix_routed: Callable[[str], bool]) -> str:
+    """站级核对里受保护的「路由第一站」(它的结论不会因少数服从多数被排掉).
+
+    有权威来源有结果时取其中路由最靠前的; 没有时取路由里第一个既不是按番号前缀路由的专属站 (``is_prefix_routed``)、
+    也不是同格式撞号站 (``SAME_FORMAT_SITES``) 的有结果站; 都没有返回 ``NO_PROTECTED_SITE``.
+    """
+    for v in views:
+        if v.site in AUTHORITATIVE_SITES:
+            return v.site
+    for v in views:
+        if v.site not in SAME_FORMAT_SITES and not is_prefix_routed(v.site):
+            return v.site
+    return NO_PROTECTED_SITE
+
 
 _BRACKETS = re.compile(r"\([^)]*\)")
 _NUMBER_PREFIX = re.compile(r"^\s*\d{0,4}[a-z]{1,10}[-_]?\d{1,6}(?![a-z0-9])\s*")
@@ -140,6 +164,8 @@ class SiteView:
     dates: tuple[date, ...] = ()
     runtime: int | None = None
     actors: frozenset[str] = frozenset()
+    male_actors: frozenset[str] = frozenset()
+    """``actors`` 里被标成男优的名字 (比对键); 兜底来源核对时男优不参与演员维度."""
     title_core: str = ""
     title_comparable: bool = False
     # 展示用原值 (身份待审的差异行).
@@ -162,7 +188,9 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
     for site, meta in items:
         if meta is None or site == LOCAL_NFO:
             continue
-        acc = merged.setdefault(site, {"dates": [], "runtime": None, "actors": {}, "titles": [], "release_text": None})
+        acc = merged.setdefault(
+            site, {"dates": [], "runtime": None, "actors": {}, "males": set(), "titles": [], "release_text": None}
+        )
         for value in (meta.release_physical, meta.release_digital, meta.release):
             parsed = parse_date(value)
             if parsed is not None and parsed not in acc["dates"]:
@@ -173,7 +201,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             acc["runtime"] = meta.runtime
         for actor in meta.actors:
             if actor.name:
-                acc["actors"].setdefault(norm_person_name(actor.name), actor.name)
+                key = norm_person_name(actor.name)
+                acc["actors"].setdefault(key, actor.name)
+                if actor.gender == ActorGender.MALE:
+                    acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
     views: list[SiteView] = []
@@ -187,6 +218,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 dates=tuple(acc["dates"]),
                 runtime=acc["runtime"],
                 actors=frozenset(key for key in acc["actors"] if key),
+                male_actors=frozenset(key for key in acc["males"] if key),
                 title_core=core,
                 title_comparable=ok,
                 release_text=acc["release_text"],
@@ -278,6 +310,10 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
         elif verdict is False:
             conflict.append(dim)
     return PairComparison(a.site, b.site, tuple(agree), tuple(conflict))
+
+
+#: 兜底放行取得的结果记成存疑时用的维度名 (``SiteExclusion.dimensions``): 该站按番号前缀本应跳过, 没有别的来源印证.
+FALLBACK_DIMENSION = "fallback_route"
 
 
 @dataclass
@@ -391,8 +427,8 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
 
     - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
       确定排除; 权威之间判为不同片时不排除任何站, 只记存疑.
-    - 没有权威来源: 多数群严格大于其它群、且不会排掉路由第一个有结果的站 (``first_site``, 默认 ``views`` 的第一个)
-      才排除少数站; 平票或会排掉路由第一站时不排除, 只记存疑.
+    - 没有权威来源: 多数群严格大于其它群、且不会排掉受保护的站 (``first_site``, 见 ``protected_first_site``; 默认
+      ``views`` 的第一个; ``NO_PROTECTED_SITE`` 表示没有) 才排除少数站; 平票或会排掉受保护的站时不排除, 只记存疑.
     """
     if not views:
         return Judgement(main=(), excluded={})
@@ -469,7 +505,8 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
         groups.setdefault(find(v.site), []).append(v.site)
     ranked = sorted(groups.values(), key=lambda g: (-len(g), order[g[0]]))
     strict = len(ranked) == 1 or len(ranked[0]) > len(ranked[1])
-    main_sites_list = ranked[0] if strict else groups[find(first)]
+    # 平票时以受保护的站所在的群为参照; 没有受保护的站就以最大群为参照 (下面平票不会排除任何站).
+    main_sites_list = ranked[0] if strict or first not in parent else groups[find(first)]
     by_site = {v.site: v for v in views}
     main_views = [by_site[s] for s in main_sites_list]
     candidates: dict[str, SiteExclusion] = {}

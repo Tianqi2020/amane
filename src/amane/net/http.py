@@ -4,9 +4,12 @@
 """
 
 import asyncio
+import math
 import random
 import re
 import time
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
 from uuid import uuid4
@@ -15,7 +18,7 @@ import aiofiles
 import httpx2 as httpx
 import structlog
 from aiolimiter import AsyncLimiter
-from curl_cffi import CurlError
+from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
@@ -45,6 +48,39 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
+
+def parse_retry_after(value: str | None, *, now: float | None = None) -> float | None:
+    """``Retry-After`` 头 (整数秒或 HTTP 日期) 换算成还要等的秒数; 缺失 / 无法解析 / 已过期 (非正数) 返回 ``None``."""
+    if not value or not value.strip():
+        return None
+    text = value.strip()
+    if text.isascii() and text.isdigit():
+        seconds = float(text)
+    else:
+        try:
+            when = parsedate_to_datetime(text)
+            if (
+                when.tzinfo is None
+            ):  # ``-0000`` 等无时区写法: 按 UTC 算 (朴素 datetime 的 timestamp() 在 Windows 上可能抛 OSError)
+                when = when.replace(tzinfo=UTC)
+            seconds = when.timestamp() - (time.time() if now is None else now)
+        except TypeError, ValueError, OverflowError, OSError:
+            return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
+_DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
+"""``download`` 在 Firefox 指纹下改走的协议版本 (Chrome 指纹照旧按指纹协商 HTTP/2, 不受影响).
+
+Firefox 的 HTTP/2 每流初始窗口只有 128KB (Chrome 约 6MB), 经日本代理往返 0.3–1 秒时单流只有 0.1–0.4 MB/s:
+同一 URL 交替对比, firefox133/135 走 HTTP/2 拉 DMM 预告片 0.1–0.4 MB/s, 走 HTTP/1.1 或 Chrome 走 HTTP/2 为 1.6–4.5 MB/s
+(2026-12-09 实测; 40 部新刮削 600s → 330s). 代价: 这条连接的 TLS 只声明 http/1.1 (ALPN, JA4 随之变化), 空闲连接在
+WebClient 把这些下载放进单独的连接池 (``_h1_session``), 同 host 的页面请求不会复用这些 1.1 连接 (同一个池时实测
+javbus 下载后的页面请求就变成了 1.1). 14 个图床实测两种协议的应答一致."""
+
+_HTTP_VERSION_NAMES = {1: "1.0", 2: "1.1", 3: "2", 30: "3"}
+"""CURLINFO_HTTP_VERSION 的取值 → 可读版本号, 记进下载日志."""
+
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -69,6 +105,8 @@ _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
 class _StreamResult(NamedTuple):
     written: int
     resumes: int
+    http_version: int | None = None
+    """最后一次应答实际用的协议 (CURLINFO_HTTP_VERSION 取值), 记进日志, 便于核对下载是否走了 HTTP/1.1."""
 
 
 async def _replace_with_retry(src: Path, dst: Path) -> None:
@@ -320,6 +358,16 @@ class WebClient:
             timeout=timeout,
             impersonate=self._fingerprints.default,
         )
+        # Firefox 指纹下的下载 (固定 HTTP/1.1) 用单独的连接池: 共用一个池时, 下载留下的 1.1 空闲连接会被同 host 的
+        # 页面请求复用, 页面也变成 1.1, 指纹前后对不上. Cookie 与主会话共用同一个 jar (传 CookieJar 即共享, 不是复制).
+        self._h1_session = AsyncSession(
+            max_clients=max_clients,
+            verify=False,
+            max_redirects=20,
+            timeout=timeout,
+            impersonate=self._fingerprints.default,
+            cookies=self._session.cookies.jar,
+        )
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
 
@@ -350,6 +398,8 @@ class WebClient:
         egress: EgressPolicy | None = None,
         stream: bool = False,
         challenge_fails_fast: bool = False,
+        for_download: bool = False,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -372,6 +422,12 @@ class WebClient:
         换指纹与重试都无用, 只有调用方能把请求转给浏览器 / solver 时才传 True, 此时一次请求即以
         ``cloudflare_challenge`` 失败, 日志只记 info. 不传时质询仍按原逻辑轮换 / 重试 (无处可转), 只把过程日志降为 info,
         最终失败照记 error.
+
+        ``fail_fast_statuses``: 这些状态码不走通用重试 (默认只对 408 / 429 / 503 / 504 退避重试), 第一次收到就按失败抛出,
+        ``RequestFailure.retry_after`` 带上 ``Retry-After`` 头; 调用方要按自己的节奏退避 (如存档门, 见 ``crawlers/archive.py``) 时传.
+
+        ``for_download``: 资源下载专用 (``download`` 传入). 该 host 当前用 Firefox 指纹时改走 HTTP/1.1,
+        见 ``_DOWNLOAD_HTTP_VERSION``; 其余请求按指纹协商, 与不传相同.
         """
         ensure_http_scheme(url)
         if egress is None:
@@ -389,6 +445,8 @@ class WebClient:
                 max_attempts=max_attempts,
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
+                for_download=for_download,
+                fail_fast_statuses=fail_fast_statuses,
             )
 
         current_method: HttpMethod = method
@@ -410,6 +468,8 @@ class WebClient:
                 max_attempts=max_attempts,
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
+                for_download=for_download,
+                fail_fast_statuses=fail_fast_statuses,
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -440,6 +500,8 @@ class WebClient:
         max_attempts: int | None = None,
         stream: bool = False,
         challenge_fails_fast: bool = False,
+        for_download: bool = False,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
@@ -460,9 +522,12 @@ class WebClient:
             sent += 1
             resp = None
             impersonate = self._fingerprints.select(key)
+            # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
+            http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
+            session = self._h1_session if http_version is not None else self._session
             should_retry = False
             try:
-                resp = await self._session.request(
+                resp = await session.request(
                     method,
                     url,
                     headers=headers,
@@ -474,6 +539,7 @@ class WebClient:
                     allow_redirects=allow_redirects,
                     impersonate=impersonate,
                     stream=stream,
+                    http_version=http_version,  # None: 不设该选项, 按指纹协商
                 )
                 extra_ok = ok_statuses or frozenset()
                 if (
@@ -491,8 +557,11 @@ class WebClient:
                     message=f"HTTP {resp.status_code}",
                     body=_failure_body(resp),
                     reason=FailureReason.CLOUDFLARE_CHALLENGE if challenged else None,
+                    retry_after=parse_retry_after(resp.headers.get("Retry-After")),
                 )
-                should_retry = resp.status_code in _RETRYABLE_STATUS_CODES
+                should_retry = resp.status_code in _RETRYABLE_STATUS_CODES and not (
+                    fail_fast_statuses and resp.status_code in fail_fast_statuses
+                )
                 if challenged and challenge_fails_fast:
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
@@ -642,8 +711,11 @@ class WebClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
         use_proxy: bool = True,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
-        resp = await self.request("GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy)
+        resp = await self.request(
+            "GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy, fail_fast_statuses=fail_fast_statuses
+        )
         try:
             return resp.json()
         except Exception as e:
@@ -659,9 +731,18 @@ class WebClient:
         cookies: dict[str, str] | None = None,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
         with skip_body_recording():
-            resp = await self.request("GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy, egress=egress)
+            resp = await self.request(
+                "GET",
+                url,
+                headers=headers,
+                cookies=cookies,
+                use_proxy=use_proxy,
+                egress=egress,
+                fail_fast_statuses=fail_fast_statuses,
+            )
         return resp.content
 
     async def post_text(
@@ -756,6 +837,7 @@ class WebClient:
                     bytes=result.written,
                     duration_s=round(time.monotonic() - t0, 2),
                     resumes=result.resumes,
+                    http_version=_HTTP_VERSION_NAMES.get(result.http_version or 0, result.http_version),
                 )
             return True
         except OSError as e:
@@ -784,6 +866,7 @@ class WebClient:
         encoded = False
         resumes = 0
         checked = False
+        negotiated: int | None = None
         while True:
             # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
             resuming = written > 0 and not encoded
@@ -796,7 +879,15 @@ class WebClient:
                 if validator:
                     headers["If-Range"] = validator
             try:
-                resp = await self.request("GET", url, headers=headers, use_proxy=use_proxy, egress=egress, stream=True)
+                resp = await self.request(
+                    "GET",
+                    url,
+                    headers=headers,
+                    use_proxy=use_proxy,
+                    egress=egress,
+                    stream=True,
+                    for_download=True,
+                )
             except RequestError as e:
                 logger.error(
                     "download failed",
@@ -815,6 +906,7 @@ class WebClient:
                     checked = True
                     if reject_final_url is not None and reject_final_url(str(resp.url) if resp.url else url):
                         return None
+                negotiated = getattr(resp, "http_version", None)
                 partial = resp.status_code == 206
                 if resuming and partial:
                     resumed_at, total = _content_range(resp)
@@ -867,7 +959,7 @@ class WebClient:
                 logger.error("download length mismatch", url=url, expected=expected, got=written)
                 return None
             if expected == written or (expected is None and interrupted is None):
-                return _StreamResult(written, resumes)
+                return _StreamResult(written, resumes, negotiated)
 
             resumes += 1
             reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
@@ -878,7 +970,8 @@ class WebClient:
             await asyncio.sleep(random.uniform(1, 2))
 
     async def close(self) -> None:
-        try:
-            await self._session.close()
-        except Exception as e:
-            logger.debug("session close error (ignored)", error=str(e))
+        for session in (self._session, self._h1_session):
+            try:
+                await session.close()
+            except Exception as e:
+                logger.debug("session close error (ignored)", error=str(e))

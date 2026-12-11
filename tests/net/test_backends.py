@@ -136,3 +136,26 @@ async def test_probe_backends_survives_missing_probe(monkeypatch: pytest.MonkeyP
 def test_module_available_is_false_for_missing_module() -> None:
     assert backends.module_available("amane") is True
     assert backends.module_available("definitely_missing_module_xyz") is False
+
+
+@pytest.mark.asyncio
+async def test_solver_probe_detail_does_not_leak_url_credentials() -> None:
+    def boom(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("cannot reach http://user:FAKE-SOLVER-PW@solver.test:8191/v1")
+
+    probe = await probe_solver("http://user:FAKE-SOLVER-PW@solver.test:8191", transport=_transport(boom))
+    assert not probe.available and "FAKE-SOLVER-PW" not in (probe.detail or "")
+
+    ok = await probe_solver(
+        "http://user:FAKE-SOLVER-PW@solver.test:8191",
+        transport=_transport(lambda request: httpx2.Response(200, json={"status": "ok", "sessions": []})),
+    )
+    assert ok.available and "FAKE-SOLVER-PW" not in (ok.detail or "")
+
+    msg = await probe_solver(
+        "http://solver.test:8191",
+        transport=_transport(
+            lambda r: httpx2.Response(200, json={"status": "fail", "message": "bad http://u:FAKE-SOLVER-PW@x/"})
+        ),
+    )
+    assert "FAKE-SOLVER-PW" not in (msg.detail or "")

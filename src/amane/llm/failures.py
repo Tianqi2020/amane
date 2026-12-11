@@ -24,6 +24,8 @@ class TranslationFailureKind(StrEnum):
     """服务有响应但返回错误状态 (如网关 502); 状态码见 ``status_code``."""
     INVALID_OUTPUT = "invalid_output"
     """请求成功但没拿到可用译文 (空输出或含乱码)."""
+    NAMES_ALTERED = "names_altered"
+    """译文改动了人名 / 片商 / 系列等必须原样保留的专名 (占位符丢失或译文里找不到原名), 重试一次仍不合格."""
     OTHER = "other"
     """其余异常, 或原因未知 (如与别的任务合并请求时, 失败记在发起请求的那一个任务里)."""
 

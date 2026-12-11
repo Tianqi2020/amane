@@ -7,6 +7,7 @@ from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .comments import router as comments_router
 from .config import router as config_router
+from .costars import router as costars_router
 from .data_usage import router as data_usage_router
 from .duplicate_reviews import router as duplicate_reviews_router
 from .facet_dedup_reviews import router as facet_dedup_reviews_router
@@ -16,7 +17,9 @@ from .files import router as files_router
 from .genres import router as genres_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
+from .legacy_cleanup import router as legacy_cleanup_router
 from .libraries import router as libraries_router
+from .llm_service import router as llm_service_router
 from .maintenance import router as maintenance_router
 from .media import router as media_router
 from .metadata import router as metadata_router
@@ -50,6 +53,7 @@ router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(cleanup_router)
+router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
@@ -60,6 +64,7 @@ router.include_router(provenance_router)
 router.include_router(series_folder_reviews_router)
 router.include_router(duplicate_reviews_router)
 router.include_router(facet_dedup_reviews_router)
+router.include_router(costars_router)
 router.include_router(identity_reviews_router)
 router.include_router(network_router)
 router.include_router(playback_router)
@@ -71,6 +76,7 @@ router.include_router(genres_router)
 router.include_router(comments_router)
 router.include_router(resources_router)
 router.include_router(schedules_router)
+router.include_router(llm_service_router)
 router.include_router(sr_router)
 router.include_router(system_router)
 router.include_router(tag_translations_router)

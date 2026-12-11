@@ -19,6 +19,7 @@ from amane.observability.models import (
     SECRETS_HOT_FILENAME,
     CaptureReason,
     SiteOutcomeKind,
+    SiteOutcomeRecord,
 )
 from amane.observability.recorder import Recorder, _LogOnly, task_dir_for
 
@@ -70,8 +71,7 @@ def test_recorder_failure_keeps_http(tmp_path: Path, task: Task):
     assert "watcher" not in cfg
     assert "worker" not in cfg
     assert cfg["scraping"]["site_config"]["javdb"]["cookie"]["session"] == "***"
-    secrets = json.loads((root / SECRETS_HOT_FILENAME).read_text())
-    assert secrets["scraping"]["site_config"]["javdb"]["cookie"]["session"] == "secret"
+    assert not (root / SECRETS_HOT_FILENAME).exists()  # Q116: 任务目录不存密钥原值
     summary = json.loads((root / "summary.json").read_text())
     assert "error" not in summary
     assert "number" not in summary
@@ -80,7 +80,7 @@ def test_recorder_failure_keeps_http(tmp_path: Path, task: Task):
     assert summary["outcomes"]["javdb"]["reason"] == "no_usable_metadata"
 
 
-def test_recorder_omits_secrets_when_none(tmp_path: Path, task: Task):
+def test_recorder_never_writes_secrets_file(tmp_path: Path, task: Task):
     rec = Recorder.begin(tmp_path, task, HotSettings())
     task.status = TaskStatus.FAILED
     rec.finalize(task, success=False, error="boom", debug_capture=False)
@@ -128,14 +128,14 @@ def test_recorder_success_keeps_http_with_debug(tmp_path: Path, task: Task):
     assert manifest["capture_reason"] == CaptureReason.DEBUG_FLAG
 
 
-def test_build_record_zip_redacted_by_default(tmp_path: Path, task: Task):
+def test_build_record_zip_is_always_redacted(tmp_path: Path, task: Task):
     hot = HotSettings()
     hot.llm.api_key = "sk-secret"
     rec = Recorder.begin(tmp_path, task, hot)
     task.status = TaskStatus.FAILED
     rec.finalize(task, success=False, error="boom", debug_capture=False)
 
-    data = build_record_zip(tmp_path, 42, include_secrets=False)
+    data = build_record_zip(tmp_path, 42)
     with zipfile.ZipFile(BytesIO(data)) as zf:
         names = zf.namelist()
         assert all(SECRETS_HOT_FILENAME not in n for n in names)
@@ -145,19 +145,26 @@ def test_build_record_zip_redacted_by_default(tmp_path: Path, task: Task):
         assert man["redacted"] is True
 
 
-def test_build_record_zip_include_secrets(tmp_path: Path, task: Task):
-    hot = HotSettings()
-    hot.llm.api_key = "sk-secret"
-    rec = Recorder.begin(tmp_path, task, hot)
+def test_build_record_zip_skips_legacy_secrets_file(tmp_path: Path, task: Task):
+    """旧版本留在目录里的 .secrets.hot.json 不进导出包, 也不影响导出."""
+    rec = Recorder.begin(tmp_path, task, HotSettings())
     task.status = TaskStatus.FAILED
     rec.finalize(task, success=False, error="boom", debug_capture=False)
+    root = task_dir_for(tmp_path, 42)
+    (root / SECRETS_HOT_FILENAME).write_text('{"llm": {"api_key": "LEGACY-SECRET"}}', encoding="utf-8")
 
-    data = build_record_zip(tmp_path, 42, include_secrets=True)
+    data = build_record_zip(tmp_path, 42)
     with zipfile.ZipFile(BytesIO(data)) as zf:
-        cfg = json.loads(zf.read("task-42/config.hot.json"))
-        assert cfg["llm"]["api_key"] == "sk-secret"
-        man = json.loads(zf.read("task-42/manifest.json"))
-        assert man["redacted"] is False
+        assert all(SECRETS_HOT_FILENAME not in n for n in zf.namelist())
+        assert all(b"LEGACY-SECRET" not in zf.read(n) for n in zf.namelist())
+
+
+def test_begin_removes_legacy_secrets_file_on_id_reuse(tmp_path: Path, task: Task):
+    root = task_dir_for(tmp_path, 42)
+    root.mkdir(parents=True)
+    (root / SECRETS_HOT_FILENAME).write_text('{"llm": {"api_key": "LEGACY-SECRET"}}', encoding="utf-8")
+    Recorder.begin(tmp_path, task, HotSettings()).close()
+    assert not (root / SECRETS_HOT_FILENAME).exists()
 
 
 def test_record_http_skip_body(tmp_path: Path, task: Task):
@@ -373,3 +380,26 @@ def test_capture_sniffs_when_content_type_missing(tmp_path: Path, task: Task):
     stored = _stored_kinds(task_dir_for(tmp_path, 42))
     assert stored["https://e.com/t"][0] is True
     assert stored["https://e.com/u"][0] is False
+
+
+def test_note_fallback_route_marks_existing_outcome_only(tmp_path: Path, task: Task):
+    rec = Recorder.begin(tmp_path, task, HotSettings())
+    try:
+        rec.record_site_outcome(site="giga", outcome=SiteOutcomeKind.OK)
+        rec.note_fallback_route("giga")
+        rec.note_fallback_route("never-ran")  # 没有结果记录的站不凭空造一条
+        assert rec.summary.outcomes["giga"].fallback_route is True
+        assert "never-ran" not in rec.summary.outcomes
+    finally:
+        rec.close()
+
+
+def test_site_outcome_record_reads_old_payload_without_new_fields():
+    from amane.handlers.models import ScrapeResult
+
+    old = {"site": "dmm", "outcome": "ok"}
+    assert SiteOutcomeRecord.model_validate(old).fallback_route is False
+    result = ScrapeResult.model_validate(
+        {"type": "scrape", "metadata_id": 1, "field_sources": {}, "failed_sites": [], "outcomes": [old]}
+    )
+    assert (result.skipped_by_prefix, result.fallback_sites, result.fallback_hits) == ([], [], [])

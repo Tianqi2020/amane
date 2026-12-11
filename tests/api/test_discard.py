@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import func
+from sqlmodel import select
 
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
-from amane.db.models import MediaFileStatus, TaskType
+from amane.db.models import MediaFileStatus, TaskGroup, TaskStatus, TaskType
+from amane.db.models import Metadata as MetadataRow
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -131,6 +136,7 @@ async def test_archives_status_and_restore_rules(
 ) -> None:
     meta, video = await _movie(repo, tmp_path)
     archive = tmp_path / "upload" / "ABC-123.rar"
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
 
     assert (await client.get(f"metadata/{meta.id}/discard/archives")).status_code == 409  # 还没弃置
     assert (await client.post(f"metadata/{meta.id}/discard/restore", json={})).status_code == 409
@@ -139,7 +145,9 @@ async def test_archives_status_and_restore_rules(
     await _mark_discarded(repo, meta, video, archive)
     status = await client.get(f"metadata/{meta.id}/discard/archives")
     assert status.status_code == 200
-    assert status.json()["archives"] == [{"archive_path": str(archive), "video_path": str(video), "exists": False}]
+    assert status.json()["archives"] == [
+        {"archive_path": str(archive), "video_path": str(video), "exists": False, "state": "missing", "cause": None}
+    ]
 
     missing = await client.post(f"metadata/{meta.id}/discard/restore", json={})
     assert missing.status_code == 409  # rar 缺失, 须带 clear_only
@@ -151,7 +159,7 @@ async def test_archives_status_and_restore_rules(
     assert task.payload == {"metadata_id": meta.id, "clear_only": True}
     assert (await client.post(f"metadata/{meta.id}/discard/restore", json={"clear_only": True})).status_code == 409
 
-    archive.parent.mkdir()
+    archive.parent.mkdir(exist_ok=True)
     archive.write_bytes(b"rar")
     exists = (await client.get(f"metadata/{meta.id}/discard/archives")).json()["archives"][0]["exists"]
     assert exists is True
@@ -207,3 +215,491 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
     assert await numbers_of(discarded="false", limit=2, offset=0) == (["ABC-001", "ABC-003"], 3)
     assert await numbers_of(discarded="false", limit=2, offset=2) == (["XYZ-001"], 3)
     assert await numbers_of(search="ABC", discarded="false", limit=1, offset=1) == (["ABC-003"], 2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_all_submitted_in_one_group(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    first, _ = await _movie(repo, tmp_path, number="AAA-001")
+    second, _ = await _movie(repo, tmp_path, number="BBB-002")
+    await _configure(client, fake_rar, tmp_path / "upload")
+    presets = (await client.get("config")).json()["discard"]["preset_reasons"]
+
+    response = await client.post(
+        "metadata/discard/batch",
+        json={
+            "items": [
+                {"metadata_id": first.id, "reasons": [presets[0], "新原因"], "comment": "甲"},
+                {"metadata_id": second.id, "reasons": ["新原因", "另一个"], "comment": ""},
+            ]
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["submitted"] == 2 and body["skipped"] == [] and len(body["task_ids"]) == 2
+    tasks = [await repo.get_task(task_id) for task_id in body["task_ids"]]
+    assert all(task is not None and task.type == TaskType.DISCARD for task in tasks)
+    assert [task.payload for task in tasks if task is not None] == [
+        {"metadata_id": first.id, "reasons": [presets[0], "新原因"], "comment": "甲"},
+        {"metadata_id": second.id, "reasons": ["新原因", "另一个"], "comment": ""},
+    ]
+    assert {task.group_id for task in tasks if task is not None} == {body["group_id"]}
+    assert body["group_id"] is not None
+    # 新原因整批只并入一次, 不重复
+    assert (await client.get("config")).json()["discard"]["preset_reasons"] == [*presets, "新原因", "另一个"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_skips_with_reasons_and_matches_single(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    ok, _ = await _movie(repo, tmp_path, number="OK-001")
+    done, video = await _movie(repo, tmp_path, number="DONE-001")
+    busy, _ = await _movie(repo, tmp_path, number="BUSY-001")
+    empty = await repo.upsert_metadata(number="NONE-001")
+    await _mark_discarded(repo, done, video, tmp_path / "upload" / "DONE-001.rar")
+    await _configure(client, fake_rar, tmp_path / "upload")
+    assert (await client.post(f"metadata/{busy.id}/discard", json={})).status_code == 202
+
+    ids = [ok.id, done.id, busy.id, empty.id, 9999, ok.id]
+    response = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": i} for i in ids]})
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["submitted"] == 1
+    skipped = {(item["metadata_id"], item["reason"]) for item in body["skipped"]}
+    assert skipped == {
+        (done.id, "already_discarded"),
+        (busy.id, "task_active"),
+        (empty.id, "no_media"),
+        (9999, "not_found"),
+        (ok.id, "duplicate"),
+    }
+    # 与单部端点的拒绝一致: 同一批影片再单部提交都是 409 / 404
+    for meta_id in (done.id, busy.id, empty.id):
+        assert (await client.post(f"metadata/{meta_id}/discard", json={})).status_code == 409
+    assert (await client.post("metadata/9999/discard", json={})).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_rejected_without_settings_or_over_limit(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    meta, _ = await _movie(repo, tmp_path)
+    one = {"items": [{"metadata_id": meta.id}]}
+
+    unset = await client.post("metadata/discard/batch", json=one)
+    assert unset.status_code == 409  # 没设等待上传文件夹: 整批拒绝
+    await _configure(client, fake_rar, tmp_path / "upload")
+    assert (await client.post("metadata/discard/batch", json={"items": []})).status_code == 422
+    too_many = {"items": [{"metadata_id": i} for i in range(1, 502)]}
+    assert (await client.post("metadata/discard/batch", json=too_many)).status_code == 422
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=10) == []
+
+    nothing = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": 9999}]})
+    assert nothing.status_code == 202
+    assert nothing.json()["submitted"] == 0 and nothing.json()["group_id"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_restore_submits_and_skips(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    gone, gone_video = await _movie(repo, tmp_path, number="GONE-001")
+    kept, kept_video = await _movie(repo, tmp_path, number="KEPT-001")
+    plain, _ = await _movie(repo, tmp_path, number="PLAIN-001")
+    await _mark_discarded(repo, gone, gone_video, tmp_path / "upload" / "GONE-001.rar")  # 压缩包缺失
+    archive = tmp_path / "upload" / "KEPT-001.rar"
+    archive.parent.mkdir(exist_ok=True)
+    archive.write_bytes(b"rar")
+    await _mark_discarded(repo, kept, kept_video, archive)
+
+    response = await client.post("metadata/discard/restore/batch", json={"ids": [gone.id, kept.id, plain.id, 9999]})
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["submitted"] == 1 and body["group_id"] is not None
+    assert {(item["metadata_id"], item["reason"]) for item in body["skipped"]} == {
+        (gone.id, "archive_missing"),
+        (plain.id, "not_discarded"),
+        (9999, "not_found"),
+    }
+    task = await repo.get_task(body["task_ids"][0])
+    assert task is not None and task.type == TaskType.DISCARD_RESTORE
+    assert task.payload == {"metadata_id": kept.id, "clear_only": False}
+
+    # 缺压缩包的在 clear_only 下清状态; 压缩包还在的跳过 (archive_present); 已排队的跳过
+    again = await client.post("metadata/discard/restore/batch", json={"ids": [gone.id, kept.id], "mode": "clear_only"})
+    assert again.status_code == 202
+    assert again.json()["submitted"] == 1
+    assert [(i["metadata_id"], i["reason"]) for i in again.json()["skipped"]] == [(kept.id, "archive_present")]
+    assert (await client.post("metadata/discard/restore/batch", json={"ids": []})).status_code == 422
+    assert (await client.post("metadata/discard/restore/batch", json={"ids": list(range(1, 502))})).status_code == 422
+
+
+async def _discarded(repo: Repository, tmp_path: Path, number: str, *, present: int, missing: int) -> Metadata:
+    """造一部已弃置影片: 记录里有 present 个存在的压缩包和 missing 个缺失的压缩包."""
+    meta, video = await _movie(repo, tmp_path, number=number)
+    assert meta.id is not None
+    upload = tmp_path / "upload"
+    upload.mkdir(exist_ok=True)
+    archives = []
+    for index in range(present + missing):
+        archive = upload / f"{number}-{index}.rar"
+        if index < present:
+            archive.write_bytes(b"rar")
+        archives.append(
+            DiscardedArchive(
+                library_id=1,
+                archive_path=str(archive),
+                video=DiscardedMember(path=str(video.with_name(f"{number}-{index}.mp4")), size=10),
+                subtitles=[],
+            )
+        )
+    await repo.apply_metadata_discard(meta.id, DiscardRecord(reasons=["x"], comment="c", archives=archives), [])
+    return meta
+
+
+async def _corrupt(repo: Repository, meta: Metadata) -> None:
+    async with repo._write_session() as session:
+        row = await session.get(MetadataRow, meta.id)
+        assert row is not None
+        row.discard = {"archives": "不是列表"}
+        session.add(row)
+        await session.commit()
+
+
+async def _group_count(repo: Repository) -> int:
+    async with repo._session() as session:
+        return (await session.exec(select(func.count()).select_from(TaskGroup))).one()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_restore_modes_decided_per_film(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    kept = await _discarded(repo, tmp_path, "KEPT-001", present=1, missing=0)
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    partial = await _discarded(repo, tmp_path, "PART-001", present=1, missing=1)
+    bad = await _discarded(repo, tmp_path, "BAD-001", present=1, missing=0)
+    await _corrupt(repo, bad)
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    ids = [kept.id, gone.id, partial.id, bad.id]
+    base_groups = await _group_count(repo)
+
+    # 试算: 不入队, 也不建组
+    dry = await client.post("metadata/discard/restore/batch", json={"ids": ids, "mode": "auto", "dry_run": True})
+    assert dry.status_code == 202, dry.text
+    plan = dry.json()
+    assert (plan["restore_count"], plan["clear_only_count"], plan["submitted"]) == (1, 1, 0)
+    # 记录损坏的不替用户决定清除; 部分缺失的跳过
+    assert {(i["metadata_id"], i["reason"]) for i in plan["skipped"]} == {
+        (partial.id, "archive_partial"),
+        (bad.id, "record_corrupt"),
+    }
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD_RESTORE,), limit=10) == []
+    assert await _group_count(repo) == base_groups
+
+    # 只放回: 缺包的与损坏的都跳过, 不会被清状态
+    restore_only = await client.post("metadata/discard/restore/batch", json={"ids": ids, "dry_run": True})
+    assert {(i["metadata_id"], i["reason"]) for i in restore_only.json()["skipped"]} == {
+        (gone.id, "archive_missing"),
+        (partial.id, "archive_missing"),
+        (bad.id, "record_corrupt"),
+    }
+
+    # 只清状态: 压缩包还在的 (含部分缺失的) 跳过, 不会留下没有记录指向的压缩包
+    clear = await client.post(
+        "metadata/discard/restore/batch", json={"ids": ids, "mode": "clear_only", "dry_run": True}
+    )
+    assert {(i["metadata_id"], i["reason"]) for i in clear.json()["skipped"]} == {
+        (kept.id, "archive_present"),
+        (partial.id, "archive_present"),
+    }
+    assert (clear.json()["restore_count"], clear.json()["clear_only_count"]) == (0, 2)
+
+    # 真提交: 放回的 clear_only=False, 只清状态的 clear_only=True
+    real = await client.post("metadata/discard/restore/batch", json={"ids": ids, "mode": "auto"})
+    body = real.json()
+    assert (body["submitted"], body["restore_count"], body["clear_only_count"]) == (2, 1, 1)
+    payloads = {
+        t.payload["metadata_id"]: t.payload["clear_only"]
+        for t in [await repo.get_task(i) for i in body["task_ids"]]
+        if t
+    }
+    assert payloads == {kept.id: False, gone.id: True}
+
+    # 单部端点: clear_only 遇到完好压缩包被拒; 原有文字不变
+    single = await client.post(f"metadata/{partial.id}/discard/restore", json={"clear_only": True})
+    assert single.status_code == 409 and "仍在原位置" in single.json()["detail"]
+    missing = await client.post(f"metadata/{partial.id}/discard/restore", json={})
+    assert missing.status_code == 409 and missing.json()["detail"].startswith("压缩包不在原位置: ")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_skip_details_match_single_endpoint(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    done, video = await _movie(repo, tmp_path, number="DONE-001")
+    await _mark_discarded(repo, done, video, tmp_path / "upload" / "DONE-001.rar")
+    empty = await repo.upsert_metadata(number="NONE-001")
+    plain, _ = await _movie(repo, tmp_path, number="PLAIN-001")
+    bad = await _discarded(repo, tmp_path, "BAD-001", present=1, missing=0)
+    await _corrupt(repo, bad)
+    await _configure(client, fake_rar, tmp_path / "upload")
+
+    batch = await client.post(
+        "metadata/discard/batch",
+        json={"items": [{"metadata_id": i} for i in (done.id, empty.id, 9999)]},
+    )
+    restore = await client.post("metadata/discard/restore/batch", json={"ids": [plain.id, bad.id, 9999]})
+    singles = {
+        (done.id, "discard"): await client.post(f"metadata/{done.id}/discard", json={}),
+        (empty.id, "discard"): await client.post(f"metadata/{empty.id}/discard", json={}),
+        (9999, "discard"): await client.post("metadata/9999/discard", json={}),
+        (plain.id, "restore"): await client.post(f"metadata/{plain.id}/discard/restore", json={}),
+        (bad.id, "restore"): await client.post(f"metadata/{bad.id}/discard/restore", json={}),
+        (9999, "restore"): await client.post("metadata/9999/discard/restore", json={}),
+    }
+    for kind, response in (("discard", batch), ("restore", restore)):
+        for item in response.json()["skipped"]:
+            assert item["detail"] == singles[(item["metadata_id"], kind)].json()["detail"], item
+    assert {i["reason"] for i in restore.json()["skipped"]} == {"not_discarded", "record_corrupt", "not_found"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_overlap_empty_group_and_limits(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    first, _ = await _movie(repo, tmp_path, number="AAA-001")
+    second, _ = await _movie(repo, tmp_path, number="BBB-002")
+    third, _ = await _movie(repo, tmp_path, number="CCC-003")
+    base_groups = await _group_count(repo)
+    # 没配等待上传文件夹 / 找不到 rar: 整批 409, 不建组
+    assert (await client.post("metadata/discard/batch", json={"items": [{"metadata_id": first.id}]})).status_code == 409
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    assert (await client.post("metadata/discard/batch", json={"items": [{"metadata_id": first.id}]})).status_code == 409
+    assert await _group_count(repo) == base_groups
+    await _configure(client, fake_rar, tmp_path / "upload")
+
+    one = await client.post(
+        "metadata/discard/batch", json={"items": [{"metadata_id": first.id}, {"metadata_id": second.id}]}
+    )
+    two = await client.post(
+        "metadata/discard/batch", json={"items": [{"metadata_id": second.id}, {"metadata_id": third.id}]}
+    )
+    assert one.json()["submitted"] == 2 and two.json()["submitted"] == 1
+    assert [(i["metadata_id"], i["reason"]) for i in two.json()["skipped"]] == [(second.id, "task_active")]
+    assert one.json()["group_id"] != two.json()["group_id"]
+    # 全部被跳过: 不建空组
+    groups = await _group_count(repo)
+    none = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": first.id}]})
+    assert none.json()["submitted"] == 0 and none.json()["group_id"] is None
+    assert await _group_count(repo) == groups
+
+    # 一批新增的预设原因有上限: 两部各 11 个不同的新原因 = 22 个, 整批 422 且不入队
+    fourth, _ = await _movie(repo, tmp_path, number="DDD-004")
+    fifth, _ = await _movie(repo, tmp_path, number="EEE-005")
+    over = await client.post(
+        "metadata/discard/batch",
+        json={
+            "items": [
+                {"metadata_id": fourth.id, "reasons": [f"甲{i}" for i in range(11)]},
+                {"metadata_id": fifth.id, "reasons": [f"乙{i}" for i in range(11)]},
+            ]
+        },
+    )
+    assert over.status_code == 422
+    assert not await repo.list_tasks(task_types=(TaskType.DISCARD,), statuses=(TaskStatus.QUEUED,), limit=100) or all(
+        t.payload["metadata_id"] not in (fourth.id, fifth.id)
+        for t in await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=100)
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreachable_archives_never_become_clear_only(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    ids = {"ids": [gone.id]}
+
+    # 等待上传文件夹可达而文件不在: 才是缺失, 可以只清状态
+    assert (await client.get(f"metadata/{gone.id}/discard/archives")).json()["archives"][0]["state"] == "missing"
+    ok = await client.post("metadata/discard/restore/batch", json={**ids, "mode": "auto", "dry_run": True})
+    assert ok.json()["clear_only_ids"] == [gone.id]
+
+    # 等待上传文件夹 (所在的盘 / 共享) 访问不了: 判不了, 任何模式都不产生只清状态的任务
+    shutil.rmtree(tmp_path / "upload")
+    assert (await client.get(f"metadata/{gone.id}/discard/archives")).json()["archives"][0]["state"] == "unreachable"
+    for mode in ("auto", "clear_only", "restore"):
+        response = await client.post("metadata/discard/restore/batch", json={**ids, "mode": mode})
+        body = response.json()
+        assert body["submitted"] == 0 and body["clear_only_ids"] == [] and body["group_id"] is None, mode
+        assert [(i["metadata_id"], i["reason"]) for i in body["skipped"]] == [(gone.id, "archive_unreachable")], mode
+    single = await client.post(f"metadata/{gone.id}/discard/restore", json={"clear_only": True})
+    assert single.status_code == 409 and "等待上传文件夹不存在" in single.json()["detail"]
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD_RESTORE,), limit=10) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unset_archive_root_is_unreachable_not_missing(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    response = await client.post("metadata/discard/restore/batch", json={"ids": [gone.id], "mode": "auto"})
+    assert [i["reason"] for i in response.json()["skipped"]] == ["archive_unreachable"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_restore_plan_changed_between_dry_run_and_submit(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    kept = await _discarded(repo, tmp_path, "KEPT-001", present=1, missing=0)
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    ids = [gone.id, kept.id]
+
+    dry = (
+        await client.post("metadata/discard/restore/batch", json={"ids": ids, "mode": "auto", "dry_run": True})
+    ).json()
+    assert dry["clear_only_ids"] == [gone.id] and dry["restore_ids"] == [kept.id]
+
+    # 试算之后: 缺的包回来了, 完好的包没了
+    (tmp_path / "upload" / "GONE-001-0.rar").write_bytes(b"rar")
+    (tmp_path / "upload" / "KEPT-001-0.rar").unlink()
+    real = (
+        await client.post(
+            "metadata/discard/restore/batch",
+            json={"ids": ids, "mode": "auto", "expected_clear_only_ids": dry["clear_only_ids"]},
+        )
+    ).json()
+    assert real["submitted"] == 0 and real["clear_only_ids"] == [] and real["group_id"] is None
+    assert {(i["metadata_id"], i["reason"]) for i in real["skipped"]} == {
+        (gone.id, "plan_changed"),
+        (kept.id, "plan_changed"),
+    }
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD_RESTORE,), limit=10) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_reuse_path_and_concurrent_requests(
+    client: AsyncClient,
+    stop_worker: None,
+    repo: Repository,
+    tmp_path: Path,
+    fake_rar: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, _ = await _movie(repo, tmp_path, number="AAA-001")
+    second, _ = await _movie(repo, tmp_path, number="BBB-002")
+    await _configure(client, fake_rar, tmp_path / "upload")
+    body = {"items": [{"metadata_id": first.id}, {"metadata_id": second.id}]}
+
+    # 接口层的检查被绕过 (两个请求同时通过了检查): 入队时由数据库复用既有任务, 不算提交, 不留空组
+    async def no_active(_repo: object, _ids: object) -> set[int]:
+        return set()
+
+    monkeypatch.setattr("amane.api.routes.metadata._active_discard_ids", no_active)
+    one = (await client.post("metadata/discard/batch", json=body)).json()
+    groups = await _group_count(repo)
+    two = (await client.post("metadata/discard/batch", json=body)).json()
+    assert one["submitted"] == 2
+    assert two["submitted"] == 0 and two["group_id"] is None and two["task_ids"] == []
+    assert {(i["metadata_id"], i["reason"]) for i in two["skipped"]} == {
+        (first.id, "task_active"),
+        (second.id, "task_active"),
+    }
+    assert await _group_count(repo) == groups
+    assert len(await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=10)) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_two_requests_in_flight_at_once(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    metas = [(await _movie(repo, tmp_path, number=f"N-{i:03d}"))[0] for i in range(6)]
+    await _configure(client, fake_rar, tmp_path / "upload")
+    body = {"items": [{"metadata_id": m.id} for m in metas]}
+
+    results = await asyncio.gather(
+        client.post("metadata/discard/batch", json=body), client.post("metadata/discard/batch", json=body)
+    )
+
+    bodies = [r.json() for r in results]
+    assert all(r.status_code == 202 for r in results)
+    assert sum(b["submitted"] for b in bodies) == 6  # 每部影片只入队一次
+    assert sum(len(b["skipped"]) for b in bodies) == 6
+    assert len(await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=50)) == 6
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_changed_archive_root_never_becomes_clear_only(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    ids = {"ids": [gone.id]}
+    ok = await client.post("metadata/discard/restore/batch", json={**ids, "mode": "auto", "dry_run": True})
+    assert ok.json()["clear_only_ids"] == [gone.id]  # 路径在当前设置下面, 文件确实不在: 才是缺失
+
+    # 改了等待上传文件夹: 旧记录的压缩包在旧位置, 不能按缺失只清状态
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload2")
+    assert (await client.get(f"metadata/{gone.id}/discard/archives")).json()["archives"][0]["state"] == "relocated"
+    for mode in ("auto", "clear_only", "restore"):
+        body = (await client.post("metadata/discard/restore/batch", json={**ids, "mode": mode})).json()
+        assert body["submitted"] == 0 and body["clear_only_ids"] == [], mode
+        assert [(i["metadata_id"], i["reason"]) for i in body["skipped"]] == [(gone.id, "archive_relocated")], mode
+        assert "旧的等待上传位置" in body["skipped"][0]["detail"] and "upload2" in body["skipped"][0]["detail"]
+    single = await client.post(f"metadata/{gone.id}/discard/restore", json={"clear_only": True})
+    assert single.status_code == 409 and "旧的等待上传位置" in single.json()["detail"]
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD_RESTORE,), limit=10) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreachable_details_by_cause(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    unset = await client.post(f"metadata/{gone.id}/discard/restore", json={"clear_only": True})
+    assert unset.status_code == 409 and "尚未设置等待上传文件夹" in unset.json()["detail"]
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    shutil.rmtree(tmp_path / "upload")
+    state = (await client.get(f"metadata/{gone.id}/discard/archives")).json()["archives"][0]
+    assert (state["state"], state["cause"]) == ("unreachable", "root_missing")
+    missing = await client.post(f"metadata/{gone.id}/discard/restore", json={"clear_only": True})
+    assert "等待上传文件夹不存在" in missing.json()["detail"]
+
+
+# ---- 补齐已弃置影片的 movie.nfo
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_movie_nfo_is_a_user_triggered_task(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    first = await client.post("metadata/discard/movie-nfo/backfill")
+
+    assert first.status_code == 202, first.text
+    task = await repo.get_task(first.json()["task_id"])
+    assert task is not None and task.type == TaskType.DISCARD_MOVIE_NFO and task.status == TaskStatus.QUEUED
+    again = await client.post("metadata/discard/movie-nfo/backfill")
+    assert again.status_code == 409  # 已有同类任务在排队
+    generic = await client.post("tasks", json={"type": "discard_movie_nfo"})
+    assert generic.status_code == 422  # 不进通用提交入口
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_refused_while_test_mode_undo_is_active(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    from amane.handlers import TestModeUndoPayload
+
+    await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())
+
+    response = await client.post("metadata/discard/movie-nfo/backfill")
+
+    assert response.status_code == 409 and "撤回" in response.json()["detail"]

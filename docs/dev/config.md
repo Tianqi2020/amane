@@ -100,9 +100,11 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `scraping` 影片路由 (Hot)
 
-`content_routes` 是按内容类型的**有序站点链**: 资格真值 + 该类型默认字段顺序. 实际请求的站点 ⊆ 此表, 空表则该类型刮削直接失败. 关闭某类型刮削须把该项设为空列表, 不允许删除 key.
+`content_routes` 是按内容类型的**有序站点链**: 资格真值 + 该类型默认字段顺序 (即来源顺序). 实际请求的站点 ⊆ 此表, 空表则该类型刮削直接失败. 关闭某类型刮削须把该项设为空列表, 不允许删除 key.
 
-`field_priority` 是稀疏字段例外: 只写需要提前尝试的站; 编译时与该类型路由求交后前置, 其余路由站点保序回退. `field_blacklist` 是稀疏字段排除: 只写该字段不采用的站. 二者同时列出同一站时以字段排除为准. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
+`field_priority` 是稀疏字段例外: 只写需要提前尝试的站; 编译时与该类型路由求交后前置, 其余路由站点保序回退. `field_blacklist` 是稀疏字段排除: 只写该字段不采用的站. 二者同时列出同一站时以字段排除为准. `preferred_sites` 按类型给出首选来源, `preferred_fields` 给出适用字段 (单源标量字段, 不含演员与发行日期), 由 `aggregate.anchor_priority` 并入这些字段的 `field_priority` 之前再编译, 因此同样与路由求交并受黑名单剔除.
+
+`local_nfo` (旧 NFO) 是合法的路由成员: 普通刮削按它的位置取值; 旧 NFO 导入时它不进字段链, 其位置只用于 `nfo_import.order_fields` 指定字段与网上来源比先后 (不在路由里时排在最后). 默认路由不含 `local_nfo`. `OrderRule` 只按 `content_routes` 排位: `field_priority` 与首选来源不参与与旧 NFO 的先后比较. `order_fields` 不接受演员与发行日期 (各有专门规则); `preferred_sites` 不接受 `local_nfo`. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
 
 外部影片来源的 descriptor 参与路由校验: 声明 `content_types` 时路由类型必须在声明集合内, 声明 `metadata_fields` 时字段优先级与字段排除只能选择声明过的字段; `traits` 决定来源的多语言节点展开与聚合分段.
 
@@ -137,6 +139,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `facet_dedup` (Hot)
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
+
+## `unmask` (Hot)
+
+`enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`tags` (默认开, 补回来源站整词删掉的敏感类别)、`minor_words` (默认关; 涉及未成年的词 中学生、JK、ロリ 等不论依据一律进审核、标题里保持打码, 打开后照常还原). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
 
 ## `video_info` (Hot)
 

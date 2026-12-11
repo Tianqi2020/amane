@@ -23,6 +23,7 @@ from amane.db.repository import Repository
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.watch_suspension import get_watch_suspension
 from amane.media import ResourceStore
+from amane.secret_scrub import register_secrets
 from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
@@ -32,12 +33,25 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
+def _reset_known_secrets():
+    """已知密钥登记是进程级状态: 每个测试后清空, 避免假密钥串到别的测试 (Q116)."""
+    yield
+    register_secrets({})
+
+
+@pytest.fixture(autouse=True)
 def _reset_watch_suspension() -> Iterator[None]:
     """进程级单例的暂停状态不跨用例: 撤回会暂停全部库根, 宽限靠 call_later 解除, 用例结束事件循环已关."""
     suspension = get_watch_suspension()
     suspension.reset()
     yield
     suspension.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_host_gate_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """按主机的请求间隔 (``crawlers/host_gate``) 在测试里不等待."""
+    monkeypatch.setattr("amane.crawlers.host_gate.INTERVAL_SCALE", 0.0)
 
 
 @pytest.fixture
@@ -177,3 +191,20 @@ def bmp_bytes() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(buf, "BMP")
     return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_task_recorder():
+    """每个用例从「没有任务记录器」开始: 同步用例里 ``Recorder.begin`` 没收尾时 ContextVar 会留在同一线程的上下文里,
+    让后面的用例 (如 ``net/http`` 的日志级别断言) 以为在任务里. 用例结束后复原."""
+    from amane.observability.recorder import _recorder_ctx, _task_id_ctx
+
+    rec_token = _recorder_ctx.set(None)
+    task_token = _task_id_ctx.set(None)
+    yield
+    try:
+        _recorder_ctx.reset(rec_token)
+        _task_id_ctx.reset(task_token)
+    except ValueError:  # 用例在别的上下文里 (async) 跑完, token 不属于当前上下文
+        _recorder_ctx.set(None)
+        _task_id_ctx.set(None)

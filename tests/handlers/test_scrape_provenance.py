@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -53,7 +54,15 @@ class _Factory:
 
 
 class _Translator:
-    async def translate(self, value: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self,
+        value: str,
+        target: Language,
+        field: MetadataField,
+        *,
+        use_cache: bool = True,
+        glossary: Sequence[str] = (),
+    ) -> str:
         return value
 
     async def is_cached_output(self, value: str) -> bool:

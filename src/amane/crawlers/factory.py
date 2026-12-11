@@ -195,7 +195,12 @@ class CrawlerFactory:
             return None
 
         site_config = self._site_configs.get(name)
-        client = self._http.for_source(name, site_config, _profile_urls(cls))
+        # 与影片爬虫同一套: profile 声明的已知过盾 (needs_browser) 与登录探测一并带上, 遇盾升级浏览器后端、
+        # 年龄确认 / 登录 cookie 的处理都复用 HttpClient, 演员路径不另写一套.
+        profile = cls.profile()
+        client = self._http.for_source(
+            name, site_config, _profile_urls(cls), profile.login_probe, needs_browser=profile.needs_browser
+        )
         if cls is GFriendsActorCrawler:
             instance: ActorCrawler = GFriendsActorCrawler(
                 client=client,

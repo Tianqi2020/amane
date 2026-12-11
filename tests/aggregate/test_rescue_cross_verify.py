@@ -1,0 +1,368 @@
+"""第三段「全查、互证、再采用」: 多个兜底站全部请求, 演员 / 标量按来源数交叉验证, 后请求的站拿前面通过的结果当参照;
+以及身份核对的演员维度只看非男优 (参照里只有男优时这一维不参与)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from amane.aggregate import aggregate, engine
+from amane.aggregate.identity import Dimension, build_views
+from amane.aggregate.rescue import (
+    RescueReason,
+    ScalarStatus,
+    choose_scalar,
+    consensus_actors,
+    judge_rescue,
+)
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
+from amane.enums import ActorGender, MetadataField
+from amane.net.errors import FailureReason, SourceError
+from tests.aggregate.test_engine import MockCrawler
+from tests.aggregate.test_rescue import (
+    ACTRESS,
+    AVB,
+    BUS,
+    DB,
+    DMM,
+    MALE,
+    NUMBER,
+    WB,
+    WBO,
+    _film,
+    _priority,
+)
+
+MALE_A = FilmActor(name="男優甲", gender=ActorGender.MALE)
+
+
+def _unknown(*names: str) -> list[FilmActor]:
+    return [FilmActor(name=n, gender=ActorGender.UNKNOWN) for n in names]
+
+
+def _male_only_main() -> dict:
+    """前两段: DMM 搜不到, javdb / javbus 有日期 / 时长 / 标题但名单里只有男优 (企划 / 素人片的常态)."""
+    return {
+        DMM: MockCrawler(None),
+        DB: MockCrawler(_film(actors=[MALE])),
+        BUS: MockCrawler(_film(actors=[MALE])),
+    }
+
+
+async def _run(crawlers: dict, rescue: list[str], **kw: object):
+    return await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB, BUS]),
+        rescue_sites=rescue,
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def _rescue(**kw: object) -> MediaMetadata:
+    """兜底站的结果: 同一部片的日期 / 时长 / 标题, 其它字段按需覆盖."""
+    return _film(**kw)
+
+
+class TestIdentityActorDimension:
+    """身份核对的演员维度: 兜底来源是来补缺非男优的."""
+
+    def test_male_only_reference_does_not_decide_the_actor_dimension(self) -> None:
+        refs = build_views([(DB, _film(actors=[MALE_A]))])
+        verdict = judge_rescue(WB, _rescue(actors=_unknown("女優乙", "女優丙")), refs)
+        assert verdict.accepted
+        # 演员维度既不是一致也不是冲突: 通过靠的是日期 / 时长 / 标题.
+        assert Dimension.ACTORS not in verdict.agree and Dimension.ACTORS not in verdict.conflict
+        assert len(verdict.agree) >= 2
+
+    def test_reference_without_actors_does_not_decide_it_either(self) -> None:
+        refs = build_views([(DB, _film(actors=[]))])
+        assert judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs).accepted
+
+    def test_male_only_reference_alone_is_not_a_third_agreeing_dimension(self) -> None:
+        # 参照只有男优、兜底结果的名单里恰好也有他: 不算「演员一致」, 只剩日期这一维 -> 比不出.
+        refs = build_views([(DB, MediaMetadata(number=NUMBER, release="2018-08-19", actors=[MALE_A]))])
+        meta = MediaMetadata(number=NUMBER, release="2018-08-19", actors=_unknown("男優甲"))
+        verdict = judge_rescue(WB, meta, refs, known_male={"男優甲"})
+        assert not verdict.accepted and verdict.reason is RescueReason.UNSURE
+
+    def test_both_sides_have_non_male_lists_that_do_not_intersect_conflicts(self) -> None:
+        refs = build_views([(DB, _film(actors=[FilmActor(name="女優甲", gender=ActorGender.FEMALE), MALE_A]))])
+        verdict = judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+        assert Dimension.ACTORS in verdict.conflict
+
+    def test_overlapping_non_male_lists_agree(self) -> None:
+        refs = build_views([(DB, _film(actors=[FilmActor(name=ACTRESS, gender=ActorGender.FEMALE)]))])
+        verdict = judge_rescue(WB, _rescue(actors=_unknown(ACTRESS, "女優乙")), refs)
+        assert verdict.accepted and Dimension.ACTORS in verdict.agree
+
+    def test_known_male_from_another_source_counts(self) -> None:
+        # 参照站没标性别 (DMM TV 一类全是未知), 但别的来源标过他是男优: 他不参与演员维度.
+        refs = build_views([(DB, _film(actors=_unknown("男優甲")))])
+        assert not judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs).accepted
+        assert judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs, known_male={"男優甲"}).accepted
+
+    @pytest.mark.asyncio
+    async def test_engine_fills_the_non_male_when_the_reference_only_has_a_male(self) -> None:
+        # 兜底来源 (如 avbase) 名单里没有这位男优, 其它两维一致: 通过并补入女优.
+        rescue = MockCrawler(_rescue(actors=_unknown("女優乙", "女優丙")))
+        result = await _run({**_male_only_main(), AVB: rescue}, [AVB], rescue_fields={AVB: {MetadataField.ACTORS}})
+        assert [a.name for a in result.metadata.actors] == ["男優甲", "女優乙", "女優丙"]
+        assert result.actor_sources == {"女優乙": [AVB], "女優丙": [AVB]}
+        assert not result.excluded_sources
+        assert result.rescue_accepted == [AVB]
+
+    @pytest.mark.asyncio
+    async def test_engine_discards_when_non_male_lists_are_disjoint(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_film(actors=[FilmActor(name="女優甲", gender=ActorGender.FEMALE)], plot=None)),
+            AVB: MockCrawler(_rescue(actors=_unknown("女優乙"), plot="avbase 的简介")),
+        }
+        result = await _run(crawlers, [AVB])
+        assert result.excluded_sources[0]["reason"] == "rescue_conflict"
+        assert "actors" in result.excluded_sources[0]["dimensions"]
+        assert [a.name for a in result.metadata.actors] == ["女優甲"]
+        assert result.metadata.plot is None
+
+
+class TestChoose:
+    def test_single_value(self) -> None:
+        choice = choose_scalar(MetadataField.SERIES, [(WB, "シリーズ")])
+        assert choice is not None and choice.status is ScalarStatus.SINGLE and choice.order == (WB,)
+
+    def test_two_agreeing_pick_the_first_and_remember_both(self) -> None:
+        choice = choose_scalar(MetadataField.PLOT, [(WB, "あらすじ。 です"), (WBO, "あらすじ。です")])
+        assert choice is not None and choice.status is ScalarStatus.AGREED
+        assert choice.order[0] == WB and choice.supporters == (WB, WBO)
+
+    def test_disagreement_takes_the_first_in_route_order(self) -> None:
+        choice = choose_scalar(MetadataField.SERIES, [(WB, "シリーズ甲"), (WBO, "全然別のシリーズ乙")])
+        assert choice is not None and choice.status is ScalarStatus.DISAGREED
+        assert choice.order == (WB, WBO) and choice.supporters == (WB,)
+
+    def test_majority_group_wins_over_the_first_source(self) -> None:
+        choice = choose_scalar(MetadataField.SERIES, [(WB, "孤立"), (WBO, "多数派"), (AVB, "多数派")])
+        assert choice is not None and choice.status is ScalarStatus.DISAGREED
+        assert choice.order[0] == WBO and choice.supporters == (WBO, AVB)
+
+    def test_dates_use_the_identity_tolerance(self) -> None:
+        near = choose_scalar(MetadataField.RELEASE, [(WB, "2018-08-19"), (WBO, "2018-09-30")])
+        far = choose_scalar(MetadataField.RELEASE, [(WB, "2018-08-19"), (WBO, "2018-12-31")])
+        assert near is not None and near.status is ScalarStatus.AGREED
+        assert far is not None and far.status is ScalarStatus.DISAGREED
+
+    def test_runtime_tolerance(self) -> None:
+        assert choose_scalar(MetadataField.RUNTIME, [(WB, 148), (WBO, 150)]).status is ScalarStatus.AGREED  # type: ignore[union-attr]
+        assert choose_scalar(MetadataField.RUNTIME, [(WB, 148), (WBO, 90)]).status is ScalarStatus.DISAGREED  # type: ignore[union-attr]
+
+    def test_tags_are_not_voted(self) -> None:
+        choice = choose_scalar(MetadataField.TAGS, [(WB, ["甲"]), (WBO, ["乙"])])
+        assert choice is not None and choice.status is ScalarStatus.UNCHECKED and choice.order[0] == WB
+
+    def test_actor_consensus(self) -> None:
+        both = consensus_actors([(WB, _unknown("甲", "乙")), (WBO, _unknown("乙", "丙"))])
+        assert [(a.name, keys) for a, keys in both.adopted] == [("乙", (WB, WBO))]
+        none = consensus_actors([(WB, _unknown("甲")), (WBO, _unknown("丙"))])
+        assert none.adopted == [] and none.contradict
+        one = consensus_actors([(WB, _unknown("甲")), (WBO, [MALE])])  # 男优名单不算一个来源
+        assert one.single and [a.name for a, _ in one.adopted] == ["甲"]
+        assert consensus_actors([]).adopted == []
+
+    def test_actor_order_follows_the_first_source_then_later_shared_ones(self) -> None:
+        out = consensus_actors(
+            [(WB, _unknown("甲", "乙", "丙")), (WBO, _unknown("丁", "丙", "乙")), (AVB, _unknown("丁", "丙"))]
+        )
+        assert [a.name for a, _ in out.adopted] == ["乙", "丙", "丁"]
+
+
+class TestEngineCrossVerification:
+    @pytest.mark.asyncio
+    async def test_actors_two_sources_adopt_only_the_shared_names(self) -> None:
+        crawlers = {
+            **_male_only_main(),
+            WB: MockCrawler(_rescue(actors=_unknown("女優乙", "女優丙"))),
+            WBO: MockCrawler(_rescue(actors=_unknown("女優丙", "女優丁"))),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        assert [a.name for a in result.metadata.actors] == ["男優甲", "女優丙"]
+        assert result.actor_sources == {"女優丙": [WB, WBO]}
+        assert result.rescue_fields["actors"] == [WB, WBO]
+        assert not [n for n in result.rescue_notes if n["field"] == "actors"]
+
+    @pytest.mark.asyncio
+    async def test_actors_two_sources_without_any_shared_name_are_not_adopted(self) -> None:
+        crawlers = {
+            **_male_only_main(),
+            WB: MockCrawler(_rescue(actors=_unknown("女優乙"))),
+            WBO: MockCrawler(_rescue(actors=_unknown("女優丁"))),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        assert [a.name for a in result.metadata.actors] == ["男優甲"]
+        assert "actors" not in result.rescue_fields and result.actor_sources == {}
+        (note,) = [n for n in result.rescue_notes if n["field"] == "actors"]
+        assert note["kind"] == "actors_contradict"
+        assert note["values"] == {WB: ["女優乙"], WBO: ["女優丁"]}
+
+    @pytest.mark.asyncio
+    async def test_actors_single_source_is_adopted_with_a_notice(self) -> None:
+        class Missing:
+            async def fetch(self, query, options=None):
+                raise SourceError(FailureReason.NOT_FOUND)
+
+        crawlers = {**_male_only_main(), WB: MockCrawler(_rescue(actors=_unknown("女優乙"))), WBO: Missing()}
+        result = await _run(crawlers, [WB, WBO])
+        assert [a.name for a in result.metadata.actors] == ["男優甲", "女優乙"]
+        (note,) = [n for n in result.rescue_notes if n["field"] == "actors"]
+        assert note["kind"] == "single_source" and note["chosen"] == WB
+        assert [r["status"] for r in result.rescue_report] == ["accepted", "not_found"]
+
+    @pytest.mark.asyncio
+    async def test_actors_empty_list_is_filled_from_the_agreeing_names(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_film(actors=[])),
+            WB: MockCrawler(_rescue(actors=_unknown("女優乙", "女優丙"))),
+            WBO: MockCrawler(_rescue(actors=_unknown("女優丙", "女優乙"))),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        assert [a.name for a in result.metadata.actors] == ["女優乙", "女優丙"]
+        assert result.metadata.field_sources["actors"] == WB
+        assert result.rescue_fields["actors"] == [WB, WBO]
+
+    @pytest.mark.asyncio
+    async def test_scalars_agree_disagree_single(self) -> None:
+        crawlers = {
+            **_male_only_main(),
+            WB: MockCrawler(
+                _rescue(plot="同じあらすじ", series="シリーズ甲", studio="片商甲", thumb_urls=["http://wb/t.jpg"])
+            ),
+            WBO: MockCrawler(_rescue(plot="同じあらすじ", series="全然別のシリーズ乙", publisher="発行乙")),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        meta = result.metadata
+        # 一致: 采用第一个, 两个来源都记下, 没有提示.
+        assert meta.plot == "同じあらすじ" and meta.field_sources["plot"] == WB
+        assert result.rescue_fields["plot"] == [WB, WBO]
+        # 不一致: 取靠前的 (WB), 写一条分歧.
+        assert meta.series == "シリーズ甲" and meta.field_sources["series"] == WB
+        disagreement = next(n for n in result.rescue_notes if n["field"] == "series")
+        assert disagreement["kind"] == "field_disagreement" and disagreement["chosen"] == WB
+        assert disagreement["values"] == {WB: "シリーズ甲", WBO: "全然別のシリーズ乙"}
+        # 单一来源: 采用并提示.
+        assert meta.studio == "片商甲" and meta.publisher == "発行乙"
+        singles = {n["field"]: n["chosen"] for n in result.rescue_notes if n["kind"] == "single_source"}
+        assert singles["studio"] == WB and singles["publisher"] == WBO
+        # 图片类: 靠前第一个有的, 不做表决, 也没有提示.
+        assert meta.thumb_urls == ["http://db/t.jpg"] or meta.thumb_urls == ["http://wb/t.jpg"]
+        assert not [n for n in result.rescue_notes if n["field"] == "thumb_urls"]
+
+    @pytest.mark.asyncio
+    async def test_images_take_the_first_source_that_has_them(self) -> None:
+        crawlers = {
+            **_male_only_main(),
+            WB: MockCrawler(_rescue(poster_urls=[])),
+            WBO: MockCrawler(_rescue(poster_urls=["http://wbo/p.jpg"])),
+            AVB: MockCrawler(_rescue(poster_urls=["http://avb/p.jpg"])),
+        }
+        result = await _run(crawlers, [WB, WBO, AVB])
+        assert result.metadata.poster_urls == ["http://wbo/p.jpg"]
+        assert result.rescue_fields["poster_urls"] == [WBO]
+
+    @pytest.mark.asyncio
+    async def test_dates_within_tolerance_are_consistent(self) -> None:
+        main = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_film(release=None, actors=[ACTRESS])),
+            BUS: MockCrawler(_film(release=None, actors=[ACTRESS])),
+        }
+        crawlers = {
+            **main,
+            WB: MockCrawler(_rescue(release="2018-08-19", plot="あらすじ")),
+            WBO: MockCrawler(_rescue(release="2018-09-30", plot="あらすじ")),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        assert result.metadata.release == "2018-08-19" and result.rescue_fields["release"] == [WB, WBO]
+        assert not [n for n in result.rescue_notes if n["field"] == "release"]
+
+    @pytest.mark.asyncio
+    async def test_a_later_site_is_judged_against_earlier_accepted_rescue_results(self) -> None:
+        # 前两段没有日期可比; 第二个兜底站与第一个 (已通过) 的日期差一年: 丢弃, 理由里有第一个站.
+        main = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_film(release=None, actors=[ACTRESS])),
+            BUS: MockCrawler(_film(release=None, actors=[ACTRESS])),
+        }
+        crawlers = {
+            **main,
+            WB: MockCrawler(_rescue(release="2018-08-19", plot="早いあらすじ")),
+            WBO: MockCrawler(_rescue(release="2013-02-01", plot="遅いあらすじ")),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        record = next(item for item in result.excluded_sources if item["site"] == WBO)
+        assert record["reason"] == "rescue_conflict" and WB in record["conflicts_with"]
+        assert result.metadata.plot == "早いあらすじ" and result.metadata.field_sources["plot"] == WB
+        assert result.rescue_accepted == [WB]
+
+    @pytest.mark.asyncio
+    async def test_report_lists_every_site_with_status_reason_and_fields(self) -> None:
+        class Down:
+            async def fetch(self, query, options=None):
+                raise SourceError(FailureReason.NETWORK, detail="连不上")
+
+        other = _rescue(release="2013-02-01", runtime=90, actors=_unknown("別人"))
+        crawlers = {
+            **_male_only_main(),
+            WB: MockCrawler(_rescue(plot="あらすじ")),
+            WBO: MockCrawler(other),
+            AVB: Down(),
+            "avwiki": MockCrawler(_rescue(plot="あらすじ")),
+        }
+        result = await _run(crawlers, [WB, WBO, AVB, "avwiki"])
+        by_site = {r["site"]: r for r in result.rescue_report}
+        assert by_site[WB]["status"] == "accepted" and "plot" in by_site[WB]["fields"]
+        assert by_site[WBO]["status"] == "discarded" and by_site[WBO]["reason"] == "rescue_conflict"
+        assert by_site[AVB]["status"] == "failed"
+        assert by_site["avwiki"]["status"] == "accepted" and "plot" in by_site["avwiki"]["fields"]
+        assert result.rescue_accepted == [WB, "avwiki"]
+        assert result.rescue_sources == [WB, WBO, AVB, "avwiki"]
+
+    @pytest.mark.asyncio
+    async def test_skipped_sites_are_reported_with_the_reason(self) -> None:
+        full = _film(
+            plot="x", poster_urls=["p"], thumb_urls=["t"], extrafanart=["e"], series="s", tags=["t"]
+        ).model_copy(update={"actors": [FilmActor(name=ACTRESS, gender=ActorGender.FEMALE)]})
+        crawlers = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(full),
+            WB: MockCrawler(_rescue()),
+            AVB: MockCrawler(_rescue()),
+        }
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            crawlers,
+            _priority([DMM, DB]),
+            rescue_sites=[WB, AVB],
+            rescue_fields={WB: {MetadataField.PLOT}, AVB: set()},
+        )
+        by_site = {r["site"]: r for r in result.rescue_report}
+        assert by_site[WB]["status"] == "skipped" and by_site[WB]["reason"] == "nothing_to_fill"
+        assert by_site[AVB]["status"] == "skipped" and by_site[AVB]["reason"] == "no_allowed_fields"
+
+    @pytest.mark.asyncio
+    async def test_timeout_reports_unreached_sites_and_still_adopts_what_arrived(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(engine, "RESCUE_TIMEOUT", 0.3)
+
+        class Slow:
+            async def fetch(self, query, options=None):
+                await asyncio.sleep(30)
+
+        crawlers = {**_male_only_main(), WB: MockCrawler(_rescue(plot="先到的简介")), WBO: Slow(), AVB: Slow()}
+        result = await _run(crawlers, [WB, WBO, AVB])
+        assert result.metadata.plot == "先到的简介"
+        by_site = {r["site"]: r["status"] for r in result.rescue_report}
+        assert by_site[WB] == "accepted" and by_site[WBO] == "timeout" and by_site[AVB] == "timeout"
