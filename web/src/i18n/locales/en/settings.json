@@ -24,9 +24,11 @@
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
     "video_info": "Duration check",
-    "legacy_cleanup": "Legacy file cleanup"
+    "legacy_cleanup": "Legacy file cleanup",
+    "trash": "Trash"
   },
   "sections": {
+    "trash": "Deleting files and folders is no longer permanent: they are first renamed into .amane_trash under the library root (listed as Delete batches in the library's Replaced images trash, restorable) and purged for good only after the retention period or capacity set here; every purge is logged. Other batches in that trash are never purged automatically",
     "legacy_cleanup": "Old NFOs, images, trailers and thumbnail tracks left in the source folders after organizing. Everything is off by default; cleanup only moves files into the source library's recycle folder (restorable in the library's Replaced images trash), and old NFOs are also kept as a copy in the data directory",
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
     "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
@@ -1866,6 +1868,16 @@
       "enabled": {
         "label": "Enabled",
         "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
+      }
+    },
+    "trash": {
+      "retention_days": {
+        "label": "Retention (days)",
+        "description": "How many days deleted items stay in the library trash before being purged for good. 0 disables time-based purging (empty it by hand in the trash)"
+      },
+      "max_gb": {
+        "label": "Capacity limit (GB)",
+        "description": "Per-library cap on deleted items in the trash; above it the oldest batches are purged for good. 0 disables capacity-based purging"
       }
     },
     "legacy_cleanup": {

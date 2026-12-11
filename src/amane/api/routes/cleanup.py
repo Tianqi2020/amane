@@ -28,6 +28,8 @@ from ...library import (
     find_inventory_node,
     inventory_tree,
     list_image_trash,
+    purge_batches,
+    purge_expired,
     restore_from_trash,
     scan_trash,
 )
@@ -42,6 +44,8 @@ from ..models.cleanup import (
     SelectionNoticeResponse,
     SelectionRequest,
     SelectionSummaryResponse,
+    TrashPurgeRequest,
+    TrashPurgeResponse,
     TrashSummaryResponse,
 )
 
@@ -313,3 +317,32 @@ async def restore_image_trash(
         missing=tally[RestoreOutcome.MISSING],
         failed=tally[RestoreOutcome.FAILED],
     )
+
+
+@router.post("/{library_id}/image-trash/purge")
+async def purge_image_trash(
+    library_id: int, req: TrashPurgeRequest, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
+) -> TrashPurgeResponse:
+    """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409."""
+    if not req.batches and not req.expired:
+        raise HTTPException(status_code=422, detail="没有指定要清理的批次")
+    root = await _library_root(repo, library_id)
+    lock = await runtime.library_locks.get(library_id)
+    if lock.locked():
+        raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
+    async with lock:
+        summary = await purge_batches(root, req.batches, reason="手动清理") if req.batches else None
+        if req.expired:
+            settings = config.hot.trash
+            expired = await purge_expired(
+                root, retention_days=settings.retention_days, max_bytes=int(settings.max_gb * 1024**3)
+            )
+            if summary is None:
+                summary = expired
+            else:
+                summary.batches += expired.batches
+                summary.bytes += expired.bytes
+                summary.failed += expired.failed
+    assert summary is not None
+    logger.info("trash purged by request", library_id=library_id, batches=summary.batches, bytes=summary.bytes)
+    return TrashPurgeResponse(batches=summary.batches, bytes=summary.bytes, failed=summary.failed)

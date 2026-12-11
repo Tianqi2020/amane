@@ -1,10 +1,14 @@
-"""媒体库路径上的写盘原语. 测试模式关闭时直通原操作; 开启时先记账再动磁盘, 且从不真删文件.
+"""媒体库路径上的写盘原语. 测试模式关闭时直通原操作 (删除除外, 见下); 开启时先记账再动磁盘, 且从不真删文件.
 
 所有作用于媒体库路径的写盘 (整理、写 NFO / 图片 / 链接、删除、回收站) 都经这里, 以便撤回:
 
 - ``move`` 记 (原路径, 新路径).
 - ``create`` 只在目标原本不存在时使用, 记指纹; 撤回只删指纹一致的产物.
-- ``remove`` / ``remove_tree`` 不删, 挪进存放处 (``.amane_undo``) 并记下位置.
+- ``remove`` / ``remove_tree`` 不删, 挪进存放处 (``.amane_undo``) 并记下位置. 测试模式关闭时同样不永久删除:
+  同卷改名挪进库内回收目录 (``.amane_trash/{批次}/{相对库根的路径}``, 见 ``recycle.py``), 之后可经回收站还原;
+  挪不动 (跨卷、权限、路径过长) 抛 ``OSError`` 由调用方记失败, 不退回永久删除. 没有库根的目标 (链接树里由
+  amane 生成的链接与 strm 指针, 没有数据) 才直接删除.
+- ``purge`` 是唯一的永久删除: 只用于清理回收目录里已经挪进来的内容, 写清理记录; 测试模式开启时仍挪进存放处.
 - ``mkdir`` 逐级记下本次新建的目录; ``rmdir`` 记下被剪掉的目录.
 
 存放处: 目标在 ``library_root`` 内 → ``{库根}/.amane_undo/{seq}-{随机后缀}/{相对库根的路径}``;
@@ -21,13 +25,24 @@ import shutil
 import sys
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
 
 from ..utils.path import link_target
 from .journal import JournalOp, fingerprint_of, get_journal
-from .rules import PART_SUFFIX, UNDO_DIRNAME
+from .recycle import (
+    PurgeRecord,
+    RecycleBatch,
+    append_purge_record,
+    default_batch,
+    in_store,
+    recycle,
+    store_refusal,
+    tree_size,
+)
+from .rules import PART_SUFFIX, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
 
@@ -318,24 +333,29 @@ def _discard_partial(path: Path) -> None:
         pass
 
 
-def remove(path: Path, *, library_root: Path | None = None, missing_ok: bool = False) -> None:
-    """删除文件或符号链接. 开启记账时挪进存放处."""
-    _remove(path, library_root=library_root, missing_ok=missing_ok, tree=False)
+def remove(
+    path: Path, *, library_root: Path | None = None, missing_ok: bool = False, batch: RecycleBatch | None = None
+) -> None:
+    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进库内回收目录 (``batch`` 缺省取零散删除共用的批次)."""
+    _remove(path, library_root=library_root, missing_ok=missing_ok, tree=False, batch=batch)
 
 
-def remove_tree(path: Path, *, library_root: Path | None = None) -> None:
-    """删除整个目录 (调用方已完成边界检查). 开启记账时整个目录一次改名进存放处."""
-    _remove(path, library_root=library_root, missing_ok=False, tree=True)
+def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> None:
+    """删除整个目录 (调用方已完成边界检查). 开启记账时整个目录一次改名进存放处, 关闭时一次改名进库内回收目录."""
+    _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
 
 
-def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool) -> Path | None:
+def _remove(
+    path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool, batch: RecycleBatch | None = None
+) -> Path | None:
     """返回开启记账时原件被挪到的存放位置 (其余情形 None)."""
+    if library_root is not None:
+        refusal = store_refusal(path, library_root)
+        if refusal is not None:
+            raise PermissionError(f"拒绝删除 {path}: {refusal}")
     journal = get_journal()
     if not journal.active:
-        if tree:
-            shutil.rmtree(path)
-        else:
-            path.unlink(missing_ok=missing_ok)
+        _remove_untracked(path, library_root=library_root, missing_ok=missing_ok, tree=tree, batch=batch)
         return None
     if not os.path.lexists(path):
         if missing_ok:
@@ -367,6 +387,94 @@ def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bo
         raise
     journal.done(seq)
     return stored
+
+
+def _remove_untracked(
+    path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool, batch: RecycleBatch | None
+) -> None:
+    """测试模式关闭时的删除: 回收目录与存放处之内的是清理 (永久, 记录); 库内其余一律挪进回收目录; 无库根直接删."""
+    if not os.path.lexists(path):
+        if missing_ok:
+            return
+        raise FileNotFoundError(path)
+    if library_root is None:
+        if tree:
+            raise ValueError("整目录删除必须给出库根")
+        path.unlink()
+        return
+    if in_store(path, library_root):
+        _purge_untracked(path, reason="direct", remover=None, record=False)
+        return
+    recycle(path, library_root=library_root, batch=batch if batch is not None else default_batch(library_root))
+
+
+def purge(
+    path: Path,
+    *,
+    library_root: Path,
+    reason: str,
+    remover: Callable[[Path], None] | None = None,
+    record: bool = True,
+) -> None:
+    """永久删除回收目录里的 ``path`` (文件、目录或链接). 清理回收目录的唯一入口.
+
+    ``record`` 为真时往回收目录根追加一条清理记录 (无人值守的自动清理与接口清理用); 用户在回收站面板里手动清空时
+    不写文件, 只记日志 (否则「清空」之后目录里又多出一个记录文件).
+
+    测试模式开启时不真删, 挪进存放处 (与其余删除一致). ``remover`` 缺省为递归删除 (不跟随链接);
+    调用方需要逐文件统计时自带实现. ``path`` 不在回收目录或存放处之内一律拒绝 (``ValueError``).
+    """
+    if not in_store(path, library_root):
+        raise ValueError(f"只能清理回收目录或存放处内的内容: {path}")
+    refusal = store_refusal(path, library_root)
+    if refusal is not None:
+        raise ValueError(f"拒绝清理 {path}: {refusal}")
+    journal = get_journal()
+    if journal.active:
+        _remove(path, library_root=library_root, missing_ok=False, tree=path.is_dir() and not path.is_symlink())
+        return
+    if not os.path.lexists(path):
+        raise FileNotFoundError(path)
+    _purge_untracked(path, reason=reason, remover=remover, record=record)
+
+
+def _purge_untracked(path: Path, *, reason: str, remover: Callable[[Path], None] | None, record: bool) -> None:
+    size = tree_size(path)
+    (remover if remover is not None else rmtree_nofollow)(path)
+    trash_dir = _store_root(path)
+    shown = _relative_to_store(path, trash_dir)
+    logger.info("trash purged", path=str(path), size=size, reason=reason)
+    if record and trash_dir is not None and trash_dir.name == TRASH_DIRNAME and trash_dir != path:
+        append_purge_record(trash_dir, PurgeRecord(path=shown, size=size, time=datetime.now(UTC), reason=reason))
+
+
+def _store_root(path: Path) -> Path | None:
+    """``path`` 所在的最外层保留目录 (回收目录或存放处)."""
+    for index, part in enumerate(path.parts):
+        if part in (TRASH_DIRNAME, UNDO_DIRNAME):
+            return Path(*path.parts[: index + 1])
+    return None
+
+
+def _relative_to_store(path: Path, root: Path | None) -> str:
+    if root is None:
+        return str(path)
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def rmtree_nofollow(path: Path) -> None:
+    """删除文件、链接或目录树; 链接只删链接自身 (``shutil.rmtree`` 不跟随符号链接与 junction)."""
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_junction():
+        path.rmdir()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
 
 
 def preserve_existing(path: Path, *, library_root: Path | None = None) -> bool:
