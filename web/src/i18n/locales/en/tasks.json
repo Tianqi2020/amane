@@ -442,6 +442,7 @@
         "timeout": "translation service timed out",
         "http_error": "translation service returned error {{status}}",
         "invalid_output": "no usable translation returned",
+        "names_altered": "translation altered names or proper nouns",
         "other": "translation error"
       },
       "times_one": ", {{count}} time",
