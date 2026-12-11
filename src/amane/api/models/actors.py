@@ -49,8 +49,15 @@ class ActorOverviewTranslationResponse(BaseModel):
     target_lang: Language | None = None
     model: str | None = Field(default=None, description="翻译用的模型; 简繁转换为空")
     prompt_digest: str | None = Field(default=None, description="翻译提示词摘要; 提示词变了摘要就变")
-    translated_at: datetime | None = Field(default=None, description="最近一次翻译尝试的时间 (成功或失败, UTC)")
-    error_kind: str | None = Field(default=None, description="失败原因, 仅 failed")
+    translated_at: datetime | None = Field(
+        default=None,
+        description="最近一次翻译尝试的时间 (成功或失败, UTC); 强制重译被校验挡下时不变, 仍是现有译文的生成时间",
+    )
+    error_kind: str | None = Field(
+        default=None,
+        description="失败原因. status 为 failed 时是这次翻译失败的原因; status 为 ok 时有值表示最近一次强制重译未通过"
+        " (如 names_altered), 仍显示旧译文",
+    )
     error_status_code: int | None = None
     attempts: int = 0
 
