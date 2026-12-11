@@ -2640,6 +2640,10 @@ export type ExcludedSource = {
      * Reason
      */
     reason?: string | null;
+    /**
+     * Basis
+     */
+    basis?: string | null;
 };
 
 /**
@@ -3848,6 +3852,42 @@ export type GenreCanonicalizeResult = {
      * Split
      */
     split?: number;
+    /**
+     * Hit Table
+     */
+    hit_table?: number | null;
+    /**
+     * Hit Seed
+     */
+    hit_seed?: number | null;
+    /**
+     * Hit Manual
+     */
+    hit_manual?: number | null;
+    /**
+     * Hit Llm
+     */
+    hit_llm?: number | null;
+    /**
+     * Hit Learned
+     */
+    hit_learned?: number | null;
+    /**
+     * New Llm
+     */
+    new_llm?: number | null;
+    /**
+     * Pending
+     */
+    pending?: number | null;
+    /**
+     * Plain
+     */
+    plain?: number | null;
+    /**
+     * Miss Rate
+     */
+    miss_rate?: number | null;
 };
 
 /**
@@ -4127,7 +4167,7 @@ export type HotSettings = {
 /**
  * IdentityAction
  */
-export type IdentityAction = 'same';
+export type IdentityAction = 'same' | 'nfo' | 'online' | 'undo';
 
 /**
  * IdentityDifference
@@ -4153,7 +4193,7 @@ export type IdentityDifference = {
 /**
  * IdentityResolution
  */
-export type IdentityResolution = 'confirmed' | 'recheck_passed';
+export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
 
 /**
  * IdentityResolveRequest
@@ -4583,6 +4623,53 @@ export type LastAction = {
      * Message
      */
     message: string;
+};
+
+/**
+ * LearnedGenreItem
+ *
+ * 从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读.
+ */
+export type LearnedGenreItem = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Name
+     */
+    name: string;
+    kind: GenreKind;
+    /**
+     * Source
+     *
+     * 来源站点, 目前只有 javlibrary
+     */
+    source: string;
+    /**
+     * First Number
+     *
+     * 首次见到它的影片番号
+     */
+    first_number: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * LearnedGenreListResponse
+ */
+export type LearnedGenreListResponse = {
+    /**
+     * Items
+     */
+    items: Array<LearnedGenreItem>;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -9422,6 +9509,11 @@ export type ScrapeResult = {
      */
     disputed_sources?: Array<ExcludedSource>;
     /**
+     * Held Sources
+     */
+    held_sources?: Array<ExcludedSource>;
+    witness?: WitnessOutcome | null;
+    /**
      * Field Disagreements
      */
     field_disagreements?: Array<FieldDisagreement>;
@@ -12950,6 +13042,40 @@ export type WatermarkCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom
  * 整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.
  */
 export type WatermarkKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | 'definition';
+
+/**
+ * WitnessOutcome
+ *
+ * 用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``).
+ */
+export type WitnessOutcome = {
+    /**
+     * Decision
+     */
+    decision: 'none' | 'discredited' | 'user' | 'file' | 'vote' | 'held';
+    /**
+     * Strength
+     */
+    strength: 'user' | 'file' | 'nfo';
+    /**
+     * Supporting
+     */
+    supporting?: Array<string>;
+    /**
+     * Opposing
+     */
+    opposing?: Array<string>;
+    /**
+     * Note
+     */
+    note?: string;
+    /**
+     * Filled
+     */
+    filled?: {
+        [key: string]: string;
+    };
+};
 
 /**
  * WorkerConfig
@@ -17035,6 +17161,22 @@ export type SetGenreNameResponses = {
 };
 
 export type SetGenreNameResponse = SetGenreNameResponses[keyof SetGenreNameResponses];
+
+export type ListLearnedGenresData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres/learned';
+};
+
+export type ListLearnedGenresResponses = {
+    /**
+     * Successful Response
+     */
+    200: LearnedGenreListResponse;
+};
+
+export type ListLearnedGenresResponse = ListLearnedGenresResponses[keyof ListLearnedGenresResponses];
 
 export type ListGenreReviewsData = {
     body?: never;
