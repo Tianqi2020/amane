@@ -616,6 +616,139 @@
         }
       }
     },
+    "/api/libraries/{library_id}/legacy-cleanup/preview": {
+      "post": {
+        "tags": [
+          "legacy-cleanup"
+        ],
+        "summary": "Create Legacy Cleanup Preview",
+        "description": "生成一份清除预览 (只读磁盘, 存在进程内存里). 「清除旧文件」设置关闭时 409.",
+        "operationId": "create_legacy_cleanup_preview",
+        "parameters": [
+          {
+            "name": "library_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Library Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCleanupPreviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/libraries/{library_id}/legacy-cleanup/preview/{preview_id}/films": {
+      "get": {
+        "tags": [
+          "legacy-cleanup"
+        ],
+        "summary": "List Legacy Cleanup Films",
+        "operationId": "list_legacy_cleanup_films",
+        "parameters": [
+          {
+            "name": "library_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Library Id"
+            }
+          },
+          {
+            "name": "preview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Preview Id"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "cleanable",
+                "reported"
+              ],
+              "type": "string",
+              "description": "可清除的影片 / 只报告不清除的影片",
+              "default": "cleanable",
+              "title": "Section"
+            },
+            "description": "可清除的影片 / 只报告不清除的影片"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 5000,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCleanupFilmsPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/data-usage": {
       "get": {
         "tags": [
@@ -2523,6 +2656,102 @@
         }
       }
     },
+    "/api/metadata/{metadata_id}/costars": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "List Costars",
+        "description": "名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回.",
+        "operationId": "list_costars",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataCostarsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/metadata/{metadata_id}/costars/revoke": {
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Revoke Costar",
+        "description": "撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉.",
+        "operationId": "revoke_costar",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataCostarRevokeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataCostarsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/metadata/{metadata_id}/discard/archives": {
       "get": {
         "tags": [
@@ -2559,6 +2788,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/metadata/discard/movie-nfo/backfill": {
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Backfill Discard Movie Nfo",
+        "description": "给已弃置的影片一次性补写 ``movie.nfo``; 提交 ``DISCARD_MOVIE_NFO`` (只经此端点入队, 只能由用户触发).\n\n之前弃置的片没有这份副本, Emby 里只剩番号和海报. 任务对弃置记录里仍处于弃置状态的影片逐个文件夹处理: 文件夹里\n只剩这一部片才写; 已有别人写的 ``movie.nfo`` 不覆盖; 库里有整理 / 删除 / 弃置任务持锁的文件夹跳过. 不联网、\n不改数据库, 有进度、可取消; 结果 (补了几部、跳过几部及原因、Emby 自建 NFO 的提示) 留在任务记录里. 已有同类任务\n在排队或运行时 409.",
+        "operationId": "backfill_discard_movie_nfo",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataDiscardTaskResponse"
                 }
               }
             }
@@ -3271,7 +3522,7 @@
           "duplicate-reviews"
         ],
         "summary": "Resolve Duplicate Review",
-        "description": "人工决定被拦下的文件与库里已有文件的去留.\n\n``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入\n它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;\n视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,\n其父目录因此变空则一并删除.\n入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.\n\n处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为\n``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.",
+        "description": "人工决定被拦下的文件与库里已有文件的去留.\n\n``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入\n它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理; ``different_films`` 认定两个文件是同号的两部片:\n被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边旧 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;\n视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,\n其父目录因此变空则一并删除.\n入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.\n\n处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为\n``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.",
         "operationId": "resolve_duplicate_review",
         "parameters": [
           {
@@ -3306,7 +3557,7 @@
             }
           },
           "409": {
-            "description": "待确认项已过期, 或已无重复",
+            "description": "待确认项已过期, 已无重复, 或需要指定年份",
             "content": {
               "application/json": {
                 "schema": {
@@ -3595,6 +3846,207 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FacetDedupActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars": {
+      "get": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "List Costar Records",
+        "operationId": "list_costar_records",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CostarStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/{record_id}/adopt": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Adopt Costar Record",
+        "description": "采纳: 记为已补入, 下次重刮这部时只要有来源列了他就补进名单 (不再要求两个独立来源); 本接口不改名单, 要立即生效请重刮.",
+        "operationId": "adopt_costar_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/{record_id}/revoke": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Revoke Costar Record",
+        "description": "驳回 / 撤回: 之后的重刮不再补这个人, 也不再列为待审; 已写进名单的人重刮一次才去掉.",
+        "operationId": "revoke_costar_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/{record_id}/unrevoke": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Unrevoke Costar Record",
+        "description": "撤销撤回: 删掉这条撤回记录, 下次重刮按规则重新判定. 不是撤回状态的记录 409.",
+        "operationId": "unrevoke_costar_record",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarDecisionResponse"
                 }
               }
             }
@@ -5275,6 +5727,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/actors/{actor_id}/identity": {
+      "get": {
+        "tags": [
+          "actors"
+        ],
+        "summary": "Get Actor Identity",
+        "description": "演员各站点结果的身份核对判定与依据、多来源取值无法定论的待审行 (只读).",
+        "operationId": "get_actor_identity",
+        "parameters": [
+          {
+            "name": "actor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorIdentityResponse"
                 }
               }
             }
@@ -7182,6 +7677,244 @@
         }
       }
     },
+    "/api/llm/service": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Get Llm Service Status",
+        "description": "是否在运行、版本、占端口的进程、已加载模型与显存、最近一次启停结果. 不做任何改动.",
+        "operationId": "get_llm_service_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/impact": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Get Llm Service Impact",
+        "description": "中止 / 重启前的确认依据: 排队与运行中、会调 LLM 的任务数.",
+        "operationId": "get_llm_service_impact",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceImpact"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/log": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Get Llm Service Log",
+        "description": "日志文件末尾; 启停管理没启用时 403 (不借这个接口读任意文件).",
+        "operationId": "get_llm_service_log",
+        "parameters": [
+          {
+            "name": "lines",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "description": "返回末尾多少行",
+              "default": 200,
+              "title": "Lines"
+            },
+            "description": "返回末尾多少行"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogTail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/start": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Start Llm Service",
+        "description": "已在运行就直接返回 ``already_running``, 不起第二个. 启动失败 (超时、进程退出) 返回 ``ok=false`` 与日志末尾.",
+        "operationId": "start_llm_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ServiceActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/stop": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Stop Llm Service",
+        "description": "核对监听端口的进程确实是配置的可执行文件才动手 (否则 409); 先温和结束, 超时再强制, 连同子进程.",
+        "operationId": "stop_llm_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ServiceActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/restart": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Restart Llm Service",
+        "operationId": "restart_llm_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ServiceActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sr/pending": {
       "get": {
         "tags": [
@@ -7935,6 +8668,9 @@
                     "$ref": "#/components/schemas/DeleteSubmission"
                   },
                   {
+                    "$ref": "#/components/schemas/LegacyCleanupSubmission"
+                  },
+                  {
                     "$ref": "#/components/schemas/ScrapeSubmission"
                   },
                   {
@@ -7996,6 +8732,7 @@
                     "organize": "#/components/schemas/OrganizeSubmission",
                     "scan_invalid": "#/components/schemas/ScanInvalidSubmission",
                     "delete": "#/components/schemas/DeleteSubmission",
+                    "legacy_cleanup": "#/components/schemas/LegacyCleanupSubmission",
                     "scrape": "#/components/schemas/ScrapeSubmission",
                     "cleanup": "#/components/schemas/CleanupSubmission",
                     "upscale": "#/components/schemas/UpscaleSubmission",
@@ -10117,6 +10854,41 @@
   },
   "components": {
     "schemas": {
+      "ActionResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "already_running": {
+            "type": "boolean",
+            "title": "Already Running",
+            "default": false
+          },
+          "log_tail": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Log Tail",
+            "description": "失败时日志末尾几行"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ServiceStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "message",
+          "status"
+        ],
+        "title": "ActionResult"
+      },
       "ActorBatchAction": {
         "type": "string",
         "enum": [
@@ -10203,6 +10975,66 @@
         "title": "ActorField",
         "description": "演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形."
       },
+      "ActorFieldReviewResponse": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "candidates": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Candidates"
+          },
+          "kept_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept Value"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "kind",
+          "status",
+          "candidates",
+          "reason",
+          "updated_at"
+        ],
+        "title": "ActorFieldReviewResponse",
+        "description": "多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做)."
+      },
       "ActorGender": {
         "type": "string",
         "enum": [
@@ -10257,6 +11089,92 @@
           "missing"
         ],
         "title": "ActorGenderBatchResponse"
+      },
+      "ActorIdentityRecordResponse": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "evidence": {
+            "type": "string",
+            "title": "Evidence"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "common_films": {
+            "type": "integer",
+            "title": "Common Films"
+          },
+          "listed_films": {
+            "type": "integer",
+            "title": "Listed Films"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Detail"
+          },
+          "snapshot_fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Fetched At"
+          },
+          "assessed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Assessed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "evidence",
+          "status",
+          "common_films",
+          "listed_films",
+          "reason",
+          "detail",
+          "assessed_at"
+        ],
+        "title": "ActorIdentityRecordResponse",
+        "description": "一个站点结果的身份核对判定与依据 (只读)."
+      },
+      "ActorIdentityResponse": {
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ActorIdentityRecordResponse"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/ActorFieldReviewResponse"
+            },
+            "type": "array",
+            "title": "Reviews"
+          }
+        },
+        "type": "object",
+        "required": [
+          "records",
+          "reviews"
+        ],
+        "title": "ActorIdentityResponse"
       },
       "ActorListResponse": {
         "properties": {
@@ -10544,7 +11462,7 @@
               }
             ],
             "title": "Translated At",
-            "description": "最近一次翻译尝试的时间 (成功或失败, UTC)"
+            "description": "最近一次翻译尝试的时间 (成功或失败, UTC); 强制重译被校验挡下时不变, 仍是现有译文的生成时间"
           },
           "error_kind": {
             "anyOf": [
@@ -10556,7 +11474,7 @@
               }
             ],
             "title": "Error Kind",
-            "description": "失败原因, 仅 failed"
+            "description": "失败原因. status 为 failed 时是这次翻译失败的原因; status 为 ok 时有值表示最近一次强制重译未通过 (如 names_altered), 仍显示旧译文"
           },
           "error_status_code": {
             "anyOf": [
@@ -10962,6 +11880,20 @@
             "type": "array",
             "title": "Failed Sites"
           },
+          "stale_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Sites"
+          },
+          "stale_fallback_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Fallback Sites"
+          },
           "image_count": {
             "type": "integer",
             "title": "Image Count"
@@ -11063,7 +11995,8 @@
             "type": "string",
             "title": "Gfriends Repo",
             "description": "gFriends GitHub 仓库 URL",
-            "default": "https://github.com/gfriends/gfriends"
+            "default": "https://github.com/gfriends/gfriends",
+            "x-secret": "url"
           }
         },
         "additionalProperties": false,
@@ -11349,12 +12282,15 @@
                 "type": "null"
               }
             ],
-            "title": "Api Key"
+            "title": "Api Key",
+            "x-secret": true,
+            "x-secret-bound-to": "base_url"
           },
           "base_url": {
             "type": "string",
             "title": "Base Url",
-            "default": "https://api.openai.com/v1"
+            "default": "https://api.openai.com/v1",
+            "x-secret": "url"
           },
           "model": {
             "type": "string",
@@ -11884,7 +12820,9 @@
             "type": "string",
             "pattern": "^https?://.+",
             "title": "Solver Url",
-            "default": "http://127.0.0.1:8191"
+            "default": "http://127.0.0.1:8191",
+            "x-rebind-confirm": true,
+            "x-secret": "url"
           },
           "solver_concurrency": {
             "type": "integer",
@@ -11901,7 +12839,8 @@
           "solver_reuse_proxy": {
             "type": "string",
             "title": "Solver Reuse Proxy",
-            "default": ""
+            "default": "",
+            "x-secret": "url"
           }
         },
         "additionalProperties": false,
@@ -12643,6 +13582,228 @@
         ],
         "title": "CookieTestResponse"
       },
+      "CostarDecisionResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "adopted",
+              "revoked",
+              "removed"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "CostarDecisionResponse"
+      },
+      "CostarEntry": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "adopted",
+              "source_gone",
+              "pending"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "single_source",
+                  "identity_ambiguous",
+                  "identity_suspect",
+                  "identity_confirmed",
+                  "approved"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "written": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Written"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "CostarEntry",
+        "description": "名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."
+      },
+      "CostarItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "adopted",
+              "source_gone",
+              "pending",
+              "revoked"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "single_source",
+                  "identity_ambiguous",
+                  "identity_suspect",
+                  "identity_confirmed",
+                  "approved"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources",
+            "default": []
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Groups",
+            "default": []
+          },
+          "written": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Written",
+            "default": {}
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metadata_id",
+          "name",
+          "status",
+          "updated_at"
+        ],
+        "title": "CostarItem",
+        "description": "名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``)."
+      },
+      "CostarListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CostarItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "CostarListResponse"
+      },
+      "CostarStatus": {
+        "type": "string",
+        "enum": [
+          "adopted",
+          "source_gone",
+          "pending",
+          "revoked"
+        ],
+        "title": "CostarStatus"
+      },
       "CropAvatarRequest": {
         "properties": {
           "left": {
@@ -13267,16 +14428,19 @@
             "type": "string",
             "title": "Password",
             "description": "rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包.",
-            "default": ""
+            "default": "",
+            "x-secret": true
           },
           "previous_passwords": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "x-secret": true
             },
             "type": "array",
             "title": "Previous Passwords",
             "description": "改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
-            "x-hidden": true
+            "x-hidden": true,
+            "x-server-managed": true
           },
           "recovery_percent": {
             "type": "integer",
@@ -13299,6 +14463,111 @@
         "type": "object",
         "title": "DiscardConfig",
         "description": "弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走."
+      },
+      "DiscardMovieNfoItem": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "default": ""
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/MirrorOutcome"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "description": "提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "outcome"
+        ],
+        "title": "DiscardMovieNfoItem"
+      },
+      "DiscardMovieNfoResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "discard_movie_nfo",
+            "title": "Type",
+            "default": "discard_movie_nfo"
+          },
+          "written": {
+            "type": "integer",
+            "title": "Written",
+            "default": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "title": "Unchanged",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "skipped_busy": {
+            "type": "integer",
+            "title": "Skipped Busy",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "emby_nfo_folders": {
+            "type": "integer",
+            "title": "Emby Nfo Folders",
+            "default": 0
+          },
+          "foreign_folders": {
+            "type": "integer",
+            "title": "Foreign Folders",
+            "default": 0
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DiscardMovieNfoItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "DiscardMovieNfoResult"
       },
       "DiscardRecord": {
         "properties": {
@@ -13365,6 +14634,19 @@
             "type": "string",
             "title": "Nfo",
             "default": "no_nfo"
+          },
+          "movie_nfo": {
+            "type": "string",
+            "title": "Movie Nfo",
+            "default": "not_found"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "description": "需要用户注意的提示, 如 movie.nfo 没删掉的原因"
           }
         },
         "type": "object",
@@ -13407,6 +14689,19 @@
             "type": "string",
             "title": "Nfo",
             "default": "no_nfo"
+          },
+          "movie_nfo": {
+            "type": "string",
+            "title": "Movie Nfo",
+            "default": "no_nfo"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "description": "需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因"
           },
           "leftovers": {
             "items": {
@@ -13519,7 +14814,8 @@
         "enum": [
           "replace",
           "keep_old",
-          "keep_both"
+          "keep_both",
+          "different_films"
         ],
         "title": "DuplicateAction"
       },
@@ -13685,7 +14981,8 @@
           "replace",
           "keep_old",
           "keep_both",
-          "source_changed"
+          "source_changed",
+          "different_films"
         ],
         "title": "DuplicateResolution"
       },
@@ -13693,6 +14990,19 @@
         "properties": {
           "action": {
             "$ref": "#/components/schemas/DuplicateAction"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1900.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
           }
         },
         "type": "object",
@@ -13712,6 +15022,14 @@
             },
             "type": "array",
             "title": "Organize Task Ids"
+          },
+          "scrape_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Scrape Task Ids",
+            "default": []
           }
         },
         "type": "object",
@@ -13936,6 +15254,17 @@
             "type": "boolean",
             "title": "Needs Review",
             "default": false
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "type": "object",
@@ -15803,6 +17132,7 @@
           "outside_root",
           "work_dir_is_root",
           "work_dir_multiple",
+          "work_dir_shared",
           "template_error"
         ],
         "title": "FootprintNoticeKind",
@@ -16271,9 +17601,6 @@
                   "javbus"
                 ],
                 "censored": [
-                  "dmm",
-                  "javdb",
-                  "javbus",
                   "official",
                   "faleno",
                   "dahlia",
@@ -16282,7 +17609,15 @@
                   "nagae",
                   "waap",
                   "mousouzoku",
-                  "aurora"
+                  "aurora",
+                  "giga",
+                  "prestige",
+                  "dmm",
+                  "mgstage",
+                  "r18dev",
+                  "javlibrary",
+                  "javbus",
+                  "javdb"
                 ],
                 "chinese": [
                   "iqqtv",
@@ -16291,9 +17626,9 @@
                   "freejavbt"
                 ],
                 "fc2": [
-                  "javdb",
-                  "fc2ppvdb",
                   "fc2",
+                  "fc2ppvdb",
+                  "javdb",
                   "freejavbt",
                   "airav"
                 ],
@@ -16303,10 +17638,6 @@
                   "javdb"
                 ],
                 "uncensored": [
-                  "javdb",
-                  "javbus",
-                  "avsox",
-                  "freejavbt",
                   "1pondo",
                   "caribbeancom",
                   "10musume",
@@ -16315,7 +17646,11 @@
                   "h4610",
                   "c0930",
                   "h0930",
-                  "heyzo"
+                  "heyzo",
+                  "javdb",
+                  "javbus",
+                  "avsox",
+                  "freejavbt"
                 ],
                 "western": [
                   "theporndb",
@@ -16323,6 +17658,44 @@
                   "freejavbt"
                 ]
               },
+              "preferred_sites": {
+                "amateur": [],
+                "censored": [
+                  "dmm"
+                ],
+                "chinese": [],
+                "fc2": [],
+                "hentai": [],
+                "uncensored": [],
+                "western": []
+              },
+              "preferred_fields": [
+                "title",
+                "plot",
+                "tags",
+                "series",
+                "directors",
+                "studio",
+                "publisher",
+                "runtime"
+              ],
+              "rescue_routes": {
+                "amateur": [],
+                "censored": [
+                  "wayback_dmm",
+                  "wayback_official",
+                  "avwiki",
+                  "sougouwiki_film",
+                  "minnano_film",
+                  "avbase"
+                ],
+                "chinese": [],
+                "fc2": [],
+                "hentai": [],
+                "uncensored": [],
+                "western": []
+              },
+              "costar_supplement": true,
               "field_priority": {},
               "field_blacklist": {},
               "field_language": {
@@ -16437,6 +17810,23 @@
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
+                },
+                "avwiki": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.2,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
                 },
                 "c0930": {
                   "browser_backend": [],
@@ -16880,6 +18270,23 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "minnano_film": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.16666666666666666,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "mousouzoku": {
                   "browser_backend": [],
                   "cookie": {},
@@ -17016,6 +18423,23 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "sougouwiki_film": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.2,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
+                },
                 "theporndb": {
                   "browser_backend": [],
                   "cookie": {},
@@ -17049,6 +18473,40 @@
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
+                },
+                "wayback_dmm": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.25,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
+                },
+                "wayback_official": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.25,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
                 },
                 "wikipedia": {
                   "browser_backend": [],
@@ -17166,6 +18624,16 @@
               "model": "claude-opus-5-5",
               "rate_limit": 2.0,
               "min_confidence": 0.8,
+              "order_fields": [
+                "title",
+                "plot",
+                "tags",
+                "series",
+                "directors",
+                "studio",
+                "publisher",
+                "runtime"
+              ],
               "cli_max_concurrency": 5,
               "cli_timeout": 180.0
             }
@@ -17309,7 +18777,17 @@
               "model": "",
               "rate_limit": 2.0,
               "max_concurrency": 2,
-              "timeout": 60.0
+              "timeout": 60.0,
+              "local_service": {
+                "args": [
+                  "serve"
+                ],
+                "command": "",
+                "enabled": false,
+                "env": {},
+                "log_file": "",
+                "start_timeout": 60.0
+              }
             }
           },
           "r18": {
@@ -17367,6 +18845,9 @@
           },
           "discard": {
             "$ref": "#/components/schemas/DiscardConfig"
+          },
+          "legacy_cleanup": {
+            "$ref": "#/components/schemas/LegacyCleanupConfig"
           },
           "plugins": {
             "additionalProperties": {
@@ -18116,7 +19597,9 @@
                 "type": "null"
               }
             ],
-            "title": "Api Key"
+            "title": "Api Key",
+            "x-secret": true,
+            "x-secret-bound-to": "base_url"
           },
           "api_type": {
             "$ref": "#/components/schemas/ApiType",
@@ -18125,7 +19608,8 @@
           "base_url": {
             "type": "string",
             "title": "Base Url",
-            "default": "https://api.openai.com/v1"
+            "default": "https://api.openai.com/v1",
+            "x-secret": "url"
           },
           "model": {
             "type": "string",
@@ -18152,6 +19636,9 @@
             "exclusiveMinimum": 0.0,
             "title": "Timeout",
             "default": 60.0
+          },
+          "local_service": {
+            "$ref": "#/components/schemas/LocalServiceConfig"
           }
         },
         "additionalProperties": false,
@@ -18168,6 +19655,452 @@
           "en"
         ],
         "title": "Language"
+      },
+      "LastAction": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ServiceAction"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "at",
+          "ok",
+          "message"
+        ],
+        "title": "LastAction"
+      },
+      "LegacyCleanupConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 清除只把文件挪进源库的回收目录, 可以还原",
+            "default": false
+          },
+          "after_organize": {
+            "type": "boolean",
+            "title": "After Organize",
+            "description": "整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理",
+            "default": false
+          },
+          "remove_empty_dirs": {
+            "type": "boolean",
+            "title": "Remove Empty Dirs",
+            "description": "清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LegacyCleanupConfig",
+        "description": "清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).\n\n默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录\n(可还原), 旧 NFO 另在数据目录留一份底."
+      },
+      "LegacyCleanupFileResponse": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LegacyKind"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "name",
+          "kind",
+          "size"
+        ],
+        "title": "LegacyCleanupFileResponse"
+      },
+      "LegacyCleanupFilmResponse": {
+        "properties": {
+          "media_file_id": {
+            "type": "integer",
+            "title": "Media File Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "source_dir": {
+            "type": "string",
+            "title": "Source Dir"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LegacyCleanupFileResponse"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "skips": {
+            "items": {
+              "$ref": "#/components/schemas/LegacyCleanupSkipResponse"
+            },
+            "type": "array",
+            "title": "Skips"
+          },
+          "total_size": {
+            "type": "integer",
+            "title": "Total Size"
+          },
+          "film_skip": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LegacySkipReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "film_skip_detail": {
+            "type": "string",
+            "title": "Film Skip Detail",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "media_file_id",
+          "source_dir",
+          "files",
+          "skips",
+          "total_size"
+        ],
+        "title": "LegacyCleanupFilmResponse"
+      },
+      "LegacyCleanupFilmsPage": {
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "cleanable",
+              "reported"
+            ],
+            "title": "Section"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LegacyCleanupFilmResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "section",
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "title": "LegacyCleanupFilmsPage"
+      },
+      "LegacyCleanupPreviewResponse": {
+        "properties": {
+          "preview_id": {
+            "type": "string",
+            "title": "Preview Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films"
+          },
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          },
+          "total_size": {
+            "type": "integer",
+            "title": "Total Size"
+          },
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/LegacyKind"
+            },
+            "type": "object",
+            "title": "By Kind"
+          },
+          "reported_films": {
+            "type": "integer",
+            "title": "Reported Films",
+            "default": 0
+          },
+          "skipped_files": {
+            "type": "integer",
+            "title": "Skipped Files",
+            "default": 0
+          },
+          "skip_reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/LegacySkipReason"
+            },
+            "type": "object",
+            "title": "Skip Reasons"
+          },
+          "already_clean": {
+            "type": "integer",
+            "title": "Already Clean",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "preview_id",
+          "created_at",
+          "films",
+          "files",
+          "total_size"
+        ],
+        "title": "LegacyCleanupPreviewResponse"
+      },
+      "LegacyCleanupResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "legacy_cleanup",
+            "title": "Type",
+            "default": "legacy_cleanup"
+          },
+          "library_id": {
+            "type": "integer",
+            "title": "Library Id",
+            "default": 0
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "default": 0
+          },
+          "moved": {
+            "type": "integer",
+            "title": "Moved",
+            "default": 0
+          },
+          "moved_bytes": {
+            "type": "integer",
+            "title": "Moved Bytes",
+            "default": 0
+          },
+          "dirs_removed": {
+            "type": "integer",
+            "title": "Dirs Removed",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "excluded": {
+            "type": "integer",
+            "title": "Excluded",
+            "default": 0
+          },
+          "batches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Batches"
+          },
+          "skips": {
+            "items": {
+              "$ref": "#/components/schemas/LegacyCleanupSkip"
+            },
+            "type": "array",
+            "title": "Skips"
+          }
+        },
+        "type": "object",
+        "title": "LegacyCleanupResult"
+      },
+      "LegacyCleanupSkip": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/LegacySkipReason"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "LegacyCleanupSkip"
+      },
+      "LegacyCleanupSkipResponse": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/LegacySkipReason"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "LegacyCleanupSkipResponse"
+      },
+      "LegacyCleanupSubmission": {
+        "properties": {
+          "library_id": {
+            "type": "integer",
+            "title": "Library Id",
+            "description": "预览所属的源媒体库 ID"
+          },
+          "preview_id": {
+            "type": "string",
+            "title": "Preview Id",
+            "description": "后端生成的预览标识; 不存在或已过期则失败"
+          },
+          "include": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Include",
+            "description": "要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动"
+          },
+          "type": {
+            "type": "string",
+            "const": "legacy_cleanup",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "preview_id",
+          "include",
+          "type"
+        ],
+        "title": "LegacyCleanupSubmission"
+      },
+      "LegacyKind": {
+        "type": "string",
+        "enum": [
+          "nfo",
+          "image",
+          "trailer",
+          "emby",
+          "extrafanart",
+          "actors"
+        ],
+        "title": "LegacyKind"
       },
       "LegacyNfoSummary": {
         "properties": {
@@ -18216,6 +20149,33 @@
         },
         "type": "object",
         "title": "LegacyNfoSummary"
+      },
+      "LegacySkipReason": {
+        "type": "string",
+        "enum": [
+          "media_missing",
+          "not_current",
+          "video_missing",
+          "nfo_missing",
+          "source_video_present",
+          "source_dir_missing",
+          "outside_library",
+          "neighbour_unresolved",
+          "link_in_path",
+          "other_version_present",
+          "library_missing",
+          "subtitle_left",
+          "newer_than_organize",
+          "shared_directory",
+          "library_root",
+          "link",
+          "not_image",
+          "nfo_retain_failed",
+          "changed",
+          "move_failed"
+        ],
+        "title": "LegacySkipReason",
+        "description": "跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项."
       },
       "LibraryAutomation": {
         "type": "string",
@@ -19327,6 +21287,150 @@
         "title": "LinkMode",
         "description": "整理后在 link_template 位置如何指向真实视频."
       },
+      "LoadedModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size_vram": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Vram",
+            "description": "占用的显存字节数 (``/api/ps`` 的 ``size_vram``)"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At",
+            "description": "闲置卸载时刻 (``/api/ps`` 的 ``expires_at``, 原样)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "LoadedModel"
+      },
+      "LocalServiceConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "command": {
+            "type": "string",
+            "title": "Command",
+            "default": ""
+          },
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Args",
+            "x-secret": "args"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Env",
+            "x-secret": "env"
+          },
+          "log_file": {
+            "type": "string",
+            "title": "Log File",
+            "default": ""
+          },
+          "start_timeout": {
+            "type": "number",
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Start Timeout",
+            "default": 60.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LocalServiceConfig",
+        "description": "本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.\n\n命令只能来自这里: 启停接口的请求体不接受命令或参数."
+      },
+      "LogTail": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "exists": {
+            "type": "boolean",
+            "title": "Exists"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size",
+            "description": "日志文件总字节数"
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified At"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "文件比返回的内容长 (只读了尾部)",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "读不到日志文件的原因 (没权限、被占用、路径是目录等)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "exists",
+          "size"
+        ],
+        "title": "LogTail"
+      },
       "LoggingConfig": {
         "properties": {
           "level": {
@@ -19999,7 +22103,8 @@
               }
             ],
             "title": "Url",
-            "description": "服务器地址, 含协议、端口与可选子路径"
+            "description": "服务器地址, 含协议、端口与可选子路径",
+            "x-secret": "url"
           },
           "api_key": {
             "anyOf": [
@@ -20011,7 +22116,9 @@
               }
             ],
             "title": "Api Key",
-            "description": "管理员 API Key"
+            "description": "管理员 API Key",
+            "x-secret": true,
+            "x-secret-bound-to": "url"
           },
           "verify_tls": {
             "type": "boolean",
@@ -20194,6 +22301,37 @@
           "task_ids"
         ],
         "title": "MetadataBatchScrapeResponse"
+      },
+      "MetadataCostarRevokeRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name",
+            "description": "要撤回的共演名 (记录里的名字)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "MetadataCostarRevokeRequest"
+      },
+      "MetadataCostarsResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CostarItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "MetadataCostarsResponse"
       },
       "MetadataDetailResponse": {
         "properties": {
@@ -20610,6 +22748,11 @@
           "number": {
             "type": "string",
             "title": "Number"
+          },
+          "variant": {
+            "type": "string",
+            "title": "Variant",
+            "default": ""
           },
           "content_type": {
             "$ref": "#/components/schemas/ContentType"
@@ -21293,6 +23436,11 @@
             "type": "string",
             "title": "Number"
           },
+          "variant": {
+            "type": "string",
+            "title": "Variant",
+            "default": ""
+          },
           "content_type": {
             "$ref": "#/components/schemas/ContentType"
           },
@@ -21747,6 +23895,23 @@
         ],
         "title": "MetadataUserTagsResponse"
       },
+      "MirrorOutcome": {
+        "type": "string",
+        "enum": [
+          "written",
+          "unchanged",
+          "no_nfo",
+          "skipped_multi",
+          "skipped_foreign",
+          "skipped_source",
+          "skipped_busy",
+          "removed",
+          "not_found",
+          "not_mirror",
+          "failed"
+        ],
+        "title": "MirrorOutcome"
+      },
       "Mosaic": {
         "type": "string",
         "enum": [
@@ -21793,7 +23958,10 @@
                 "type": "null"
               }
             ],
-            "title": "Proxy"
+            "title": "Proxy",
+            "x-rebind-confirm": true,
+            "x-secret": "url",
+            "x-secret-bound-to": "/network.browser.solver_url"
           },
           "timeout": {
             "type": "number",
@@ -21866,7 +24034,7 @@
           "male_actors": {
             "type": "boolean",
             "title": "Male Actors",
-            "description": "NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+            "description": "NFO 里也写男演员; 关闭时只写女演员与性别未知者: 演员库标男, 或演员库未定而站点 / 演员资料明确标男且没有女性证据的人不写 (路径模板的 {actress} 同此规则)",
             "default": false,
             "x-apply": "new_items"
           },
@@ -21977,7 +24145,9 @@
                 "type": "null"
               }
             ],
-            "title": "Api Key"
+            "title": "Api Key",
+            "x-secret": true,
+            "x-secret-bound-to": "base_url"
           },
           "api_type": {
             "$ref": "#/components/schemas/ApiType",
@@ -21986,7 +24156,8 @@
           "base_url": {
             "type": "string",
             "title": "Base Url",
-            "default": "https://api.anthropic.com"
+            "default": "https://api.anthropic.com",
+            "x-secret": "url"
           },
           "model": {
             "type": "string",
@@ -22006,6 +24177,24 @@
             "minimum": 0.0,
             "title": "Min Confidence",
             "default": 0.8
+          },
+          "order_fields": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "title",
+                "tags",
+                "runtime",
+                "directors",
+                "series",
+                "studio",
+                "publisher",
+                "plot"
+              ]
+            },
+            "type": "array",
+            "title": "Order Fields",
+            "description": "旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)"
           },
           "cli_path": {
             "anyOf": [
@@ -22075,7 +24264,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "NfoImportConfig",
-        "description": "旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核."
+        "description": "旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核."
       },
       "NfoLlmProvider": {
         "type": "string",
@@ -23039,6 +25228,16 @@
             },
             "type": "array",
             "title": "Conflicts"
+          },
+          "legacy_cleaned": {
+            "type": "integer",
+            "title": "Legacy Cleaned",
+            "default": 0
+          },
+          "legacy_cleanup_problems": {
+            "type": "integer",
+            "title": "Legacy Cleanup Problems",
+            "default": 0
           }
         },
         "type": "object",
@@ -23511,7 +25710,8 @@
           "config": {
             "additionalProperties": true,
             "type": "object",
-            "title": "Config"
+            "title": "Config",
+            "x-secret": "by-key"
           }
         },
         "additionalProperties": false,
@@ -23838,6 +26038,31 @@
         ],
         "title": "PosterUpscaleSubmission"
       },
+      "ProcessInfo": {
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "title": "Pid"
+          },
+          "exe": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exe",
+            "description": "可执行文件完整路径; 读不到时为空"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pid"
+        ],
+        "title": "ProcessInfo"
+      },
       "ProvenanceRedoRequest": {
         "properties": {
           "stage": {
@@ -24012,15 +26237,20 @@
                 "type": "null"
               }
             ],
-            "title": "Dsn"
+            "title": "Dsn",
+            "x-secret": "dsn"
           },
           "db_name": {
             "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             "title": "Db Name",
             "default": "r18dev"
           },
           "read_user": {
             "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             "title": "Read User",
             "default": "r18dev_readonly",
             "x-apply": "next_import"
@@ -24029,7 +26259,9 @@
             "type": "string",
             "title": "Read Password",
             "default": "r18dev_readonly",
-            "x-apply": "next_import"
+            "x-apply": "next_import",
+            "x-secret": true,
+            "x-secret-bound-to": "dsn"
           },
           "read_timeout": {
             "type": "integer",
@@ -24048,7 +26280,8 @@
                 "type": "null"
               }
             ],
-            "title": "Download Url"
+            "title": "Download Url",
+            "x-secret": "url"
           },
           "psql_path": {
             "type": "string",
@@ -24523,6 +26756,130 @@
         ],
         "title": "RescrapeTarget",
         "description": "滚动补刮选取的实体种类. 每个已选项各自选取 limit 条."
+      },
+      "RescueNote": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "single_source",
+              "actors_contradict",
+              "field_disagreement"
+            ],
+            "title": "Kind"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sites"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "chosen": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "field"
+        ],
+        "title": "RescueNote",
+        "description": "第三段交叉验证的提示."
+      },
+      "RescueSiteReport": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "unused",
+              "discarded",
+              "not_found",
+              "failed",
+              "skipped",
+              "timeout"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "key",
+          "status"
+        ],
+        "title": "RescueSiteReport",
+        "description": "第三段 (兜底来源) 里一个站这一次的结果."
       },
       "RestoreItem": {
         "properties": {
@@ -25444,6 +27801,20 @@
             "type": "array",
             "title": "Failed Sites"
           },
+          "stale_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Sites"
+          },
+          "stale_fallback_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Fallback Sites"
+          },
           "outcomes": {
             "items": {
               "$ref": "#/components/schemas/SiteOutcomeRecord"
@@ -25471,6 +27842,51 @@
             },
             "type": "array",
             "title": "Fallback Hits"
+          },
+          "rescue_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rescue Sources"
+          },
+          "rescue_accepted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rescue Accepted"
+          },
+          "rescue_report": {
+            "items": {
+              "$ref": "#/components/schemas/RescueSiteReport"
+            },
+            "type": "array",
+            "title": "Rescue Report"
+          },
+          "rescue_fields": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Rescue Fields"
+          },
+          "rescue_notes": {
+            "items": {
+              "$ref": "#/components/schemas/RescueNote"
+            },
+            "type": "array",
+            "title": "Rescue Notes"
+          },
+          "costars": {
+            "items": {
+              "$ref": "#/components/schemas/CostarEntry"
+            },
+            "type": "array",
+            "title": "Costars"
           },
           "legacy_nfo": {
             "anyOf": [
@@ -25680,6 +28096,7 @@
                   "aurora",
                   "avbase",
                   "avsox",
+                  "avwiki",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -25704,6 +28121,7 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "minnano_film",
                   "mousouzoku",
                   "muramura",
                   "nagae",
@@ -25711,8 +28129,11 @@
                   "pacopacomama",
                   "prestige",
                   "r18dev",
+                  "sougouwiki_film",
                   "theporndb",
                   "waap",
+                  "wayback_dmm",
+                  "wayback_official",
                   "xcity"
                 ]
               },
@@ -25726,7 +28147,7 @@
             "title": "Content Routes",
             "x-frozen-keys": true
           },
-          "field_priority": {
+          "preferred_sites": {
             "additionalProperties": {
               "items": {
                 "type": "string",
@@ -25737,6 +28158,7 @@
                   "aurora",
                   "avbase",
                   "avsox",
+                  "avwiki",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -25761,6 +28183,7 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "minnano_film",
                   "mousouzoku",
                   "muramura",
                   "nagae",
@@ -25768,8 +28191,159 @@
                   "pacopacomama",
                   "prestige",
                   "r18dev",
+                  "sougouwiki_film",
                   "theporndb",
                   "waap",
+                  "wayback_dmm",
+                  "wayback_official",
+                  "xcity"
+                ]
+              },
+              "type": "array",
+              "x-ordered": true
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ContentType"
+            },
+            "type": "object",
+            "title": "Preferred Sites",
+            "x-frozen-keys": true
+          },
+          "preferred_fields": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "title",
+                "tags",
+                "runtime",
+                "directors",
+                "series",
+                "studio",
+                "publisher",
+                "plot"
+              ]
+            },
+            "type": "array",
+            "title": "Preferred Fields",
+            "description": "首选来源适用的字段"
+          },
+          "rescue_routes": {
+            "additionalProperties": {
+              "items": {
+                "type": "string",
+                "enum": [
+                  "10musume",
+                  "1pondo",
+                  "airav",
+                  "aurora",
+                  "avbase",
+                  "avsox",
+                  "avwiki",
+                  "c0930",
+                  "caribbeancom",
+                  "dahlia",
+                  "deeps",
+                  "dmm",
+                  "faleno",
+                  "fc2",
+                  "fc2club",
+                  "fc2ppvdb",
+                  "freejavbt",
+                  "getchu",
+                  "giga",
+                  "gloryquest",
+                  "h0930",
+                  "h4610",
+                  "heyzo",
+                  "iqqtv",
+                  "jav321",
+                  "javbus",
+                  "javdb",
+                  "javlibrary",
+                  "kin8",
+                  "local_nfo",
+                  "mgstage",
+                  "minnano_film",
+                  "mousouzoku",
+                  "muramura",
+                  "nagae",
+                  "official",
+                  "pacopacomama",
+                  "prestige",
+                  "r18dev",
+                  "sougouwiki_film",
+                  "theporndb",
+                  "waap",
+                  "wayback_dmm",
+                  "wayback_official",
+                  "xcity"
+                ]
+              },
+              "type": "array",
+              "x-ordered": true
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ContentType"
+            },
+            "type": "object",
+            "title": "Rescue Routes",
+            "x-frozen-keys": true
+          },
+          "costar_supplement": {
+            "type": "boolean",
+            "title": "Costar Supplement",
+            "description": "演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+            "default": true
+          },
+          "field_priority": {
+            "additionalProperties": {
+              "items": {
+                "type": "string",
+                "enum": [
+                  "10musume",
+                  "1pondo",
+                  "airav",
+                  "aurora",
+                  "avbase",
+                  "avsox",
+                  "avwiki",
+                  "c0930",
+                  "caribbeancom",
+                  "dahlia",
+                  "deeps",
+                  "dmm",
+                  "faleno",
+                  "fc2",
+                  "fc2club",
+                  "fc2ppvdb",
+                  "freejavbt",
+                  "getchu",
+                  "giga",
+                  "gloryquest",
+                  "h0930",
+                  "h4610",
+                  "heyzo",
+                  "iqqtv",
+                  "jav321",
+                  "javbus",
+                  "javdb",
+                  "javlibrary",
+                  "kin8",
+                  "local_nfo",
+                  "mgstage",
+                  "minnano_film",
+                  "mousouzoku",
+                  "muramura",
+                  "nagae",
+                  "official",
+                  "pacopacomama",
+                  "prestige",
+                  "r18dev",
+                  "sougouwiki_film",
+                  "theporndb",
+                  "waap",
+                  "wayback_dmm",
+                  "wayback_official",
                   "xcity"
                 ]
               },
@@ -25794,6 +28368,7 @@
                   "aurora",
                   "avbase",
                   "avsox",
+                  "avwiki",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -25818,6 +28393,7 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "minnano_film",
                   "mousouzoku",
                   "muramura",
                   "nagae",
@@ -25825,8 +28401,11 @@
                   "pacopacomama",
                   "prestige",
                   "r18dev",
+                  "sougouwiki_film",
                   "theporndb",
                   "waap",
+                  "wayback_dmm",
+                  "wayback_official",
                   "xcity"
                 ]
               },
@@ -27278,6 +29857,143 @@
         "title": "SeriesWorkStatus",
         "description": "清单作品相对本地库的状态; 读取时按番号现算, 不落库."
       },
+      "ServiceAction": {
+        "type": "string",
+        "enum": [
+          "start",
+          "stop",
+          "restart"
+        ],
+        "title": "ServiceAction"
+      },
+      "ServiceActionRequest": {
+        "properties": {},
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServiceActionRequest",
+        "description": "启停接口不接受命令或参数: 任何字段都是 422. 可省略请求体."
+      },
+      "ServiceImpact": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued",
+            "description": "排队中、会用到 LLM 的任务数"
+          },
+          "running": {
+            "type": "integer",
+            "title": "Running",
+            "description": "运行中、会用到 LLM 的任务数"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued",
+          "running"
+        ],
+        "title": "ServiceImpact"
+      },
+      "ServiceStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "``llm.local_service.enabled``; 关着时不显示启停卡片, 启停接口拒绝"
+          },
+          "llm_enabled": {
+            "type": "boolean",
+            "title": "Llm Enabled",
+            "description": "``llm.enabled`` 且配了密钥 (翻译真的会发请求)"
+          },
+          "local": {
+            "type": "boolean",
+            "title": "Local",
+            "description": "``llm.base_url`` 指向本机, 才允许从这里启停"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "description": "``GET /api/version`` 通"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "process": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProcessInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "占着端口的进程"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/LoadedModel"
+            },
+            "type": "array",
+            "title": "Models",
+            "description": "``/api/ps`` 里已加载的模型"
+          },
+          "last_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本次运行以来最近一次启停操作; 重启 Amane 后清空"
+          },
+          "busy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "正在进行的启停操作"
+          },
+          "warn_not_running": {
+            "type": "boolean",
+            "title": "Warn Not Running",
+            "description": "翻译会发请求、服务在本机且已交给 Amane 管理, 但服务没在运行: 新刮削的日文不会被翻译, 全局提示"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "llm_enabled",
+          "local",
+          "running",
+          "warn_not_running"
+        ],
+        "title": "ServiceStatus"
+      },
       "SiteConfig": {
         "properties": {
           "base_url": {
@@ -27289,7 +30005,8 @@
                 "type": "null"
               }
             ],
-            "title": "Base Url"
+            "title": "Base Url",
+            "x-secret": "url"
           },
           "use_proxy": {
             "type": "boolean",
@@ -27307,7 +30024,10 @@
               }
             ],
             "title": "Proxy",
-            "description": "该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理"
+            "description": "该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
+            "x-rebind-confirm": true,
+            "x-secret": "url",
+            "x-secret-bound-to": "/network.browser.solver_url"
           },
           "use_browser": {
             "$ref": "#/components/schemas/BrowserMode",
@@ -27329,11 +30049,17 @@
           },
           "cookie": {
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "x-secret": true
             },
             "type": "object",
             "title": "Cookie",
-            "default": {}
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.browser.solver_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ]
           },
           "cookie_expires": {
             "additionalProperties": {
@@ -27353,6 +30079,12 @@
               }
             ],
             "title": "Api Token",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ],
             "x-visible-keys": [
               "theporndb"
             ]
@@ -27471,6 +30203,7 @@
           "aurora",
           "avbase",
           "avsox",
+          "avwiki",
           "c0930",
           "caribbeancom",
           "dahlia",
@@ -27497,6 +30230,7 @@
           "local_nfo",
           "mgstage",
           "minnano",
+          "minnano_film",
           "mousouzoku",
           "muramura",
           "nagae",
@@ -27505,8 +30239,11 @@
           "prestige",
           "r18dev",
           "sougouwiki",
+          "sougouwiki_film",
           "theporndb",
           "waap",
+          "wayback_dmm",
+          "wayback_official",
           "wikipedia",
           "xcity"
         ],
@@ -27677,6 +30414,15 @@
             "type": "array",
             "uniqueItems": true,
             "title": "Traits",
+            "default": []
+          },
+          "rescue_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true,
+            "title": "Rescue Fields",
             "default": []
           },
           "rate_limit": {
@@ -28519,6 +31265,9 @@
                   "$ref": "#/components/schemas/DeleteSubmission"
                 },
                 {
+                  "$ref": "#/components/schemas/LegacyCleanupSubmission"
+                },
+                {
                   "$ref": "#/components/schemas/ScrapeSubmission"
                 },
                 {
@@ -28583,6 +31332,7 @@
                   "delete": "#/components/schemas/DeleteSubmission",
                   "facet_dedup": "#/components/schemas/FacetDedupSubmission",
                   "genre_canonicalize": "#/components/schemas/GenreCanonicalizeSubmission",
+                  "legacy_cleanup": "#/components/schemas/LegacyCleanupSubmission",
                   "nfo_tag_repair": "#/components/schemas/NfoTagRepairSubmission",
                   "organize": "#/components/schemas/OrganizeSubmission",
                   "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
@@ -29550,6 +32300,9 @@
                     "$ref": "#/components/schemas/DeleteResult"
                   },
                   {
+                    "$ref": "#/components/schemas/LegacyCleanupResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/ScrapeResult"
                   },
                   {
@@ -29595,6 +32348,9 @@
                     "$ref": "#/components/schemas/DiscardRestoreResult"
                   },
                   {
+                    "$ref": "#/components/schemas/DiscardMovieNfoResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/FacetDedupResult"
                   },
                   {
@@ -29625,9 +32381,11 @@
                     "cleanup": "#/components/schemas/CleanupResult",
                     "delete": "#/components/schemas/DeleteResult",
                     "discard": "#/components/schemas/DiscardResult",
+                    "discard_movie_nfo": "#/components/schemas/DiscardMovieNfoResult",
                     "discard_restore": "#/components/schemas/DiscardRestoreResult",
                     "facet_dedup": "#/components/schemas/FacetDedupResult",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeResult",
+                    "legacy_cleanup": "#/components/schemas/LegacyCleanupResult",
                     "nfo_field_sync": "#/components/schemas/NfoFieldSyncResult",
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairResult",
                     "organize": "#/components/schemas/OrganizeResult",
@@ -29820,7 +32578,9 @@
           "nfo_tag_repair",
           "genre_canonicalize",
           "tag_translate_leftover",
-          "actor_overview_translate"
+          "actor_overview_translate",
+          "legacy_cleanup",
+          "discard_movie_nfo"
         ],
         "title": "TaskType"
       },
@@ -30342,6 +33102,7 @@
           "timeout",
           "http_error",
           "invalid_output",
+          "names_altered",
           "other"
         ],
         "title": "TranslationFailureKind"
@@ -30354,6 +33115,8 @@
           "duplicate",
           "restore",
           "poster_upscale",
+          "legacy_cleanup",
+          "discard",
           "unknown"
         ],
         "title": "TrashBatchKind"

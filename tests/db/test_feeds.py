@@ -301,6 +301,21 @@ async def test_list_feed_items_same_number_share_metadata_id(repo: Repository) -
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_list_feed_items_with_sibling_entries_is_one_row_with_main_id(repo: Repository) -> None:
+    """同号有兄弟条目时任一条目都算库里有; 一条 Feed 项仍只出一行, 取 id 最小的 (主条目)."""
+    feed = await repo.create_feed(name="feed", url="https://example.com/siblings.xml")
+    assert feed.id is not None
+    await repo.create_feed_item(feed.id, "first", number="ABC-001")
+    main = await repo.upsert_metadata(number="ABC-001")
+    await repo.upsert_metadata(number="ABC-001", variant="2009")
+
+    rows, total = await repo.list_feed_items(feed.id, state=FeedItemState.ALL)
+
+    assert total == 1
+    assert [metadata_id for _, metadata_id in rows] == [main.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_create_tasks_batch_is_atomic_and_returns_ids(repo: Repository) -> None:
     tasks = await repo.create_tasks(TaskType.SCRAPE, [{"number": "A-001"}, {"number": "B-002"}])
 

@@ -61,7 +61,8 @@
     "series": "Series folders",
     "duplicates": "Duplicates",
     "identity": "Video identity",
-    "facetDedup": "Duplicate names"
+    "facetDedup": "Duplicate names",
+    "costars": "Co-stars"
   },
   "series": {
     "empty": "No series folders to confirm",
@@ -94,6 +95,11 @@
     "resolved": "Resolved",
     "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder (NFO, images and all) goes with it. The new file will be organized. Continue?",
     "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder goes with it. Continue?",
+    "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by the old NFO beside it. Continue?",
+    "yearLabel": "Year of this film",
+    "yearHint": "Required when the old NFO beside the held file has no year; when filled, it takes precedence and distinguishes the new entry.",
+    "yearInvalid": "The year must be empty or four digits (1900-2100); nothing was submitted",
+    "scrapeQueued": "Queued {{num}} scrape tasks",
     "gone": "No longer in the library",
     "yes": "Yes",
     "no": "No",
@@ -105,7 +111,8 @@
       "replace": "Replaced with new",
       "keep_old": "Kept old",
       "keep_both": "Kept both",
-      "source_changed": "Situation changed"
+      "source_changed": "Situation changed",
+      "different_films": "Entered as two films"
     },
     "actions": {
       "replace": "Replace with new",
@@ -114,7 +121,9 @@
       "groupCopies": "Copies of the same film",
       "groupMistake": "One of them was added by mistake",
       "onlyExisting": "Keep only the existing one",
-      "onlyNew": "Keep only the new one"
+      "onlyNew": "Keep only the new one",
+      "groupDifferent": "Two different films with the same number",
+      "differentFilms": "Both are real, enter them separately"
     },
     "file": {
       "new": "File being organized",
@@ -269,6 +278,7 @@
       "show": "Sources",
       "hide": "Hide sources",
       "legacyNfo": "Legacy NFO",
+      "manual": "Manual edit",
       "more": "{{num}} more not listed",
       "inferred": "Inferred (the field's primary site):",
       "inferredHint": "No site snapshot contains this spelling (nor an original rewritten into it by an alias rule or translation); only the site the field was mainly taken from is known",
@@ -293,5 +303,34 @@
     "stop": "Stop",
     "nothingInFlight": "Already retrying ({{inFlight}} item(s)); not submitted again",
     "nothingHandled": "Nothing to retry: already handled or no longer pending"
+  },
+  "costars": {
+    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopted ones are added on the next re-scrape; rejected ones are not added again.",
+    "empty": "No co-star records",
+    "done": "Done",
+    "status": {
+      "pending": "Pending",
+      "adopted": "Added",
+      "revoked": "Rejected",
+      "sourceGone": "Adopted, source gone"
+    },
+    "columns": {
+      "name": "Co-star",
+      "sources": "Listed by",
+      "reason": "Reason"
+    },
+    "reason": {
+      "single_source": "Only one independent source",
+      "identity_ambiguous": "Name matches several people",
+      "identity_suspect": "Identity check failed",
+      "approved": "Adopted",
+      "identity_confirmed": "Listed on an actor page"
+    },
+    "actions": {
+      "adopt": "Adopt",
+      "reject": "Reject",
+      "revoke": "Revoke",
+      "unrevoke": "Undo revoke"
+    }
   }
 }

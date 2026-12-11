@@ -14,7 +14,9 @@ from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
 from ..llm.failures import TranslationFailureKind
+from ..media.movie_nfo import MirrorOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
+from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
 from ..utils.path import is_descendant, is_resolved_path, resolved_path
 
@@ -110,6 +112,9 @@ class ScrapePayload(BaseModel):
     use_cache: set[CacheKind] = {CacheKind.metadata, CacheKind.trans}
     legacy_nfo: bool = Field(default=False, exclude_if=lambda v: not v)
     """未开启时不序列化, 普通刮削的任务载荷保持原样. 同时读取视频旁的旧 NFO, 与网上结果逐字段比对; 冲突经大模型裁决, 不能裁决的转人工审核."""
+    variant: str = Field(default="", exclude_if=lambda v: not v)
+    """只给没有文件的按条目重刮用 (同号有多个条目时指明刮哪一个); 为空不序列化, 现有载荷保持原样.
+    带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
@@ -145,6 +150,57 @@ class ExcludedSource(BaseModel):
     """冲突的维度: ``date`` / ``runtime`` / ``actors`` / ``title``."""
     needs_review: bool = False
     """为真表示只是存疑 (没有排除, 取值照旧), 同时记了身份待审."""
+    reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """兜底来源 (第三段) 的结果被丢弃的原因: ``rescue_conflict`` 与参照冲突 / ``rescue_unsure`` 一致维度不足 /
+    ``rescue_no_reference`` 没有可比的参照; 站级核对的排除没有该字段. 丢弃不进审核."""
+
+
+class RescueSiteReport(BaseModel):
+    """第三段 (兜底来源) 里一个站这一次的结果."""
+
+    site: str
+    key: str
+    status: Literal["accepted", "unused", "discarded", "not_found", "failed", "skipped", "timeout"]
+    """``accepted`` 采用了它的字段 / ``unused`` 通过身份核对但字段都没被采用 / ``discarded`` 身份核对没过 (``reason``) /
+    ``not_found`` 没查到 / ``failed`` 请求出错 / ``skipped`` 没请求 (``reason``) /
+    ``timeout`` 超时 (``reason``: ``fetch_timeout`` 取回超过时限 / ``queue_timeout`` 在存档门前排队超过上限)."""
+    reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    fields: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """这个站被采用 (含佐证) 的字段."""
+    queue_seconds: float | None = Field(default=None, exclude_if=lambda v: v is None)
+    """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
+
+
+class RescueNote(BaseModel):
+    """第三段交叉验证的提示."""
+
+    kind: Literal["single_source", "actors_contradict", "field_disagreement"]
+    """``single_source`` 只有一个兜底来源给出 / ``actors_contradict`` 多个来源的演员名单没有共同的名字, 都没采用 /
+    ``field_disagreement`` 多个来源互相不一致, 取了靠前的或多数一致的那一组."""
+    field: str
+    sites: list[str] = Field(default_factory=list)
+    values: dict[str, str | int | list[str]] = Field(default_factory=dict)
+    """各来源键给出的值."""
+    chosen: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """采用的来源键."""
+
+
+class CostarEntry(BaseModel):
+    """名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."""
+
+    name: str
+    status: Literal["adopted", "source_gone", "pending"]
+    """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
+    reason: (
+        Literal["single_source", "identity_ambiguous", "identity_suspect", "identity_confirmed", "approved"] | None
+    ) = None
+    """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
+    sources: list[str] = Field(default_factory=list)
+    """给出他的来源键."""
+    groups: list[str] = Field(default_factory=list)
+    """给出他的站点组 (独立来源数; dmm 与 r18dev 同组)."""
+    written: dict[str, str] = Field(default_factory=dict)
+    """各来源里的写法."""
 
 
 class DisagreementMajority(BaseModel):
@@ -181,6 +237,10 @@ class ScrapeResult(BaseModel):
     """刮削失败时没有元数据行, 为 None."""
     field_sources: dict[str, str]
     failed_sites: list[str]
+    stale_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """本次没取到、库里保留旧快照并标 ``_stale`` 的站 (快照键; 含失败、没查、路由里删掉、前缀跳过、分不清、线索对不上). 没有时不出现在载荷里."""
+    stale_fallback_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """重新请求失败、退回使用库里旧快照的站 (它们进了聚合, 也在 ``stale_sites`` 里; 原因见 ``outcomes``). 没有时不出现在载荷里."""
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
     skipped_by_prefix: list[str] = Field(default_factory=list)
@@ -189,6 +249,18 @@ class ScrapeResult(BaseModel):
     """兜底放行而实际发了请求的专属站 (outcomes 里对应项 ``fallback_route`` 为真)."""
     fallback_hits: list[str] = Field(default_factory=list)
     """兜底放行且取到结果 (番号核对通过) 的专属站."""
+    rescue_sources: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段 (兜底来源 rescue, 与上面的「兜底放行」不是一回事) 本次请求过的来源键; 没请求时不出现在载荷里."""
+    rescue_accepted: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段里被采用 (通过身份核对且确实补上了字段) 的来源键; 字段来源见 ``field_sources`` 与 ``actor_sources``."""
+    rescue_report: list[RescueSiteReport] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段每个兜底站的结果 (采用 / 没用上 / 丢弃原因 / 没查到 / 出错 / 跳过原因 / 超时)."""
+    rescue_fields: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""
+    rescue_notes: list[RescueNote] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段交叉验证的提示 (单一来源 / 演员互相矛盾 / 字段分歧)."""
+    costars: list[CostarEntry] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """名单不空时漏掉的共演: 已补入的 (至少两个独立来源列了) 与待审的 (只有一个来源 / 身份定不下); 没有时不出现在载荷里."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)
@@ -290,6 +362,10 @@ class OrganizeResult(BaseModel):
     pruned_dirs: int
     conflicts: list[OrganizeConflict]
     """未处理的条目, 最多 ORGANIZE_CONFLICT_LIMIT 条; 恒为 conflicted 条目的前缀, 差额只留在任务日志里."""
+    legacy_cleaned: int = 0
+    """「整理成功后自动清除」挪进回收目录的旧文件数 (设置默认关闭)."""
+    legacy_cleanup_problems: int = 0
+    """自动清除没做完的影片数 (跳过 / 失败 / 出错); 原因见工作记录与任务日志, 不影响整理结果."""
 
 
 # --- SCAN INVALID ---
@@ -353,6 +429,52 @@ class DeleteResult(BaseModel):
     文件 / 下载进度, 目录不再为空或无法读取), 这些条目同时计入 `failed`."""
 
 
+# --- LEGACY CLEANUP ---
+
+
+class LegacyCleanupPayload(BaseModel):
+    """执行一份清除预览 (``POST /libraries/{id}/legacy-cleanup/preview`` 产出, 只在进程内存): 只能作用于预览列出的文件的子集.
+
+    「清除旧文件」设置关闭时任务直接失败.
+    """
+
+    library_id: int = Field(description="预览所属的源媒体库 ID")
+    preview_id: str = Field(description="后端生成的预览标识; 不存在或已过期则失败")
+    include: list[int] = Field(description="要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动")
+
+
+class LegacyCleanupSkip(BaseModel):
+    reason: LegacySkipReason
+    number: str | None = None
+    path: str | None = None
+    detail: str = ""
+
+
+LEGACY_CLEANUP_SKIP_LIMIT = 200
+"""结果里逐条列出的跳过项上限; 超出只计数."""
+
+
+class LegacyCleanupResult(BaseModel):
+    type: Literal[TaskType.LEGACY_CLEANUP] = TaskType.LEGACY_CLEANUP
+    library_id: int = 0
+    """源媒体库; 挪走的文件到这个库的旧图片回收站还原."""
+    films: int = 0
+    """挪走了文件的影片数."""
+    moved: int = 0
+    """挪进回收目录的文件数."""
+    moved_bytes: int = 0
+    dirs_removed: int = 0
+    """因此变空而删掉的目录数."""
+    skipped: int = 0
+    """复验没通过 / 留底失败而没挪的文件数 (逐条见 ``skips``)."""
+    failed: int = 0
+    excluded: int = 0
+    """预览里有、但没有被选中的影片数."""
+    batches: list[str] = Field(default_factory=list)
+    """文件挪进的回收批次目录名 (源库 ``.amane_trash`` 下); 到回收目录面板还原."""
+    skips: list[LegacyCleanupSkip] = Field(default_factory=list)
+
+
 # --- TEST MODE UNDO ---
 
 
@@ -406,6 +528,11 @@ class DiscardResult(BaseModel):
     bytes_moved: int = 0
     nfo: str = "no_nfo"
     """NFO 里加「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    movie_nfo: str = "no_nfo"
+    """文件夹里补写 ``movie.nfo`` 的结果 (``MirrorOutcome`` 的取值; 多个文件夹时有失败报失败, 其次有写入报写入)."""
+    notes: list[str] = Field(
+        default_factory=list, description="需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因"
+    )
     leftovers: list[str] = Field(default_factory=list, description="已打包但没能删掉的暂存文件")
 
 
@@ -431,6 +558,48 @@ class DiscardRestoreResult(BaseModel):
     cleared_only: bool = False
     nfo: str = "no_nfo"
     """NFO 里去掉「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    movie_nfo: str = "not_found"
+    """删除 Amane 写的 ``movie.nfo`` 的结果 (``MirrorOutcome`` 的取值)."""
+    notes: list[str] = Field(default_factory=list, description="需要用户注意的提示, 如 movie.nfo 没删掉的原因")
+
+
+# --- DISCARD MOVIE NFO ---
+
+DISCARD_MOVIE_NFO_ITEM_LIMIT = 500
+"""结果里逐条列出的文件夹上限; 补写成功且没有提示的不列, 超出只计数."""
+
+
+class DiscardMovieNfoPayload(BaseModel):
+    """给弃置记录里仍处于弃置状态的全部影片补写 ``movie.nfo``. 只经 `POST /metadata/discard/movie-nfo/backfill` 提交."""
+
+
+class DiscardMovieNfoItem(BaseModel):
+    metadata_id: int
+    number: str
+    folder: str = ""
+    """影片文件夹 (原视频所在目录); 弃置记录损坏或没有视频时为空."""
+    outcome: MirrorOutcome
+    reason: str | None = None
+    notes: list[str] = Field(default_factory=list, description="提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo")
+
+
+class DiscardMovieNfoResult(BaseModel):
+    type: Literal[TaskType.DISCARD_MOVIE_NFO] = TaskType.DISCARD_MOVIE_NFO
+    written: int = 0
+    """补写 (或改写) 的文件夹数."""
+    unchanged: int = 0
+    """已是最新、不用动的文件夹数."""
+    skipped: int = 0
+    """跳过的文件夹数: 还有别的片、已有别人写的 movie.nfo、找不到 NFO 等 (原因见 ``items``)."""
+    skipped_busy: int = 0
+    """库里有整理 / 删除 / 弃置任务在跑而跳过的文件夹数, 稍后重试."""
+    failed: int = 0
+    emby_nfo_folders: int = 0
+    """检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们."""
+    foreign_folders: int = 0
+    """已有不是 Amane 写的 movie.nfo 而没补写的文件夹数: Emby 会读它, 看不到 Amane 的元数据与「弃置」标签."""
+    items: list[DiscardMovieNfoItem] = Field(default_factory=list)
+    truncated: bool = False
 
 
 # --- CLEANUP ---
@@ -637,6 +806,10 @@ class ActorScrapeResult(BaseModel):
     actor_id: int
     field_sources: dict[str, str]
     failed_sites: list[str]
+    stale_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """本次没取到、库里保留旧快照并标 ``_stale`` 的站 (含没查的); 没有时不出现在载荷里."""
+    stale_fallback_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """重新请求失败、退回使用库里旧快照的站 (它们进了聚合, 也在 ``stale_sites`` 里; 原因见 ``outcomes``). 没有时不出现在载荷里."""
     image_count: int
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""

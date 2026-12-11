@@ -17,7 +17,7 @@ from urllib.parse import urljoin
 from parsel import Selector
 
 from ...enums import SiteName
-from ...net.errors import FailureReason, RequestError
+from ...net.errors import FailureReason, RequestError, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import MOUSOUZOKU_PREFIXES
@@ -60,15 +60,14 @@ class MousouzokuCrawler(Crawler):
         try:
             resp = await self.client.request("GET", url, allow_redirects=False)
         except RequestError as exc:
-            # 真实通道对 4xx / 5xx 抛错而不是返回响应: 404 是未命中, 其余失败照旧上报.
+            # 真实通道对 4xx / 5xx 抛错而不是返回响应: 404 是站点明确答复「没有这部」(照原样上报 NOT_FOUND), 其余失败照旧上报.
             if exc.reason is FailureReason.NOT_FOUND:
                 self.logger.info("not found", url=url, status=exc.http_status)
-                return None
             raise
         # 未命中是 302 → /404.html (通道对带 Location 的 3xx 直接返回响应); 重定向不是作品页, 目标记进日志.
         if resp.status_code >= 300:
             self.logger.info("not a work page", url=url, status=resp.status_code, location=resp.headers.get("Location"))
-            return None
+            raise SourceError(FailureReason.NOT_FOUND, http_status=resp.status_code, detail=url)
         html = Selector(text=resp.text)
 
         title = extract_text(html, '//h1[@class="ttl-works"]/text()')

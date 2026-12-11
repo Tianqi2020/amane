@@ -18,12 +18,13 @@ from ...db.models import (
     SavedQueryEntity,
     SortOrder,
     TaskGroupKind,
+    TaskStatus,
     TaskType,
 )
 from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem
-from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
+from ...handlers import DiscardMovieNfoPayload, DiscardPayload, DiscardRestorePayload, ScrapePayload
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
@@ -51,6 +52,8 @@ from ..models import (
     MetadataBatchResponse,
     MetadataBatchScrapeRequest,
     MetadataBatchScrapeResponse,
+    MetadataCostarRevokeRequest,
+    MetadataCostarsResponse,
     MetadataDetailResponse,
     MetadataDiscardArchivesResponse,
     MetadataDiscardBatchItem,
@@ -73,6 +76,7 @@ from ..models import (
     UserTagResponse,
     to_media_file_response,
 )
+from ..support.costars import costar_item
 from ..support.feature_tags import favorited_ids
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from .saved_queries import resolve_saved_query_id_subquery
@@ -350,6 +354,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 number=metadata.number,
                 content_type=req.content_type if req.content_type is not None else metadata.content_type,
                 use_cache=req.use_cache,
+                variant=metadata.variant,
             )
         )
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销
@@ -406,7 +411,7 @@ async def merge_metadata_entries(req: MetadataMergeEntriesRequest, repo: RepoDep
     if req.rescrape:
         task = await repo.create_task(
             TaskType.SCRAPE,
-            ScrapePayload(number=metadata.number, content_type=metadata.content_type),
+            ScrapePayload(number=metadata.number, content_type=metadata.content_type, variant=metadata.variant),
         )
         rescrape_task_id = task.id
     logger.info(
@@ -811,6 +816,24 @@ async def discard_metadata_batch(
     return MetadataDiscardBatchResponse(submitted=len(task_ids), skipped=skipped, task_ids=task_ids, group_id=group_id)
 
 
+@router.get("/{metadata_id}/costars")
+async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsResponse:
+    """名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回."""
+    if await repo.get_metadata(metadata_id) is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    return MetadataCostarsResponse(items=[costar_item(row) for row in await repo.list_costar_records(metadata_id)])
+
+
+@router.post("/{metadata_id}/costars/revoke")
+async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep) -> MetadataCostarsResponse:
+    """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉."""
+    if await repo.get_metadata(metadata_id) is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if not await repo.revoke_costar(metadata_id, req.name):
+        raise HTTPException(status_code=404, detail="没有这条共演记录")
+    return await list_costars(metadata_id, repo)
+
+
 @router.get("/{metadata_id}/discard/archives")
 async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MetadataDiscardArchivesResponse:
     """弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失)."""
@@ -836,6 +859,30 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
             for a, check in zip(record.archives, checks, strict=True)
         ]
     )
+
+
+@router.post("/discard/movie-nfo/backfill", status_code=202)
+async def backfill_discard_movie_nfo(repo: RepoDep) -> MetadataDiscardTaskResponse:
+    """给已弃置的影片一次性补写 ``movie.nfo``; 提交 ``DISCARD_MOVIE_NFO`` (只经此端点入队, 只能由用户触发).
+
+    之前弃置的片没有这份副本, Emby 里只剩番号和海报. 任务对弃置记录里仍处于弃置状态的影片逐个文件夹处理: 文件夹里
+    只剩这一部片才写; 已有别人写的 ``movie.nfo`` 不覆盖; 库里有整理 / 删除 / 弃置任务持锁的文件夹跳过. 不联网、
+    不改数据库, 有进度、可取消; 结果 (补了几部、跳过几部及原因、Emby 自建 NFO 的提示) 留在任务记录里. 已有同类任务
+    在排队或运行时 409.
+    """
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="测试模式撤回在排队或运行, 请等它结束后再补写 movie.nfo")
+    active = await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.DISCARD_MOVIE_NFO,), limit=1
+    )
+    if active:
+        raise HTTPException(status_code=409, detail="已有补写 movie.nfo 的任务在排队或运行")
+    task = await repo.create_task(task_type=TaskType.DISCARD_MOVIE_NFO, payload=DiscardMovieNfoPayload())
+    assert task.id is not None
+    logger.info("discard movie nfo backfill submitted", task_id=task.id)
+    return MetadataDiscardTaskResponse(task_id=task.id)
 
 
 @router.post("/{metadata_id}/discard/restore", status_code=202)
