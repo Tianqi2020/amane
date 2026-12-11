@@ -88,3 +88,36 @@ def test_import_error_text_is_scrubbed() -> None:
     )
     text = R18Importer(config, MagicMock())._scrub("psql: connection FAKE-DSN-PW-1d2e3f failed; PASSWORD 'FAKE-RP-77'")
     assert "FAKE-DSN-PW-1d2e3f" not in text and "FAKE-RP-77" not in text and "***" in text
+
+
+def test_psql_dbname_arg_is_always_a_quoted_conninfo_value() -> None:
+    from amane.crawlers.r18dev.importer import _psql_dbname_arg
+
+    assert _psql_dbname_arg("r18dev_import_1") == "dbname='r18dev_import_1'"
+    # 即使库名里混进连接串语法, 也只会被当作库名 (引号与反斜杠被转义)
+    assert _psql_dbname_arg("x' host='evil") == "dbname='x\\' host=\\'evil'"
+    assert _psql_dbname_arg("a\\b") == "dbname='a\\\\b'"
+
+
+@pytest.mark.asyncio
+async def test_psql_import_passes_dbname_as_quoted_conninfo(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    seen: list[tuple[object, ...]] = []
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b""
+
+    async def fake_exec(*cmd: object, **_: object) -> _Proc:
+        seen.append(cmd)
+        return _Proc()
+
+    monkeypatch.setattr(importer_module.asyncio, "create_subprocess_exec", fake_exec)
+    sql = tmp_path / "dump.sql"
+    sql.write_text("select 1;")
+    config = R18Config(dsn="postgresql://admin:FAKE-PW-1@db:5432/postgres", db_name="r18dev")
+    await R18Importer(config, MagicMock())._psql_import(sql, "r18dev_import_42")
+    cmd = seen[0]
+    assert cmd[cmd.index("-d") + 1] == "dbname='r18dev_import_42'"
+    assert "FAKE-PW-1" not in " ".join(str(c) for c in cmd)
