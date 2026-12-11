@@ -1943,7 +1943,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -3844,6 +3844,42 @@ export type GenreCanonicalizeResult = {
      * Split
      */
     split?: number;
+    /**
+     * Hit Table
+     */
+    hit_table?: number | null;
+    /**
+     * Hit Seed
+     */
+    hit_seed?: number | null;
+    /**
+     * Hit Manual
+     */
+    hit_manual?: number | null;
+    /**
+     * Hit Llm
+     */
+    hit_llm?: number | null;
+    /**
+     * Hit Learned
+     */
+    hit_learned?: number | null;
+    /**
+     * New Llm
+     */
+    new_llm?: number | null;
+    /**
+     * Pending
+     */
+    pending?: number | null;
+    /**
+     * Plain
+     */
+    plain?: number | null;
+    /**
+     * Miss Rate
+     */
+    miss_rate?: number | null;
 };
 
 /**
@@ -4578,6 +4614,53 @@ export type LastAction = {
      * Message
      */
     message: string;
+};
+
+/**
+ * LearnedGenreItem
+ *
+ * 从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读.
+ */
+export type LearnedGenreItem = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Name
+     */
+    name: string;
+    kind: GenreKind;
+    /**
+     * Source
+     *
+     * 来源站点, 目前只有 javlibrary
+     */
+    source: string;
+    /**
+     * First Number
+     *
+     * 首次见到它的影片番号
+     */
+    first_number: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * LearnedGenreListResponse
+ */
+export type LearnedGenreListResponse = {
+    /**
+     * Items
+     */
+    items: Array<LearnedGenreItem>;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -9818,6 +9901,18 @@ export type ScrapingConfig = {
      */
     keep_existing_images?: boolean;
     /**
+     * Trailer Keep Days
+     *
+     * 整理落盘后, 预告片的本机缓存文件保留多少天再删 (记录与下载网址保留, 之后需要时可重下); 0 为到期立即清
+     */
+    trailer_keep_days?: number;
+    /**
+     * Trailer Offload Video Threshold
+     *
+     * 库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
+     */
+    trailer_offload_video_threshold?: number;
+    /**
      * Verify Cover
      */
     verify_cover?: boolean;
@@ -11540,6 +11635,18 @@ export type TaskBatchResponse = {
      */
     skipped_failed_descendants?: number;
     /**
+     * Skipped Other Descendants
+     */
+    skipped_other_descendants?: number;
+    /**
+     * Skipped Retained
+     */
+    skipped_retained?: number;
+    /**
+     * Note
+     */
+    note?: string | null;
+    /**
      * Missing
      */
     missing?: number;
@@ -11729,6 +11836,10 @@ export type TaskGroupClearGroup = {
      */
     skipped_other_group_descendants?: number;
     /**
+     * Skipped Retained
+     */
+    skipped_retained?: number;
+    /**
      * Removed
      */
     removed?: boolean;
@@ -11784,6 +11895,14 @@ export type TaskGroupClearResponse = {
      * Skipped Other Group Descendants
      */
     skipped_other_group_descendants?: number;
+    /**
+     * Skipped Retained
+     */
+    skipped_retained?: number;
+    /**
+     * Note
+     */
+    note?: string | null;
     /**
      * Groups
      */
@@ -12860,13 +12979,13 @@ export type UnmaskConfig = {
     /**
      * Tags
      *
-     * 补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补
+     * 补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里
      */
     tags?: boolean;
     /**
      * Minor Words
      *
-     * 涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码
+     * 涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码
      */
     minor_words?: boolean;
 };
@@ -17392,6 +17511,22 @@ export type SetGenreNameResponses = {
 };
 
 export type SetGenreNameResponse = SetGenreNameResponses[keyof SetGenreNameResponses];
+
+export type ListLearnedGenresData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres/learned';
+};
+
+export type ListLearnedGenresResponses = {
+    /**
+     * Successful Response
+     */
+    200: LearnedGenreListResponse;
+};
+
+export type ListLearnedGenresResponse = ListLearnedGenresResponses[keyof ListLearnedGenresResponses];
 
 export type ListGenreReviewsData = {
     body?: never;

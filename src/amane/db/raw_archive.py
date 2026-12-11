@@ -1,0 +1,329 @@
+"""被覆盖 / 被移除之前的原始快照归档, 与字段改前改后记录 (数据三层方案第 0 期: 止血).
+
+库里的 ``Metadata.raw`` / ``Actor.raw`` 是各站原始快照, 重刮、整份替换、站点身份核对排除、合并、清空人物资料都会让旧快照
+消失. 这里在内容被替换或移除之前, 先往数据目录下追加一行 JSON (只增不改, 之后迁移到新表时可据此补回):
+
+- ``archive/raw-snapshots-YYYYMM.jsonl``: 一行一份被覆盖 / 被移除的站点快照 (``archive_snapshot``).
+- ``archive/field-changes-YYYYMM.jsonl``: 一行一次字段改动的改前改后 (``record_field_change``).
+
+内容没变不写. 追加用进程内锁串行, utf-8, 一行一个对象; 写失败只记 error 日志, 不阻断调用方 (刮削照常).
+目录由启动时 ``set_archive_dir`` 指定 (数据目录下的 ``archive``); 没指定 (例如单元测试) 时什么也不写.
+"""
+
+import hashlib
+import json
+import threading
+from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+logger = structlog.get_logger()
+
+ARCHIVE_DIRNAME = "archive"
+
+REASON_OVERWRITTEN = "overwritten"
+"""同一站的快照被新内容覆盖."""
+REASON_REPLACED_WHOLE = "replaced_whole"
+"""整份 raw 被替换, 这一站没有出现在新内容里."""
+REASON_DROPPED_MISMATCH = "dropped_mismatch"
+"""站点身份核对不符 (错片), 该站快照被删."""
+REASON_MERGE_DISCARDED = "merge_discarded"
+"""合并时目标已有同站且内容不同, 来源的快照被丢弃."""
+REASON_ACTOR_CLEARED = "actor_cleared"
+"""「清空人物资料」."""
+REASON_FILM_DELETED = "film_deleted"
+"""删除影片: 级联删掉整份 raw 之前."""
+
+_lock = threading.Lock()
+_archive_dir: Path | None = None
+
+
+def set_archive_dir(path: Path | None) -> None:
+    """指定归档目录 (启动时设为数据目录下的 ``archive``); ``None`` 关闭归档."""
+    global _archive_dir
+    _archive_dir = path
+
+
+def get_archive_dir() -> Path | None:
+    return _archive_dir
+
+
+def canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _safe_encode(text: str) -> bytes:
+    """UTF-8 编码, 孤立代理字符 (截断的表情等) 写成字面的反斜杠转义文本而不抛 ``UnicodeEncodeError``; 哈希与落盘同一口径."""
+    return text.encode("utf-8", errors="backslashreplace")
+
+
+def payload_sha256(value: object) -> str:
+    return hashlib.sha256(_safe_encode(canonical_json(value))).hexdigest()
+
+
+def _current_task_id() -> int | None:
+    from ..observability import get_task_id  # 延迟导入: observability 依赖更多模块, 避免 db 层导入环
+
+    return get_task_id()
+
+
+def _append_many(prefix: str, rows: Sequence[dict[str, Any]], *, now: datetime) -> bool:
+    """一次打开、一次写入全部 ``rows``. 归档是旁路, 任何异常 (含编码错误) 只记 error 并返回假, 绝不外抛."""
+    directory = _archive_dir
+    if directory is None or not rows:
+        return False
+    first = rows[0]
+    try:
+        data = b"".join(
+            _safe_encode(json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str) + "\n") for row in rows
+        )
+        with _lock:
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / f"{prefix}-{now:%Y%m}.jsonl").open("ab") as handle:
+                handle.write(data)
+    except Exception as exc:
+        logger.error(
+            "archive write failed",
+            archive=prefix,
+            kind=first.get("kind"),
+            subject_id=first.get("subject_id"),
+            site=first.get("site"),
+            reason=first.get("reason") or first.get("field"),
+            rows=len(rows),
+            error=str(exc),
+        )
+        return False
+    return True
+
+
+def _append(prefix: str, row: dict[str, Any], *, now: datetime) -> bool:
+    return _append_many(prefix, [row], now=now)
+
+
+def _snapshot_row(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    site: str,
+    reason: str,
+    payload: object,
+    task_id: int | None,
+    extra: Mapping[str, Any] | None,
+    now: datetime,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "archived_at": now.isoformat(),
+        "kind": kind,
+        "subject_id": subject_id,
+        "subject": subject,
+        "site": site,
+        "reason": reason,
+        "task_id": task_id if task_id is not None else _current_task_id(),
+        "payload": payload,
+        "payload_sha256": payload_sha256(payload),
+    }
+    if extra:
+        row["extra"] = dict(extra)
+    return row
+
+
+def archive_snapshot(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    site: str,
+    reason: str,
+    payload: object,
+    task_id: int | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> bool:
+    """追加一份被覆盖 / 移除的快照. ``kind``: ``metadata`` / ``actor``; ``subject`` 是番号或演员名;
+    ``extra`` 是补充说明 (如合并时被丢弃快照来自哪个来源条目)."""
+    try:
+        now = datetime.now(UTC)
+        row = _snapshot_row(
+            kind=kind,
+            subject_id=subject_id,
+            subject=subject,
+            site=site,
+            reason=reason,
+            payload=payload,
+            task_id=task_id,
+            extra=extra,
+            now=now,
+        )
+        return _append("raw-snapshots", row, now=now)
+    except Exception as exc:  # 归档是旁路: 哈希 / 序列化出错也不能让刮削写入失败
+        logger.error(
+            "archive snapshot failed", kind=kind, subject_id=subject_id, site=site, reason=reason, error=str(exc)
+        )
+        return False
+
+
+_STALE_MARK = "_stale"
+"""同 ``amane.aggregate.stale.STALE_MARK`` (不在此 import, 免得 db 层引入 aggregate 包); 测试守着两者一致."""
+_IDENTITY_MARK = "_identity"
+"""同 ``amane.aggregate.stale.IDENTITY_MARK``: 身份核对给被排除 / 搁置的站快照打的标记, 快照本身保留在 raw 里."""
+_MARK_KEYS = frozenset({_STALE_MARK, _IDENTITY_MARK})
+
+
+def _same_content(new: Any, old: Any) -> bool:
+    """新旧快照内容相同: 只差 ``_stale`` (沿用旧快照、每次任务都刷新 ``at``) 或 ``_identity`` (身份核对标记) 不算改动,
+    旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍)."""
+    if new == old:
+        return True
+    if isinstance(new, Mapping) and isinstance(old, Mapping):
+        return {k: v for k, v in new.items() if k not in _MARK_KEYS} == {
+            k: v for k, v in old.items() if k not in _MARK_KEYS
+        }
+    return False
+
+
+def archive_raw_changes(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    old: Mapping[str, Any] | None,
+    new: Mapping[str, Any] | None,
+    drop_sites: Collection[str] = (),
+    reason: str | None = None,
+) -> int:
+    """比较写入前后的 ``raw`` (键是站名或 ``site:lang``), 把旧的、被覆盖或被移除的快照归档, 返回归档条数.
+
+    旧内容和新内容相同不写. 原因: 指定 ``reason`` 时全用它; 否则站在 ``drop_sites`` 里是 ``dropped_mismatch``,
+    新内容里没有这个键是 ``replaced_whole``, 内容不同是 ``overwritten``.
+    所有站的快照一次打开、一次写入 (调用方常在数据库写锁里). 归档是旁路: 任何异常 (``raw`` 不是 dict 等) 只记 error,
+    返回 0, 不外抛, 不能让删除影片 / upsert 失败.
+    """
+    try:
+        if not old or _archive_dir is None:
+            return 0
+        after = new or {}
+        dropped = set(drop_sites)
+        now = datetime.now(UTC)
+        rows: list[dict[str, Any]] = []
+        for key, payload in old.items():
+            if key in after and _same_content(after[key], payload):
+                continue
+            if reason is not None:
+                why = reason
+            elif key.split(":", 1)[0] in dropped:
+                why = REASON_DROPPED_MISMATCH
+            elif key not in after:
+                why = REASON_REPLACED_WHOLE
+            else:
+                why = REASON_OVERWRITTEN
+            rows.append(
+                _snapshot_row(
+                    kind=kind,
+                    subject_id=subject_id,
+                    subject=subject,
+                    site=key,
+                    reason=why,
+                    payload=payload,
+                    task_id=None,
+                    extra=None,
+                    now=now,
+                )
+            )
+        return len(rows) if rows and _append_many("raw-snapshots", rows, now=now) else 0
+    except Exception as exc:
+        logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc))
+        return 0
+
+
+def _field_change_row(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    field: str,
+    before: object,
+    after: object,
+    source: str,
+    task_id: int | None,
+    now: datetime,
+) -> dict[str, Any] | None:
+    if canonical_json(before) == canonical_json(after):
+        return None
+    return {
+        "changed_at": now.isoformat(),
+        "kind": kind,
+        "subject_id": subject_id,
+        "subject": subject,
+        "field": field,
+        "before": before,
+        "after": after,
+        "source": source,
+        "task_id": task_id if task_id is not None else _current_task_id(),
+    }
+
+
+def record_field_change(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    field: str,
+    before: object,
+    after: object,
+    source: str,
+    task_id: int | None = None,
+) -> bool:
+    """追加一次字段改动的改前改后; 值没变不写. ``source`` 是任务类型或 ``manual``; ``subject`` 是番号 / 名字."""
+    return (
+        record_field_changes(
+            kind=kind,
+            field=field,
+            source=source,
+            items=[(subject_id, subject, before, after)],
+            task_id=task_id,
+        )
+        > 0
+    )
+
+
+def record_field_changes(
+    *,
+    kind: str,
+    field: str,
+    source: str,
+    items: Sequence[tuple[int | None, str | None, object, object]],
+    task_id: int | None = None,
+) -> int:
+    """同一字段的一批改前改后, 一次打开文件写完 (调用方常在写锁里, 不为每条单独开关文件).
+
+    ``items`` 是 ``(subject_id, subject, before, after)``; 值没变的不写. 返回写入条数 (写失败为 0, 只记日志).
+    """
+    if _archive_dir is None or not items:
+        return 0
+    try:
+        now = datetime.now(UTC)
+        rows = [
+            row
+            for subject_id, subject, before, after in items
+            if (
+                row := _field_change_row(
+                    kind=kind,
+                    subject_id=subject_id,
+                    subject=subject,
+                    field=field,
+                    before=before,
+                    after=after,
+                    source=source,
+                    task_id=task_id,
+                    now=now,
+                )
+            )
+            is not None
+        ]
+    except Exception as exc:
+        logger.error("archive field change failed", kind=kind, field=field, source=source, error=str(exc))
+        return 0
+    return len(rows) if _append_many("field-changes", rows, now=now) else 0

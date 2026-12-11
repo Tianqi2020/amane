@@ -36,6 +36,7 @@ async def test_cleanup_task_artifacts_removes_task_dir(repo: Repository, tmp_pat
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("retain_nothing")
 async def test_batch_delete_counts_and_skips_active_chain(repo: Repository, tmp_path: Path) -> None:
     ids: list[int] = []
     for _ in range(3):
@@ -110,6 +111,7 @@ async def test_batch_delete_counts_and_skips_active_chain(repo: Repository, tmp_
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("retain_nothing")
 async def test_batch_delete_mixed_tree_keeps_failed_under_root(repo: Repository, tmp_path: Path) -> None:
     """按 status=done 清除时保留混合树的链根; 失败子仍挂在父下, 父日志不被删除."""
     parent = await repo.create_task(task_type=TaskType.REFRESH, payload={"library_id": 1})
@@ -179,6 +181,7 @@ async def test_batch_delete_mixed_tree_keeps_failed_under_root(repo: Repository,
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("retain_nothing")
 async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path: Path) -> None:
     queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
     assert queued.id is not None
@@ -215,6 +218,9 @@ async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path
         "skipped_status": 1,
         "skipped_pending_descendants": 0,
         "skipped_failed_descendants": 0,
+        "skipped_other_descendants": 0,
+        "skipped_retained": 0,
+        "note": None,
         "missing": 0,
         "submitted": 0,
         "task_ids": [],
@@ -362,6 +368,7 @@ async def test_descendant_counts_failed_only(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("retain_nothing")
 async def test_batch_delete_reports_skip_reasons(repo: Repository, tmp_path: Path) -> None:
     parent, _ = await _done_parent_with_children(repo, 1)  # 子任务仍排队
     plain = await repo.create_task(task_type=TaskType.SCRAPE, payload={})

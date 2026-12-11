@@ -9,6 +9,7 @@
     "retry": "已重试 {{count}} 个",
     "delete": "已删除 {{count}} 个",
     "deleteSkippedFailed": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务有失败，先处理或一起清除失败的任务）",
+    "deleteSkippedOther": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务不在本次清除范围内，如保留的刮削任务）",
     "deleteSkipped": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务还没做完）"
   },
   "batchScrape": {
@@ -300,6 +301,13 @@
       "kept": "换成规范名 {{value}}",
       "pendingReview": "待审 {{value}}",
       "llmDecided": "大模型判定 {{value}}",
+      "hitTable": "命中类别表 {{value}}",
+      "hitSeed": "命中内置种子 {{value}}",
+      "hitManual": "命中人工行 {{value}}",
+      "hitLlm": "命中既有大模型行 {{value}}",
+      "hitLearned": "命中学到的 JL 类别 {{value}}",
+      "newLlm": "本次大模型新判 {{value}}",
+      "missRate": "未命中率 {{value}}%",
       "seeded": "灌入种子 {{value}}",
       "translationFailed": "翻译失败 {{value}}",
       "split": "拆开拼坏标签 {{value}}",
@@ -937,6 +945,7 @@
     "cancelled": "已取消 {{count}}",
     "awaitingReview": "等审核 {{count}}",
     "clearIncludeFailed": "含失败",
+    "clearRetained": "刮削任务记录暂时保留（迁移要用来补抓取时间），已跳过 {{count}} 个",
     "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}",
     "translationFailed": "翻译失败 {{count}}",
     "translationFailedFilter": "只看翻译失败"
