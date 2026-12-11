@@ -75,5 +75,20 @@
     "empty": "No source record yet (created on the next scrape).",
     "noBasis": "No basis recorded",
     "locked": "Locked"
+  },
+  "choose": {
+    "done": "\"{{field}}\" now uses the value from {{site}} (recorded as a user choice)",
+    "failed": "Switching source failed"
+  },
+  "issue": {
+    "title": "Locked \"{{field}}\" comes from a source judged to be another film",
+    "body": "The source site {{site}} is now judged \"{{verdict}}\", so this value may belong to another film. Use one of the sites below, or unlock it so the next scrape updates it.",
+    "useSite": "Use {{site}}",
+    "unlockHint": "You can also unlock the field directly."
+  },
+  "disagree": {
+    "title": "Sources disagree on \"{{field}}\"",
+    "body": "Currently from {{chosen}}; the majority of independent sources give: {{majority}}",
+    "useSite": "Use {{site}} (and lock)"
   }
 }

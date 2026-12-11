@@ -47,6 +47,11 @@ class Scope:
     bulk: dict[str, Any] = field(default_factory=dict)
     #: 已逐片记下的字段 (批量语句不再另记).
     noted: set[str] = field(default_factory=set)
+    #: (number, variant) -> {字段: 改前的值}; 新建条目没有.
+    before: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    #: (number, variant) -> {字段: 来源说明 (``origin`` / ``source_key`` / ``payload_sha256`` / ``steps``)}: 入口自己知道值来自哪里时用
+    #: (例如用户在详情页给字段换了来源站), 覆盖默认的「入口名」来源.
+    overrides: dict[tuple[str, str], dict[str, dict[str, Any]]] = field(default_factory=dict)
 
 
 _scope: contextvars.ContextVar[Scope | None] = contextvars.ContextVar("lineage_scope", default=None)
@@ -162,6 +167,17 @@ def _changed_fields(target: Any) -> dict[str, Any]:
     return out
 
 
+def _before_values(target: Any, names: Any) -> dict[str, Any]:
+    """被改字段改前的值 (属性历史里的旧值; 取不到的不记)."""
+    state = inspect(target)
+    out: dict[str, Any] = {}
+    for name in names:
+        history = state.attrs[name].history
+        if history.deleted:
+            out[name] = history.deleted[0]
+    return out
+
+
 def _on_flush_row(_mapper: Any, _connection: Any, target: Any) -> None:
     changed = _changed_fields(target)
     if not changed:
@@ -170,7 +186,11 @@ def _on_flush_row(_mapper: Any, _connection: Any, target: Any) -> None:
     if sc is None:
         _violation(f"orm:{','.join(sorted(changed))}")
         return
-    sc.changes.setdefault((target.number, target.variant or ""), {}).update(changed)
+    key = (target.number, target.variant or "")
+    sc.changes.setdefault(key, {}).update(changed)
+    sc.before.setdefault(key, {}).update(
+        {k: v for k, v in _before_values(target, changed).items() if k not in sc.before.get(key, {})}
+    )
 
 
 def _on_insert_row(_mapper: Any, _connection: Any, target: Any) -> None:
@@ -221,7 +241,7 @@ def install() -> None:
     _installed = True
 
 
-async def note_changes(session: Any, ids: Any, values: Any) -> None:
+async def note_changes(session: Any, ids: Any, values: Any, before: Any = None) -> None:
     """批量写值的函数用: 逐片记下 ``values`` (``{metadata_id: {字段: 新值}}``) 的新值; 要在范围内调用, 不在范围内什么也不做 (守卫另行报违规)."""
     from sqlmodel import col, select
 
@@ -236,8 +256,11 @@ async def note_changes(session: Any, ids: Any, values: Any) -> None:
     for metadata_id, number, variant in rows.all():
         changed = values.get(metadata_id)
         if changed:
-            sc.changes.setdefault((number, variant or ""), {}).update(changed)
+            key = (number, variant or "")
+            sc.changes.setdefault(key, {}).update(changed)
             sc.noted.update(changed)
+            if before and before.get(metadata_id):
+                sc.before.setdefault(key, {}).update({k: v for k, v in before[metadata_id].items() if k in changed})
 
 
 async def note_scalar_rewrite(session: Any, column: str, names: Any, new_value: Any) -> None:
@@ -250,8 +273,26 @@ async def note_scalar_rewrite(session: Any, column: str, names: Any, new_value: 
     if sc is None:
         return
     rows = await session.exec(
-        select(Metadata.number, Metadata.variant).where(col(getattr(Metadata, column)).in_(list(names)))
+        select(Metadata.number, Metadata.variant, getattr(Metadata, column)).where(
+            col(getattr(Metadata, column)).in_(list(names))
+        )
     )
-    for number, variant in rows.all():
-        sc.changes.setdefault((number, variant or ""), {})[column] = new_value
+    for number, variant, old_value in rows.all():
+        key = (number, variant or "")
+        sc.changes.setdefault(key, {})[column] = new_value
+        sc.before.setdefault(key, {}).setdefault(column, old_value)
     sc.noted.add(column)
+
+
+def note_source(number: str, variant: str, field_name: str, **info: Any) -> None:
+    """入口自己知道一个字段的值来自哪里 (用户换源等): 范围结束时这个字段的记录按它写 (``origin`` / ``source_key`` / ``payload_sha256`` / ``steps``)."""
+    sc = _scope.get()
+    if sc is not None:
+        sc.overrides.setdefault((number, variant or ""), {})[field_name] = info
+
+
+def set_decided_by(name: str) -> None:
+    """入口在范围内才知道是谁定的 (手改 = ``user``): 改当前范围的 ``decided_by``."""
+    sc = _scope.get()
+    if sc is not None and sc.decided_by == "system":
+        sc.decided_by = name

@@ -254,3 +254,43 @@ async def test_duration_reviews_only_accept_same(client: AsyncClient, repo: Repo
     resp = await client.post(f"identity-reviews/{row.id}/resolve", json={"action": "online"})
 
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("action", "queued"), [("same", 0), ("nfo", 1), ("online", 1)])
+async def test_choice_queues_one_cache_rescrape_that_does_not_organize(
+    client: AsyncClient, repo: Repository, stop_worker: None, action: str, queued: int
+) -> None:
+    """选了「是网上那部」「是旧 NFO 那部」之后自动排一次缓存重刮 (只刮削, 不落盘); 只放行整理不重刮."""
+    _meta, review = await _witness_conflict(repo)
+
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": action})).status_code == 200
+
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    assert len(tasks) == queued
+    assert not await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    for task in tasks:
+        assert task.payload["legacy_nfo"] is True and set(task.payload["use_cache"]) >= {"metadata"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_choice_is_recorded_in_lineage_as_user_decision(
+    client: AsyncClient, repo: Repository, app, stop_worker: None
+) -> None:
+    from amane.lineage.store import JUDGMENTS
+
+    meta, review = await _witness_conflict(repo)
+    store = app.state.runtime.lineage_store
+    await store.record_user_decision(meta.number, "", metadata_id=meta.id, decision="seed")  # 当前判定的起点
+
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})).status_code == 200
+
+    current = await store.rows(JUDGMENTS, {"number": meta.number})
+    assert len(current) == 1
+    assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
+        "user",
+        "user_online",
+        review.id,
+    )
+    history = await store.rows(JUDGMENTS, {"number": meta.number}, current=False)
+    assert len(history) == 2 and history[0]["superseded_by"] == current[0]["id"]

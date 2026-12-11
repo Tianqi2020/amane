@@ -547,6 +547,7 @@ async def _write_facet_values(
     """按变化列分组批量写回真值; 组内一条 executemany, 不逐行 flush."""
     groups: dict[tuple[str, ...], list[dict[str, object]]] = {}
     noted: dict[int, dict[str, Any]] = {}
+    noted_before: dict[int, dict[str, Any]] = {}
     for metadata_id, before, after in rows:
         changed = tuple(
             (column, fetch) for kind, column, fetch in _FACET_COLUMNS if before.names(kind) != after.names(kind)
@@ -554,6 +555,7 @@ async def _write_facet_values(
         if not changed:
             continue
         noted[metadata_id] = {column: fetch(after) for column, fetch in changed}
+        noted_before[metadata_id] = {column: fetch(before) for column, fetch in changed}
         groups.setdefault(tuple(column for column, _fetch in changed), []).append(
             {
                 "b_metadata_id": metadata_id,
@@ -561,7 +563,7 @@ async def _write_facet_values(
                 **{f"b_{column}": fetch(after) for column, fetch in changed},
             }
         )
-    await note_changes(session, noted, noted)
+    await note_changes(session, noted, noted, noted_before)
     connection = await session.connection()
     for columns, params in groups.items():
         statement = (
@@ -1031,7 +1033,7 @@ async def _strip_names_from_link_metadata(session: AsyncSession, spec: _LinkFace
     )
 
 
-@lineage_entry("facet_delete")
+@lineage_entry("facet_delete", decided_by="user")
 async def _strip_names_from_scalar_metadata(session: AsyncSession, kind: FacetKind, names: set[str]) -> None:
     if not names:
         return
@@ -1421,7 +1423,7 @@ async def _load_named_sources[T: _NamedEntity](
     return [found[sid] for sid in ordered]
 
 
-@lineage_entry("facet_rename")
+@lineage_entry("facet_rename", decided_by="user")
 async def _bulk_set_scalar_field(
     session: AsyncSession,
     kind: FacetKind,

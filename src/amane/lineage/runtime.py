@@ -6,7 +6,7 @@ import structlog
 
 from .guard import Scope
 from .rows import expand, value_row
-from .store import LineageStore
+from .store import LineageStore, dumps
 
 logger = structlog.get_logger()
 
@@ -29,11 +29,22 @@ async def flush_scope(sc: Scope) -> None:
         return
     try:
         for (number, variant), changed in sc.changes.items():
-            rows = [
-                value_row(name, index, group, item, origin=sc.origin, locked=0)
-                for name, value in changed.items()
-                for index, group, item in expand(name, value)
-            ]
+            before = sc.before.get((number, variant), {})
+            override = sc.overrides.get((number, variant), {})
+            rows = []
+            for name, value in changed.items():
+                extra = {"origin": sc.origin, "locked": 0, **override.get(name, {})}
+                for index, group, item in expand(name, value):
+                    rows.append(
+                        value_row(
+                            name,
+                            index,
+                            group,
+                            item,
+                            before_value=dumps(before[name]) if index == 0 and name in before else None,
+                            **extra,
+                        )
+                    )
             await store.record_changes(
                 number, variant, rows, fields=list(changed), source=sc.origin, decided_by=sc.decided_by, note=sc.note
             )

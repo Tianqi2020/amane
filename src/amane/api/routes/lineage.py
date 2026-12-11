@@ -2,18 +2,25 @@
 
 import json
 from dataclasses import asdict
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException
 
 from ...db.models import TaskType
+from ...enums import MetadataField
 from ...handlers import ScrapePayload
 from ...lineage import append_only as ao
-from ...lineage.store import JUDGMENTS, VALUES, VERDICTS
+from ...lineage.recorder import BARRED_STATES, site_state
+from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ..deps import RepoDep, RuntimeDep
 from ..models.lineage import (
+    LineageChooseSourceRequest,
+    LineageChooseSourceResponse,
+    LineageDisagreement,
     LineageFieldSource,
+    LineageIssue,
     LineageMovieResponse,
     LineageRescrapeRequest,
     LineageRescrapeResponse,
@@ -145,4 +152,109 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
                 judged_at=judgment["created_at"] if judgment else row["created_at"],
             )
         )
-    return LineageMovieResponse(metadata_id=metadata_id, judgment=judgment, verdicts=verdicts, fields=fields)
+    raw = meta.raw or {}
+    locked = set(meta.locked_fields or [])
+    issues = []
+    for name in sorted(locked):
+        source = (meta.field_sources or {}).get(name)
+        if not source or source == "manual":
+            continue
+        state = site_state(raw.get(source) or raw.get(source.split(":", 1)[0]))
+        if state in BARRED_STATES:
+            issues.append(
+                LineageIssue(
+                    kind="locked_source_barred",
+                    field=name,
+                    source_key=source,
+                    verdict=state,
+                    alternatives=_alternatives(raw, name, exclude=source),
+                )
+            )
+    disagreements = []
+    for row in await ao.current_rows(conn, DISAGREEMENTS, key):
+        majority = _loads(row["majority"])
+        sites = majority.get("sites", []) if isinstance(majority, dict) else []
+        disagreements.append(
+            LineageDisagreement(
+                field=row["field"],
+                chosen_source=row["chosen_source"],
+                majority=majority,
+                values=_loads(row["values_by_site"]) or {},
+                candidate_sites=[s for s in sites if site_state(raw.get(s)) not in BARRED_STATES],
+            )
+        )
+    return LineageMovieResponse(
+        metadata_id=metadata_id,
+        judgment=judgment,
+        verdicts=verdicts,
+        fields=fields,
+        issues=issues,
+        disagreements=disagreements,
+    )
+
+
+def _loads(text: str | None) -> Any:
+    try:
+        return json.loads(text) if text is not None else None
+    except ValueError:
+        return text
+
+
+#: 详情页能换源的字段; 值取自站点快照.
+_CHOOSABLE = frozenset(
+    {"title", "plot", "studio", "publisher", "series", "release", "runtime", "tags", "actors", "directors"}
+)
+
+
+def snapshot_value(name: str, snapshot: dict[str, Any]) -> Any:
+    """快照里这个字段的值 (演员取名字列表); 没有返回 None."""
+    value = snapshot.get(name)
+    if name == "actors" and isinstance(value, list):
+        names = [a.get("name") if isinstance(a, dict) else a for a in value]
+        return [n for n in names if n]
+    return value or None
+
+
+def _alternatives(raw: dict[str, Any], name: str, *, exclude: str | None = None) -> list[str]:
+    return sorted(
+        key
+        for key, snap in raw.items()
+        if key != exclude
+        and site_state(snap) not in (*BARRED_STATES, "stale", "missing")
+        and snapshot_value(name, snap)
+    )
+
+
+@router.post("/movie/{metadata_id}/choose-source")
+async def lineage_choose_source(
+    metadata_id: int, req: LineageChooseSourceRequest, repo: RepoDep
+) -> LineageChooseSourceResponse:
+    """用户给一个字段换来源站: 取该站快照里的值写入, ``field_sources`` 记这个站, 第二层记 ``decided_by=user``.
+
+    被排除 / 定不下 / 存疑 / 旧数据的站不能当来源. 只改这一个字段, 不落盘、不整理.
+    """
+    meta = await repo.get_metadata(metadata_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="metadata not found")
+    if req.field not in _CHOOSABLE:
+        raise HTTPException(status_code=422, detail="该字段不支持换源")
+    snapshot = (meta.raw or {}).get(req.site)
+    state = site_state(snapshot)
+    if state in (*BARRED_STATES, "stale", "missing"):
+        raise HTTPException(status_code=409, detail=f"该站的数据不能当来源 ({state})")
+    assert isinstance(snapshot, dict)
+    value = snapshot_value(req.field, snapshot)
+    if value is None:
+        raise HTTPException(status_code=409, detail="该站没有这个字段的值")
+    updated = await repo.choose_field_source(
+        metadata_id,
+        MetadataField(req.field),
+        req.site,
+        value,
+        payload_sha256=payload_sha256(snapshot),
+        keep_locked=req.keep_locked,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="metadata not found")
+    logger.info("field source chosen by user", metadata_id=metadata_id, field=req.field, site=req.site)
+    return LineageChooseSourceResponse(metadata_id=metadata_id, field=req.field, site=req.site, value=value)
