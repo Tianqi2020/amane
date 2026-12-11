@@ -14,6 +14,7 @@ from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import match_key
 from ..models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation
+from ..raw_archive import get_archive_dir, record_field_changes
 from ..repo_types import (
     FacetChange,
     FacetRename,
@@ -229,14 +230,19 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     )
             return films
 
-    async def set_film_tags(self, changes: Sequence[MetadataFacetChange]) -> list[MetadataFacetChange]:
+    async def set_film_tags(
+        self, changes: Sequence[MetadataFacetChange], *, source: str = "unknown"
+    ) -> list[MetadataFacetChange]:
         """把影片的标签真值从 ``after`` 改成 ``before`` 并重建投影, 不写治理规则; 返回实际改了的.
 
         真值已不等于 ``after`` 的影片不动. 被换掉的标签实体不再有影片关联、也不是收藏时随之删除.
+        ``source`` 是做这次改动的任务类型 (或 ``manual``), 写进改前改后记录 (``db/raw_archive.py``).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             applied = await restore_facet_values(session, FacetKind.TAG, changes)
+            # 恢复的是 before: 这次的「改前」是 change.after, 「改后」是 change.before.
+            await _record_tag_changes(session, applied, source=source, restore=True)
             replaced = {name for change in applied for name in change.after if name not in change.before}
             for tag in (await session.exec(select(Tag).where(col(Tag.name).in_(sorted(replaced))))).all():
                 linked = (
@@ -264,11 +270,12 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return deleted
 
     async def move_library_tag(
-        self, old_name: str, new_name: str, *, keep_vr: bool = False, keep_rules: bool = True
+        self, old_name: str, new_name: str, *, keep_vr: bool = False, keep_rules: bool = True, source: str = "unknown"
     ) -> FacetChange | None:
         """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``.
 
         ``keep_rules`` 为假时, 这次改名写下的别名规则随即还原, 库里只留下真值与投影的改动.
+        ``source`` 是做这次改动的任务类型 (或 ``manual``), 影片标签的改前改后写进改动记录 (``db/raw_archive.py``).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -277,6 +284,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 await revert_rule_changes(session, FacetKind.TAG, change.rule_changes)
                 change.rule_changes = []
                 change.aliased = []
+            if change is not None:
+                await _record_tag_changes(session, change.changes, source=source)
             await session.commit()
             return change
 
@@ -316,6 +325,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 session.add(sibling)
             # 译名表与库里的标签在同一个事务里改: 要么都改, 要么都不改.
             facet = await _move_library_tag(session, old_name, new_name)
+            if facet is not None:
+                await _record_tag_changes(session, facet.changes, source="manual")
             await session.commit()
             await session.refresh(row)
             return TagTranslationChange(item=row, old=old_name, facet=facet)
@@ -360,6 +371,43 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 session.add(row)
             await session.commit()
             return snapshots
+
+
+_NUMBER_LOOKUP_BATCH = 500
+
+
+async def _record_tag_changes(
+    session: AsyncSession, changes: Sequence[MetadataFacetChange], *, source: str, restore: bool = False
+) -> None:
+    """影片标签真值改动写进改前改后记录. 番号分批查 (IN 不超参数上限), 一批只开关一次文件.
+
+    ``restore`` 为真时 ``change.after`` 是改前、``change.before`` 是改后 (``set_film_tags`` 把值恢复成 ``before``).
+    """
+    if not changes or get_archive_dir() is None:
+        return
+    for start in range(0, len(changes), _NUMBER_LOOKUP_BATCH):
+        chunk = changes[start : start + _NUMBER_LOOKUP_BATCH]
+        numbers = dict(
+            (
+                await session.exec(
+                    select(Metadata.id, Metadata.number).where(col(Metadata.id).in_([c.metadata_id for c in chunk]))
+                )
+            ).all()
+        )
+        record_field_changes(
+            kind="metadata",
+            field="tags",
+            source=source,
+            items=[
+                (
+                    c.metadata_id,
+                    numbers.get(c.metadata_id),
+                    c.after if restore else c.before,
+                    c.before if restore else c.after,
+                )
+                for c in chunk
+            ],
+        )
 
 
 async def _move_library_tag(

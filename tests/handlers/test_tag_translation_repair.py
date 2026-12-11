@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import text
@@ -306,10 +306,10 @@ async def test_repair_counts_a_failed_move_and_continues(repo: Repository, monke
     await _seed_tags(repo, {"不倫": 1, "学園": 1})
     real = type(repo).move_library_tag
 
-    async def flaky(self: Repository, old: str, new: str, *, keep_vr: bool = False, keep_rules: bool = True):
+    async def flaky(self: Repository, old: str, new: str, **kwargs: Any):
         if old == "不倫":
             raise RuntimeError("boom")
-        return await real(self, old, new, keep_vr=keep_vr, keep_rules=keep_rules)
+        return await real(self, old, new, **kwargs)
 
     monkeypatch.setattr(type(repo), "move_library_tag", flaky)
 
@@ -481,7 +481,7 @@ async def test_repair_keeps_only_the_translation_when_a_film_has_both(
     await _add_rows(repo, [("フェラ", "口交"), ("ハーレム", "后宫")])
     real = type(repo).move_library_tag
 
-    async def flaky(self: Repository, old: str, new: str, **kwargs: bool):
+    async def flaky(self: Repository, old: str, new: str, **kwargs: Any):
         if old == "フェラ":
             raise RuntimeError("boom")
         return await real(self, old, new, **kwargs)
