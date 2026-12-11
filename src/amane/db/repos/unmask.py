@@ -15,6 +15,9 @@ from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
+REVOKED = 0
+"""``superseded_by`` 为 0: 这一处被撤销, 没有新判定 (与只追加底座 ``lineage.append_only`` 同一约定)."""
+
 
 def record_code_version() -> str:
     """还原记录与人工判定里写的代码版本 (第二层公共口径 ``build_info.code_version()``). 只在这一处取."""
@@ -214,7 +217,8 @@ class UnmaskRepoMixin(RepositoryMixinBase):
         self, metadata_id: int, items: Sequence[UnmaskDecisionInput], *, decided_by: str = "user"
     ) -> tuple[list[UnmaskDecision], int]:
         """写人工判定 (只追加). 与当前判定相同的不重写; 不同的新起一行, 旧行补 ``superseded_at`` / ``superseded_by``;
-        ``action=None`` 只把当前行标取代. 返回 (新写的行, 撤销的条数)."""
+        ``action=None`` 只把当前行标取代, ``superseded_by`` 记 ``REVOKED`` (0: 新值为空, 与 ``lineage.append_only`` 同一约定).
+        返回 (新写的行, 撤销的条数)."""
         version = record_code_version()
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -245,7 +249,9 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                     old.superseded_at = now
                     session.add(old)
                 if item.action is None:
-                    revoked += old is not None
+                    if old is not None:
+                        old.superseded_by = REVOKED  # 与只追加底座同一约定: 0 表示新值为空 (撤销)
+                        revoked += 1
                     continue
                 row = UnmaskDecision(
                     metadata_id=metadata_id,

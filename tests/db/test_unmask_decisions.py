@@ -3,11 +3,12 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import select
 
 from amane.aggregate.unmask import SpanDecision, original_sha256
 from amane.db.models import UnmaskDecision
 from amane.db.repos import UnmaskDecisionInput, decisions_by_field
-from amane.db.repos.unmask import record_code_version, source_payload_sha256
+from amane.db.repos.unmask import REVOKED, record_code_version, source_payload_sha256
 from amane.enums import MetadataField, UnmaskDecisionAction
 
 if TYPE_CHECKING:
@@ -78,6 +79,9 @@ async def test_revoke_only_supersedes(repo: Repository) -> None:
 
     assert (written, revoked, nothing, revoked_again) == ([], 1, [], 0)
     assert await repo.list_unmask_decisions(meta_id) == []
+    async with repo._session() as session:
+        [old] = (await session.exec(select(UnmaskDecision))).all()
+    assert old.superseded_at is not None and old.superseded_by == REVOKED == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")
