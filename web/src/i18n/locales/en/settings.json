@@ -2010,6 +2010,18 @@
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
+  "rebindConfirm": {
+    "title": "Confirm the new solver address",
+    "body": "After this change, saved site cookies and proxy passwords are sent to the new address when pages are rendered. Make sure it is your own service.",
+    "confirm": "Confirm and save",
+    "cancel": "Cancel"
+  },
+  "secretField": {
+    "set": "Set (leave empty to keep)",
+    "unset": "Not set",
+    "rebind": "Address changed: enter the key again, otherwise saving is rejected",
+    "clear": "Clear"
+  },
   "siteCookie": {
     "title": "Import cookies",
     "import": "Import cookies",
