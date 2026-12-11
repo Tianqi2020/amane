@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _f
+from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from structlog.contextvars import bind_contextvars
@@ -90,7 +91,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
-from .stale import retry_decision
+from .stale import IDENTITY_MARK, identity_mark, retry_decision
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -311,9 +312,19 @@ async def aggregate(
         )
 
     # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
-    # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里.
+    # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里. 快照本身不再丢掉: 打 ``_identity`` 标记放进 identity_raw,
+    # 由调用方随 raw 一起落库保留 (``current_sources`` 跳过它, 见 aggregate/stale.py).
     raw: dict[str, dict] = {
         k: v.model_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
+    }
+    stamp = datetime.now(UTC).isoformat()
+    identity_raw: dict[str, dict] = {
+        k: {
+            **v.model_dump(),
+            IDENTITY_MARK: identity_mark("excluded", stamp, _mark_details(state.excluded[k])),
+        }
+        for k, v in state.fetched.items()
+        if v is not None and k in state.excluded
     }
     # 本次实际请求过的兜底来源: 快照打标记, 下游 (证据过滤 / 旧 NFO 比对 / 审核重试) 据此判断, 不靠静态站名清单.
     for key in state.rescue_requested:
@@ -334,6 +345,7 @@ async def aggregate(
         failed_sites=list(state.failed),
         sites_queried=state.sites_queried,
         raw=raw,
+        identity_raw=identity_raw,
         log="\n".join(warnings),
         warnings=warnings,
         primary_actors=state.primary_actors,
@@ -353,6 +365,16 @@ async def aggregate(
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
         costars=list(state.costars),
     )
+
+
+def _mark_details(exclusion: SiteExclusion) -> dict[str, Any]:
+    """``_identity`` 标记里留的摘要: 谁排的、与谁冲突、哪几维 (差异行的原值不重复存, 快照本身就是原值)."""
+    return {
+        "site": exclusion.site,
+        "conflicts_with": list(exclusion.conflicts_with),
+        "dimensions": list(exclusion.dimensions),
+        "main_sites": list(exclusion.main_sites),
+    }
 
 
 def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName]) -> FieldPriority:
