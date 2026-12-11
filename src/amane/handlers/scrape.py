@@ -81,7 +81,7 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
-from ..lineage.recorder import record_scrape
+from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
@@ -650,7 +650,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     CacheKind.trans in payload.use_cache,
                     translator=translator,
                     hot=translate_hot,
-                    existing_plot=await self._existing_plot(payload.number, variant),
+                    existing_plot=await self._existing_plot(
+                        payload.number,
+                        variant,
+                        barred={
+                            str(item["site"])
+                            for item in (*result.excluded_sources, *result.held_sources, *result.identity_disputes)
+                        },
+                    ),
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if result.metadata.tags and await self._canonicalize_tags(
@@ -701,6 +708,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 current().warning("image materialization failed, keeping raw urls", number=payload.number)
 
         await self.report_progress(len(SCALAR_FIELDS) + 1, progress_total, "materialize")
+
+        # 写库前重读库里这部片: 开头读的 prior 到现在可能过了很久 (翻译、下载图片), 其间用户点了「是网上那部」放行站点会改 raw 里的放行标记;
+        # 拿开头的旧值带标记会把这次点击冲掉. 放行标记以写库前这一刻的为准.
+        latest = await self._repo.get_metadata_by_number(payload.number, variant)
+        prior = latest if latest is not None else prior
 
         # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核并解锁 (没导入成功什么也不动), 之后 upsert 才写得进被解锁的字段.
         cleared_reviews = 0
@@ -990,6 +1002,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 task_id=get_task_id(),
                 media_file_id=payload.media_file_id,
                 file_duration=bound.duration if bound else None,
+                settings_fingerprint=settings_fingerprint(self._hot().scraping),
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:
@@ -1916,14 +1929,27 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             text = compiled_term(name).sub("", text)
         return bool(text.strip()) and not needs_llm_translation(text.strip(), target) and not looks_repetitive(existing)
 
-    async def _existing_plot(self, number: str, variant: str) -> str | None:
-        """库里这部片现有的简介 (出错当没有)."""
+    async def _existing_plot(self, number: str, variant: str, barred: Collection[str] = ()) -> str | None:
+        """库里这部片现有的简介 (出错当没有).
+
+        旧简介要看它的来源: 来源站在这次判定里被排除 / 定不下 / 存疑 (``barred``), 或库里该站的快照已带这类标记时, 旧简介
+        可能就是另一部片的, 不能当「已有的目标语言简介」保留. 手改 / 旧 NFO 来源的简介不受影响.
+        """
         try:
             existing = await self._repo.get_metadata_by_number(number, variant)
         except Exception as e:
             current().warning("existing plot lookup failed", error=str(e))
             return None
-        return existing.plot if existing is not None else None
+        if existing is None or not existing.plot:
+            return None
+        source = (existing.field_sources or {}).get(str(MetadataField.PLOT))
+        if source:
+            site = source.split(":", 1)[0]
+            snapshot = (existing.raw or {}).get(source) or (existing.raw or {}).get(site)
+            if site in barred or source in barred or site_state(snapshot) in BARRED_STATES:
+                current().warning("existing plot not kept: its source site is barred", number=number, site=source)
+                return None
+        return existing.plot
 
     async def _fill_credits(self, metadata: AggregatedMetadata) -> None:
         """审核页翻译单个取值时, 草稿里没有演员 / 片商: 按番号取出库里这部片的 (没有该片时保持为空)."""

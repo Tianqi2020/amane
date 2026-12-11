@@ -98,8 +98,47 @@ class LineageFieldSource(BaseModel):
     judged_at: str
 
 
+class LineageIssue(BaseModel):
+    """详情页的提示: 锁定的值, 它的来源站被判成了另一部 (可以改用别的站, 或解锁让它随刮削更新)."""
+
+    kind: str
+    """``locked_source_barred``: 锁定值的来源被排除 / 定不下 / 存疑."""
+    field: str
+    source_key: str | None
+    verdict: str | None
+    alternatives: list[str]
+    """能给这个字段供值的其它站 (未被排除 / 定不下 / 存疑, 且快照里有值)."""
+
+
+class LineageDisagreement(BaseModel):
+    """字段分歧: 多个独立站点组给出的值与取值站的不一致, 只记录不改值; 可以一键改用多数那边的站."""
+
+    field: str
+    chosen_source: str | None
+    majority: Any
+    values: dict[str, Any]
+    candidate_sites: list[str]
+    """多数那一边的站 (一键换源的候选)."""
+
+
 class LineageMovieResponse(BaseModel):
     metadata_id: int
     judgment: dict[str, Any] | None
     verdicts: list[dict[str, Any]]
     fields: list[LineageFieldSource]
+    issues: list[LineageIssue]
+    disagreements: list[LineageDisagreement]
+
+
+class LineageChooseSourceRequest(BaseModel):
+    field: str
+    site: str
+    keep_locked: bool = False
+    """换源后是否保持锁定; 默认解锁, 之后随刮削更新."""
+
+
+class LineageChooseSourceResponse(BaseModel):
+    metadata_id: int
+    field: str
+    site: str
+    value: Any

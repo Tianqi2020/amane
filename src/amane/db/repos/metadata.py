@@ -24,7 +24,7 @@ from ...aggregate.stale import (
 )
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
-from ...lineage.guard import lineage_entry
+from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
@@ -937,6 +937,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
+        if mode is WriteMode.MANUAL:
+            set_decided_by("user")
         async with self._write_session() as session:
             # 读改写须同事务: 锁定集合合并、投影重建都依据本次读到的值, 见 docs/dev/database.md.
             await acquire_write_lock(session)
@@ -1032,6 +1034,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await self.notify_media_changed(metadata_id)
         return review
 
+    @lineage_entry("nfo_review", decided_by="user")
     async def resolve_nfo_review(
         self, review_id: int, choice: NfoReviewChoice, updates: MetadataFields
     ) -> tuple[Metadata, NfoFieldReview] | None:
@@ -1270,6 +1273,66 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 select(*[getattr(Metadata, n) for n in names]).order_by(col(Metadata.id)).offset(offset).limit(limit)
             )
             return [dict(zip(names, row, strict=True)) for row in result.all()]
+
+    @lineage_entry("choose_source", decided_by="user")
+    async def choose_field_source(
+        self,
+        metadata_id: int,
+        field: MetadataField,
+        site: str,
+        value: Any,
+        *,
+        payload_sha256: str | None,
+        keep_locked: bool,
+    ) -> Metadata | None:
+        """用户在详情页给一个字段换来源站 (或对锁定值的来源已被判成另一部的字段改用另一个站): 写入该站快照里的值,
+        ``field_sources`` 记这个站, 第二层记 ``decided_by=user``. ``keep_locked`` 为假时写完解开该字段的锁 (来源站正常了, 之后随刮削更新).
+
+        不存在返回 None. 写值同 ``settle_nfo_review``: 不跳过锁定、名字按比对键对齐.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None:
+                return None
+            name = str(field)
+            old_value = copy.deepcopy(getattr(metadata, name, None))
+            sources = {**(metadata.field_sources or {}), name: site}
+            await self._write_metadata_fields(
+                session,
+                metadata,
+                cast("MetadataFields", {name: value, "field_sources": sources}),  # ty: ignore[redundant-cast]
+                mode=WriteMode.AUTO,
+                bypass_locks=True,
+                align_keys=True,
+            )
+            if not keep_locked:
+                metadata.locked_fields = [f for f in (metadata.locked_fields or []) if f != name]
+            else:
+                metadata.locked_fields = sorted({*(metadata.locked_fields or []), name})
+            session.add(metadata)
+            note_source(
+                metadata.number,
+                metadata.variant or "",
+                name,
+                origin="site",
+                source_key=site,
+                payload_sha256=payload_sha256,
+                steps='["user_chose_source"]',
+                locked=1 if keep_locked else 0,
+            )
+            record_field_change(
+                kind="metadata",
+                subject_id=metadata.id,
+                subject=metadata.number,
+                field=name,
+                before=old_value,
+                after=getattr(metadata, name, None),
+                source="manual",
+            )
+            await session.commit()
+            await session.refresh(metadata)
+            return metadata
 
     async def set_lineage_judgment(self, metadata_id: int, judgment_id: int | None) -> None:
         """第二层记录写好后更新指针 (``metadata.lineage_judgment_id``); 不动 ``updated_at``."""

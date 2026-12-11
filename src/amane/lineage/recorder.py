@@ -21,6 +21,7 @@ import structlog
 from amane.aggregate.stale import IDENTITY_MARK, is_stale
 from amane.build_info import code_version
 
+from ..db import raw_archive
 from . import fields as lineage_fields
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
@@ -175,6 +176,17 @@ def build_verdicts(
     return out
 
 
+def settings_fingerprint(settings: Any) -> str | None:
+    """判定时生效的刮削设置 (来源顺序、各站开关、身份与片长容差等) 的指纹: 同一份设置同一个值, 改过设置后能看出哪些判定是旧设置下做的.
+
+    取不到 (不是 pydantic 模型) 返回 None.
+    """
+    dump = getattr(settings, "model_dump", None)
+    if dump is None:
+        return None
+    return raw_archive.payload_sha256(dump(mode="json"))[:16]
+
+
 async def record_scrape(
     store: LineageStore,
     *,
@@ -187,6 +199,7 @@ async def record_scrape(
     review_id: int | None = None,
     source: str = "scrape",
     decided_by: str = "system",
+    settings_fingerprint: str | None = None,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``)."""
     witness = result.witness or {}
@@ -205,7 +218,7 @@ async def record_scrape(
         "main_sites": dumps(sorted({s for s in result.field_sources.values() if s in snapshots})),
         "settled": 0 if (result.held_sources or result.identity_disputes) else 1,
         "review_id": review_id,
-        "settings_fingerprint": None,
+        "settings_fingerprint": settings_fingerprint,
     }
     verdicts = build_verdicts(
         snapshots,

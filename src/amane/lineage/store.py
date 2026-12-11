@@ -28,6 +28,7 @@ from . import append_only as ao
 
 logger = structlog.get_logger()
 
+_ROW_META_COLUMNS = frozenset({"id", *ao.COMMON_COLUMNS})
 JUDGMENTS = "identity_judgments"
 VERDICTS = "identity_site_verdicts"
 VALUES = "field_values"
@@ -49,7 +50,7 @@ _VALUE_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, item_group TEXT, "
     "value TEXT, value_hash TEXT NOT NULL, origin TEXT NOT NULL, source_key TEXT, payload_sha256 TEXT, "
-    "derived_from TEXT, steps TEXT, raw_value_hash TEXT, resource_url TEXT, locked INTEGER NOT NULL DEFAULT 0"
+    "derived_from TEXT, steps TEXT, raw_value_hash TEXT, resource_url TEXT, locked INTEGER NOT NULL DEFAULT 0, before_value TEXT"
 )
 _DISAGREEMENT_COLUMNS = (
     "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
@@ -221,6 +222,87 @@ class LineageStore:
                         (ao.now_iso(), number, variant, name),
                     )
             await conn.commit()
+
+    async def record_user_decision(
+        self,
+        number: str,
+        variant: str,
+        *,
+        metadata_id: int | None,
+        decision: str,
+        released_sites: Sequence[str] = (),
+        review_id: int | None = None,
+        note: str | None = None,
+    ) -> int:
+        """用户在身份待审上点了「是网上那部」「是旧 NFO 那部」「撤销」: 追加一条 ``decided_by=user`` 的判定, 取代当前判定.
+
+        逐站结论沿用当前判定, 只把点击放行的站标成 ``released`` (撤销则把这些站还原成放行前的结论 ``excluded``); 字段取值行不动 (仍指向它当时的判定), 用户的选择以这条记录为准; ``identity_reviews.resolution`` 同一刻写入、保持一致, 由自检核对两边.
+        返回新判定 id; 没有当前判定时只写一条空判定 (之后第一次刮削会取代它).
+        """
+        conn = await self.connection()
+        async with self._lock:
+            try:
+                current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
+                old = current[0] if current else None
+                base = (
+                    {
+                        k: old[k]
+                        for k in (
+                            "task_id",
+                            "media_file_id",
+                            "file_duration_s",
+                            "tol_percent",
+                            "tol_minutes",
+                            "witness_strength",
+                            "witness_note",
+                            "main_sites",
+                            "settled",
+                            "settings_fingerprint",
+                        )
+                    }
+                    if old
+                    else {}
+                )
+                judgment_id = await ao.append_row(
+                    conn,
+                    JUDGMENTS,
+                    {
+                        **base,
+                        "metadata_id": metadata_id,
+                        "number": number,
+                        "variant": variant,
+                        "witness_decision": f"user_{decision}",
+                        "review_id": review_id,
+                    },
+                    key={"number": number, "variant": variant},
+                    source="user_resolve",
+                    decided_by="user",
+                    note=note,
+                    commit=False,
+                )
+                if old is not None:
+                    released = set(released_sites)
+                    for row in await ao.current_rows(conn, VERDICTS, {"judgment_id": old["id"]}):
+                        site = str(row["site_key"]).split(":", 1)[0]
+                        verdict = row["verdict"]
+                        if decision == "online" and site in released:
+                            verdict = "released"
+                        elif decision == "undo" and site in released:
+                            verdict = "excluded"
+                        copy = {k: v for k, v in row.items() if k not in _ROW_META_COLUMNS}
+                        await ao.append_row(
+                            conn,
+                            VERDICTS,
+                            {**copy, "verdict": verdict, "judgment_id": judgment_id},
+                            source="user_resolve",
+                            decided_by="user",
+                            commit=False,
+                        )
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
+        return judgment_id
 
     async def set_metadata_id(self, judgment_id: int, metadata_id: int) -> None:
         """判定写在条目存在之前时补上条目 id (判定、逐站结论、字段取值三张表)."""

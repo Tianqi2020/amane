@@ -1,8 +1,24 @@
-import { Badge, Card, Collapse, Group, Table, Text, Title, Tooltip } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Collapse,
+  Group,
+  Stack,
+  Table,
+  Text,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { lineageMovieOptions } from "@/client/@tanstack/react-query.gen";
+import {
+  lineageChooseSourceMutation,
+  lineageMovieOptions,
+} from "@/client/@tanstack/react-query.gen";
 import { BARRED_VERDICTS, useLineageLabels } from "./lineage-labels";
 
 function shown(value: unknown): string {
@@ -15,14 +31,96 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const labels = useLineageLabels();
   const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  // 提示与分歧卡片不能藏在折叠里: 一直查 (只读、很轻), 表格才跟着展开.
   const { data, isLoading } = useQuery({
     ...lineageMovieOptions({ path: { metadata_id: metadataId } }),
-    enabled: open,
     retry: false,
   });
+  const choose = useMutation({
+    ...lineageChooseSourceMutation(),
+    onSuccess: (_data, vars) => {
+      notifications.show({
+        color: "green",
+        message: t("choose.done", { field: vars.body?.field, site: vars.body?.site }),
+      });
+      // 值、来源与锁定都变了: 详情与列表一并刷新.
+      void queryClient.invalidateQueries();
+    },
+    onError: () => notifications.show({ color: "red", message: t("choose.failed") }),
+  });
+  const pick = (field: string, site: string, keepLocked: boolean) =>
+    choose.mutate({
+      path: { metadata_id: metadataId },
+      body: { field, site, keep_locked: keepLocked },
+    });
+
+  const cards = data && (data.issues.length > 0 || data.disagreements.length > 0) && (
+    <Stack gap="xs" mb="sm">
+      {data.issues.map((issue) => (
+        <Alert
+          key={`issue-${issue.field}`}
+          color="red"
+          title={t("issue.title", { field: issue.field })}
+        >
+          <Text size="sm">
+            {t("issue.body", {
+              site: issue.source_key ?? "—",
+              verdict: labels.verdict(issue.verdict ?? ""),
+            })}
+          </Text>
+          <Group gap="xs" mt="xs">
+            {issue.alternatives.map((site) => (
+              <Button
+                key={site}
+                size="compact-xs"
+                variant="light"
+                loading={choose.isPending}
+                onClick={() => pick(issue.field, site, false)}
+              >
+                {t("issue.useSite", { site })}
+              </Button>
+            ))}
+            <Text size="xs" c="dimmed">
+              {t("issue.unlockHint")}
+            </Text>
+          </Group>
+        </Alert>
+      ))}
+      {data.disagreements.map((d) => (
+        <Alert
+          key={`dis-${d.field}`}
+          color="yellow"
+          title={t("disagree.title", { field: d.field })}
+        >
+          <Text size="sm" style={{ wordBreak: "break-all" }}>
+            {t("disagree.body", {
+              chosen: d.chosen_source ?? "—",
+              majority: shown((d.majority as { value?: unknown } | null)?.value),
+            })}
+          </Text>
+          <Group gap="xs" mt="xs">
+            {d.candidate_sites.map((site) => (
+              <Button
+                key={site}
+                size="compact-xs"
+                variant="light"
+                color="yellow"
+                loading={choose.isPending}
+                onClick={() => pick(d.field, site, true)}
+              >
+                {t("disagree.useSite", { site })}
+              </Button>
+            ))}
+          </Group>
+        </Alert>
+      ))}
+    </Stack>
+  );
 
   return (
     <Card withBorder radius="md" p="md">
+      {cards}
       <Group
         justify="space-between"
         style={{ cursor: "pointer" }}
