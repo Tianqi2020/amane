@@ -21,7 +21,10 @@ from ...config.secrets import (
 from ...db import Repository
 from ...events import Event, EventType
 from ...library.discard import DiscardError, ensure_outside_libraries
+from ...llm.local_service import local_endpoint
+from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
+from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
 
 logger = structlog.get_logger()
@@ -53,6 +56,31 @@ async def get_config(config: ConfigDep) -> dict[str, Any]:
     return public_config(config)
 
 
+async def fill_detected_command(req: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """启用本机翻译服务而没填可执行文件时, 自动探测并填进补丁; 探测不到就原样放行, 由校验给出字段错误."""
+    llm_patch = req.get("llm")
+    if not isinstance(llm_patch, dict):
+        return req
+    ls_patch = llm_patch.get("local_service")
+    if not isinstance(ls_patch, dict):
+        return req
+    cur_llm = current.get("llm", {})
+    cur_ls = cur_llm.get("local_service", {})
+    if not ls_patch.get("enabled", cur_ls.get("enabled")):
+        return req
+    if str(ls_patch.get("command", cur_ls.get("command")) or "").strip():
+        return req
+    base_url = str(llm_patch.get("base_url", cur_llm.get("base_url")) or "")
+    endpoint = local_endpoint(base_url) if "***" not in base_url else None
+    if endpoint is None:
+        return req
+    found = await asyncio.to_thread(detect_local_service, endpoint.port)
+    if found.best is None:
+        return req
+    logger.info("local service command auto-detected", source=str(found.candidates[0].source))
+    return {**req, "llm": {**llm_patch, "local_service": {**ls_patch, "command": found.best}}}
+
+
 async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
 
@@ -75,6 +103,7 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
         # 前端把没动过的密钥原样带回占位: 换回当前原值, 占位永远不写进配置. 空串 / null 才是清除.
         # 地址变了而密钥没重填 (或占位指向了别的主机) 抛 SecretConfigError (ValueError), 回 422.
         current = config.hot.model_dump(mode="json")
+        req = await fill_detected_command(req, current)
         req = restore_secrets(HotSettings, req, current)
         # GET 兜底遮蔽过、模型上没标注的地址: 原样带回换回原值, 仍带 *** 的拒绝
         req = restore_masked_urls(req, current)
@@ -87,7 +116,11 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
             runtime.plugin_manager.validate_hot_settings(preview, require_available=False)
         if "discard" in req:
             await _check_archive_root(preview.discard.archive_root, repo)
-    except (KeyError, ValidationError, ValueError, DiscardError) as e:
+    except ValidationError as e:
+        # 逐字段的中文说明: 前端挂到对应字段下 (见 config_errors.py); 日志里仍记原文 (已脱敏)
+        logger.warning("config update rejected", error=scrub(str(e)), sections=changed_sections)
+        raise HTTPException(status_code=422, detail=validation_error_items(e, scrub)) from e
+    except (KeyError, ValueError, DiscardError) as e:
         logger.warning(
             "config update rejected", error=scrub(type(e).__name__ + ": " + str(e)), sections=changed_sections
         )

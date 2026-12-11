@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from ..db.models import TaskStatus
 from ..sr.gpu_guard import llm_task_types
+from .service_detect import DetectResult, detect_local_service
 from .service_process import SpawnedProcess, SpawnError, listener_pid, process_exe, spawn_detached, terminate_tree
 
 if TYPE_CHECKING:
@@ -274,6 +275,15 @@ class LocalServiceManager:
                 "warn_not_running": llm_enabled and ls.enabled and not running,
             }
         )
+
+    async def detect(self) -> DetectResult:
+        """探测可执行文件与环境变量 (只读); 服务不在本机时只给提示."""
+        ep = local_endpoint(self._config.hot.llm.base_url)
+        if ep is None:
+            return DetectResult(
+                notes=["翻译服务不在本机 (llm.base_url 不是 127.0.0.1 / localhost), 无需也无法在这里管理"]
+            )
+        return await asyncio.to_thread(detect_local_service, ep.port)
 
     async def impact(self) -> ServiceImpact:
         types = llm_task_types()

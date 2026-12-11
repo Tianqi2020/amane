@@ -110,6 +110,7 @@
     "metadataUpdated": "影片已更新",
     "metadataDeleted": "影片已删除",
     "configSaved": "配置已保存",
+    "configInvalid": "没有保存: {{first}} (共 {{count}} 处, 见字段下方红字)",
     "watchPathAdded": "监控路径已添加",
     "watchPathRemoved": "监控路径已移除",
     "watchPathUpdated": "监控路径已更新",

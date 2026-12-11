@@ -25,6 +25,7 @@ from ..utils.path import existing_disk_path, path_is_under, resolved_path
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
+from .recycle import RecycleBatch, in_store, is_reparse, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
@@ -56,6 +57,8 @@ class DeleteOutcome:
     status: DeleteStatus
     error: str | None = None
     files: list[DeletedFile] = field(default_factory=list)
+    trashed_bytes: int = 0
+    """挪进回收目录的字节数 (可还原, 不释放空间); 永久删除的在 ``files`` 里."""
 
 
 @dataclass
@@ -69,6 +72,7 @@ class DeleteTally:
     deleted: int = 0
     changed: int = 0
     failed: int = 0
+    trashed_bytes: int = 0
     _groups: dict[tuple[int, int], list[DeletedFile]] = field(default_factory=dict, repr=False)
 
     def record(self, outcome: DeleteOutcome) -> None:
@@ -79,6 +83,7 @@ class DeleteTally:
                 self.changed += 1
             case "failed":
                 self.failed += 1
+        self.trashed_bytes += outcome.trashed_bytes
         for item in outcome.files:
             self._groups.setdefault((item.dev, item.ino), []).append(item)
 
@@ -99,12 +104,15 @@ class PruneResult:
 
 
 @in_thread
-def delete_target(path: Path, *, library_root: Path) -> DeleteOutcome:
+def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> DeleteOutcome:
     """删除一个目标 (文件、符号链接或目录).
 
     库根外的一切一律拒绝, 没有例外; 库根自身与保留目录 (``.amane_trash`` / ``.amane_undo``) 自身同样拒绝.
 
-    测试模式开启时不真删: 目标整个挪进存放处 (见 ``fsops``), 结果的释放空间恒为 0.
+    不永久删除: 库内目标整个同卷改名挪进回收目录的 ``batch`` (缺省取零散删除共用的批次), 可还原, 结果的释放空间
+    恒为 0, 挪走的字节数记在 ``trashed_bytes``; 挪不动 (跨卷、权限、路径过长) 记失败, 不退回永久删除.
+    测试模式开启时挪进存放处 (见 ``fsops``), 同样不释放空间.
+    唯一的永久删除是清理回收目录与存放处里的内容 (回收站面板), 经 ``fsops.purge`` 记录.
     """
     disk_path = existing_disk_path(path, follow_symlinks=False)
     if disk_path is None:
@@ -123,25 +131,60 @@ def delete_target(path: Path, *, library_root: Path) -> DeleteOutcome:
             logger.warning("delete refused", path=str(disk_path), reason=resolved_refusal)
             return DeleteOutcome(status="failed", error=resolved_refusal)
 
+    store_problem = store_refusal(disk_path, library_root)
+    if store_problem is not None:
+        logger.warning("delete refused", path=str(disk_path), reason=store_problem)
+        return DeleteOutcome(status="failed", error=store_problem)
+
     files: list[DeletedFile] = []
+    trashed = 0
     try:
         # 先判符号链接: 断链链接正是要删除的对象, 而 is_dir 会跟随目标.
         if is_link:
-            fsops.remove(disk_path, library_root=library_root)
+            fsops.remove(disk_path, library_root=library_root, batch=batch)
         elif disk_path.is_dir():
-            if get_journal().active:
-                _check_tree(disk_path)
-                fsops.remove_tree(disk_path, library_root=library_root)
+            if in_store(disk_path, library_root) and not get_journal().active:
+                _purge(disk_path, library_root=library_root, files=files)
             else:
-                _remove_tree(disk_path, files)
-        elif get_journal().active:
-            fsops.remove(disk_path, library_root=library_root)
+                _check_tree(disk_path)
+                trashed = _size_if_untracked(disk_path)
+                fsops.remove_tree(disk_path, library_root=library_root, batch=batch)
+        elif in_store(disk_path, library_root) and not get_journal().active:
+            _purge(disk_path, library_root=library_root, files=files)
         else:
-            _remove_file(disk_path, files)
+            trashed = _size_if_untracked(disk_path)
+            fsops.remove(disk_path, library_root=library_root, batch=batch)
     except (OSError, _BoundaryRefusal) as exc:
         logger.warning("delete failed", path=str(disk_path), error=str(exc))
         return DeleteOutcome(status="failed", error=str(exc), files=files)
-    return DeleteOutcome(status="deleted", files=files)
+    return DeleteOutcome(status="deleted", files=files, trashed_bytes=trashed)
+
+
+def _size_if_untracked(path: Path) -> int:
+    """挪进回收目录的字节数; 测试模式开启时挪进存放处, 不计 (与「释放空间恒为 0」同一口径, 不算回收目录的量)."""
+    return 0 if get_journal().active else tree_size(path)
+
+
+def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
+    """清理回收目录里的内容 (永久删除, 经 ``fsops.purge`` 记录); 释放空间按实际删掉的文件统计."""
+
+    def remove_any(target: Path) -> None:
+        if target.is_dir() and not target.is_symlink():
+            _remove_tree(target, files)
+        else:
+            _remove_file(target, files)
+
+    def remover(target: Path) -> None:
+        # 链接只删链接本身 (顺着它进去删的是别处的内容).
+        if is_reparse(target):
+            fsops.rmtree_nofollow(target)
+        # 回收目录根下带清单的批次: 与自动清理同一套 (改名、先删内容、最后删清单), 中途失败仍能看到并重试.
+        elif target.parent == library_root / TRASH_DIRNAME and read_manifest(target) is not None:
+            remove_batch(target, remove_any)
+        else:
+            remove_any(target)
+
+    fsops.purge(path, library_root=library_root, reason="清理回收目录", remover=remover, record=False)
 
 
 def _links(item: DeletedFile) -> int:
