@@ -128,6 +128,8 @@ class FootprintNoticeKind(StrEnum):
     WORK_DIR_MULTIPLE = "work_dir_multiple"
     WORK_DIR_SHARED = "work_dir_shared"
     """作品目录 (含子目录) 里还有没进索引的别的影片、下载进行中的文件、体积很大的未识别文件, 或有目录链接、读不到的子目录: 不能确认整个目录都属于本片."""
+    SNAPSHOT_UNREADABLE = "snapshot_unreadable"
+    """目录里有读不到的地方 (权限、占用、盘掉线): 拿不到内容快照, 没法确认预览之后有没有变, 不提供该目录的删除."""
     TEMPLATE_ERROR = "template_error"
 
 
@@ -193,7 +195,7 @@ def build_footprint(
             entry = _entry(disk)
         except SnapshotUnreadable as exc:
             # 目录里有读不到的地方: 没法确认预览之后有没有变, 明确拒绝整目录删除 (而不是退化成不复核).
-            notices.append(FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=disk, detail=str(exc)))
+            notices.append(FootprintNotice(FootprintNoticeKind.SNAPSHOT_UNREADABLE, path=disk, detail=str(exc)))
             return
         except OSError:
             # 存在性检查与 stat 之间文件消失, 或挂载盘掉线: 与不在磁盘上同样是这次展开拿不到.

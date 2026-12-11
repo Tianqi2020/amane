@@ -25,7 +25,7 @@ from ..utils.path import existing_disk_path, path_is_under, resolved_path
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import RecycleBatch, in_store, store_refusal, tree_size
+from .recycle import RecycleBatch, in_store, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
@@ -168,11 +168,18 @@ def _size_if_untracked(path: Path) -> int:
 def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
     """清理回收目录里的内容 (永久删除, 经 ``fsops.purge`` 记录); 释放空间按实际删掉的文件统计."""
 
-    def remover(target: Path) -> None:
+    def remove_any(target: Path) -> None:
         if target.is_dir() and not target.is_symlink():
             _remove_tree(target, files)
         else:
             _remove_file(target, files)
+
+    def remover(target: Path) -> None:
+        # 回收目录根下带清单的批次: 与自动清理同一套 (改名、先删内容、最后删清单), 中途失败仍能看到并重试.
+        if target.parent == library_root / TRASH_DIRNAME and read_manifest(target) is not None:
+            remove_batch(target, remove_any)
+        else:
+            remove_any(target)
 
     fsops.purge(path, library_root=library_root, reason="清理回收目录", remover=remover, record=False)
 
