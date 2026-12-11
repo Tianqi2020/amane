@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 import structlog
@@ -25,14 +25,15 @@ from ..db import raw_archive
 from . import fields as lineage_fields
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
-from .store import LineageStore, dumps, payload_sha256, value_hash
+from .store import VERDICTS, LineageStore, dumps, payload_sha256, value_hash
 
 logger = structlog.get_logger()
 
 MANUAL = "manual"
 NFO = "local_nfo"
 #: 这些状态的站不能给库值供值 (快照留着当证据): 自检据此查「排除的站的东西进了库值」.
-BARRED_STATES = frozenset({"excluded", "held", "disputed"})
+#: 存疑 (``disputed``) 不算禁用: 存疑站照常供值, 只记录并给一键换源 (用户定的口径); 追溯里「存疑」是单独的条件.
+BARRED_STATES = frozenset({"excluded", "held"})
 
 
 def site_state(snapshot: Any) -> str:
@@ -78,11 +79,20 @@ def build_values(
     snapshots: Mapping[str, Any],
     *,
     task_id: int | None,
+    item_sources: Mapping[str, Mapping[str, str]] | None = None,
+    item_origins: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """库里当前每个值的来源行 (列表字段逐项一行)."""
+    """库里当前每个值的来源行 (列表字段逐项一行).
+
+    列表字段的来源以引擎取值时逐项记下的 ``item_sources`` (字段 -> {项: 来源站键}) 为准; 没有逐项记录的项 (标签翻译后、手改、库里保留的旧值)
+    才退回在快照里按值找支持它的站: 先找没被禁用的站, 找不到再找被禁用的站 (值万一进了库, 记到那个站名下, 追溯查得出来).
+    ``item_origins`` 是物化后的本地地址 -> 原始网址, 记原网址."""
+    item_sources = item_sources or {}
+    item_origins = item_origins or {}
     locked = set(meta.locked_fields or [])
     states = {key: site_state(snap) for key, snap in snapshots.items()}
     usable = [key for key, st in states.items() if st not in BARRED_STATES and st not in ("stale", "missing")]
+    live = [key for key, st in states.items() if st not in ("stale", "missing")]
     rows: list[dict[str, Any]] = []
     for name in sorted(lineage_fields.RECORDED):
         value = getattr(meta, name, None)
@@ -99,19 +109,32 @@ def build_values(
                 row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
                 if group in states and states[group] in BARRED_STATES:
                     steps.append(f"barred:{states[group]}")
-            elif origin == "site" and name in lineage_fields.LIST_FIELDS:
-                supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
-                if supporters:
-                    row_source = supporters[0] if source not in supporters else source
+            elif name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
+                declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
+                if declared is not None and declared in states:
+                    row_source = declared
+                    if states[declared] in BARRED_STATES:
+                        steps.append(f"barred:{states[declared]}")
                 else:
-                    steps.append("processed")
+                    supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
+                    leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
+                    if supporters:
+                        row_source = supporters[0] if source not in supporters else source
+                    elif leaked:
+                        row_source = leaked[0]
+                        steps.append(f"barred:{states[leaked[0]]}")
+                    elif origin == "site":
+                        steps.append("processed")
             elif (
                 origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
             ):
                 if snapshots[source].get(name) != item:
                     steps.append("processed")
-            row_origin = origin if row_source or origin != "site" else "unsourced"
+            row_origin = "site" if row_source and origin == "unsourced" else origin
+            if row_origin == "site" and not row_source:
+                row_origin = "unsourced"
             snap = snapshots.get(row_source) if row_source else None
+            original = item_origins.get(item) if isinstance(item, str) else None
             rows.append(
                 value_row(
                     name,
@@ -125,6 +148,7 @@ def build_values(
                     derived_from=dumps(supporters) if supporters else None,
                     steps=dumps(steps) if steps else None,
                     locked=1 if name in locked else 0,
+                    **({"resource_url": original, "raw_value_hash": value_hash(original)} if original else {}),
                 )
             )
     # 综合评分是派生值: 记它由哪些行算出.
@@ -147,7 +171,11 @@ def build_verdicts(
     durations: Mapping[str, str],
     failed_sites: list[str],
     task_id: int | None,
+    fresh: Collection[str] | None = None,
+    prior: Mapping[str, tuple[str | None, int | None]] | None = None,
 ) -> list[dict[str, Any]]:
+    """逐站结论. ``fresh``: 这次刮削真正请求到的快照键 (没有给就全当新请求); 其余是复用缓存 / 沿用库里旧快照, 记 ``cached=1``,
+    ``snapshot_task_id`` 沿用上一条判定里同一份内容 (哈希相同) 记的任务, 对不上就留空 (不冒认是这次任务取的)."""
     detail: dict[str, dict[str, Any]] = {}
     for items in (demoted, disputes, held, excluded):
         for item in items:
@@ -157,12 +185,15 @@ def build_verdicts(
         site = key.split(":", 1)[0]
         state = site_state(snap)
         info = detail.get(site) or detail.get(key) or {}
+        sha = payload_sha256(snap) if isinstance(snap, Mapping) else None
+        reused = fresh is not None and key not in fresh
+        old_sha, old_task = (prior or {}).get(key, (None, None))
         out.append(
             {
                 "site_key": key,
-                "payload_sha256": payload_sha256(snap) if isinstance(snap, Mapping) else None,
-                "snapshot_task_id": task_id,
-                "cached": 0,
+                "payload_sha256": sha,
+                "snapshot_task_id": (old_task if old_sha == sha else None) if reused else task_id,
+                "cached": 1 if reused else 0,
                 "verdict": "failed" if site in failed_sites and state == "accepted" else state,
                 "duration_relation": durations.get(site) or durations.get(key),
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
@@ -200,6 +231,7 @@ async def record_scrape(
     source: str = "scrape",
     decided_by: str = "system",
     settings_fingerprint: str | None = None,
+    reused_sites: Collection[str] = (),
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``)."""
     witness = result.witness or {}
@@ -215,11 +247,14 @@ async def record_scrape(
         "witness_decision": witness.get("decision"),
         "witness_strength": witness.get("strength"),
         "witness_note": witness.get("note"),
-        "main_sites": dumps(sorted({s for s in result.field_sources.values() if s in snapshots})),
+        "main_sites": dumps(sorted(getattr(result, "main_sites", None) or [])),
         "settled": 0 if (result.held_sources or result.identity_disputes) else 1,
         "review_id": review_id,
         "settings_fingerprint": settings_fingerprint,
     }
+    fresh = {k for k in (*result.raw, *result.identity_raw) if k not in set(reused_sites)}
+    current_verdicts = await store.rows(VERDICTS, {"number": meta.number, "variant": meta.variant or ""})
+    prior = {str(v["site_key"]): (v["payload_sha256"], v["snapshot_task_id"]) for v in current_verdicts}
     verdicts = build_verdicts(
         snapshots,
         excluded=result.excluded_sources,
@@ -229,8 +264,17 @@ async def record_scrape(
         durations=result.duration_relations,
         failed_sites=result.failed_sites,
         task_id=task_id,
+        fresh=fresh,
+        prior=prior,
     )
-    values = build_values(meta, result.field_sources, snapshots, task_id=task_id)
+    values = build_values(
+        meta,
+        result.field_sources,
+        snapshots,
+        task_id=task_id,
+        item_sources=result.metadata.item_sources,
+        item_origins=result.metadata.item_origins,
+    )
     judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
     # 字段分歧清单 (只记录, 不改值).
     await store.record_disagreements(

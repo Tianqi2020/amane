@@ -653,10 +653,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     existing_plot=await self._existing_plot(
                         payload.number,
                         variant,
-                        barred={
-                            str(item["site"])
-                            for item in (*result.excluded_sources, *result.held_sources, *result.identity_disputes)
-                        },
+                        barred={str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)},
                     ),
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
@@ -703,6 +700,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
+                self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
             except Exception:
                 current().warning("image materialization failed, keeping raw urls", number=payload.number)
@@ -1003,6 +1001,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 media_file_id=payload.media_file_id,
                 file_duration=bound.duration if bound else None,
                 settings_fingerprint=settings_fingerprint(self._hot().scraping),
+                reused_sites={
+                    *(o.site for o in current().site_outcomes() if o.outcome is SiteOutcomeKind.CACHE_HIT),
+                    *result.stale_fallback_sites,
+                },
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:
@@ -1604,6 +1606,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return summary, outcome
 
     @staticmethod
+    def _note_materialized_origins(metadata: AggregatedMetadata, origins: Mapping[str, str]) -> None:
+        """物化出的本地地址 (裁切海报) 记下原始网址与它出自的站: 本地地址跟快照里的网址永远对不上, 第二层靠这张对应表认来源."""
+        for local, original in origins.items():
+            source = next(
+                (
+                    sources[original]
+                    for sources in (
+                        metadata.item_sources.get("thumb_urls", {}),
+                        metadata.item_sources.get("poster_urls", {}),
+                    )
+                    if original in sources
+                ),
+                None,
+            )
+            metadata.item_origins[local] = original
+            if source is not None:
+                metadata.item_sources.setdefault("poster_urls", {})[local] = source
+
+    @staticmethod
     def _carry_released(raw: dict[str, dict[str, Any]], prior: Any) -> dict[str, dict[str, Any]]:
         """库里记着 ``released`` 的站这次重新取到数据 (新快照整份取代旧的, 标记会丢) 且这次没有被排除 / 扣住:
         内容与放行时的比对维度仍是同一部 (或比不出且没有冲突维) 才把原来的记录带过去; 站点换成了别的片就不带, 照常重新核对."""
@@ -1741,7 +1762,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         整段 ``except`` 只为不让已写库的刮削任务转为 FAILED; 这一支不可达于任何预期输入, 出现即模型或
         数据库有问题, 按异常记日志. 此时整理不会发生, 该文件停在「已刮削未落盘」, 与完成事务失败同属不覆盖窗口.
         """
-        if payload.media_file_id is None:
+        if payload.media_file_id is None or payload.no_organize:
             return []
         if file is None or file.id is None:
             current().debug("auto organize skipped: media file missing", media_file_id=payload.media_file_id)

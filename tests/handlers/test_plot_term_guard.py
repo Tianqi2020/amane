@@ -275,10 +275,10 @@ async def test_fill_credits_includes_sibling_entries_actors(repo: Repository, re
         ({"plot": "siteA"}, {"siteA": {"plot": "x"}}, (), True),
         ({"plot": "siteA"}, {"siteA": {"plot": "x"}}, ("siteA",), False),  # 这次判定里来源站被排除
         ({"plot": "siteA"}, {"siteA": {"plot": "x", "_identity": {"state": "excluded", "at": "t"}}}, (), False),
-        ({"plot": "siteA"}, {"siteA": {"plot": "x", "_identity": {"state": "disputed", "at": "t"}}}, (), False),
+        ({"plot": "siteA"}, {"siteA": {"plot": "x", "_identity": {"state": "disputed", "at": "t"}}}, (), True),
         ({"plot": "manual"}, {"siteA": {"plot": "x", "_identity": {"state": "excluded", "at": "t"}}}, ("siteA",), True),
     ],
-    ids=["accepted", "barred-now", "excluded-before", "disputed-before", "manual"],
+    ids=["accepted", "barred-now", "excluded-before", "disputed-keeps", "manual"],
 )
 async def test_existing_plot_is_kept_only_when_its_source_is_not_barred(
     repo: Repository,
