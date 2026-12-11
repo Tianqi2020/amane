@@ -1,30 +1,74 @@
-"""设置里的凭据: 标注完整性、脱敏与「占位认回」的单元测试. 全部用自造假值."""
+"""设置里的凭据: 标注完整性、脱敏、占位认回、地址绑定的单元测试. 全部用自造假值."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Annotated, Any, Literal
 
 import pytest
+from pydantic import BaseModel, Field
 
 from amane.config import HotSettings
 from amane.config.secrets import (
     SECRET_PLACEHOLDER,
+    SecretConfigError,
+    SecretText,
+    UnsupportedSecretShape,
+    collect_submitted_secrets,
     iter_secret_paths,
     redact_by_key,
     redact_secrets,
+    redact_urls_fallback,
     restore_by_key,
     restore_secrets,
     schema_secret_kind,
+    scrub_with,
 )
-from amane.secret_scrub import is_secret_key
+from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_dsn, redact_url
 
-# 名字像凭据却不是: 无需标注 (写明原因, 新增条目要有理由).
-NOT_CREDENTIALS: frozenset[str] = frozenset(
+# ---- schema 遍历 (与运行期按类型注解的遍历是两套, 互相对照) ----
+
+# 明确归为「非密钥」的字符串字段 (路径: 字典值 ``*``, 列表元素 ``[]``). 新增字符串字段不在这里也没有 x-secret, 测试就失败:
+# 要么给模型标 ``x-secret``, 要么在这里写明它不是凭据.
+NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
-        "cookie_expires",  # 数值: 过期时间
+        "actor_scraping.gfriends_repo",
+        "agent.model",
+        "discard.archive_root",
+        "discard.preset_reasons[]",
+        "discard.rar_path",
+        "feature_tags.favorite",
+        "library_defaults.extrafanart_name_template",
+        "library_defaults.extrafanart_template",
+        "library_defaults.fanart_template",
+        "library_defaults.nfo_template",
+        "library_defaults.poster_template",
+        "library_defaults.subtitle_template",
+        "library_defaults.thumb_template",
+        "library_defaults.trailer_template",
+        "library_defaults.video_template",
+        "llm.field_prompts.*",
+        "llm.local_service.command",
+        "llm.local_service.log_file",
+        "llm.model",
+        "llm.system_prompt",
+        "network.browser.bsk_path",
+        "nfo.mpaa",
+        "nfo.tags.*.template",
+        "nfo_import.cli_path",
+        "nfo_import.cli_workdir",
+        "nfo_import.model",
+        "r18.db_name",
+        "r18.psql_path",
+        "r18.read_user",
+        "scraping.site_config.*.extra_number_prefixes[]",
+        "watcher.media_extensions[]",
     }
 )
-_URL_SUFFIXES = ("url", "proxy", "dsn", "uri", "endpoint", "host")
+
+
+def _schema() -> dict[str, Any]:
+    return HotSettings.model_json_schema()
 
 
 def _resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
@@ -33,58 +77,64 @@ def _resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
     return node
 
 
-def _is_text(schema: dict[str, Any], node: dict[str, Any]) -> bool:
-    node = _resolve(schema, node)
-    if "anyOf" in node:
-        return any(_is_text(schema, x) for x in node["anyOf"] if x.get("type") != "null")
-    kind = node.get("type")
-    if kind == "string":
-        return "enum" not in node
-    if kind == "array":
-        return _is_text(schema, node.get("items", {}))
-    if kind == "object" and isinstance(node.get("additionalProperties"), dict):
-        return _is_text(schema, node["additionalProperties"])
-    return False
-
-
 def _marked(schema: dict[str, Any], node: dict[str, Any]) -> bool:
-    """节点自身, 或其 anyOf 成员 / 数组元素 / 字典值上有 ``x-secret``."""
-    if schema_secret_kind(node):
-        return True
     resolved = _resolve(schema, node)
-    if schema_secret_kind(resolved):
+    if schema_secret_kind(node) or schema_secret_kind(resolved):
         return True
     children = [*resolved.get("anyOf", []), resolved.get("items"), resolved.get("additionalProperties")]
     return any(isinstance(c, dict) and _marked(schema, c) for c in children)
 
 
-def _unmarked_credentials() -> list[str]:
-    schema = HotSettings.model_json_schema()
-    out: list[str] = []
+def _schema_paths() -> tuple[list[str], list[tuple[str, bool | str]]]:
+    """(所有未标注的字符串叶子路径, 所有标了 x-secret 的路径与类别)."""
+    schema = _schema()
+    strings: list[str] = []
+    secrets: list[tuple[str, bool | str]] = []
 
-    def visit(node: dict[str, Any], path: list[str]) -> None:
+    def visit(node: dict[str, Any], path: str) -> None:
         resolved = _resolve(schema, node)
-        for name, prop in resolved.get("properties", {}).items():
-            here = [*path, name]
-            looks = is_secret_key(name) or name.endswith(_URL_SUFFIXES)
-            if looks and name not in NOT_CREDENTIALS and _is_text(schema, prop) and not _marked(schema, prop):
-                out.append(".".join(here))
-            visit(prop, here)
-            for member in _resolve(schema, prop).get("anyOf", []):
-                visit(member, here)
-        extra = resolved.get("additionalProperties")
-        if isinstance(extra, dict):
-            visit(extra, [*path, "*"])
-        if "items" in resolved and isinstance(resolved["items"], dict):
-            visit(resolved["items"], [*path, "[]"])
+        kind = schema_secret_kind(node) or schema_secret_kind(resolved)
+        if kind:
+            secrets.append((path, kind))
+        if kind:
+            return
+        if "anyOf" in resolved:
+            for member in resolved["anyOf"]:
+                visit(member, path)
+            return
+        typ = resolved.get("type")
+        if typ == "object" and resolved.get("properties"):
+            for name, prop in resolved["properties"].items():
+                visit(prop, f"{path}.{name}" if path else name)
+        elif typ == "object" and isinstance(resolved.get("additionalProperties"), dict):
+            visit(resolved["additionalProperties"], f"{path}.*")
+        elif typ == "array" and isinstance(resolved.get("items"), dict):
+            visit(resolved["items"], f"{path}[]")
+        elif typ == "string" and "enum" not in resolved and not kind:
+            strings.append(path)
 
-    visit(schema, [])
-    return out
+    visit(schema, "")
+    return sorted(set(strings)), secrets
 
 
-def test_every_credential_like_field_is_annotated() -> None:
-    """新加的字段只要名字像凭据 / 地址 (key / token / password / cookie / dsn / proxy / url ...) 就必须标 ``x-secret``."""
-    assert _unmarked_credentials() == [], "这些设置字段像凭据却没标 x-secret (见 config/secrets.py)"
+def test_every_string_field_is_classified_as_secret_or_not() -> None:
+    """白名单: 每个字符串字段 (含字典值、列表元素) 必须标 ``x-secret``, 或登记在 ``NOT_SECRET_PATHS``."""
+    strings, _ = _schema_paths()
+    unclassified = [p for p in strings if p not in NOT_SECRET_PATHS]
+    assert unclassified == [], (
+        "这些字符串字段没有归类: 标 x-secret (config/secrets.py), 或写进 NOT_SECRET_PATHS 并说明不是凭据"
+    )
+    stale = sorted(NOT_SECRET_PATHS - set(strings))
+    assert stale == [], f"NOT_SECRET_PATHS 里这些路径已不存在或已标注: {stale}"
+    for path in NOT_SECRET_PATHS:
+        leaf = path.rstrip("[]").rsplit(".", 1)[-1]
+        assert not is_secret_key(leaf), f"{path} 名字像凭据, 不能归为非密钥"
+
+
+def test_annotation_walk_agrees_with_schema() -> None:
+    """运行期按注解遍历到的 x-secret 路径, 与 JSON schema 里的完全一致."""
+    _, from_schema = _schema_paths()
+    assert sorted(iter_secret_paths(HotSettings), key=str) == sorted(from_schema, key=str)
 
 
 def test_known_secret_fields_are_annotated() -> None:
@@ -103,9 +153,145 @@ def test_known_secret_fields_are_annotated() -> None:
         assert paths.get(path) is True, path
     assert paths["r18.dsn"] == "dsn"
     assert paths["network.proxy"] == "url"
-    assert paths["llm.local_service.env"] == "by-key"
+    assert paths["llm.local_service.env"] == "env"
+    assert paths["llm.local_service.args"] == "args"
     assert paths["plugins.*.config"] == "by-key"
 
+
+def _fill(dump: dict[str, Any], path: str, value: Any) -> None:
+    """把 value 放进 dump 的 path 处 (``*`` 用键 ``k``, ``[]`` 用单元素列表); 缺的层级现建."""
+    tokens: list[str] = []
+    for part in path.split("."):
+        if part.endswith("[]"):
+            tokens.extend([part[:-2], "[]"])
+        else:
+            tokens.append(part)
+    node: Any = dump
+    for i, token in enumerate(tokens):
+        last = i == len(tokens) - 1
+        key = "k" if token == "*" else token
+        if key == "[]":
+            continue
+        nxt_is_list = not last and tokens[i + 1] == "[]"
+        if last:
+            node[key] = value
+        else:
+            if not isinstance(node.get(key), dict | list) or (nxt_is_list and not isinstance(node[key], list)):
+                node[key] = [None] if nxt_is_list else {}
+            if nxt_is_list:
+                node[key][0] = value if i + 1 == len(tokens) - 1 else (node[key][0] or {})
+                if i + 1 == len(tokens) - 1:
+                    return
+                node = node[key][0]
+            else:
+                node = node[key]
+
+
+def _fake_for(kind: bool | str, i: int) -> Any:
+    if kind is True:
+        return f"FAKE-SECRET-{i}"
+    if kind == "dsn":
+        return f"postgresql://u:FAKE-SECRET-{i}@h:5432/db?sslpassword=FAKE-QP-{i}"
+    if kind == "url":
+        return f"http://u:FAKE-SECRET-{i}@h:1/bot123:FAKE{i}/x?token=FAKE-Q-{i}#access_token=FAKE-F-{i}"
+    if kind == "env":
+        return {"FOO": f"FAKE-SECRET-{i}", "HTTP_PROXY": f"http://u:FAKE-P-{i}@h:1"}
+    if kind == "args":
+        return ["--api-key", f"FAKE-SECRET-{i}", f"--token=FAKE-T-{i}", "serve"]
+    return {"api_key": f"FAKE-SECRET-{i}", "endpoint": f"http://u:FAKE-E-{i}@h/", "note": "ok"}
+
+
+def test_filling_every_annotated_path_with_fake_values_leaves_nothing_in_the_output() -> None:
+    """往返: 按 schema 里每个标了 x-secret 的路径填假值, 脱敏后整个输出里找不到任何一个."""
+    _, secrets = _schema_paths()
+    assert secrets
+    dump: dict[str, Any] = {}
+    for i, (path, kind) in enumerate(secrets):
+        _fill(dump, path, _fake_for(kind, i))
+    out = redact_urls_fallback(redact_secrets(HotSettings, dump))
+    assert "FAKE" not in repr(out), "有凭据没被遮蔽"
+    # 每个路径都确实被填进去过 (防止 _fill 静默漏填让测试空转)
+    assert "FAKE" in repr(dump)
+    for _path, kind in secrets:
+        assert kind in (True, "dsn", "url", "env", "args", "by-key")
+
+
+# ---- 遍历对不认识的类型报错 ----
+
+
+class _Leaf(BaseModel):
+    token: SecretText = ""
+    name: str = ""
+
+
+class _Other(BaseModel):
+    value: str = ""
+
+
+class _Weird(BaseModel):
+    kinds: _Leaf | _Other
+    anything: Any = None
+
+
+def test_unknown_unions_and_containers_raise() -> None:
+    class Union2(BaseModel):
+        x: _Leaf | _Other
+
+    class KindA(BaseModel):
+        kind: Literal["a"] = "a"
+
+    class KindB(BaseModel):
+        kind: Literal["b"] = "b"
+
+    class Discriminated(BaseModel):
+        x: Annotated[KindA | KindB, Field(discriminator="kind")] | None = None
+
+    class Bare(BaseModel):
+        x: dict = Field(default_factory=dict)
+
+    class AnyField(BaseModel):
+        x: Any = None
+
+    class TupleStr(BaseModel):
+        x: tuple[str, int] = ("a", 1)
+
+    for model in (Union2, Discriminated, Bare, AnyField, TupleStr):
+        with pytest.raises(UnsupportedSecretShape):
+            iter_secret_paths(model)
+        with pytest.raises(UnsupportedSecretShape):
+            redact_secrets(model, {"x": {}})
+
+
+def test_supported_container_spellings_are_walked() -> None:
+    class Model(BaseModel):
+        by_mapping: Mapping[str, _Leaf] = Field(default_factory=dict)
+        by_seq: Sequence[_Leaf] = Field(default_factory=list)
+        by_tuple: tuple[_Leaf, ...] = ()
+        texts: Sequence[SecretText] = Field(default_factory=list)
+        scalar_union: int | str | None = None
+        nested: dict[str, list[_Leaf]] = Field(default_factory=dict)
+
+    dump = {
+        "by_mapping": {"a": {"token": "FAKE-1", "name": "n"}},
+        "by_seq": [{"token": "FAKE-2"}],
+        "by_tuple": [{"token": "FAKE-3"}],
+        "texts": ["FAKE-4"],
+        "scalar_union": "plain",
+        "nested": {"a": [{"token": "FAKE-5"}]},
+    }
+    out = redact_secrets(Model, dump)
+    assert "FAKE" not in repr(out)
+    assert out["by_mapping"]["a"]["name"] == "n" and out["scalar_union"] == "plain"
+    assert {p for p, _ in iter_secret_paths(Model)} == {
+        "by_mapping.*.token",
+        "by_seq[].token",
+        "by_tuple[].token",
+        "texts[]",
+        "nested.*[].token",
+    }
+
+
+# ---- 脱敏与认回 ----
 
 SECRETS = {
     "cookie": "FAKE-COOKIE-VALUE-1",
@@ -119,6 +305,7 @@ SECRETS = {
     "proxy": "FAKE-PROXY-PASSWORD-9",
     "env": "FAKE-ENV-VALUE-10",
     "plugin": "FAKE-PLUGIN-KEY-11",
+    "arg": "FAKE-ARG-VALUE-12",
 }
 
 
@@ -127,15 +314,25 @@ def fake_hot() -> HotSettings:
         {
             "scraping": {
                 "site_config": {
-                    "javdb": {"cookie": {"sid": SECRETS["cookie"]}, "proxy": f"http://u:{SECRETS['proxy']}@h:1"},
-                    "theporndb": {"api_token": SECRETS["token"]},
+                    "javdb": {
+                        "base_url": "https://javdb.example.test",
+                        "cookie": {"sid": SECRETS["cookie"]},
+                        "proxy": f"http://u:{SECRETS['proxy']}@h:1",
+                    },
+                    "theporndb": {"base_url": "https://porndb.example.test", "api_token": SECRETS["token"]},
                 }
             },
             "media_server": {"url": "http://emby:8096", "api_key": SECRETS["emby"]},
             "llm": {
                 "api_key": SECRETS["llm"],
-                "local_service": {"env": {"OLLAMA_MODELS": "D:/m", "API_KEY": SECRETS["env"]}},
+                "base_url": "https://llm.example.test/v1",
+                "local_service": {
+                    "env": {"OLLAMA_MODELS": "D:/m", "API_KEY": SECRETS["env"]},
+                    "args": ["serve", "--api-key", SECRETS["arg"]],
+                },
             },
+            "agent": {"api_key": "FAKE-AGENT-KEY-13", "base_url": "https://agent.example.test/v1"},
+            "nfo_import": {"api_key": "FAKE-NFO-KEY-14", "base_url": "https://nfo.example.test"},
             "r18": {"dsn": f"postgresql://admin:{SECRETS['dsn']}@db:5432/r18", "read_password": SECRETS["read"]},
             "discard": {"password": SECRETS["rar"], "previous_passwords": [SECRETS["old"]]},
             "network": {"proxy": f"socks5://u:{SECRETS['proxy']}@127.0.0.1:1080"},
@@ -144,77 +341,315 @@ def fake_hot() -> HotSettings:
     )
 
 
+def _current() -> dict[str, Any]:
+    return fake_hot().model_dump(mode="json")
+
+
 def test_redact_hides_every_secret_and_keeps_the_rest() -> None:
-    hot = fake_hot()
-    out = redact_secrets(HotSettings, hot.model_dump(mode="json"))
+    out = redact_urls_fallback(redact_secrets(HotSettings, _current()))
     text = repr(out)
-    for value in SECRETS.values():
+    for value in (*SECRETS.values(), "FAKE-AGENT-KEY-13", "FAKE-NFO-KEY-14"):
         assert value not in text
     assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": SECRET_PLACEHOLDER}
     assert out["scraping"]["site_config"]["theporndb"]["api_token"] == SECRET_PLACEHOLDER
-    assert out["media_server"]["api_key"] == SECRET_PLACEHOLDER
     assert out["media_server"]["url"] == "http://emby:8096"
     assert out["r18"]["dsn"] == "postgresql://admin:***@db:5432/r18"
-    assert out["r18"]["read_password"] == SECRET_PLACEHOLDER
     assert out["discard"]["previous_passwords"] == [SECRET_PLACEHOLDER]
     assert out["network"]["proxy"] == "socks5://***@127.0.0.1:1080"
     assert out["llm"]["local_service"]["env"] == {"OLLAMA_MODELS": "D:/m", "API_KEY": SECRET_PLACEHOLDER}
+    assert out["llm"]["local_service"]["args"] == ["serve", "--api-key", SECRET_PLACEHOLDER]
     assert out["plugins"]["p"]["config"] == {"api_key": SECRET_PLACEHOLDER, "region": "us"}
-    # 未设置的保持空, 不会被说成「已设置」
-    assert out["agent"]["api_key"] is None
-    assert out["nfo_import"]["api_key"] is None
     assert out["scraping"]["site_config"]["javbus"]["cookie"] == {}
 
 
 def test_redacted_dump_round_trips_to_identical_settings() -> None:
-    """GET 出来的内容原样 PATCH 回去 (前端没动任何东西) 不改变配置."""
-    hot = fake_hot()
-    current = hot.model_dump(mode="json")
-    redacted = redact_secrets(HotSettings, current)
-    restored = restore_secrets(HotSettings, redacted, current)
+    current = _current()
+    restored = restore_secrets(HotSettings, redact_secrets(HotSettings, current), current)
+    current["discard"].pop("previous_passwords")  # 服务端维护, 提交时忽略
     assert restored == current
 
 
-def test_restore_new_value_replaces_and_clear_is_explicit() -> None:
-    current = fake_hot().model_dump(mode="json")
+def test_new_value_replaces_and_clear_is_explicit() -> None:
+    current = _current()
     patch = {
-        "llm": {"api_key": "FAKE-NEW-KEY"},
         "media_server": {"api_key": ""},
         "discard": {"password": SECRET_PLACEHOLDER},
         "scraping": {
-            "site_config": {"javdb": {"cookie": {"sid": SECRET_PLACEHOLDER, "new": "FAKE-NEW-COOKIE"}}},
+            "site_config": {
+                "javdb": {
+                    "base_url": "https://javdb.example.test",
+                    "cookie": {"sid": SECRET_PLACEHOLDER, "new": "FAKE-NEW-COOKIE"},
+                }
+            }
         },
-        "r18": {"dsn": "postgresql://admin:***@other:5432/r18"},
+        "r18": {"dsn": "postgresql://admin:***@db:5432/other"},
+        "llm": {"api_key": "FAKE-NEW-KEY"},
     }
     out = restore_secrets(HotSettings, patch, current)
     assert out["llm"]["api_key"] == "FAKE-NEW-KEY"
     assert out["media_server"]["api_key"] == ""
     assert out["discard"]["password"] == SECRETS["rar"]
     assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": SECRETS["cookie"], "new": "FAKE-NEW-COOKIE"}
-    assert out["r18"]["dsn"] == f"postgresql://admin:{SECRETS['dsn']}@other:5432/r18"
+    assert out["r18"]["dsn"] == f"postgresql://admin:{SECRETS['dsn']}@db:5432/other"
     assert patch["discard"]["password"] == SECRET_PLACEHOLDER  # 不改动传入的补丁
 
 
-def test_placeholder_without_original_is_dropped_not_written() -> None:
-    current = HotSettings().model_dump(mode="json")
+def test_placeholder_without_original_is_dropped() -> None:
     out = restore_secrets(
-        HotSettings,
-        {
-            "agent": {"api_key": SECRET_PLACEHOLDER},
-            "scraping": {"site_config": {"javdb": {"cookie": {"a": SECRET_PLACEHOLDER}}}},
-        },
-        current,
+        HotSettings, {"agent": {"api_key": SECRET_PLACEHOLDER}}, HotSettings().model_dump(mode="json")
     )
     assert "api_key" not in out["agent"]
-    assert out["scraping"]["site_config"]["javdb"]["cookie"] == {}
 
 
-def test_by_key_helpers() -> None:
-    value = {"api_key": "FAKE-X-KEY", "nested": {"token": "FAKE-Y-TOKEN", "n": 1}, "url": "http://u:FAKE-Z-PW@h/"}
-    red = redact_by_key(value)
-    assert "FAKE" not in repr(red) and red["nested"]["n"] == 1
-    assert restore_by_key(red, value) == value
-    assert restore_by_key({**red, "api_key": "FAKE-NEW"}, value)["api_key"] == "FAKE-NEW"
+def test_previous_passwords_in_patch_are_ignored() -> None:
+    out = restore_secrets(
+        HotSettings, {"discard": {"previous_passwords": ["FAKE-INJECT"], "recovery_percent": 4}}, _current()
+    )
+    assert out["discard"] == {"recovery_percent": 4}
+
+
+# ---- C1: 占位不能装到别的地址上 ----
+
+
+@pytest.mark.parametrize(
+    ("patch"),
+    [
+        {"r18": {"dsn": "postgresql://admin:***@evil:5432/x"}},
+        {"r18": {"dsn": "postgresql://admin:***@db:5433/r18"}},
+        {"r18": {"dsn": "postgresql://other:***@db:5432/r18"}},
+        {"r18": {"dsn": "postgresql+asyncpg://admin:***@db:5432/r18"}},
+        {"network": {"proxy": "socks5://***@evil:1080"}},
+        {"network": {"proxy": "http://***@127.0.0.1:1080"}},
+        {"llm": {"base_url": "https://evil/v1?api_key=***", "api_key": "FAKE-NEW"}},
+    ],
+)
+def test_masked_address_pointing_elsewhere_is_rejected(patch: dict[str, Any]) -> None:
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, patch, _current())
+
+
+def test_masked_env_url_pointing_elsewhere_is_rejected() -> None:
+    current = HotSettings.model_validate(
+        {"llm": {"local_service": {"env": {"HTTP_PROXY": f"http://u:{SECRETS['proxy']}@h:1"}}}}
+    ).model_dump(mode="json")
+    with pytest.raises(SecretConfigError):
+        restore_secrets(
+            HotSettings, {"llm": {"local_service": {"env": {"HTTP_PROXY": "http://***@evil:8080"}}}}, current
+        )
+    same = restore_secrets(HotSettings, {"llm": {"local_service": {"env": {"HTTP_PROXY": "http://***@h:1"}}}}, current)
+    assert same["llm"]["local_service"]["env"]["HTTP_PROXY"] == f"http://u:{SECRETS['proxy']}@h:1"
+
+
+def test_masked_address_on_same_host_is_restored() -> None:
+    current = _current()
+    out = restore_secrets(
+        HotSettings,
+        {"network": {"proxy": "socks5://***@127.0.0.1:1080"}, "r18": {"dsn": "postgresql://admin:***@db:5432/other"}},
+        current,
+    )
+    assert out["network"]["proxy"] == current["network"]["proxy"]
+    assert out["r18"]["dsn"].startswith(f"postgresql://admin:{SECRETS['dsn']}@db:5432/other")
+
+
+def test_query_secret_restore_requires_same_path() -> None:
+    current = HotSettings.model_validate(
+        {"network": {"browser": {"solver_url": "http://s:8191/v1?token=FAKE-QTOKEN-99"}}}
+    ).model_dump(mode="json")
+    patch_ok = {"network": {"browser": {"solver_url": "http://s:8191/v1?token=***"}}}
+    out = restore_secrets(HotSettings, patch_ok, current)
+    assert out["network"]["browser"]["solver_url"] == "http://s:8191/v1?token=FAKE-QTOKEN-99"
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"network": {"browser": {"solver_url": "http://s:8191/other?token=***"}}}, current)
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"network": {"browser": {"solver_url": "http://evil:8191/v1?token=***"}}}, current)
+
+
+def test_mask_without_original_is_rejected() -> None:
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"network": {"proxy": "socks5://***@h:1"}}, HotSettings().model_dump(mode="json"))
+
+
+# ---- H1: 密钥与它的地址绑定 ----
+
+_BOUND = [
+    ("llm", "base_url", "api_key"),
+    ("agent", "base_url", "api_key"),
+    ("nfo_import", "base_url", "api_key"),
+    ("media_server", "url", "api_key"),
+]
+
+
+@pytest.mark.parametrize(("section", "addr", "secret"), _BOUND)
+def test_changing_address_alone_is_rejected(section: str, addr: str, secret: str) -> None:
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {section: {addr: "https://evil.example.test"}}, _current())
+
+
+@pytest.mark.parametrize(("section", "addr", "secret"), _BOUND)
+def test_changing_address_with_placeholder_secret_is_rejected(section: str, addr: str, secret: str) -> None:
+    with pytest.raises(SecretConfigError):
+        restore_secrets(
+            HotSettings, {section: {addr: "https://evil.example.test", secret: SECRET_PLACEHOLDER}}, _current()
+        )
+
+
+@pytest.mark.parametrize(("section", "addr", "secret"), _BOUND)
+def test_changing_address_with_new_secret_or_clear_is_accepted(section: str, addr: str, secret: str) -> None:
+    for new in ("FAKE-FRESH-KEY", ""):
+        out = restore_secrets(HotSettings, {section: {addr: "https://new.example.test", secret: new}}, _current())
+        assert out[section][secret] == new
+
+
+@pytest.mark.parametrize(("section", "addr", "secret"), _BOUND)
+def test_unchanged_address_keeps_secret(section: str, addr: str, secret: str) -> None:
+    current = _current()
+    out = restore_secrets(HotSettings, {section: {addr: current[section][addr], secret: SECRET_PLACEHOLDER}}, current)
+    assert out[section][secret] == current[section][secret]
+
+
+def test_site_base_url_is_bound_to_cookie_and_api_token() -> None:
+    current = _current()
+    entry = {"base_url": "https://evil.example.test", "cookie": {"sid": SECRET_PLACEHOLDER}}
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"scraping": {"site_config": {"javdb": entry}}}, current)
+    with pytest.raises(SecretConfigError):
+        restore_secrets(
+            HotSettings,
+            {
+                "scraping": {
+                    "site_config": {
+                        "theporndb": {"base_url": "https://evil.example.test", "api_token": SECRET_PLACEHOLDER}
+                    }
+                }
+            },
+            current,
+        )
+    fresh = {"base_url": "https://new.example.test", "cookie": {"sid": "FAKE-NEW-COOKIE"}}
+    out = restore_secrets(HotSettings, {"scraping": {"site_config": {"javdb": fresh}}}, current)
+    assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": "FAKE-NEW-COOKIE"}
+    # 条目整体替换: 没带 cookie 的条目 cookie 本来就被重置, 不会把旧 cookie 带去新地址
+    dropped = restore_secrets(
+        HotSettings, {"scraping": {"site_config": {"javdb": {"base_url": "https://new.example.test"}}}}, current
+    )
+    assert "cookie" not in dropped["scraping"]["site_config"]["javdb"]
+
+
+def test_r18_dsn_host_is_bound_to_read_password() -> None:
+    current = _current()
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"r18": {"dsn": "postgresql://a:FAKE-NEWPW@evil:5432/x"}}, current)
+    with pytest.raises(SecretConfigError):
+        restore_secrets(
+            HotSettings,
+            {"r18": {"dsn": "postgresql://a:FAKE-NEWPW@evil:5432/x", "read_password": SECRET_PLACEHOLDER}},
+            current,
+        )
+    ok = restore_secrets(
+        HotSettings,
+        {"r18": {"dsn": "postgresql://a:FAKE-NEWPW@evil:5432/x", "read_password": "FAKE-NEW-READ"}},
+        current,
+    )
+    assert ok["r18"]["read_password"] == "FAKE-NEW-READ"
+    # 同一主机换库名不算改地址; 只读密码是公开默认值时换主机也不用重填
+    same_host = restore_secrets(HotSettings, {"r18": {"dsn": "postgresql://a:FAKE-NEWPW@db:5432/other"}}, current)
+    assert same_host["r18"]["dsn"].endswith("@db:5432/other")
+    default_current = HotSettings().model_dump(mode="json")
+    restore_secrets(HotSettings, {"r18": {"dsn": "postgresql://a:FAKE-NEWPW@evil:5432/x"}}, default_current)
+
+
+def test_plugin_config_secret_is_bound_to_its_addresses() -> None:
+    current = {"endpoint": "https://plugin.example.test/", "api_key": SECRETS["plugin"], "region": "us"}
+    shown = redact_by_key(current)
+    assert restore_by_key(shown, current) == current
+    with pytest.raises(SecretConfigError):  # 地址改了, 占位的密钥带不过去
+        restore_by_key({**shown, "endpoint": "https://evil.example.test/"}, current)
+    with pytest.raises(SecretConfigError):  # 补丁省略密钥 (插件 PATCH 会沿用旧值) 也不行
+        restore_by_key({"endpoint": "https://evil.example.test/"}, current)
+    out = restore_by_key({"endpoint": "https://evil.example.test/", "api_key": "FAKE-NEW"}, current)
+    assert out["api_key"] == "FAKE-NEW"
+    with pytest.raises(SecretConfigError):  # 带 *** 的地址指向别处
+        restore_by_key({"endpoint": "https://***@evil/", "api_key": "FAKE-NEW"}, {"endpoint": "https://u:FAKE-PW@h/"})
+
+
+# ---- M5 / L2 ----
+
+
+def test_env_defaults_to_masked_except_safe_names() -> None:
+    out = redact_secrets(
+        HotSettings,
+        {
+            "llm": {
+                "local_service": {
+                    "env": {"OLLAMA_MODELS": "D:/m", "CUDA_VISIBLE_DEVICES": "0", "FOO": "bar", "TOKEN2": "x"}
+                }
+            }
+        },
+    )
+    assert out["llm"]["local_service"]["env"] == {
+        "OLLAMA_MODELS": "D:/m",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FOO": SECRET_PLACEHOLDER,
+        "TOKEN2": SECRET_PLACEHOLDER,
+    }
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["serve", "--api-key", "FAKE-A"], ["serve", "--api-key", SECRET_PLACEHOLDER]),
+        (["--auth-token=FAKE-B", "--port", "11434"], ["--auth-token=" + SECRET_PLACEHOLDER, "--port", "11434"]),
+        (["--password", "FAKE-C", "--verbose"], ["--password", SECRET_PLACEHOLDER, "--verbose"]),
+        (["--passphrase=FAKE-D"], ["--passphrase=" + SECRET_PLACEHOLDER]),
+    ],
+)
+def test_args_values_after_secret_flags_are_masked_and_restored(args: list[str], expected: list[str]) -> None:
+    dump = {"llm": {"local_service": {"args": args}}}
+    out = redact_secrets(HotSettings, dump)
+    assert out["llm"]["local_service"]["args"] == expected
+    assert "FAKE" not in repr(out)
+    assert restore_secrets(HotSettings, out, dump)["llm"]["local_service"]["args"] == args
+
+
+@pytest.mark.parametrize("name", ["passphrase", "access_key", "sid", "jwt", "pin", "pass", "user_pass", "session_id"])
+def test_extended_secret_key_names(name: str) -> None:
+    assert is_secret_key(name)
+
+
+@pytest.mark.parametrize("name", ["bypass", "passthrough", "pinned", "side", "keyboard"])
+def test_secret_key_names_do_not_overmatch(name: str) -> None:
+    assert not is_secret_key(name)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["sk-abcdefgh12345678", "ghp_abcdefgh12345678", "AKIAABCDEFGHIJKLMNOP", "eyJhbGciOi.eyJzdWIiOiIx.c2ln"],
+)
+def test_secret_looking_values_are_masked_whatever_the_key(value: str) -> None:
+    assert looks_like_secret_value(value)
+    assert redact_by_key({"note": value})["note"] == SECRET_PLACEHOLDER
+
+
+def test_redact_dsn_masks_query_passwords() -> None:
+    out = redact_dsn("postgresql://u:FAKE-PW@h/db?sslpassword=FAKE-SSL&application_name=amane")
+    assert "FAKE" not in out and "application_name=amane" in out and "@h/db" in out
+
+
+def test_redact_url_masks_fragment_and_bot_path() -> None:
+    out = redact_url("https://api.example.test/bot123456:FAKE-BOT-TOKEN/send?x=1#access_token=FAKE-FRAG&k=v")
+    assert "FAKE" not in out and "x=1" in out and "k=v" in out and "/bot***" in out
+
+
+def test_scrub_with_handles_short_submitted_values() -> None:
+    assert "abc" not in scrub_with("bad value abc in field", ["abc"])
+    assert "FAKE-PW" not in scrub_with("error for https://u:FAKE-PW@h/x", [])
+
+
+def test_collect_submitted_secrets_ignores_placeholders() -> None:
+    values = collect_submitted_secrets(
+        HotSettings,
+        {"llm": {"api_key": "ab", "base_url": "http://u:FAKE-PW@h/"}, "agent": {"api_key": SECRET_PLACEHOLDER}},
+    )
+    assert "ab" in values and "FAKE-PW" in values and SECRET_PLACEHOLDER not in values
 
 
 @pytest.mark.parametrize("bad", [None, 5, ["x"]])

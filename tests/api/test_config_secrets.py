@@ -39,7 +39,7 @@ async def test_get_config_contains_no_secret_values(client: AsyncClient, app: Fa
     assert body["llm"]["api_key"] == SECRET_PLACEHOLDER
     assert body["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": SECRET_PLACEHOLDER}
     assert body["r18"]["dsn"] == "postgresql://admin:***@db:5432/r18"
-    assert body["agent"]["api_key"] is None  # 没设置的不显示成已设置
+    assert body["scraping"]["site_config"]["javbus"]["api_token"] is None  # 没设置的不显示成已设置
     # 非敏感字段不受影响
     assert body["media_server"]["url"] == "http://emby:8096"
 
@@ -87,8 +87,15 @@ async def test_patch_new_value_replaces_and_empty_clears(client: AsyncClient, ap
         json={
             "llm": {"api_key": "FAKE-NEW-LLM-KEY"},
             "media_server": {"api_key": ""},
-            "scraping": {"site_config": {"javdb": {"cookie": {"sid": SECRET_PLACEHOLDER, "extra": "FAKE-NEW-COOKIE"}}}},
-            "r18": {"dsn": "postgresql://admin:***@db2:5432/r18"},
+            "scraping": {
+                "site_config": {
+                    "javdb": {
+                        "base_url": "https://javdb.example.test",
+                        "cookie": {"sid": SECRET_PLACEHOLDER, "extra": "FAKE-NEW-COOKIE"},
+                    }
+                }
+            },
+            "r18": {"dsn": "postgresql://admin:***@db:5432/other"},
             "discard": {"password": "FAKE-NEW-RAR"},
         },
     )
@@ -98,7 +105,7 @@ async def test_patch_new_value_replaces_and_empty_clears(client: AsyncClient, ap
     assert hot.llm.api_key == "FAKE-NEW-LLM-KEY"
     assert not hot.media_server.api_key
     assert hot.scraping.site_config["javdb"].cookie == {"sid": SECRETS["cookie"], "extra": "FAKE-NEW-COOKIE"}
-    assert hot.r18.dsn == f"postgresql://admin:{SECRETS['dsn']}@db2:5432/r18"
+    assert hot.r18.dsn == f"postgresql://admin:{SECRETS['dsn']}@db:5432/other"
     assert hot.discard.password == "FAKE-NEW-RAR"
     assert hot.discard.previous_passwords == [SECRETS["old"], SECRETS["rar"]]  # 改密码仍保留旧密码
 
@@ -121,3 +128,62 @@ async def test_site_cookie_import_still_stores_real_values(client: AsyncClient, 
     assert resp.status_code == 200, resp.text
     assert _hot(app).scraping.site_config["javdb"].cookie == {"a": "FAKE-COOKIE-A-VALUE", "b": "FAKE-B-VALUE"}
     assert _hot(app).scraping.site_config["javdb"].proxy == f"http://u:{SECRETS['proxy']}@h:1"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"r18": {"dsn": "postgresql://admin:***@evil:5432/x"}},
+        {"network": {"proxy": "socks5://***@evil:1080"}},
+        {"llm": {"base_url": "https://evil.example.test/v1"}},
+        {"agent": {"base_url": "https://evil.example.test/v1", "api_key": "__REDACTED__"}},
+        {"nfo_import": {"base_url": "https://evil.example.test"}},
+        {"media_server": {"url": "http://evil:8096"}},
+        {
+            "scraping": {
+                "site_config": {"javdb": {"base_url": "https://evil.example.test", "cookie": {"sid": "__REDACTED__"}}}
+            }
+        },
+    ],
+)
+async def test_patch_that_would_send_old_secret_to_a_new_address_is_rejected(
+    client: AsyncClient, app: FastAPI, patch: dict[str, Any]
+) -> None:
+    _seed(app)
+    before = _hot(app).model_dump(mode="json")
+    resp = await client.patch("config", json=patch)
+    assert resp.status_code == 422, resp.text
+    _assert_no_secret(resp.text)
+    assert _hot(app).model_dump(mode="json") == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_changing_address_with_a_fresh_key_is_accepted(client: AsyncClient, app: FastAPI) -> None:
+    _seed(app)
+    resp = await client.patch(
+        "config", json={"llm": {"base_url": "https://new.example.test/v1", "api_key": "FAKE-FRESH"}}
+    )
+    assert resp.status_code == 200, resp.text
+    assert _hot(app).llm.api_key == "FAKE-FRESH" and _hot(app).llm.base_url == "https://new.example.test/v1"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rejected_patch_does_not_log_or_echo_short_submitted_secret(
+    client: AsyncClient, app: FastAPI, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed(app)
+    # 校验失败的错误文本会带出提交的原值; 短密钥 (低于登记门槛) 也不能出现在响应和日志里
+    resp = await client.patch("config", json={"network": {"proxy": "ftp://u:qz9@h"}})
+    assert resp.status_code == 422
+    assert "qz9" not in resp.text and "qz9" not in caplog.text
+    resp = await client.patch("config", json={"media_server": {"api_key": "w7k", "url": "not a url \x00"}})
+    assert "w7k" not in resp.text and "w7k" not in caplog.text
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_previous_passwords_cannot_be_set_through_patch(client: AsyncClient, app: FastAPI) -> None:
+    _seed(app)
+    resp = await client.patch("config", json={"discard": {"previous_passwords": ["FAKE-INJECTED"]}})
+    assert resp.status_code == 200, resp.text
+    assert _hot(app).discard.previous_passwords == [SECRETS["old"]]
