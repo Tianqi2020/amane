@@ -125,6 +125,14 @@ def build_values(
                         steps.append(f"barred:{states[leaked[0]]}")
                     elif origin == "site":
                         steps.append("processed")
+            elif name in ("release_physical", "release_digital") and origin == "unsourced":
+                # 这两个日期没有自己的 ``field_sources``: 引擎逐项记的来源优先, 否则按值在快照里找 (先没被禁用的站, 再被禁用的站).
+                declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
+                holders = [k for k in live if snapshots[k].get(name) == item]
+                good = [k for k in holders if k in usable]
+                row_source = declared or (good[0] if good else (holders[0] if holders else None))
+                if row_source in states and states[row_source] in BARRED_STATES:
+                    steps.append(f"barred:{states[row_source]}")
             elif (
                 origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
             ):

@@ -210,7 +210,8 @@
       "online": "Trust the online sources: sources held back or excluded are marked released, and later scrapes use their data as usual (they are re-checked if their content changes). Also releases the file for organizing.",
       "release": "Only lets this file past this review so it can be organized. No identity decision changes; the next scrape checks as before.",
       "undo": "Undo \"the online film\": removes the release records on the sources and returns the review to pending; the next scrape checks again."
-    }
+    },
+    "readyToOrganize": "Confirmed. You can organize once the automatic re-scrape finishes (nothing is organized automatically)."
   },
   "facetDedup": {
     "view": {
