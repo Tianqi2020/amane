@@ -3,12 +3,13 @@
 大模型只做「哪些名字是同一个」的判断, 不改名字; 没有配置大模型时只做确定性合并, 规则候选全部进审核.
 大模型分出的组只有 ``facet_dedup.llm_auto_merge_kinds`` 里的分类才自动合并 (默认不含系列与标签), 其余进审核页.
 开了标签翻译且目标是中文时, 标签组的标准名取已是目标字形的写法, 都不是就取转换后的写法; VR 固定写法优先于它.
-每合并一组就提交 NFO 同步任务, 不在这里直接动文件.
+每合并一组就提交 NFO 同步任务, 不在这里直接动文件; 导演的名字不在 NFO 同步范围内 (``NFO_SYNC_KINDS``), 合并导演只改库, NFO 里的旧名等下次重写 NFO 时更新.
+写法变体 (平假名 / 片假名 / 罗马字 / 外部读音对得上, 见 ``utils/name_variants.py``) 成组的候选一律进审核, 不自动合并, 演员也一样.
 演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -25,6 +26,15 @@ from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana
+from ..utils.name_variants import (
+    Reading,
+    ReadingSource,
+    VariantEvidence,
+    evidence_reason,
+    find_variant_groups,
+    has_han,
+    variant_matches,
+)
 from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater
 from .genre_canon import GenreCanonService, tag_target
@@ -115,6 +125,12 @@ class _Run:
         self.kind = kind
         self.result = FacetDedupResult(kind=kind)
         self.pending: list[tuple[FacetGroupDraft, dict[str, int]]] = []
+        self.variants: dict[frozenset[str], list[VariantEvidence]] = {}
+        """写法变体候选组 → 依据: 这类组一律进人工审核."""
+        self.readings: Mapping[str, Sequence[Reading]] = {}
+        """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
+        self.merged: set[str] = set()
+        """本次已自动合并掉的名字."""
 
 
 class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
@@ -125,6 +141,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         *,
         grouper: FacetGrouper | None = None,
         actor_factory: ActorCrawlerFactoryLike | None = None,
+        reading_source: ReadingSource | None = None,
     ) -> None:
         super().__init__(payload_t=FacetDedupPayload, result_t=FacetDedupResult)
         self._repo = repo
@@ -136,6 +153,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """标签名 → 它映射到的 JavLibrary 类别 (只在标签查重一次运行内有效)."""
 
         self._actor_factory = actor_factory
+        self._reading_source = reading_source
         self._stage_names = StageNameUpdater(repo, hot)
 
     async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
@@ -149,6 +167,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
             run.result.pending = len(run.pending)
             await self._check_names(run)
+            await self._add_variant_drafts(run)
         else:
             await self.report_progress(1, 3, "查找相近的写法")
             held = {name for draft, _counts in run.pending for name in draft.names}
@@ -159,6 +178,61 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
+
+    async def _readings(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> Mapping[str, Sequence[Reading]]:
+        """含汉字的名字的外部读音 (只有人名分类有); 来源缺失或查不到返回空表. 导演先查导演表, 演员先查演员表."""
+        if self._reading_source is None or kind not in (FacetKind.ACTOR, FacetKind.DIRECTOR):
+            return {}
+        names = [e.name for e in entities if has_han(e.name)]
+        return await self._reading_source.readings(names, kind=str(kind)) if names else {}
+
+    async def _variant_groups(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> list[frozenset[str]]:
+        """算出写法变体候选 (记进 ``run.variants``), 返回没被用户判过「不是同一个」的组."""
+        run.readings = await self._readings(run.kind, entities)
+        groups = []
+        for found in find_variant_groups(
+            [e.name for e in entities], run.readings, weights={e.name: e.count for e in entities}
+        ):
+            names = sorted(found.names)
+            if self._declined(names, declined) or self._distinct_genres(names):
+                continue
+            run.variants[found.names] = list(found.evidence)
+            groups.append(found.names)
+        return groups
+
+    async def _add_variant_drafts(self, run: _Run) -> None:
+        """演员没有大模型分组这一步: 写法变体候选直接作为待审组追加 (比对键相同的待审组里的名字除外)."""
+        declined = await self._repo.list_facet_dedup_declined(run.kind)
+        held = {name for draft, _counts in run.pending for name in draft.names}
+        entities = [e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held]
+        by_name = {entity.name: entity for entity in entities}
+        for group in await self._variant_groups(run, entities, declined):
+            if not any(group <= set(draft.names) for draft, _counts in run.pending):
+                run.pending.append(self._variant_draft(run, group, by_name))
+        await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
+        run.result.pending = len(run.pending)
+
+    def _variant_draft(
+        self,
+        run: _Run,
+        group: frozenset[str],
+        by_name: dict[str, FacetDedupEntity],
+        names: frozenset[str] | None = None,
+    ) -> tuple[FacetGroupDraft, dict[str, int]]:
+        members = self._ranked(run.kind, [by_name[name] for name in (names or group)])
+        found = run.variants[group]
+        reasons = "、".join(dict.fromkeys(evidence_reason(item) for item in found))
+        draft = FacetGroupDraft(
+            kind=run.kind,
+            names=[e.name for e in members],
+            suggested_canonical=self._canonical(run.kind, members),
+            confidence=min(item.confidence for item in found),
+            reason=f"{reasons}, 需要人工确认",
+            source=FacetDedupSource.RULE,
+        )
+        return draft, {e.name: e.count for e in members}
 
     async def _load_genre_codes(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> dict[str, str]:
         if kind != FacetKind.TAG:
@@ -299,6 +373,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.result.skipped += 1
             return False
         run.result.auto_merged += 1
+        run.merged.update(name for name in draft.names if name != canonical)
         await follow_tag_translations(
             self._repo, run.kind, merged.change, review_id=merged.review.id, mark_manual=False
         )
@@ -322,6 +397,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             for group in rule_candidates(entities)
             if not self._declined(sorted(group), declined) and not self._distinct_genres(sorted(group))
         ]
+        candidates.extend(
+            group for group in await self._variant_groups(run, entities, declined) if group not in candidates
+        )
         evaluated: set[frozenset[str]] = set()
         consumed: set[str] = set()
         if self._grouper is None:
@@ -344,8 +422,14 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 evaluated.update(hints)
                 for group in answer:
                     await self._handle_llm_group(run, group, by_name, declined, consumed)
+        # 写法变体组一律进审核: 不受大模型「看过没分组 / 吃掉其中一个」的影响; 已被自动合并掉的名字除外,
+        # 已有一条待审组完全包含它的 (如大模型给出的同一组) 不重复提.
+        for group in run.variants:
+            live = group - run.merged
+            if len(live) >= 2 and not any(live <= set(draft.names) for draft, _counts in run.pending):
+                run.pending.append(self._variant_draft(run, group, by_name, live))
         for group in candidates:
-            if group in evaluated or group & consumed:
+            if group in run.variants or group in evaluated or group & consumed:
                 continue
             members = self._ranked(run.kind, [by_name[name] for name in group])
             counts = {e.name: e.count for e in members}
@@ -357,6 +441,22 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 source=FacetDedupSource.RULE,
             )
             run.pending.append((draft, counts))
+
+    @staticmethod
+    def _has_variant_evidence(run: _Run, names: Sequence[str]) -> bool:
+        """大模型给出的组里, 任意两个名字有写法变体依据 (或与某个变体候选组重叠两个以上): 不自动合并.
+
+        候选组超过上限被拆开或丢掉时 ``run.variants`` 里没有它, 所以这里对组内名字两两重新核对.
+        """
+        wanted = frozenset(names)
+        if any(len(wanted & variant) >= 2 for variant in run.variants):
+            return True
+        ordered = sorted(wanted)
+        return any(
+            variant_matches(first, second, run.readings)
+            for index, first in enumerate(ordered)
+            for second in ordered[index + 1 :]
+        )
 
     async def _handle_llm_group(
         self,
@@ -391,6 +491,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             and run.kind in self._config.llm_auto_merge_kinds
             and group.confidence >= self._config.min_confidence
             and not self._overlaps_declined(draft.names, declined)
+            and not self._has_variant_evidence(run, draft.names)
         ):
             await self._auto_merge(run, draft, canonical)
         else:

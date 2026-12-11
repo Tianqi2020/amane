@@ -885,7 +885,8 @@
           "publisher": "Publisher",
           "series": "Series",
           "actor": "Actor",
-          "tag": "Tag"
+          "tag": "Tag",
+          "director": "Director"
         }
       }
     },

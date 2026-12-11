@@ -205,6 +205,9 @@
   "browse": {
     "title": "Browse",
     "subtitle": "Browse titles by actor, tag, studio, and more",
+    "overview": "Overview",
+    "viewAll_one": "View all ({{count}})",
+    "viewAll_other": "View all ({{count}})",
     "searchPlaceholder": "Search facet names…",
     "count_one": "{{count}} title",
     "count_other": "{{count}} titles",
