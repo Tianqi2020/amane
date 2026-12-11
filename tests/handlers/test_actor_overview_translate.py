@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -48,13 +48,17 @@ class FakeTranslator:
         self.calls: list[tuple[str, bool]] = []
         self.raises: Exception | None = None
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True):
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ):
         raise AssertionError("演员简介不走影片字段")
 
-    def overview_prompt_digest(self, target: Language) -> str:
+    def overview_prompt_digest(self, target: Language, glossary: Sequence[str] = ()) -> str:
         return self.digest
 
-    async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str | None:
         self.calls.append((text, use_cache))
         if self.raises is not None:
             raise self.raises
@@ -452,7 +456,9 @@ async def test_overview_changed_during_translation_discards_result(repo: Reposit
     other = "みずきは別の女優。大阪府出身で人気がある。"
 
     class Racing(FakeTranslator):
-        async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
             result = await super().translate_overview(text, target, use_cache=use_cache)
             actor = await repo.get_actor(actor_id)
             assert actor is not None
@@ -610,3 +616,175 @@ def test_text_language_prefers_chinese_only_hanzi_over_kana() -> None:
     assert text_language(JA) == "ja"
     assert text_language("日本女優") is None
     assert text_language("単独の异体字は髙") == "ja"  # 日文里偶有的异体字不足 2 个, 不算中文证据
+
+
+# ---- 专名保护 (Q139): 假名人名不得被改成汉字, 占位符还原, 重试, 失败不入库 ----
+
+NAME = "水谷あおい"
+OTHER = "斎藤まりな"
+STUDIO = "マドンナ"
+NAMES_JA = f"{NAME}は{STUDIO}専属の女優。{OTHER}と共演した。千葉県出身。"
+
+
+class GuardTranslator(FakeTranslator):
+    """按调用序号回放输出; 记录收到的 (含占位符的) 文本."""
+
+    def __init__(self, outputs: list[str | None]) -> None:
+        super().__init__({})
+        self.outputs = outputs
+        self.glossaries: list[list[str]] = []
+
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: list[str] | None = None
+    ) -> str | None:
+        self.calls.append((text, use_cache))
+        self.glossaries.append(glossary or [])
+        return self.outputs[min(len(self.calls), len(self.outputs)) - 1]
+
+
+async def _names_setup(repo: Repository) -> int:
+    actor_id = await _actor(repo, NAME, NAMES_JA)
+    await repo.upsert_metadata(number="OV-OTHER", actors=[OTHER], studio=STUDIO)
+    return actor_id
+
+
+@pytest.mark.asyncio
+async def test_names_are_protected_with_placeholders_and_restored_verbatim(repo: Repository) -> None:
+    actor_id = await _names_setup(repo)
+    translator = GuardTranslator(["⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"])
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.translated == 1
+    sent = translator.calls[0][0]
+    assert NAME not in sent and OTHER not in sent  # 人名没送给模型
+    assert STUDIO in sent  # 片商不做占位符, 只进提示词参考表
+    assert sent.count("⟦T") == 2
+    assert translator.glossaries == [[STUDIO]]
+    assert (
+        await _shown(repo, actor_id) == f"{NAME}是Madonna的专属女优。曾与{OTHER}合作。千叶县出身。"
+    )  # 原样, 斎藤 没变 斋藤
+
+
+@pytest.mark.asyncio
+async def test_alias_of_actor_is_protected(repo: Repository) -> None:
+    text = "別名のさくら藍としても活動。千葉県出身の女優。"
+    actor_id = await _actor(repo, "AliasOwner", text)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    await repo.save_actor(actor, aliases=["さくら藍"])
+    translator = GuardTranslator(["也以⟦T1⟧的名义活动。千叶县出身的女优。"])
+
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert "さくら藍" not in translator.calls[0][0] and "⟦T1⟧" in translator.calls[0][0]
+    assert await _shown(repo, actor_id) == "也以さくら藍的名义活动。千叶县出身的女优。"
+
+
+@pytest.mark.asyncio
+async def test_altered_names_retry_once_bypassing_cache_then_succeed(repo: Repository) -> None:
+    actor_id = await _names_setup(repo)
+    translator = GuardTranslator(
+        [
+            "水谷蔚是玛当劳专属女优。曾与斋藤麻里奈合作。千叶县出身。",  # 第一次: 占位符全丢, 名字被改
+            "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。",
+        ]
+    )
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert [use_cache for _, use_cache in translator.calls] == [True, False]
+    shown = await _shown(repo, actor_id)
+    assert shown is not None and NAME in shown and "蔚" not in shown
+
+
+@pytest.mark.asyncio
+async def test_altered_names_twice_is_failed_and_not_stored(repo: Repository) -> None:
+    actor_id = await _names_setup(repo)
+    bad = "水谷蔚是玛当劳专属女优。千叶县出身。"
+    translator = GuardTranslator([bad, bad])
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.failed, res.result.translated) == (1, 0)
+    assert res.result.failures and "names_altered" in res.result.failures[0]
+    assert len(translator.calls) == 2
+    row = await _row(repo, actor_id)
+    assert row is not None and row.status is OverviewTranslationStatus.FAILED
+    assert row.error_kind == "names_altered" and row.translated_text is None
+    assert await _shown(repo, actor_id) == NAMES_JA  # 显示原文
+
+
+@pytest.mark.asyncio
+async def test_traditional_target_does_not_convert_restored_names(repo: Repository) -> None:
+    actor_id = await _actor(repo, "斎藤みお", "斎藤みおは日本の女優。千葉県出身で人気がある。")
+    hot = _hot()
+    hot.scraping.field_language[MetadataField.PLOT] = Language.ZH_CN
+    translator = GuardTranslator(["⟦T1⟧是日本女优。千叶县出身，很受欢迎。"])
+
+    await ActorOverviewTranslateHandler(repo, hot, translator).handle(
+        ActorOverviewTranslatePayload(actor_ids=[actor_id])
+    )
+
+    shown = await _shown(repo, actor_id)
+    assert shown is not None and shown.startswith("斎藤みお")  # 不是 斋藤
+
+
+def test_actor_terms_tiers() -> None:
+    from amane.handlers.translate_terms import actor_terms, usable_term
+
+    known = (["三上悠亜", "ひな", "田中"], ["マドンナ", "無垢"], ["あおい"])
+    text = "水谷あおいは三上悠亜と田中と共演、マドンナの無垢シリーズ。ひなた。"
+    required, optional, glossary = actor_terms("水谷あおい", ["あおい"], text, known)
+    assert required == ["水谷あおい", "三上悠亜"]
+    assert optional == ["田中", "あおい"]  # 2 个汉字的其他演员名可省略
+    assert glossary == [
+        "マドンナ",
+        "無垢",
+    ]  # 片商 / 系列只进参考表  # 纯汉字片商 / 系列与别名可省略; 过短的假名名「ひな」不全库匹配
+    assert (
+        usable_term("田中")
+        and not usable_term("ひな")
+        and usable_term("ひな", own=True)
+        and not usable_term("愛", own=True)
+    )
+
+
+@pytest.mark.asyncio
+async def test_force_retranslate_names_altered_keeps_previous_ok_translation(repo: Repository) -> None:
+    """强制重译被校验挡下: 原有的 OK 译文保留 (旧译文可能是好的), 只记一次失败尝试; 旧的坏译文要强制重译成功才会更新."""
+    actor_id = await _names_setup(repo)
+    good = GuardTranslator(["⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"])
+    await _run(repo, good, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    shown_before = await _shown(repo, actor_id)
+    stamp_before = (await _row(repo, actor_id)).translated_at  # type: ignore[union-attr]
+    bad = "水谷蔚是玛当劳专属女优。千叶县出身。"
+
+    res = await _run(repo, GuardTranslator([bad, bad]), ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
+
+    assert res.result is not None and res.result.failed == 1 and res.result.translated == 0
+    assert await _shown(repo, actor_id) == shown_before  # 仍显示旧译文
+    row = await _row(repo, actor_id)
+    assert row is not None and row.status is OverviewTranslationStatus.OK and row.translated_text == shown_before
+    assert row.error_kind == "names_altered" and row.attempts == 2  # 失败尝试记在原记录上
+    assert row.translated_at == stamp_before  # 重译失败不改 translated_at (仍是现有译文的生成时间)
+    # 之后强制重译成功才更新
+    await _run(repo, good, ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_kind is None and row.status is OverviewTranslationStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_short_katakana_names_do_not_match_inside_words(repo: Repository) -> None:
+    """全库匹配: 3 字内纯片假名名字不参与; 长一点的片假名名字要有词边界."""
+    text = "ニックネームはテクニックが好きなレッドドラゴン推し。千葉県出身の女優。"
+    actor_id = await _actor(repo, "Boundary", text)
+    await repo.upsert_metadata(number="OV-B1", actors=["ニック", "レッド", "ドラゴン"])
+    translator = GuardTranslator(["昵称喜欢技巧的红龙派。千叶县出身的女优。"])
+
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    sent = translator.calls[0][0]
+    assert "ニックネーム" in sent and "テクニック" in sent  # 没被占位符切碎
+    assert "レッドドラゴン" in sent or "⟦T" not in sent.replace("ドラゴン", "")
