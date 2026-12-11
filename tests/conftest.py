@@ -191,3 +191,20 @@ def bmp_bytes() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(buf, "BMP")
     return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_task_recorder():
+    """每个用例从「没有任务记录器」开始: 同步用例里 ``Recorder.begin`` 没收尾时 ContextVar 会留在同一线程的上下文里,
+    让后面的用例 (如 ``net/http`` 的日志级别断言) 以为在任务里. 用例结束后复原."""
+    from amane.observability.recorder import _recorder_ctx, _task_id_ctx
+
+    rec_token = _recorder_ctx.set(None)
+    task_token = _task_id_ctx.set(None)
+    yield
+    try:
+        _recorder_ctx.reset(rec_token)
+        _task_id_ctx.reset(task_token)
+    except ValueError:  # 用例在别的上下文里 (async) 跑完, token 不属于当前上下文
+        _recorder_ctx.set(None)
+        _task_id_ctx.set(None)
