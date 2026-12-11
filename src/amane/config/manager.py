@@ -51,6 +51,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .secrets import SecretText
 
 logger = structlog.get_logger()
 
@@ -221,27 +222,36 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
 _DEFAULT_PREFERRED_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
 
 
+_PG_IDENT = r"^[A-Za-z_][A-Za-z0-9_]*$"
+"""库名 / 角色名只许这种标识符: 这些值会进 psql 的命令行与 SQL (``-d`` 遇到 ``=`` 会被当成连接串展开)."""
+
+
 class R18Config(SettingsModel):
     """放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
     """
 
-    dsn: str | None = None
+    dsn: str | None = Field(default=None, json_schema_extra={"x-secret": "dsn"})
     """超级用户连接串, 须具备 CREATEDB/CREATEROLE. 为空 = 禁用 r18 (爬虫返回 None, 导入任务报错跳过)."""
 
-    db_name: str = "r18dev"
+    db_name: str = Field(default="r18dev", pattern=_PG_IDENT, max_length=63)
     """导入先灌临时库, 校验通过后原子换名为此名."""
 
-    read_user: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    read_user: str = Field(
+        default="r18dev_readonly", pattern=_PG_IDENT, max_length=63, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT)
+    )
     """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
 
-    read_password: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    read_password: str = Field(
+        default="r18dev_readonly",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
+    )
     """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
     """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
 
-    download_url: str | None = None
+    download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
 
     psql_path: str = "psql"
@@ -428,8 +438,15 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
     schema["x-ordered"] = True
 
 
+_PROXY_PATH = "/network.proxy"
+_SITE_PROXY_PATH = "/scraping.site_config.*.proxy"
+"""请求经代理发出 (net/http.py 对 https 关了证书校验), 换一个代理就能截获站点 cookie 与 api_token: 这两个代理地址改了要确认."""
+_SOLVER_URL_PATH = "/network.browser.solver_url"
+"""站点 cookie 与代理凭据经 solver 渲染时会发往这个地址 (跨段的 ``x-secret-bound-to``)."""
+
+
 class SiteConfig(SettingsModel):
-    base_url: str | None = None
+    base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
         default=True,
         description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
@@ -438,6 +455,8 @@ class SiteConfig(SettingsModel):
     proxy: str | None = Field(
         default=None,
         description="该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
+        # 代理凭据会写进 solver 的请求体: 改 solver 地址要确认
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
     )
     """该站点的专用代理; 留空使用 ``network.proxy``. 浏览器渲染后端: patchright / camoufox 按来源 context 设置, solver 写入请求体与会话,
     bsk 驱动用户自己的浏览器, 不接受代理."""
@@ -446,7 +465,11 @@ class SiteConfig(SettingsModel):
     browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
-    cookie: dict[str, str] = {}
+    cookie: dict[str, SecretText] = Field(
+        default_factory=dict,
+        json_schema_extra={"x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH]},
+    )
+    """浏览器渲染时 cookie 会随请求发给 solver, 所以也绑定 ``network.browser.solver_url``."""
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
     """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
 
@@ -498,7 +521,14 @@ class SiteConfig(SettingsModel):
         """去重并丢弃 ``off``; 不可用的引擎不拒绝, 运行期失败会切到下一个."""
         return [_require_browser_engine(b, strict=False) for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
 
-    api_token: str | None = Field(default=None, json_schema_extra={"x-visible-keys": _SITES_WITH_API_TOKEN})
+    api_token: str | None = Field(
+        default=None,
+        json_schema_extra={
+            "x-secret": True,
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-visible-keys": _SITES_WITH_API_TOKEN,
+        },
+    )
     official_routes: dict[str, Manufacturer] = Field(
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
     )
@@ -961,7 +991,12 @@ class BrowserConfig(SettingsModel):
     """``bsk`` CLI 的路径; 桌面壳的 PATH 不含登录 shell 条目, 留空时从 PATH 查找."""
     timeout: int = Field(default=60000, ge=5000, le=120000)
     """页面导航默认超时 (毫秒); 单次渲染可覆盖."""
-    solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
+    solver_url: str = Field(
+        default="http://127.0.0.1:8191",
+        pattern=r"^https?://.+",
+        # 站点 cookie 与代理凭据会随渲染请求发到这里: 改地址时须确认 (见 config/secrets.py 的跨段绑定)
+        json_schema_extra={"x-secret": "url", "x-rebind-confirm": True},
+    )
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
     solver_concurrency: int = Field(default=2, ge=1, le=16)
     """同时发给 solver 的页面请求数上限 (全站合计). 服务不支持会话时同一网站也并行; 支持会话时同一网站仍串行.
@@ -969,7 +1004,7 @@ class BrowserConfig(SettingsModel):
     solver_reuse_clearance: bool = True
     """solver 过盾成功后记下 cookie 与 UA, 同来源后续请求由本机直连 (同 UA、同族 TLS 指纹) 取页, 不再经 solver;
     遇到挑战或出错时丢弃并回退 solver. cf_clearance 绑定出口 IP, 须与 solver 同出口."""
-    solver_reuse_proxy: str = ""
+    solver_reuse_proxy: str = Field(default="", json_schema_extra={"x-secret": "url"})
     """直连复用所用代理; 留空不走代理 (与 solver 同出口, 如 solver 与本程序在同一网络)."""
 
     @field_validator("backend", mode="before")
@@ -995,7 +1030,11 @@ class BrowserConfig(SettingsModel):
 
 
 class NetworkConfig(SettingsModel):
-    proxy: str | None = None
+    proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
+    )
+    """全局代理; 凭据会写进 solver 的请求体, 所以绑定 ``network.browser.solver_url``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -1132,11 +1171,12 @@ class DiscardConfig(SettingsModel):
             "rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. "
             "改密码后, 旧密码会自动保留用于解开之前的压缩包."
         ),
+        json_schema_extra={"x-secret": True},
     )
-    previous_passwords: list[str] = Field(
+    previous_passwords: list[SecretText] = Field(
         default_factory=list,
         description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
-        json_schema_extra={"x-hidden": True},
+        json_schema_extra={"x-hidden": True, "x-server-managed": True},
     )
     recovery_percent: int = Field(
         default=3, ge=0, le=10, description="rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭"
@@ -1261,8 +1301,8 @@ class LocalServiceConfig(SettingsModel):
     """关闭时设置页不显示启停卡片, 启停接口一律拒绝."""
     command: str = ""
     """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
-    args: list[str] = Field(default_factory=lambda: ["serve"])
-    env: dict[str, str] = Field(default_factory=dict)
+    args: list[str] = Field(default_factory=lambda: ["serve"], json_schema_extra={"x-secret": "args"})
+    env: dict[str, str] = Field(default_factory=dict, json_schema_extra={"x-secret": "env"})
     """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
 
     Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的变量都写在这里.
@@ -1341,11 +1381,11 @@ class LLMConfig(SettingsModel):
     可用 ``{target_lang}`` 引用目标语言名. 未列出的字段使用内置说明.
     """
 
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     """为空时即使 enabled 也不翻译."""
 
     api_type: ApiType = ApiType.CHAT
-    base_url: str = "https://api.openai.com/v1"
+    base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     model: str = ""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
@@ -1396,8 +1436,8 @@ class AgentConfig(SettingsModel):
     """与 llm 翻译 section 分离: 凭据/模型/限速各自独立."""
 
     api_type: ApiType = ApiType.RESPONSE
-    api_key: str | None = None
-    base_url: str = "https://api.openai.com/v1"
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
+    base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     """可指向自建/第三方代理; anthropic 须填 Anthropic 端点."""
 
     model: str = "gpt-4o-mini"
@@ -1632,9 +1672,9 @@ class NfoImportConfig(SettingsModel):
     provider: NfoLlmProvider = Field(
         default=NfoLlmProvider.API, description="裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code"
     )
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     api_type: ApiType = ApiType.ANTHROPIC
-    base_url: str = "https://api.anthropic.com"
+    base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
     model: str = "claude-opus-5-5"
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
@@ -1770,8 +1810,14 @@ class VideoInfoConfig(SettingsModel):
 class MediaServerConfig(SettingsModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
-    url: str | None = Field(default=None, description="服务器地址, 含协议、端口与可选子路径")
-    api_key: str | None = Field(default=None, description="管理员 API Key")
+    url: str | None = Field(
+        default=None, description="服务器地址, 含协议、端口与可选子路径", json_schema_extra={"x-secret": "url"}
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="管理员 API Key",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
+    )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
 
     @field_validator("url")
@@ -1816,7 +1862,11 @@ class ActorScrapingConfig(SettingsModel):
     auto_push: bool = Field(default=False, description="演员刮削成功后自动将该演员推送到媒体服务器")
     """媒体服务器未配置时静默跳过."""
 
-    gfriends_repo: str = Field(default="https://github.com/gfriends/gfriends", description="gFriends GitHub 仓库 URL")
+    gfriends_repo: str = Field(
+        default="https://github.com/gfriends/gfriends",
+        description="gFriends GitHub 仓库 URL",
+        json_schema_extra={"x-secret": "url"},
+    )
 
     @field_validator("profile_sites")
     @classmethod
