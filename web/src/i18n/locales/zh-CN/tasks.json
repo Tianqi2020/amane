@@ -223,6 +223,8 @@
       "legacyProblems": "旧文件清除未做完 {{count}} 部"
     },
     "detailTruncated": "已截断",
+    "staleFallback": "沿用旧快照",
+    "staleSites": "旧数据 (本次没取到, 沿用库里旧快照)",
     "loadFailed": "详情加载失败",
     "noResultHint": "该任务没有结果载荷; 完整明细在任务记录里",
     "semanticIndexed": "已索引 {{value}}",
