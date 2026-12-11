@@ -366,39 +366,88 @@ class TestSameNameInBatch:
         assert [p.name for p in (primary / "work").iterdir()] == ["x.jpg"]
         assert [p.name for p in (overflow / "work").iterdir()] == ["y.jpg"]
 
-    def test_name_taken_between_check_and_move_goes_to_the_overflow_batch(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_hard_link: bool
+    def test_name_taken_before_the_link_goes_to_the_overflow_batch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """硬链接占位是原子的: 占位前一刻别人占了名字, 链接失败, 我的进溢出批次, 对方的不动."""
+        monkeypatch.setattr("amane.library.recycle._claims_by_hard_link", lambda: True)
         lib = tmp_path / "lib"
         batch = RecycleBatch.start()
         target = _write(lib / "a.nfo", b"new")
         batch_dir = batch.directory(lib / TRASH_DIRNAME)
         taken = batch_dir / "a.nfo"
+        real_link = os.link
 
-        if by_hard_link:
-            real_link = os.link
+        def late_link(src: str | os.PathLike[str], dst: str | os.PathLike[str], **kw: Any) -> None:
+            if Path(dst) == taken and not taken.exists():
+                _write(taken, b"other")
+            real_link(src, dst, **kw)
 
-            def late_link(src: str | os.PathLike[str], dst: str | os.PathLike[str], **kw: Any) -> None:
-                if Path(dst) == taken and not taken.exists():
-                    _write(taken, b"other")  # 占位前一刻别人把名字占了
-                real_link(src, dst, **kw)
-
-            monkeypatch.setattr(os, "link", late_link)
-        else:
-            real_lexists = os.path.lexists
-
-            def late_lexists(path: str | os.PathLike[str]) -> bool:
-                if Path(path) == taken and not taken.exists():
-                    _write(taken, b"other")
-                    return False
-                return real_lexists(path)
-
-            monkeypatch.setattr("amane.library.recycle.os.path.lexists", late_lexists)
+        monkeypatch.setattr(os, "link", late_link)
 
         assert delete_target.sync(target, library_root=lib, batch=batch).status == "deleted"
 
         assert taken.read_bytes() == b"other"
         assert (batch_dir.parent / f"{batch_dir.name}-1" / "a.nfo").read_bytes() == b"new"
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 的改名保证不覆盖已有目标")
+    def test_name_taken_between_check_and_rename_is_refused_by_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("amane.library.recycle._claims_by_hard_link", lambda: False)
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        target = _write(lib / "a.nfo", b"new")
+        batch_dir = batch.directory(lib / TRASH_DIRNAME)
+        taken = batch_dir / "a.nfo"
+        real_lexists = os.path.lexists
+
+        def late_lexists(path: str | os.PathLike[str]) -> bool:
+            if Path(path) == taken and not taken.exists():
+                _write(taken, b"other")
+                return False
+            return real_lexists(path)
+
+        monkeypatch.setattr("amane.library.recycle.os.path.lexists", late_lexists)
+
+        assert delete_target.sync(target, library_root=lib, batch=batch).status == "deleted"
+
+        assert taken.read_bytes() == b"other"
+        assert (batch_dir.parent / f"{batch_dir.name}-1" / "a.nfo").read_bytes() == b"new"
+
+    @pytest.mark.parametrize("is_dir", [False, True])
+    def test_fallback_rename_does_not_rely_on_the_platform_refusing_to_overwrite(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_dir: bool
+    ) -> None:
+        """硬链接不可用时退回先查后改名. 模拟 Linux 的改名语义 (静默覆盖已有文件与空目录): 第二次删同一路径照样进溢出批次."""
+        monkeypatch.setattr("amane.library.recycle._claims_by_hard_link", lambda: False)
+
+        def linux_rename(self: Path, dest: str | os.PathLike[str]) -> Path:
+            target = Path(dest)
+            if self.is_dir() and target.is_dir():
+                if any(target.iterdir()):
+                    raise OSError(errno.ENOTEMPTY, "Directory not empty", str(dest))
+                target.rmdir()
+            else:
+                target.unlink(missing_ok=True)
+            os.rename(self, target)  # noqa: PTH104 Path.rename 已被打桩
+            return target
+
+        monkeypatch.setattr(Path, "rename", linux_rename)
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        name = "work" if is_dir else "a.nfo"
+
+        def make(content: bytes) -> Path:
+            return _write(lib / name / "x.bin", content).parent if is_dir else _write(lib / name, content)
+
+        assert delete_target.sync(make(b"one"), library_root=lib, batch=batch).status == "deleted"
+        assert delete_target.sync(make(b"two"), library_root=lib, batch=batch).status == "deleted"
+
+        primary, overflow = _trash_batches(lib)
+        inside = Path(name) / "x.bin" if is_dir else Path(name)
+        assert (primary / inside).read_bytes() == b"one"
+        assert (overflow / inside).read_bytes() == b"two"
 
     def test_overflow_is_capped(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_hard_link: bool) -> None:
         monkeypatch.setattr("amane.library.recycle.MAX_OVERFLOW_BATCHES", 2)

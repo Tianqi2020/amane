@@ -3452,16 +3452,12 @@ export const DeleteResultSchema = {
             title: 'Trashed Bytes',
             default: 0
         },
-        trash_batch: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Trash Batch'
+        trash_batches: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Trash Batches'
         },
         hardlink_items: {
             type: 'integer',

@@ -1974,9 +1974,9 @@ export type DeleteResult = {
      */
     trashed_bytes?: number;
     /**
-     * Trash Batch
+     * Trash Batches
      */
-    trash_batch?: string | null;
+    trash_batches?: Array<string>;
     /**
      * Hardlink Items
      */
