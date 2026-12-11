@@ -16,7 +16,7 @@ import structlog
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import TrashBatchKind, read_manifest, tree_size
+from .recycle import BATCH_LEDGER_NAME, BATCH_MANIFEST_NAME, TrashBatchKind, last_ledger_time, read_manifest, tree_size
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
@@ -30,6 +30,28 @@ class PurgeSummary:
     """清理掉的字节数."""
     failed: list[str] = field(default_factory=list)
     """没清理掉的批次及原因."""
+
+
+def _remove_batch(batch_dir: Path) -> None:
+    """永久删除一个批次: 先删内容, 最后才删台账与清单, 再删目录.
+
+    中途失败 (文件被占用等) 时批次仍带清单, 照常出现在回收站里并由下一轮清理重试, 不会留下没人认领的孤儿内容.
+    """
+    for child in sorted(batch_dir.iterdir()):
+        if child.name not in {BATCH_MANIFEST_NAME, BATCH_LEDGER_NAME}:
+            fsops.rmtree_nofollow(child)
+    (batch_dir / BATCH_LEDGER_NAME).unlink(missing_ok=True)
+    (batch_dir / BATCH_MANIFEST_NAME).unlink(missing_ok=True)
+    batch_dir.rmdir()
+
+
+def _expired(batch_dir: Path, started_at: datetime, *, now: datetime, retention_days: int) -> bool:
+    """开始时间与台账最后一条的时间都已超过保留期; 任一在未来 (时钟错乱) 都不算到期."""
+    keep = timedelta(days=retention_days)
+    if started_at > now or now - started_at < keep:
+        return False
+    last = last_ledger_time(batch_dir)
+    return last is None or (last <= now and now - last >= keep)
 
 
 @in_thread
@@ -64,7 +86,7 @@ def purge_expired(
     def purge(batch_dir: Path, reason: str) -> bool:
         size = tree_size(batch_dir)
         try:
-            fsops.purge(batch_dir, library_root=library_root, reason=reason)
+            fsops.purge(batch_dir, library_root=library_root, reason=reason, remover=_remove_batch)
         except OSError as exc:
             summary.failed.append(f"{batch_dir.name}: {exc}")
             logger.warning("trash purge failed", batch=str(batch_dir), error=str(exc))
@@ -75,7 +97,7 @@ def purge_expired(
 
     remaining: list[tuple[datetime, Path]] = []
     for started_at, batch_dir in batches:
-        if retention_days > 0 and now - started_at >= timedelta(days=retention_days):
+        if retention_days > 0 and _expired(batch_dir, started_at, now=now, retention_days=retention_days):
             if not purge(batch_dir, f"超过保留期 {retention_days} 天"):
                 remaining.append((started_at, batch_dir))
         else:
@@ -106,7 +128,7 @@ def purge_batches(library_root: Path, names: list[str], *, reason: str) -> Purge
             continue
         size = tree_size(batch_dir)
         try:
-            fsops.purge(batch_dir, library_root=library_root, reason=reason)
+            fsops.purge(batch_dir, library_root=library_root, reason=reason, remover=_remove_batch)
         except OSError as exc:
             summary.failed.append(f"{name}: {exc}")
             continue

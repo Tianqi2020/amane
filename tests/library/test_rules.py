@@ -10,6 +10,7 @@ from amane.library.rules import (
     compile_skip_patterns,
     foreign_file_size_floor,
     has_companion_subtitle,
+    is_archive,
     is_download_in_progress,
     is_in_reserved_dir,
     is_skipped_media,
@@ -290,6 +291,10 @@ def test_foreign_file_size_floor(min_file_size: int, expected: int) -> None:
         ("a.bc!", True),
         ("a.td", True),
         ("A.PART", True),
+        ("a.mp4.download", True),
+        ("a.!sync", True),
+        ("a.mp4.jc!", True),
+        ("a.dctmp", True),
         ("a.mp4", False),
         ("a.part.mp4", False),
         ("part", False),
@@ -298,3 +303,27 @@ def test_foreign_file_size_floor(min_file_size: int, expected: int) -> None:
 )
 def test_is_download_in_progress(name: str, downloading: bool) -> None:
     assert is_download_in_progress(Path(name)) is downloading
+
+
+@pytest.mark.parametrize(
+    ("name", "archive"),
+    [
+        ("a.rar", True),
+        ("A.ZIP", True),
+        ("a.7z", True),
+        ("a.7z.001", True),
+        ("a.part1.rar", True),
+        ("a.r00", True),
+        ("a.R17", True),
+        ("a.z01", True),
+        ("a.0001", False),
+        ("a.mp4", False),
+        ("a.nfo", False),
+        ("rar", False),
+        ("a.zipper", False),
+        ("a.r0", False),
+    ],
+)
+def test_is_archive(name: str, archive: bool) -> None:
+    """压缩包与分卷一律判为共用: 里面装的是什么看不到."""
+    assert is_archive(Path(name)) is archive

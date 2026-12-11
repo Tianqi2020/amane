@@ -56,6 +56,7 @@ from ..rules import (
     DEFAULT_SUBTITLE_EXTENSIONS,
     MEDIA_EXTENSIONS,
     foreign_file_size_floor,
+    is_archive,
     is_download_in_progress,
 )
 from .inventory import (
@@ -67,7 +68,7 @@ from .inventory import (
     InventorySource,
     new_inventory_id,
 )
-from .tree_check import snapshot_tree
+from .tree_check import SnapshotUnreadable, snapshot_tree
 
 if TYPE_CHECKING:
     from ...db.models import Library, MediaFile, Metadata
@@ -190,6 +191,10 @@ def build_footprint(
             return
         try:
             entry = _entry(disk)
+        except SnapshotUnreadable as exc:
+            # 目录里有读不到的地方: 没法确认预览之后有没有变, 明确拒绝整目录删除 (而不是退化成不复核).
+            notices.append(FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=disk, detail=str(exc)))
+            return
         except OSError:
             # 存在性检查与 stat 之间文件消失, 或挂载盘掉线: 与不在磁盘上同样是这次展开拿不到.
             notices.append(FootprintNotice(FootprintNoticeKind.MISSING, path=path))
@@ -488,6 +493,8 @@ class _Attribution:
                     return f"有下载进行中的文件: {path.name}"
                 if path_key(path) in excluded:
                     continue
+                if is_archive(path):
+                    return f"有压缩包 (按别的影片处理): {path.name}"
                 if path.suffix.lower() in self._film_extensions:
                     return f"有别的影片: {path.name}"
                 try:
