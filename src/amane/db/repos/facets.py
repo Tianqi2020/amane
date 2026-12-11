@@ -579,6 +579,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             select(func.json_group_array(func.json_extract(snapshots.c.value, "$.title")))
             .select_from(snapshots)
             .where(func.json_extract(snapshots.c.value, "$._stale").is_(None))  # 旧快照不当证据
+            .where(func.json_extract(snapshots.c.value, "$._identity").is_(None))  # 另一部片的快照也不当证据
             .scalar_subquery()
         )
         async with self._session() as session:

@@ -9,6 +9,7 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import FieldComparison, Verdict, compare_field, reconcile
+from amane.aggregate.stale import current_sources
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import (
@@ -615,8 +616,10 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
     assert meta.runtime == 100 and meta.actors == ["演员甲"]
-    # 被丢的 dmm 不进库里的快照, 记入排除名单; 一致的站点保留.
-    assert set(meta.raw) >= {"javdb", "javbus", "local_nfo"} and "dmm" not in meta.raw
+    # 被丢的 dmm 记入排除名单, 快照保留并打 _identity 标记 (不再删除); 一致的站点正常保留.
+    assert set(meta.raw) >= {"javdb", "javbus", "local_nfo", "dmm"}
+    assert meta.raw["dmm"]["_identity"]["state"] == "excluded"
+    assert "dmm" not in current_sources(meta.raw)
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.identity_held is False
     assert "dmm" in [e.site for e in result.result.excluded_sources]

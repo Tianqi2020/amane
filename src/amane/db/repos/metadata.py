@@ -618,9 +618,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
-        ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
+        ``drop_raw_sites`` 是要从既有 ``raw`` 里整站删掉的站 (刮削不再用它: 身份核对排除的站改为保留并打 ``_identity`` 标记): 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
         ``stale`` 说明本次没带来新快照的站怎么处理: 保留旧快照并标 ``_stale`` (原因见 ``aggregate/stale.py``), 缓存命中的原样不动;
-        只有 ``drop_raw_sites`` 才删快照. 仅 ``merge_raw`` 为真时生效.
+        只有 ``drop_raw_sites`` 才删快照 (刮削路径不传). 仅 ``merge_raw`` 为真时生效.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         ``release_locks`` 是字段 -> 规划解锁时的 (值, 来源): 已存在条目里这些字段的值与来源仍是它, 且来源不是手动标记时, 锁先解开再写值
         (同一个事务: 写库失败时锁也不会丢; 规划之后被用户改过的不解锁也不写).
