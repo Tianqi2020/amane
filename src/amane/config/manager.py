@@ -1750,12 +1750,12 @@ class UnmaskConfig(SettingsModel):
     )
     tags: bool = Field(
         default=True,
-        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补",
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     minor_words: bool = Field(
-        default=False,
-        description="涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码",
+        default=True,
+        description="涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 

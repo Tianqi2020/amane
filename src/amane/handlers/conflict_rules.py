@@ -9,6 +9,10 @@
     反过来 NFO 带括号、网上只有旧名或新名 -> 保留 NFO; 两边各有一人带括号则不按此条定, 接着看规则 2、3.
   两边演员完全不重合、或 NFO 里的演员按演员库 / 来源性别全是男的, 不套规则 2、3 (留给身份判断 / 人工).
 
+- **带打码的旧 NFO 简介 (先于大模型)**: 旧 NFO 的简介里有打码 (多半是照打码的日文译的), 而网上的日文简介:
+  没有打码、或打码都能还原 -> 选 ONLINE, 随后按还原后的原文重译; 还有定不下的打码 -> 留待人工, 期间沿用 NFO, 不问大模型.
+  网上没有简介时两边不冲突 (只有 NFO), 不到这里. 关闭打码还原时不用这条.
+
 规则裁决带 ``Ruling.rule = True``: 状态为「自动裁决」、不记把握度, 理由以 ``AUTO_RULE_PREFIX`` 开头写明依据.
 保留 NFO 只保留名单, 不会把网上的名字加进来, 所以「只收女演员」不受影响.
 """
@@ -18,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
+from ..aggregate.unmask import has_word_mask
 from ..enums import ActorGender, MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..utils.name_key import match_key
@@ -51,6 +56,8 @@ class RuleContext:
     actor_genders: ActorGenders | None = None
     raw_genders: Mapping[str, ActorGender] = field(default_factory=dict)
     """本片各站快照里的演员性别."""
+    plot_unresolved: int | None = None
+    """网上日文简介还原后仍定不下的打码处数 (``unmask.unresolved_masks``); None = 没开还原或网上简介不是日文, 不套简介规则."""
 
 
 def _names(value: FieldValue | None) -> list[str]:
@@ -157,16 +164,42 @@ def fallback_rule(c: FieldComparison, ids: Mapping[str, int], genders: Mapping[s
     return None
 
 
+def masked_plot_rule(c: FieldComparison, unresolved: int | None) -> Ruling | None:
+    """旧 NFO 简介带打码时按网上日文简介能否还原定: 都能 -> 选网上 (重译); 不能 -> 留待人工. 不适用返回 None."""
+    if (
+        c.field is not MetadataField.PLOT
+        or unresolved is None
+        or not isinstance(c.nfo, str)
+        or not has_word_mask(c.nfo)
+    ):
+        return None
+    if unresolved == 0:
+        return Ruling(
+            choice=Choice.ONLINE,
+            confidence=1.0,
+            rule=True,
+            reason=f"{AUTO_RULE_PREFIX} 旧 NFO 简介带打码, 网上日文简介没有定不下的打码, 改用网上并按还原后的原文重译",
+        )
+    return Ruling(
+        choice=Choice.UNDECIDED,
+        confidence=0.0,
+        rule=True,
+        reason=f"{AUTO_RULE_PREFIX} 旧 NFO 简介带打码, 网上日文简介还有 {unresolved} 处打码定不下, 留待人工 (期间沿用 NFO)",
+    )
+
+
 async def apply_conflict_rules(
     conflicts: Sequence[FieldComparison], ctx: RuleContext | None
 ) -> tuple[dict[MetadataField, Ruling], list[FieldComparison]]:
-    """先于大模型的规则 (规则 1). 返回 (按规则定下的裁决, 仍要交给大模型的冲突)."""
+    """先于大模型的规则 (规则 1、带打码的旧 NFO 简介). 返回 (按规则定下的裁决, 仍要交给大模型的冲突)."""
     decided: dict[MetadataField, Ruling] = {}
     remaining: list[FieldComparison] = []
     for c in conflicts:
         ruling: Ruling | None = None
         if c.field is MetadataField.ACTORS and ctx is not None and ctx.actor_ids is not None:
             ruling = alias_rule(c, await ctx.actor_ids(_all_names(c)))
+        elif c.field is MetadataField.PLOT and ctx is not None:
+            ruling = masked_plot_rule(c, ctx.plot_unresolved)
         if ruling is None:
             remaining.append(c)
         else:
