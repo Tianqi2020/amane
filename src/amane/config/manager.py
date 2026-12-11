@@ -222,6 +222,10 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
 _DEFAULT_PREFERRED_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
 
 
+_PG_IDENT = r"^[A-Za-z_][A-Za-z0-9_]*$"
+"""库名 / 角色名只许这种标识符: 这些值会进 psql 的命令行与 SQL (``-d`` 遇到 ``=`` 会被当成连接串展开)."""
+
+
 class R18Config(SettingsModel):
     """放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
@@ -230,10 +234,12 @@ class R18Config(SettingsModel):
     dsn: str | None = Field(default=None, json_schema_extra={"x-secret": "dsn"})
     """超级用户连接串, 须具备 CREATEDB/CREATEROLE. 为空 = 禁用 r18 (爬虫返回 None, 导入任务报错跳过)."""
 
-    db_name: str = "r18dev"
+    db_name: str = Field(default="r18dev", pattern=_PG_IDENT, max_length=63)
     """导入先灌临时库, 校验通过后原子换名为此名."""
 
-    read_user: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    read_user: str = Field(
+        default="r18dev_readonly", pattern=_PG_IDENT, max_length=63, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT)
+    )
     """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
 
     read_password: str = Field(
@@ -432,6 +438,9 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
     schema["x-ordered"] = True
 
 
+_PROXY_PATH = "/network.proxy"
+_SITE_PROXY_PATH = "/scraping.site_config.*.proxy"
+"""请求经代理发出 (net/http.py 对 https 关了证书校验), 换一个代理就能截获站点 cookie 与 api_token: 这两个代理地址改了要确认."""
 _SOLVER_URL_PATH = "/network.browser.solver_url"
 """站点 cookie 与代理凭据经 solver 渲染时会发往这个地址 (跨段的 ``x-secret-bound-to``)."""
 
@@ -447,7 +456,7 @@ class SiteConfig(SettingsModel):
         default=None,
         description="该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
         # 代理凭据会写进 solver 的请求体: 改 solver 地址要确认
-        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH},
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
     )
     """该站点的专用代理; 留空使用 ``network.proxy``. 浏览器渲染后端: patchright / camoufox 按来源 context 设置, solver 写入请求体与会话,
     bsk 驱动用户自己的浏览器, 不接受代理."""
@@ -457,7 +466,8 @@ class SiteConfig(SettingsModel):
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
     cookie: dict[str, SecretText] = Field(
-        default_factory=dict, json_schema_extra={"x-secret-bound-to": ["base_url", _SOLVER_URL_PATH]}
+        default_factory=dict,
+        json_schema_extra={"x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH]},
     )
     """浏览器渲染时 cookie 会随请求发给 solver, 所以也绑定 ``network.browser.solver_url``."""
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
@@ -513,7 +523,11 @@ class SiteConfig(SettingsModel):
 
     api_token: str | None = Field(
         default=None,
-        json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url", "x-visible-keys": _SITES_WITH_API_TOKEN},
+        json_schema_extra={
+            "x-secret": True,
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-visible-keys": _SITES_WITH_API_TOKEN,
+        },
     )
     official_routes: dict[str, Manufacturer] = Field(
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
@@ -1006,7 +1020,8 @@ class BrowserConfig(SettingsModel):
 
 class NetworkConfig(SettingsModel):
     proxy: str | None = Field(
-        default=None, json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH}
+        default=None,
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
     )
     """全局代理; 凭据会写进 solver 的请求体, 所以绑定 ``network.browser.solver_url``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
