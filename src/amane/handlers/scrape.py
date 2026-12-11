@@ -417,6 +417,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 tag_rules=[self._config.nfo.tags, NfoConfig().tags],
             )
         )
+        if witness is not None and read_legacy_nfo and file is not None:
+            witness = dataclasses.replace(witness, llm_decides=True)
 
         # 首选来源适用的字段: 本类型的首选来源排在全局 field_priority 之前 (与 route 求交、受黑名单剔除都在 compile_priority 里).
         field_priority = compile_priority(
@@ -1340,7 +1342,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             nfo_snapshot = nfo.model_dump()
             # 兜底站不计票 (否则它们能凑够「几个站与 NFO 一致」触发窄化), 也不在被丢弃的名单里.
-            voters = {k: v for k, v in result.raw.items() if not is_rescue_snapshot(k, v, self._rescue_sources)}
+            # 投票用全部快照: 被身份核对排除 (identity_raw) 与定不下 (raw 里带 _identity) 的站也计, 它们正是「不一致」的那一票.
+            voters = {
+                k: v
+                for k, v in {**result.raw, **result.identity_raw}.items()
+                if not is_rescue_snapshot(k, v, self._rescue_sources)
+            }
             names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in voters.values()))
             ids = await self._repo.actor_ids_by_name(names)
             consistent, others = split_sites_by_nfo(nfo_snapshot, voters, actor_ids=ids, file_duration=file_duration)
@@ -1350,7 +1357,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     kept=sorted(consistent),
                     dropped=sorted(others),
                 )
-                narrowed = await narrow(consistent, result.raw)
+                # 一致的站里可能有被站级核对排除 / 定不下的 (它们的快照在 identity_raw 或带标记): 去掉标记当缓存交给重聚合.
+                cached = {
+                    key: {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+                    for key, snap in {**result.raw, **result.identity_raw}.items()
+                }
+                narrowed = await narrow(consistent, cached)
                 if narrowed.raw:
                     # 被丢的站记入排除名单 (落库时快照保留并打 ``_identity`` 标记, 与站级排除一致).
                     dropped: dict[str, dict[str, Any]] = {

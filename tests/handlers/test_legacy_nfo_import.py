@@ -165,6 +165,16 @@ def _payload(media_id: int | None) -> ScrapePayload:
     return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id, legacy_nfo=True)
 
 
+@pytest.fixture
+def no_file_witness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只测旧 NFO 导入自己的身份流程: 关掉用户文件证据 (它的判定另见 test_scrape_witness.py)."""
+
+    async def none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("amane.handlers.scrape.build_file_witness", none)
+
+
 @pytest.mark.asyncio
 async def test_import_with_llm(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
     adjudicator = FakeAdjudicator(Choice.NFO)
@@ -595,7 +605,7 @@ class MultiFactory:
 
 @pytest.mark.asyncio
 async def test_identity_no_reaggregates_with_nfo_consistent_sites(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     """dmm 给的是合集, javdb / javbus 与 NFO 吻合: 判「不是」后只用后两者重新聚合, 不再待审; 被丢的 dmm 记入 excluded_sources、清掉其快照."""
     adjudicator = IdentityFake(SameFilm.NO)
@@ -630,7 +640,7 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
 
 @pytest.mark.asyncio
 async def test_identity_no_with_single_consistent_site_still_holds(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     adjudicator = IdentityFake(SameFilm.NO)
     handler = ScrapeHandler(
@@ -715,6 +725,67 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
     assert set(result.raw) == {"javdb", "javbus", "local_nfo"}
     # 标题仍冲突且没有裁决理由: 理由保持空, 不只剩一句「已改用…」.
     assert outcome.reviews and all(r.reason == "" for r in outcome.reviews)
+
+
+@pytest.mark.asyncio
+async def test_narrow_votes_with_identity_excluded_sites_and_passes_their_snapshots_unmarked(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """窄化重聚合按全部快照投票: 被站级核对排除的站 (identity_raw) 也算「与旧 NFO 一致」的票, 交给重聚合的缓存不带 _identity 标记."""
+    from amane.aggregate.models import AggregateResult
+    from amane.aggregate.stale import IDENTITY_MARK, identity_mark
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=IdentityFake(SameFilm.NO),
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+
+    def snap(meta: dict) -> dict:
+        return MediaMetadata.model_validate(meta).model_dump()
+
+    bundle = snap({"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300})
+    same = snap({"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100})
+    marked = {**same, IDENTITY_MARK: identity_mark("excluded", "2026-12-11T00:00:00+00:00")}
+    result = AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300
+        ),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"dmm": bundle, "javdb": same},
+        log="",
+        identity_raw={"javbus": marked},
+    )
+    seen: dict[str, dict] = {}
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        seen.update(raw)
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="日本語タイトル", actors=[FilmActor(name="演员甲")], runtime=100
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={k: v for k, v in raw.items() if k in sites},
+            log="",
+        )
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+
+    assert not isinstance(summary, str)
+    assert {"dmm", "javdb", "javbus"} <= set(seen)
+    assert all(IDENTITY_MARK not in v for v in seen.values())
+    assert "dmm" in {e["site"] for e in result.excluded_sources}
 
 
 @pytest.mark.asyncio

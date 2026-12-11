@@ -297,8 +297,8 @@ def evidence_raw(
     wanted = str(field) if field is not None else None
     out: dict[str, dict[str, Any]] = {}
     for key, snapshot in raw.items():
-        if is_identity_marked(snapshot):
-            continue  # 另一部片 / 身份未定 (held) 的快照不当证据
+        if is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held":
+            continue  # 被排除 (另一部片) 的快照不当证据; 身份未定 (held) 的仍参与旧 NFO 比对, 让「是不是这部」照常交给裁决
         if not is_rescue_snapshot(key, snapshot, rescue_ids):
             out[key] = dict(snapshot)
             continue

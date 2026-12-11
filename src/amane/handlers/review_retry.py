@@ -41,7 +41,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
-from ..aggregate.stale import current_sources
+from ..aggregate.stale import current_sources, vote_sources
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     IdentityReview,
@@ -218,7 +218,7 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
 
 async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_duration: float | None) -> bool:
     """条目的站点快照里, 是否有至少 ``CONSISTENT_MIN_SITES`` 个站点与旧 NFO 快照一致且另有不一致的站点."""
-    raw = current_sources(raw)  # 带 _stale 的旧快照不计票
+    raw = vote_sources(raw)  # 带 _stale 的旧快照不计票; 被身份核对排除 / 定不下的站照常计票
     nfo = raw.get(NFO_SOURCE)
     if not isinstance(nfo, dict):
         return False

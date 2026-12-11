@@ -599,6 +599,8 @@ class FileWitness:
     nfo: MediaMetadata | None = None
     """旧 NFO 的完整内容 (回退取值用, 判定本身只看 ``view``)."""
     nfo_values: Mapping[str, Any] = field(default_factory=dict)
+    llm_decides: bool = False
+    """这次刮削会随带的文件读旧 NFO 并自己做身份判定 (大模型回答「是不是这部片」, 没有大模型时记「未启用」待审): 只有旧 NFO、站点多数也定不下 (``HELD``) 时交给它, 不先把站点扣住."""
 
 
 def witness_view(meta: MediaMetadata) -> SiteView | None:
@@ -769,8 +771,10 @@ def judge_sites(
     plain = _judge_plain(views, first_site)
     plan = _plan_witness(views, witness, plain.excluded)
     report = plan.report
-    if report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED):
-        plain.witness = report
+    if report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED) or (
+        report.decision is WitnessDecision.HELD and witness.llm_decides
+    ):
+        plain.witness = report if report.decision is not WitnessDecision.HELD else None
         return plain
     opposing = {v.site for v in plan.opp}
     if report.overrides:
