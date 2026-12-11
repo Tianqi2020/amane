@@ -18078,6 +18078,16 @@ export const ScrapeResultSchema = {
             type: 'object',
             title: 'Duration Relations'
         },
+        released_invalid: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Released Invalid'
+        },
         held_sources: {
             items: {
                 $ref: '#/components/schemas/ExcludedSource'

@@ -182,6 +182,58 @@ async def test_online_release_can_be_undone(client: AsyncClient, repo: Repositor
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_nfo_choice_can_be_undone_and_touches_no_snapshot(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    _meta, review = await _witness_conflict(repo)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "nfo"})).status_code == 200
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["review"]["status"] == IdentityReviewStatus.PENDING.value
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert (_states(after.raw)["dmm"], _states(after.raw)["javbus"]) == ("held", "excluded")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_only_removes_what_this_click_released(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """别的原因留下的 released 不被撤销: 这次点击只放行了 held / excluded 的站, 撤销只去掉这几个."""
+    meta, review = await _witness_conflict(repo)
+    raw = dict(meta.raw)
+    raw["r18dev"] = {"title": "x", "_identity": {"state": "released", "at": "old", "dims": {}}}
+    await repo.upsert_metadata(NUMBER, raw=raw)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})).status_code == 200
+
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})).status_code == 200
+
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert _states(after.raw)["r18dev"] == "released"
+    assert _states(after.raw)["dmm"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_second_click_on_a_resolved_review_conflicts(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """乐观并发: 已被处理的项再点 (另一个人先点了) 返回 409, 不覆盖先到的选择; 后到的 online 放行的站也撤回."""
+    _meta, review = await _witness_conflict(repo)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "nfo"})).status_code == 200
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})
+
+    assert resp.status_code == 409
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None and _states(after.raw)["dmm"] == "held"
+    fresh = await repo.get_identity_review(review.id or 0)
+    assert fresh is not None and fresh.resolution is IdentityResolution.NFO
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_duration_reviews_only_accept_same(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     meta, review = await _witness_conflict(repo)
     from amane.db.models import IdentityReview, IdentityReviewKind
