@@ -388,6 +388,7 @@ def test_kyou_left_context_blocks_punctuation_rule() -> None:
 
 
 # --- 还原不了时换来源 ---
+# 用例借「女子●生とJ●」造出还原不了的打码: 关掉 minor_words, 来源明文也不自动填.
 
 _TITLE = MetadataField.TITLE
 _PLOT = MetadataField.PLOT
@@ -399,7 +400,7 @@ def _swap(
     candidates: dict[MetadataField, list[str]],
     accept: object = lambda field, text: True,
 ):
-    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
     return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept)  # type: ignore[arg-type]
 
 
@@ -455,7 +456,7 @@ def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
     assert swaps == [] and meta.title == "女子●生とJ●" and remaining
 
     meta = _masked_meta()
-    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
     _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
     assert [(s.replacement, s.value) for s in swaps] == [("local_nfo", "女子高生とJK")]
     assert meta.field_sources["title"] == "local_nfo"
@@ -464,7 +465,7 @@ def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
 def test_swap_limits_fields_and_needs_clean_nfo_value() -> None:
     raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子●生とJ●"}}
     meta = _masked_meta()
-    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
     # 旧 NFO 的值也有打码: 不取.
     _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
     assert swaps == []
