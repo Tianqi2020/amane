@@ -1,5 +1,6 @@
 """全局测试 fixtures"""
 
+import asyncio
 import io
 import os
 import stat
@@ -46,6 +47,24 @@ def _reset_watch_suspension() -> Iterator[None]:
     suspension.reset()
     yield
     suspension.reset()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _reset_trailer_sweep_state() -> AsyncGenerator[None]:
+    """预告片清理的节流时间、「正在关闭」标志与后台任务集合是模块级状态: 用例之间不互相带入;
+    用例结束后取消残留的后台清理并等它们真正结束 (异步夹具与用例同一事件循环, 取消后能 await)."""
+    from amane.media import trailer_retention
+
+    trailer_retention.reset_sweep_throttle()
+    yield
+    current = asyncio.get_running_loop()
+    leftover = [task for task in list(trailer_retention._background) if task.get_loop() is current]
+    for task in leftover:
+        task.cancel()
+    if leftover:
+        await asyncio.gather(*leftover, return_exceptions=True)
+    trailer_retention._background.clear()
+    trailer_retention.reset_sweep_throttle()
 
 
 @pytest.fixture(autouse=True)
@@ -191,6 +210,14 @@ def bmp_bytes() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(buf, "BMP")
     return buf.getvalue()
+
+
+@pytest.fixture
+def retain_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """批量清除默认保留刮削类任务 (``RETAINED_TASK_TYPES``): 测清除机制本身 (状态、后裔保护、跳过原因) 的用例
+    只是借刮削任务造数据, 用它关掉保留; 保留行为另见 ``tests/api/test_task_retention.py``."""
+    monkeypatch.setattr("amane.db.repos.task_groups.RETAINED_TASK_TYPES", frozenset())
+    monkeypatch.setattr("amane.api.support.task_batch.RETAINED_TASK_TYPES", frozenset())
 
 
 @pytest.fixture(autouse=True)

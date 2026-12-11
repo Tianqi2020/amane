@@ -127,7 +127,7 @@ async def _follow_library(
         renamed = list(dict.fromkeys(new if tag in names else tag for tag in film.tags))
         if renamed != film.tags:
             changes.append(MetadataFacetChange(metadata_id=film.metadata_id, before=renamed, after=film.tags))
-    return len(await repo.set_film_tags(changes)) if changes else 0
+    return len(await repo.set_film_tags(changes, source="manual")) if changes else 0
 
 
 _OLD_NAME_REASON = "改显示名前的旧名"

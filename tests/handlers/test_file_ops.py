@@ -1186,7 +1186,7 @@ async def _cached(store: ResourceStore) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("existing", "keep", "evicted", "expected"),
+    ("existing", "keep", "placed", "expected"),
     [
         pytest.param(None, False, True, b"video", id="written"),
         pytest.param(b"video", False, True, b"video", id="unchanged"),
@@ -1195,22 +1195,26 @@ async def _cached(store: ResourceStore) -> bool:
     ],
 )
 @pytest.mark.asyncio
-async def test_trailer_cache_evicted_after_verified_placement(
+async def test_trailer_cache_kept_and_marked_after_verified_placement(
     resource_store: ResourceStore,
     tmp_path: Path,
     existing: bytes | None,
     keep: bool,
-    evicted: bool,
+    placed: bool,
     expected: bytes,
 ) -> None:
-    """WRITTEN / UNCHANGED 校验后清缓存 (记录与文件); KEPT 不清."""
+    """WRITTEN / UNCHANGED 校验后: 本机文件与记录都还在, 只在 meta 记下库内位置 (到期再清); KEPT 不记."""
     cache_file = await resource_store.acquire(TRAILER_URL, cast("WebClient", FakeClient()))
     assert cache_file is not None
     paths, _, outcome = await _organize_trailer(resource_store, tmp_path, keep=keep, seed=False, existing=existing)
     assert outcome is PlaceOutcome.PLACED
     assert paths.trailer.read_bytes() == expected
-    assert (not await _cached(resource_store)) is evicted
-    assert cache_file.exists() is not evicted
+    record = await resource_store.get_by_url(TRAILER_URL)
+    assert record is not None
+    assert cache_file.exists()
+    assert bool(record.meta.get("placed")) is placed
+    if placed:
+        assert [p["path"] for p in record.meta["placed"]] == [str(paths.trailer)]
 
 
 @pytest.mark.parametrize("written", [b"VIDEO", b"vid", b""], ids=["same-size-other-hash", "other-size", "empty"])
@@ -1249,7 +1253,8 @@ async def test_trailer_not_downloaded_again_when_already_in_library(
     assert (TRAILER_URL in client.downloads) is bool(downloads)
     assert paths.trailer.read_bytes() == (existing if downloads == 0 else b"video")
     assert paths.thumb.exists()
-    assert not await _cached(resource_store)
+    # 库里已有时没有下载也没有记录; 现场下载的则保留记录与本机文件, 等到期清理.
+    assert (await _cached(resource_store)) is bool(downloads)
 
 
 @pytest.mark.asyncio
@@ -1272,17 +1277,17 @@ async def test_trailer_vanished_cache_only_skips_trailer(
 
 
 @pytest.mark.asyncio
-async def test_trailer_cache_evict_failure_does_not_fail_organize(
+async def test_trailer_mark_failure_does_not_fail_organize(
     resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """清缓存出错 (如文件被占用) 只记 warning, 整理照常成功."""
+    """记落盘位置出错只记 warning, 整理照常成功."""
     calls: list[str] = []
 
-    async def boom(url: str) -> None:
+    async def boom(url: str, path: object, **_kwargs: object) -> None:
         calls.append(url)
         raise PermissionError("file in use")
 
-    monkeypatch.setattr(resource_store, "invalidate", boom)
+    monkeypatch.setattr(resource_store, "mark_placed", boom)
     paths, _, outcome = await _organize_trailer(resource_store, tmp_path)
     assert outcome is PlaceOutcome.PLACED
     assert paths.trailer.read_bytes() == b"video"
