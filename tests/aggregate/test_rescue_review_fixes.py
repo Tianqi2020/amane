@@ -224,7 +224,8 @@ class TestPrefixSkippedPrimary:
         full = _film(plot="あらすじ", poster_urls=["p"], thumb_urls=["t"], extrafanart=["e"], series="s", tags=["t"])
         rescue = MockCrawler(_film(plot="x"))
         crawlers = {DMM: OnlyOwnPrefix(None), DB: MockCrawler(full), WB: rescue}
-        result = await _run(crawlers, [WB])
+        # 单来源名单会触发共演核实 (Q142), 这里只看前缀跳过本身: 关掉共演补充.
+        result = await _run(crawlers, [WB], costar_supplement=False)
         assert rescue.fetch_calls == [] and result.rescue_sources == []
 
 

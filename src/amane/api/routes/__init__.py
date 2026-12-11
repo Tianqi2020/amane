@@ -7,6 +7,7 @@ from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .comments import router as comments_router
 from .config import router as config_router
+from .costars import router as costars_router
 from .data_usage import router as data_usage_router
 from .duplicate_reviews import router as duplicate_reviews_router
 from .facet_dedup_reviews import router as facet_dedup_reviews_router
@@ -63,6 +64,7 @@ router.include_router(provenance_router)
 router.include_router(series_folder_reviews_router)
 router.include_router(duplicate_reviews_router)
 router.include_router(facet_dedup_reviews_router)
+router.include_router(costars_router)
 router.include_router(identity_reviews_router)
 router.include_router(network_router)
 router.include_router(playback_router)

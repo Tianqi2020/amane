@@ -10,6 +10,7 @@ from .actor_field_reviews import (
 from .actor_overview import ActorOverviewRepoMixin
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
+from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
@@ -50,6 +51,7 @@ __all__ = [
     "ActorIdentityDraft",
     "ActorOverviewRepoMixin",
     "AgentRepoMixin",
+    "CostarsRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetDedupReviewsRepoMixin",

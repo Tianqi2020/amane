@@ -12,7 +12,7 @@ import asyncio
 import copy
 import dataclasses
 from collections import defaultdict
-from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _f
 from typing import Any, Protocol, runtime_checkable
@@ -35,12 +35,19 @@ from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .actor_merge import (
+    ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
+    NON_INDEPENDENT_SITES,
     ActorEntity,
+    ExtraCostar,
+    _Matcher,
+    costar_matcher,
+    find_extra_costars,
     gender_key,
     is_capped_javlibrary,
     lists_overlap,
     merge_actor_lists,
+    site_group,
 )
 from .disagreement import find_field_disagreements
 from .identity import (
@@ -58,17 +65,24 @@ from .identity import (
 )
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 from .rescue import (
+    MIN_COSTAR_GROUPS,
     RESCUE_MARK,
+    CostarIdentity,
+    CostarReason,
+    CostarStatus,
     RescueNoteKind,
     RescueSiteReport,
     RescueStatus,
+    RescueTrigger,
     ScalarStatus,
     candidate_value,
     choose_scalar,
     consensus_actors,
+    costar_entry,
     empty_fields,
     has_non_male_actor,
     is_image_field,
+    judge_costar,
     judge_rescue,
     known_male_keys,
     non_male_actors,
@@ -83,6 +97,10 @@ type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
 type LoadRules = Callable[[RuleQuery], Coroutine[Any, Any, RulesByKind | None]]
 # 按名字查演员库里的实体 id (展示名或别名命中); 用来判断不同艺名是否同一人. 查不到的名字可以不出现在结果里.
+# 候选共演 (名字 -> 演员库实体 id) -> (身份核对结果 ``rescue.CostarIdentity`` 的取值, accepted 且演员页作品列表里有本片的站); 没结果的名字可以不出现.
+type CheckCostarIdentity = Callable[
+    [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
+]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
 
 SCALAR_FIELDS: list[MetadataField] = [
@@ -132,6 +150,9 @@ ALL_FIELDS: list[MetadataField] = [
     MetadataField.EXTRAFANART,
     MetadataField.SCORE,
 ]
+
+ARCHIVE_RESCUE_SITES = frozenset({"wayback_dmm", "wayback_official"})
+"""网页存档里的兜底站: 只因共演缺口触发时不请求."""
 
 RESCUE_TIMEOUT = 180.0
 """第三段 (兜底来源) 每个站取回的时限 (秒), 从请求发起算起、**扣除在共享主机门 (存档门等) 前排队的时间**; 到时记警告, 已补的保留.
@@ -239,6 +260,10 @@ async def aggregate(
     rescue_sites: Collection[SourceName] = (),
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
+    costar_supplement: bool = True,
+    suppressed_costars: Collection[str] = (),
+    approved_costars: Collection[str] = (),
+    check_costar_identity: CheckCostarIdentity | None = None,
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -258,6 +283,10 @@ async def aggregate(
         rescue_sites=rescue_sites,
         rescue_fields=rescue_fields,
         load_actor_identity=load_actor_identity,
+        costar_supplement=costar_supplement,
+        suppressed_costars=suppressed_costars,
+        approved_costars=approved_costars,
+        check_costar_identity=check_costar_identity,
     )
 
     if not state.fetched:
@@ -322,6 +351,7 @@ async def aggregate(
         rescue_report=[r.to_dict() for r in state.rescue_reports.values()],
         rescue_notes=list(state.rescue_notes),
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
+        costars=list(state.costars),
     )
 
 
@@ -437,6 +467,18 @@ class ExecutionState:
     """第三段提示: 单一来源 / 演员互相矛盾 / 字段分歧."""
     rescue_field_sources: dict[str, list[SourceKey]] = _f(default_factory=dict)
     """第三段补上的字段 → 给出被采用值的兜底来源键."""
+    costar_supplement: bool = True
+    """名单不空时是否也核实并补充漏掉的共演 (``scraping.costar_supplement``)."""
+    suppressed_costars: tuple[str, ...] = ()
+    """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
+    approved_costars: tuple[str, ...] = ()
+    """用户在待审里采纳的共演 (名字): 来源里有他就补进名单, 不再要求两个独立来源."""
+    costar_triggered: bool = False
+    """本次第三段是因共演缺口 (``costar_gap``) 触发的, 或名单里还缺用户采纳过的人."""
+    costar_approved_missing: bool = False
+    """用户采纳过的人不在名单里 (要靠第三段找回来): 此时存档站也照常请求, 他可能就是从存档来源采纳的."""
+    costars: list[dict[str, Any]] = _f(default_factory=list)
+    """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -459,10 +501,19 @@ async def execute_graph(
     rescue_sites: Collection[SourceName] = (),
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
+    costar_supplement: bool = True,
+    suppressed_costars: Collection[str] = (),
+    approved_costars: Collection[str] = (),
+    check_costar_identity: CheckCostarIdentity | None = None,
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
-    state = ExecutionState(number=query.number)
+    state = ExecutionState(
+        number=query.number,
+        costar_supplement=costar_supplement,
+        suppressed_costars=tuple(suppressed_costars),
+        approved_costars=tuple(approved_costars),
+    )
     deferred = {str(site) for site in deferred_sites}
     field_total = len(SCALAR_FIELDS)
 
@@ -535,6 +586,8 @@ async def execute_graph(
         rescue_fields=rescue_fields,
         on_progress=on_progress,
         field_total=field_total,
+        load_actor_identity=load_actor_identity,
+        check_costar_identity=check_costar_identity,
     )
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -891,8 +944,17 @@ async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph
     ]
     if sum(1 for actors in sources if actors) < MIN_SOURCES_FOR_ACTOR_LOOKUP:
         return
+    await _load_names_identity(load, state, sources)
+
+
+async def _load_names_identity(
+    load: LoadActorIdentity | None, state: ExecutionState, lists: Iterable[Sequence[FilmActor]]
+) -> None:
+    """这些名单里还没查过的名字 (含括号别名拆出的各写法) 交给演员库查实体; 失败只记日志."""
+    if load is None:
+        return
     pieces: set[str] = set()
-    for actors in sources:
+    for actors in lists:
         for item in actors:
             canonical, aliases = split_actor_aliases(normalize_actor_name(item.name))
             pieces.update(piece for piece in (item.name, canonical, *aliases) if piece)
@@ -1051,6 +1113,17 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     if not sources:
         return
     merged = merge_actor_lists(sources, state.actor_identity)
+    if state.suppressed_costars:
+        # 用户撤回过的补入共演: 主选名单里的人不动, 合并补进来的这些人去掉 (按演员库同一人比对, 不只比名字).
+        matcher = _Matcher(state.actor_identity)
+        primary = {item.name for item in merged.primary_actors}
+        merged.actors = [
+            item
+            for item in merged.actors
+            if item.name in primary or not any(matcher.same(item.name, gone) for gone in state.suppressed_costars)
+        ]
+        kept = {item.name for item in merged.actors}
+        merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
     state.result.actors = merged.actors
     state.result.field_sources[field] = merged.source
     state.primary_actors = [item.name for item in merged.primary_actors]
@@ -1496,6 +1569,8 @@ async def _guarded_rescue(
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     on_progress: ProgressCallback | None = None,
     field_total: int = len(SCALAR_FIELDS),
+    load_actor_identity: LoadActorIdentity | None = None,
+    check_costar_identity: CheckCostarIdentity | None = None,
 ) -> None:
     """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样; 各站并发取回, 取回阶段限时 ``RESCUE_TIMEOUT`` 秒, 到时已取回并通过核对的结果照样交叉验证并采用.
 
@@ -1538,6 +1613,10 @@ async def _guarded_rescue(
         await _adopt_rescue(graph, state, load_rules, queried, rules)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
+    try:
+        await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
+    except Exception:
+        current().exception("costar supplement failed", number=query.number)
 
 
 async def _collect_rescue(
@@ -1565,6 +1644,19 @@ async def _collect_rescue(
     chain = [(node.site, node.cache_key) for node in graph.field_chains[MetadataField.TITLE]]
     skipped = {node.cache_key for node in state.skipped_by_prefix}
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES, skipped)
+    # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
+    costar_gap = approved_missing = False
+    try:
+        costar_gap = state.costar_supplement and has_non_male_actor(state.result) and _costar_gap(graph, state)
+        approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
+    except Exception:
+        # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.
+        current().exception("costar gap check failed", number=query.number)
+        costar_gap = approved_missing = False
+    if costar_gap or approved_missing:
+        reasons.append(RescueTrigger.COSTAR_GAP)
+        state.costar_triggered = True
+        state.costar_approved_missing = approved_missing
     if not reasons:
         return
     current().info("rescue triggered", number=query.number, triggers=[str(r) for r in reasons], sites=list(names))
@@ -1578,7 +1670,11 @@ async def _collect_rescue(
         current().info("rescue skipped: no comparable reference", number=query.number, sites=list(names))
         return
     partial = copy.deepcopy(state.result)
-    empty = empty_fields(state.result)
+    # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
+    only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
+    empty = frozenset({MetadataField.ACTORS}) if only_costar else empty_fields(state.result)
+    if costar_gap or approved_missing:
+        empty = empty | {MetadataField.ACTORS}
     nodes = [FetchNode(site=name, lang=None) for name in names]
     kept = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial)
     for node in nodes:
@@ -1589,6 +1685,13 @@ async def _collect_rescue(
     wanted_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     asked: list[FetchNode] = []
     for node in kept:
+        if only_costar and node.site in ARCHIVE_RESCUE_SITES:
+            # 只为核实共演时不查存档站: 存档里的 DMM 旧页与 dmm 同源 (不是独立来源), 官网旧页也要看存档有没有留着, 而存档门每 4 秒一次, 批量刮削会排长队.
+            state.fetched[node.cache_key] = None
+            state.rescue_reports[node.cache_key] = RescueSiteReport(
+                node.site, node.cache_key, RescueStatus.SKIPPED, "costar_archive"
+            )
+            continue
         wanted = allowed[node.site] & empty
         if not wanted:
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
@@ -1739,6 +1842,138 @@ def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str 
     """最终失败确实出在共享门上 (排队超限 / 限速冷却) 时给出原因; 门放弃过、但后来请求成功或别的原因失败时不算."""
     expected = {"queue_timeout": FailureReason.TIMEOUT, "cooldown": FailureReason.RATE_LIMITED}.get(clock.abort or "")
     return clock.abort if expected is not None and failure is expected else None
+
+
+def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[SourceKey, list[FilmActor]]]:
+    """前两段里给了演员名单的来源, 按路由顺序: 只用演员字段链上的节点 (``field_blacklist[actors]`` 排除的站不在链上, 不投票); 兜底来源不在内."""
+    rescue = set(state.rescue_requested)
+    usable = state.usable
+    return [
+        (node.cache_key, list(data.actors))
+        for node in graph.field_chains[MetadataField.ACTORS]
+        if node.cache_key not in rescue and (data := usable.get(node.cache_key)) is not None and data.actors
+    ]
+
+
+def _costar_gap(graph: FetchGraph, state: ExecutionState) -> bool:
+    """名单可能漏人, 值得请第三段核实: 前两段有来源列了不在最终名单里的非男共演 (``find_extra_costars``),
+    或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人)."""
+    front = _front_sources(graph, state)
+    groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
+    if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
+        return True
+    return bool(find_extra_costars(state.result.actors, front, state.actor_identity, state.suppressed_costars))
+
+
+def _costar_lists(
+    state: ExecutionState, sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]]
+) -> list[Sequence[FilmActor]]:
+    """共演比对用的各份名单: 当前名单与各来源 (旧 NFO 不算, 与 ``find_extra_costars`` 一致)."""
+    return [
+        state.result.actors,
+        *(actors for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES),
+    ]
+
+
+def _approved_missing(graph: FetchGraph, state: ExecutionState) -> bool:
+    """用户采纳过的共演里, 还有人不在目前的名单里 (重刮时要把他找回来). 同一人按共演口径比 (繁简、括号别名、演员库实体)."""
+    matcher = costar_matcher(state.actor_identity, _costar_lists(state, _front_sources(graph, state)))
+    return any(
+        not any(matcher.same(item.name, name) for item in state.result.actors) for name in state.approved_costars
+    )
+
+
+async def _supplement_costars(
+    graph: FetchGraph,
+    state: ExecutionState,
+    load_actor_identity: LoadActorIdentity | None,
+    check_costar_identity: CheckCostarIdentity | None,
+) -> None:
+    """名单不空时补漏掉的共演: 只在因共演缺口触发、且第三段真的查过 (或有用户采纳的人) 时才跑, 单靠前两段不补人 (前两段归主合并管).
+
+    候选 = 前两段 (演员字段链上的来源) 与通过身份核对的兜底来源里「真多出来」的非男共演 (``find_extra_costars``: 改名 / 别名配对、
+    繁简、括号别名、演员库实体都算同一人). 独立来源数 = 站点组数. 判定见 ``rescue.judge_costar``: 至少两个站点组都列了、至少一个是兜底来源、
+    名字在演员库里不是同名多人、站点结果身份核对 (Q108) 没判 suspect 的补进名单; 只有一个站点组的、身份定不下的不补, 记 ``state.costars`` 待审;
+    用户采纳过的直接补. 都不改各来源快照 (第一层). 名单是空的 (整份靠兜底补) 已由 ``_adopt_rescue`` 处理, 这里不动.
+    """
+    if (
+        not state.costar_supplement
+        or not state.costar_triggered
+        or not (state.rescue_requested or state.approved_costars)
+        or not has_non_male_actor(state.result)
+        or str(MetadataField.ACTORS) in state.rescue_field_sources
+    ):
+        return
+    cands = [c for c in state.rescue_candidates if MetadataField.ACTORS in c.wanted]
+    by_key = {c.key: c for c in cands}
+    sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
+    await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
+    extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
+    # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
+    matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
+    verdicts: Mapping[str, tuple[str, frozenset[str]]] = {}
+    if extras and check_costar_identity is not None:
+        wanted: dict[str, frozenset[int]] = {}
+        for extra in extras:
+            for name in extra.written.values():
+                ids = {i for piece in matcher.pieces(name) if (e := state.actor_identity.get(piece)) for i in e.ids}
+                wanted[name] = frozenset(ids)  # 身份已在聚合里查过一次, 这里直接用, 不再按名字查演员库
+        try:
+            verdicts = await check_costar_identity(wanted)
+        except Exception as error:
+            current().warning("costar identity check failed, continuing without it", error=str(error))
+    adopted: list[tuple[FilmActor, tuple[SourceKey, ...]]] = []
+    for extra in extras:
+        approved = any(matcher.same(extra.actor.name, name) for name in state.approved_costars)
+        via_rescue = any(key in by_key for key in extra.sources)
+        if not via_rescue and not approved and len(extra.groups) >= MIN_COSTAR_GROUPS:
+            continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判
+        results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
+        found = {str(verdict) for verdict, _ in results}
+        identity = (
+            CostarIdentity.CONFIRMED
+            if CostarIdentity.CONFIRMED in found
+            else CostarIdentity.SUSPECT
+            if CostarIdentity.SUSPECT in found
+            else CostarIdentity.UNKNOWN
+        )
+        confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
+        status, reason = judge_costar(extra, identity, approved=approved, confirmed_by=confirmed_by)
+        state.costars.append(costar_entry(extra, status, reason))
+        if status is CostarStatus.ADOPTED:
+            adopted.append((extra.actor, extra.sources))
+    # 用户采纳过、这次来源里却找不到的人: 记「来源已无」, 不能写成已补入; 已经在名单里的 (别的来源也列了) 仍记已补入.
+    covered = [e.actor.name for e in extras]
+    for name in state.approved_costars:
+        if any(matcher.same(name, other) for other in covered):
+            continue
+        listed = any(matcher.same(item.name, name) for item in state.result.actors)
+        gone = ExtraCostar(actor=FilmActor(name=name), written={}, groups=())
+        state.costars.append(
+            costar_entry(gone, CostarStatus.ADOPTED if listed else CostarStatus.SOURCE_GONE, CostarReason.APPROVED)
+        )
+    if not adopted:
+        current().info("costars pending review", number=state.number, names=[e["name"] for e in state.costars])
+        return
+    keys = _apply_rescue_actors(state, adopted)
+    rescue_keys = [key for key in keys if key in by_key]
+    if rescue_keys:
+        state.rescue_field_sources[str(MetadataField.ACTORS)] = rescue_keys
+    for key in rescue_keys:
+        url = by_key[key].data.source_url
+        if url:
+            state.result.source_urls.setdefault(key, url)
+        report = state.rescue_reports[key]
+        report.fields = [*report.fields, str(MetadataField.ACTORS)]
+        report.status = RescueStatus.ACCEPTED
+        if key not in state.rescue_accepted:
+            state.rescue_accepted.append(key)
+    current().info(
+        "costars supplemented",
+        number=state.number,
+        adopted=[(item.name, list(keys)) for item, keys in adopted],
+        pending=[e["name"] for e in state.costars if e["status"] == str(CostarStatus.PENDING)],
+    )
 
 
 def _comparable(views: Sequence[SiteView]) -> bool:

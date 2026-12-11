@@ -52,6 +52,8 @@ from ..models import (
     MetadataBatchResponse,
     MetadataBatchScrapeRequest,
     MetadataBatchScrapeResponse,
+    MetadataCostarRevokeRequest,
+    MetadataCostarsResponse,
     MetadataDetailResponse,
     MetadataDiscardArchivesResponse,
     MetadataDiscardBatchItem,
@@ -74,6 +76,7 @@ from ..models import (
     UserTagResponse,
     to_media_file_response,
 )
+from ..support.costars import costar_item
 from ..support.feature_tags import favorited_ids
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from .saved_queries import resolve_saved_query_id_subquery
@@ -811,6 +814,24 @@ async def discard_metadata_batch(
     )
     logger.info("discard batch submitted", submitted=len(task_ids), skipped=len(skipped), group_id=group_id)
     return MetadataDiscardBatchResponse(submitted=len(task_ids), skipped=skipped, task_ids=task_ids, group_id=group_id)
+
+
+@router.get("/{metadata_id}/costars")
+async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsResponse:
+    """名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回."""
+    if await repo.get_metadata(metadata_id) is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    return MetadataCostarsResponse(items=[costar_item(row) for row in await repo.list_costar_records(metadata_id)])
+
+
+@router.post("/{metadata_id}/costars/revoke")
+async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep) -> MetadataCostarsResponse:
+    """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉."""
+    if await repo.get_metadata(metadata_id) is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if not await repo.revoke_costar(metadata_id, req.name):
+        raise HTTPException(status_code=404, detail="没有这条共演记录")
+    return await list_costars(metadata_id, repo)
 
 
 @router.get("/{metadata_id}/discard/archives")
