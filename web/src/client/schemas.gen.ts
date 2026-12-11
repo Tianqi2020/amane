@@ -625,7 +625,7 @@ export const ActorOverviewTranslationResponseSchema = {
                 }
             ],
             title: 'Translated At',
-            description: '最近一次翻译尝试的时间 (成功或失败, UTC)'
+            description: '最近一次翻译尝试的时间 (成功或失败, UTC); 强制重译被校验挡下时不变, 仍是现有译文的生成时间'
         },
         error_kind: {
             anyOf: [
@@ -637,7 +637,7 @@ export const ActorOverviewTranslationResponseSchema = {
                 }
             ],
             title: 'Error Kind',
-            description: '失败原因, 仅 failed'
+            description: '失败原因. status 为 failed 时是这次翻译失败的原因; status 为 ok 时有值表示最近一次强制重译未通过 (如 names_altered), 仍显示旧译文'
         },
         error_status_code: {
             anyOf: [
@@ -2797,6 +2797,233 @@ export const CookieTestResponseSchema = {
         'state'
     ],
     title: 'CookieTestResponse'
+} as const;
+
+export const CostarDecisionResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'adopted',
+                'revoked',
+                'removed'
+            ],
+            title: 'Status'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'status'
+    ],
+    title: 'CostarDecisionResponse'
+} as const;
+
+export const CostarEntrySchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'adopted',
+                'source_gone',
+                'pending'
+            ],
+            title: 'Status'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'single_source',
+                        'identity_ambiguous',
+                        'identity_suspect',
+                        'identity_confirmed',
+                        'approved'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        sources: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Groups'
+        },
+        written: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Written'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'status'
+    ],
+    title: 'CostarEntry',
+    description: '名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``).'
+} as const;
+
+export const CostarItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'adopted',
+                'source_gone',
+                'pending',
+                'revoked'
+            ],
+            title: 'Status'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'single_source',
+                        'identity_ambiguous',
+                        'identity_suspect',
+                        'identity_confirmed',
+                        'approved'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        sources: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sources',
+            default: []
+        },
+        groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Groups',
+            default: []
+        },
+        written: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Written',
+            default: {}
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'name',
+        'status',
+        'updated_at'
+    ],
+    title: 'CostarItem',
+    description: '名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).'
+} as const;
+
+export const CostarListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/CostarItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'CostarListResponse'
+} as const;
+
+export const CostarStatusSchema = {
+    type: 'string',
+    enum: [
+        'adopted',
+        'source_gone',
+        'pending',
+        'revoked'
+    ],
+    title: 'CostarStatus'
 } as const;
 
 export const CropAvatarRequestSchema = {
@@ -6796,6 +7023,7 @@ export const HotSettingsSchema = {
                     uncensored: [],
                     western: []
                 },
+                costar_supplement: true,
                 field_priority: {},
                 field_blacklist: {},
                 field_language: {
@@ -11467,6 +11695,39 @@ export const MetadataBatchScrapeResponseSchema = {
         'task_ids'
     ],
     title: 'MetadataBatchScrapeResponse'
+} as const;
+
+export const MetadataCostarRevokeRequestSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            minLength: 1,
+            title: 'Name',
+            description: '要撤回的共演名 (记录里的名字)'
+        }
+    },
+    type: 'object',
+    required: [
+        'name'
+    ],
+    title: 'MetadataCostarRevokeRequest'
+} as const;
+
+export const MetadataCostarsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/CostarItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'MetadataCostarsResponse'
 } as const;
 
 export const MetadataDetailResponseSchema = {
@@ -17126,6 +17387,13 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Rescue Notes'
         },
+        costars: {
+            items: {
+                $ref: '#/components/schemas/CostarEntry'
+            },
+            type: 'array',
+            title: 'Costars'
+        },
         legacy_nfo: {
             anyOf: [
                 {
@@ -17542,6 +17810,12 @@ export const ScrapingConfigSchema = {
             type: 'object',
             title: 'Rescue Routes',
             'x-frozen-keys': true
+        },
+        costar_supplement: {
+            type: 'boolean',
+            title: 'Costar Supplement',
+            description: '演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审',
+            default: true
         },
         field_priority: {
             additionalProperties: {
@@ -22494,6 +22768,7 @@ export const TranslationFailureKindSchema = {
         'timeout',
         'http_error',
         'invalid_output',
+        'names_altered',
         'other'
     ],
     title: 'TranslationFailureKind'

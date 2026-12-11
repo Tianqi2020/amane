@@ -8,7 +8,14 @@ import { translateActorOverviewMutation } from "@/client/@tanstack/react-query.g
 import type { ActorResponse } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
-const FAILURE_KINDS = ["unreachable", "timeout", "http_error", "invalid_output", "other"] as const;
+const FAILURE_KINDS = [
+  "unreachable",
+  "timeout",
+  "http_error",
+  "invalid_output",
+  "names_altered",
+  "other",
+] as const;
 
 function formatTime(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -71,6 +78,23 @@ export function ActorOverviewBody({
 
   return (
     <Stack gap={6}>
+      {record?.status === "ok" && record.error_kind && (
+        <Alert
+          color="yellow"
+          variant="light"
+          icon={<IconAlertTriangle size={16} />}
+          title={t("browse.overviewTranslation.retranslateRejectedTitle")}
+        >
+          <Group gap="xs" align="center">
+            <Text size="sm">
+              {t("browse.overviewTranslation.retranslateRejectedBody", {
+                reason: t(`browse.overviewTranslation.failureKind.${kind}`),
+              })}
+            </Text>
+            {retranslateLink}
+          </Group>
+        </Alert>
+      )}
       {record?.status === "failed" && (
         <Alert
           color="red"

@@ -111,6 +111,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_scrape_rescue.py::test_rescue_still_runs_after_the_user_saved_content_routes",
         "tests/handlers/test_scrape_rescue.py::test_rescue_list_is_rescue_routes_then_route_members_without_duplicates",
     ),
+    "scraping.costar_supplement": (
+        "tests/aggregate/test_costar_supplement.py::TestEngine::test_setting_off_leaves_the_list_alone",
+        "tests/aggregate/test_costar_supplement.py::TestEngine::test_two_groups_add_the_missing_costar",
+    ),
     "scraping.field_priority": (f"{_ENGINE}::TestComplexScenarios::test_per_field_priority_overrides",),
     "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
     "scraping.site_config.*.cookie": (

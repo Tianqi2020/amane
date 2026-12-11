@@ -261,6 +261,8 @@
       "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
       "batchAll": "Re-translate all",
       "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "retranslateRejectedTitle": "Latest re-translation was rejected",
+      "retranslateRejectedBody": "The latest re-translation did not pass validation; the previous translation is still shown (reason: {{reason}}).",
       "failedTitle": "Bio translation failed",
       "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
       "failedShort": "Translation failed",
@@ -275,6 +277,7 @@
         "timeout": "Request timed out",
         "http_error": "Translation service returned an error",
         "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
+        "names_altered": "Translation altered names or proper nouns (still failed after one retry)",
         "other": "Unknown error"
       },
       "sourceSite": "Source {{site}}",
