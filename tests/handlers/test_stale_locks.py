@@ -9,6 +9,7 @@ import pytest
 
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import MediaMetadata
+from amane.db.repo_types import WriteMode
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.llm.adjudicator import Choice, Ruling
@@ -49,7 +50,7 @@ class ChineseTranslator:
     def __init__(self) -> None:
         self.calls: list[tuple[str, MetadataField]] = []
 
-    async def translate(self, text, target, field, *, use_cache=True):
+    async def translate(self, text, target, field, *, use_cache=True, glossary=()):
         self.calls.append((text, field))
         return ZH_TITLE
 
@@ -60,7 +61,7 @@ class CachedOutputs:
     def __init__(self, outputs: set[str]) -> None:
         self.outputs = outputs
 
-    async def translate(self, text, target, field, *, use_cache=True):
+    async def translate(self, text, target, field, *, use_cache=True, glossary=()):
         return None
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
@@ -73,7 +74,7 @@ class PreferNfo:
 
 
 def _config(*, title_language: Language, translate: bool = False) -> HotSettings:
-    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True))
+    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True, order_fields=[]))
     config.scraping.field_language = {F.TITLE: title_language}
     config.llm.translate_fields = [F.TITLE] if translate else []
     return config
@@ -261,3 +262,20 @@ async def test_locked_title_equal_to_cached_translation_is_released(
 
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.title == JA_TITLE
+
+
+@pytest.mark.asyncio
+async def test_locked_chinese_title_written_by_hand_stays(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """来源记为手动写入的标题: 即便只有中文写法也是用户定的, 不当旧译文解锁."""
+    meta = await repo.upsert_metadata("ABC-123", title="手写的中文标题", release="2021-07-13")
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, [F.TITLE])
+    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="手写的中文标题")
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    after = await repo.get_metadata_by_number("ABC-123")
+    assert after is not None and after.title == "手写的中文标题" and F.TITLE in after.locked_fields

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlmodel import col, func, select
 
@@ -121,6 +122,23 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(review)
             return review
 
+    async def reopen_duplicate(self, review_id: int, *, updated_at: datetime) -> None:
+        """撤回一次 ``resolve_duplicate``: 改回待处理, 清掉处理结果, 更新时间还原为处理前的值.
+
+        只在处理的后续步骤失败、整个处理撤回时用; 路径快照不动 (撤回的那次处理没有改它).
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(DuplicateReview, review_id)
+            if review is None:
+                return
+            review.status = DuplicateReviewStatus.PENDING
+            review.resolution = None
+            review.approved_other_ids = None
+            review.updated_at = updated_at
+            session.add(review)
+            await session.commit()
+
     async def list_duplicate_reviews(
         self,
         *,
@@ -162,3 +180,18 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
                 )
                 for review, meta in rows
             ], total
+
+    async def has_pending_duplicate_review(self, metadata_ids: list[int]) -> bool:
+        """这些条目里有没有谁名下还有未处理的重复审核."""
+        if not metadata_ids:
+            return False
+        async with self._session() as session:
+            stmt = (
+                select(col(DuplicateReview.id))
+                .where(
+                    col(DuplicateReview.metadata_id).in_(metadata_ids),
+                    col(DuplicateReview.status) == DuplicateReviewStatus.PENDING,
+                )
+                .limit(1)
+            )
+            return (await session.exec(stmt)).first() is not None

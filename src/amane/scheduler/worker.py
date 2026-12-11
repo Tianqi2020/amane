@@ -14,6 +14,7 @@ from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
+from ..secret_scrub import scrub_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
+
+DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+"""内置的按类型并发上限 (演员简介翻译一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
 logger = structlog.get_logger()
 
@@ -259,7 +263,7 @@ class AsyncWorker:
                 worker_cfg = self._get_hot().worker
                 held = worker_cfg.held_types
                 exempt = worker_cfg.start_interval_exempt_types
-                type_caps = worker_cfg.type_concurrency
+                type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
             exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps)}
             interval_wait = 0.0
@@ -455,13 +459,14 @@ class AsyncWorker:
                     return
                 except Exception as e:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    logger.exception("task crashed", error=str(e), duration_s=duration_s)
-                    await self._repo.fail_task(task_id, error=str(e), result=_failure_payload())
-                    await _finalize_recorder(success=False, error=str(e))
+                    crash_error = scrub_text(str(e))  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
+                    logger.exception("task crashed", error=crash_error, duration_s=duration_s)
+                    await self._repo.fail_task(task_id, error=crash_error, result=_failure_payload())
+                    await _finalize_recorder(success=False, error=crash_error)
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": str(e)},
+                            {"task_id": task_id, "type": task_type_str, "error": crash_error},
                         )
                     self._done_queue.put_nowait(task_id)
                     return
@@ -472,13 +477,16 @@ class AsyncWorker:
                     try:
                         await self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
                     except Exception as e:
-                        logger.exception("task complete with followups failed", error=str(e), duration_s=duration_s)
-                        await self._repo.fail_task(task_id, error=str(e))
-                        await _finalize_recorder(success=False, error=str(e))
+                        followup_error = scrub_text(str(e))
+                        logger.exception(
+                            "task complete with followups failed", error=followup_error, duration_s=duration_s
+                        )
+                        await self._repo.fail_task(task_id, error=followup_error)
+                        await _finalize_recorder(success=False, error=followup_error)
                         if self._event_bus:
                             await self._event_bus.emit(
                                 EventType.TASK_FAILED,
-                                {"task_id": task_id, "type": task_type_str, "error": str(e)},
+                                {"task_id": task_id, "type": task_type_str, "error": followup_error},
                             )
                         self._done_queue.put_nowait(task_id)
                         return
@@ -491,9 +499,12 @@ class AsyncWorker:
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    err = result.error or "Unknown error"
-                    await self._repo.fail_task(task_id, error=err, result=result.as_dict())
-                    logger.warning("task failed", error=result.error, duration_s=duration_s)
+                    err = scrub_text(result.error or "Unknown error")
+                    result_dict = result.as_dict()
+                    if result_dict and isinstance(result_dict.get("error"), str):
+                        result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
+                    await self._repo.fail_task(task_id, error=err, result=result_dict)
+                    logger.warning("task failed", error=err, duration_s=duration_s)
                     await _finalize_recorder(success=False, error=err)
                     if self._event_bus:
                         await self._event_bus.emit(
