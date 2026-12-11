@@ -95,7 +95,7 @@ async def test_enabling_without_command_fills_detected_executable(
 ) -> None:
     exe = tmp_path / "ollama.exe"
     exe.write_bytes(b"")
-    found = DetectResult(candidates=[Candidate(path=str(exe), source=DetectSource.PATH)])
+    found = DetectResult(candidates=[Candidate(path=str(exe), source=DetectSource.PATH, confirmed=True)])
     ports: list[int] = []
 
     def fake(port: int) -> DetectResult:
@@ -111,11 +111,30 @@ async def test_enabling_without_command_fills_detected_executable(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_unconfirmed_listener_is_never_auto_filled(
+    client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "nginx.exe"  # 11434 被别的程序占着
+    other.write_bytes(b"")
+    found = DetectResult(
+        kind="ollama", candidates=[Candidate(path=str(other), source=DetectSource.LISTENING, running=True)]
+    )
+    monkeypatch.setattr("amane.api.routes.config.detect_local_service", lambda _port: found)
+    body = {"llm": {"base_url": "http://127.0.0.1:11434/v1", "local_service": {"enabled": True}}}
+    resp = await client.patch("config", json=body)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["field_path"] == "llm.local_service.command"
+    assert (await client.get("config")).json()["llm"]["local_service"]["command"] == ""
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_detect_endpoint_is_read_only_and_handles_remote(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exe = Path(sys.executable)
-    result = DetectResult(kind="ollama", candidates=[Candidate(path=str(exe), source=DetectSource.PATH)])
+    result = DetectResult(
+        kind="ollama", candidates=[Candidate(path=str(exe), source=DetectSource.PATH, confirmed=True)]
+    )
     monkeypatch.setattr("amane.llm.local_service.detect_local_service", lambda _port: result)
     assert (await client.patch("config", json={"llm": {"base_url": "http://127.0.0.1:11434/v1"}})).status_code == 200
     body = (await client.get("llm/service/detect")).json()
