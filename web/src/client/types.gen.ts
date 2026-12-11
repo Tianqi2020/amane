@@ -1943,7 +1943,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -9572,6 +9572,18 @@ export type ScrapingConfig = {
      */
     keep_existing_images?: boolean;
     /**
+     * Trailer Keep Days
+     *
+     * 整理落盘后, 预告片的本机缓存文件保留多少天再删 (记录与下载网址保留, 之后需要时可重下); 0 为到期立即清
+     */
+    trailer_keep_days?: number;
+    /**
+     * Trailer Offload Video Threshold
+     *
+     * 库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
+     */
+    trailer_offload_video_threshold?: number;
+    /**
      * Verify Cover
      */
     verify_cover?: boolean;
@@ -11331,6 +11343,18 @@ export type TaskBatchResponse = {
      */
     skipped_failed_descendants?: number;
     /**
+     * Skipped Other Descendants
+     */
+    skipped_other_descendants?: number;
+    /**
+     * Skipped Retained
+     */
+    skipped_retained?: number;
+    /**
+     * Note
+     */
+    note?: string | null;
+    /**
      * Missing
      */
     missing?: number;
@@ -11520,6 +11544,10 @@ export type TaskGroupClearGroup = {
      */
     skipped_other_group_descendants?: number;
     /**
+     * Skipped Retained
+     */
+    skipped_retained?: number;
+    /**
      * Removed
      */
     removed?: boolean;
@@ -11575,6 +11603,14 @@ export type TaskGroupClearResponse = {
      * Skipped Other Group Descendants
      */
     skipped_other_group_descendants?: number;
+    /**
+     * Skipped Retained
+     */
+    skipped_retained?: number;
+    /**
+     * Note
+     */
+    note?: string | null;
     /**
      * Groups
      */
