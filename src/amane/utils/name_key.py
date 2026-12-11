@@ -5,7 +5,9 @@
 它能区分「ワンズファクトリー」与「ワンズファクトリ」.
 """
 
+import re
 import unicodedata
+from collections.abc import Iterable
 
 from . import zhconv
 
@@ -52,3 +54,46 @@ def match_key(name: str) -> str:
 def has_han_or_kana(name: str) -> bool:
     """名字里有汉字或假名 (含半角片假名). 只含拉丁字母的名字 (如 ``AIKA``/``Aika``) 写法差异可能是不同的人."""
     return any("぀" <= ch <= "ヿ" or "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿" or "ｦ" <= ch <= "ﾟ" for ch in name)
+
+
+_PLACEHOLDER_WORDS = frozenset(
+    {
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "tbd",
+        "不明",
+        "不詳",
+        "なし",
+        "無し",
+        "无",
+        "未詳",
+        "未知",
+        "監督不明",
+        "监督不明",
+        "名無し",
+        "名無",
+        "名无",
+        "不明監督",
+    }
+)
+
+
+_ROLE_PLACEHOLDER = re.compile("(?:監督|监督|導演|导演)?(?:不明|不詳|未詳|なし|無し|名無し)?")
+"""去掉空白和符号后只剩「监督 / 导演」字样与「不明 / 不詳 / なし」之类的占位词 (「監督 不明」「----監督」), 不含人名."""
+
+
+def is_placeholder_name(name: str, *, same_as: Iterable[str | None] = ()) -> bool:
+    """站点用来占位的「人名」: 空、纯符号 (``----``)、占位词 (N/A / 不明 / なし),
+    或与同片的片商 / 发行商 / 系列同名 (``same_as``, 按比对键比较; 站点把别的字段错填进来). 按模式判断, 不依赖名单里的具体名字."""
+    text = name.strip()
+    if not text or text.casefold() in _PLACEHOLDER_WORDS:
+        return True
+    if not any(ch.isalnum() for ch in text):
+        return True
+    if _ROLE_PLACEHOLDER.fullmatch("".join(ch for ch in text if ch.isalnum())):
+        return True
+    key = match_key(text)
+    return any(other and match_key(other) == key for other in same_as)

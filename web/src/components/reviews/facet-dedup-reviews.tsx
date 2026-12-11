@@ -99,7 +99,10 @@ export function FacetDedupReviews() {
   const queryClient = useQueryClient();
   const { data: config } = useQuery(getConfigOptions());
   // 关了「同步 NFO」后合并与撤销都不会改 NFO, 确认框里不再写.
-  const syncNfo = config?.facet_dedup?.sync_nfo !== false;
+  const syncNfoSetting = config?.facet_dedup?.sync_nfo !== false;
+  // 导演等分类的名字不在 NFO 同步范围内 (后端 NFO_SYNC_KINDS), 合并 / 撤销不涉及 NFO.
+  const syncsNfo = (kind: FacetKind) =>
+    syncNfoSetting && kind !== "director" && kind !== "user_tag";
   const [view, setView] = useState<View>("pending");
   const [page, setPage] = useState(1);
 
@@ -177,6 +180,7 @@ export function FacetDedupReviews() {
       if (!sure) return;
     }
     // 标签没有整理模板占位符, 合并只涉及 NFO 里的名字.
+    const syncNfoHere = syncsNfo(item.kind);
     const offersReorganize = item.kind !== "tag";
     const options = {
       title: t("facetDedup.confirmMergeTitle"),
@@ -185,7 +189,7 @@ export function FacetDedupReviews() {
           <Text size="sm">
             {t("facetDedup.confirmMerge", { num: names.length, name: canonical })}
           </Text>
-          {syncNfo && (
+          {syncNfoHere && (
             <>
               <Text size="xs" c="dimmed">
                 {t("facetDedup.syncNote")}
@@ -205,7 +209,7 @@ export function FacetDedupReviews() {
     };
     // 整理是同步 NFO 之后的步骤, 关了同步就没有勾选项.
     const { ok, checked } =
-      syncNfo && offersReorganize
+      syncNfoHere && offersReorganize
         ? await confirmWithCheckbox({
             ...options,
             checkbox: { label: t("facetDedup.reorganizeLabel") },
@@ -226,9 +230,10 @@ export function FacetDedupReviews() {
   }
 
   async function doUndo(item: FacetDedupReviewItem) {
+    const syncNfoHere = syncsNfo(item.kind);
     const ok = await confirm({
       title: t("facetDedup.actions.undo"),
-      message: t(syncNfo ? "facetDedup.confirmUndo" : "facetDedup.confirmUndoNoSync", {
+      message: t(syncNfoHere ? "facetDedup.confirmUndo" : "facetDedup.confirmUndoNoSync", {
         name: item.decided_canonical ?? "",
       }),
       confirmLabel: t("facetDedup.actions.undo"),
