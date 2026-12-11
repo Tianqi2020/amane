@@ -105,3 +105,11 @@ def test_source_payload_sha256_ignores_marks_and_key_order() -> None:
     assert plain == source_payload_sha256({"tags": ["a"], "title": "痴漢電車", "_stale": {"x": 1}})
     assert plain != source_payload_sha256({"title": "痴●電車", "tags": ["a"]})
     assert len(plain) == 64
+
+
+def test_source_payload_sha256_matches_raw_archive_without_marks() -> None:
+    """与第一层归档同一口径: 快照没带标记时等于归档行的 payload_sha256."""
+    from amane.db.raw_archive import payload_sha256
+
+    snapshot = {"title": "痴漢電車", "tags": ["a"]}
+    assert source_payload_sha256(snapshot) == payload_sha256(snapshot)
