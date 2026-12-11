@@ -21,14 +21,18 @@ from ..crawlers.r18dev.readings import R18ReadingSource
 from ..db.models import TaskType
 from ..enums import MetadataField, SiteName
 from ..handlers import (
+    ActorOverviewTranslateHandler,
     ActorPushHandler,
     ActorScrapeHandler,
     CleanupHandler,
     DeleteHandler,
     DiscardHandler,
+    DiscardMovieNfoHandler,
     DiscardRestoreHandler,
     FacetDedupHandler,
     GenreCanonicalizeHandler,
+    LegacyCleanupHandler,
+    LegacyCleanupStore,
     LibraryTaskLocks,
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
@@ -56,6 +60,7 @@ from ..llm.adjudicator import build_adjudicator
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
+from ..llm.rulings import RulingStore
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
@@ -78,6 +83,7 @@ if TYPE_CHECKING:
     from ..handlers.review_retry import ReviewRetryService
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
+    from ..llm.local_service import LocalServiceManager
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -315,6 +321,8 @@ class AppRuntime:
     image_token: str | None = None
     translation_cache: TranslationCache | None = None
     translation_coalescer: TranslationCoalescer | None = None
+    ruling_store: RulingStore | None = None
+    """大模型裁决答复的留存 (``llm_rulings.db``); 会话级, 热重载时复用同一实例."""
     hot_source: LiveHotSource | None = None
     """注入各处理器: 任务中途重取最新设置与翻译器; 缺省按本运行时的配置建一个."""
     r18_db: R18Database | None = None
@@ -324,9 +332,13 @@ class AppRuntime:
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
+    legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
+    """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    llm_service: LocalServiceManager | None = None
+    """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由接口层创建."""
     resume_pending: bool = False
@@ -377,6 +389,8 @@ class AppRuntime:
                 self.repo, self.resource_store, self.config.cold.data_dir, self.config.hot.semantic
             )
         self.repo.set_media_hook(self.semantic)
+        # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
+        self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self._bind_semantic_bridge()
 
     def _bind_semantic_bridge(self) -> None:
@@ -397,7 +411,11 @@ class AppRuntime:
     def _hot_key(self) -> str:
         """重建所依赖的热配置指纹: 去掉改动即时生效、与 worker / 处理器 / 网络栈无关的分区."""
         exclude: dict[str, Any] = dict.fromkeys(REBUILD_INERT_SECTIONS, True)
-        exclude["worker"] = {"held_types": True}  # worker 每次认领时现读, 不必重建
+        exclude["worker"] = {
+            "held_types": True,
+            "start_interval_exempt_types": True,
+            "type_concurrency": True,
+        }  # worker 每次认领时现读, 不必重建
         return self.config.hot.model_dump_json(exclude=exclude)
 
     def current_adjudicator(self) -> ConflictAdjudicator | None:
@@ -486,7 +504,9 @@ class AppRuntime:
                 self.plugin_manager,
                 library_locks=self.library_locks,
                 inventory_store=self.inventory_store,
+                legacy_cleanup_store=self.legacy_cleanup_store,
                 semantic=self.semantic,
+                ruling_store=self.ruling_store,
                 hot_source=self.hot_source,
             ),
             concurrency=hot.worker.concurrency,
@@ -790,7 +810,9 @@ def build_handlers(
     semantic: SemanticService,
     library_locks: LibraryTaskLocks | None = None,
     inventory_store: InventoryStore | None = None,
+    legacy_cleanup_store: LegacyCleanupStore | None = None,
     hot_source: HotSource | None = None,
+    ruling_store: RulingStore | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -806,6 +828,8 @@ def build_handlers(
     # 不在面板读取的存放里, 删除任务只会得到「清单不存在」.
     if inventory_store is None:
         inventory_store = InventoryStore()
+    if legacy_cleanup_store is None:
+        legacy_cleanup_store = LegacyCleanupStore()
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
     cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
@@ -821,11 +845,14 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            adjudicator=build_adjudicator(
+                hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client, store=ruling_store
+            ),
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(repo, factory, resource_store, hot, web_client),
         TaskType.ACTOR_PUSH: ActorPushHandler(repo, resource_store, hot),
+        TaskType.ACTOR_OVERVIEW_TRANSLATE: ActorOverviewTranslateHandler(repo, hot, translator, hot_source=hot_source),
         TaskType.ORGANIZE: OrganizeHandler(
             repo,
             hot,
@@ -835,12 +862,22 @@ def build_handlers(
             watermark_dir=user_watermark_dir(state_dir) if state_dir is not None else None,
             library_locks=library_locks,
             hot_source=hot_source,
+            data_dir=state_dir,
         ),
         TaskType.SCAN_INVALID: ScanInvalidHandler(repo, hot, inventory_store),
         TaskType.DELETE: DeleteHandler(repo, inventory_store, hot, library_locks=library_locks),
+        TaskType.LEGACY_CLEANUP: LegacyCleanupHandler(
+            repo,
+            legacy_cleanup_store,
+            hot,
+            data_dir=state_dir,
+            library_locks=library_locks,
+            hot_source=hot_source,
+        ),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
         TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store, video_info=hot.video_info),
         TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo),
         TaskType.POSTER_UPSCALE: PosterUpscaleHandler(

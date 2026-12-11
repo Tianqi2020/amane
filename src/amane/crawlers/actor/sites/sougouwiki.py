@@ -20,24 +20,25 @@ from parsel import Selector
 from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
+from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
+from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...parsing import fold_name, is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
 _PAGE_PATH = "/w/sougouwiki/d/"
 _ENCODING = "euc_jis_2004"
-# 站点 (eucJP-ms) 与 Python 编码都编不出的异体字, 换成常用字再试.
-_VARIANT_CHARS = str.maketrans({"髙": "高", chr(0xFA11): "崎", chr(0xFA10): "塚", chr(0x20BB7): "吉"})
 _TITLE_TAIL_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
 _NAME_SPLIT_RE = re.compile(r"[／/]")
 _ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
 _CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
 # 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
 _NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
+# 链接文字取 string(): 有的跳转页把目标名包在 <span class="fsize"> 里, 直接取 a/text() 会是空.
 _REDIRECT_XPATH = (
-    '//div[contains(@class,"user-area")]//a[contains(preceding-sibling::text()[1], "リダイレクト")]/text()'
+    'string((//div[contains(@class,"user-area")]//a[contains(preceding-sibling::text()[1], "リダイレクト")])[1])'
 )
 _TITLE_XPATH = '(//div[contains(@class,"user-area")]//h3)[1]'
 _LATEST_WORKS = 10
@@ -75,6 +76,14 @@ def split_title_names(title: str) -> list[str]:
     return names
 
 
+def _encodable(ch: str) -> bool:
+    try:
+        ch.encode(_ENCODING)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def page_url(base_url: str, name: str) -> str | None:
     """名字按 EUC-JP 编码后拼出页面地址; 空名或无法编码 (站点不可能有这个名字) 返回 ``None``."""
     target = name.strip()
@@ -83,8 +92,10 @@ def page_url(base_url: str, name: str) -> str | None:
     try:
         encoded = target.encode(_ENCODING)
     except UnicodeEncodeError:
+        # 只替换编不了的那几个字, 其余字原样 (整串转换会把编得了的字也换掉, 地址就不是站点上的那一页).
+        fixed = "".join(ch if _encodable(ch) else to_standard(ch) for ch in target)
         try:
-            encoded = target.translate(_VARIANT_CHARS).encode(_ENCODING)
+            encoded = fixed.encode(_ENCODING)
         except UnicodeEncodeError:
             return None
     return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
@@ -174,6 +185,13 @@ def film_numbers_of(works: list[SougouWork]) -> list[str]:
     return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
 
 
+def film_window_of(works: list[SougouWork]) -> tuple[bool, str | None]:
+    """``film_numbers_of`` 截断后的覆盖范围: (是否列全, 留下的作品里最早的日期 ``YYYY-MM-DD``)."""
+    kept = set(film_numbers_of(works))
+    dates = [work.date.replace("/", "-") for work in works if work.number in kept and work.date]
+    return len({work.number for work in works}) <= _MAX_NUMBERS, (min(dates) if dates else None)
+
+
 class SougouWikiActorCrawler(ActorCrawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -183,6 +201,10 @@ class SougouWikiActorCrawler(ActorCrawler):
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE}),
         )
+
+    def request_key(self, name: str) -> str:
+        """请求地址 (按站点编码; 编不了的名字没有请求, 用名字本身)."""
+        return page_url(self.base_url, name) or name.strip()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         """页面标题里的艺名之一与 ``name`` 相同才算命中; 跳转页只跟一次."""
@@ -199,12 +221,15 @@ class SougouWikiActorCrawler(ActorCrawler):
                 return None
         if not any(is_same_name(candidate, name) for candidate in page.names):
             return None
+        complete, oldest = film_window_of(page.works)
         return ActorMetadata(
             name=page_name,
             aliases=page.names,
             source_url=url,
             current_name=pick_current_name(page.names, page_name, page.works),
             film_numbers=film_numbers_of(page.works),
+            films_complete=complete,
+            films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
 
@@ -213,7 +238,13 @@ class SougouWikiActorCrawler(ActorCrawler):
         if url is None:
             return None
         try:
-            text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+            # 与按作品查的 sougouwiki_film 来源同一主机: 经主机门合计限速.
+            text = await paced(
+                self.client,
+                SEESAAWIKI_HOST,
+                SEESAAWIKI_INTERVAL,
+                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+            )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

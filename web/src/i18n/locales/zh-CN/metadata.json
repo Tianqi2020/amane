@@ -93,6 +93,7 @@
     "title": "编辑影片"
   },
   "detail": {
+    "variantHint": "同号的另一部片, 以年份或序号区分",
     "fields": {
       "title": "标题",
       "studio": "制作商",
@@ -239,10 +240,52 @@
       "sourceUrl": "来源链接",
       "images": "头像",
       "cm": "{{value}} cm",
-      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日"
+      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日",
+      "overviewEditHint": "保存会替换原文并锁定简介（译文随之作废，锁定的手写简介不再翻译）。"
     },
     "tagFilms": "影片",
-    "tagActors": "演员"
+    "tagActors": "演员",
+    "overviewTranslation": {
+      "filterLabel": "简介翻译",
+      "filter": {
+        "failed": "翻译失败",
+        "pending": "未翻译",
+        "ok": "已翻译",
+        "skipped": "无需翻译"
+      },
+      "queued": "已提交简介翻译任务",
+      "batch": "补译简介",
+      "batchPending": "翻译未处理和失败的简介",
+      "batchPendingDesc": "只翻译、不重新抓取; 已翻译的不动",
+      "batchAll": "全部重新翻译",
+      "batchAllDesc": "忽略已有译文, 跳过缓存重新请求模型, 耗时较长",
+      "retranslateRejectedTitle": "最近一次重新翻译未通过",
+      "retranslateRejectedBody": "最近一次重新翻译没有通过校验, 仍显示旧译文 (原因: {{reason}}).",
+      "failedTitle": "简介翻译失败",
+      "failedBody": "没有拿到译文, 当前显示的是原文 (原因: {{reason}}).",
+      "failedShort": "翻译失败",
+      "retranslate": "重新翻译",
+      "original": "原文",
+      "translated": "译文",
+      "showOriginal": "查看原文",
+      "showTranslated": "查看译文",
+      "modelLine": "模型 {{model}}",
+      "failureKind": {
+        "unreachable": "连不上翻译服务",
+        "timeout": "请求超时",
+        "http_error": "翻译服务返回错误",
+        "invalid_output": "模型输出不可用 (空、与原文相同或仍是原文语言)",
+        "names_altered": "译文改动了人名或专名 (重试一次仍不合格)",
+        "other": "未知错误"
+      },
+      "sourceSite": "来源 {{site}}",
+      "sourceManual": "手写",
+      "sourceFetched": "抓取于 {{fetched}}",
+      "convertedLine": "简繁转换",
+      "translatedAt": "翻译于 {{at}}",
+      "confirmAllTitle": "全部重新翻译简介",
+      "confirmAllMessage": "将对约 {{count}} 位有简介的演员 (锁定简介的除外) 重新翻译, 跳过缓存逐个请求模型, 耗时较长 (每位约 5-8 秒). 继续?"
+    }
   },
   "view": {
     "grid": "海报",
@@ -327,7 +370,20 @@
     "removeImage": "删除这张头像",
     "rawSources": "刮削来源快照",
     "rawSourcesHint": "各站原始快照, 只读; 供离线重新聚合",
-    "viewAll": "查看全部 {{count}} 位"
+    "viewAll": "查看全部 {{count}} 位",
+    "identity": {
+      "title": "资料来源核对",
+      "suspect": "疑似错人",
+      "unverified": "身份只靠别名,未核实",
+      "conflict": "取值冲突待审",
+      "status": {
+        "accepted": "已采用(无作品佐证)",
+        "foreign": "作品零重合,未采用",
+        "suspect": "疑似错人,未采用",
+        "held": "仅别名对得上,未采用",
+        "unchecked": "未核对,未采用"
+      }
+    }
   },
   "notFound": "未找到影片",
   "invalidId": "无效的影片 ID",
@@ -441,7 +497,9 @@
     "noChanges": "无修改",
     "loadImages": "加载图片",
     "loadAllImages": "加载全部图片",
-    "useAll": "整列采用 {{source}}"
+    "useAll": "整列采用 {{source}}",
+    "manualCurrent": "当前值为手改",
+    "staleSource": "旧数据"
   },
   "lock": {
     "manage": "字段锁定",
@@ -467,6 +525,14 @@
     "state": "已弃置",
     "trailerOnly": "视频已移出媒体库, 这里只保留元数据与预告片",
     "archiveMissing": "压缩包不在原位置",
+    "archiveUnreachable": "无法访问",
+    "unreachable": {
+      "root_unset": "尚未设置等待上传文件夹, 无法确认压缩包是否还在, 暂时不能撤销弃置. 请先到设置里填写.",
+      "root_missing": "等待上传文件夹不存在, 暂时不能撤销弃置. 请先创建它 (或改回设置).",
+      "disk_offline": "盘符或共享未连接, 无法访问压缩包所在位置, 暂时不能撤销弃置. 连接好后刷新再试."
+    },
+    "archivesRelocated": "压缩包记录在旧的等待上传位置, 与当前设置不一致, 暂时不能撤销弃置. 请把文件挪回, 或改回设置后再处理.",
+    "archivesPartial": "有 {{count}} 个压缩包不在原位置, 其余还在. 为不丢失完好压缩包的记录, 这里不提供只清除状态. 请先找回缺的压缩包放回原位置, 再撤销弃置:",
     "restore": "撤销弃置",
     "restoreSubmitted": "已提交撤销任务",
     "restored": "已撤销弃置",
@@ -476,6 +542,43 @@
     "confirmClearOnly": "压缩包已不在原位置, 无法放回视频. 只清除弃置状态 (不会恢复视频文件)?",
     "badge": "弃置",
     "filter": "弃置"
+  },
+  "batchDiscard": {
+    "action": "批量弃置",
+    "restoreAction": "批量撤销弃置",
+    "title": "批量弃置影片",
+    "restoreTitle": "批量撤销弃置",
+    "noArchiveRoot": "还没设置弃置的等待上传文件夹, 请先到设置里填写, 才能弃置.",
+    "sharedReasons": "原因 (预设, 对勾选的影片统一使用)",
+    "sharedComment": "评价 (统一, 可选)",
+    "films": "选中的影片 ({{count}} 部), 点右侧箭头可单独改原因 / 评价",
+    "customize": "单独设置原因与评价",
+    "customized": "已单独设置",
+    "itemReasons": "这部的原因",
+    "itemComment": "这部的评价",
+    "useShared": "改回统一设置",
+    "skip": {
+      "already_discarded": "已弃置, 跳过",
+      "no_files": "没有视频文件, 跳过"
+    },
+    "summary": "将弃置 {{count}} 部, 视频和字幕打包移到 {{root}}",
+    "confirm": "弃置 {{count}} 部",
+    "discardSubmitted": "已提交 {{count}} 部弃置任务 (任务页可看到这一批)",
+    "restoreSubmitted": "已提交 {{count}} 部撤销任务 (任务页可看到这一批)",
+    "skippedSuffix": ", 跳过 {{count}} 部",
+    "discardDone": "批量弃置完成, 共 {{count}} 部",
+    "discardFailed": "批量弃置结束, {{failed}} 部失败, 详情见任务页",
+    "restoreDone": "批量撤销弃置完成, 共 {{count}} 部",
+    "restoreFailed": "批量撤销弃置结束, {{failed}} 部失败, 详情见任务页",
+    "confirmRestorePlan": "将放回 {{restore}} 部 (从压缩包解压并放回原位置, 压缩包本身保留); 另有 {{clear}} 部压缩包已不在原位置, 只清除弃置状态 (不会恢复视频文件). 跳过 {{skipped}} 部 (未弃置、压缩包只缺一部分、无法访问压缩包位置、已有任务等). {{list}}",
+    "nothingToRestore": "没有可撤销的影片 (跳过 {{count}} 部)",
+    "clearList": "只清状态的番号: {{numbers}}{{more}}",
+    "chunkFailed": "第 {{batch}}/{{batches}} 批失败: {{reason}}. 前面已提交 {{done}} 部, 重试时已入队的会自动跳过.",
+    "selectMode": "选择",
+    "selectModeExit": "退出选择",
+    "selectAllLoaded": "全选已加载",
+    "clearSelection": "清除选择",
+    "selectCard": "选择 {{number}}"
   },
   "dedup": {
     "find": "查找重复",

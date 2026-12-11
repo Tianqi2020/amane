@@ -2,6 +2,7 @@ from .airav import AiravCrawler
 from .aurora import AuroraCrawler
 from .avbase import AvbaseCrawler
 from .avsox import AvsoxCrawler
+from .avwiki import AvWikiCrawler
 from .caribbeancom import CaribbeanComCrawler
 from .d2pass import (
     D2PassCrawler,
@@ -31,18 +32,23 @@ from .javlibrary import JavLibraryCrawler
 from .kin8 import Kin8Crawler
 from .local_nfo import LocalNfoCrawler
 from .mgstage import MGStageCrawler
+from .minnano_film import MinnanoFilmCrawler
 from .mousouzoku import MousouzokuCrawler
 from .nagae import NagaeCrawler
 from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
+from .sougouwiki_film import SougouWikiFilmCrawler
 from .theporndb import ThePornDBCrawler
 from .waap import WaapCrawler
+from .wayback_dmm import WaybackDmmCrawler
+from .wayback_official import WaybackOfficialCrawler
 from .xcity import XCityCrawler
 
 __all__ = [
     "AiravCrawler",
     "AuroraCrawler",
+    "AvWikiCrawler",
     "AvbaseCrawler",
     "AvsoxCrawler",
     "C0930Crawler",
@@ -70,6 +76,7 @@ __all__ = [
     "Kin8Crawler",
     "LocalNfoCrawler",
     "MGStageCrawler",
+    "MinnanoFilmCrawler",
     "MousouzokuCrawler",
     "MuramuraCrawler",
     "NagaeCrawler",
@@ -78,8 +85,11 @@ __all__ = [
     "PacoPacoMamaCrawler",
     "PrestigeCrawler",
     "R18DevCrawler",
+    "SougouWikiFilmCrawler",
     "TenMusumeCrawler",
     "ThePornDBCrawler",
     "WaapCrawler",
+    "WaybackDmmCrawler",
+    "WaybackOfficialCrawler",
     "XCityCrawler",
 ]

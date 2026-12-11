@@ -192,6 +192,7 @@ async def update_library(
     # 清单记录生成时的库根: 路径改掉后按新库根重解释相对路径会删错文件.
     if "path" in updates:
         runtime.inventory_store.drop_library(library_id)
+        runtime.legacy_cleanup_store.drop_library(library_id)
 
     return (await _library_responses(repo, [lib]))[0]
 
@@ -228,6 +229,7 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
 
     report = await repo.delete_library_report(library_id)
     runtime.inventory_store.drop_library(library_id)
+    runtime.legacy_cleanup_store.drop_library(library_id)
     logger.info(
         "library deleted",
         library_id=library_id,

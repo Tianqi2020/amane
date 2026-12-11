@@ -247,6 +247,51 @@ class TestScrapeHandler:
         ]
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("deeps_hits", [True, False])
+    async def test_fallback_fields_reach_result_on_both_paths(
+        self, repo: Repository, resource_store, tmp_path: Path, deeps_hits: bool
+    ):
+        """通用站没有、专属站按前缀被跳过: 兜底放行的统计随成功 / 失败两种结果带出."""
+
+        class SkippedDeeps:
+            name = SiteName.DEEPS
+
+            def accepts(self, query) -> bool:
+                return False
+
+            def routes_by_prefix(self) -> bool:
+                return True
+
+            async def fetch(self, query, options=None) -> MediaMetadata | None:
+                return MediaMetadata(number="NEW-001", title="Deeps Title") if deeps_hits else None
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": EmptySearchCrawler(), "deeps": SkippedDeeps()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/NEW-001.mp4")
+        recorder = Recorder.begin(
+            tmp_path, Task(id=92, type=TaskType.SCRAPE, status=TaskStatus.RUNNING, payload={}), HotSettings()
+        )
+        try:
+            result = await h.handle(
+                ScrapePayload(media_file_id=media.id, number="NEW-001", content_type=ContentType.CENSORED)
+            )
+        finally:
+            recorder.close()
+
+        assert result.result is not None
+        assert result.success is deeps_hits
+        assert result.result.skipped_by_prefix == ["deeps"]
+        assert result.result.fallback_sites == ["deeps"]
+        assert result.result.fallback_hits == (["deeps"] if deeps_hits else [])
+        by_site = {row.site: row for row in result.result.outcomes}
+        assert by_site["deeps"].fallback_route is True
+        assert by_site["javdb"].fallback_route is False
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_empty_scalars_with_image_still_succeeds(self, repo: Repository, resource_store):
         """标量全空但有海报 → 仍算抓到数据, 不整单失败."""
 
@@ -464,8 +509,11 @@ class RecordingFactory:
 def _config_with(routes, field_priority=None, field_blacklist=None):
     scraping = ScrapingConfig(
         content_routes=routes,
+        # 本组测试只看主路由: 兜底来源 (第三段) 的请求另见 test_scrape_rescue.py.
+        rescue_routes={ct: [] for ct in ContentType},
         field_priority=field_priority or {},
         field_blacklist=field_blacklist or {},
+        preferred_fields=[],
     )
     return HotSettings(scraping=scraping)
 
@@ -578,9 +626,9 @@ class TestRawCacheWriteback:
                 frozenset({"freejavbt", "javdb"}),
                 "Mock Title",
             ),
-            (frozenset({"freejavbt", "javdb"}), frozenset(), frozenset({"javdb"}), "Mock Title"),
+            (frozenset({"freejavbt", "javdb"}), frozenset(), frozenset({"freejavbt", "javdb"}), "Mock Title"),
         ],
-        ids=["removed-site-preserved", "new-site-added", "force-replaces"],
+        ids=["removed-site-preserved", "new-site-added", "force-replaces-fetched-site"],
     )
     async def test_metadata_cache_raw_is_replace_add_only(
         self,
@@ -591,7 +639,7 @@ class TestRawCacheWriteback:
         expected_sites: frozenset[str],
         expected_title: str,
     ):
-        """metadata 缓存生效时 raw 只替换/新增; 强制刮削仍由本次结果整体替换."""
+        """raw 一律只替换/新增: 强制刮削 (不复用快照) 也只替换本次取到的站, 没查的站快照保留 (数据三层)."""
         raw: dict[str, dict] = {}
         if "freejavbt" in raw_sites:
             raw["freejavbt"] = MediaMetadata.model_validate({"number": "MIDV-123", "title": "FreeTitle"}).model_dump()
@@ -665,7 +713,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class StubTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return f"[{target}]{text}"
 
         config = HotSettings()
@@ -691,7 +739,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class BrokenTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 raise RuntimeError("llm down")
 
         config = HotSettings()
@@ -721,7 +769,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class FailingTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return None
 
         config = HotSettings()
@@ -756,7 +804,7 @@ class TestScrapeTranslation:
             def __init__(self) -> None:
                 self.calls: list[tuple[str, MetadataField]] = []
 
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 self.calls.append((text, field))
                 return f"[{target}]{text}"
 
@@ -793,7 +841,7 @@ class TestScrapeTranslation:
         from amane.enums import Language
 
         class FailingTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return None
 
         config = HotSettings()
@@ -825,7 +873,7 @@ class TestScrapeTranslation:
         from amane.llm.failures import TranslationFailureKind, record_failure
 
         class DownTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 record_failure(field, TranslationFailureKind.UNREACHABLE)
                 return
 
@@ -889,7 +937,7 @@ class TestScrapeTranslation:
         class Flaky:
             up = False
 
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 if self.up:
                     record_success()
                     return "译文"
@@ -1552,3 +1600,107 @@ class TestStillsPriorityOnRescrape:
         assert reloaded is not None
         assert list(reloaded.extrafanart_urls) == ["dmm"]
         assert reloaded.extrafanart == _stills("dmm")
+
+
+class _MaskedCrawler(MockCrawler):
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "MIDV-123", "title": "痴●電車で女子●生と", "plot": "強●魔に狙われた", "actors": ["Actor A"]}
+        )
+
+
+def _unmask_handler(repo, resource_store, **unmask: bool) -> ScrapeHandler:
+    config = HotSettings()
+    config.unmask = config.unmask.model_copy(update=unmask)
+    return ScrapeHandler(
+        repo=repo,
+        factory=FakeFactory({"javdb": _MaskedCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=config,
+    )
+
+
+class _TagsCrawler:
+    def __init__(self, tags: list[str]) -> None:
+        self._tags = tags
+
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return MediaMetadata(number=query.number, title="t", tags=self._tags)
+
+
+class TestScrapeUnmask:
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("tags_on", [True, False])
+    async def test_restores_censored_tags(self, repo: Repository, resource_store, tags_on: bool):
+        """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的记成待审; 关闭时不补、不留记录."""
+        config = HotSettings()
+        config.unmask = config.unmask.model_copy(update={"tags": tags_on})
+        # 标签取自路由里第一个有值的站: 固定 dmm 在前.
+        config.scraping.content_routes[ContentType.CENSORED] = ["dmm", "official", "javbus"]
+        crawlers = {
+            "dmm": _TagsCrawler(["巨乳"]),
+            "official": _TagsCrawler(["レイプ", "巨乳"]),
+            "javbus": _TagsCrawler(["痴漢"]),
+        }
+        h = ScrapeHandler(
+            repo=repo, factory=FakeFactory(crawlers), resource_store=resource_store, pipeline_config=config
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        await h.handle(ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED))
+
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert meta.field_sources["tags"] == "dmm"
+        rows = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TAGS]
+        if not tags_on:
+            assert rows == [] and len(meta.tags) == 1
+            return
+        [row] = rows
+        assert (row.original, row.restored, row.pending) == ("巨乳", "巨乳\nレイプ", 1)
+        assert [(i["code"], i["status"], i["grade"]) for i in row.spans] == [
+            ("ne", "applied", "maker"),
+            ("arkq", "review", "archive_single"),
+        ]
+        assert len(meta.tags) == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("enabled", "title", "plot", "records"),
+        [
+            (True, "痴漢電車で女子●生と", "強姦魔に狙われた", {"title": 1, "plot": 0}),
+            (False, "痴●電車で女子●生と", "強●魔に狙われた", {}),
+        ],
+    )
+    async def test_restores_and_records(
+        self, repo: Repository, resource_store, enabled: bool, title: str, plot: str, records: dict[str, int]
+    ):
+        """开启时还原标题与简介原文并按字段记下依据 (待审处数); 关闭时原样入库、不留记录."""
+        h = _unmask_handler(repo, resource_store, enabled=enabled)
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        await h.handle(ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED))
+
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert (meta.title, meta.plot) == (title, plot)
+        rows = await repo.list_unmask_records(meta.id)
+        assert {str(r.field): r.pending for r in rows} == records
+        if enabled:
+            [title_row] = [r for r in rows if r.field is MetadataField.TITLE]
+            assert title_row.original == "痴●電車で女子●生と"
+            assert [s["status"] for s in title_row.spans] == ["applied", "review"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
+        """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await _unmask_handler(repo, resource_store).handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        await repo.set_metadata_locks(meta.id, [MetadataField.TITLE])
+
+        await _unmask_handler(repo, resource_store).handle(payload)
+        assert [r.field for r in await repo.list_unmask_records(meta.id)] == [MetadataField.PLOT]
+
+        await _unmask_handler(repo, resource_store, enabled=False).handle(payload)
+        assert await repo.list_unmask_records(meta.id) == []

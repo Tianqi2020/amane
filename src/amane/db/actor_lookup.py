@@ -1,17 +1,52 @@
 """名字→演员的唯一解析入口 (``resolve_actor_by_name``).
 
-展示名精确命中优先; 否则别名唯命中; 再否则 (仅刮削路径、名字含汉字或假名) 展示名或别名的比对键唯命中; 歧义或无命中时以该名字本身 get-or-create
+展示名精确命中优先; 否则别名唯命中; 再否则 (仅刮削路径、名字含汉字或假名) 展示名或别名的比对键唯命中
+(只命中展示名、且有多个同键重复实体时取影片最多的); 歧义或无命中时以该名字本身 get-or-create
 展示名实体, 禁止归给任一共享候选. block 判定不在此层, 由调用方在解析前后各查一次.
 """
 
 from __future__ import annotations
 
-from sqlmodel import col, select
+from typing import TYPE_CHECKING
+
+from sqlalchemy import event
+from sqlalchemy.orm import Mapper, Session, SessionTransaction, object_session
+from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
-from .models import Actor, ActorAlias
+from .models import Actor, ActorAlias, MetadataActor
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+
+#: 写会话 ``info`` 里记录本事务新建的演员 id (``set[int]``) 的键.
+#: 记录挂在 Actor 的 ORM ``after_insert`` 事件上, 不依赖调用方走哪个函数: ``resolve_actor_by_name``、批量 get-or-create
+#: (``_ensure_named_entities``)、合并撤销重建 (``_restore_source_actors``) 等只要插入了 Actor 行就会记上.
+#: ``Repository._write_session`` 的提交前钩子取走它, 在同一事务里为新演员入队 ACTOR_SCRAPE (回滚时一起撤销).
+CREATED_ACTORS_KEY = "created_actor_ids"
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _forget_created_actors(session: Session, previous_transaction: SessionTransaction) -> None:
+    """整个事务回滚后, 本事务里记下的新演员 id 作废 (行已不在, 不能入队); SAVEPOINT 的回滚不清, 外层事务仍有效."""
+    if not previous_transaction.nested:
+        session.info.pop(CREATED_ACTORS_KEY, None)
+
+
+@event.listens_for(Session, "after_rollback")
+def _forget_created_actors_on_db_rollback(session: Session) -> None:
+    """真正的数据库回滚之后同样作废 (与 ``after_soft_rollback`` 互为保险)."""
+    session.info.pop(CREATED_ACTORS_KEY, None)
+
+
+@event.listens_for(Actor, "after_insert")
+def _record_created_actor(_mapper: Mapper[Actor], _connection: Connection, target: Actor) -> None:
+    session = object_session(target)
+    if session is not None and target.id is not None:
+        session.info.setdefault(CREATED_ACTORS_KEY, set()).add(target.id)
 
 
 async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
@@ -25,8 +60,21 @@ async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
 
 
 async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[str]:
-    """展示名在前, 随后别名行按 position."""
-    return [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    """展示名在前, 随后别名行按 position, 最后是这些名字的日文异体字写法 (``竹內`` -> ``竹内``, 全演员合计不超过 ``MAX_VARIANTS_PER_ACTOR`` 个).
+
+    异体字写法只用来查站点, 不写回演员名, 也不进别名; 排在所有真名之后, 站点先试真名再试变体.
+    """
+    names = [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    seen = set(names)
+    variants: list[str] = []
+    # 名额先给所有名字的「异体字 -> 标准字」, 再给标准字 -> 旧字体: 前者命中率高, 不被前面名字的旧字体挤掉.
+    for pick in (standard_variants, old_form_variants):
+        for name in names:
+            for variant in pick(name):
+                if variant not in seen and len(variants) < MAX_VARIANTS_PER_ACTOR:
+                    seen.add(variant)
+                    variants.append(variant)
+    return [*names, *variants]
 
 
 async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: bool = False) -> Actor | None:
@@ -53,6 +101,9 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
         by_name = (await session.exec(select(Actor.id).where(Actor.match_key == key))).all()
         by_alias = (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.match_key == key))).all()
         key_ids = {int(i) for i in by_name if i is not None} | {int(i) for i in by_alias}
+        if not by_alias and len(key_ids) > 1:
+            # 已有的重复实体 (展示名只差写法) 不能再引出第三个: 取影片最多的, 打平取 id 最小; 别名也命中的仍按歧义处理.
+            key_ids = {await _fullest_actor_id(session, key_ids)}
         if len(key_ids) == 1:
             actor = await session.get(Actor, next(iter(key_ids)))
             if actor is not None:
@@ -62,6 +113,19 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
     session.add(actor)
     await session.flush()
     return actor
+
+
+async def _fullest_actor_id(session: AsyncSession, actor_ids: set[int]) -> int:
+    """影片最多的演员 id, 打平取 id 最小."""
+    rows = (
+        await session.exec(
+            select(MetadataActor.actor_id, func.count())
+            .where(col(MetadataActor.actor_id).in_(sorted(actor_ids)))
+            .group_by(col(MetadataActor.actor_id))
+        )
+    ).all()
+    counts = {int(actor_id): int(n) for actor_id, n in rows}
+    return min(actor_ids, key=lambda actor_id: (-counts.get(actor_id, 0), actor_id))
 
 
 async def lookup_actors_by_name(session: AsyncSession, name: str) -> list[Actor]:

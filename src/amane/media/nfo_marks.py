@@ -28,6 +28,7 @@ from ..parsing import NFO_DEFINITION_LABELS, is_protected_vr_spelling
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.name_key import match_key
 from ..utils.threads import in_thread
+from .movie_nfo import sync_after_write
 from .nfo_backup import NfoLookup, backup_existing_nfo, find_nfo
 
 logger = structlog.get_logger()
@@ -435,6 +436,13 @@ def _discard_tmp(tmp: Path) -> None:
 
 
 def _write_atomic(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
+    """写入 NFO (见 ``_write_nfo_bytes``), 成功后把弃置片文件夹里的 ``movie.nfo`` 副本同步到新内容 (没有副本时什么也不做)."""
+    backed_up = _write_nfo_bytes(nfo, data, backup=backup, library_root=library_root)
+    sync_after_write(nfo, library_root=library_root)
+    return backed_up
+
+
+def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
     """先写同目录临时文件, 再改名顶替原文件; 失败时先还原已做过的备份, 再尽力删临时文件, 抛出原始错误. 返回是否做了备份.
 
     测试模式开启时不走临时文件 (库内不留可能被误判的残留): 按「保全原 NFO + 创建新 NFO」记账 (``fsops.create``),

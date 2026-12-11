@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..aggregate.stale import current_sources
 from ..crawlers.models import SeriesRef as SourceSeries
 from ..db.models import Metadata
 from ..db.repos import SeriesRef
@@ -54,7 +55,7 @@ class _Run:
 def _raw_series_id(film: Metadata) -> str | None:
     """刮削时记进来源快照的 DMM 系列 ID; 该字段只有新刮的片才有."""
     for site in _RAW_SERIES_SITES:
-        snapshot: dict[str, Any] = film.raw.get(site, {})
+        snapshot: dict[str, Any] = current_sources(film.raw).get(site, {})
         value = snapshot.get("series_id")
         if isinstance(value, str) and value:
             return value

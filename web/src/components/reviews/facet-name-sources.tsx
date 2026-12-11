@@ -5,6 +5,8 @@ import type { FacetNameSourcesItem } from "@/client/types.gen";
 
 /** 旧 NFO 在原始快照里的键; 其余键就是站点名. */
 const LEGACY_NFO = "local_nfo";
+/** 手动写入 (编辑、合并、人工审核) 在 field_sources 里的来源记号, 不是站点名. */
+const MANUAL = "manual";
 
 export function SourceBadge({
   site,
@@ -20,36 +22,53 @@ export function SourceBadge({
     <Badge
       size="xs"
       variant={inferred ? "outline" : "light"}
-      color={site === LEGACY_NFO ? "gray" : "blue"}
+      color={site === LEGACY_NFO || site === MANUAL ? "gray" : "blue"}
       tt="none"
     >
-      {site === LEGACY_NFO ? t("facetDedup.sources.legacyNfo") : site}
+      {site === LEGACY_NFO
+        ? t("facetDedup.sources.legacyNfo")
+        : site === MANUAL
+          ? t("facetDedup.sources.manual")
+          : site}
       {num != null ? ` ${num}` : ""}
     </Badge>
   );
 }
 
-/** 一个写法的信息来源: 精确来源与推断来源的站点徽标分开显示, 并列出番号 (点开进影片详情). */
+/** 一个写法的各站来源计数: 精确来源与推断来源的站点徽标分开显示 (只有计数, 没有影片明细). */
+export function SourceCounts({
+  sources,
+  inferredSources,
+}: {
+  sources: Record<string, number>;
+  inferredSources: Record<string, number>;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const exact = Object.entries(sources);
+  const inferred = Object.entries(inferredSources);
+  return (
+    <Group gap={4} wrap="wrap">
+      {exact.map(([site, num]) => (
+        <SourceBadge key={site} site={site} num={num} />
+      ))}
+      {inferred.length > 0 && (
+        <Text size="xs" c="dimmed" title={t("facetDedup.sources.inferredHint")}>
+          {t("facetDedup.sources.inferred")}
+        </Text>
+      )}
+      {inferred.map(([site, num]) => (
+        <SourceBadge key={`i-${site}`} site={site} num={num} inferred />
+      ))}
+    </Group>
+  );
+}
+
+/** 一个写法的影片明细 (番号点开进影片详情, 各带给出该写法的站点). 计数不重复显示, 由 ``SourceCounts`` 负责. */
 export function FacetNameSources({ info }: { info: FacetNameSourcesItem | undefined }) {
   const { t } = useTranslation("nfoReviews");
   if (info == null || info.total === 0) return null;
-  const exact = Object.entries(info.sources);
-  const inferred = Object.entries(info.inferred_sources);
   return (
     <Stack gap={2}>
-      <Group gap={4} wrap="wrap">
-        {exact.map(([site, num]) => (
-          <SourceBadge key={site} site={site} num={num} />
-        ))}
-        {inferred.length > 0 && (
-          <Text size="xs" c="dimmed" title={t("facetDedup.sources.inferredHint")}>
-            {t("facetDedup.sources.inferred")}
-          </Text>
-        )}
-        {inferred.map(([site, num]) => (
-          <SourceBadge key={`i-${site}`} site={site} num={num} inferred />
-        ))}
-      </Group>
       <Group gap="xs">
         {info.films.map((film) => (
           <Group key={film.id} gap={4} wrap="nowrap">

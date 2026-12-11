@@ -12,7 +12,12 @@ from ..parsing import extract_all_texts, extract_text, parse_western_number, sel
 
 
 def _parse_actors(html: Selector) -> list[FilmActor]:
-    """演員栏: ``a.actor-female`` 为女优; 同栏无该 class 的 ``a`` 为男优."""
+    """演員栏: ``a.actor-female`` 为女优; 同栏无该 class 的 ``a`` 为男优.
+
+    风险: 没有 ``actor-female`` 就一律记为男. 站点改版换了 class 名时, 整批演员会被标成男; 这里的男性标注是
+    「只收女演员」判男的证据 (见 ``Repository.actor_gender_evidence``). 一个女性都没标的快照, 其男性标注不作数
+    (``aggregate/actor_merge.py::film_gender_labels``), 女性证据也一票否决, 但部分改版 (如只改了男优的标记) 仍会误判.
+    """
     container = html.xpath('//strong[contains(text(),"演員")]/following-sibling::span[contains(@class,"value")][1]')
     if not container:
         return []
@@ -41,6 +46,8 @@ def reject_login_page(html: Selector, *, url: str) -> None:
 
     受限时整页渲染登录面板, 状态码与正常页同为 200. 判据取面板自身 (整页渲染的表单), 不取「登入」文案:
     每个页面的导航都带这个词.
+    整页登录表单一律判为登录墙, 不再因页面里有搜索结果容器而放行 (表单优先, 避免放宽判断); 无命中页的登录表单在导航模态框里,
+    不命中 ``_LOGIN_FORM``, 自然交给调用方得到「未命中」. 2026-12-09 对 1007 份真实搜索页核对: 整页登录面板与「无结果容器」一一对应.
     """
     if html.xpath(_LOGIN_FORM):
         raise SourceError(

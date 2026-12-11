@@ -4,12 +4,14 @@ import pytest
 
 from amane.aggregate.identity import (
     AUTHORITATIVE_SITES,
+    NO_PROTECTED_SITE,
     Dimension,
     Relation,
     build_views,
     compare_views,
     judge_new_sites,
     judge_sites,
+    protected_first_site,
 )
 from amane.crawlers.models import MediaMetadata
 
@@ -439,3 +441,21 @@ class TestMultiLanguageNodes:
         views = build_views([("r18dev", zh), ("dmm", other_site), ("r18dev", jp)])
         judgement = judge_sites(views)
         assert judgement.excluded == {} and judgement.disputed == {}
+
+
+@pytest.mark.parametrize(
+    ("sites", "prefix_routed", "expected"),
+    [
+        # 有权威来源: 取其中路由最靠前的.
+        (["faleno", "javdb", "dmm"], {"faleno"}, "dmm"),
+        # 没有权威来源: 跳过前缀路由站与同格式撞号站.
+        (["1pondo", "pacopacomama", "javdb", "javbus"], set(), "javdb"),
+        (["faleno", "javlibrary"], {"faleno"}, "javlibrary"),
+        # 都没有: 不保护.
+        (["1pondo", "pacopacomama", "muramura"], set(), NO_PROTECTED_SITE),
+        (["faleno", "dahlia"], {"faleno", "dahlia"}, NO_PROTECTED_SITE),
+    ],
+)
+def test_protected_first_site(sites: list[str], prefix_routed: set[str], expected: str) -> None:
+    views = build_views([(site, _meta("X-1", title="标题")) for site in sites])
+    assert protected_first_site(views, lambda site: site in prefix_routed) == expected

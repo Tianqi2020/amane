@@ -1,8 +1,9 @@
 import json
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
+import structlog
 from pydantic import BaseModel
 from sqlalchemy import and_, asc, bindparam, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
@@ -13,8 +14,10 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ..actor_lookup import CREATED_ACTORS_KEY
 from ..models import (
     MediaFile,
+    Metadata,
     SortOrder,
     Task,
     TaskGroup,
@@ -27,8 +30,12 @@ from ..models import (
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id
-from .base import RepositoryMixinBase, chunks
+from .base import ENQUEUED_GROUPS_KEY, RepositoryMixinBase, chunks
 
+logger = structlog.get_logger()
+
+#: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
+ACTOR_FOLLOWUP_PRIORITY = -1
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 # 单条 INSERT 的行数: 每行至多 9 个绑定变量, 100 行合 900, 仍在 SQLite 旧默认的 999 变量上限内.
 _INSERT_CHUNK_SIZE = 100
@@ -429,6 +436,27 @@ async def _ids_with_external_descendants(session: AsyncSession, ids: Sequence[in
 
 
 class TasksRepoMixin(RepositoryMixinBase):
+    async def _enqueue_created_actors(self, session: AsyncSession) -> None:
+        """提交前钩子 (见 ``_write_session``): 本事务新建的演员排 ACTOR_SCRAPE, 与写入同事务.
+
+        开关关着 (或没挂接) 不排; 同一演员已有 queued / running 的 ACTOR_SCRAPE 时 ``_insert_tasks`` 复用、不另建 (L7).
+        刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
+        """
+        created = session.info.pop(CREATED_ACTORS_KEY, None)
+        gate = self._actor_scrape_gate
+        if not created or gate is None or not gate():
+            return
+        group = await _resolve_group_id(session, None)
+        await _insert_tasks(
+            session,
+            [
+                _PendingTask(TaskType.ACTOR_SCRAPE, {"actor_id": i}, ACTOR_FOLLOWUP_PRIORITY, None, group)
+                for i in sorted(created)
+            ],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""
         notifier = self._group_notifier
@@ -588,6 +616,46 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return [slot for slot in slots if slot is not None]
 
+    async def queued_scrape_tasks_for_files(self, media_ids: Sequence[int]) -> list[Task]:
+        """这些文件的 QUEUED 刮削任务 (载荷 ``media_file_id`` 命中), 按 id 升序. 过滤在 SQL 里做, 不读其它排队行."""
+        if not media_ids:
+            return []
+        extracted = func.json_extract(col(Task.payload), "$.media_file_id")
+        found: list[Task] = []
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(media_ids))):
+                stmt = (
+                    select(Task)
+                    .where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status) == TaskStatus.QUEUED,
+                        extracted.in_(chunk),
+                    )
+                    .order_by(col(Task.id).asc())
+                )
+                found.extend((await session.exec(stmt)).all())
+        return sorted(found, key=lambda task: task.id or 0)
+
+    async def undo_scrape_submission(self, created: Sequence[int], restored: Mapping[int, dict[str, object]]) -> None:
+        """撤销一次 ``submit_scrape_tasks``: 新建的任务删掉, 被覆盖的任务恢复原载荷; 只动仍在排队 (QUEUED) 的行,
+        已被 worker 认领的不碰. 单个事务."""
+        async with self._write_session() as session:
+            for task_id in created:
+                task = await session.get(Task, task_id)
+                if task is not None and task.status is TaskStatus.QUEUED:
+                    await session.exec(
+                        sqla_delete(TaskLink).where(
+                            (col(TaskLink.parent_task_id) == task_id) | (col(TaskLink.child_task_id) == task_id)
+                        )
+                    )
+                    await session.delete(task)
+            for task_id, payload in restored.items():
+                task = await session.get(Task, task_id)
+                if task is not None and task.status is TaskStatus.QUEUED:
+                    task.payload = payload
+                    session.add(task)
+            await session.commit()
+
     async def queued_scrape_legacy_nfo(self, media_ids: Sequence[int]) -> dict[int, bool]:
         """这些文件各自最早一条 QUEUED 刮削任务载荷里的 ``legacy_nfo``; 没有排队任务的文件不在结果里."""
         out: dict[int, bool] = {}
@@ -625,29 +693,52 @@ class TasksRepoMixin(RepositoryMixinBase):
         if not payloads:
             return []
         dumped = [_payload_dict(payload) for payload in payloads]
-        numbers = sorted({str(d["number"]) for d in dumped})
+        numbers = sorted({str(d["number"]).casefold() for d in dumped})
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             group = await _resolve_group_id(session, group_id)
-            active: dict[str, list[dict[str, object]]] = {}
+            # 同号的两部片 (variant 不同) 是两个条目, 各自的重做互不覆盖; 番号忽略大小写.
+            active: dict[tuple[str, str], list[dict[str, object]]] = {}
             extracted = func.json_extract(col(Task.payload), "$.number")
             for chunk in chunks(numbers):
                 rows = await session.exec(
                     select(extracted, col(Task.payload)).where(
                         col(Task.type) == TaskType.SCRAPE,
                         col(Task.status).in_(_ACTIVE_STATUSES),
-                        extracted.in_(chunk),
+                        func.lower(extracted).in_(chunk),
                     )
                 )
-                for number, payload in rows.all():
-                    active.setdefault(str(number), []).append(payload or {})
+                found = [(str(number), payload or {}) for number, payload in rows.all()]
+                # 按文件发起的刮削载荷里没有 variant: 它刮的是文件当前绑定的条目, 按那个条目的 (番号, variant) 算.
+                bound: dict[int, tuple[str, str]] = {}
+                file_ids = [int(data["media_file_id"]) for _, data in found if data.get("media_file_id")]
+                for id_chunk in chunks(file_ids):
+                    bound_rows = await session.exec(
+                        select(col(MediaFile.id), col(Metadata.number), col(Metadata.variant))
+                        .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+                        .where(col(MediaFile.id).in_(id_chunk))
+                    )
+                    for file_id, bound_number, bound_variant in bound_rows.all():
+                        assert file_id is not None
+                        bound[file_id] = (str(bound_number).casefold(), str(bound_variant))
+                for number, data in found:
+                    file_id = data.get("media_file_id")
+                    film = bound.get(int(file_id)) if file_id else None
+                    if film is None:
+                        film = (number.casefold(), str(data.get("variant") or ""))
+                    active.setdefault(film, []).append(data)
             fresh: list[int] = []
+            seen_in_batch: set[tuple[str, str, object]] = set()
             for index, data in enumerate(dumped):
-                if any(covers(old) for old in active.get(str(data["number"]), ())):
+                film = (str(data["number"]).casefold(), str(data.get("variant") or ""))
+                if any(covers(old) for old in active.get(film, ())):
                     continue
-                # 同一批里同番号的重复请求只留第一条, 也把它当作已有任务.
-                active.setdefault(str(data["number"]), []).append(data)
+                # 同一批里同一部片 (同文件) 的重复请求只留第一条, 也把它当作已有任务.
+                batch_key = (*film, data.get("media_file_id"))
+                if batch_key in seen_in_batch:
+                    continue
+                seen_in_batch.add(batch_key)
                 fresh.append(index)
             created = await _insert_tasks(
                 session, [_PendingTask(TaskType.SCRAPE, dumped[i], 0, None, group) for i in fresh]
@@ -874,6 +965,23 @@ class TasksRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
             return requeued, result.rowcount
+
+    async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
+        """载荷整数键 ``key`` 落在 ``ids`` 里、且仍在排队或运行的任务的键值; 只查本批 id, 不受条数上限影响."""
+        types = list(task_types)
+        path = f"$.{key}"
+        found: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(ids)):
+                extracted = func.json_extract(col(Task.payload), path)
+                stmt = select(extracted).where(
+                    col(Task.type).in_(types),
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.json_type(col(Task.payload), path) == "integer",
+                    extracted.in_(chunk),
+                )
+                found.update(int(value) for value in (await session.exec(stmt)).all())
+        return found
 
     async def list_tasks(
         self,

@@ -385,7 +385,7 @@ class TestMetadataHttp:
         resp = await client.post(f"metadata/{meta.id}/merge", json={"selections": {"title": "dmm"}})
         assert resp.status_code == 200
         assert resp.json()["title"] == "dmm title"
-        assert resp.json()["field_sources"]["title"] == "dmm"
+        assert resp.json()["field_sources"]["title"] == "manual"
         assert resp.json()["locked_fields"] == ["title"]
 
         none_meta = await repo.upsert_metadata(

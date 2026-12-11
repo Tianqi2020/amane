@@ -20,6 +20,7 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
+from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .nfo_field_sync import nfo_sync_payload
 
@@ -85,6 +86,8 @@ class StageNameUpdater:
             current
             and current != actor.name
             and match_key(current) != match_key(actor.name)
+            # 只是新旧字体 / 异体字写法不同 (异体字变体命中的页面标题): 不是改名, 不据此切换展示名.
+            and to_standard(current) != to_standard(actor.name)
             and not self._declined([actor.name, current], declined)
             and not await self._repo.facet_name_pinned(FacetKind.ACTOR, actor.name)
         ):
@@ -168,6 +171,13 @@ class StageNameUpdater:
     @staticmethod
     def _title_names(meta: ActorMetadata) -> list[str]:
         return list(dict.fromkeys(n.strip() for n in (meta.name, *meta.aliases, meta.current_name) if n and n.strip()))
+
+    async def entity_ids_named(self, names: Iterable[str]) -> set[int]:
+        """库里展示名或别名命中 ``names`` 里任一名字的演员实体 (选名字的规则见 ``aggregate.actor_identity.page_entity_names``)."""
+        ids: set[int] = set()
+        for name in names:
+            ids.update(a.id for a in await self._repo.find_actors_like_name(name) if a.id is not None)
+        return ids
 
     async def _page_entity_ids(self, meta: ActorMetadata) -> set[int]:
         """库里与页面那位对应的演员实体: 展示名或别名命中标题里任一艺名的."""

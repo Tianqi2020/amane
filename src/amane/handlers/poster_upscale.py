@@ -484,7 +484,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                     await store.patch_meta(dep.url, set_={META_RECROP: True})
                 client = self._current_client()
                 failure = (
-                    await store.restore_original(res, client)
+                    await store.restore_original(res, client, now=self._clock())
                     if client is not None
                     else RestoreFailure("没有可用的下载通道")
                 )
@@ -660,7 +660,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         file_info = replace(
             parse_file_info(fresh.path, has_external_subtitle=fresh.has_external_subtitle), definition=definition
         )
-        genders = await self._repo.get_actor_genders(metadata.actors)
+        genders = await self._repo.get_film_actor_genders(metadata)
         target = resolve_companion_paths(
             library,
             metadata,

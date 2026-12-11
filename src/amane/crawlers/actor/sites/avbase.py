@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -20,6 +21,14 @@ from ..base import ActorCrawler
 from ..models import ActorMetadata
 
 _MALE_NOTE = "男優"
+# 备注是来源对这个人的分类标签, 不全是性别: 「男の娘」「ニューハーフ」没有对应的 ActorGender 值, 性别保持未知 (None),
+# 原文记进 ``ActorMetadata.note``; 性别未知的演员照常查女优站, 不因此被当成男优或被跳过.
+_MAX_FILMS = 200
+_MONTHS = {
+    m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)
+}
+# ``works[].min_date`` 是 JS 的 Date 字符串 (``Fri Mar 05 2027 09:00:00 GMT+0900 (...)``).
+_JS_DATE_RE = re.compile(r"^\w{3} (?P<month>\w{3}) (?P<day>\d{1,2}) (?P<year>\d{4})")
 
 
 class AvbaseActorCrawler(ActorCrawler):
@@ -48,12 +57,14 @@ class AvbaseActorCrawler(ActorCrawler):
             raise
         props = next_data_props(text)
         talent = props.get("talent") if props else None
-        if not isinstance(talent, dict):
+        if not props or not isinstance(talent, dict):
             return None
-        return build_metadata(talent, url=url)
+        return build_metadata(talent, url=url, works=props.get("works"), total=props.get("total"))
 
 
-def build_metadata(talent: dict[str, Any], *, url: str) -> ActorMetadata | None:
+def build_metadata(
+    talent: dict[str, Any], *, url: str, works: object = None, total: object = None
+) -> ActorMetadata | None:
     primary = talent.get("primary")
     if not isinstance(primary, dict):
         return None
@@ -61,10 +72,13 @@ def build_metadata(talent: dict[str, Any], *, url: str) -> ActorMetadata | None:
     if not name:
         return None
     info = _basic_info(talent)
+    note = _text(primary.get("note"))
+    numbers, oldest, truncated = _film_numbers(works)
     return ActorMetadata(
         name=name,
         aliases=[n for actor in _actors(talent) if (n := _text(actor.get("name"))) and n != name],
-        gender=ActorGender.MALE if _text(primary.get("note")) == _MALE_NOTE else None,
+        gender=ActorGender.MALE if note == _MALE_NOTE else None,
+        note=note or None,
         birthday=normalize_calendar_date(_text(info.get("birthday"))),
         birthplace=_text(info.get("prefectures")) or None,
         height=_int(info.get("height")),
@@ -75,7 +89,35 @@ def build_metadata(talent: dict[str, Any], *, url: str) -> ActorMetadata | None:
         image_urls=[image] if (image := _text(primary.get("image_url"))) else [],
         provider_ids={"avbase": str(talent["id"])} if talent.get("id") is not None else {},
         source_url=url,
+        film_numbers=numbers,
+        # 页面只给一页作品; 总数缺失时也按没列全处理.
+        films_complete=not truncated and isinstance(total, int) and len(numbers) >= total,
+        films_oldest=oldest,
     )
+
+
+def _film_numbers(works: object) -> tuple[list[str], str | None, bool]:
+    """作品番号 (大写, 去重保序, 最多 ``_MAX_FILMS`` 个)、留下的作品里最早的日期、是否被截断."""
+    if not isinstance(works, list):
+        return [], None, False
+    dated: dict[str, str | None] = {}
+    for work in works:
+        if not isinstance(work, dict):
+            continue
+        number = _text(work.get("work_id")).upper()
+        if not number:
+            continue
+        match = _JS_DATE_RE.match(_text(work.get("min_date")))
+        date = (
+            f"{match['year']}-{_MONTHS[match['month']]:02d}-{int(match['day']):02d}"
+            if match and match["month"] in _MONTHS
+            else None
+        )
+        if dated.get(number) is None:
+            dated[number] = date
+    kept = list(dated)[:_MAX_FILMS]
+    dates = [d for n in kept if (d := dated[n])]
+    return kept, (min(dates) if dates else None), len(dated) > len(kept)
 
 
 def _basic_info(talent: dict[str, Any]) -> dict[str, Any]:

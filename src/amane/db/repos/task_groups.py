@@ -64,6 +64,7 @@ PHASE_OF_TYPE: dict[TaskType, TaskPhase] = {
     TaskType.ORGANIZE: TaskPhase.ORGANIZE,
     TaskType.ACTOR_SCRAPE: TaskPhase.ACTOR,
     TaskType.ACTOR_PUSH: TaskPhase.ACTOR,
+    TaskType.ACTOR_OVERVIEW_TRANSLATE: TaskPhase.ACTOR,
 }
 
 
@@ -178,6 +179,18 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(group)
             return group
+
+    async def delete_task_group_if_empty(self, group_id: int) -> bool:
+        """组里没有任何任务时删掉它 (批量入队没有产生新任务 / 入队失败时收尾); 有任务则不动, 返回是否删除."""
+        async with self._write_session() as session:
+            has_tasks = (
+                await session.exec(select(col(Task.id)).where(col(Task.group_id) == group_id).limit(1))
+            ).first()
+            if has_tasks is not None:
+                return False
+            await session.exec(sqla_delete(TaskGroup).where(col(TaskGroup.id) == group_id))
+            await session.commit()
+            return True
 
     async def get_task_group(self, group_id: int) -> TaskGroup | None:
         async with self._session() as session:

@@ -27,11 +27,12 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type {
   FacetDedupReviewItem,
+  FacetNameBrief,
   FacetDedupSource,
   FacetDedupStatus,
   FacetKind,
 } from "@/client/types.gen";
-import { FacetNameSources } from "@/components/reviews/facet-name-sources";
+import { FacetNameSources, SourceCounts } from "@/components/reviews/facet-name-sources";
 import { ListPagination } from "@/components/common/list-pagination";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
@@ -107,7 +108,13 @@ export function FacetDedupReviews() {
 
   const { data, isLoading } = useQuery(
     listFacetDedupReviewsOptions({
-      query: { status: VIEW_STATUSES[view], offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+      // 一个请求带齐整页每个写法的语言判断和各站计数, 不逐行再请求.
+      query: {
+        status: VIEW_STATUSES[view],
+        offset: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+        with_sources: true,
+      },
     }),
   );
   const items = data?.items ?? [];
@@ -162,6 +169,16 @@ export function FacetDedupReviews() {
     names: string[],
     all: boolean,
   ) {
+    // 只靠单个站的别名得出的建议: 先单独确认一次, 再走常规确认.
+    if (item.unverified_site != null) {
+      const sure = await confirm({
+        title: t("facetDedup.unverified.badge", { site: item.unverified_site }),
+        message: t("facetDedup.unverified.confirm", { site: item.unverified_site }),
+        confirmLabel: t("facetDedup.actions.merge"),
+        danger: true,
+      });
+      if (!sure) return;
+    }
     // 标签没有整理模板占位符, 合并只涉及 NFO 里的名字.
     const syncNfoHere = syncsNfo(item.kind);
     const offersReorganize = item.kind !== "tag";
@@ -202,7 +219,13 @@ export function FacetDedupReviews() {
     if (!ok) return;
     merge.mutate({
       path: { review_id: item.id },
-      body: all ? { canonical, reorganize: checked } : { canonical, names, reorganize: checked },
+      body: {
+        canonical,
+        reorganize: checked,
+        // 前面已经单独确认过「未核实」, 后端对这类建议要求带上它.
+        confirm_unverified: item.unverified_site != null,
+        ...(all ? {} : { names }),
+      },
     });
   }
 
@@ -282,6 +305,19 @@ function Verdict({ item }: { item: FacetDedupReviewItem }) {
   const { t } = useTranslation("nfoReviews");
   return (
     <Stack gap={2}>
+      {item.unverified_site != null && (
+        <Badge
+          size="sm"
+          color="red"
+          variant="filled"
+          w="fit-content"
+          tt="none"
+          title={t("facetDedup.unverified.hint", { site: item.unverified_site })}
+          style={{ height: "auto", whiteSpace: "normal", padding: "2px 8px" }}
+        >
+          {t("facetDedup.unverified.badge", { site: item.unverified_site })}
+        </Badge>
+      )}
       <Badge size="sm" variant="light" w="fit-content">
         {t(SOURCE_I18N_KEY[item.source])}
       </Badge>
@@ -296,6 +332,23 @@ function Verdict({ item }: { item: FacetDedupReviewItem }) {
         </Text>
       )}
     </Stack>
+  );
+}
+
+/** 写法的文字 / 语言标记, 如 [日]、[简]; 悬停显示判断依据. */
+function ScriptBadge({ info }: { info: FacetNameBrief | undefined }) {
+  const { t } = useTranslation("nfoReviews");
+  if (info == null) return null;
+  return (
+    <Text
+      span
+      size="xs"
+      c={info.script === "han" || info.script === "mixed" ? "orange" : "blue"}
+      title={info.script_basis}
+      style={{ cursor: "help" }}
+    >
+      [{t(`facetDedup.script.${info.script}`)}]
+    </Text>
   );
 }
 
@@ -346,36 +399,43 @@ function PendingRow({
       <Table.Td>
         <Radio.Group value={effective} onChange={setPicked}>
           <Stack gap={6}>
-            {item.names.map((name) => (
-              <Stack key={name} gap={2}>
-                <Group gap="xs" wrap="nowrap">
-                  <Checkbox
-                    size="xs"
-                    aria-label={t("facetDedup.includeName", { name })}
-                    checked={included.has(name)}
-                    onChange={(e) => toggle(name, e.currentTarget.checked)}
-                  />
-                  <Radio
-                    size="xs"
-                    value={name}
-                    disabled={!included.has(name)}
-                    label={
-                      <Text size="sm" span style={{ wordBreak: "break-word" }}>
-                        {name}{" "}
-                        <Text span size="xs" c="dimmed">
-                          {t("facetDedup.count", { num: item.counts[name] ?? 0 })}
+            {item.names.map((name) => {
+              const brief = item.name_info?.[name];
+              return (
+                <Stack key={name} gap={2}>
+                  <Group gap="xs" wrap="nowrap">
+                    <Checkbox
+                      size="xs"
+                      aria-label={t("facetDedup.includeName", { name })}
+                      checked={included.has(name)}
+                      onChange={(e) => toggle(name, e.currentTarget.checked)}
+                    />
+                    <Radio
+                      size="xs"
+                      value={name}
+                      disabled={!included.has(name)}
+                      label={
+                        <Text size="sm" span style={{ wordBreak: "break-word" }}>
+                          <ScriptBadge info={brief} /> {name}{" "}
+                          <Text span size="xs" c="dimmed">
+                            {t("facetDedup.count", { num: item.counts[name] ?? 0 })}
+                          </Text>
                         </Text>
-                      </Text>
-                    }
-                  />
-                </Group>
-                {sourcesOpen && (
+                      }
+                    />
+                  </Group>
                   <Box ml={44}>
-                    <FacetNameSources info={sources?.names[name]} />
+                    {brief != null && (
+                      <SourceCounts
+                        sources={brief.sources}
+                        inferredSources={brief.inferred_sources}
+                      />
+                    )}
+                    {sourcesOpen && <FacetNameSources info={sources?.names[name]} />}
                   </Box>
-                )}
-              </Stack>
-            ))}
+                </Stack>
+              );
+            })}
             <Group gap="xs" wrap="nowrap">
               <Radio size="xs" value={CUSTOM} label={t("facetDedup.custom")} />
               <TextInput

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -27,6 +27,7 @@ from amane.net.http import RateLimiters
 from amane.parsing import ContentType
 from amane.scheduler.cron import CronScheduler
 from tests.handlers import test_legacy_nfo_import as legacy
+from tests.helpers import stub_web_session
 from tests.media.test_pipeline import FakeClient
 from tests.net.test_http import _no_sleep, _StubResponse, _StubSession
 
@@ -62,7 +63,9 @@ class _CountingTranslator:
     def __init__(self) -> None:
         self.calls: list[MetadataField] = []
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str:
         self.calls.append(field)
         return f"[{target}]{text}"
 
@@ -128,7 +131,7 @@ async def test_nfo_import_min_confidence_gates_llm_ruling(
         repo=repo,
         factory=legacy.Factory(legacy.OnlineCrawler()),  # type: ignore[arg-type]
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence)),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence, order_fields=[])),
         adjudicator=adjudicator,  # type: ignore[arg-type]
     )
     media_id = await legacy._media(repo, tmp_path)
@@ -149,7 +152,7 @@ async def test_network_timeout_reaches_requests(monkeypatch: pytest.MonkeyPatch)
         hot.network.timeout = configured
         client = build_network_stack(hot).web_client
         session = _StubSession(_StubResponse())
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         await client.request("GET", "https://example.com/a")
         await client.request("GET", "https://example.com/b", timeout=3.0)
         sent[configured] = (session.calls[0]["timeout"], session.calls[1]["timeout"])
@@ -166,7 +169,7 @@ async def test_network_max_retries_sets_attempt_count(monkeypatch: pytest.Monkey
         hot.network.max_retries = retries
         client = build_network_stack(hot).web_client
         session = _StubSession(_StubResponse(status=503))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         with pytest.raises(RequestError):
             await client.request("GET", "https://example.com/x")
         calls[retries] = len(session.calls)
@@ -302,7 +305,7 @@ async def test_network_proxy_reaches_requests(monkeypatch: pytest.MonkeyPatch) -
         hot.network.proxy = proxy
         client = build_network_stack(hot).web_client
         session = _StubSession(_StubResponse())
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         await client.request("GET", "https://example.com/a")
         await client.request("GET", "https://example.com/b", use_proxy=False)
         sent[proxy] = (session.calls[0]["proxy"], session.calls[1]["proxy"])

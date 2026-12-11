@@ -1,4 +1,14 @@
-import { Alert, Badge, Button, Card, Group, SegmentedControl, Stack, Text } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Group,
+  SegmentedControl,
+  Stack,
+  Text,
+  TextInput,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -28,6 +38,27 @@ import { formatFileSize } from "@/lib/utils";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 const PAGE_SIZE = 50;
+
+/** 「分别录入」确认框里的年份输入: 状态由调用方在确认后读取. */
+function YearField({ initial, onChange }: { initial: string; onChange: (value: string) => void }) {
+  const { t } = useTranslation("nfoReviews");
+  const [value, setValue] = useState(initial);
+  return (
+    <TextInput
+      label={t("duplicates.yearLabel")}
+      description={t("duplicates.yearHint")}
+      inputMode="numeric"
+      maxLength={4}
+      w={160}
+      value={value}
+      onChange={(event) => {
+        const next = event.currentTarget.value.replace(/\D/g, "");
+        setValue(next);
+        onChange(next);
+      }}
+    />
+  );
+}
 const STATUSES = ["pending", "resolved"] as const satisfies readonly DuplicateReviewStatus[];
 
 const STATUS_I18N_KEY = exhaustiveRecord<DuplicateReviewStatus>()({
@@ -40,6 +71,7 @@ const RESOLUTION_I18N_KEY = exhaustiveRecord<DuplicateResolution>()({
   keep_old: "duplicates.resolution.keep_old",
   keep_both: "duplicates.resolution.keep_both",
   source_changed: "duplicates.resolution.source_changed",
+  different_films: "duplicates.resolution.different_films",
 } as const satisfies Record<DuplicateResolution, ParseKeys<"nfoReviews">>);
 
 const VERSION_I18N_KEY = exhaustiveRecord<DuplicateVersion>()({
@@ -109,6 +141,12 @@ export function DuplicateReviews() {
     ...resolveDuplicateReviewMutation(),
     onSuccess: (res) => {
       notifications.show({ message: t("duplicates.resolved"), color: "teal" });
+      if ((res.scrape_task_ids ?? []).length > 0) {
+        notifications.show({
+          message: t("duplicates.scrapeQueued", { num: res.scrape_task_ids?.length }),
+          color: "blue",
+        });
+      }
       if (res.organize_task_ids.length > 0) {
         notifications.show({
           message: t("organizeQueued", { num: res.organize_task_ids.length }),
@@ -128,11 +166,34 @@ export function DuplicateReviews() {
     },
   });
 
-  function decide(item: DuplicateReviewItem, action: DuplicateAction) {
-    resolve.mutate({ path: { review_id: item.id }, body: { action } });
+  function decide(item: DuplicateReviewItem, action: DuplicateAction, year?: number) {
+    resolve.mutate({ path: { review_id: item.id }, body: { action, year } });
   }
 
-  async function decideWithConfirm(item: DuplicateReviewItem, action: "replace" | "keep_old") {
+  async function decideWithConfirm(
+    item: DuplicateReviewItem,
+    action: "replace" | "keep_old" | "different_films",
+  ) {
+    if (action === "different_films") {
+      // 年份可留空 (被拦下的文件旁的旧 NFO 有年份时用它); 都没有时后端返回 409 要求补上.
+      const typed = { value: item.file?.nfo?.year != null ? String(item.file.nfo.year) : "" };
+      const ok = await confirm({
+        message: (
+          <Stack gap="sm">
+            <Text size="sm">{t("duplicates.confirmDifferentFilms", { number: item.number })}</Text>
+            <YearField initial={typed.value} onChange={(value) => (typed.value = value)} />
+          </Stack>
+        ),
+      });
+      if (!ok) return;
+      // 只接受留空或 4 位年份 (后端范围 1900-2100).
+      if (typed.value !== "" && !/^(19|20)\d{2}$|^2100$/.test(typed.value)) {
+        notifications.show({ message: t("duplicates.yearInvalid"), color: "red" });
+        return;
+      }
+      decide(item, action, typed.value === "" ? undefined : Number.parseInt(typed.value, 10));
+      return;
+    }
     const ok = await confirm({
       message: t(action === "replace" ? "duplicates.confirmReplace" : "duplicates.confirmKeepOld", {
         path: action === "replace" ? item.other_path : item.path,
@@ -226,6 +287,16 @@ export function DuplicateReviews() {
                           onClick={() => void decideWithConfirm(item, "replace")}
                         >
                           {t("duplicates.actions.onlyNew")}
+                        </Button>
+                      </ActionGroup>
+                      <ActionGroup label={t("duplicates.actions.groupDifferent")}>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => void decideWithConfirm(item, "different_films")}
+                        >
+                          {t("duplicates.actions.differentFilms")}
                         </Button>
                       </ActionGroup>
                     </Stack>

@@ -211,6 +211,8 @@ def _hot(
     for chain in hot.scraping.content_routes.values():
         chain.clear()
     hot.scraping.content_routes[next(iter(hot.scraping.content_routes))] = list(routes)
+    for chain in hot.scraping.rescue_routes.values():
+        chain.clear()
     hot.actor_scraping.profile_sites = list(profile_sites or [])
     hot.actor_scraping.image_sites = list(image_sites or [])
     return hot
