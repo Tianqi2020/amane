@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from ..config.manager import HotSettings
 from ..crawlers.site_roles import FILM_METADATA_SITES, builtin_descriptors
+from ..secret_scrub import is_secret_key
 from .api import (
     FilmSourcePlugin,
     FilmSourceProvider,
@@ -160,7 +161,13 @@ class PluginManager:
         plugin = self._plugins.get(plugin_id)
         if plugin is None:
             raise KeyError(plugin_id)
-        return plugin.configuration_model().model_json_schema()
+        schema = plugin.configuration_model().model_json_schema()
+        properties = schema.get("properties")
+        if isinstance(properties, dict):  # 键名像密钥的字段按密钥处理: 设置页显示「已设置」, 不回显值
+            for name, prop in properties.items():
+                if isinstance(prop, dict) and is_secret_key(name) and prop.get("type") in ("string", None):
+                    prop.setdefault("x-secret", True)
+        return schema
 
     def validate_plugin_config(self, plugin_id: str, config: PluginConfig) -> BaseModel:
         plugin = self._plugins.get(plugin_id)
@@ -184,7 +191,7 @@ class PluginManager:
         source_ids = [
             descriptor.id for descriptor in self.descriptors() if descriptor.supports(SourceCapability.FILM_METADATA)
         ]
-        for field_name in ("content_routes", "field_priority", "field_blacklist"):
+        for field_name in ("content_routes", "rescue_routes", "field_priority", "field_blacklist"):
             field = properties.get(field_name)
             if not isinstance(field, dict):
                 continue
@@ -204,18 +211,22 @@ class PluginManager:
         Missing namespaced third-party IDs are warnings when ``require_available`` is false.
         """
         known = {descriptor.id: descriptor for descriptor in self.descriptors()}
-        for content_type, route in hot.scraping.content_routes.items():
-            field = f"scraping.content_routes.{content_type}"
-            for source_id in route:
-                descriptor = self._descriptor_for_route(
-                    str(source_id), known, require_available=require_available, field=field
-                )
-                if descriptor is None:
-                    continue
-                if not descriptor.supports(SourceCapability.FILM_METADATA):
-                    raise ValueError(f"source {source_id!r} cannot provide film metadata")
-                if descriptor.content_types and content_type not in descriptor.content_types:
-                    raise ValueError(f"source {source_id!r} does not support content type {content_type!r}")
+        for route_prefix, routes in (
+            ("scraping.content_routes", hot.scraping.content_routes),
+            ("scraping.rescue_routes", hot.scraping.rescue_routes),
+        ):
+            for content_type, route in routes.items():
+                field = f"{route_prefix}.{content_type}"
+                for source_id in route:
+                    descriptor = self._descriptor_for_route(
+                        str(source_id), known, require_available=require_available, field=field
+                    )
+                    if descriptor is None:
+                        continue
+                    if not descriptor.supports(SourceCapability.FILM_METADATA):
+                        raise ValueError(f"source {source_id!r} cannot provide film metadata")
+                    if descriptor.content_types and content_type not in descriptor.content_types:
+                        raise ValueError(f"source {source_id!r} does not support content type {content_type!r}")
 
         for prefix, mapping in (
             ("scraping.field_priority", hot.scraping.field_priority),

@@ -26,7 +26,7 @@ import difflib
 import hashlib
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
@@ -39,6 +39,7 @@ from ..enums import MetadataField, SiteName
 from ..utils.language import has_kana, looks_chinese_not_japanese
 from .models import AggregatedMetadata
 from .reconcile import base_site
+from .rescue import is_rescue_snapshot
 
 MASK_CHARS = frozenset("●○〇◯×*■□◎")
 # 多半是分隔符或品牌名的一部分 (「人妻×ギャル」「kawaii*」): 只认落在词中间的.
@@ -716,10 +717,10 @@ def _set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str)
 def field_sources_text(
     raw: Mapping[str, Mapping[str, object]], field: MetadataField, own: str | None
 ) -> dict[str, str]:
-    """``raw`` 快照里可以拿来对照的同字段文本: 去掉旧 NFO 与本值自己的来源."""
+    """``raw`` 快照里可以拿来对照的同字段文本: 去掉旧 NFO、本值自己的来源与兜底来源 (第三段的结果不当打码对照的证据)."""
     out: dict[str, str] = {}
     for key, snapshot in raw.items():
-        if key == own or base_site(key) in _NOT_A_SOURCE:
+        if key == own or base_site(key) in _NOT_A_SOURCE or is_rescue_snapshot(key, snapshot):
             continue
         value = snapshot.get(str(field))
         if isinstance(value, str) and value:
@@ -801,12 +802,16 @@ def _ranges(positions: Sequence[int]) -> list[tuple[int, int]]:
 
 
 def unmask_metadata(
-    meta: AggregatedMetadata, raw: Mapping[str, Mapping[str, object]], options: UnmaskOptions
+    meta: AggregatedMetadata,
+    raw: Mapping[str, Mapping[str, object]],
+    options: UnmaskOptions,
+    fields: Sequence[MetadataField] = UNMASK_FIELDS,
 ) -> list[FieldUnmask]:
-    """就地还原 ``meta`` 的标题、系列、简介, 返回有判定的字段. 只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动."""
+    """就地还原 ``meta`` 的标题、系列、简介 (或 ``fields`` 限定的几个), 返回有判定的字段.
+    只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动."""
     lexicon = load_lexicon()
     results: list[FieldUnmask] = []
-    for field in UNMASK_FIELDS:
+    for field in fields:
         value = _field_value(meta, field)
         if not value or looks_chinese_not_japanese(value):
             continue
@@ -823,3 +828,65 @@ def unmask_metadata(
             FieldUnmask(field=field, original=value, restored=restored, spans=spans, lexicon_version=lexicon.version)
         )
     return results
+
+
+SWAP_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT)
+"""打码还原不了时可以换来源的字段. 系列经治理规则收敛, 取值不能绕过规则, 不在其中."""
+
+
+@dataclass(frozen=True)
+class SourceSwap:
+    """一个字段因打码还原不了而换了来源."""
+
+    field: MetadataField
+    original: str
+    replacement: str
+    """快照键 (``field_sources`` 的取值)."""
+    value: str = ""
+    """换来的值."""
+
+
+def swap_masked_sources(
+    meta: AggregatedMetadata,
+    raw: Mapping[str, Mapping[str, object]],
+    unmasked: Sequence[FieldUnmask],
+    candidates: Mapping[MetadataField, Sequence[str]],
+    accept: Callable[[MetadataField, str], bool],
+    *,
+    fields: Sequence[MetadataField] = SWAP_FIELDS,
+    nfo_fallback: bool = False,
+) -> tuple[list[FieldUnmask], list[SourceSwap]]:
+    """标题或简介仍有未还原的打码 (还原判定里有待审的位置, 或值里仍有打码) 时, 换成 ``candidates`` 里第一个干净的来源.
+
+    ``candidates`` 是各字段的快照键, 已按字段链顺序排好并剔除了被身份核对排除的站. 干净 = 快照里该字段非空、
+    没有打码、且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
+    ``fields`` 限定可换的字段; ``nfo_fallback`` (旧 NFO 导入时) 为真则候选都不合格时, 再看旧 NFO 的快照
+    (``raw["local_nfo"]``) 是否有干净的值: 候选已由调用方按旧 NFO 在来源顺序里的位置截断, 走到它就轮到旧 NFO.
+    换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; 找不到干净来源的字段原样保留.
+    """
+    remaining = list(unmasked)
+    swaps: list[SourceSwap] = []
+    for field in fields:
+        value = _field_value(meta, field)
+        if not value:
+            continue
+        own = meta.field_sources.get(field)
+        if own is not None and base_site(own) in _NOT_A_SOURCE:
+            continue
+        record = next((item for item in remaining if item.field is field), None)
+        if not ((record is not None and record.pending) or has_mask(value)):
+            continue
+        keys = [key for key in candidates.get(field, ()) if base_site(key) not in _NOT_A_SOURCE]
+        if nfo_fallback:
+            keys.append(str(SiteName.LOCAL_NFO))
+        for key in keys:
+            snapshot = raw.get(key)
+            text = snapshot.get(str(field)) if snapshot is not None else None
+            if key == own or not isinstance(text, str) or not text.strip() or has_mask(text) or not accept(field, text):
+                continue
+            _set_field_value(meta, field, text)
+            meta.field_sources[str(field)] = key
+            remaining = [item for item in remaining if item.field is not field]
+            swaps.append(SourceSwap(field=field, original=own or "", replacement=key, value=text))
+            break
+    return remaining, swaps

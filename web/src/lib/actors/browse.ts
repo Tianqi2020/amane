@@ -5,8 +5,8 @@
 
 import type { ParseKeys } from "i18next";
 import { z } from "zod";
-import type { ActorGender, ListActorsData } from "@/client/types.gen";
-import { ACTOR_SORT_FIELDS, SORT_ORDERS } from "@/lib/exhaustive-maps";
+import type { ActorGender, ActorOverviewFilter, ListActorsData } from "@/client/types.gen";
+import { ACTOR_OVERVIEW_FILTERS, ACTOR_SORT_FIELDS, SORT_ORDERS } from "@/lib/exhaustive-maps";
 import { coerceIdList, facetIdListSchema } from "@/lib/facets";
 
 export type ActorListQuery = NonNullable<ListActorsData["query"]>;
@@ -39,6 +39,7 @@ export const ACTOR_FILTER_KEYS = [
   "cup_min",
   "cup_max",
   "birthplace",
+  "overview_translation",
 ] as const;
 
 export type ActorFilterKey = (typeof ACTOR_FILTER_KEYS)[number];
@@ -63,6 +64,7 @@ export type ActorFilterValues = ActorUserTagFilter & {
   cup_min?: string;
   cup_max?: string;
   birthplace?: string;
+  overview_translation?: ActorOverviewFilter;
 };
 
 type ActorUserTagFilter = {
@@ -181,6 +183,7 @@ export const actorFilterSearchSchema = z.object({
   cup_min: optionalStrSchema,
   cup_max: optionalStrSchema,
   birthplace: optionalStrSchema,
+  overview_translation: z.enum(ACTOR_OVERVIEW_FILTERS).optional().catch(undefined),
 });
 
 export const actorsBrowseSearchSchema = z.object({
@@ -236,6 +239,7 @@ export function actorFilterValuesFromSearch(search: ActorsBrowseSearch): ActorFi
     cup_min: search.cup_min,
     cup_max: search.cup_max,
     birthplace: search.birthplace,
+    overview_translation: search.overview_translation,
   };
 }
 
@@ -264,6 +268,7 @@ export function actorListQueryFromSearch(search: ActorsBrowseSearch): ActorListQ
     cup_min: search.cup_min,
     cup_max: search.cup_max,
     birthplace: search.birthplace,
+    overview_translation: search.overview_translation,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
   };
 }
@@ -293,6 +298,7 @@ export function mergeActorFilterPatch(
   if ("cup_min" in patch) next.cup_min = patch.cup_min;
   if ("cup_max" in patch) next.cup_max = patch.cup_max;
   if ("birthplace" in patch) next.birthplace = patch.birthplace;
+  if ("overview_translation" in patch) next.overview_translation = patch.overview_translation;
   return normalizeActorUserTagFilter(next);
 }
 
@@ -391,7 +397,7 @@ function actorGenderFilterIsDefault(gender: readonly ActorGender[]): boolean {
 function hasNonGenderActorFilters(filters: ActorFilterValues): boolean {
   if (filters.has_person != null || filters.has_image != null) return true;
   if (filters.user_tag_id?.length) return true;
-  if (filters.birthplace != null) return true;
+  if (filters.birthplace != null || filters.overview_translation != null) return true;
   for (const range of ACTOR_RANGE_FILTERS) {
     if (filters[range.min] != null || filters[range.max] != null) return true;
   }
@@ -424,7 +430,13 @@ export function rangeValue(
   filters: ActorFilterValues,
   key: ActorFilterKey,
 ): string | number | undefined {
-  if (key === "gender" || key === "has_person" || key === "has_image") return undefined;
+  if (
+    key === "gender" ||
+    key === "has_person" ||
+    key === "has_image" ||
+    key === "overview_translation"
+  )
+    return undefined;
   const value = filters[key];
   if (typeof value === "string" || typeof value === "number") return value;
   return undefined;

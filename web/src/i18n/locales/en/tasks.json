@@ -87,8 +87,10 @@
     "rescrape": "Rescrape",
     "scan_invalid": "Scan unwanted",
     "delete": "Delete",
+    "legacy_cleanup": "Clear legacy files",
     "discard": "Discard film",
     "discard_restore": "Undo discard",
+    "discard_movie_nfo": "Backfill movie.nfo",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
@@ -101,7 +103,8 @@
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
     "tag_translate_leftover": "Translate leftover tags",
-    "nfo_tag_repair": "Clean legacy NFO tags"
+    "nfo_tag_repair": "Clean legacy NFO tags",
+    "actor_overview_translate": "Translate actor bios"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -145,7 +148,54 @@
       "ok": "Succeeded",
       "cache_hit": "Cached"
     },
+    "rescue": {
+      "rescue_conflict": "Fallback source {{site}} discarded: not the same film as {{main}} etc. ({{dimensions}}); nothing was filled in",
+      "rescue_unsure": "Fallback source {{site}} discarded: fewer than two dimensions agree with the earlier phases, so it cannot be told to be the same film; nothing was filled in",
+      "rescue_no_reference": "Fallback source {{site}} discarded: the earlier phases had no comparable date / runtime / actors / title; nothing was filled in"
+    },
     "warningsTitle": "Notes",
+    "rescueSummary": "Rescue sources (third phase): requested {{requested}}; used {{accepted}}",
+    "rescueNone": "none",
+    "resolvedReference": "the values settled in the first two phases",
+    "rescueField": {
+      "title": "title",
+      "actors": "actors",
+      "tags": "tags",
+      "release": "release date",
+      "runtime": "runtime",
+      "directors": "directors",
+      "series": "series",
+      "studio": "studio",
+      "publisher": "publisher",
+      "plot": "plot",
+      "poster_urls": "poster",
+      "thumb_urls": "thumbnail",
+      "extrafanart": "extra fanart"
+    },
+    "rescueReport": {
+      "accepted": "Rescue source {{site}}: used ({{fields}})",
+      "unused": "Rescue source {{site}}: passed the identity check but none of its fields were used (already filled or contradicted by other sources)",
+      "narrowed": "Rescue source {{site}}: re-aggregated against the legacy NFO; rescue result not used",
+      "discarded": "Rescue source {{site}}: result discarded (see excluded sources)",
+      "not_found": "Rescue source {{site}}: not found (no archived snapshot / no such film on the site)",
+      "failed": "Rescue source {{site}}: request failed",
+      "timeout": "Rescue source {{site}}: the third phase time limit was reached before it was requested",
+      "fetchTimeout": "Rescue source {{site}}: fetch timed out (the limit excludes time queued at the archive gate); given up",
+      "queueTimeout": "Rescue source {{site}}: queued at the archive gate past the limit, no request was sent",
+      "queued": " (queued {{seconds}} s at the archive gate)",
+      "skipped": "Rescue source {{site}}: not requested ({{reason}})",
+      "skipReason": {
+        "nothing_to_fill": "every field it may fill already has a value",
+        "no_allowed_fields": "the field blacklist or locked fields leave it nothing to fill",
+        "number_routing": "judged not worth querying for this number / reference",
+        "no_reference": "the first two phases gave nothing to check the identity against"
+      }
+    },
+    "rescueNote": {
+      "single_source": "The {{field}} came from a single rescue source ({{site}}) with no second source to confirm it; used",
+      "actors_contradict": "The actor lists from the rescue sources contradict each other (no name in common); none used: {{values}}",
+      "field_disagreement": "Rescue sources disagree on '{{field}}'; used {{site}}'s ({{values}})"
+    },
     "actorAdded": "Actor added from multiple sources: {{name}} (from {{sources}})",
     "excludedSeparator": ", ",
     "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",
@@ -158,6 +208,28 @@
     },
     "detail": {
       "unknown": "Unknown reason"
+    },
+    "legacyCleanup": {
+      "moved": "Moved {{count}} files to the recycle folder ({{size}})",
+      "films": "{{count}} films",
+      "dirsRemoved": "{{count}} empty folders removed",
+      "excluded": "{{count}} not selected",
+      "skipped": "{{count}} skipped",
+      "failed": "{{count}} failed",
+      "batches": "Moved into recycle batches: {{batches}}",
+      "moved_one": "Moved {{count}} file to the recycle folder ({{size}})",
+      "moved_other": "Moved {{count}} files to the recycle folder ({{size}})",
+      "films_one": "{{count}} film",
+      "films_other": "{{count}} films",
+      "dirsRemoved_one": "{{count}} empty folder removed",
+      "dirsRemoved_other": "{{count}} empty folders removed",
+      "excluded_one": "{{count}} film not selected",
+      "excluded_other": "{{count}} films not selected",
+      "skipped_one": "{{count}} skipped",
+      "skipped_other": "{{count}} skipped",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "openTrash": "Restore in Replaced images trash"
     },
     "organize": {
       "organized": "Organized {{count}}",
@@ -188,9 +260,17 @@
         "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
       "conflictsTruncated_one": "{{count}} more not listed — see the task log",
-      "conflictsTruncated_other": "{{count}} more not listed — see the task log"
+      "conflictsTruncated_other": "{{count}} more not listed — see the task log",
+      "legacyCleaned": "Legacy files cleared {{count}}",
+      "legacyProblems": "Legacy cleanup incomplete {{count}} films",
+      "legacyCleaned_one": "Legacy files cleared {{count}}",
+      "legacyCleaned_other": "Legacy files cleared {{count}}",
+      "legacyProblems_one": "Legacy cleanup incomplete for {{count}} film",
+      "legacyProblems_other": "Legacy cleanup incomplete for {{count}} films"
     },
     "detailTruncated": "Truncated",
+    "staleFallback": "old snapshot used",
+    "staleSites": "Stale (not fetched this time, old snapshot kept)",
     "loadFailed": "Failed to load details",
     "noResultHint": "No result payload for this task; the task record keeps the full detail",
     "semanticIndexed": "{{value}} indexed",
@@ -366,10 +446,42 @@
         "timeout": "translation service timed out",
         "http_error": "translation service returned error {{status}}",
         "invalid_output": "no usable translation returned",
+        "names_altered": "translation altered names or proper nouns",
         "other": "translation error"
       },
       "times_one": ", {{count}} time",
       "times_other": ", {{count}} times"
+    },
+    "actorOverview": {
+      "requested": "Selected {{value}}",
+      "translated": "Translated {{value}}",
+      "skipped": "Not needed {{value}}",
+      "unchanged": "Unchanged {{value}}",
+      "failed": "Failed {{value}}"
+    },
+    "discardMovieNfo": {
+      "label": "movie.nfo",
+      "written": "Written {{value}}",
+      "unchanged": "Up to date {{value}}",
+      "skipped": "Skipped {{value}}",
+      "skippedBusy": "Skipped (library busy) {{value}}",
+      "failed": "Failed {{value}}",
+      "embyNfo": "{{value}} folder(s) contain NFO files created by Emby, which block movie.nfo: turn off Emby's NFO saver and delete them (Amane will not delete them).",
+      "truncated": "Only the first 500 folders are listed; the rest are counted only.",
+      "outcome": {
+        "written": "Written",
+        "unchanged": "Up to date",
+        "no_nfo": "Film NFO not found",
+        "skipped_multi": "Skipped: the folder holds another film",
+        "skipped_foreign": "Skipped: a movie.nfo not written by Amane exists. Emby reads it and cannot see Amane's metadata or the \"discarded\" tag; once you are sure you do not need it, delete or rename it and run this again",
+        "skipped_source": "Skipped: the film's NFO is itself movie.nfo, which Emby already reads",
+        "skipped_busy": "Skipped: a task is running in the library",
+        "removed": "Removed",
+        "not_found": "No movie.nfo",
+        "not_mirror": "Kept: not a copy written by Amane",
+        "failed": "Failed"
+      },
+      "foreignNfo": "{{value}} folder(s) already have a movie.nfo not written by Amane, so nothing was written: Emby reads it and cannot see Amane's metadata or the \"discarded\" tag. Once you are sure you do not need it, delete or rename it and run this again."
     }
   },
   "status": {
@@ -398,8 +510,10 @@
       "rescrape": "Rescrape",
       "scan_invalid": "Scan unwanted",
       "delete": "Delete",
+      "legacy_cleanup": "Clear legacy files",
       "discard": "Discard film",
       "discard_restore": "Undo discard",
+      "discard_movie_nfo": "Backfill movie.nfo",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",
@@ -412,7 +526,8 @@
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
       "tag_translate_leftover": "Translate leftover tags",
-      "nfo_tag_repair": "Clean legacy NFO tags"
+      "nfo_tag_repair": "Clean legacy NFO tags",
+      "actor_overview_translate": "Translate actor bios"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -625,6 +740,20 @@
         "description": "Overrides library setting"
       }
     },
+    "legacy_cleanup": {
+      "library_id": {
+        "label": "Library",
+        "description": "Source library to clear legacy files from"
+      },
+      "preview_id": {
+        "label": "Preview ID",
+        "description": "Produced by the library page preview; a hand-typed value matches no preview and the task fails"
+      },
+      "include": {
+        "label": "Films to clear",
+        "description": "Films checked in the preview (media file IDs); only listed films that are in the preview are processed"
+      }
+    },
     "delete": {
       "library_id": {
         "label": "Library",
@@ -761,6 +890,32 @@
       "dry_run": {
         "label": "Dry run",
         "description": "Only translate and list; do not write the table, change the library or back up"
+      }
+    },
+    "actor_overview_translate": {
+      "actor_ids": {
+        "label": "Actor IDs",
+        "description": "Empty means all actors with a bio"
+      },
+      "force": {
+        "label": "Re-translate",
+        "description": "Ignore records and the cache and redo everything; off handles only untranslated or failed bios"
+      },
+      "force_lang": {
+        "label": "Source language",
+        "description": "Force the source language (ja / en), overriding detection; implies re-translate and requires actor IDs",
+        "options": {
+          "ja": "Japanese",
+          "en": "English"
+        }
+      },
+      "confirm_all": {
+        "label": "Confirm all",
+        "description": "Required when actor IDs are empty and re-translate is on: confirms redoing every actor with an overview (slow)"
+      },
+      "push_after": {
+        "label": "Push afterwards",
+        "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"
       }
     }
   },
