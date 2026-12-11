@@ -73,12 +73,13 @@ def _num(env: Mapping[str, str], key: str, default: float, *, minimum: float) ->
 
 
 def default_slot_dir(env: Mapping[str, str]) -> Path:
-    """所有线程都一样的位置: Windows 取 %LOCALAPPDATA%, 其它系统取 XDG 缓存目录, 都没有则落到系统临时目录."""
-    base = env.get("LOCALAPPDATA") if sys.platform == "win32" else None
-    if not base:
-        base = env.get("XDG_CACHE_HOME") or (str(Path.home() / ".cache") if env.get("HOME") else None)
-    root = Path(base) if base else Path(tempfile.gettempdir())
-    return root / "amane" / "pytest-slots"
+    """所有线程都一样的位置: 系统临时目录下的 ``amane-pytest-slots``.
+
+    不放 %LOCALAPPDATA%\\Amane: 那是正式版的数据目录 (Windows 不分大小写), 测试的东西不混进去.
+    本机可用 ``AMANE_PYTEST_SLOT_DIR`` 统一指到项目的临时目录.
+    """
+    del env
+    return Path(tempfile.gettempdir()) / "amane-pytest-slots"
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
