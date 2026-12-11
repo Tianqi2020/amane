@@ -187,3 +187,51 @@ async def test_previous_passwords_cannot_be_set_through_patch(client: AsyncClien
     resp = await client.patch("config", json={"discard": {"previous_passwords": ["FAKE-INJECTED"]}})
     assert resp.status_code == 200, resp.text
     assert _hot(app).discard.previous_passwords == [SECRETS["old"]]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("query", ["?host=evil.example.test", "?hostaddr=203.0.113.9"])
+async def test_masked_dsn_with_host_parameter_is_rejected(client: AsyncClient, app: FastAPI, query: str) -> None:
+    _seed(app)
+    before = _hot(app).r18.dsn
+    resp = await client.patch("config", json={"r18": {"dsn": f"postgresql://admin:***@db:5432/r18{query}"}})
+    assert resp.status_code == 422
+    _assert_no_secret(resp.text)
+    assert _hot(app).r18.dsn == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_solver_url_change_needs_confirmation_when_credentials_would_follow(
+    client: AsyncClient, app: FastAPI
+) -> None:
+    _seed(app)
+    body = (await client.get("config")).json()
+    network = body["network"]
+    network["browser"]["solver_url"] = "http://solver2.example.test:8191"
+    resp = await client.patch("config", json={"network": network})
+    assert resp.status_code == 422, resp.text
+    assert "solver_url" in resp.json()["detail"]
+    _assert_no_secret(resp.text)
+    assert _hot(app).network.browser.solver_url != "http://solver2.example.test:8191"
+
+    bad = await client.patch("config", json={"network": network, "_confirm_rebind": "yes"})
+    assert bad.status_code == 422
+
+    ok = await client.patch("config", json={"network": network, "_confirm_rebind": ["/network.browser.solver_url"]})
+    assert ok.status_code == 200, ok.text
+    _assert_no_secret(ok.text)
+    hot = _hot(app)
+    assert hot.network.browser.solver_url == "http://solver2.example.test:8191"
+    assert hot.scraping.site_config["javdb"].cookie == {"sid": SECRETS["cookie"]}  # 确认后凭据照旧
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_fallback_masked_unannotated_url_round_trips(client: AsyncClient, app: FastAPI) -> None:
+    app.state.runtime.config.update(
+        {"actor_scraping": {"gfriends_repo": "https://u:FAKE-GH-PW-77@github.com/gfriends/gfriends"}}
+    )
+    body = (await client.get("config")).json()
+    assert "FAKE-GH-PW-77" not in str(body)
+    resp = await client.patch("config", json={"actor_scraping": body["actor_scraping"]})
+    assert resp.status_code == 200, resp.text
+    assert _hot(app).actor_scraping.gfriends_repo == "https://u:FAKE-GH-PW-77@github.com/gfriends/gfriends"

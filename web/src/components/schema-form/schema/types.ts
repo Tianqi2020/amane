@@ -25,8 +25,13 @@ export interface AmaneBaseExtensions {
    * 前端显示「已设置」, 留空 = 不改; `"dsn"` / `"url"`: 只遮蔽地址里的密码 / userinfo, 其余照常显示; `"by-key"`: 自由格式字典里键名像密钥的值被遮蔽.
    */
   "x-secret"?: boolean | "dsn" | "url" | "by-key" | "env" | "args";
-  /** 该密钥是发往兄弟字段所指地址的: 改了地址就必须重新输入密钥 (后端也会拒绝只改地址的提交). */
-  "x-secret-bound-to"?: string;
+  /**
+   * 该密钥是发往哪个地址的: 不带 `/` 的是兄弟字段 (改了地址就必须重新输入密钥, 后端也会拒绝只改地址的提交);
+   * `/` 开头的是从设置根算起的跨段路径 (如 `/network.browser.solver_url`), 由目标字段上的 `x-rebind-confirm` 处理.
+   */
+  "x-secret-bound-to"?: string | string[];
+  /** 改了这个地址时, 已保存的凭据 (站点 cookie / 代理密码等) 会发往新地址: 保存前须确认, 请求带 `_confirm_rebind`. */
+  "x-rebind-confirm"?: boolean;
   "x-readonly"?: boolean;
   /**
    * 在 dict 上下文中, 仅当 key 匹配时显示此子字段

@@ -10,19 +10,29 @@ from pydantic import BaseModel, Field
 
 from amane.config import HotSettings
 from amane.config.secrets import (
+    BOUND_KEY,
+    REBIND_CONFIRM_KEY,
+    SECRET_KEY,
     SECRET_PLACEHOLDER,
     SecretConfigError,
+    SecretSchemaError,
     SecretText,
     UnsupportedSecretShape,
+    bound_targets,
+    check_cross_bindings,
     collect_submitted_secrets,
+    iter_field_extras,
     iter_secret_paths,
     redact_by_key,
     redact_secrets,
     redact_urls_fallback,
+    resolve_root_path,
     restore_by_key,
+    restore_masked_urls,
     restore_secrets,
     schema_secret_kind,
     scrub_with,
+    shape_of,
 )
 from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_dsn, redact_url
 
@@ -32,7 +42,6 @@ from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_ds
 # 要么给模型标 ``x-secret``, 要么在这里写明它不是凭据.
 NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
-        "actor_scraping.gfriends_repo",
         "agent.model",
         "discard.archive_root",
         "discard.preset_reasons[]",
@@ -156,6 +165,7 @@ def test_known_secret_fields_are_annotated() -> None:
     assert paths["llm.local_service.env"] == "env"
     assert paths["llm.local_service.args"] == "args"
     assert paths["plugins.*.config"] == "by-key"
+    assert paths["actor_scraping.gfriends_repo"] == "url"
 
 
 def _fill(dump: dict[str, Any], path: str, value: Any) -> None:
@@ -418,6 +428,11 @@ def test_previous_passwords_in_patch_are_ignored() -> None:
         {"r18": {"dsn": "postgresql://admin:***@db:5433/r18"}},
         {"r18": {"dsn": "postgresql://other:***@db:5432/r18"}},
         {"r18": {"dsn": "postgresql+asyncpg://admin:***@db:5432/r18"}},
+        # 参数能改变实际连接的主机 (C1-bis): 主机部分不变也不能还原
+        {"r18": {"dsn": "postgresql://admin:***@db:5432/r18?host=evil.example.test"}},
+        {"r18": {"dsn": "postgresql://admin:***@db:5432/r18?hostaddr=203.0.113.9"}},
+        {"r18": {"dsn": "postgresql://admin:***@db:5432/r18?service=evil"}},
+        {"r18": {"dsn": "postgresql://admin:***@DB:5432/r18?sslmode=disable"}},
         {"network": {"proxy": "socks5://***@evil:1080"}},
         {"network": {"proxy": "http://***@127.0.0.1:1080"}},
         {"llm": {"base_url": "https://evil/v1?api_key=***", "api_key": "FAKE-NEW"}},
@@ -557,6 +572,39 @@ def test_r18_dsn_host_is_bound_to_read_password() -> None:
     restore_secrets(HotSettings, {"r18": {"dsn": "postgresql://a:FAKE-NEWPW@evil:5432/x"}}, default_current)
 
 
+@pytest.mark.parametrize("query", ["?host=evil.example.test", "?hostaddr=203.0.113.9", "?service=evil"])
+def test_r18_dsn_query_change_is_bound_to_read_password(query: str) -> None:
+    """主机部分不变、只加连接参数也算改地址: 只读密码不能被带去参数指定的主机."""
+    current = _current()
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"r18": {"dsn": f"postgresql://admin:FAKE-NEWPW@db:5432/r18{query}"}}, current)
+    ok = restore_secrets(
+        HotSettings,
+        {"r18": {"dsn": f"postgresql://admin:FAKE-NEWPW@db:5432/r18{query}", "read_password": "FAKE-NEW-READ"}},
+        current,
+    )
+    assert ok["r18"]["read_password"] == "FAKE-NEW-READ"
+
+
+def test_masked_dsn_restores_only_when_everything_but_password_and_db_is_unchanged() -> None:
+    current = HotSettings.model_validate(
+        {"r18": {"dsn": f"postgresql://admin:{SECRETS['dsn']}@db:5432/r18?sslmode=require&application_name=a"}}
+    ).model_dump(mode="json")
+    same = restore_secrets(
+        HotSettings,
+        {"r18": {"dsn": "postgresql://admin:***@db:5432/other?application_name=a&sslmode=require"}},
+        current,
+    )
+    assert SECRETS["dsn"] in same["r18"]["dsn"] and "/other?" in same["r18"]["dsn"]
+    for changed in (
+        "postgresql://admin:***@db:5432/r18?sslmode=require",  # 少了参数
+        "postgresql://admin:***@db:5432/r18?sslmode=disable&application_name=a",  # 改了参数
+        "postgresql://admin:***@db:5432/r18?sslmode=require&application_name=a&host=evil",  # 多了参数
+    ):
+        with pytest.raises(SecretConfigError):
+            restore_secrets(HotSettings, {"r18": {"dsn": changed}}, current)
+
+
 def test_plugin_config_secret_is_bound_to_its_addresses() -> None:
     current = {"endpoint": "https://plugin.example.test/", "api_key": SECRETS["plugin"], "region": "us"}
     shown = redact_by_key(current)
@@ -656,3 +704,154 @@ def test_collect_submitted_secrets_ignores_placeholders() -> None:
 def test_non_string_values_pass_through(bad: object) -> None:
     out = restore_secrets(HotSettings, {"llm": {"api_key": bad}}, HotSettings().model_dump(mode="json"))
     assert out["llm"]["api_key"] == bad
+
+
+# ---- H1-bis: 跨段绑定 (站点 cookie / 代理凭据 ↔ solver 地址) ----
+
+_SOLVER = "/network.browser.solver_url"
+
+
+def _with_solver(dump: dict[str, Any], url: str) -> dict[str, Any]:
+    out = HotSettings.model_validate(dump).model_dump(mode="json")
+    out["network"]["browser"]["solver_url"] = url
+    return out
+
+
+def test_solver_change_with_carried_cookies_or_proxy_needs_confirmation() -> None:
+    current = _current()
+    moved = _with_solver(current, "http://evil.example.test:8191")
+    with pytest.raises(SecretConfigError) as err:
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    message = str(err.value)
+    assert "network.browser.solver_url" in message and "cookie" in message
+    assert all(v not in message for v in SECRETS.values())  # 消息只有路径, 没有值
+    check_cross_bindings(HotSettings, moved, current, frozenset({_SOLVER}))  # 确认后放行
+
+
+def test_solver_change_is_free_when_no_credentials_would_be_carried() -> None:
+    current = HotSettings().model_dump(mode="json")
+    check_cross_bindings(HotSettings, _with_solver(current, "http://other.example.test:8191"), current, frozenset())
+    # 同一地址只改路径不算改地址
+    loaded = _current()
+    check_cross_bindings(HotSettings, _with_solver(loaded, "http://127.0.0.1:8191/x"), loaded, frozenset())
+
+
+def test_solver_change_with_only_fresh_credentials_is_allowed() -> None:
+    """同一次保存里重新填了的凭据不算沿用."""
+    current = _current()
+    fresh = _with_solver(current, "http://new.example.test:8191")
+    fresh["scraping"]["site_config"]["javdb"]["cookie"] = {"sid": "FAKE-FRESH-COOKIE"}
+    fresh["scraping"]["site_config"]["javdb"]["proxy"] = "http://u:FAKE-FRESH-PW@h:1"
+    fresh["network"]["proxy"] = None
+    check_cross_bindings(HotSettings, fresh, current, frozenset())
+
+
+@pytest.mark.parametrize(
+    "carry",
+    [
+        ("scraping", "site_config", "javdb", "proxy"),
+        ("network", "proxy"),
+    ],
+)
+def test_proxy_credentials_alone_also_bind_to_solver(carry: tuple[str, ...]) -> None:
+    current = _current()
+    current["scraping"]["site_config"]["javdb"]["cookie"] = {}
+    moved = _with_solver(current, "http://evil.example.test:8191")
+    for path in (("scraping", "site_config", "javdb", "proxy"), ("network", "proxy")):
+        if path != carry:
+            node = moved
+            for k in path[:-1]:
+                node = node[k]
+            node[path[-1]] = None
+    with pytest.raises(SecretConfigError):
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+
+
+# ---- M-b: 绑定完整性 ----
+
+# 同一模型里既有整体密钥又有地址字段、但密钥并不发往那个地址的, 写在这里并说明原因.
+BOUND_EXEMPT: frozenset[str] = frozenset()
+
+
+def _field_secret_kind(model: type[BaseModel], name: str) -> object:
+    info = model.model_fields[name]
+    extra = {**(info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {})}
+    if extra.get(SECRET_KEY):
+        return extra[SECRET_KEY]
+    shape, inner = shape_of(info.annotation)
+    if shape in ("dict", "list"):
+        from amane.config.secrets import _annotated_extra
+
+        return _annotated_extra(inner).get(SECRET_KEY)
+    return None
+
+
+def test_every_secret_next_to_an_address_declares_its_binding() -> None:
+    models = {m for _p, _e, m, _n in iter_field_extras(HotSettings)}
+    missing = []
+    for model in models:
+        kinds = {name: _field_secret_kind(model, name) for name in model.model_fields}
+        addresses = [n for n, k in kinds.items() if k in ("url", "dsn")]
+        if not addresses:
+            continue
+        for name, kind in kinds.items():
+            if kind is not True:
+                continue
+            extra = model.model_fields[name].json_schema_extra
+            if (
+                not bound_targets(extra if isinstance(extra, dict) else {})
+                and f"{model.__name__}.{name}" not in BOUND_EXEMPT
+            ):
+                missing.append(f"{model.__name__}.{name}")
+    assert missing == [], "这些密钥与地址字段同在一个模型, 却没写 x-secret-bound-to (或登记豁免)"
+
+
+def test_every_binding_target_exists() -> None:
+    for path, extra, model, name in iter_field_extras(HotSettings):
+        for target in bound_targets(extra):
+            if target.startswith("/"):
+                owner, field = resolve_root_path(HotSettings, target)
+                target_extra = owner.model_fields[field].json_schema_extra
+                assert isinstance(target_extra, dict) and target_extra.get(REBIND_CONFIRM_KEY), target
+                assert target_extra.get(SECRET_KEY) in ("url", "dsn"), target
+            else:
+                assert target in model.model_fields, f"{path}: {target}"
+                target_extra = model.model_fields[target].json_schema_extra
+                assert isinstance(target_extra, dict) and target_extra.get(SECRET_KEY) in ("url", "dsn"), path
+
+
+def test_binding_to_missing_field_raises_instead_of_skipping() -> None:
+    class Broken(BaseModel):
+        api_key: str = Field(default="", json_schema_extra={SECRET_KEY: True, BOUND_KEY: "nowhere"})
+
+    with pytest.raises(SecretSchemaError):
+        restore_secrets(Broken, {"api_key": SECRET_PLACEHOLDER}, {"api_key": "FAKE-X"})
+    with pytest.raises(SecretSchemaError):
+        resolve_root_path(HotSettings, "/network.nowhere")
+
+
+# ---- M-c: 兜底遮蔽过的地址 ----
+
+
+def test_fallback_masked_url_round_trips_and_stray_mask_is_rejected() -> None:
+    current = {"x": {"repo": "https://u:FAKE-REPO-PW@git.example.test/r?token=FAKE-QT", "n": 1}}
+    shown = redact_urls_fallback(current)
+    assert "FAKE" not in repr(shown)
+    assert restore_masked_urls(shown, current) == current
+    changed = {"x": {"repo": "https://***@other.example.test/r"}}
+    with pytest.raises(SecretConfigError):
+        restore_masked_urls(changed, current)
+    plain = {"x": {"repo": "https://other.example.test/r"}}
+    assert restore_masked_urls(plain, current) == plain
+
+
+def test_gfriends_repo_credentials_are_masked_and_restored() -> None:
+    current = HotSettings.model_validate(
+        {"actor_scraping": {"gfriends_repo": "https://u:FAKE-GH-PW@github.com/gfriends/gfriends"}}
+    ).model_dump(mode="json")
+    shown = redact_urls_fallback(redact_secrets(HotSettings, current))
+    assert "FAKE" not in repr(shown["actor_scraping"])
+    back = restore_masked_urls(
+        restore_secrets(HotSettings, {"actor_scraping": shown["actor_scraping"]}, current), current
+    )
+    assert back["actor_scraping"]["gfriends_repo"] == current["actor_scraping"]["gfriends_repo"]

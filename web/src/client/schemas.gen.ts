@@ -1165,7 +1165,8 @@ export const ActorScrapingConfigSchema = {
             type: 'string',
             title: 'Gfriends Repo',
             description: 'gFriends GitHub 仓库 URL',
-            default: 'https://github.com/gfriends/gfriends'
+            default: 'https://github.com/gfriends/gfriends',
+            'x-secret': 'url'
         }
     },
     additionalProperties: false,
@@ -2012,6 +2013,7 @@ export const BrowserConfigSchema = {
             pattern: '^https?://.+',
             title: 'Solver Url',
             default: 'http://127.0.0.1:8191',
+            'x-rebind-confirm': true,
             'x-secret': 'url'
         },
         solver_concurrency: {
@@ -13394,7 +13396,8 @@ export const NetworkConfigSchema = {
                 }
             ],
             title: 'Proxy',
-            'x-secret': 'url'
+            'x-secret': 'url',
+            'x-secret-bound-to': '/network.browser.solver_url'
         },
         timeout: {
             type: 'number',
@@ -19598,7 +19601,8 @@ export const SiteConfigSchema = {
             ],
             title: 'Proxy',
             description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理',
-            'x-secret': 'url'
+            'x-secret': 'url',
+            'x-secret-bound-to': '/network.browser.solver_url'
         },
         use_browser: {
             $ref: '#/components/schemas/BrowserMode',
@@ -19625,7 +19629,10 @@ export const SiteConfigSchema = {
             },
             type: 'object',
             title: 'Cookie',
-            'x-secret-bound-to': 'base_url'
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.browser.solver_url'
+            ]
         },
         cookie_expires: {
             additionalProperties: {

@@ -432,6 +432,10 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
     schema["x-ordered"] = True
 
 
+_SOLVER_URL_PATH = "/network.browser.solver_url"
+"""站点 cookie 与代理凭据经 solver 渲染时会发往这个地址 (跨段的 ``x-secret-bound-to``)."""
+
+
 class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
@@ -442,7 +446,8 @@ class SiteConfig(SettingsModel):
     proxy: str | None = Field(
         default=None,
         description="该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
-        json_schema_extra={"x-secret": "url"},
+        # 代理凭据会写进 solver 的请求体: 改 solver 地址要确认
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH},
     )
     """该站点的专用代理; 留空使用 ``network.proxy``. 浏览器渲染后端: patchright / camoufox 按来源 context 设置, solver 写入请求体与会话,
     bsk 驱动用户自己的浏览器, 不接受代理."""
@@ -451,7 +456,10 @@ class SiteConfig(SettingsModel):
     browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
-    cookie: dict[str, SecretText] = Field(default_factory=dict, json_schema_extra={"x-secret-bound-to": "base_url"})
+    cookie: dict[str, SecretText] = Field(
+        default_factory=dict, json_schema_extra={"x-secret-bound-to": ["base_url", _SOLVER_URL_PATH]}
+    )
+    """浏览器渲染时 cookie 会随请求发给 solver, 所以也绑定 ``network.browser.solver_url``."""
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
     """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
 
@@ -959,7 +967,10 @@ class BrowserConfig(SettingsModel):
     timeout: int = Field(default=60000, ge=5000, le=120000)
     """页面导航默认超时 (毫秒); 单次渲染可覆盖."""
     solver_url: str = Field(
-        default="http://127.0.0.1:8191", pattern=r"^https?://.+", json_schema_extra={"x-secret": "url"}
+        default="http://127.0.0.1:8191",
+        pattern=r"^https?://.+",
+        # 站点 cookie 与代理凭据会随渲染请求发到这里: 改地址时须确认 (见 config/secrets.py 的跨段绑定)
+        json_schema_extra={"x-secret": "url", "x-rebind-confirm": True},
     )
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
     solver_concurrency: int = Field(default=2, ge=1, le=16)
@@ -994,7 +1005,10 @@ class BrowserConfig(SettingsModel):
 
 
 class NetworkConfig(SettingsModel):
-    proxy: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
+    proxy: str | None = Field(
+        default=None, json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH}
+    )
+    """全局代理; 凭据会写进 solver 的请求体, 所以绑定 ``network.browser.solver_url``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -1822,7 +1836,11 @@ class ActorScrapingConfig(SettingsModel):
     auto_push: bool = Field(default=False, description="演员刮削成功后自动将该演员推送到媒体服务器")
     """媒体服务器未配置时静默跳过."""
 
-    gfriends_repo: str = Field(default="https://github.com/gfriends/gfriends", description="gFriends GitHub 仓库 URL")
+    gfriends_repo: str = Field(
+        default="https://github.com/gfriends/gfriends",
+        description="gFriends GitHub 仓库 URL",
+        json_schema_extra={"x-secret": "url"},
+    )
 
     @field_validator("profile_sites")
     @classmethod
