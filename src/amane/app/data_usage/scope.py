@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ...config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE
 from ...db.models import Resource
+from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
 from ...media.resource_store import ResourceStore
@@ -35,6 +36,7 @@ _DIR_TYPES: dict[str, DataUsageType] = {
     BACKUP_DIRNAME: DataUsageType.DATABASE_BACKUP,
     TEST_MODE_DIRNAME: DataUsageType.TEST_MODE,
     USER_DIRNAME: DataUsageType.WATERMARKS,
+    ARCHIVE_DIRNAME: DataUsageType.ARCHIVE,
 }
 
 DISPLAY_NAMES: dict[DataUsageType, str] = {
@@ -55,6 +57,7 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.PLUGINS: "plugins",
     DataUsageType.TEST_MODE: TEST_MODE_DIRNAME,
     DataUsageType.WATERMARKS: USER_DIRNAME,
+    DataUsageType.ARCHIVE: ARCHIVE_DIRNAME,
 }
 
 _VIDEO_SUFFIXES = frozenset({".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".flv", ".wmv"})

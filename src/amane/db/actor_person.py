@@ -4,6 +4,7 @@ from ..aggregate.actor import AggregatedActor, merge_actor_rows_fill_empty
 from ..enums import ActorField
 from ..utils.text import normalize_long_text
 from .models import Actor
+from .raw_archive import REASON_MERGE_DISCARDED, archive_snapshot
 
 
 def actor_to_aggregated(actor: Actor) -> AggregatedActor:
@@ -85,6 +86,18 @@ def merge_person_fields_into_target(target: Actor, sources: list[Actor]) -> None
     """
     merged = actor_to_aggregated(target)
     for src in sources:
+        # 目标已有同站而内容不同的来源快照在合并里被丢弃: 先归档.
+        for site, snapshot in (src.raw or {}).items():
+            if site in merged.raw and merged.raw[site] != snapshot:
+                archive_snapshot(
+                    kind="actor",
+                    subject_id=target.id,
+                    subject=target.name,
+                    site=site,
+                    reason=REASON_MERGE_DISCARDED,
+                    payload=snapshot,
+                    extra={"source_id": src.id, "source_name": src.name},
+                )
         merged = merge_actor_rows_fill_empty(merged, actor_to_aggregated(src))
     apply_aggregated_to_actor(target, merged)
     locked = locked_fields_of(target)
