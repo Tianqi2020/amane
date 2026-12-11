@@ -2129,6 +2129,36 @@ export const CancelledRowSchema = {
     description: '回合被显式终止.'
 } as const;
 
+export const CandidateSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        source: {
+            $ref: '#/components/schemas/DetectSource'
+        },
+        running: {
+            type: 'boolean',
+            title: 'Running',
+            description: '就是现在占着服务端口的那个进程',
+            default: false
+        },
+        confirmed: {
+            type: 'boolean',
+            title: 'Confirmed',
+            description: '文件名确实是 ollama; 否则只是占着端口的某个程序, 无法确认是翻译服务, 不会被自动填写',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'source'
+    ],
+    title: 'Candidate'
+} as const;
+
 export const CleanupResultSchema = {
     properties: {
         type: {
@@ -3565,6 +3595,59 @@ export const DesktopResponseSchema = {
         'data_dir'
     ],
     title: 'DesktopResponse'
+} as const;
+
+export const DetectResultSchema = {
+    properties: {
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind',
+            description: '识别出的服务类型 (目前只有 ollama), 认不出为空'
+        },
+        candidates: {
+            items: {
+                $ref: '#/components/schemas/Candidate'
+            },
+            type: 'array',
+            title: 'Candidates',
+            description: '按可信度从高到低'
+        },
+        env: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Env',
+            description: '读到的 OLLAMA_* 环境变量 (只含白名单里的名字)'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '给用户看的中文提示'
+        }
+    },
+    type: 'object',
+    title: 'DetectResult'
+} as const;
+
+export const DetectSourceSchema = {
+    type: 'string',
+    enum: [
+        'listening_process',
+        'path',
+        'install_dir'
+    ],
+    title: 'DetectSource'
 } as const;
 
 export const DisagreementMajoritySchema = {
