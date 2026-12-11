@@ -42,7 +42,7 @@ import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
-import { extractErrorMessage } from "@/lib/api-error";
+import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
 
 /** 请求体保留键: 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址 (后端 `config/secrets.py::CONFIRM_KEY`). */
 const CONFIRM_REBIND_KEY = "_confirm_rebind";
@@ -182,6 +182,15 @@ function SettingsPage() {
       },
     );
   };
+
+  // 保存被拒 (422) 时后端逐字段给的说明; 下一次提交或成功后 mutation 状态重置即消失.
+  const serverErrors = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const item of extractFieldErrors(saveMutation.error)) {
+      if (item.field_path && !(item.field_path in out)) out[item.field_path] = item.message;
+    }
+    return out;
+  }, [saveMutation.error]);
 
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
 
@@ -328,6 +337,7 @@ function SettingsPage() {
                     actionsPlacement="affix"
                     onSave={(patch) => save(key, patch)}
                     saving={saveMutation.isPending}
+                    serverErrors={serverErrors}
                   />
                 </Paper>
               );

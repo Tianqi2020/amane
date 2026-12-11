@@ -1,6 +1,6 @@
 import { Box, Button, Group, SimpleGrid, Stack } from "@mantine/core";
 import { useForm } from "@tanstack/react-form";
-import { useCallback, useId, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { UnsavedChangesBar } from "@/components/common/unsaved-changes-bar";
 import { isRecord } from "@/lib/utils";
@@ -151,6 +151,11 @@ interface SchemaFormProps {
    * - `grid`: consecutive short scalars share a 2-col row on `sm+`.
    */
   fieldLayout?: "stack" | "grid";
+  /**
+   * 服务端校验失败时逐字段的说明 (`field_path` → 消息, 路径与表单字段名一致, 如 `llm.local_service.command`).
+   * 显示在对应字段下; 用户改了那个字段就自动消失. 表单里找不到的字段忽略 (调用方另行提示).
+   */
+  serverErrors?: Record<string, string>;
 }
 
 export function SchemaForm({
@@ -165,6 +170,7 @@ export function SchemaForm({
   submitLabel,
   submitDisabled = false,
   fieldLayout = "stack",
+  serverErrors,
 }: SchemaFormProps) {
   const { t } = useTranslation("common");
   const formId = useId();
@@ -232,6 +238,20 @@ export function SchemaForm({
       }
     },
   });
+
+  // 服务端逐字段错误: 写进字段的 onSubmit 错误位, 用户改动该字段时 TanStack 会自动清掉.
+  // 只写已挂载的字段, 免得出现看不见却让表单一直无效的错误.
+  useEffect(() => {
+    if (!serverErrors) return;
+    for (const [path, message] of Object.entries(serverErrors)) {
+      const name = path as never;
+      if (!form.fieldInfo[name]?.instance) continue;
+      form.setFieldMeta(name, (meta) => ({
+        ...meta,
+        errorMap: { ...meta.errorMap, onSubmit: message },
+      }));
+    }
+  }, [form, serverErrors]);
 
   const handleReset = useCallback(() => {
     form.reset(defaultValues);
