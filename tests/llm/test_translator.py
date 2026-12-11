@@ -365,7 +365,7 @@ async def test_cache_key_components(cache):
 
 @pytest.mark.asyncio
 async def test_legacy_cache_schema_reset(tmp_path):
-    """旧版表不含提示词列: 打开时整表重建, 不因缺列报错."""
+    """旧版表不含提示词列: 打开时旧表改名保留并重建新表, 不因缺列报错."""
     path = tmp_path / "translations.db"
     conn = await aiosqlite.connect(path)
     await conn.execute(
@@ -385,6 +385,17 @@ async def test_legacy_cache_schema_reset(tmp_path):
     await cache.put("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "新译文")
     assert await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "新译文"
     await cache.close()
+
+    # 旧表不删, 改名保留, 旧译文仍在 (换了模型可能复现不出).
+    conn = await aiosqlite.connect(path)
+    async with conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'translations_old_%'"
+    ) as cur:
+        old_tables = [str(row[0]) async for row in cur]
+    assert len(old_tables) == 1
+    async with conn.execute(f'SELECT translation FROM "{old_tables[0]}"') as cur:
+        assert [row[0] async for row in cur] == ["旧译文"]
+    await conn.close()
 
 
 @pytest.mark.asyncio
