@@ -851,14 +851,14 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.commit()
             return sorted(held)
 
-    async def clear_released_snapshots(self, metadata_id: int) -> list[str]:
+    async def clear_released_snapshots(self, metadata_id: int, only: Collection[str] | None = None) -> list[str]:
         """撤销放行: 去掉条目 ``raw`` 里所有 ``released`` 标记 (数据不动, 下次刮削重新核对); 返回被撤销的快照键."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             meta = await session.get(Metadata, metadata_id)
             if meta is None or not meta.raw:
                 return []
-            raw, cleared = clear_released_marks(meta.raw)
+            raw, cleared = clear_released_marks(meta.raw, only)
             if not cleared:
                 return []
             meta.raw = raw

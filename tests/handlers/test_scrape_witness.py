@@ -502,6 +502,27 @@ async def test_released_mark_is_dropped_when_the_site_content_changed(
 
 
 @pytest.mark.asyncio
+async def test_release_invalidated_by_a_different_film_reopens_the_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """放行后站点换成了另一部片 (比对维度冲突): 放行失效, 「是网上那部」的选择不再成立, 待审转回待确认."""
+    from amane.db.models import IdentityResolution
+
+    media_id, review_id, data = await _held_with_review(repo, resource_store, tmp_path)
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    await repo.resolve_identity(review_id, IdentityResolution.ONLINE)
+    await repo.release_held_snapshots(meta.id, reason="放行", include_excluded=True)
+    other_film = {site: with_extras(yonaka(), site) for site in data}
+
+    again = await _handler(repo, resource_store, other_film).handle(_by_number())
+
+    assert again.result is not None and again.result.released_invalid
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+
+
+@pytest.mark.asyncio
 async def test_released_mark_of_the_main_entry_is_not_carried_to_a_variant_entry(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:

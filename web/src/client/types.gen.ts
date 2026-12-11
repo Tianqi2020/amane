@@ -9745,6 +9745,12 @@ export type ScrapeResult = {
         [key: string]: string;
     };
     /**
+     * Released Invalid
+     */
+    released_invalid?: {
+        [key: string]: Array<string>;
+    };
+    /**
      * Held Sources
      */
     held_sources?: Array<ExcludedSource>;

@@ -67,6 +67,7 @@ from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     RULE_REASON_PREFIX,
+    IdentityResolution,
     IdentityVerdict,
     Metadata,
     NfoReviewChoice,
@@ -783,6 +784,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 site_finding=site_finding,
                 unverified_sites=unverified_sites,
             )
+            if result.released_invalid:
+                # 用户放行过的站后来换成了另一部片 (比对维度冲突): 放行失效, 「是网上那部」的选择不再成立, 转回待确认.
+                await self._reopen_invalid_release(bound.id, result.released_invalid)
 
         # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
         before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
@@ -883,6 +887,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 held_sources=[ExcludedSource.model_validate(item) for item in result.held_sources],
                 demoted_sources=[ExcludedSource.model_validate(item) for item in result.demoted_sources],
                 duration_relations=dict(result.duration_relations),
+                released_invalid={site: list(dims) for site, dims in result.released_invalid.items()},
                 witness=WitnessOutcome.model_validate({**result.witness, "filled": result.witness_filled})
                 if result.witness is not None
                 else None,
@@ -952,6 +957,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         _note_rewritten_in_review(outcome, item)
         result.field_sources.update(result.metadata.field_sources)
         return remaining
+
+    async def _reopen_invalid_release(self, media_file_id: int, invalid: Mapping[str, list[str]]) -> None:
+        review = await self._repo.get_identity_review_by_media(media_file_id)
+        if review is None or review.id is None or review.resolution is not IdentityResolution.ONLINE:
+            return
+        await self._repo.reopen_identity(review.id)
+        current().warning("identity release invalidated, review reopened", review_id=review.id, sites=dict(invalid))
 
     async def _record_lineage(
         self, meta: Metadata, result: AggregateResult, bound: MediaFile | None, payload: ScrapePayload

@@ -203,12 +203,16 @@ def release_identity_marks(
     return out
 
 
-def clear_released_marks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """撤销放行: 去掉 ``released`` 标记 (快照数据不动, 下次刮削重新核对); 返回新的 ``raw`` 与被撤销的快照键."""
+def clear_released_marks(
+    raw: Mapping[str, Any], only: Collection[str] | None = None
+) -> tuple[dict[str, Any], list[str]]:
+    """撤销放行: 去掉 ``released`` 标记 (快照数据不动, 下次刮削重新核对); 返回新的 ``raw`` 与被撤销的快照键.
+
+    ``only`` 给出时只撤销这些快照键 (用户的这一次点击放行的站), 别的原因留下的 ``released`` 不动."""
     out: dict[str, Any] = {}
     cleared: list[str] = []
     for key, snap in raw.items():
-        if is_identity_released(snap):
+        if is_identity_released(snap) and (only is None or key in only):
             out[key] = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
             cleared.append(key)
         else:

@@ -6,7 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import IdentityResolution, IdentityReview, IdentityReviewKind, IdentityReviewStatus
-from ...db.repos import IdentityReviewRow
+from ...db.repos import IdentityAlreadyResolved, IdentityReviewRow
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload
 from ..deps import RepoDep
@@ -87,9 +87,16 @@ async def resolve_identity_review(
     if media is None or media.id is None or metadata is None:
         raise HTTPException(status_code=404, detail="影片或文件不存在")
     if req.action is IdentityAction.UNDO:
-        if review.status is not IdentityReviewStatus.RESOLVED or review.resolution is not IdentityResolution.ONLINE:
-            raise HTTPException(status_code=409, detail="该项没有选过「是网上那部」, 无可撤销")
-        cleared = await repo.clear_released_snapshots(review.metadata_id)
+        undoable = (IdentityResolution.ONLINE, IdentityResolution.NFO)
+        if review.status is not IdentityReviewStatus.RESOLVED or review.resolution not in undoable:
+            raise HTTPException(status_code=409, detail="该项没有选过「是网上那部」或「是旧 NFO 那部」, 无可撤销")
+        # 按点击前记下的状态撤销: 只去掉这一次点击放行的站 (别的原因留下的放行不动); 「是旧 NFO 那部」没有放行记录, 只转回待确认.
+        released_by_click = (review.prev_state or {}).get("released_sites")
+        cleared = (
+            await repo.clear_released_snapshots(review.metadata_id, only=released_by_click)
+            if review.resolution is IdentityResolution.ONLINE and released_by_click is not None
+            else []
+        )
         reopened = await repo.reopen_identity(review_id)
         if reopened is None:
             raise HTTPException(status_code=404, detail="待确认项不存在")
@@ -107,15 +114,27 @@ async def resolve_identity_review(
         IdentityAction.NFO: IdentityResolution.NFO,
         IdentityAction.ONLINE: IdentityResolution.ONLINE,
     }[req.action]
-    resolved = await repo.resolve_identity(review_id, resolution)
-    if resolved is None:
-        raise HTTPException(status_code=404, detail="待确认项不存在")
+    # 先放行再记已处理 (同一次点击放行了哪些站记进 prev_state, 撤销只撤这些); 记已处理在写锁内核对仍是待确认, 并发点击后到的返回 409.
+    released: list[str] = []
     if req.action is IdentityAction.ONLINE:
-        # 用户确认视频就是网上那部: 扣着不用的、被文件证据排除的站都改记 released (带内容指纹), 之后刮削当支持方.
+        # 用户确认视频就是网上那部: 扣着不用的、被文件证据排除的站都改记 released (记比对维度), 之后刮削当支持方.
         released = await repo.release_held_snapshots(
             review.metadata_id, reason="用户在身份待审上选了「是网上那部」", include_excluded=True
         )
         logger.info("sources released by user", review_id=review_id, sites=released)
+    try:
+        resolved = await repo.resolve_identity(
+            review_id,
+            resolution,
+            only_pending=True,
+            prev_state={"status": str(review.status), "resolution": None, "released_sites": released},
+        )
+    except IdentityAlreadyResolved as exc:
+        if released:
+            await repo.clear_released_snapshots(review.metadata_id, only=released)
+        raise HTTPException(status_code=409, detail="该项已处理") from exc
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
 
     task_ids: list[int] = []
     library = await repo.get_library(media.library_id)

@@ -53,9 +53,24 @@ async def test_runtime_majority_recorded_value_unchanged() -> None:
     item = result.field_disagreements[0]
     assert item["chosen_site"] == "dmm"
     assert item["chosen"] == 138
-    assert item["majority"] == {"value": 135, "sites": ["r18dev", "mgstage", "javlibrary", "javbus", "official"]}
+    assert item["majority"] == {
+        "value": 135,
+        "sites": ["mgstage", "javlibrary", "javbus", "official"],
+    }  # r18dev 与 dmm 数据同源, 不算独立来源
     assert item["values"]["dmm"] == 138
     assert item["values"]["javbus"] == 135
+
+
+@pytest.mark.asyncio
+async def test_same_group_sites_do_not_count_as_a_majority() -> None:
+    """多数按独立站点组计票: 与取值站同组的站 (dmm 与 r18dev 同源) 不参与, 剩一个独立站不够 MIN_MAJORITY_SITES."""
+    data = stars710()
+    data["r18dev"] = _site(runtime=135)
+    data["mgstage"] = _site(runtime=135)
+    result = await _run(
+        {k: v for k, v in data.items() if k in ("dmm", "r18dev", "mgstage")}, ["dmm", "r18dev", "mgstage"]
+    )
+    assert result.field_disagreements == []
 
 
 @pytest.mark.asyncio

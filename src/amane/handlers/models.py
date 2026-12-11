@@ -307,6 +307,8 @@ class ScrapeResult(BaseModel):
     """同作品、不同商品的站 (片长与文件差很远、其余维度对得上或比不出): 没有排除, 商品字段 (片长 / 日期 / 图片 / 预告 / 评分 / 外部 ID /
     链接 / 厂牌) 不取它, 除非别的站都没有值; 没有时不出现在载荷里."""
     duration_relations: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    released_invalid: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """放行记录失效的站 -> 冲突的维度 (站点换成了另一部片); 对应的「是网上那部」待审已转回待确认."""
     """每个站的片长与文件时长的关系 (match / near / far / none); 文件时长未知时不出现在载荷里."""
     held_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """用户文件的证据定不下时与它判为不同片的站: 快照留着但不给任何字段供值, 记了身份待审 (``witness_conflict``); 没有时不出现在载荷里."""

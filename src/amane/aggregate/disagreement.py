@@ -29,6 +29,8 @@ COMPARED_FIELDS: tuple[MetadataField, ...] = (
     MetadataField.ACTORS,
 )
 
+from .actor_merge import site_group  # noqa: E402
+
 
 def _site_value(field: MetadataField, meta: MediaMetadata) -> Value | None:
     match field:
@@ -117,7 +119,8 @@ def find_field_disagreements(
         agree = _AGREE[field]
         clusters: list[list[str]] = []
         for site, value in values.items():
-            if site == chosen_site or agree(chosen, value):
+            # 与取值站同组 (数据同源, 如 dmm 与 r18dev) 的站不算独立来源, 不参与「多数」.
+            if site == chosen_site or site_group(site) == site_group(chosen_site) or agree(chosen, value):
                 continue
             for cluster in clusters:
                 if agree(values[cluster[0]], value):
@@ -125,7 +128,7 @@ def find_field_disagreements(
                     break
             else:
                 clusters.append([site])
-        big = [c for c in clusters if len(c) >= MIN_MAJORITY_SITES]
+        big = [c for c in clusters if len({site_group(x) for x in c}) >= MIN_MAJORITY_SITES]  # 按独立站点组计票
         if not big:
             continue
         majority = max(big, key=len)
