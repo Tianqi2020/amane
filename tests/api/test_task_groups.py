@@ -138,7 +138,8 @@ class TestEntryPoints:
         group = await _group_of(repo, body["task_ids"][0])
         assert group.kind is TaskGroupKind.RETRY
 
-    async def test_resume_restart_builds_a_group(self, repo: Repository) -> None:
+    async def test_resume_restart_builds_a_group(self, repo: Repository, stop_worker: None) -> None:
+        # 不停 worker 时, 重新提交的 scrape 会被后台 worker 抢先领走 (Windows CI 偶发 0 == 1)
         scrape = await repo.create_task(TaskType.SCRAPE, {"number": "RES-001"})
         scope = await snapshot_unfinished(repo)
         outcome = await restart_unfinished(repo, scope)

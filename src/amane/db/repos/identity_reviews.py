@@ -52,7 +52,7 @@ def _stays_confirmed(
     """人工确认过的待审是否继续算已确认: 同一条目, 大模型这次没有明确判「不是」, 且差别都在确认时的快照里."""
     return (
         review.status is IdentityReviewStatus.RESOLVED
-        and review.resolution is IdentityResolution.CONFIRMED
+        and review.resolution in (IdentityResolution.CONFIRMED, IdentityResolution.NFO, IdentityResolution.ONLINE)
         and review.metadata_id == metadata_id
         and verdict is not IdentityVerdict.NO
         and _difference_keys(differences) <= _difference_keys(review.differences)
@@ -194,6 +194,21 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 return None
             review.status = IdentityReviewStatus.RESOLVED
             review.resolution = resolution
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def reopen_identity(self, review_id: int) -> IdentityReview | None:
+        """已处理的待审转回待确认 (撤销用户的选择); 不存在返回 None."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(IdentityReview, review_id)
+            if review is None:
+                return None
+            review.status = IdentityReviewStatus.PENDING
+            review.resolution = None
             review.updated_at = _utcnow()
             session.add(review)
             await session.commit()

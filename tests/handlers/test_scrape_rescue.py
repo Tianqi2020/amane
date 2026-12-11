@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.aggregate.stale import current_sources
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import CostarStatus
@@ -131,7 +132,9 @@ async def test_different_film_is_reported_not_stored(repo: Repository, resource_
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None
     assert meta.plot is None
-    assert "wayback_dmm" not in meta.raw
+    # 快照不再删除: 保留并打 _identity 标记 (current_sources 跳过它).
+    assert meta.raw["wayback_dmm"]["_identity"]["state"] == "excluded"
+    assert "wayback_dmm" not in current_sources(meta.raw)
 
 
 @pytest.mark.asyncio
