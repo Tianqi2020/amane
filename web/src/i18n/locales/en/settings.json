@@ -2018,6 +2018,18 @@
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
+  "rebindConfirm": {
+    "title": "Confirm address change",
+    "body": "After changing the address(es) below, saved site cookies, site tokens and proxy passwords are sent to the new address (solver or proxy). Confirm it is a service you control.",
+    "confirm": "Confirm and save",
+    "cancel": "Cancel"
+  },
+  "secretField": {
+    "set": "Set (leave empty to keep)",
+    "unset": "Not set",
+    "rebind": "Address changed: enter the key again, otherwise saving is rejected",
+    "clear": "Clear"
+  },
   "siteCookie": {
     "title": "Import cookies",
     "import": "Import cookies",

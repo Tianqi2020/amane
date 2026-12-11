@@ -1165,7 +1165,8 @@ export const ActorScrapingConfigSchema = {
             type: 'string',
             title: 'Gfriends Repo',
             description: 'gFriends GitHub 仓库 URL',
-            default: 'https://github.com/gfriends/gfriends'
+            default: 'https://github.com/gfriends/gfriends',
+            'x-secret': 'url'
         }
     },
     additionalProperties: false,
@@ -1456,12 +1457,15 @@ export const AgentConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Api Key'
+            title: 'Api Key',
+            'x-secret': true,
+            'x-secret-bound-to': 'base_url'
         },
         base_url: {
             type: 'string',
             title: 'Base Url',
-            default: 'https://api.openai.com/v1'
+            default: 'https://api.openai.com/v1',
+            'x-secret': 'url'
         },
         model: {
             type: 'string',
@@ -2008,7 +2012,9 @@ export const BrowserConfigSchema = {
             type: 'string',
             pattern: '^https?://.+',
             title: 'Solver Url',
-            default: 'http://127.0.0.1:8191'
+            default: 'http://127.0.0.1:8191',
+            'x-rebind-confirm': true,
+            'x-secret': 'url'
         },
         solver_concurrency: {
             type: 'integer',
@@ -2025,7 +2031,8 @@ export const BrowserConfigSchema = {
         solver_reuse_proxy: {
             type: 'string',
             title: 'Solver Reuse Proxy',
-            default: ''
+            default: '',
+            'x-secret': 'url'
         }
     },
     additionalProperties: false,
@@ -3668,16 +3675,19 @@ export const DiscardConfigSchema = {
             type: 'string',
             title: 'Password',
             description: 'rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包.',
-            default: ''
+            default: '',
+            'x-secret': true
         },
         previous_passwords: {
             items: {
-                type: 'string'
+                type: 'string',
+                'x-secret': true
             },
             type: 'array',
             title: 'Previous Passwords',
             description: '改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护',
-            'x-hidden': true
+            'x-hidden': true,
+            'x-server-managed': true
         },
         recovery_percent: {
             type: 'integer',
@@ -4525,6 +4535,17 @@ export const ExcludedSourceSchema = {
                 }
             ],
             title: 'Reason'
+        },
+        basis: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Basis'
         }
     },
     type: 'object',
@@ -8195,7 +8216,10 @@ export const HotSettingsSchema = {
 export const IdentityActionSchema = {
     type: 'string',
     enum: [
-        'same'
+        'same',
+        'nfo',
+        'online',
+        'undo'
     ],
     title: 'IdentityAction'
 } as const;
@@ -8271,6 +8295,8 @@ export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
         'confirmed',
+        'nfo',
+        'online',
         'recheck_passed'
     ],
     title: 'IdentityResolution'
@@ -8946,7 +8972,9 @@ export const LLMConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Api Key'
+            title: 'Api Key',
+            'x-secret': true,
+            'x-secret-bound-to': 'base_url'
         },
         api_type: {
             $ref: '#/components/schemas/ApiType',
@@ -8955,7 +8983,8 @@ export const LLMConfigSchema = {
         base_url: {
             type: 'string',
             title: 'Base Url',
-            default: 'https://api.openai.com/v1'
+            default: 'https://api.openai.com/v1',
+            'x-secret': 'url'
         },
         model: {
             type: 'string',
@@ -10713,14 +10742,16 @@ export const LocalServiceConfigSchema = {
                 type: 'string'
             },
             type: 'array',
-            title: 'Args'
+            title: 'Args',
+            'x-secret': 'args'
         },
         env: {
             additionalProperties: {
                 type: 'string'
             },
             type: 'object',
-            title: 'Env'
+            title: 'Env',
+            'x-secret': 'env'
         },
         log_file: {
             type: 'string',
@@ -11493,7 +11524,8 @@ export const MediaServerConfigSchema = {
                 }
             ],
             title: 'Url',
-            description: '服务器地址, 含协议、端口与可选子路径'
+            description: '服务器地址, 含协议、端口与可选子路径',
+            'x-secret': 'url'
         },
         api_key: {
             anyOf: [
@@ -11505,7 +11537,9 @@ export const MediaServerConfigSchema = {
                 }
             ],
             title: 'Api Key',
-            description: '管理员 API Key'
+            description: '管理员 API Key',
+            'x-secret': true,
+            'x-secret-bound-to': 'url'
         },
         verify_tls: {
             type: 'boolean',
@@ -13380,7 +13414,10 @@ export const NetworkConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Proxy'
+            title: 'Proxy',
+            'x-rebind-confirm': true,
+            'x-secret': 'url',
+            'x-secret-bound-to': '/network.browser.solver_url'
         },
         timeout: {
             type: 'number',
@@ -13567,7 +13604,9 @@ export const NfoImportConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Api Key'
+            title: 'Api Key',
+            'x-secret': true,
+            'x-secret-bound-to': 'base_url'
         },
         api_type: {
             $ref: '#/components/schemas/ApiType',
@@ -13576,7 +13615,8 @@ export const NfoImportConfigSchema = {
         base_url: {
             type: 'string',
             title: 'Base Url',
-            default: 'https://api.anthropic.com'
+            default: 'https://api.anthropic.com',
+            'x-secret': 'url'
         },
         model: {
             type: 'string',
@@ -15172,7 +15212,8 @@ export const PluginConfigSchema = {
         config: {
             additionalProperties: true,
             type: 'object',
-            title: 'Config'
+            title: 'Config',
+            'x-secret': 'by-key'
         }
     },
     additionalProperties: false,
@@ -15711,15 +15752,20 @@ export const R18ConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Dsn'
+            title: 'Dsn',
+            'x-secret': 'dsn'
         },
         db_name: {
             type: 'string',
+            maxLength: 63,
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
             title: 'Db Name',
             default: 'r18dev'
         },
         read_user: {
             type: 'string',
+            maxLength: 63,
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
             title: 'Read User',
             default: 'r18dev_readonly',
             'x-apply': 'next_import'
@@ -15728,7 +15774,9 @@ export const R18ConfigSchema = {
             type: 'string',
             title: 'Read Password',
             default: 'r18dev_readonly',
-            'x-apply': 'next_import'
+            'x-apply': 'next_import',
+            'x-secret': true,
+            'x-secret-bound-to': 'dsn'
         },
         read_timeout: {
             type: 'integer',
@@ -15747,7 +15795,8 @@ export const R18ConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Download Url'
+            title: 'Download Url',
+            'x-secret': 'url'
         },
         psql_path: {
             type: 'string',
@@ -17463,6 +17512,23 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Disputed Sources'
+        },
+        held_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Held Sources'
+        },
+        witness: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/WitnessOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         field_disagreements: {
             items: {
@@ -19570,7 +19636,8 @@ export const SiteConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Base Url'
+            title: 'Base Url',
+            'x-secret': 'url'
         },
         use_proxy: {
             type: 'boolean',
@@ -19588,7 +19655,10 @@ export const SiteConfigSchema = {
                 }
             ],
             title: 'Proxy',
-            description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理'
+            description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理',
+            'x-rebind-confirm': true,
+            'x-secret': 'url',
+            'x-secret-bound-to': '/network.browser.solver_url'
         },
         use_browser: {
             $ref: '#/components/schemas/BrowserMode',
@@ -19610,11 +19680,17 @@ export const SiteConfigSchema = {
         },
         cookie: {
             additionalProperties: {
-                type: 'string'
+                type: 'string',
+                'x-secret': true
             },
             type: 'object',
             title: 'Cookie',
-            default: {}
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.browser.solver_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
+            ]
         },
         cookie_expires: {
             additionalProperties: {
@@ -19634,6 +19710,12 @@ export const SiteConfigSchema = {
                 }
             ],
             title: 'Api Token',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
+            ],
             'x-visible-keys': [
                 'theporndb'
             ]
@@ -23586,6 +23668,65 @@ export const WatermarkKindSchema = {
     ],
     title: 'WatermarkKind',
     description: '整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.'
+} as const;
+
+export const WitnessOutcomeSchema = {
+    properties: {
+        decision: {
+            type: 'string',
+            enum: [
+                'none',
+                'discredited',
+                'user',
+                'file',
+                'vote',
+                'held'
+            ],
+            title: 'Decision'
+        },
+        strength: {
+            type: 'string',
+            enum: [
+                'user',
+                'file',
+                'nfo'
+            ],
+            title: 'Strength'
+        },
+        supporting: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Supporting'
+        },
+        opposing: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Opposing'
+        },
+        note: {
+            type: 'string',
+            title: 'Note',
+            default: ''
+        },
+        filled: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Filled'
+        }
+    },
+    type: 'object',
+    required: [
+        'decision',
+        'strength'
+    ],
+    title: 'WitnessOutcome',
+    description: '用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``).'
 } as const;
 
 export const WorkerConfigSchema = {

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.config import HotSettings
+from amane.config.secrets import redact_secrets
 from tests.api.conftest import hot_for_tests
 
 if TYPE_CHECKING:
@@ -17,7 +18,7 @@ class TestConfigHttp:
     async def test_get_patch_schema(self, client: AsyncClient):
         resp = await client.get("config")
         assert resp.status_code == 200
-        assert HotSettings.model_validate(resp.json()) == hot_for_tests()
+        assert resp.json() == redact_secrets(HotSettings, hot_for_tests().model_dump(mode="json"))
         data = resp.json()
         assert isinstance(data["scraping"]["download_resources"], list)
         assert isinstance(data["worker"]["concurrency"], int)
@@ -30,7 +31,7 @@ class TestConfigHttp:
 
         empty = await client.patch("config", json={})
         assert empty.status_code == 200
-        assert HotSettings.model_validate(empty.json()) == hot_for_tests()
+        assert empty.json() == redact_secrets(HotSettings, hot_for_tests().model_dump(mode="json"))
         assert (await client.patch("config", json={"worker": {"concurrency": 999}})).status_code == 422
 
         patched = await client.patch(
