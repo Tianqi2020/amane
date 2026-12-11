@@ -12,6 +12,12 @@
 不能当作这部片现在的证据 (审核比对、完整性、分类 / 标签统计、评分人数、系列文件夹审核)、也不应让用户当现值去选.
 唯一的例外是缓存复用: 重刮复用库里快照时, 带 ``_stale`` 的快照照常可用 (理由: 它是最后一次真正取到的数据, 总好过没有; 复用后
 任务结果把它记为缓存命中, 库里的标记不被冲掉, 见 ``handlers/scrape.py``).
+
+站级身份核对排除 (``excluded_sources``) 的站不再删快照, 而是保留并打 ``_identity`` 标记 (``identity_mark``): 快照记的是
+「另一部片」的数据, 留着是为了事后能追溯 (谁排的、依据哪几维、当时的原值), 但它不是这部片的证据. ``current_sources`` 跳过它,
+缓存模式遇到它一律重新请求 (``retry_decision`` 返回 ``refetch``): 站点可能这次就给对了 (带上文件时长挑到实体版等).
+与数据三层第 0 期 (覆盖 / 删除前先归档, PR 124) 的关系: 本机制只是不再删除, 第 0 期合入后「覆盖旧快照前先归档」对它照常生效,
+不需要为排除站另开分支.
 """
 
 from __future__ import annotations
@@ -24,6 +30,9 @@ from typing import Any
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
 STALE_MARK = "_stale"
+IDENTITY_MARK = "_identity"
+"""站级身份核对留下的标记 ``{state: excluded | held, at, conflicts_with, dimensions, ...}``: 快照属于另一部片 (excluded) 或
+身份尚未判定、不供值 (held). 不是 ``MediaMetadata`` 字段, 反序列化时被忽略; 站点下次取到时整份快照被新的取代, 标记随之消失."""
 
 REASON_SKIPPED_BY_PREFIX = "skipped_by_prefix"
 REASON_NOT_IN_ROUTE = "not_in_route"
@@ -67,9 +76,11 @@ DEFAULT_COOLDOWN = _HOUR
 
 
 def retry_decision(snapshot: object, now: datetime | None = None) -> str:
-    """缓存模式下怎样对待库里的快照: ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
+    """缓存模式下怎样对待库里的快照: ``refetch`` 也适用于带 ``_identity`` 的快照 (另一部片 / 身份未定); ``reuse`` (没标记, 当缓存) / ``cooling`` (失败类且在冷却期内: 复用旧快照、不请求) /
     ``retry`` (先重新请求一次, 请求不到才退回旧快照: 失败类冷却已过, 或没查 / 路由外这类非失败原因 — 站点现在回到路由里了) /
     ``refetch`` (同号分不清 / 线索对不上: 不当缓存, 重新请求, 失败也不退回)."""
+    if is_identity_marked(snapshot):
+        return "refetch"
     reason = stale_reason(snapshot)
     if reason is None:
         return "reuse"
@@ -107,9 +118,19 @@ def is_stale(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and STALE_MARK in snapshot
 
 
+def is_identity_marked(snapshot: object) -> bool:
+    """快照带 ``_identity`` 标记 (被站级身份核对排除, 或身份未定而不供值)."""
+    return isinstance(snapshot, Mapping) and IDENTITY_MARK in snapshot
+
+
+def identity_mark(state: str, at: str, details: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``_identity`` 标记的内容; ``state`` 是 ``excluded`` / ``held``, ``details`` 一般是 ``SiteExclusion.to_dict()`` 的摘要."""
+    return {"state": state, "at": at, **(dict(details) if details else {})}
+
+
 def current_sources(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """``raw`` 去掉带 ``_stale`` 的快照: 读库证据一律用它."""
-    return {key: snap for key, snap in (raw or {}).items() if not is_stale(snap)}
+    """``raw`` 去掉带 ``_stale`` 与 ``_identity`` 的快照: 读库证据一律用它."""
+    return {key: snap for key, snap in (raw or {}).items() if not is_stale(snap) and not is_identity_marked(snap)}
 
 
 def stale_marks(

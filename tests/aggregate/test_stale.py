@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from amane.aggregate.stale import STALE_MARK, StalePlan, current_sources, merge_raw_keep_stale, stale_marks, stale_sites
+from amane.aggregate.stale import (
+    IDENTITY_MARK,
+    STALE_MARK,
+    StalePlan,
+    current_sources,
+    identity_mark,
+    merge_raw_keep_stale,
+    retry_decision,
+    stale_marks,
+    stale_sites,
+)
 
 
 def test_marks_reason_priority() -> None:
@@ -75,3 +85,24 @@ def test_persistent_failure_reasons_cool_down_a_day() -> None:
         tried = (now - timedelta(hours=25)).isoformat()
         snap = {"title": "x", STALE_MARK: {"at": tried, "tried_at": tried, "reason": reason}}
         assert retry_decision(snap, now) == "retry", reason
+
+
+def test_identity_marked_snapshot_is_not_current_and_is_always_refetched() -> None:
+    marked = {"title": "另一部片", IDENTITY_MARK: identity_mark("excluded", "t", {"conflicts_with": ["dmm"]})}
+    assert current_sources({"javbus": marked, "dmm": {"title": "ok"}}) == {"dmm": {"title": "ok"}}
+    assert retry_decision(marked) == "refetch"
+    # 同时带 _stale 也一样: 另一部片的快照永不当缓存复用.
+    assert (
+        retry_decision({**marked, STALE_MARK: {"at": "t", "reason": "timeout", "tried_at": "2999-01-01T00:00:00"}})
+        == "refetch"
+    )
+    assert retry_decision({"title": "ok"}) == "reuse"
+
+
+def test_merge_keeps_identity_mark_of_snapshot_not_refetched() -> None:
+    marked = {"title": "x", IDENTITY_MARK: {"state": "excluded", "at": "t"}}
+    merged = merge_raw_keep_stale({"javbus": marked}, {}, StalePlan(at="t2"))
+    assert merged["javbus"][IDENTITY_MARK] == {"state": "excluded", "at": "t"}
+    # 本次重新取到: 整份被新快照取代, 标记随之消失.
+    fresh = merge_raw_keep_stale({"javbus": marked}, {"javbus": {"title": "new"}}, StalePlan(at="t2"))
+    assert fresh == {"javbus": {"title": "new"}}

@@ -36,7 +36,15 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
-from ..aggregate.stale import REASON_AMBIGUOUS, REASON_NFO_NOT_FOUND, StalePlan, stale_marks, stale_sites
+from ..aggregate.stale import (
+    IDENTITY_MARK,
+    REASON_AMBIGUOUS,
+    REASON_NFO_NOT_FOUND,
+    StalePlan,
+    identity_mark,
+    stale_marks,
+    stale_sites,
+)
 from ..aggregate.unmask import (
     SWAP_FIELDS,
     FieldUnmask,
@@ -473,7 +481,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy = imported
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
-        if not result.raw:
+        if not result.raw and not result.identity_raw:
             current().warning("no data found from any source", failed_sites=result.failed_sites)
             # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
             await self._repo.mark_raw_stale(
@@ -665,13 +673,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             external_ids=result.metadata.external_ids,
             source_urls=result.metadata.source_urls,
             field_sources=result.field_sources,
-            raw=result.raw,
+            # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
+            raw={**result.raw, **result.identity_raw},
             # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
-            # 失败的站在旧快照里记「最近失败」. 只有身份核对排除的站才删 (下一行).
+            # 失败的站在旧快照里记「最近失败」. 不删任何快照.
             merge_raw=True,
             stale=stale_plan,
-            # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
-            drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             release_locks=released_locks,
         )
@@ -1266,7 +1273,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         找不到或解析失败时返回原因, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
         大模型判定「视频不是聚合出的这部片」且把握够高, 而 ``result.raw`` 里至少 ``CONSISTENT_MIN_SITES`` 个站点仍与 NFO 一致时
         (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合
-        (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次; 被丢的站记入 ``excluded_sources`` (落库时清掉其快照); 只重做一次.
+        (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次; 被丢的站记入 ``excluded_sources`` (落库时快照保留并打 ``_identity`` 标记); 只重做一次.
         重做后在字段审核理由与仍存的身份待审理由里写明改用与丢弃的站点, 身份待审另标 ``DifferenceReason.NARROWED``.
         """
         rec = current()
@@ -1312,7 +1319,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
                 narrowed = await narrow(consistent, result.raw)
                 if narrowed.raw:
-                    # 被丢的站记入排除名单 (落库时清掉它们的快照, 与站级排除一致: 错片快照不进库).
+                    # 被丢的站记入排除名单 (落库时快照保留并打 ``_identity`` 标记, 与站级排除一致).
                     dropped: dict[str, dict[str, Any]] = {
                         site: {
                             "site": site,
@@ -1329,6 +1336,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     merged: dict[str, dict[str, Any]] = {}
                     for item in [*result.excluded_sources, *narrowed.excluded_sources, *dropped.values()]:
                         merged.setdefault(item["site"], item)
+                    # 被丢站的快照留在库里 (打 ``_identity`` 标记), 不再随窄化清掉.
+                    stamp = datetime.now(UTC).isoformat()
+                    for key, snap in list(result.raw.items()):
+                        if base_site(key) in others and not isinstance(snap.get(IDENTITY_MARK), dict):
+                            result.identity_raw[key] = {
+                                **snap,
+                                IDENTITY_MARK: identity_mark(
+                                    "excluded",
+                                    stamp,
+                                    {"site": base_site(key), "conflicts_with": sorted(consistent), "dimensions": []},
+                                ),
+                            }
+                    result.identity_raw.update(narrowed.identity_raw)
                     result.raw = dict(narrowed.raw)
                     result.metadata, result.field_sources = narrowed.metadata, narrowed.field_sources
                     result.excluded_sources = list(merged.values())

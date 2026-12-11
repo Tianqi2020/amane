@@ -62,6 +62,11 @@ class TestExcludedSources:
         assert meta.release == "2022-01-04"
         # 被排除站的快照不进 raw, 下游按 raw 现算的路径不会把错片带回来.
         assert set(result.raw) == {DMM, R18, OFF}
+        # 快照不丢: 带 _identity 标记放进 identity_raw (由调用方随 raw 落库).
+        assert set(result.identity_raw) == {BUS, LIB}
+        assert result.identity_raw[BUS]["_identity"]["state"] == "excluded"
+        assert result.identity_raw[BUS]["_identity"]["conflicts_with"] == [DMM, R18, OFF]
+        assert result.identity_raw[BUS]["title"] == data[BUS].title
         assert {item["site"] for item in result.excluded_sources} == {BUS, LIB}
         bus = next(item for item in result.excluded_sources if item["site"] == BUS)
         assert bus["conflicts_with"] == [DMM, R18, OFF]
