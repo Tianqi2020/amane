@@ -2787,12 +2787,12 @@ export type FacetDedupActionResponse = {
     restored?: number;
 };
 
-export type FacetDedupAutoKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag';
+export type FacetDedupAutoKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag' | 'director';
 
 /**
  * FacetDedupConfig
  *
- * 分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设.
+ * 分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设.
  */
 export type FacetDedupConfig = {
     /**
@@ -2827,7 +2827,7 @@ export type FacetDedupConfig = {
     llm_auto_merge_kinds?: Array<FacetDedupAutoKind>;
 };
 
-export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag';
+export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag' | 'director';
 
 /**
  * FacetDedupMergeRequest

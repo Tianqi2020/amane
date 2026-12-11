@@ -34,6 +34,7 @@ _KIND_LABEL: dict[FacetKind, str] = {
     FacetKind.PUBLISHER: "发行商",
     FacetKind.SERIES: "系列",
     FacetKind.TAG: "影片类型标签",
+    FacetKind.DIRECTOR: "导演",
 }
 
 SYSTEM_PROMPT = """你在整理日本成人影片库里的{label}名单. 名单里有些名字其实是同一个{label}的不同写法
