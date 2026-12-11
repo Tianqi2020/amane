@@ -15753,7 +15753,8 @@
           "publisher",
           "series",
           "actor",
-          "tag"
+          "tag",
+          "director"
         ]
       },
       "FacetDedupConfig": {
@@ -15796,7 +15797,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "FacetDedupConfig",
-        "description": "分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."
+        "description": "分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."
       },
       "FacetDedupKind": {
         "type": "string",
@@ -15805,7 +15806,8 @@
           "publisher",
           "series",
           "actor",
-          "tag"
+          "tag",
+          "director"
         ]
       },
       "FacetDedupMergeRequest": {
