@@ -61,8 +61,16 @@ DOWNLOAD_EXTENSIONS = frozenset(
         ".opdownload",
         ".xltd",
         ".partial",
+        ".download",
+        ".!sync",
+        ".jc!",
+        ".dctmp",
     }
 )
+
+# 压缩包 (含分卷) 里可能装着别的影片, 看不到里面是什么: 作品目录里出现一律按共用处理.
+ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z"})
+_ARCHIVE_VOLUME = re.compile(r"\.(?:\d{3}|r\d{2}|z\d{2})$", re.IGNORECASE)
 
 # 判定「目录里还有别的影片」的体积兜底: 不属于本片、又不小于该值的文件一律按别的影片算, 不看扩展名.
 # 取库的最小视频大小与它之间较小的一个, 但不低于 ``FOREIGN_FILE_SIZE_FLOOR_MIN`` (海报、字幕、NFO 不会触线).
@@ -74,6 +82,12 @@ def foreign_file_size_floor(min_file_size: int) -> int:
     """别的影片的体积下限; ``min_file_size`` 是库的最小视频大小 (0 表示未设置)."""
     candidate = min(min_file_size, FOREIGN_FILE_SIZE_CAP) if min_file_size > 0 else FOREIGN_FILE_SIZE_CAP
     return max(candidate, FOREIGN_FILE_SIZE_FLOOR_MIN)
+
+
+def is_archive(path: Path) -> bool:
+    """文件名是压缩包或其分卷 (``.rar`` ``.zip`` ``.7z``, ``.001`` ``.r00`` ``.z01`` 这类序号扩展名)."""
+    suffix = path.suffix.lower()
+    return suffix in ARCHIVE_EXTENSIONS or _ARCHIVE_VOLUME.search(path.name) is not None
 
 
 def is_download_in_progress(path: Path) -> bool:

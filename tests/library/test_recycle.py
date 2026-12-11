@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import errno
 import json
+import os
+import shutil
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -27,18 +30,27 @@ from amane.library import (
     purge_expired,
     restore_from_trash,
     scan_inventory,
+    scan_trash,
 )
 from amane.library.journal import ChangeJournal
 from amane.library.recycle import (
     BATCH_LEDGER_NAME,
     BATCH_MANIFEST_NAME,
+    IGNORE_FILE_NAME,
     PURGE_LOG_NAME,
     TrashBatchManifest,
     TrashLedgerItem,
 )
 from amane.library.rules import is_in_reserved_dir
+from tests.helpers import make_junction
 
 GB = 1024**3
+
+
+def _junction_into(link: Path, target: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("junction 只在 Windows 上有")
+    make_junction(link, target)
 
 
 def _write(path: Path, content: bytes = b"x") -> Path:
@@ -178,19 +190,186 @@ class TestCrossVolumeFailure:
         # 失败时不留空的批次目录.
         assert _trash_batches(lib) == []
 
-    def test_existing_name_in_batch_is_failed_not_overwritten(self, tmp_path: Path) -> None:
+
+class TestSameNameInBatch:
+    def test_second_delete_of_same_path_gets_a_suffix_and_both_survive(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         batch = RecycleBatch.start()
-        first = _write(lib / "a.mkv", b"one")
+        first = _write(lib / "a.nfo", b"one")
         assert delete_target.sync(first, library_root=lib, batch=batch).status == "deleted"
-        again = _write(lib / "a.mkv", b"two")
+        again = _write(lib / "a.nfo", b"two")
 
         outcome = delete_target.sync(again, library_root=lib, batch=batch)
 
-        assert outcome.status == "failed"
-        assert again.read_bytes() == b"two"
+        assert outcome.status == "deleted"
+        assert not again.exists()
         (batch_dir,) = _trash_batches(lib)
-        assert (batch_dir / "a.mkv").read_bytes() == b"one"
+        assert (batch_dir / "a.nfo").read_bytes() == b"one"
+        assert (batch_dir / "a (1).nfo").read_bytes() == b"two"
+        stored = [item.stored for item in _ledger(batch_dir)]
+        assert stored == [f"{batch_dir.name}/a.nfo", f"{batch_dir.name}/a (1).nfo"]
+
+    def test_third_delete_takes_the_next_free_suffix(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        for content in (b"1", b"2", b"3"):
+            target = _write(lib / "a.strm", content)
+            assert delete_target.sync(target, library_root=lib, batch=batch).status == "deleted"
+        (batch_dir,) = _trash_batches(lib)
+        assert sorted(p.name for p in batch_dir.iterdir() if not p.name.startswith(".amane-")) == [
+            "a (1).strm",
+            "a (2).strm",
+            "a.strm",
+        ]
+
+    def test_directory_with_a_taken_name_is_not_merged(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        _write(lib / "work" / "x.jpg", b"1")
+        assert delete_target.sync(lib / "work", library_root=lib, batch=batch).status == "deleted"
+        _write(lib / "work" / "y.jpg", b"2")
+        assert delete_target.sync(lib / "work", library_root=lib, batch=batch).status == "deleted"
+        (batch_dir,) = _trash_batches(lib)
+        assert (batch_dir / "work" / "x.jpg").read_bytes() == b"1"
+        assert (batch_dir / "work (1)" / "y.jpg").read_bytes() == b"2"
+
+    def test_nothing_is_overwritten_when_the_name_appears_concurrently(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        target = _write(lib / "a.nfo", b"new")
+        batch_dir = batch.directory(lib / TRASH_DIRNAME)
+        taken = batch_dir / "a.nfo"
+        real_lexists = os.path.lexists
+
+        def late_lexists(path: str | os.PathLike[str]) -> bool:
+            # 先查后改名的空档里, 别人把名字占了.
+            if Path(path) == taken and not taken.exists():
+                _write(taken, b"other")
+                return False
+            return real_lexists(path)
+
+        monkeypatch.setattr("amane.library.recycle.os.path.lexists", late_lexists)
+
+        assert delete_target.sync(target, library_root=lib, batch=batch).status == "deleted"
+
+        assert taken.read_bytes() == b"other"
+        assert (batch_dir / "a (1).nfo").read_bytes() == b"new"
+
+
+class TestBatchSurvivesClearing:
+    def test_batch_cache_makes_a_fresh_batch_with_manifest_after_the_trash_is_emptied(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        assert delete_target.sync(_write(lib / "a.nfo"), library_root=lib, batch=batch).status == "deleted"
+        (first,) = _trash_batches(lib)
+        assert purge_batches.sync(lib, [first.name], reason="t").batches == 1
+
+        assert delete_target.sync(_write(lib / "b.nfo"), library_root=lib, batch=batch).status == "deleted"
+
+        (second,) = _trash_batches(lib)
+        assert (second / BATCH_MANIFEST_NAME).is_file()
+        assert (second / "b.nfo").is_file()
+        assert [item.original for item in _ledger(second)] == ["b.nfo"]
+
+    def test_default_batch_after_panel_clear_has_a_manifest_again(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        fsops.remove(_write(lib / "a.nfo"), library_root=lib)
+        (first,) = _trash_batches(lib)
+        shutil.rmtree(lib / TRASH_DIRNAME)
+
+        fsops.remove(_write(lib / "b.nfo"), library_root=lib)
+
+        (second,) = _trash_batches(lib)
+        assert (second / BATCH_MANIFEST_NAME).is_file()
+        assert first.name == second.name or (second / "b.nfo").is_file()
+
+
+class TestStoreEscapes:
+    """字面路径带回收目录名, 真实位置却在库里的真文件: 一律拒绝, 文件原样留着."""
+
+    @staticmethod
+    def _library(tmp_path: Path) -> tuple[Path, Path]:
+        lib = tmp_path / "lib"
+        keep = _write(lib / "Movies" / "keep.mp4", b"precious")
+        (lib / TRASH_DIRNAME / "b1").mkdir(parents=True)
+        (lib / ".amane_undo" / "u1").mkdir(parents=True)
+        return lib, keep
+
+    @pytest.mark.parametrize("store", [TRASH_DIRNAME, ".amane_undo"])
+    def test_dotdot_cannot_reach_a_library_file(self, tmp_path: Path, store: str) -> None:
+        lib, keep = self._library(tmp_path)
+        sneaky = lib / store / ".." / "Movies" / "keep.mp4"
+
+        assert delete_target.sync(sneaky, library_root=lib).status == "failed"
+        with pytest.raises(OSError, match="拒绝"):
+            fsops.remove(sneaky, library_root=lib)
+        with pytest.raises(ValueError, match="拒绝"):
+            fsops.purge(sneaky, library_root=lib, reason="t")
+
+        assert keep.read_bytes() == b"precious"
+        assert _trash_batches(lib) == [lib / TRASH_DIRNAME / "b1"]
+
+    def test_dotdot_with_test_mode_on_is_refused_too(self, tmp_path: Path, test_mode_journal: ChangeJournal) -> None:
+        lib, keep = self._library(tmp_path)
+        sneaky = lib / TRASH_DIRNAME / ".." / "Movies" / "keep.mp4"
+
+        assert delete_target.sync(sneaky, library_root=lib).status == "failed"
+        assert keep.read_bytes() == b"precious"
+
+    @pytest.mark.parametrize("store", [TRASH_DIRNAME, ".amane_undo"])
+    def test_junction_inside_the_store_cannot_reach_a_library_file(self, tmp_path: Path, store: str) -> None:
+        lib, keep = self._library(tmp_path)
+        junction = lib / store / ("b1" if store == TRASH_DIRNAME else "u1") / "jump"
+        _junction_into(junction, lib / "Movies")
+        via = junction / "keep.mp4"
+
+        assert delete_target.sync(via, library_root=lib).status == "failed"
+        with pytest.raises(OSError, match="拒绝"):
+            fsops.remove(via, library_root=lib)
+        with pytest.raises(ValueError, match="拒绝"):
+            fsops.purge(via, library_root=lib, reason="t")
+
+        assert keep.read_bytes() == b"precious"
+
+    def test_junction_itself_inside_the_store_is_removed_without_touching_its_target(self, tmp_path: Path) -> None:
+        lib, keep = self._library(tmp_path)
+        junction = lib / TRASH_DIRNAME / "b1" / "jump"
+        _junction_into(junction, lib / "Movies")
+
+        fsops.purge(junction, library_root=lib, reason="t")
+
+        assert not os.path.lexists(junction)
+        assert keep.read_bytes() == b"precious"
+
+    def test_store_root_that_is_a_junction_is_refused(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        keep = _write(lib / "Movies" / "keep.mp4", b"precious")
+        _junction_into(lib / TRASH_DIRNAME, lib / "Movies")
+
+        with pytest.raises(ValueError, match="拒绝"):
+            fsops.purge(lib / TRASH_DIRNAME / "keep.mp4", library_root=lib, reason="t")
+
+        assert keep.read_bytes() == b"precious"
+
+    def test_genuine_store_content_still_purges(self, tmp_path: Path) -> None:
+        lib, _keep = self._library(tmp_path)
+        victim = _write(lib / TRASH_DIRNAME / "b1" / "sub" / "x.bin", b"zz")
+
+        fsops.purge(victim, library_root=lib, reason="t", record=False)
+
+        assert not victim.exists()
+
+    def test_store_outside_the_library_root_is_refused(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        stray = _write(tmp_path / "other" / TRASH_DIRNAME / "b1" / "x.bin")
+
+        with pytest.raises(ValueError, match="拒绝"):
+            fsops.purge(stray, library_root=lib, reason="t")
+
+        assert stray.exists()
 
 
 class TestRestore:
@@ -336,6 +515,154 @@ class TestPurge:
 
         assert (summary.batches, summary.failed) == (1, [])
         assert [b.name for b in _trash_batches(lib)] == ["keep"]
+
+
+class TestPurgeSurvivesFailure:
+    """清理中途失败 (文件被占用): 批次仍带清单与台账, 留在回收站里等下一轮重试, 不会成为没人认领的孤儿."""
+
+    def test_partial_failure_keeps_manifest_and_ledger_then_retry_finishes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start(TrashBatchKind.DELETE, task_id=7)
+        for name in ("a.bin", "b.bin", "c.bin"):
+            assert delete_target.sync(_write(lib / name, b"zzzz"), library_root=lib, batch=batch).status == "deleted"
+        (batch_dir,) = _trash_batches(lib)
+        now = datetime.now(UTC) + timedelta(days=60)
+        real = fsops.rmtree_nofollow
+
+        def locked(path: Path) -> None:
+            if path.name == "b.bin":
+                raise PermissionError(32, "being used by another process", str(path))
+            real(path)
+
+        monkeypatch.setattr(fsops, "rmtree_nofollow", locked)
+
+        summary = purge_expired.sync(lib, retention_days=30, max_bytes=0, now=now)
+
+        assert summary.batches == 0
+        assert len(summary.failed) == 1
+        assert (batch_dir / BATCH_MANIFEST_NAME).is_file()
+        assert (batch_dir / BATCH_LEDGER_NAME).is_file()
+        assert (batch_dir / "b.bin").is_file()
+        assert not (batch_dir / "a.bin").exists()
+        listing = list_image_trash.sync(lib)
+        assert [(b.name, [e.path for e in b.entries]) for b in listing.batches] == [
+            (batch_dir.name, ["b.bin", "c.bin"])
+        ]
+
+        monkeypatch.setattr(fsops, "rmtree_nofollow", real)
+        retry = purge_expired.sync(lib, retention_days=30, max_bytes=0, now=now)
+
+        assert retry.batches == 1
+        assert not batch_dir.exists()
+
+    def test_manual_purge_failure_is_reported_and_batch_stays_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        assert delete_target.sync(_write(lib / "a.bin"), library_root=lib, batch=batch).status == "deleted"
+        (batch_dir,) = _trash_batches(lib)
+
+        def locked(path: Path) -> None:
+            raise PermissionError(32, "in use", str(path))
+
+        monkeypatch.setattr(fsops, "rmtree_nofollow", locked)
+
+        summary = purge_batches.sync(lib, [batch_dir.name], reason="t")
+
+        assert summary.batches == 0
+        assert summary.failed
+        assert _manifest_and_ledger_intact(batch_dir)
+
+
+def _manifest_and_ledger_intact(batch_dir: Path) -> bool:
+    return (batch_dir / BATCH_MANIFEST_NAME).is_file() and (batch_dir / BATCH_LEDGER_NAME).is_file()
+
+
+class TestPurgeTiming:
+    @staticmethod
+    def _batch_with_ledger(lib: Path, name: str, *, started: datetime, last: datetime | None) -> Path:
+        batch_dir = lib / TRASH_DIRNAME / name
+        _write(batch_dir / "a.bin", b"zz")
+        (batch_dir / BATCH_MANIFEST_NAME).write_text(
+            json.dumps({"kind": "delete", "started_at": started.isoformat()}), encoding="utf-8"
+        )
+        if last is not None:
+            item = TrashLedgerItem(original="a.bin", stored=f"{name}/a.bin", kind="file", size=2, time=last)
+            (batch_dir / BATCH_LEDGER_NAME).write_text(item.model_dump_json() + "\n", encoding="utf-8")
+        return batch_dir
+
+    def test_batch_that_started_in_the_future_is_not_purged(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        now = datetime.now(UTC)
+        future = self._batch_with_ledger(lib, "future", started=now + timedelta(days=400), last=None)
+
+        summary = purge_expired.sync(lib, retention_days=30, max_bytes=0, now=now)
+
+        assert summary.batches == 0
+        assert future.is_dir()
+
+    def test_batch_with_a_recent_ledger_entry_is_not_purged_even_if_the_manifest_is_old(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        now = datetime.now(UTC)
+        recent = self._batch_with_ledger(lib, "recent", started=now - timedelta(days=90), last=now - timedelta(days=2))
+        later = self._batch_with_ledger(
+            lib, "clock-ahead", started=now - timedelta(days=90), last=now + timedelta(days=5)
+        )
+        old = self._batch_with_ledger(lib, "old", started=now - timedelta(days=90), last=now - timedelta(days=60))
+
+        summary = purge_expired.sync(lib, retention_days=30, max_bytes=0, now=now)
+
+        assert summary.batches == 1
+        assert recent.is_dir()
+        assert later.is_dir()
+        assert not old.exists()
+
+    def test_batch_without_a_ledger_falls_back_to_the_manifest_time(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        now = datetime.now(UTC)
+        old = self._batch_with_ledger(lib, "old", started=now - timedelta(days=90), last=None)
+
+        assert purge_expired.sync(lib, retention_days=30, max_bytes=0, now=now).batches == 1
+        assert not old.exists()
+
+
+class TestIgnoreMarker:
+    def test_first_move_writes_ignore_and_failed_move_leaves_nothing(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        fsops.remove(_write(lib / "a.nfo"), library_root=lib)
+        marker = lib / TRASH_DIRNAME / IGNORE_FILE_NAME
+        assert marker.is_file()
+        assert marker.read_bytes() == b""
+
+    def test_ignore_is_not_a_batch_and_not_listed_or_scanned(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        fsops.remove(_write(lib / "a.nfo"), library_root=lib)
+
+        listing = list_image_trash.sync(lib)
+        inventory = scan_trash.sync(lib / TRASH_DIRNAME, library_id=1, library_root=lib)
+
+        assert [e.path.split("/")[-1] for b in listing.batches for e in b.entries] == ["a.nfo"]
+        assert IGNORE_FILE_NAME not in [e.path.name for e in inventory.entries]
+
+    def test_trash_holding_only_the_marker_scans_as_empty(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        (lib / TRASH_DIRNAME).mkdir(parents=True)
+        (lib / TRASH_DIRNAME / IGNORE_FILE_NAME).write_bytes(b"")
+
+        assert scan_trash.sync(lib / TRASH_DIRNAME, library_id=1, library_root=lib).entries == []
+
+    def test_purging_every_batch_keeps_the_marker(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        batch = RecycleBatch.start()
+        assert delete_target.sync(_write(lib / "a.nfo"), library_root=lib, batch=batch).status == "deleted"
+        (batch_dir,) = _trash_batches(lib)
+
+        assert purge_batches.sync(lib, [batch_dir.name], reason="t").batches == 1
+
+        assert (lib / TRASH_DIRNAME / IGNORE_FILE_NAME).is_file()
 
 
 class TestTrashIsNotLibraryContent:

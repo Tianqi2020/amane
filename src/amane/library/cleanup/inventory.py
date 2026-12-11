@@ -23,6 +23,7 @@ import structlog
 from ...parsing.file_info import SubtitleIndex
 from ...utils.path import is_name_surrogate, path_key
 from ...utils.threads import in_thread
+from ..recycle import IGNORE_FILE_NAME
 from ..rules import RESERVED_DIRNAMES, WORK_FILENAMES, media_file_size
 from ..scan import LibraryFileKind, LibraryHit, LibraryScan, UnwantedKind
 from .orphan import (
@@ -928,7 +929,7 @@ def scan_trash(
     不做规则判定: 其下每个文件都是条目, 空目录同样是条目. 回收目录自身从不作为条目.
     """
     state = _ScanState(entries=[], dirs={}, limit=limit)
-    _walk_explicit(trash_dir, state=state)
+    _walk_explicit(trash_dir, state=state, skip=frozenset({IGNORE_FILE_NAME}))
     inventory = CleanupInventory(
         inventory_id=new_inventory_id(),
         library_id=library_id,
@@ -957,14 +958,14 @@ def scan_trash(
     return inventory
 
 
-def _walk_explicit(directory: Path, *, state: _ScanState) -> _DirResult | None:
+def _walk_explicit(directory: Path, *, state: _ScanState, skip: frozenset[str] = frozenset()) -> _DirResult | None:
     """登记回收目录下的全部内容; 读不到该目录时返回 None.
 
-    与规则来源同一条规则: 触顶只丢条目与覆盖信息, 遍历照常走完.
+    与规则来源同一条规则: 触顶只丢条目与覆盖信息, 遍历照常走完. ``skip`` 里的名字 (回收目录根的 ``.ignore``) 不算内容.
     """
     try:
         with os.scandir(directory) as scanned:
-            children = list(scanned)
+            children = [child for child in scanned if child.name not in skip]
     except OSError as exc:
         state.skipped_dirs += 1
         logger.warning("trash scan directory unreadable", path=str(directory), error=str(exc))

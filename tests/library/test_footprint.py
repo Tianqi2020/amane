@@ -13,6 +13,7 @@ import pytest
 
 from amane.library import FootprintNotice, FootprintNoticeKind, InventoryEntryKind, InventoryReason, build_footprint
 from amane.library.cleanup import footprint as footprint_module
+from amane.library.cleanup.tree_check import SnapshotUnreadable
 from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
@@ -947,7 +948,21 @@ class TestForeignContentGuard:
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
         "name",
-        ["X-001.mp4.part", "X-001.mkv.!qB", "x.!ut", "y.crdownload", "z.tmp", "w.mp4.aria2", "v.bc!", "u.td", "U.PART"],
+        [
+            "X-001.mp4.part",
+            "X-001.mkv.!qB",
+            "x.!ut",
+            "y.crdownload",
+            "z.tmp",
+            "w.mp4.aria2",
+            "v.bc!",
+            "u.td",
+            "U.PART",
+            "t.mp4.download",
+            "s.!sync",
+            "r.mp4.jc!",
+            "q.dctmp",
+        ],
     )
     @pytest.mark.parametrize("nested", [False, True])
     async def test_download_in_progress_makes_directory_shared(
@@ -970,6 +985,48 @@ class TestForeignContentGuard:
         # 不提供整目录删除, 只收本片文件与产物.
         assert sorted(e.path.name for e in outcome.inventory.entries) == ["NSFS-039.mp4", "NSFS-039.nfo"]
         assert (where / name).exists()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "name", ["bundle.rar", "bundle.ZIP", "bundle.7z", "bundle.7z.001", "bundle.r00", "bundle.z01"]
+    )
+    @pytest.mark.parametrize("nested", [False, True])
+    async def test_archive_makes_directory_shared_whatever_its_size(
+        self, repo: Repository, tmp_path: Path, name: str, nested: bool
+    ) -> None:
+        lib, metas, item, video_dir = await self._seed(repo, tmp_path)
+        where = video_dir / "extras" if nested else video_dir
+        where.mkdir(exist_ok=True)
+        (where / name).write_bytes(b"tiny")
+
+        outcome = self._expand(lib, metas, item)
+
+        (notice,) = outcome.notices
+        assert notice.kind is FootprintNoticeKind.WORK_DIR_SHARED
+        assert notice.detail is not None
+        assert name in notice.detail
+        assert "压缩包" in notice.detail
+        assert (where / name).exists()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_unreadable_directory_snapshot_refuses_instead_of_skipping_the_check(
+        self, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib, metas, item, _video_dir = await self._seed(repo, tmp_path)
+        real_entry = footprint_module._entry
+
+        def entry(disk: Path):
+            if disk.name == "cover.jpg":
+                raise SnapshotUnreadable("目录读不到: x")
+            return real_entry(disk)
+
+        monkeypatch.setattr(footprint_module, "_entry", entry)
+
+        outcome = self._expand(lib, metas, item)
+
+        refused = [n for n in outcome.notices if n.detail is not None and "读不到" in n.detail]
+        assert [n.kind for n in refused] == [FootprintNoticeKind.WORK_DIR_SHARED]
+        assert "cover.jpg" not in [e.path.name for e in outcome.inventory.entries]
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(

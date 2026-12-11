@@ -25,7 +25,7 @@ from ..utils.path import existing_disk_path, path_is_under, resolved_path
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import RecycleBatch, in_store, tree_size
+from .recycle import RecycleBatch, in_store, store_refusal, tree_size
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
@@ -130,6 +130,11 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
         if resolved_refusal is not None:
             logger.warning("delete refused", path=str(disk_path), reason=resolved_refusal)
             return DeleteOutcome(status="failed", error=resolved_refusal)
+
+    store_problem = store_refusal(disk_path, library_root)
+    if store_problem is not None:
+        logger.warning("delete refused", path=str(disk_path), reason=store_problem)
+        return DeleteOutcome(status="failed", error=store_problem)
 
     files: list[DeletedFile] = []
     trashed = 0
