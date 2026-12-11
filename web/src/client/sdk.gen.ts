@@ -800,7 +800,7 @@ export const listIdentityReviews = <ThrowOnError extends boolean = false>(option
 /**
  * Resolve Identity Review
  *
- * 处理一条身份待审; 三个动作各管各的 (放行整理都一样: 库开了自动整理时补排整理).
+ * 处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).
  *
  * - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
  * - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.

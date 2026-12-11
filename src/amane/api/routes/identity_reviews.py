@@ -114,7 +114,7 @@ async def _after_click(
 async def resolve_identity_review(
     review_id: int, req: IdentityResolveRequest, repo: RepoDep
 ) -> IdentityResolveResponse:
-    """处理一条身份待审; 三个动作各管各的 (放行整理都一样: 库开了自动整理时补排整理).
+    """处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).
 
     - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
     - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.
@@ -195,7 +195,7 @@ async def resolve_identity_review(
         task_ids = await enqueue_organize_for_files(
             repo, await repo.duration_group_files(media.id), group_id=review.group_id
         )  # 放行后的整理回到拦下它的那一组
-    elif library is not None and library.auto_organize:
+    elif req.action is IdentityAction.SAME and library is not None and library.auto_organize:
         for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
             group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
@@ -206,4 +206,5 @@ async def resolve_identity_review(
     return IdentityResolveResponse(
         review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path),
         organize_task_ids=task_ids,
+        organize_ready=req.action in (IdentityAction.NFO, IdentityAction.ONLINE),
     )

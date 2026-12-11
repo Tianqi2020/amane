@@ -316,6 +316,7 @@ async def aggregate(
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
             clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
+            stale_fallback_keys=sorted(state.stale_fallback),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -392,6 +393,7 @@ async def aggregate(
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
+        stale_fallback_keys=sorted(state.stale_fallback),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -1560,6 +1562,7 @@ def _assemble_url_fields(
 
     ``cache_keys`` 限定参与拼接的节点, 段间注入只取第一段节点; 省略时取全部已抓结果.
     """
+    collected: dict[str, tuple[list[str], dict[str, str], list[tuple[str, str]]]] = {}
     for field, dst in URL_FIELD_MAP.items():
         urls: list[str] = []
         sources: dict[str, str] = {}
@@ -1582,7 +1585,12 @@ def _assemble_url_fields(
                 elif item not in sources:
                     urls.append(item)
                     sources[item] = node.cache_key
-        if not urls:  # 降级 (同作品、不同商品) 的站的封面 / 预告只在别的站都没有时才用
+        collected[dst] = (urls, sources, late)
+    for dst, (urls, sources, late) in collected.items():
+        # 降级 (同作品、不同商品) 的站的封面 / 预告只在别的站都没有时才用; 海报还要看封面: 别的站有封面就留空海报,
+        # 物化时从封面裁切, 不拿另一个商品的海报兜底 (没有可用的封面时才轮到降级站的海报).
+        covered = dst == "poster_urls" and bool(collected["thumb_urls"][0])
+        if not urls and not covered:
             for item, key in late:
                 if item not in sources:
                     urls.append(item)
@@ -1611,6 +1619,9 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     result = state.result
     result.release_physical = physical[0] if physical else None
     result.release_digital = digital[0] if digital else None
+    # 两个日期各自的来源 (``field_sources`` 只记 ``release`` 一个): 第二层逐项用.
+    result.item_sources["release_physical"] = {physical[0]: physical[1]} if physical else {}
+    result.item_sources["release_digital"] = {digital[0]: digital[1]} if digital else {}
     chosen = physical or digital
     if chosen is not None:
         result.release = chosen[0]
