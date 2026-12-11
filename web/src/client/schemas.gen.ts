@@ -4760,7 +4760,8 @@ export const FacetDedupAutoKindSchema = {
         'publisher',
         'series',
         'actor',
-        'tag'
+        'tag',
+        'director'
     ]
 } as const;
 
@@ -4804,7 +4805,7 @@ export const FacetDedupConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'FacetDedupConfig',
-    description: '分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设.'
+    description: '分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设.'
 } as const;
 
 export const FacetDedupKindSchema = {
@@ -4814,7 +4815,8 @@ export const FacetDedupKindSchema = {
         'publisher',
         'series',
         'actor',
-        'tag'
+        'tag',
+        'director'
     ]
 } as const;
 
