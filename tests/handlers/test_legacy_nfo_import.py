@@ -144,7 +144,7 @@ def _handler(
         repo=repo,
         factory=Factory(crawler),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_on_scrape)),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_on_scrape, order_fields=[])),
         adjudicator=adjudicator,
     )
 
@@ -602,7 +602,7 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
         repo=repo,
         factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler(), "javbus": SameFilmCrawler()}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -634,7 +634,7 @@ async def test_identity_no_with_single_consistent_site_still_holds(
         repo=repo,
         factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler()}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -660,7 +660,7 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
         repo=repo,
         factory=MultiFactory({}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -715,6 +715,65 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
 
 
 @pytest.mark.asyncio
+async def test_narrow_clears_rescue_adoption_from_the_task_result(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """窄化重聚合不跑第三段: 被丢掉的兜底字段不能继续显示为「已采用」."""
+    from amane.aggregate.models import AggregateResult
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=IdentityFake(SameFilm.NO),
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    bundle = MediaMetadata.model_validate(
+        {"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300}
+    ).model_dump()
+    same = MediaMetadata.model_validate(
+        {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100}
+    ).model_dump()
+    result = AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300
+        ),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"dmm": bundle, "javdb": same, "javbus": same},
+        log="",
+        rescue_sources=["wayback_dmm"],
+        rescue_accepted=["wayback_dmm"],
+        rescue_fields={"plot": ["wayback_dmm"]},
+        rescue_report=[{"site": "wayback_dmm", "key": "wayback_dmm", "status": "accepted", "fields": ["plot"]}],
+        rescue_notes=[{"kind": "single_source", "field": "plot", "sites": ["wayback_dmm"], "values": {}}],
+    )
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="日本語タイトル", actors=[FilmActor(name="演员甲")], runtime=100
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={k: v for k, v in raw.items() if k in sites},
+            log="",
+        )
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+    assert not isinstance(summary, str)
+    assert result.rescue_accepted == [] and result.rescue_fields == {} and result.rescue_notes == []
+    assert [(e["status"], e["fields"], e["reason"]) for e in result.rescue_report] == [("unused", [], "narrowed")]
+
+
+@pytest.mark.asyncio
 async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
@@ -727,7 +786,7 @@ async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
         repo=repo,
         factory=MultiFactory({}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -784,7 +843,7 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
         repo=repo,
         factory=MultiFactory({}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=Failing(),
     )
     nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
@@ -807,3 +866,58 @@ def test_imported_directors_drop_placeholders_like_the_aggregate_path() -> None:
     set_field(meta, MetadataField.DIRECTORS, ["監督 不明", "----", "moodyz", "X", "前田文豪"])
 
     assert meta.directors == ["X", "前田文豪"]
+
+
+@pytest.mark.asyncio
+async def test_rescrape_reuses_kept_ruling_and_readjudicate_asks_again(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    import json
+    import sqlite3
+
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    from amane.llm.adjudicator import LLMAdjudicator
+    from amane.llm.rulings import CallSignature, RulingStore
+
+    calls: list[int] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(1)
+        body = {"rulings": [{"field": "title", "choice": "nfo", "confidence": 0.9, "reason": "译文"}]}
+        return ModelResponse(parts=[TextPart(json.dumps(body, ensure_ascii=False))])
+
+    db = tmp_path / "llm_rulings.db"
+    store = RulingStore(db)
+    adjudicator = LLMAdjudicator(FunctionModel(respond), rate_limit=1000)
+    adjudicator.keep_rulings(store, CallSignature(model="test/m"))
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(OnlineCrawler()),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _media(repo, tmp_path)
+    try:
+        assert (await handler.handle(_payload(media_id))).success
+        # 同样的输入再刮: 复用留存的答复, 不再问模型.
+        assert (await handler.handle(_payload(media_id))).success
+        assert len(calls) == 1
+        # 强制重新裁决: 照常问, 新答复追加, 旧的保留并标为被取代.
+        forced = _payload(media_id).model_copy(update={"readjudicate": True})
+        assert (await handler.handle(forced)).success
+        assert len(calls) == 2
+    finally:
+        await store.close()
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute("SELECT id, media_file_id, metadata_id, superseded_by FROM rulings ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    assert [(r[1], r[2]) for r in rows] == [(media_id, meta.id), (media_id, meta.id)]
+    assert rows[0][3] == rows[1][0] and rows[1][3] is None

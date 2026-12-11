@@ -265,12 +265,12 @@ async def test_actor_scrape_tries_lookup_aliases(repo: Repository, hot: HotSetti
     actor_id = await _actor_id(repo, "Canonical")
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    await repo.save_actor(actor, aliases=["旧名"])
+    await repo.save_actor(actor, aliases=["古名"])
 
     crawler = _FakeActorCrawler(
         {
             "Canonical": None,
-            "旧名": ActorMetadata(name="旧名", birthplace="Tokyo"),
+            "古名": ActorMetadata(name="古名", birthplace="Tokyo"),
         }
     )
     factory = _FakeFactory({"minnano": crawler, "gfriends": _FakeActorCrawler({})})
@@ -278,12 +278,12 @@ async def test_actor_scrape_tries_lookup_aliases(repo: Repository, hot: HotSetti
 
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
     assert result.success
-    assert crawler.calls == ["Canonical", "旧名"]
+    assert crawler.calls == ["Canonical", "古名"]
     saved = await repo.get_actor(actor_id)
     assert saved is not None
     assert saved.birthplace == "Tokyo"
     assert saved.name == "Canonical"
-    assert await repo.get_actor_aliases(actor_id) == ["旧名"]
+    assert await repo.get_actor_aliases(actor_id) == ["古名"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -378,7 +378,9 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     assert saved.image_urls == ["https://img.example/new.jpg"]
     assert saved.raw["minnano"]["birthday"] == "2001-01-01"
     assert saved.raw["minnano"]["overview"] == "fresh"
-    assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept"}
+    # 本次没查的站: 旧快照原样保留, 只多一个「旧数据」标记.
+    assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept", "_stale": saved.raw["wikipedia"]["_stale"]}
+    assert saved.raw["wikipedia"]["_stale"]["reason"] == "not_fetched"
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -403,7 +405,10 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     assert saved is not None
     assert saved.overview == "库内简介"
     assert saved.image_urls == ["https://img.example/old.jpg"]
-    assert saved.raw == {"minnano": {"name": "Missed", "overview": "旧快照"}}
+    # 旧快照原样保留, 只多一个「最近失败」标记 (数据三层: 外部原始数据不因这次没取到而丢).
+    snap = dict(saved.raw["minnano"])
+    assert snap.pop("_stale")["at"]
+    assert snap == {"name": "Missed", "overview": "旧快照"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -490,8 +495,86 @@ async def test_actor_scrape_learned_male_keeps_gated_sites_unqueried(repo: Repos
     assert saved.birthday is None
     assert saved.image_urls == []
     # 未参与站点的快照原样保留, 但其中的字段不进本次结果.
-    assert saved.raw["minnano"] == {"name": "Unk", "birthday": "1990-01-01"}
-    assert saved.raw["gfriends"] == {"name": "Unk", "image_urls": ["https://x/y.jpg"]}
+    minnano_raw = {k: v for k, v in saved.raw["minnano"].items() if k != "_stale"}
+    assert minnano_raw == {"name": "Unk", "birthday": "1990-01-01"}
+    gfriends_raw = {k: v for k, v in saved.raw["gfriends"].items() if k != "_stale"}
+    assert gfriends_raw == {"name": "Unk", "image_urls": ["https://x/y.jpg"]}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_unknown_gender_still_queries_female_sites(repo: Repository, hot: HotSettings) -> None:
+    """性别未知且第一段也没学到性别 (台账 Q109): 女优站照常查, 查不到也不算错."""
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.MINNANO]
+    hot.actor_scraping.image_sites = [SiteName.GFRIENDS]
+    actor_id = await _actor_id(repo, "NoGender", gender=ActorGender.UNKNOWN)
+
+    avbase = _FakeActorCrawler({"NoGender": ActorMetadata(name="NoGender", note="ニューハーフ")})
+    minnano = _FakeActorCrawler({"NoGender": ActorMetadata(name="NoGender", birthday="1985-04-03")})
+    gfriends = _FakeActorCrawler({})
+    factory = _FakeFactory({"avbase": avbase, "minnano": minnano, "gfriends": gfriends})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert result.success
+    assert minnano.calls == ["NoGender"]
+    assert gfriends.calls == ["NoGender"]
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    # 没有作品番号可核对身份: 结果不自动写入, 只在 raw 留快照并标记待审.
+    assert saved.birthday is None
+    assert saved.gender == ActorGender.UNKNOWN
+    assert saved.raw["minnano"]["identity_unchecked"] is True
+    assert saved.raw["minnano"]["birthday"] == "1985-04-03"
+    assert saved.raw["avbase"]["note"] == "ニューハーフ"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_blind_release_with_matching_films_backfills_female(
+    repo: Repository, hot: HotSettings
+) -> None:
+    """性别没学到而放行的女优站, 页面作品与库里影片核对通过: 回填女性, 依据 (来源站) 记在 field_sources."""
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.SOUGOUWIKI]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "NoGenderB", gender=ActorGender.UNKNOWN)
+    avbase = _FakeActorCrawler({"NoGenderB": ActorMetadata(name="NoGenderB")})
+    sougou = _FakeActorCrawler(
+        {"NoGenderB": ActorMetadata(name="NoGenderB", film_numbers=["AS-NOGENDERB"], current_name="NoGenderB")}
+    )
+    factory = _FakeFactory({"avbase": avbase, "sougouwiki": sougou})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+
+    assert result.success
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.gender == ActorGender.FEMALE
+    assert saved.field_sources["gender"] == "sougouwiki"
+    assert saved.raw["sougouwiki"]["film_numbers"] == ["AS-NOGENDERB"]
+    assert saved.raw["sougouwiki"]["identity_unchecked"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_blind_release_marks_summary(repo: Repository, hot: HotSettings, tmp_path: Path) -> None:
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.MINNANO]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "NoGenderC", gender=ActorGender.UNKNOWN)
+    factory = _FakeFactory(
+        {
+            "avbase": _FakeActorCrawler({}),
+            "minnano": _FakeActorCrawler({"NoGenderC": ActorMetadata(name="NoGenderC", height=150)}),
+        }
+    )
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    task = Task(id=91, type=TaskType.ACTOR_SCRAPE, status=TaskStatus.RUNNING, payload={"actor_id": actor_id})
+    rec = Recorder.begin(tmp_path, task, hot)
+    try:
+        await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+        assert rec.summary.identity_unchecked_sites == ["minnano"]
+    finally:
+        rec.close()
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None and saved.height is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -677,25 +760,25 @@ async def test_actor_scrape_second_phase_reuses_raw_snapshot(repo: Repository, h
     [
         (
             "查找名未命中 (not_found) 继续下一个名",
-            "旧名2",
+            "古名2",
             FailureReason.NOT_FOUND,
-            ["Canon", "旧名1", "旧名2"],
+            ["Canon", "古名1", "古名2"],
             170,
             SiteOutcomeKind.OK,
             None,
         ),
         (
             "站点无元数据 (no_usable_metadata) 同样继续下一个名",
-            "旧名2",
+            "古名2",
             FailureReason.NO_USABLE_METADATA,
-            ["Canon", "旧名1", "旧名2"],
+            ["Canon", "古名1", "古名2"],
             170,
             SiteOutcomeKind.OK,
             None,
         ),
         (
             "站点级故障 (ip_banned) 立即中止本站, 不逐名重试",
-            "旧名2",
+            "古名2",
             FailureReason.IP_BANNED,
             ["Canon"],
             None,
@@ -706,7 +789,7 @@ async def test_actor_scrape_second_phase_reuses_raw_snapshot(repo: Repository, h
             "全部查找名都未命中时上报最后一个失败",
             "__never__",
             FailureReason.NOT_FOUND,
-            ["Canon", "旧名1", "旧名2"],
+            ["Canon", "古名1", "古名2"],
             None,
             SiteOutcomeKind.FAILED,
             FailureReason.NOT_FOUND,
@@ -731,7 +814,7 @@ async def test_actor_scrape_lookup_name_retry_policy(
     actor_id = await _actor_id(repo, "Canon")
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    await repo.save_actor(actor, aliases=["旧名1", "旧名2"])
+    await repo.save_actor(actor, aliases=["古名1", "古名2"])
 
     crawler = _ScriptedActorCrawler(hit_name, ActorMetadata(name=hit_name, height=170), reason)
     handler = ActorScrapeHandler(repo, _FakeFactory({"minnano": crawler}), AsyncMock(), hot, web_client=None)
@@ -881,3 +964,75 @@ async def test_auto_push_switch_decides_push_followup(repo: Repository, hot: Hot
         assert result.success
         followups[enabled] = [f.task_type for f in result.followups]
     assert followups == {True: [TaskType.ACTOR_PUSH], False: []}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_blind_release_without_library_films_is_held(repo: Repository, hot: HotSettings) -> None:
+    """库里该演员没有影片可对 (核对不了): 即使页面给了番号也按未经身份核对处理, 不回填性别."""
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.SOUGOUWIKI]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "NoFilmsD", gender=ActorGender.UNKNOWN)
+    async with repo._write_session() as session:
+        from sqlalchemy import delete
+
+        from amane.db.models import MetadataActor
+
+        await session.exec(delete(MetadataActor))  # type: ignore[call-overload]
+        await session.commit()
+    factory = _FakeFactory(
+        {
+            "avbase": _FakeActorCrawler({}),
+            "sougouwiki": _FakeActorCrawler(
+                {"NoFilmsD": ActorMetadata(name="NoFilmsD", film_numbers=["XX-1"], overview="x")}
+            ),
+        }
+    )
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.gender == ActorGender.UNKNOWN
+    assert saved.raw["sougouwiki"]["identity_unchecked"] is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_stale_failure_snapshot_is_retried_in_cache_mode(repo: Repository, hot: HotSettings) -> None:
+    """因失败标旧的快照, 缓存模式也先重新请求一次: 请求不到退回旧快照 (保留内容、更新标记时间); 请求到了取代并清掉标记."""
+    actor_id = await _actor_id(repo, "Retry")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    old_at = "2026-01-01T00:00:00+00:00"
+    actor.raw = {"minnano": {"name": "Retry", "overview": "旧", "_stale": {"at": old_at, "reason": "login_required"}}}
+    await repo.save_actor(actor)
+
+    minnano = _FakeActorCrawler({})
+    handler = ActorScrapeHandler(repo, _FakeFactory({"minnano": minnano}), AsyncMock(), hot, web_client=None)
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
+    assert result.success
+    assert minnano.calls == ["Retry"]  # 缓存模式也重新请求了
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    snap = saved.raw["minnano"]
+    assert snap["overview"] == "旧"
+    assert snap["_stale"]["at"] > old_at
+    assert result.result is not None
+    assert "minnano" in result.result.stale_sites
+
+    # 刚试过: 失败原因的冷却期内缓存模式不再请求 (login_required 24 小时); 把 tried_at 拨到两天前才重试.
+    calls = len(minnano.calls)
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
+    assert len(minnano.calls) == calls
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    saved.raw = {
+        **saved.raw,
+        "minnano": {**saved.raw["minnano"], "_stale": {**saved.raw["minnano"]["_stale"], "tried_at": old_at}},
+    }
+    await repo.save_actor(saved)
+    minnano._hits = {"Retry": ActorMetadata(name="Retry", overview="新")}
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
+    assert result.success
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.raw["minnano"]["overview"] == "新"
+    assert "_stale" not in saved.raw["minnano"]

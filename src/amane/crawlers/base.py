@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..enums import ActorGender
+from ..enums import ActorGender, MetadataField
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
@@ -42,6 +42,8 @@ class CrawlerProfile:
     # 与 capabilities (来源提供什么) 分开.
     traits: frozenset[SourceTrait] = field(default_factory=frozenset)
     genders: frozenset[ActorGender] | None = None
+    # 兜底来源 (``SourceTrait.RESCUE``) 只补这些字段; ``None`` = 全部字段. 非兜底来源忽略.
+    rescue_fields: frozenset[MetadataField] | None = None
     # 片商专属站的内置番号前缀表; ``None`` = 不按番号路由 (通用站). 用户可经站点设置补充或关闭, 见 ``number_routing``.
     number_prefixes: frozenset[str] | None = None
     # 登录探测声明; ``None`` = 该站不支持「测试登录」. 见 ``login_probe``.
@@ -62,6 +64,7 @@ class CrawlerProfile:
             capabilities=frozenset(self.effective_capabilities()),
             urls=(*self.urls, self.base_url),
             traits=frozenset(str(trait) for trait in self.traits),
+            rescue_fields=frozenset(str(field) for field in self.rescue_fields or ()),
         )
 
 
@@ -122,6 +125,18 @@ class Crawler(ABC):
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    def routes_by_prefix(self) -> bool:
+        """是否按番号前缀路由 (专属站且站点设置没关 ``route_by_number``): 引擎只对这类被跳过的站做兜底放行."""
+        if self._profile.number_prefixes is None:
+            return False
+        config = self.config
+        return config is None or config.route_by_number
+
+    def fallback_enabled(self) -> bool:
+        """站点设置 ``fallback_route`` (默认开): 其它来源全无结果时允许被兜底放行."""
+        config = self.config
+        return config is None or config.fallback_route
 
     def accepts(self, query: SearchQuery) -> bool:
         """该来源是否值得为这个番号发请求; 聚合引擎对返回 ``False`` 的来源跳过 (不记失败, 不发任何请求).

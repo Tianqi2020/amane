@@ -94,6 +94,7 @@
     "title": "Edit film"
   },
   "detail": {
+    "variantHint": "Another film with the same number, told apart by year or ordinal",
     "fields": {
       "title": "Title",
       "studio": "Studio",
@@ -244,10 +245,54 @@
       "sourceUrl": "Source link",
       "images": "Photos",
       "cm": "{{value}} cm",
-      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日"
+      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日",
+      "overviewEditHint": "Saving replaces the original text and locks the overview (the translation is discarded; locked hand-written text is not translated)."
     },
     "tagFilms": "Titles",
-    "tagActors": "Actors"
+    "tagActors": "Actors",
+    "overviewTranslation": {
+      "filterLabel": "Bio translation",
+      "filter": {
+        "failed": "Failed",
+        "pending": "Not translated",
+        "ok": "Translated",
+        "skipped": "Not needed"
+      },
+      "queued": "Bio translation task queued",
+      "batch": "Translate bios",
+      "batchPending": "Translate pending and failed bios",
+      "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
+      "batchAll": "Re-translate all",
+      "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "retranslateRejectedTitle": "Latest re-translation was rejected",
+      "retranslateRejectedBody": "The latest re-translation did not pass validation; the previous translation is still shown (reason: {{reason}}).",
+      "failedTitle": "Bio translation failed",
+      "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
+      "failedShort": "Translation failed",
+      "retranslate": "Re-translate",
+      "original": "Original",
+      "translated": "Translated",
+      "showOriginal": "Show original",
+      "showTranslated": "Show translation",
+      "modelLine": "Model {{model}}",
+      "failureKind": {
+        "unreachable": "Translation service unreachable",
+        "timeout": "Request timed out",
+        "http_error": "Translation service returned an error",
+        "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
+        "names_altered": "Translation altered names or proper nouns (still failed after one retry)",
+        "other": "Unknown error"
+      },
+      "sourceSite": "Source {{site}}",
+      "sourceManual": "Written by hand",
+      "sourceFetched": "fetched {{fetched}}",
+      "convertedLine": "Chinese variant conversion",
+      "translatedAt": "translated {{at}}",
+      "confirmAllTitle": "Re-translate all overviews",
+      "confirmAllMessage": "About {{count}} actors with an overview (excluding locked ones) will be re-translated one by one, bypassing the cache. This takes a while (about 5-8 s each). Continue?",
+      "confirmAllMessage_one": "browse.overviewTranslation.confirmAllMessage",
+      "confirmAllMessage_other": "browse.overviewTranslation.confirmAllMessage"
+    }
   },
   "view": {
     "grid": "Grid",
@@ -347,7 +392,20 @@
     "filmography_other": "Filmography ({{count}})",
     "viewAll": "View all {{count}}",
     "viewAll_one": "View all {{count}}",
-    "viewAll_other": "View all {{count}}"
+    "viewAll_other": "View all {{count}}",
+    "identity": {
+      "title": "Source identity check",
+      "suspect": "Possible wrong person",
+      "unverified": "Identity rests on an alias only, unverified",
+      "conflict": "Conflicting values (pending review)",
+      "status": {
+        "accepted": "Used (no work evidence)",
+        "foreign": "No overlapping works, not used",
+        "suspect": "Possibly another person, not used",
+        "held": "Name matches only through an alias, not used",
+        "unchecked": "Unverified, not used"
+      }
+    }
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
@@ -473,7 +531,9 @@
     "changedCount_other": "{{count}} field(s) changed",
     "loadImages": "Load images",
     "loadAllImages": "Load all images",
-    "useAll": "Use all from {{source}}"
+    "useAll": "Use all from {{source}}",
+    "manualCurrent": "Currently a manual edit",
+    "staleSource": "stale"
   },
   "lock": {
     "manage": "Field Locks",
@@ -507,7 +567,64 @@
     "confirmRestore": "The archive will be extracted and the files put back in place; the archive itself is kept. Continue?",
     "confirmClearOnly": "The archive is no longer at its location, so the video cannot be put back. Clear the discard state only (the video file is not restored)?",
     "badge": "Discarded",
-    "filter": "Discarded"
+    "filter": "Discarded",
+    "archiveUnreachable": "Unreachable",
+    "archivesPartial_one": "{{count}} archive is not at its location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archive back first, then undo the discard:",
+    "archivesPartial_other": "{{count}} archives are not at their location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archives back first, then undo the discard:",
+    "unreachable": {
+      "root_unset": "The upload staging folder is not set, so it cannot be checked whether the archives are still there; the discard cannot be undone for now. Set it in Settings first.",
+      "root_missing": "The upload staging folder does not exist, so the discard cannot be undone for now. Create it first (or change the setting back).",
+      "disk_offline": "The drive or share holding the archives is not connected, so the discard cannot be undone for now. Reconnect and refresh."
+    },
+    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry."
+  },
+  "batchDiscard": {
+    "action": "Discard selected",
+    "restoreAction": "Undo discard of selected",
+    "title": "Discard films in bulk",
+    "restoreTitle": "Undo discard in bulk",
+    "noArchiveRoot": "The upload staging folder for discards is not set. Set it in Settings before discarding.",
+    "sharedReasons": "Reasons (presets, applied to all checked films)",
+    "sharedComment": "Comment (shared, optional)",
+    "customize": "Set reasons and comment for this film",
+    "customized": "Customized",
+    "itemReasons": "Reasons for this film",
+    "itemComment": "Comment for this film",
+    "useShared": "Use the shared settings",
+    "skip": {
+      "already_discarded": "Already discarded, skipped",
+      "no_files": "No video file, skipped"
+    },
+    "selectMode": "Select",
+    "selectModeExit": "Exit selection",
+    "selectAllLoaded": "Select all loaded",
+    "clearSelection": "Clear selection",
+    "selectCard": "Select {{number}}",
+    "discardDone_one": "Bulk discard finished, {{count}} film",
+    "discardDone_other": "Bulk discard finished, {{count}} films",
+    "restoreDone_one": "Bulk undo finished, {{count}} film",
+    "restoreDone_other": "Bulk undo finished, {{count}} films",
+    "discardSubmitted_one": "Submitted {{count}} discard task (the batch shows on the Tasks page)",
+    "discardSubmitted_other": "Submitted {{count}} discard tasks (the batch shows on the Tasks page)",
+    "restoreSubmitted_one": "Submitted {{count}} undo task (the batch shows on the Tasks page)",
+    "restoreSubmitted_other": "Submitted {{count}} undo tasks (the batch shows on the Tasks page)",
+    "skippedSuffix_one": ", {{count}} skipped",
+    "skippedSuffix_other": ", {{count}} skipped",
+    "films_one": "Selected film ({{count}}); use the arrow on a row to change its reasons or comment",
+    "films_other": "Selected films ({{count}}); use the arrow on a row to change its reasons or comment",
+    "summary_one": "{{count}} film will be discarded; videos and subtitles are packed and moved to {{root}}",
+    "summary_other": "{{count}} films will be discarded; videos and subtitles are packed and moved to {{root}}",
+    "confirm_one": "Discard {{count}} film",
+    "confirm_other": "Discard {{count}} films",
+    "discardFailed_one": "Bulk discard finished, {{failed}} failed; see the Tasks page",
+    "discardFailed_other": "Bulk discard finished, {{failed}} failed; see the Tasks page",
+    "restoreFailed_one": "Bulk undo finished, {{failed}} failed; see the Tasks page",
+    "restoreFailed_other": "Bulk undo finished, {{failed}} failed; see the Tasks page",
+    "confirmRestorePlan": "{{restore}} film(s) will be put back (extracted from the archive to the original location; the archive is kept); {{clear}} more whose archive is no longer there will only have the discard state cleared (the video is not restored). {{skipped}} skipped (not discarded, only some archives missing, archive location unreachable, task already queued, ...). {{list}}",
+    "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
+    "nothingToRestore_other": "Nothing to undo ({{count}} skipped)",
+    "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
+    "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued."
   },
   "dedup": {
     "find": "Find duplicates",

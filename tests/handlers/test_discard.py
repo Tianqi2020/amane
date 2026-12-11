@@ -7,7 +7,8 @@ import hashlib
 import hmac
 import json
 import os
-from dataclasses import dataclass
+import shutil
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,6 +28,7 @@ from amane.handlers import (
 from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
 from amane.library.rar import password_matches_fingerprint
+from amane.library.undo import plan_undo, undo_fs_entry
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -439,6 +441,33 @@ async def test_restore_with_missing_archive_requires_clear_only(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_clear_only_rechecks_archives_at_execution(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+    payload = DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True)
+
+    # 提交时包不在, 执行时包还在 (或回来了): 不清状态
+    refused = await case.restore().handle(payload)
+    assert refused.success is False and "仍在原位置" in (refused.error or "")
+    assert (await case.refreshed()).discarded_at is not None
+    assert case.archives() != []
+
+    # 盘不可达 (等待上传文件夹访问不了): 判不了的不当成缺失, 不清状态
+    for archive in case.archives():
+        archive.unlink()
+    shutil.rmtree(case.root)
+    unreachable = await case.restore().handle(payload)
+    assert unreachable.success is False and "等待上传文件夹不存在" in (unreachable.error or "")
+    assert (await case.refreshed()).discarded_at is not None
+
+    # 恢复可达且包确实不在: 才清状态
+    case.root.mkdir()
+    cleared = await case.restore().handle(payload)
+    assert cleared.success is True and (await case.refreshed()).discarded_at is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("mode", ["test_fails", "extract_extra", "extract_short"])
 async def test_restore_bad_archive_changes_nothing(
     repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch, mode: str
@@ -648,3 +677,178 @@ async def test_discard_without_password_records_no_password_id(repo: Repository,
 
     record = DiscardRecord.model_validate((await case.refreshed()).discard)
     assert record.archives[0].password_id is None
+
+
+# ---- movie.nfo 副本: 弃置后 Emby 读得到完整元数据
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_writes_movie_nfo_when_only_this_film_in_folder(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    (case.folder / "ABC-123-trailer.mp4").write_bytes(b"trailer")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "written" and result.result.notes == []
+    mirror = (case.folder / "movie.nfo").read_text(encoding="utf-8")
+    assert "弃置" in mirror and "<title>T</title>" in mirror and "amane-movie-nfo" in mirror
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_skips_movie_nfo_when_folder_has_another_film(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    (case.folder / "ABC-124.mp4").write_bytes(b"another film")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "skipped_multi"
+    assert result.result.notes and not (case.folder / "movie.nfo").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_keeps_foreign_movie_nfo_and_reports(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    (case.folder / "movie.nfo").write_text("<movie><title>别人写的</title></movie>", encoding="utf-8")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "skipped_foreign"
+    assert any("movie.nfo" in note for note in result.result.notes)
+    assert (case.folder / "movie.nfo").read_text(encoding="utf-8") == "<movie><title>别人写的</title></movie>"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_reports_emby_made_nfo(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    (case.folder / "ABC-123-trailer.nfo").write_text("<movie><title>emby</title></movie>", encoding="utf-8")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "written"
+    assert any("Emby" in note and "ABC-123-trailer.nfo" in note for note in result.result.notes)
+    assert (case.folder / "ABC-123-trailer.nfo").exists()  # amane 不删
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_multi_disc_discard_writes_one_movie_nfo(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar, stems=("ABC-123.cd1", "ABC-123.cd2"))
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "written"
+    assert "弃置" in (case.folder / "movie.nfo").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_removes_movie_nfo_and_keeps_foreign_one(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert (case.folder / "movie.nfo").exists()
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id or 0))
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "removed"
+    assert not (case.folder / "movie.nfo").exists()
+    assert "弃置" not in (case.folder / "ABC-123.nfo").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_keeps_foreign_movie_nfo(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    (case.folder / "movie.nfo").write_text("<movie><title>别人写的</title></movie>", encoding="utf-8")
+    assert (await case.discard().handle(case.payload())).success is True
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id or 0))
+
+    assert result.success is True and result.result is not None and result.result.movie_nfo == "not_mirror"
+    assert (case.folder / "movie.nfo").read_text(encoding="utf-8") == "<movie><title>别人写的</title></movie>"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_only_keeps_movie_nfo_without_discard_tag(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    for archive in case.archives():
+        archive.unlink()
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id or 0, clear_only=True))
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "unchanged"
+    mirror = (case.folder / "movie.nfo").read_text(encoding="utf-8")  # 文件没放回, 副本留着, 只是去掉「弃置」标签
+    assert "弃置" not in mirror and "<title>" in mirror
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_movie_nfo_is_undoable_in_test_mode(
+    repo: Repository, tmp_path: Path, fake_rar: str, test_mode_journal: ChangeJournal
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+
+    assert (await case.discard().handle(case.payload())).success is True
+    assert (case.folder / "movie.nfo").exists()
+
+    created = [e for e in test_mode_journal.effective_entries() if e.path and e.path.endswith("movie.nfo")]
+    assert created, "movie.nfo 没有记进测试模式账本"
+    plan = plan_undo(test_mode_journal.effective_entries())
+    for entry in created:
+        undo_fs_entry(entry, plan.get(entry.seq))
+    assert not (case.folder / "movie.nfo").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("name", ["movie.nfo", "Movie.nfo"])
+async def test_sole_movie_nfo_survives_discard_and_restore(
+    repo: Repository, tmp_path: Path, fake_rar: str, name: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar, nfo=False)
+    sole = case.folder / name
+    sole.write_text('<?xml version="1.0" encoding="utf-8"?>\n<movie><title>T</title></movie>\n', encoding="utf-8")
+
+    discarded = await case.discard().handle(case.payload())
+    assert discarded.success is True, discarded.error
+    assert discarded.result is not None and discarded.result.movie_nfo == "skipped_source"
+    assert "弃置" in sole.read_text(encoding="utf-8")  # NFO 照常加标签, 但没有被当成副本
+
+    restored = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id or 0))
+
+    assert restored.success is True, restored.error
+    assert restored.result is not None and restored.result.movie_nfo == "not_mirror"
+    assert sole.is_file() and "弃置" not in sole.read_text(encoding="utf-8")
+    assert [p.name for p in case.folder.glob("*.nfo")] == [name]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_in_flat_library_root_writes_no_movie_nfo(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    lib = case.library_root
+    for child in list(case.folder.iterdir()):
+        child.rename(lib / child.name)  # 平铺: 影片直接放在库根
+    case.folder.rmdir()
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.id is not None
+    await repo.update_media_file_path(media.id, str(lib / case.videos[0].name))
+    flat = replace(
+        case,
+        folder=lib,
+        videos=[lib / v.name for v in case.videos],
+        subs=[lib / sub.name for sub in case.subs],
+    )
+
+    result = await flat.discard().handle(flat.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "skipped_multi"
+    assert not (lib / "movie.nfo").exists()

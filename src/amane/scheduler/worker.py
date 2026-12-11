@@ -14,15 +14,19 @@ from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
+from ..secret_scrub import scrub_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping
     from pathlib import Path
 
     from ..db.models import Task
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
+
+DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+"""内置的按类型并发上限 (演员简介翻译一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
 logger = structlog.get_logger()
 
@@ -74,8 +78,12 @@ class AsyncWorker:
         self._is_main = True
         # retire() 唤醒轮询中的主循环; 主循环自行退出, 不取消.
         self._stop_signal = asyncio.Event()
+        # 任务结束时置位: 满载或某类型到了 ``worker.type_concurrency`` 上限而在轮询间隔里等着的主循环立刻回来认领,
+        # 不必等满 ``poll_interval`` (整理这类一两秒的任务, 每轮空等 2 秒能让吞吐减半).
+        self._slot_freed = asyncio.Event()
         self._main_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
+        self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
         # 分组计数变化合并成每窗口一条推送, 不随任务逐条广播.
@@ -222,10 +230,21 @@ class AsyncWorker:
     def _on_task_done(self, task_id: int, task: asyncio.Task[None]) -> None:
         """移除登记; 已登记但未首次调度即被取消的任务由兜底写入补终态."""
         self._active_tasks.pop(task_id, None)
+        self._active_types.pop(task_id, None)
+        self._slot_freed.set()
         if task.cancelled() and not self._shutting_down:
             cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
+
+    def _capped_types(self, caps: Mapping[TaskType, int]) -> set[TaskType]:
+        """本 worker 在跑的任务里已达 ``worker.type_concurrency`` 上限的类型; 退役中的旧 worker 不计入 (重建期间可能短暂超出)."""
+        if not caps:
+            return set()
+        running: dict[TaskType, int] = {}
+        for task_type in self._active_types.values():
+            running[task_type] = running.get(task_type, 0) + 1
+        return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
 
     def _has_capacity(self) -> bool:
         external = self._external_active() if self._external_active is not None else 0
@@ -235,33 +254,63 @@ class AsyncWorker:
         logger.info("worker started", concurrency=self._concurrency, poll_interval=self._poll_interval)
 
         while self._is_main:
+            # 本轮判断之后才结束的任务会再置位, 下面的等待因而不会错过它.
+            self._slot_freed.clear()
+            held: Collection[TaskType] = ()
+            exempt: Collection[TaskType] = ()
+            type_caps: Mapping[TaskType, int] = {}
+            if self._get_hot is not None:
+                worker_cfg = self._get_hot().worker
+                held = worker_cfg.held_types
+                exempt = worker_cfg.start_interval_exempt_types
+                type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
+            # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
+            exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps)}
+            interval_wait = 0.0
             if not self._paused:
-                # 启动间隔: 认领一个任务后等满再认领下一个; 可被 retire() 立刻唤醒.
+                # 启动间隔: 认领一个受限类型的任务后等满再认领下一个; 可被 retire() 立刻唤醒.
+                # 间隔未满时, 有免限类型就只认领它们 (不受限的类型不计时、也不推迟受限类型的下一次); 否则整体等待.
                 interval_wait = self._next_claim_at - time.monotonic()
                 if interval_wait > 0:
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(self._stop_signal.wait(), interval_wait)
-                    continue
+                    if not exempt:
+                        # 至多等一个 poll_interval 就回来重读配置: 期间新加的免限类型不必等满整个间隔.
+                        await self._sleep_until_woken(min(self._poll_interval, interval_wait))
+                        continue
+                    exclude = {*exclude, *(t for t in TaskType if t not in exempt)}
 
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
-                held = self._get_hot().worker.held_types if self._get_hot is not None else ()
-                task = await (self._repo.claim_next_task(exclude_types=held) if held else self._repo.claim_next_task())
+                task = await (
+                    self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task()
+                )
                 if task is not None:
-                    if self._start_interval > 0:
+                    if self._start_interval > 0 and task.type not in exempt:
                         self._next_claim_at = time.monotonic() + self._start_interval
                     task_id = task.id
                     assert task_id is not None
                     claimed = asyncio.create_task(self._execute(task))
                     self._active_tasks[task_id] = claimed
+                    self._active_types[task_id] = task.type
                     claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                     continue  # 立即检查更多任务, 不等待 poll_interval
 
-            # 可被 retire() 立刻唤醒, 不必等满 poll_interval.
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._stop_signal.wait(), self._poll_interval)
+            # 可被 retire() 或任务结束立刻唤醒, 不必等满 poll_interval; 间隔期间只领免限类型而没领到时, 间隔一满就回来认领受限类型.
+            wait = min(self._poll_interval, interval_wait) if interval_wait > 0 else self._poll_interval
+            await self._sleep_until_woken(wait)
 
         logger.info("worker stopped")
+
+    async def _sleep_until_woken(self, timeout: float) -> None:
+        """等满 ``timeout``, 或被 ``retire()`` / 任务结束提前唤醒."""
+        waiters = {
+            asyncio.ensure_future(self._stop_signal.wait()),
+            asyncio.ensure_future(self._slot_freed.wait()),
+        }
+        try:
+            await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
 
     async def cancel_task(self, task_id: int) -> bool:
         asyncio_task = self._active_tasks.get(task_id)
@@ -410,13 +459,14 @@ class AsyncWorker:
                     return
                 except Exception as e:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    logger.exception("task crashed", error=str(e), duration_s=duration_s)
-                    await self._repo.fail_task(task_id, error=str(e), result=_failure_payload())
-                    await _finalize_recorder(success=False, error=str(e))
+                    crash_error = scrub_text(str(e))  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
+                    logger.exception("task crashed", error=crash_error, duration_s=duration_s)
+                    await self._repo.fail_task(task_id, error=crash_error, result=_failure_payload())
+                    await _finalize_recorder(success=False, error=crash_error)
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": str(e)},
+                            {"task_id": task_id, "type": task_type_str, "error": crash_error},
                         )
                     self._done_queue.put_nowait(task_id)
                     return
@@ -427,13 +477,16 @@ class AsyncWorker:
                     try:
                         await self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
                     except Exception as e:
-                        logger.exception("task complete with followups failed", error=str(e), duration_s=duration_s)
-                        await self._repo.fail_task(task_id, error=str(e))
-                        await _finalize_recorder(success=False, error=str(e))
+                        followup_error = scrub_text(str(e))
+                        logger.exception(
+                            "task complete with followups failed", error=followup_error, duration_s=duration_s
+                        )
+                        await self._repo.fail_task(task_id, error=followup_error)
+                        await _finalize_recorder(success=False, error=followup_error)
                         if self._event_bus:
                             await self._event_bus.emit(
                                 EventType.TASK_FAILED,
-                                {"task_id": task_id, "type": task_type_str, "error": str(e)},
+                                {"task_id": task_id, "type": task_type_str, "error": followup_error},
                             )
                         self._done_queue.put_nowait(task_id)
                         return
@@ -446,9 +499,12 @@ class AsyncWorker:
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    err = result.error or "Unknown error"
-                    await self._repo.fail_task(task_id, error=err, result=result.as_dict())
-                    logger.warning("task failed", error=result.error, duration_s=duration_s)
+                    err = scrub_text(result.error or "Unknown error")
+                    result_dict = result.as_dict()
+                    if result_dict and isinstance(result_dict.get("error"), str):
+                        result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
+                    await self._repo.fail_task(task_id, error=err, result=result_dict)
+                    logger.warning("task failed", error=err, duration_s=duration_s)
                     await _finalize_recorder(success=False, error=err)
                     if self._event_bus:
                         await self._event_bus.emit(

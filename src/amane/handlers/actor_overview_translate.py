@@ -1,0 +1,335 @@
+"""演员简介翻译: 只翻译、不重新抓取. 原文与译文分层存放 (用户 2026-12-10 定的数据三层).
+
+- 第一层 ``Actor.overview`` 只存站点原文 (或用户手写并加锁的文字), 本任务从不改它.
+- 第二层译文按 ``(actor_id, 原文哈希)`` 存进 ``actor_overview_translations``, 带模型、提示词摘要、时间与状态.
+- 显示值由 ``db/actor_overview.py::display_overview`` 计算: 译文对应当前原文且 ``ok`` 才显示译文.
+
+来源语言以来源为主: 维基快照的网址主机名就是语言版本 (zh 版不翻译, 只做简繁转换, 其中夹的假名不是日文简介),
+网址没有语言时才看字符证据; 判不出的不送翻译. 手动指定 (``force_lang``) 可覆盖.
+走影片简介同一个翻译器实例 (并发上限、限速、请求超时与失败重试一次都是它的), 任务内按演员串行,
+任务类型另受 ``worker.type_concurrency`` 限制为 1, 本机模型的显存按整个应用算.
+
+专名保护 (Q139/Q136③): 模型会把假名人名改成编造的汉字. 翻译前建术语表 (本人展示名与全部别名, 简介里出现的库内其他演员名 /
+别名与片商、系列名), 把原文里的这些名字换成占位符送翻译, 译后还原并核对; 占位符丢失或术语表名字没有原样出现在译文里,
+重试一次 (跳过缓存), 仍不合格记 failed (``names_altered``), 不入库. 简繁转换在还原之前做, 还原的名字不经转换 (斎藤 不变 斋藤).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..db.actor_overview import OverviewSource, display_overview, overview_source, source_hash
+from ..db.models import ActorOverviewTranslation, OverviewTranslationStatus, TaskType
+from ..enums import Language, MetadataField
+from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
+from ..llm.protocol import OverviewTranslator
+from ..llm.term_guard import protect, unromanized_glossary
+from ..utils import zhconv
+from ..utils.language import has_han, has_kana
+from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
+from .protocol import FollowupTask, TaskHandler, TaskResult
+from .translate_terms import actor_terms
+
+if TYPE_CHECKING:
+    from ..config import HotSettings
+    from ..db.repository import Repository
+    from ..llm import Translator
+    from .hot_source import HotSource
+
+logger = structlog.get_logger()
+
+__all__ = ["OVERVIEW_TRANSLATE_PRIORITY", "ActorOverviewTranslateHandler", "overview_translate_followups"]
+
+OVERVIEW_TRANSLATE_PRIORITY = -2
+"""补译与演员刮削后继的优先级: 低于刮削、推送 (-1) 与一般任务, 不挤占它们."""
+
+_FAILURES_LIMIT = 50
+_ZHCONV_DIGEST = "zhconv"
+_ZH_LOCALE = {Language.ZH_CN: "zh-cn", Language.ZH_TW: "zh-tw"}
+_TARGET_LANG_CODE = {Language.JP: "ja", Language.EN: "en"}
+
+
+def overview_translate_followups(actor_id: int, overview: str | None, hot: HotSettings) -> list[FollowupTask]:
+    """演员刮削成功后的翻译后继: 简介非空且翻译已启用时入队一条; 之后的推送由它在处理完后入队 (``push_after``)."""
+    if (
+        not overview
+        or hot.scraping.field_language.get(MetadataField.PLOT) is None
+        or not hot.llm.enabled
+        or not hot.llm.api_key
+        or MetadataField.PLOT not in hot.llm.translate_fields
+    ):
+        return []
+    return [
+        FollowupTask(
+            key=f"actor-overview-translate:{actor_id}",
+            task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
+            payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], push_after=True).model_dump(mode="json"),
+            priority=OVERVIEW_TRANSLATE_PRIORITY,
+        )
+    ]
+
+
+def chinese_variant(text: str, target: Language) -> str:
+    """中文文本转成目标变体 (简 / 繁与地区词); 目标不是中文或无变化时原样返回."""
+    locale = _ZH_LOCALE.get(target)
+    if locale is None or zhconv.issimp(text, full=True) is (target == Language.ZH_CN):
+        return text
+    return zhconv.convert(text, locale)
+
+
+def still_source_language(translated: str, lang: str) -> bool:
+    """译文是否仍像来源语言 (模型没翻): 日文看假名占比, 英文看有没有汉字; 译文里夹少量假名人名不算."""
+    if lang == "ja":
+        kana = sum(1 for ch in translated if has_kana(ch))
+        han = sum(1 for ch in translated if has_han(ch))
+        return kana + han > 0 and kana / (kana + han) > 0.3
+    if lang == "en":
+        return not has_han(translated) and not has_kana(translated)
+    return False
+
+
+class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, ActorOverviewTranslateResult]):
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        translator: Translator | None,
+        *,
+        hot_source: HotSource | None = None,
+    ) -> None:
+        super().__init__(payload_t=ActorOverviewTranslatePayload, result_t=ActorOverviewTranslateResult)
+        self._repo = repo
+        self._hot = hot
+        self._translator = translator
+        self._hot_source = hot_source
+
+    def _settings(self) -> tuple[HotSettings, Translator | None]:
+        if self._hot_source is not None:
+            return self._hot_source.hot(), self._hot_source.translator()
+        return self._hot, self._translator
+
+    async def handle(self, payload: ActorOverviewTranslatePayload) -> TaskResult[ActorOverviewTranslateResult]:
+        hot, translator = self._settings()
+        unavailable: str | None = None
+        if hot.scraping.field_language.get(MetadataField.PLOT) is None:
+            unavailable = "没有设置简介的目标语言 (scraping.field_language)"
+        elif translator is None:
+            unavailable = "翻译器不可用: 大模型翻译未启用或没有配置密钥"
+        elif not isinstance(translator, OverviewTranslator):
+            unavailable = "当前翻译器不支持演员简介"
+        if unavailable is not None:
+            if payload.push_after and payload.actor_ids:
+                # 演员刮削的后继: 翻译做不了也要把原文推上去 (推送本来排在翻译之后), 失败原因记在结果里.
+                failed = ActorOverviewTranslateResult(requested=len(payload.actor_ids), failed=len(payload.actor_ids))
+                failed.failures.append(unavailable)
+                return TaskResult(
+                    success=True, result=failed, followups=self._push_followups(hot, sorted(set(payload.actor_ids)))
+                )
+            return TaskResult(success=False, error=unavailable)
+        assert translator is not None
+
+        force = payload.force or payload.force_lang is not None
+        ids = await self._repo.list_overview_translate_candidates(
+            actor_ids=payload.actor_ids or None, include_done=force, include_manual=not force
+        )
+        result = ActorOverviewTranslateResult(requested=len(ids))
+        changed: list[int] = []
+        known = await self._repo.list_protected_names() if ids else ([], [], [])
+        for done, actor_id in enumerate(ids, start=1):
+            # 每个演员前重取设置与翻译器: 任务跑得久, 期间可能改了模型或提示词.
+            hot, translator = self._settings()
+            if translator is None or not isinstance(translator, OverviewTranslator):
+                result.failed += 1
+                self._note(result, str(actor_id), "翻译器不可用")
+                continue
+            target = hot.scraping.field_language.get(MetadataField.PLOT)
+            if target is None:
+                result.unchanged += 1
+                continue
+            if await self._one(
+                actor_id, translator, target, result, force=force, force_lang=payload.force_lang, known=known
+            ):
+                changed.append(actor_id)
+            await self.report_progress(done, len(ids), f"actor {actor_id}")
+        logger.info(
+            "actor overview translate done",
+            requested=result.requested,
+            translated=result.translated,
+            skipped=result.skipped,
+            failed=result.failed,
+            unchanged=result.unchanged,
+        )
+        push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
+        return TaskResult(success=True, result=result, followups=self._push_followups(hot, push_ids))
+
+    @staticmethod
+    def _push_followups(hot: HotSettings, actor_ids: list[int]) -> list[FollowupTask]:
+        """显示值变了 (或刮削后继要求) 的演员推送到媒体服务器; 未配置或开关关闭时不入队."""
+        if not actor_ids or not hot.media_server.enabled or not hot.actor_scraping.auto_push:
+            return []
+        return [
+            FollowupTask(
+                key="actor-push:overview-translate",
+                task_type=TaskType.ACTOR_PUSH,
+                payload=ActorPushPayload(actor_ids=actor_ids).model_dump(mode="json"),
+                priority=-1,
+            )
+        ]
+
+    async def _one(
+        self,
+        actor_id: int,
+        translator: OverviewTranslator,
+        target: Language,
+        result: ActorOverviewTranslateResult,
+        *,
+        force: bool,
+        force_lang: str | None,
+        known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+    ) -> bool:
+        """处理一个演员, 返回显示值是否变了."""
+        actor = await self._repo.get_actor(actor_id)
+        source = overview_source(actor) if actor is not None else None
+        if actor is None or source is None:
+            result.unchanged += 1
+            return False
+        current_row = (await self._repo.live_overview_translations([actor])).get(actor_id)
+        before = display_overview(actor, current_row)
+        lang = force_lang or source.lang
+        record = ActorOverviewTranslation(
+            actor_id=actor_id,
+            source_hash=source_hash(source.text),
+            status=OverviewTranslationStatus.SKIPPED,
+            source_lang=lang,
+            target_lang=target,
+            translated_at=datetime.now(UTC),
+            attempts=0,
+        )
+        if source.kind == "manual":
+            # 用户手写并加锁的文字不翻译 (锁只防重刮覆盖原文, 不挡翻译; 手写的是例外), 记为 skipped 不再算待翻译.
+            record.source_lang = source.lang
+        elif lang is None or lang == "zh" or _TARGET_LANG_CODE.get(target) == lang:
+            self._finish_without_llm(record, source.text, lang, target)
+        else:
+            terms = await self._terms(actor_id, actor.name, source.text, known)
+            await self._translate(
+                record, source, translator, target, lang, force=force, actor_name=actor.name, result=result, terms=terms
+            )
+        if (
+            record.status is OverviewTranslationStatus.FAILED
+            and record.error_kind == str(TranslationFailureKind.NAMES_ALTERED)
+            and current_row is not None
+            and current_row.status is OverviewTranslationStatus.OK
+        ):
+            # 强制重译改了人名: 保留原有的 OK 译文 (旧译文可能是好的), 只在原记录上记一次失败尝试.
+            # 旧的坏译文要强制重译成功才会更新.
+            noted = await self._repo.note_overview_translation_failure(
+                actor_id, source_hash=record.source_hash, error_kind=str(record.error_kind)
+            )
+            result.failed += 1 if noted else 0
+            result.unchanged += 0 if noted else 1
+            return False
+        saved = await self._repo.save_overview_translation(actor_id, expected_overview=source.text, record=record)
+        if not saved:
+            # 翻译期间简介被改动 (又一次刮削或用户编辑): 这次结果作废, 以最新的为准.
+            result.unchanged += 1
+            return False
+        match record.status:
+            case OverviewTranslationStatus.OK:
+                result.translated += 1
+            case OverviewTranslationStatus.FAILED:
+                result.failed += 1
+            case _:
+                result.skipped += 1
+        after = display_overview(actor, record)
+        return after != before
+
+    @staticmethod
+    def _finish_without_llm(record: ActorOverviewTranslation, text: str, lang: str | None, target: Language) -> None:
+        """来源是中文 (含维基 zh 版里夹的假名) 只做简繁转换; 判不出来源语言或来源已是目标语言: 跳过."""
+        if lang == "zh":
+            converted = chinese_variant(text, target)
+            if converted != text:
+                record.status = OverviewTranslationStatus.OK
+                record.translated_text = converted
+                record.prompt_digest = _ZHCONV_DIGEST
+        record.attempts = 0
+
+    async def _translate(
+        self,
+        record: ActorOverviewTranslation,
+        source: OverviewSource,
+        translator: OverviewTranslator,
+        target: Language,
+        lang: str,
+        *,
+        force: bool,
+        actor_name: str,
+        result: ActorOverviewTranslateResult,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]] = ((), (), ()),
+    ) -> None:
+        record.attempts = 1
+        record.model = translator.model_name
+        record.prompt_digest = translator.overview_prompt_digest(target, terms[2])
+        error_kind: str | None = None
+        status_code: int | None = None
+        translated: str | None = None
+        required, aliases, glossary = terms
+        guarded = protect(source.text, required, aliases)
+        with collect_failures() as recorder:
+            for attempt in (1, 2):
+                # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
+                raw: str | None = None
+                try:
+                    raw = await translator.translate_overview(
+                        guarded.text, target, use_cache=not force and attempt == 1, glossary=glossary
+                    )
+                except Exception as exc:
+                    logger.warning("actor overview translation raised", actor=actor_name, error=str(exc))
+                    kind, status_code = classify_exception(exc)
+                    error_kind = str(kind)
+                if not raw:
+                    if error_kind == str(TranslationFailureKind.NAMES_ALTERED):
+                        error_kind = None  # 重试时服务没出译文: 原因以服务失败为准
+                    break
+                cleaned = chinese_variant(raw.strip(), target) if target in _ZH_LOCALE else raw.strip()
+                if cleaned == guarded.text or still_source_language(cleaned, lang):
+                    error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
+                    break
+                restored = guarded.restore(cleaned)
+                if restored is not None and not guarded.missing(restored):
+                    translated, error_kind = restored, None
+                    break
+                error_kind = str(TranslationFailureKind.NAMES_ALTERED)
+                logger.info("actor overview translation altered names", actor=actor_name, attempt=attempt)
+        if translated:
+            if unromanized := unromanized_glossary(translated, glossary):
+                logger.warning(
+                    "overview translation may have transliterated studio names", actor=actor_name, names=unromanized
+                )
+            record.status = OverviewTranslationStatus.OK
+            record.translated_text = translated
+            return
+        if error_kind is None:
+            event = recorder.failures[-1] if recorder.failures else None
+            error_kind = str(event.kind if event else TranslationFailureKind.OTHER)
+            status_code = event.status_code if event else None
+        record.status = OverviewTranslationStatus.FAILED
+        record.error_kind = error_kind
+        record.error_status_code = status_code
+        self._note(result, actor_name, error_kind)
+
+    async def _terms(
+        self, actor_id: int, name: str, text: str, known: tuple[Sequence[str], Sequence[str], Sequence[str]]
+    ) -> tuple[list[str], list[str], list[str]]:
+        """原样保留的名字 ``(必需, 可省略, 片商系列参考表)``, 口径见 ``translate_terms.actor_terms``."""
+        return actor_terms(name, await self._repo.get_actor_aliases(actor_id), text, known)
+
+    @staticmethod
+    def _note(result: ActorOverviewTranslateResult, name: str, reason: str) -> None:
+        if len(result.failures) < _FAILURES_LIMIT:
+            result.failures.append(f"{name}: {reason}")

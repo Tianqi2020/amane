@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,18 +14,21 @@ import structlog
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
-from ..config.token import resolve_api_token, resolve_image_token
+from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
-from ..handlers import LibraryTaskLocks
+from ..handlers import LegacyCleanupStore, LibraryTaskLocks
+from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
+from ..llm.local_service import LocalServiceManager
+from ..llm.rulings import RulingStore
 from ..media import ResourceStore
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
@@ -44,6 +48,14 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
 logger = structlog.get_logger()
+
+
+def _token_log_fields(env_value: str | None, file_path: Path, token: str) -> dict[str, str]:
+    """token 的日志字段: 来源 (env / file)、文件路径、指纹; 不含原值."""
+    fingerprint = hashlib.sha256(token.encode()).hexdigest()[:8]
+    if env_value:
+        return {"source": "env", "fingerprint": fingerprint}
+    return {"source": "file", "path": str(file_path), "fingerprint": fingerprint}
 
 
 def build_safe_dirs(cold: ColdSettings, repo_watch_paths: list[str]) -> list[Path] | None:
@@ -101,6 +113,8 @@ class AppSession:
         await self.runtime.web_client.close()
         if self.runtime.translation_cache is not None:
             await self.runtime.translation_cache.close()
+        if self.runtime.ruling_store is not None:
+            await self.runtime.ruling_store.close()
         if self.runtime.semantic is not None:
             self.runtime.semantic.close()
         embeddings = self.runtime.embeddings
@@ -172,6 +186,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     translation_cache = TranslationCache(cold.data_dir / "translations.db")
     # 同一文本的并发翻译合并为一个请求; 与缓存同属会话级, 热重载时复用.
     translation_coalescer = TranslationCoalescer()
+    # 大模型裁决答复的留存: 独立 SQLite, 不经 Alembic, 数据管理页归「其他数据」不可清. 惰性建连.
+    ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
 
     # 会话级 ResultCache; rebuild 只换工厂, 不清除缓存
     agent_service = AgentService(
@@ -191,13 +207,20 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     api_token = resolve_api_token(cold.token, cold.data_dir)
     # 校验关闭时资源端点免鉴权, 图片 token 无意义.
     image_token = resolve_image_token(cold.image_token, cold.data_dir) if api_token is not None else None
+    # 日志不记 token 原值 (app.log 会被归档, Q116): 只记来源、文件路径与 sha256 前 8 位指纹.
     if api_token is not None:
-        logger.info("api token auth enabled", token=api_token)
+        logger.info(
+            "api token auth enabled", **_token_log_fields(cold.token, cold.data_dir / API_TOKEN_FILE, api_token)
+        )
     if image_token is not None:
-        logger.info("image token auth enabled", token=image_token)
+        logger.info(
+            "image token auth enabled",
+            **_token_log_fields(cold.image_token, cold.data_dir / IMAGE_TOKEN_FILE, image_token),
+        )
 
     library_locks = LibraryTaskLocks()
     inventory_store = InventoryStore()
+    legacy_cleanup_store = LegacyCleanupStore()
     semantic_service = SemanticService(repo, resource_store, cold.data_dir, hot.semantic)
     hot_source = LiveHotSource(
         config,
@@ -218,8 +241,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         plugin_manager,
         library_locks=library_locks,
         inventory_store=inventory_store,
+        legacy_cleanup_store=legacy_cleanup_store,
         semantic=semantic_service,
         hot_source=hot_source,
+        ruling_store=ruling_store,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -281,6 +306,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     worker.start()
+    # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
+    try:
+        await sweep_unscraped_actors(repo, hot)
+    except Exception:
+        logger.warning("unscraped actor sweep failed", exc_info=True)
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
@@ -328,6 +358,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         image_token=image_token,
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
+        ruling_store=ruling_store,
         hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
@@ -335,6 +366,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         playback_state=playback_state,
         library_locks=library_locks,
         inventory_store=inventory_store,
+        legacy_cleanup_store=legacy_cleanup_store,
         semantic=semantic_service,
         playback_factory=PlaybackFactory(
             plugin_manager=plugin_manager,
@@ -346,6 +378,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             state=playback_state,
         ),
         browser=stack.browser,
+        llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service

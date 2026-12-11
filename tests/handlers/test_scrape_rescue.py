@@ -1,0 +1,508 @@
+"""兜底来源 (第三段) 经 ScrapeHandler: 默认有码路由带上它们, 补空字段进库, 丢弃的结果进任务载荷、不进 raw."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import HotSettings, NfoImportConfig
+from amane.crawlers.models import MediaMetadata
+from amane.db.models import CostarStatus
+from amane.enums import MetadataField, SiteName
+from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.parsing import ContentType
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+NUMBER = "ABC-123"
+TITLE = "朝の散歩と夏の約束"
+
+
+def _film(**kw: object) -> MediaMetadata:
+    base = {"number": NUMBER, "title": TITLE, "release": "2018-08-19", "runtime": 148, "actors": ["試験花子"]}
+    return MediaMetadata.model_validate({**base, **kw})
+
+
+class _Crawler:
+    def __init__(self, result: MediaMetadata | None) -> None:
+        self._result = result
+        self.calls = 0
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        self.calls += 1
+        return self._result
+
+
+class _Factory:
+    def __init__(self, crawlers: dict[str, _Crawler]) -> None:
+        self.crawlers = crawlers
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return {name: crawler for name, crawler in self.crawlers.items() if name in set(names)}
+
+
+def _handler(repo: Repository, resource_store: ResourceStore, factory: _Factory) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        adjudicator=None,
+    )
+
+
+def _payload() -> ScrapePayload:
+    return ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, use_cache=set())
+
+
+def test_default_rescue_routes_and_main_route() -> None:
+    scraping = HotSettings().scraping
+    # 兜底来源单独成项, 不在 content_routes 里; 顺序即请求顺序; 其它类型为空表.
+    assert scraping.rescue_routes[ContentType.CENSORED] == [
+        "wayback_dmm",
+        "wayback_official",
+        "avwiki",
+        "sougouwiki_film",
+        "minnano_film",
+        "avbase",
+    ]
+    assert all(not scraping.rescue_routes[ct] for ct in ContentType if ct is not ContentType.CENSORED)
+    route = scraping.content_routes[ContentType.CENSORED]
+    assert not {"wayback_dmm", "wayback_official", "avwiki", "sougouwiki_film", "minnano_film", "avbase"} & {
+        str(s) for s in route
+    }
+    # 兜底来源默认直连, 每 4 秒一次.
+    config = scraping.site_config[SiteName.WAYBACK_DMM]
+    assert config.use_proxy is False and config.rate_limit == pytest.approx(0.25)
+
+
+def test_rescue_routes_complete_missing_types_and_keep_user_values() -> None:
+    from amane.config import ScrapingConfig
+
+    custom = ScrapingConfig(rescue_routes={ContentType.CENSORED: ["avbase"]})
+    assert custom.rescue_routes[ContentType.CENSORED] == ["avbase"]
+    assert custom.rescue_routes[ContentType.UNCENSORED] == []
+    only_other = ScrapingConfig(rescue_routes={ContentType.FC2: ["wayback_dmm"]})
+    # 缺的类型补默认, 没有被用户表覆盖的有码仍有默认兜底来源.
+    assert only_other.rescue_routes[ContentType.CENSORED] == [
+        "wayback_dmm",
+        "wayback_official",
+        "avwiki",
+        "sougouwiki_film",
+        "minnano_film",
+        "avbase",
+    ]
+    assert only_other.rescue_routes[ContentType.FC2] == ["wayback_dmm"]
+
+
+@pytest.mark.asyncio
+async def test_rescue_fills_empty_fields_and_is_stored_in_raw(repo: Repository, resource_store: ResourceStore) -> None:
+    archived = _film(plot="存档里的あらすじ", extrafanart=["http://wb/e1.jpg"])
+    factory = _Factory({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": _Crawler(archived)})
+
+    result = await _handler(repo, resource_store, factory).handle(_payload())
+
+    assert result.success is True and result.result is not None
+    assert result.result.field_sources["plot"] == "wayback_dmm"
+    assert result.result.field_sources["title"] == "javdb"
+    assert result.result.excluded_sources == []
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None
+    assert meta.plot == "存档里的あらすじ"
+    assert "wayback_dmm" in meta.raw
+    assert meta.extrafanart_urls == {"wayback_dmm": ["http://wb/e1.jpg"]}
+
+
+@pytest.mark.asyncio
+async def test_different_film_is_reported_not_stored(repo: Repository, resource_store: ResourceStore) -> None:
+    other = _film(release="2013-02-01", runtime=90, actors=["別人"], plot="別の片のあらすじ")
+    factory = _Factory({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": _Crawler(other)})
+
+    result = await _handler(repo, resource_store, factory).handle(_payload())
+
+    assert result.success is True and result.result is not None
+    assert [(e.site, e.reason, e.needs_review) for e in result.result.excluded_sources] == [
+        ("wayback_dmm", "rescue_conflict", False)
+    ]
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None
+    assert meta.plot is None
+    assert "wayback_dmm" not in meta.raw
+
+
+@pytest.mark.asyncio
+async def test_no_request_when_nothing_is_missing(repo: Repository, resource_store: ResourceStore) -> None:
+    full = _film(plot="あらすじ", poster_urls=["http://dmm/p.jpg"], thumb_urls=["http://dmm/t.jpg"], extrafanart=["e"])
+    rescue = _Crawler(_film(plot="x"))
+    factory = _Factory({"dmm": _Crawler(full), "javdb": _Crawler(_film()), "wayback_dmm": rescue})
+
+    result = await _handler(repo, resource_store, factory).handle(_payload())
+
+    assert result.success is True
+    assert rescue.calls == 0
+
+
+def _hot(**scraping: object) -> HotSettings:
+    from amane.config import ScrapingConfig
+
+    return HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False), scraping=ScrapingConfig(**scraping))  # type: ignore[arg-type]
+
+
+def _gone_dmm(rescue: _Crawler, **extra: _Crawler) -> _Factory:
+    return _Factory({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": rescue, **extra})
+
+
+@pytest.mark.asyncio
+async def test_rescue_still_runs_after_the_user_saved_content_routes(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """配置只存差值: 用户改过任一类路由就会把整份 content_routes 落盘 (没有 wayback 站); 兜底来源仍靠 rescue_routes 的默认值生效."""
+    saved = {ct: ["dmm", "javdb"] if ct is ContentType.CENSORED else [] for ct in ContentType}
+    rescue = _Crawler(_film(plot="存档简介"))
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_gone_dmm(rescue),
+        resource_store=resource_store,
+        pipeline_config=_hot(content_routes=saved),
+    )
+    result = await handler.handle(_payload())
+    assert result.success is True and result.result is not None
+    assert rescue.calls == 1
+    assert result.result.field_sources["plot"] == "wayback_dmm"
+    assert result.result.rescue_sources == ["wayback_dmm"] and result.result.rescue_accepted == ["wayback_dmm"]
+
+
+@pytest.mark.asyncio
+async def test_route_member_with_rescue_trait_moves_to_the_third_phase(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """路由里混进带 RESCUE 特性的站 (例如旧版默认路由已落盘): 不进主路由与字段链, 挪到第三段."""
+    asked: list[list[str]] = []
+
+    class Spy(_Factory):
+        async def get_crawlers(self, names: Iterable[str]) -> dict:
+            asked.append(list(names))
+            return await super().get_crawlers(names)
+
+    rescue = _Crawler(_film(plot="存档简介"))
+    factory = Spy({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": rescue})
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=_hot(
+            content_routes={
+                ct: ["dmm", "javdb", "wayback_dmm"] if ct is ContentType.CENSORED else [] for ct in ContentType
+            },
+            rescue_routes={ct: [] for ct in ContentType},
+        ),
+    )
+    result = await handler.handle(_payload())
+    assert result.result is not None and result.result.field_sources["plot"] == "wayback_dmm"
+    assert asked[0] == ["dmm", "javdb"]
+    assert asked[1] == ["wayback_dmm"]
+    # 主路由里的站点顺序 (任务摘要) 也不含它.
+    assert "wayback_dmm" not in [o.site for o in result.result.outcomes][:2]
+
+
+@pytest.mark.asyncio
+async def test_rescue_list_is_rescue_routes_then_route_members_without_duplicates(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    asked: list[list[str]] = []
+
+    class Spy(_Factory):
+        async def get_crawlers(self, names: Iterable[str]) -> dict:
+            asked.append(list(names))
+            return await super().get_crawlers(names)
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Spy({"dmm": _Crawler(_film())}),
+        resource_store=resource_store,
+        pipeline_config=_hot(
+            content_routes={
+                ct: ["dmm", "wayback_official", "avbase"] if ct is ContentType.CENSORED else [] for ct in ContentType
+            },
+            rescue_routes={ct: ["avbase", "wayback_dmm"] if ct is ContentType.CENSORED else [] for ct in ContentType},
+        ),
+    )
+    await handler.handle(_payload())
+    assert asked[0] == ["dmm"]
+    assert asked[1] == ["avbase", "wayback_dmm", "wayback_official"]
+
+
+@pytest.mark.asyncio
+async def test_field_blacklist_limits_what_a_rescue_source_may_fill(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    from amane.enums import MetadataField
+
+    rescue = _Crawler(_film(plot="存档简介", series="存档シリーズ"))
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_gone_dmm(rescue),
+        resource_store=resource_store,
+        pipeline_config=_hot(field_blacklist={MetadataField.PLOT: ["wayback_dmm"]}),
+    )
+    result = await handler.handle(_payload())
+    assert result.result is not None
+    assert "plot" not in result.result.field_sources
+    assert result.result.field_sources["series"] == "wayback_dmm"
+
+
+@pytest.mark.asyncio
+async def test_locked_fields_are_subtracted_and_a_fully_locked_entry_skips_the_request(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    from amane.enums import MetadataField
+
+    meta = await repo.upsert_metadata(NUMBER, title=TITLE)
+    assert meta.id is not None
+    handler = _handler(repo, resource_store, _gone_dmm(_Crawler(_film(plot="x"))))
+    fields = await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
+    assert MetadataField.PLOT in fields["wayback_dmm"] and fields["avbase"] == {MetadataField.ACTORS}
+
+    await repo.set_metadata_locks(meta.id, {MetadataField.PLOT, MetadataField.ACTORS})
+    fields = await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
+    assert MetadataField.PLOT not in fields["wayback_dmm"] and MetadataField.ACTORS not in fields["wayback_dmm"]
+    # avbase 只能补演员, 演员锁了就一个字段都不剩: 不请求.
+    assert "avbase" not in fields
+
+    rescue = _Crawler(_film(plot="x"))
+    await repo.set_metadata_locks(meta.id, set(MetadataField))
+    result = await _handler(repo, resource_store, _gone_dmm(rescue)).handle(_payload())
+    assert result.success is True
+    assert rescue.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_avbase_only_fills_actors_through_the_handler(repo: Repository, resource_store: ResourceStore) -> None:
+    from amane.crawlers.models import FilmActor
+    from amane.enums import ActorGender
+
+    male = FilmActor(name="男優甲", gender=ActorGender.MALE)
+    dmm = _film(plot="あらすじ", poster_urls=["p"], thumb_urls=["t"], extrafanart=["e"], actors=[])
+    dmm.actors = [male]
+    avbase = _film(
+        actors=[male, FilmActor(name="試験花子")],
+        plot="avbase 简介",
+        series="avbase シリーズ",
+        thumb_urls=["http://a/t"],
+    )
+    factory = _Factory({"dmm": _Crawler(dmm), "javdb": _Crawler(_film(actors=[male])), "avbase": _Crawler(avbase)})
+    result = await _handler(repo, resource_store, factory).handle(_payload())
+    assert result.result is not None
+    assert result.result.rescue_accepted == ["avbase"]
+    assert result.result.field_sources["actors"] == "dmm"
+    assert result.result.actor_sources == {"試験花子": ["avbase"]}
+    assert "series" not in result.result.field_sources
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.actors == ["男優甲", "試験花子"]
+    assert meta.plot == "あらすじ"
+
+
+# --- 旧 NFO 导入: 兜底站没被采用的字段不当证据 ---
+
+
+def _legacy_handler(repo: Repository, resource_store: ResourceStore, adjudicator: object) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=_Factory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,  # type: ignore[arg-type]
+    )
+
+
+def _snapshots() -> dict[str, dict]:
+    same = {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100, "studio": "片商"}
+    bundle = {"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300, "studio": "合集社"}
+    return {
+        "dmm": MediaMetadata.model_validate(bundle).model_dump(),
+        "javdb": MediaMetadata.model_validate(same).model_dump(),
+        # 兜底站的结果 (身份核对已通过, 但字段没被采用).
+        "wayback_dmm": MediaMetadata.model_validate({**same, "plot": "存档简介"}).model_dump(),
+    }
+
+
+def _aggregate_result(field_sources: dict[str, str]):
+    from amane.aggregate.models import AggregatedMetadata, AggregateResult
+    from amane.crawlers.models import FilmActor
+
+    return AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300, plot="x"
+        ),
+        field_sources=field_sources,
+        failed_sites=[],
+        sites_queried=[],
+        raw=_snapshots(),
+        log="",
+    )
+
+
+@pytest.mark.asyncio
+async def test_rescue_site_does_not_vote_for_narrowing(
+    repo: Repository, resource_store: ResourceStore, tmp_path
+) -> None:
+    """dmm 是合集, javdb 与 NFO 一致; 兜底站 wayback_dmm 也「与 NFO 一致」但不计票: 不凑数触发按一致站点重新聚合."""
+    from tests.handlers.test_legacy_nfo_import import IdentityFake, SameFilm, _big_media
+
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = _legacy_handler(repo, resource_store, adjudicator)
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    called: list[set[str]] = []
+
+    async def narrow(sites: set[str], raw: dict[str, dict]):
+        called.append(sites)
+        raise AssertionError("兜底站不该让窄化重聚合被触发")
+
+    result = _aggregate_result({})
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+    assert not isinstance(summary, str)
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_judge_against_nfo_gets_evidence_without_unadopted_rescue_fields(
+    repo: Repository, resource_store: ResourceStore, tmp_path
+) -> None:
+    from tests.handlers.test_legacy_nfo_import import Choice, FakeAdjudicator, _big_media
+
+    handler = _legacy_handler(repo, resource_store, FakeAdjudicator(Choice.NFO))
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    seen: list[dict[str, dict]] = []
+    original = handler._judge_against_nfo
+
+    async def spy(number, nfo, metadata, site_raw, *args, **kwargs):
+        seen.append(site_raw)
+        return await original(number, nfo, metadata, site_raw, *args, **kwargs)
+
+    handler._judge_against_nfo = spy  # type: ignore[method-assign]
+    # 兜底站只被采用了简介: 它的标题 / 演员 / 时长 / 片商不能当「各站一致」的证据.
+    result = _aggregate_result({"plot": "wayback_dmm"})
+    summary = await handler._import_legacy_nfo("ABC-123", media.path, result, 100 * 60, min_confidence=0.8)
+    assert not isinstance(summary, str)
+    [site_raw] = seen
+    assert set(site_raw) == {"dmm", "javdb", "wayback_dmm"}
+    assert site_raw["wayback_dmm"].get("plot") == "存档简介"
+    assert "title" not in site_raw["wayback_dmm"] and "actors" not in site_raw["wayback_dmm"]
+    assert site_raw["javdb"]["title"] == "日本語タイトル"
+    # 存进库里的 raw 仍是完整快照 (取证据时才裁).
+    assert result.raw["wayback_dmm"]["title"] == "日本語タイトル"
+
+
+def _actors(*names: str) -> list[dict]:
+    return [{"name": n, "gender": "female"} for n in names]
+
+
+@pytest.mark.asyncio
+async def test_costar_supplement_is_recorded_and_a_revoked_name_stays_out_on_rescrape(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """名单不空漏了共演 (Q142): javdb 与 avbase 两个独立来源都列了 -> 补进名单并留第二层记录; 撤回后重刮不再补."""
+    full = _film(
+        plot="あらすじ",
+        poster_urls=["http://dmm/p.jpg"],
+        thumb_urls=["http://dmm/t.jpg"],
+        extrafanart=["http://dmm/e1.jpg"],
+        actors=_actors("試験花子", "試験次郎"),
+    )
+    factory = _Factory(
+        {
+            "dmm": _Crawler(full),
+            "javdb": _Crawler(_film(actors=["試験花子", "試験次郎", "深月めい"])),
+            "avbase": _Crawler(_film(actors=_actors("試験花子", "試験次郎", "深月めい"))),
+        }
+    )
+    handler = _handler(repo, resource_store, factory)
+
+    result = await handler.handle(_payload())
+
+    assert result.success is True and result.result is not None
+    assert [(c.name, c.status) for c in result.result.costars] == [("深月めい", "adopted")]
+    assert result.result.actor_sources["深月めい"] == ["javdb", "avbase"]
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    assert "深月めい" in list(meta.actors)
+    records = await repo.list_costar_records(meta.id)
+    assert [(r.name, r.status.value, r.groups) for r in records] == [("深月めい", "adopted", ["javdb", "avbase"])]
+    # 第一层: 各来源的原始名单不动.
+    assert [a["name"] for a in meta.raw["javdb"]["actors"]] == ["試験花子", "試験次郎", "深月めい"]
+
+    await repo.revoke_costar(meta.id, "深月めい")
+    again = await handler.handle(_payload())
+    assert again.success is True and again.result is not None
+    assert again.result.costars == []
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None
+    assert "深月めい" not in list(meta.actors)
+
+
+def _costar_factory() -> _Factory:
+    full = _film(
+        plot="あらすじ",
+        poster_urls=["http://dmm/p.jpg"],
+        thumb_urls=["http://dmm/t.jpg"],
+        extrafanart=["http://dmm/e1.jpg"],
+        actors=_actors("試験花子", "試験次郎"),
+    )
+    return _Factory(
+        {
+            "dmm": _Crawler(full),
+            "javdb": _Crawler(_film(actors=["試験花子", "試験次郎", "深月めい"])),
+            "avbase": _Crawler(_film(actors=_actors("試験花子", "試験次郎"))),
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_single_source_goes_pending_and_a_user_adoption_adds_it_on_rescrape(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    handler = _handler(repo, resource_store, _costar_factory())
+    first = await handler.handle(_payload())
+    assert first.result is not None
+    assert [(c.name, c.status, c.reason) for c in first.result.costars] == [("深月めい", "pending", "single_source")]
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    assert "深月めい" not in meta.actors
+    row = (await repo.list_costar_records(meta.id))[0]
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+
+    again = await handler.handle(_payload())
+    assert again.result is not None
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    assert "深月めい" in meta.actors
+    assert [(r.name, r.status.value, r.reason) for r in await repo.list_costar_records(meta.id)] == [
+        ("深月めい", "adopted", "approved")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_locked_actors_field_is_neither_supplemented_nor_recorded(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    handler = _handler(repo, resource_store, _costar_factory())
+    await handler.handle(_payload())
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    await repo.set_metadata_locks(meta.id, [MetadataField.ACTORS])
+
+    result = await handler.handle(_payload())
+
+    assert result.result is not None and result.result.costars == []
+    assert await repo.list_costar_records(meta.id) == []

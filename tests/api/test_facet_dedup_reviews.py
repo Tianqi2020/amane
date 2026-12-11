@@ -1,6 +1,6 @@
 """/facet-dedup-reviews: 列表、合并、不是同一个、撤销; 分类页改名与合并提交 NFO 同步."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlmodel import select
@@ -557,3 +557,178 @@ async def test_sources_of_handled_review_is_409(client: AsyncClient, repo: Repos
     review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
     await repo.reject_facet_dedup(review_id)
     assert (await client.get(f"facet-dedup-reviews/{review_id}/sources")).status_code == 409
+
+
+async def test_list_with_sources_gives_per_name_counts_and_script(client: AsyncClient, repo: Repository) -> None:
+    """列表带 with_sources 时一个请求给出整页每个写法的站点计数和文字判断; 默认不带来源计数."""
+    async with repo._write_session() as session:
+        session.add(Studio(name="沢北"))
+        session.add(Studio(name="Sawakita"))
+        session.add(
+            Metadata(
+                number="B-1",
+                studio="沢北",
+                field_sources={"studio": "dmm"},
+                raw={"dmm": {"studio": "沢北"}, "javbus": {"studio": "Sawakita"}},
+            )
+        )
+        session.add(Metadata(number="B-2", studio="Sawakita", field_sources={"studio": "javdb"}, raw={}))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.STUDIO,
+        names=["沢北", "Sawakita"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.RULE,
+    )
+    await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"沢北": 1, "Sawakita": 1})])
+
+    bare = (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"][0]
+    assert bare["name_info"]["沢北"]["sources"] == {}
+    assert bare["name_info"]["沢北"]["total"] == 1  # 取自审核行当时的计数
+
+    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})).json()[
+        "items"
+    ]
+    info = item["name_info"]
+    assert info["沢北"]["script"] == "ja"
+    assert "沢" in info["沢北"]["script_basis"]
+    assert info["沢北"]["sources"] == {"dmm": 1}
+    assert info["Sawakita"]["script"] == "en"
+    assert info["Sawakita"]["sources"] == {}
+    assert info["Sawakita"]["inferred_sources"] == {"javdb": 1}
+    assert info["Sawakita"]["total"] == 1
+    assert item["unverified_site"] is None
+
+
+async def test_list_with_sources_limits_queries_to_pending_rows(client: AsyncClient, repo: Repository) -> None:
+    """已处理的项不带 name_info."""
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    await repo.reject_facet_dedup(review_id)
+    items = (await client.get("facet-dedup-reviews", params={"status": "rejected", "with_sources": True})).json()[
+        "items"
+    ]
+    assert items[0]["name_info"] == {}
+
+
+async def test_sougouwiki_pending_is_flagged_unverified(client: AsyncClient, repo: Repository) -> None:
+    """只靠 sougouwiki 别名 / 另一艺名得出的待审建议标「未核实」; 别的来源和已处理的不标."""
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="つぼみ"), Actor(name="石原希望")])
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["つぼみ", "石原希望"],
+        suggested_canonical="つぼみ",
+        confidence=None,
+        reason="sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认",
+        source=FacetDedupSource.SOUGOUWIKI,
+    )
+    added = await repo.add_pending_facet_dedup(draft)
+    assert added is not None
+
+    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]
+    assert item["unverified_site"] == "sougouwiki"
+    assert item["name_info"]["つぼみ"]["script"] == "ja"
+    assert item["name_info"]["石原希望"]["script"] == "han"
+
+    assert added.id is not None
+    await repo.reject_facet_dedup(added.id)
+    [done] = (await client.get("facet-dedup-reviews", params={"status": "rejected"})).json()["items"]
+    assert done["unverified_site"] is None
+
+
+async def test_unverified_merge_needs_confirm_unverified(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """sougouwiki 别名类建议合并必须带 confirm_unverified, 否则 409 且什么都不改; 带上才合并."""
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="つぼみ"), Actor(name="石原希望")])
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["つぼみ", "石原希望"],
+        suggested_canonical="つぼみ",
+        confidence=None,
+        reason="sougouwiki 标题里的另一个艺名",
+        source=FacetDedupSource.SOUGOUWIKI,
+    )
+    added = await repo.add_pending_facet_dedup(draft)
+    assert added is not None
+    url = f"facet-dedup-reviews/{added.id}/merge"
+
+    refused = await client.post(url, json={"canonical": "つぼみ"})
+    assert refused.status_code == 409
+    assert "sougouwiki" in refused.json()["detail"]
+    assert (await client.post(url, json={"canonical": "つぼみ", "confirm_unverified": False})).status_code == 409
+    assert (await repo.get_facet_dedup_review(added.id)).status is FacetDedupStatus.PENDING  # type: ignore[union-attr]
+
+    done = await client.post(url, json={"canonical": "つぼみ", "confirm_unverified": True})
+    assert done.status_code == 200, done.text
+
+
+async def test_list_with_sources_limit_is_capped(client: AsyncClient) -> None:
+    ok = await client.get("facet-dedup-reviews", params={"with_sources": True, "limit": 50})
+    assert ok.status_code == 200
+    too_many = await client.get("facet-dedup-reviews", params={"with_sources": True, "limit": 51})
+    assert too_many.status_code == 422
+    assert (await client.get("facet-dedup-reviews", params={"limit": 200})).status_code == 200
+
+
+async def test_name_language_uses_snapshot_lang_suffix_and_kind(client: AsyncClient, repo: Repository) -> None:
+    """纯汉字写法的语言: 快照键的 :lang 后缀优先; javbus 的演员名不算中文来源, 标签才算."""
+    async with repo._write_session() as session:
+        actor, tag = Actor(name="石原希望"), Tag(name="中出")
+        film = Metadata(number="C-1", actors=["石原希望"], tags=["中出"], raw={})
+        session.add_all([actor, tag, film])
+        await session.flush()
+        assert actor.id is not None
+        assert tag.id is not None
+        assert film.id is not None
+        session.add(MetadataActor(metadata_id=film.id, actor_id=actor.id))
+        session.add(MetadataTag(metadata_id=film.id, tag_id=tag.id))
+        film.raw = {"javbus": {"actors": [{"name": "石原希望"}], "tags": ["中出"]}}
+        await session.commit()
+    assert await repo.facet_name_sites(FacetKind.ACTOR, "石原希望") == ["javbus"]
+    assert await repo.facet_name_sites(FacetKind.TAG, "中出") == ["javbus"]
+    assert await repo.facet_name_sites(FacetKind.TAG, "不存在") == []
+    async with repo._write_session() as session:
+        film = (await session.exec(select(Metadata).where(Metadata.number == "C-1"))).one()
+        film.raw = {"r18dev:jp": {"actors": [{"name": "石原希望"}]}, "javbus": {"tags": ["中出"]}}
+        session.add(film)
+        await session.commit()
+    assert await repo.facet_name_sites(FacetKind.ACTOR, "石原希望") == ["r18dev:jp"]
+
+
+async def test_list_with_sources_caches_name_counts(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一页第二次打开不再扫快照: 计数按 (分类, 写法, 审核行记的影片数) 缓存."""
+    await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    calls = 0
+    original = repo.facet_name_sources
+
+    async def counting(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "facet_name_sources", counting)
+    for _ in range(3):
+        items = (await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})).json()[
+            "items"
+        ]
+        assert items[0]["name_info"]["Foo Bar"]["total"] == 1
+    assert calls == 2  # 两个写法各算一次
+
+
+async def test_merge_reject_undo_drop_the_name_brief_cache(client: AsyncClient, repo: Repository) -> None:
+    """合并 / 驳回之后概要缓存清掉, 下次列表重新计数."""
+    from amane.api.routes.facet_dedup_reviews import _BRIEF_CACHES
+
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})
+    assert _BRIEF_CACHES.get(repo)
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 200
+    assert not _BRIEF_CACHES.get(repo)
