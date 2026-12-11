@@ -81,7 +81,7 @@ async def test_actor_entities_count_links(repo: Repository) -> None:
 
 async def test_unsupported_kind_is_rejected(repo: Repository) -> None:
     with pytest.raises(ValueError, match="不支持"):
-        await repo.list_facet_dedup_entities(FacetKind.DIRECTOR)
+        await repo.list_facet_dedup_entities(FacetKind.USER_TAG)
 
 
 @pytest.mark.parametrize("kind", SCALAR)
