@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,7 @@ class FakeTranslator:
         self.calls: list[str] = []
 
     async def translate(
-        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
     ) -> str | None:
         assert field is MetadataField.TAGS
         if not tag_needs_translation(text, target):

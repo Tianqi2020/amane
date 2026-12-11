@@ -719,7 +719,7 @@ class ActorOverviewTranslation(SQLModel, table=True):
     prompt_digest: str | None = None
     """翻译时系统提示词的摘要 (SHA-256 前 12 位); 简繁转换为 ``zhconv``."""
     error_kind: str | None = None
-    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / other)."""
+    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / names_altered / other)."""
     error_status_code: int | None = None
     attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
     """对这段原文累计的翻译次数 (任务内部的自动重试不计)."""
@@ -1153,6 +1153,45 @@ class UnmaskRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     superseded_at: datetime | None = Field(default=None, index=True)
     """被后来的判定取代的时间; 为空的是当前有效的记录."""
+
+
+class CostarStatus(StrEnum):
+    ADOPTED = "adopted"
+    """至少两个独立来源 (站点组) 列了 (或用户采纳了), 已补进名单."""
+    SOURCE_GONE = "source_gone"
+    """用户采纳了, 但最近一次刮削各来源里都找不到他, 没补进名单 (来源又列他时自动回到 ``ADOPTED``)."""
+    PENDING = "pending"
+    """没补进名单, 等人看: 只有一个独立来源列了, 或名字在演员库里对应多个实体."""
+    REVOKED = "revoked"
+    """用户撤回: 之后的重刮不再补这个人, 也不再进待审."""
+
+
+class CostarRecord(SQLModel, table=True):
+    """第二层数据: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据. 各来源的原始名单仍在 ``Metadata.raw`` (第一层), 不因此改动.
+
+    每次刮削按当时的 raw 重算, 整组替换 (``revoked`` 行保留, 它是用户的决定). ``(metadata_id, name)`` 唯一.
+    判定规则见 ``aggregate/rescue.py::judge_costar``.
+    """
+
+    __tablename__ = "costar_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "name", name="uq_costar_records_metadata_name"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    name: str
+    """共演的名字 (第一个给出他的来源里的写法)."""
+    status: CostarStatus = Field(index=True)
+    reason: str | None = None
+    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空."""
+    sources: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """给出他的来源键."""
+    groups: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """给出他的站点组 (独立来源数 = 组数; dmm 与 r18dev 同组)."""
+    written: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """来源键 -> 该来源里的写法."""
+    code_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
 
 
 class SeriesFolderReviewStatus(StrEnum):
