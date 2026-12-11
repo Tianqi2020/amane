@@ -786,14 +786,19 @@ export const listIdentityReviews = <ThrowOnError extends boolean = false>(option
 /**
  * Resolve Identity Review
  *
- * 确认视频就是这部片 (或确认片长不符可以接受): 记为已确认; 所在的库开了自动整理时补排整理.
+ * 处理一条身份待审; 三个动作各管各的 (放行整理都一样: 库开了自动整理时补排整理).
+ *
+ * - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
+ * - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.
+ * - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
+ * - ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).
  *
  * 旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的
- * 全部文件补排整理, 已有排队整理任务的不重复排. 排出的整理任务仍过整理处理器里的门卡: 同一个文件另一种审核还待确认就照样被拦.
+ * 全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.
  * 确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
  *
  * 「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
- * 已处理的项返回 409.
+ * 已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).
  */
 export const resolveIdentityReview = <ThrowOnError extends boolean = false>(options: Options<ResolveIdentityReviewData, ThrowOnError>): RequestResult<ResolveIdentityReviewResponses, ResolveIdentityReviewErrors, ThrowOnError> => (options.client ?? client).post<ResolveIdentityReviewResponses, ResolveIdentityReviewErrors, ThrowOnError>({
     url: '/api/identity-reviews/{review_id}/resolve',
