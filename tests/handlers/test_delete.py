@@ -74,7 +74,7 @@ async def test_delete_executes_inventory(repo: Repository, tmp_path: Path) -> No
     # 删除挪进回收目录: 不释放空间, 挪走的字节另计.
     assert result.result.freed_bytes == 0
     assert result.result.trashed_bytes == 10
-    assert result.result.trash_batch is not None
+    assert result.result.trash_batches
     assert result.result.indexed == 1
     assert result.result.pruned_dirs == 1
     assert not ad.exists()
@@ -997,8 +997,8 @@ async def test_delete_result_reports_trash_and_survives_a_second_batch(repo: Rep
     result = await _run_delete(repo, root, [_file_entry(target)])
 
     assert (result.deleted, result.freed_bytes, result.trashed_bytes) == (1, 0, 5)
-    assert result.trash_batch is not None
-    batch_dir = root / ".amane_trash" / result.trash_batch
+    assert len(result.trash_batches) == 1
+    batch_dir = root / ".amane_trash" / result.trash_batches[0]
     manifest = TrashBatchManifest.model_validate_json((batch_dir / ".amane-batch.json").read_bytes())
     assert manifest.kind is TrashBatchKind.DELETE
     assert (batch_dir / "a" / "x.nfo").read_bytes() == b"12345"
