@@ -6542,6 +6542,105 @@ export const GenreCanonicalizeResultSchema = {
             type: 'integer',
             title: 'Split',
             default: 0
+        },
+        hit_table: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Table'
+        },
+        hit_seed: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Seed'
+        },
+        hit_manual: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Manual'
+        },
+        hit_llm: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Llm'
+        },
+        hit_learned: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Learned'
+        },
+        new_llm: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Llm'
+        },
+        pending: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Pending'
+        },
+        plain: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Plain'
+        },
+        miss_rate: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Miss Rate'
         }
     },
     type: 'object',
@@ -9057,6 +9156,70 @@ export const LastActionSchema = {
         'message'
     ],
     title: 'LastAction'
+} as const;
+
+export const LearnedGenreItemSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        kind: {
+            $ref: '#/components/schemas/GenreKind'
+        },
+        source: {
+            type: 'string',
+            title: 'Source',
+            description: '来源站点, 目前只有 javlibrary'
+        },
+        first_number: {
+            type: 'string',
+            title: 'First Number',
+            description: '首次见到它的影片番号'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'code',
+        'name',
+        'kind',
+        'source',
+        'first_number',
+        'created_at'
+    ],
+    title: 'LearnedGenreItem',
+    description: '从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读.'
+} as const;
+
+export const LearnedGenreListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/LearnedGenreItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'LearnedGenreListResponse'
 } as const;
 
 export const LegacyCleanupConfigSchema = {

@@ -12,6 +12,8 @@ from ..parsing import extract_all_texts, extract_text, is_same_number
 #: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出链接, 未登录有登录链接), 未用真实账号验证.
 JAVLIBRARY_LOGIN_PROBE = LoginProbe(path="/cn/", logged_in_markers=("logout.php",), logged_out_markers=("login.php",))
 
+_GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")
+
 
 class JavLibraryCrawler(Crawler):
     @classmethod
@@ -72,6 +74,7 @@ class JavLibraryCrawler(Crawler):
         publisher = extract_text(html, '//div[@id="video_label"]//td[@class="text"]//a/text()')
         actors = extract_all_texts(html, '//span[@class="cast"]/span[@class="star"]/a/text()')
         tags = extract_all_texts(html, '//div[@id="video_genres"]//td[@class="text"]/span[@class="genre"]/a/text()')
+        genre_codes = self._parse_genre_codes(html)
         cover = extract_text(html, '//img[@id="video_jacket_img"]/@src')
         score = self._parse_score(extract_text(html, '//span[@class="score"]/text()'))
 
@@ -87,6 +90,7 @@ class JavLibraryCrawler(Crawler):
             release_physical=release or None,
             runtime=runtime,
             tags=tags,
+            genre_codes=genre_codes,
             directors=directors,
             thumb_urls=[cover] if cover else [],
             score=score,
@@ -94,6 +98,17 @@ class JavLibraryCrawler(Crawler):
             score_max=10.0,
             source_url=url,
         )
+
+    @staticmethod
+    def _parse_genre_codes(html: Selector) -> list[list[str]]:
+        """作品页类别链接 ``vl_genre.php?g=<代码>`` 的 (代码, 名字); 同代码只留一次."""
+        out: dict[str, str] = {}
+        for link in html.xpath('//div[@id="video_genres"]//span[@class="genre"]/a'):
+            match = _GENRE_CODE.search(link.xpath("@href").get() or "")
+            name = (link.xpath("text()").get() or "").strip()
+            if match and name:
+                out.setdefault(match.group(1), name)
+        return [[code, name] for code, name in out.items()]
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:
