@@ -77,7 +77,7 @@ from ..db.models import (
     TaskStatus,
     TaskType,
 )
-from ..db.repo_types import MANUAL_FIELD_SOURCE
+from ..db.repo_types import MANUAL_FIELD_SOURCE, parse_genre_codes
 from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, Language, MetadataField, SiteName
@@ -652,7 +652,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if result.metadata.tags and await self._canonicalize_tags(
-                result.metadata, translate_hot, translator, CacheKind.trans in payload.use_cache
+                result.metadata, translate_hot, translator, CacheKind.trans in payload.use_cache, result.raw
             ):
                 translation_failed.append(str(MetadataField.TAGS))
         if translator is not None:
@@ -1848,11 +1848,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return failed
 
     async def _canonicalize_tags(
-        self, metadata: AggregatedMetadata, hot: HotSettings, translator: Translator | None, use_cache: bool
+        self,
+        metadata: AggregatedMetadata,
+        hot: HotSettings,
+        translator: Translator | None,
+        use_cache: bool,
+        raw: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> bool:
         """标签收敛 (见 ``handlers/genre_canon.py``): 生成型丢弃与类别映射不依赖翻译, 剩余标签仅在有翻译器且
         ``llm.translate_fields`` 含标签时按译名表翻译. 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
         target = hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
+        # JavLibrary 作品页的类别代码 (只在 raw 快照里): 类别表没有的隐藏类别据此认出.
+        genre_codes = parse_genre_codes(((raw or {}).get(SiteName.JAVLIBRARY.value) or {}).get("genre_codes"))
         try:
             service = GenreCanonService(
                 self._repo,
@@ -1861,7 +1868,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translator=translator if MetadataField.TAGS in hot.llm.translate_fields else None,
                 use_cache=use_cache,
             )
-            outcome = await service.canonicalize(metadata.tags, metadata.number)
+            outcome = await service.canonicalize(metadata.tags, metadata.number, genre_codes)
         except Exception as e:
             current().warning("tag canonicalization failed, keeping original", error=str(e))
             return True
