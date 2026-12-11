@@ -13,7 +13,8 @@
    词不跨原值里的空白; 英文缩写 (JK) 紧挨别的字母时不填 (「F●CK」).
 4. 「強●」两候选按右侧上下文分強姦 / 強制, 其余进审核.
 
-涉及未成年的词 (中学生、JK、ロリ 等, 词表 ``minor``) 不论依据都不自动填, 留给人定 (设置 ``unmask.minor_words``).
+涉及未成年的词 (中学生、JK、ロリ 等, 词表 ``minor``) 默认和别的词一样按依据还原 (用户 12-10: 只有可能有多种意思、定不下时才人工审);
+关闭设置 ``unmask.minor_words`` 时不论依据都不自动填, 留给人定.
 
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
@@ -128,8 +129,8 @@ class UnmaskOptions(BaseModel):
     """没有来源明文时, 词表与规则定下的直接填; 关闭则这些也进审核."""
     maker_masks: bool = True
     """还原片商自己的伏字."""
-    minor_words: bool = False
-    """涉及未成年的词也直接还原; 默认留给人定."""
+    minor_words: bool = True
+    """涉及未成年的词也照常还原; 关闭时不论依据都留给人定."""
 
 
 class UnmaskSpan(BaseModel):
@@ -318,6 +319,12 @@ def mask_runs(text: str) -> list[tuple[int, int]]:
 
 def has_mask(text: str) -> bool:
     return bool(mask_runs(_compact(text).text))
+
+
+def has_word_mask(text: str) -> bool:
+    """有盖住字的打码. 只由 × * 组成的段不算: 它们多半是分隔符 (「人妻×ギャル」), 译文里更分不清."""
+    compact = _compact(text).text
+    return any(any(ch not in _SEPARATOR_MASKS for ch in compact[s:e]) for s, e in mask_runs(compact))
 
 
 @dataclass(frozen=True)
@@ -805,6 +812,17 @@ def _ranges(positions: Sequence[int]) -> list[tuple[int, int]]:
         else:
             ranges.append((i, i + 1))
     return ranges
+
+
+def unresolved_masks(
+    meta: AggregatedMetadata, raw: Mapping[str, Mapping[str, object]], field: MetadataField, options: UnmaskOptions
+) -> int | None:
+    """``meta`` 这个字段还原后仍定不下 (进审核) 的打码处数; 值为空或已是中文译文时为 None. 不改 ``meta``."""
+    value = _field_value(meta, field)
+    if not value or looks_chinese_not_japanese(value):
+        return None
+    _, spans = unmask_text(value, field_sources_text(raw, field, meta.field_sources.get(field)), options)
+    return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW)
 
 
 def unmask_metadata(
