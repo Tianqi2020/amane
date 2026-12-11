@@ -1970,6 +1970,14 @@ export type DeleteResult = {
      */
     freed_bytes?: number;
     /**
+     * Trashed Bytes
+     */
+    trashed_bytes?: number;
+    /**
+     * Trash Batches
+     */
+    trash_batches?: Array<string>;
+    /**
      * Hardlink Items
      */
     hardlink_items?: number;
@@ -3782,7 +3790,7 @@ export type FilePhaseSummary = {
  *
  * 未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.
  */
-export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'template_error';
+export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'snapshot_unreadable' | 'template_error';
 
 /**
  * GenreCanonicalizeResult
@@ -4147,6 +4155,7 @@ export type HotSettings = {
     test_mode?: TestModeConfig;
     discard?: DiscardConfig;
     legacy_cleanup?: LegacyCleanupConfig;
+    trash?: TrashConfig;
     /**
      * Plugins
      */
@@ -12470,7 +12479,7 @@ export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'discard' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'discard' | 'delete' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -12498,6 +12507,33 @@ export type TrashBatchManifest = {
      * Started At
      */
     started_at: string;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
+};
+
+/**
+ * TrashConfig
+ *
+ * 库内回收目录 (``.amane_trash``) 里「删除」内容的自动清理.
+ *
+ * 删除不再永久: 清单删除与零散删除的文件整个挪进库内回收目录 (同卷改名, 可在回收站还原), 到这里设的期限或
+ * 容量才永久清理. 只管删除挪进来的批次; 旧图片回收站等其它批次不自动清理.
+ */
+export type TrashConfig = {
+    /**
+     * Retention Days
+     *
+     * 删除后在回收目录里保留的天数, 超过即永久清理. 0 表示不按时间清理 (只能在回收站里手动清空)
+     */
+    retention_days?: number;
+    /**
+     * Max Gb
+     *
+     * 每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理
+     */
+    max_gb?: number;
 };
 
 /**
@@ -12516,6 +12552,40 @@ export type TrashEntry = {
      * Original Exists
      */
     original_exists: boolean;
+};
+
+/**
+ * TrashPurgeRequest
+ *
+ * 永久清理回收站里的批次: 指定批次名, 或按设置清理到期 / 超容量的删除批次.
+ */
+export type TrashPurgeRequest = {
+    /**
+     * Batches
+     */
+    batches?: Array<string>;
+    /**
+     * Expired
+     */
+    expired?: boolean;
+};
+
+/**
+ * TrashPurgeResponse
+ */
+export type TrashPurgeResponse = {
+    /**
+     * Batches
+     */
+    batches: number;
+    /**
+     * Bytes
+     */
+    bytes: number;
+    /**
+     * Failed
+     */
+    failed: Array<string>;
 };
 
 /**
@@ -13481,6 +13551,36 @@ export type RestoreImageTrashResponses = {
 };
 
 export type RestoreImageTrashResponse = RestoreImageTrashResponses[keyof RestoreImageTrashResponses];
+
+export type PurgeImageTrashData = {
+    body: TrashPurgeRequest;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+    };
+    query?: never;
+    url: '/api/libraries/{library_id}/image-trash/purge';
+};
+
+export type PurgeImageTrashErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PurgeImageTrashError = PurgeImageTrashErrors[keyof PurgeImageTrashErrors];
+
+export type PurgeImageTrashResponses = {
+    /**
+     * Successful Response
+     */
+    200: TrashPurgeResponse;
+};
+
+export type PurgeImageTrashResponse = PurgeImageTrashResponses[keyof PurgeImageTrashResponses];
 
 export type CreateLegacyCleanupPreviewData = {
     body?: never;

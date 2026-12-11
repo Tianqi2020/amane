@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -159,3 +159,73 @@ async def test_restore_image_trash_duplicate_original_path(client: AsyncClient, 
     assert [r["outcome"] for r in body["results"]] == ["restored", "failed"]
     assert (body["restored"], body["failed"]) == (1, 1)
     assert (root / "a.jpg").read_bytes() == b"v2"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_purge_image_trash(client: AsyncClient, safe_path: Path) -> None:
+    """按批次名永久清理 (写清理记录); 不是批次的名字逐条失败, 不动磁盘."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _batch(root, "b1", **{"A/thumb.jpg": b"old"})
+    _batch(root, "b2", **{"A/poster.jpg": b"oldp"})
+    (root / TRASH_DIRNAME / "legacy").mkdir()
+
+    resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"batches": ["b1", "legacy", "../lib"]})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["batches"] == 1
+    assert len(body["failed"]) == 2
+    assert not (root / TRASH_DIRNAME / "b1").exists()
+    assert (root / TRASH_DIRNAME / "b2" / "A" / "poster.jpg").exists()
+    assert (root / TRASH_DIRNAME / "legacy").is_dir()
+    log = (root / TRASH_DIRNAME / ".amane-purge.jsonl").read_text(encoding="utf-8")
+    assert '"path":"b1"' in log
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_purge_image_trash_expired_uses_settings(client: AsyncClient, safe_path: Path) -> None:
+    """expired=true 按「回收站」设置 (默认保留 30 天) 清理到期的删除批次, 其余类型的批次不动."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    old = (datetime.now().astimezone() - timedelta(days=45)).isoformat()
+    for name, kind in (("del-old", "delete"), ("org-old", "organize")):
+        batch_dir = root / TRASH_DIRNAME / name
+        batch_dir.mkdir(parents=True)
+        (batch_dir / BATCH_MANIFEST_NAME).write_text(json.dumps({"kind": kind, "started_at": old}), encoding="utf-8")
+        (batch_dir / "x.jpg").write_bytes(b"1")
+
+    resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"expired": True})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["batches"] == 1
+    assert not (root / TRASH_DIRNAME / "del-old").exists()
+    assert (root / TRASH_DIRNAME / "org-old" / "x.jpg").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_purge_image_trash_rejects_empty_request_and_missing_library(
+    client: AsyncClient, safe_path: Path
+) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+
+    assert (await client.post(f"libraries/{library_id}/image-trash/purge", json={})).status_code == 422
+    missing = await client.post(f"libraries/{library_id + 99}/image-trash/purge", json={"expired": True})
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_purge_image_trash_conflicts_with_running_library_task(
+    client: AsyncClient, app: FastAPI, safe_path: Path
+) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _batch(root, "b1", **{"A/thumb.jpg": b"old"})
+    lock = await app.state.runtime.library_locks.get(library_id)
+
+    async with lock:
+        resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"batches": ["b1"]})
+
+    assert resp.status_code == 409
+    assert (root / TRASH_DIRNAME / "b1" / "A" / "thumb.jpg").exists()
