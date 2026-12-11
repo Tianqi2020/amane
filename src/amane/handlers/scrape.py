@@ -372,6 +372,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 文件实际总时长 (多段 CD 取合计; 没读过或缺一段为 None): 旧 NFO 的文件时长判据与来源按片长挑同号异片都用它.
         copy_seconds = await self._repo.copy_duration(file.id) if file is not None and file.id is not None else None
+        # 按条目重刮不带文件: 改用条目已绑定的文件 (时长喂给来源挑同号异片, 身份待审也记在它上面). 只借时长与待审,
+        # 路径 / 指纹 / 旧 NFO 仍只在载荷带文件时才用.
+        bound = file if file is not None else (None if ambiguous else await self._bound_file(payload.number, variant))
+        if file is None and bound is not None and bound.id is not None:
+            copy_seconds = await self._repo.copy_duration(bound.id)
         q = SearchQuery(
             payload.number,
             file.path if file else None,
@@ -683,7 +688,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             tags=None if str(MetadataField.TAGS) in locked else restored_tags,
         )
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
-        site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
+        site_finding = source_identity_finding(result.identity_disputes, bound.duration if bound else None)
         unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
@@ -694,11 +699,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
-        if payload.media_file_id is not None and not ambiguous:
+        if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
+            # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
             await update_identity(
                 self._repo,
-                payload.media_file_id,
+                bound.id,
                 meta.id,
                 has_legacy=legacy is not None,
                 nfo_finding=legacy[1].identity if legacy is not None else None,
@@ -866,6 +872,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         _note_rewritten_in_review(outcome, item)
         result.field_sources.update(result.metadata.field_sources)
         return remaining
+
+    async def _bound_file(self, number: str, variant: str) -> MediaFile | None:
+        """条目 (番号 + variant) 已绑定的文件里第一个能读到副本时长的; 没有条目 / 没绑文件 / 都读不到时长取第一个文件.
+
+        按条目重刮 (载荷不带文件) 用它: 文件时长让来源挑对同号异片 (dmm 实体版等), 身份待审也挂在它上面.
+        """
+        meta = await self._repo.get_metadata_by_number(number, variant)
+        if meta is None or meta.id is None:
+            return None
+        files = sorted(
+            (f for f in await self._repo.list_media_files(metadata_ids=[meta.id], limit=None) if f.id is not None),
+            key=lambda f: f.id or 0,
+        )
+        for item in files:
+            assert item.id is not None
+            if await self._repo.copy_duration(item.id):
+                return item
+        return files[0] if files else None
 
     async def _identify(self, payload: ScrapePayload, file: MediaFile | None) -> _Identified:
         """同号有多个条目 (兄弟条目) 时定下刮哪一个, 以及要的是哪一部片; 否则 ``(payload.variant, None)``.
