@@ -5,7 +5,6 @@ import {
   Group,
   SegmentedControl,
   Stack,
-  Tabs,
   Text,
   TextInput,
 } from "@mantine/core";
@@ -26,6 +25,7 @@ import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { GenreCanonButton } from "@/components/metadata/genre-canon-panel";
 import { TagTranslationButton } from "@/components/metadata/tag-translation-panel";
+import { CatalogKindTabs } from "@/components/media/catalog-kind-tabs";
 import { CatalogFacetTable } from "@/components/media/catalog-facet-table";
 import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
 import { isOneOf } from "@/lib/exhaustive";
@@ -36,7 +36,6 @@ import {
   FAVORITE_FACET_KINDS,
   SORT_ORDERS,
 } from "@/lib/exhaustive-maps";
-import { FACET_KIND_ICON } from "@/lib/facets";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useUIStore } from "@/stores/ui";
 
@@ -182,17 +181,6 @@ function CatalogKindPage() {
     });
   }
 
-  function handleKindChange(value: string | null) {
-    if (value == null || value === kind) return;
-    const next = isOneOf(CATALOG_FACET_KINDS, value) ? value : null;
-    if (next == null) return;
-    void navigate({
-      to: "/catalog/$kind",
-      params: { kind: next },
-      search: (prev) => ({ view: prev.view, page: 1 }),
-    });
-  }
-
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
@@ -204,26 +192,7 @@ function CatalogKindPage() {
           <Text component={Link} to="/catalog" size="xs" c="dimmed">
             {t("browse.title")}
           </Text>
-          {/* 窄屏不渲染种类切换: 六项放不进一行; 换种类改由上面的分类浏览入口完成. */}
-          {narrow ? null : (
-            <Tabs
-              value={kind}
-              onChange={handleKindChange}
-              variant="pills"
-              styles={{ list: { flexWrap: "wrap" } }}
-            >
-              <Tabs.List>
-                {CATALOG_FACET_KINDS.map((k) => {
-                  const Icon = FACET_KIND_ICON[k];
-                  return (
-                    <Tabs.Tab key={k} value={k} leftSection={<Icon size={16} stroke={1.5} />}>
-                      {t(`browse.kinds.${k}`)}
-                    </Tabs.Tab>
-                  );
-                })}
-              </Tabs.List>
-            </Tabs>
-          )}
+          <CatalogKindTabs active={kind} view={search.view} />
         </Stack>
       }
       viewSwitch={
