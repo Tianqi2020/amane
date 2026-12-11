@@ -9,7 +9,7 @@
 ``id``                    自增主键
 ``created_at``            写入时间, UTC ISO (秒)
 ``superseded_at``         被取代的时间; NULL 表示当前有效
-``superseded_by``         取代它的新行的 ``id`` (填新行 id, 不是时间); NULL 表示当前有效
+``superseded_by``         取代它的新行的 ``id`` (填新行 id, 不是时间); NULL 表示当前有效; 0 表示「被取代为空」(这一项后来没有值了, 没有新行可指)
 ``code_version``          写入时的代码版本, 统一取 ``build_info.code_version()``
 ``source``                产生这行的路径: ``scrape`` / ``narrow`` / ``review:online`` / ``manual`` ...
 ``decided_by``            谁定的: ``system`` / ``user`` / ``llm`` / 具体线程; 可空
@@ -184,3 +184,47 @@ async def history_rows(
 ) -> list[dict[str, Any]]:
     """含已被取代的全部行, 按 ``order_by`` 升序."""
     return await _select(conn, table, where, current=False, order_by=order_by, limit=None)
+
+
+async def append_rows(
+    conn: aiosqlite.Connection,
+    table: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    key_columns: Sequence[str],
+    source: str = "",
+    decided_by: str | None = None,
+    note: str | None = None,
+    code_version: str | None = None,
+    commit: bool = True,
+) -> list[int]:
+    """一批行一起追加 (例如一个列表字段的逐项行); 同键 (``key_columns`` 取值相同) 的旧行整体被这批里**同键的第一行**取代.
+
+    ``key_columns`` 的值取自各行自己; 一批里有多个键时, 各键的旧行各自被该键第一行取代. 空批什么也不做.
+    """
+    ids: list[int] = []
+    first_for_key: dict[tuple[Any, ...], int] = {}
+    for values in rows:
+        row_id = await append_row(
+            conn,
+            table,
+            values,
+            source=source,
+            decided_by=decided_by,
+            note=note,
+            code_version=code_version,
+            commit=False,
+        )
+        ids.append(row_id)
+        first_for_key.setdefault(tuple(values.get(c) for c in key_columns), row_id)
+    stamp = now_iso()
+    for key_values, new_id in first_for_key.items():
+        clause, params = _where(dict(zip(key_columns, key_values, strict=True)))
+        await conn.execute(
+            f"UPDATE {_ident(table)} SET superseded_at = ?, superseded_by = ? "
+            f"WHERE id < ? AND superseded_by IS NULL AND {clause}",
+            [stamp, new_id, new_id, *params],
+        )
+    if commit:
+        await conn.commit()
+    return ids

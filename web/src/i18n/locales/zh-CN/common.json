@@ -62,7 +62,8 @@
       "ops": "运行"
     },
     "nfoReviews": "冲突审核",
-    "seriesGaps": "系列补全"
+    "seriesGaps": "系列补全",
+    "lineage": "来源追溯"
   },
   "defaults": {
     "set": "设为默认",
@@ -186,5 +187,23 @@
     "start": "启动",
     "details": "查看详情",
     "startFailed": "翻译服务启动失败"
+  },
+  "verdict": {
+    "accepted": "verdict.accepted",
+    "excluded": "verdict.excluded",
+    "held": "verdict.held",
+    "disputed": "verdict.disputed",
+    "demoted": "verdict.demoted",
+    "released": "verdict.released",
+    "stale": "verdict.stale",
+    "failed": "verdict.failed"
+  },
+  "origin": {
+    "site": "origin.site",
+    "manual": "origin.manual",
+    "legacy_nfo": "origin.legacy_nfo",
+    "derived": "origin.derived",
+    "unsourced": "origin.unsourced",
+    "kept": "origin.kept"
   }
 }
