@@ -1457,7 +1457,8 @@ export const AgentConfigSchema = {
                 }
             ],
             title: 'Api Key',
-            'x-secret': true
+            'x-secret': true,
+            'x-secret-bound-to': 'base_url'
         },
         base_url: {
             type: 'string',
@@ -3682,7 +3683,8 @@ export const DiscardConfigSchema = {
             type: 'array',
             title: 'Previous Passwords',
             description: '改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护',
-            'x-hidden': true
+            'x-hidden': true,
+            'x-server-managed': true
         },
         recovery_percent: {
             type: 'integer',
@@ -8950,7 +8952,8 @@ export const LLMConfigSchema = {
                 }
             ],
             title: 'Api Key',
-            'x-secret': true
+            'x-secret': true,
+            'x-secret-bound-to': 'base_url'
         },
         api_type: {
             $ref: '#/components/schemas/ApiType',
@@ -10718,7 +10721,8 @@ export const LocalServiceConfigSchema = {
                 type: 'string'
             },
             type: 'array',
-            title: 'Args'
+            title: 'Args',
+            'x-secret': 'args'
         },
         env: {
             additionalProperties: {
@@ -10726,7 +10730,7 @@ export const LocalServiceConfigSchema = {
             },
             type: 'object',
             title: 'Env',
-            'x-secret': 'by-key'
+            'x-secret': 'env'
         },
         log_file: {
             type: 'string',
@@ -11513,7 +11517,8 @@ export const MediaServerConfigSchema = {
             ],
             title: 'Api Key',
             description: '管理员 API Key',
-            'x-secret': true
+            'x-secret': true,
+            'x-secret-bound-to': 'url'
         },
         verify_tls: {
             type: 'boolean',
@@ -13577,7 +13582,8 @@ export const NfoImportConfigSchema = {
                 }
             ],
             title: 'Api Key',
-            'x-secret': true
+            'x-secret': true,
+            'x-secret-bound-to': 'base_url'
         },
         api_type: {
             $ref: '#/components/schemas/ApiType',
@@ -15742,7 +15748,8 @@ export const R18ConfigSchema = {
             title: 'Read Password',
             default: 'r18dev_readonly',
             'x-apply': 'next_import',
-            'x-secret': true
+            'x-secret': true,
+            'x-secret-bound-to': 'dsn'
         },
         read_timeout: {
             type: 'integer',
@@ -19618,7 +19625,7 @@ export const SiteConfigSchema = {
             },
             type: 'object',
             title: 'Cookie',
-            default: {}
+            'x-secret-bound-to': 'base_url'
         },
         cookie_expires: {
             additionalProperties: {
@@ -19639,6 +19646,7 @@ export const SiteConfigSchema = {
             ],
             title: 'Api Token',
             'x-secret': true,
+            'x-secret-bound-to': 'base_url',
             'x-visible-keys': [
                 'theporndb'
             ]

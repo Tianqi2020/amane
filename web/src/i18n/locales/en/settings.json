@@ -2013,6 +2013,7 @@
   "secretField": {
     "set": "Set (leave empty to keep)",
     "unset": "Not set",
+    "rebind": "Address changed: enter the key again, otherwise saving is rejected",
     "clear": "Clear"
   },
   "siteCookie": {
