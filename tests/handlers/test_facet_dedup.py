@@ -826,3 +826,98 @@ async def test_actor_reading_pairs_are_pairs_not_supersets_and_rejecting_one_kee
     again = sorted(tuple(sorted(r.names)) for r in rows)
     assert kana in again and ("あい", "愛") not in again
     assert again.count(kana) == 1
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        pytest.param(["痴●白書", "痴漢白書"], [({"痴●白書"}, {"痴漢白書"}, True)], id="词表唯一还原成库里那个写法"),
+        pytest.param(
+            ["近親●姦シリーズ", "近親相姦シリーズ", "近親妊姦シリーズ"],
+            [({"近親●姦シリーズ"}, {"近親相姦シリーズ", "近親妊姦シリーズ"}, False)],
+            id="对上几个完整写法进审核",
+        ),
+        pytest.param(["痴●電車", "痴女電車"], [({"痴●電車"}, {"痴女電車"}, False)], id="词表还原的不是库里那个"),
+        pytest.param(
+            ["FALENO学●強化合宿", "FALENO学園強化合宿"],
+            [({"FALENO学●強化合宿"}, {"FALENO学園強化合宿"}, False)],
+            id="词表定不了但打码夹在字中间",
+        ),
+        pytest.param(["24人の○○", "24人の悲鳴"], [], id="打码在末尾的占位不提"),
+        pytest.param(["美脚×競泳水着", "美脚と競泳水着"], [], id="只有分隔符不提"),
+        pytest.param(["痴●白書", "痴漢白書X"], [], id="不等长不提"),
+    ],
+)
+def test_mask_candidates(names: list[str], expected: list[tuple[set[str], set[str], bool]]) -> None:
+    from amane.aggregate.unmask import UnmaskOptions
+    from amane.handlers.facet_dedup import mask_candidates
+    from amane.utils.name_key import match_key
+
+    entities = [_entity(i, name, match_key(name)) for i, name in enumerate(names, start=1)]
+    found = mask_candidates(entities, UnmaskOptions())
+    assert [(set(m.masked), set(m.full), m.auto) for m in found] == expected
+
+
+def _unmask_hot(*, enabled: bool = True, auto_merge: bool = True) -> HotSettings:
+    hot = _hot(FacetDedupConfig(auto_merge=auto_merge))
+    hot.unmask = hot.unmask.model_copy(update={"enabled": enabled})
+    return hot
+
+
+@pytest.mark.asyncio
+async def test_masked_series_merges_into_the_full_spelling(repo: Repository) -> None:
+    """词表能唯一还原成库里的完整写法: 自动合并, 标准名取完整写法 (即使打码写法的影片更多)."""
+    await _series(repo, {"私の奴●になりなさい": 3, "私の奴隷になりなさい": 1, "痴●電車": 1, "痴女電車": 1})
+
+    result = await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert result.result is not None
+    assert (result.result.auto_merged, result.result.pending) == (1, 1)
+    assert await _entity_names(repo, FacetKind.SERIES) == sorted(["私の奴隷になりなさい", "痴女電車", "痴●電車"])
+    rows, _ = await repo.list_facet_dedup_reviews()
+    by_status = {r.status: r for r in rows}
+    merged = by_status[FacetDedupStatus.AUTO_MERGED]
+    assert (merged.source, merged.decided_canonical) == (FacetDedupSource.UNMASK, "私の奴隷になりなさい")
+    pending = by_status[FacetDedupStatus.PENDING]
+    assert (pending.source, pending.suggested_canonical, set(pending.names)) == (
+        FacetDedupSource.UNMASK,
+        "痴女電車",
+        {"痴女電車", "痴●電車"},
+    )
+    assert "痴漢電車" in (pending.reason or "")
+
+
+@pytest.mark.parametrize(
+    ("enabled", "auto_merge", "rows"),
+    [
+        pytest.param(True, False, [FacetDedupStatus.PENDING], id="关闭自动合并时进审核"),
+        pytest.param(False, True, [], id="关闭打码还原时不做"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_masked_series_switches(
+    repo: Repository, enabled: bool, auto_merge: bool, rows: list[FacetDedupStatus]
+) -> None:
+    await _series(repo, {"私の奴●になりなさい": 3, "私の奴隷になりなさい": 1})
+
+    await FacetDedupHandler(repo, _unmask_hot(enabled=enabled, auto_merge=auto_merge)).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    found, _ = await repo.list_facet_dedup_reviews()
+    assert [r.status for r in found] == rows
+    assert all(r.source is FacetDedupSource.UNMASK for r in found)
+
+
+@pytest.mark.asyncio
+async def test_rejected_masked_pair_is_not_proposed_again(repo: Repository) -> None:
+    await _series(repo, {"痴●電車": 1, "痴女電車": 1})
+    handler = FacetDedupHandler(repo, _unmask_hot())
+    await handler.handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.id is not None
+    await repo.reject_facet_dedup(row.id)
+
+    result = await handler.handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert result.result is not None and result.result.pending == 0
