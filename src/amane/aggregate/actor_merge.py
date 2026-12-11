@@ -4,6 +4,7 @@
 规则见 ``merge_actor_lists``; 本模块不碰数据库, 演员库的别名与性别经 ``ActorEntity`` 传入.
 """
 
+import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from dataclasses import dataclass, field
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.name_key import match_key
 
 # javlibrary 每部最多只列 10 位演员 (实测 DAZD-323 实际 53 人、KWBD-446 实际 64 人, 页面没有「更多」); 恰为这个数时名单可能被截断.
 JAVLIBRARY_ACTOR_DISPLAY_CAP = 10
@@ -21,7 +23,18 @@ ACTOR_LARGE_EXTRA_COUNT = 3
 ACTOR_LARGE_EXTRA_RATIO = 2
 
 # 数据同源的站点: 这些站点合成一个站点组.
-_SITE_GROUPS = {"dmm": "dmm", "r18dev": "dmm"}
+# - dmm 与 r18dev 的数据都来自 DMM; 网页存档里的 DMM 旧页 / 官网旧页与 dmm / official 是同一份数据.
+# - 同一网站的演员资料来源与影片来源是一个站: 演员页作品列表 (身份核对的 ``confirmed_by``) 与该站的影片结果不能算两个独立来源
+#   (``sougouwiki_film`` 本身就是读 sougouwiki 的演员页, ``minnano_film`` 与 ``minnano`` 同是みんなのAV).
+#   avbase / javdb / theporndb 的演员来源与影片来源同名, 本来就在一组; wikipedia / gfriends 没有影片来源.
+_SITE_GROUPS = {
+    "dmm": "dmm",
+    "r18dev": "dmm",
+    "wayback_dmm": "dmm",
+    "wayback_official": "official",
+    "sougouwiki": "sougouwiki_film",
+    "minnano": "minnano_film",
+}
 
 
 @dataclass(frozen=True)
@@ -30,10 +43,13 @@ class ActorEntity:
 
     ids: frozenset[int] = frozenset()
     gender: ActorGender = ActorGender.UNKNOWN
+    ambiguous: bool = False
+    """名字在演员库里命中了多个实体 (同名异人): 单凭这个名字定不下是谁."""
 
 
 def site_group(key: str) -> str:
-    """来源键 (``site`` 或 ``site:lang``) 所在的站点组: dmm 与 r18dev 数据同源合成一组, 其余按站点名, 各语言节点同组."""
+    """来源键 (``site`` 或 ``site:lang``) 所在的站点组: 数据同源的站合成一组 (``_SITE_GROUPS``: dmm 与 r18dev、存档旧页与原站、
+    同一网站的演员资料来源与影片来源), 其余按站点名, 各语言节点同组."""
     base = key.split(":", 1)[0]
     return _SITE_GROUPS.get(base, base)
 
@@ -222,8 +238,13 @@ def _pick_renamed(
     return {*sure, *tie}
 
 
-def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
-    """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
+def _vote_extras(
+    ctx: _Context, current: Sequence[FilmActor], warnings: list[str]
+) -> list[tuple[FilmActor, set[str], set[str]]]:
+    """当前名单之外的人按站点组投票的结果 (规则 4 的前半): (人, 给出他的站点组, 给出他的来源键), 不看票数够不够.
+
+    每个组里先排除与「没对上的当前名单人数」一一对应的改名 / 别名差异 (``_pick_renamed``), 只让多出的部分上榜.
+    """
     matcher = ctx.matcher
     per_group: dict[str, list[tuple[str, FilmActor]]] = {}
     for key, actors in ctx.sources:
@@ -265,7 +286,12 @@ def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, 
                     break
             else:
                 pending.append((item, {group}, set(keys)))
-    for item, groups, keys in pending:
+    return pending
+
+
+def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
+    """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
+    for item, groups, keys in _vote_extras(ctx, current, warnings):
         if len(groups) >= ACTOR_MIN_INDEPENDENT_SOURCES:
             current.append(item.model_copy())
             support.setdefault(item.name, set()).update(keys)
@@ -323,3 +349,250 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
     """两份名单 (名字) 是否至少有一人相同 (名字写法与括号别名, 不含演员库别名表)."""
     matcher = _Matcher({})
     return any(matcher.same(x, y) for x in a for y in b)
+
+
+# 不算独立来源的站: 旧 MDCx 的 NFO 是用户自己的旧数据, 不是对影片的独立陈述.
+NON_INDEPENDENT_SITES = frozenset({"local_nfo"})
+
+
+_NOTE_WORDS = frozenset(
+    {"仮名", "仮", "素人", "別名義", "別名", "旧名", "旧芸名", "本名", "源氏名", "通称", "自称", "推定", "不明"}
+)
+_AGE_NOTE = re.compile(r"^[0-9０-９]+(歳|才|岁|代)?$")
+MIN_ALIAS_LENGTH = 2
+"""括号别名至少这么长才拿来连人: 单个字符不是艺名; 两个字的艺名 (``葵つかさ（葵司）``) 照常算. 年龄与「仮名」之类另按词表与数字判断."""
+
+
+def is_alias_note(piece: str) -> bool:
+    """括号里的注记 (年龄、「仮名」「素人」「別名義」之类, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人.
+
+    共演核实 (``_LinkedMatcher``) 与共演记录按同一人去重 (``db/repos/costars.py``) 用同一个口径.
+    """
+    text = unicodedata.normalize("NFKC", piece).strip(" \t()（）[]【】")
+    return len(text) < MIN_ALIAS_LENGTH or text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
+
+
+def costar_pieces(name: str) -> list[str]:
+    """共演比对用的名字片段: 原写法、规范名与括号别名 (注记不算, ``is_alias_note``)."""
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    return [piece for piece in (name, canonical, *(a for a in aliases if not is_alias_note(a))) if piece]
+
+
+def _own_keys(name: str) -> frozenset[str]:
+    """名字本身 (原写法与规范名, 不含括号别名与演员库实体) 的比较键: 繁简、标点、全半角与空格不计."""
+    canonical, _ = split_actor_aliases(normalize_actor_name(name))
+    return frozenset(
+        key for piece in (name, canonical) if piece for key in (match_key(piece), gender_key(piece)) if key
+    )
+
+
+def _dedupe_writings(names: Sequence[str]) -> dict[str, str]:
+    """一份名单里同一个人的几种写法 (名字本身的比较键相同: ``波多野結衣`` / ``波多野结衣``, ``成瀬 心美`` / ``成瀬心美``,
+    ``Nia`` / ``Nia（伊東める）``) 归到第一次出现的写法: 写法 -> 代表写法."""
+    rep: dict[str, str] = {}
+    seen: list[tuple[frozenset[str], str]] = []
+    for name in dict.fromkeys(names):
+        own = _own_keys(name)
+        first = next((head for keys, head in seen if keys & own), None)
+        if first is None:
+            seen.append((own, name))
+            first = name
+        rep[name] = first
+    return rep
+
+
+class _LinkedMatcher(_Matcher):
+    """共演核实用的同一人比对: 在 ``_Matcher`` 之上补三件事, 用于「名单之外的人是不是其实已在名单里」.
+
+    - 繁简异体、标点与全半角按 ``utils/name_key.match_key`` 折叠 (波多野结衣 / 波多野結衣);
+    - 任一来源里的括号别名都当作同一人的证据: ``X（Y）`` 出现过, 别处单写 ``Y`` 就是 ``X`` (传递); 括号里是注记 (``is_alias_note``) 的不算;
+    - 演员库实体 id 沿用 ``identity`` (展示名与别名命中的 id 已由查询合并).
+
+    同一份来源名单里的两个人任何情况下都不会被连成同一个人: 两人共用的键 (共同的括号别名、同一演员库实体) 不用来连人,
+    连接 (并查集) 若会让同一份名单里的两个人落进一类也不连. 同一个人在一份名单里出现两种写法 (名字本身的比较键相同, 见
+    ``_dedupe_writings``) 算一个人, 不触发这两条. 名字本身的比较键 (``_own_keys``) 永远不被剔除, 每个写法至少能和自己对上.
+    """
+
+    def __init__(self, identity: Mapping[str, ActorEntity], lists: Sequence[Sequence[str]]) -> None:
+        super().__init__(identity)
+        self._parent: dict[str, str] = {}
+        self._members: dict[str, set[tuple[int, str]]] = {}
+        # 同一份名单里两个不同的人共用的键 (共同的括号别名、同一演员库实体) 不用来连人: 不然这两个人经它就成了一个.
+        self._poison: set[str] = set()
+        reps = [_dedupe_writings(names) for names in lists]
+        for rep in reps:
+            owner: dict[str, str] = {}
+            for name, head in rep.items():
+                for key in self._raw_keys(name):
+                    if owner.setdefault(key, head) != head:
+                        self._poison.add(key)
+        for list_id, rep in enumerate(reps):
+            for name, head in rep.items():
+                tag = (list_id, head)
+                found = sorted(self._base_keys(name))
+                for key in found:
+                    self._members.setdefault(self._root(key), set()).add(tag)
+                for other in found[1:]:
+                    self._union(found[0], other)
+
+    def pieces(self, name: str) -> list[str]:
+        return costar_pieces(name)
+
+    def _base_keys(self, name: str) -> frozenset[str]:
+        return frozenset(self._raw_keys(name) - (self._poison - _own_keys(name)))
+
+    def _raw_keys(self, name: str) -> frozenset[str]:
+        pieces = self.pieces(name)
+        found = {key for piece in pieces for key in (match_key(piece), gender_key(piece)) if key}
+        for piece in pieces:
+            entity = self.identity.get(piece)
+            if entity is not None:
+                found.update(f"#{i}" for i in entity.ids)
+        return frozenset(found)
+
+    def _root(self, key: str) -> str:
+        while (parent := self._parent.get(key, key)) != key:
+            self._parent[key] = self._parent.get(parent, parent)
+            key = parent
+        return key
+
+    def _union(self, a: str, b: str) -> None:
+        ra, rb = self._root(a), self._root(b)
+        if ra == rb:
+            return
+        merged = self._members.get(ra, set()) | self._members.get(rb, set())
+        seen: dict[int, str] = {}
+        for list_id, name in merged:
+            if seen.setdefault(list_id, name) != name:
+                return  # 会把同一份名单里的两个人连成一个
+        self._parent[rb] = ra
+        self._members[ra] = merged
+        self._members.pop(rb, None)
+
+    def keys(self, name: str) -> frozenset[str]:
+        cached = self._keys.get(name)
+        if cached is None:
+            cached = self._keys[name] = frozenset(self._root(key) for key in self._base_keys(name))
+        return cached
+
+
+def costar_matcher(identity: Mapping[str, ActorEntity], lists: Sequence[Sequence[FilmActor]]) -> _Matcher:
+    """共演核实用的同一人比对 (``_LinkedMatcher``): ``lists`` 是这次用到的各份名单 (当前名单与各来源; 旧 NFO 由调用方剔除).
+
+    「这个人是不是用户采纳过的那个」「采纳过的人在不在名单里」与找多出的共演用同一套口径 (繁简、括号别名、演员库实体).
+    """
+    return _LinkedMatcher(identity, [[item.name for item in actors if item.name] for actors in lists])
+
+
+@dataclass(frozen=True)
+class ExtraCostar:
+    """主名单之外、某些来源列了的非男共演 (``find_extra_costars``)."""
+
+    actor: FilmActor
+    """第一个给出他的来源里的写法."""
+    written: dict[str, str]
+    """来源键 -> 该来源里的写法 (按来源顺序)."""
+    groups: tuple[str, ...]
+    """给出他的站点组 (独立来源数 = 组数)."""
+    ambiguous: bool = False
+    """名字在演员库里对应多个互不相干的实体 (同名异人), 身份核对定不下."""
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return tuple(self.written)
+
+
+def find_extra_costars(
+    current: Sequence[FilmActor],
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity] | None = None,
+    ignore: Sequence[str] = (),
+) -> list[ExtraCostar]:
+    """名单已定 (``current``) 之后, 各来源 (``sources``, 按顺序) 里「真多出来」的非男共演.
+
+    分组与改名配对直接用主合并的 ``_vote_extras``: 来源名单里没对上的名单人数与多出的人数一一对应时是改名 / 别名差异
+    (如 dmm 写 木下ひまり、别的站写 花沢ひまり), 这些人不当候选. 其余沿用主合并的资格与男优口径:
+
+    - 旧 NFO (``NON_INDEPENDENT_SITES``) 不算来源; 与 ``current`` 一个人都不共有的名单当误配, 不计 (资格只看 ``current``, 不随补入传递).
+    - 男优 (任一来源或演员库标男) 不列; 已在名单里的不列 (``_LinkedMatcher``: 写法、繁简、括号别名、演员库实体).
+    - ``groups`` 按站点组 (``site_group``) 计: dmm 与 r18dev 一组, 同站各语言节点一组.
+    - ``ambiguous``: 任一写法在演员库里命中多个互不相干的实体.
+    - ``ignore``: 不再列出的名字 (用户撤回过的补入), 按同一人比对.
+    """
+    usable = [(key, actors) for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    lists = [[item.name for item in actors if item.name] for actors in (current, *(a for _, a in usable))]
+    matcher = _LinkedMatcher(identity or {}, lists)
+    genders = _Genders([*usable, ("current", current)], matcher)
+    ctx = _Context(usable, matcher, genders, current)
+    voted = _vote_extras(ctx, current, [])
+    out: list[ExtraCostar] = []
+    for item, groups, keys in voted:
+        if any(matcher.same(item.name, name) for name in ignore):
+            continue
+        written: dict[str, str] = {}
+        for key, actors in usable:
+            if key in keys:
+                written[key] = next((a.name for a in actors if matcher.same(a.name, item.name)), item.name)
+        out.append(
+            ExtraCostar(
+                actor=item.model_copy(),
+                written=written,
+                groups=tuple(dict.fromkeys(site_group(key) for key in written)),
+                ambiguous=any(
+                    (entity := matcher.identity.get(piece)) is not None and entity.ambiguous
+                    for name in written.values()
+                    for piece in matcher.pieces(name)
+                ),
+            )
+        )
+    return out
+
+
+# 只收女优的演员资料站: 演员资料里有它们的快照, 说明该站按女优收录过此人.
+FEMALE_ONLY_ACTOR_SITES = frozenset({"minnano", "gfriends"})
+
+
+def name_keys(name: str) -> frozenset[str]:
+    """名字的比较键 (规范名与括号别名, 全半角与空格不计), 不含演员库别名表; 跨影片对演员标注用."""
+    matcher = _Matcher({})
+    return frozenset(key for key in (gender_key(piece) for piece in matcher.pieces(name)) if key)
+
+
+def film_gender_labels(raw: Mapping[str, object]) -> list[tuple[str, str, ActorGender]]:
+    """一部片各站快照里明确标了性别的演员 (来源键, 名字, 性别); 不含旧 NFO 导入的名单 (那里的性别来自演员库, 不是来源).
+
+    某站快照里一个女性都没标时, 它的男性标注不算: javdb 只按 ``actor-female`` class 区分, 改版换了 class 名时整栏会被标成男,
+    这道检查让整批误标不至于变成「男优证据」(代价是只列了男优的那一份快照不作数).
+    """
+    out: list[tuple[str, str, ActorGender]] = []
+    for key, snapshot in raw.items():
+        if key.split(":", 1)[0] == "local_nfo" or not isinstance(snapshot, Mapping):
+            continue
+        items = snapshot.get("actors")
+        labelled: list[tuple[str, ActorGender]] = []
+        for item in items if isinstance(items, list) else []:
+            name = item.get("name") if isinstance(item, Mapping) else None
+            if not isinstance(name, str) or not name:
+                continue
+            try:
+                gender = ActorGender(item.get("gender") or ActorGender.UNKNOWN)
+            except ValueError:
+                continue
+            if gender != ActorGender.UNKNOWN:
+                labelled.append((name, gender))
+        has_female = any(gender == ActorGender.FEMALE for _, gender in labelled)
+        out.extend((key, name, gender) for name, gender in labelled if has_female or gender != ActorGender.MALE)
+    return out
+
+
+@dataclass
+class GenderEvidence:
+    """一个名字的性别证据, 每条记出处 (如 ``javdb@JUR-247``、``actor#12:avbase``), 只用于写出判断."""
+
+    male: set[str] = field(default_factory=set)
+    female: set[str] = field(default_factory=set)
+
+    @property
+    def is_male(self) -> bool:
+        """有男性证据且没有任何女性证据: 女性证据一票否决."""
+        return bool(self.male) and not self.female

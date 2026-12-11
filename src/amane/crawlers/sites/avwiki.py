@@ -1,0 +1,145 @@
+"""AV-wiki (av-wiki.net) 作品页: 兜底来源 (第三段), 查「这部片的 AV 女优是谁」一类的缺口.
+
+站点直连可达 (LiteSpeed, 无 Cloudflare), robots 只禁 ``/wp-admin/``. 作品页网址就是番号: ``/<番号小写带横杠>/`` (例 ``/huntc-024/``),
+不存在返回 404. 页面结构:
+
+- ``<dl class="dltable">`` 里 ``<dt>メーカー</dt><dd>`` / ``レーベル`` / ``AV女優名`` (``<a rel="tag">`` 一人一个) / ``メーカー品番`` /
+  ``FANZA品番`` / ``配信開始日``; 没有简介与时长.
+- 标题在 ``.blockquote-like p``, 形如「【HUNTC-024】标题」; 封面 ``.article-thumbnail img`` 是 DMM 图床的 pl 图 (带 ``?f=webp``).
+
+メーカー品番必须与查询番号规范化后相等才算命中, 否则按「查无此片」处理. 站点只有 DMM / FANZA 配信片的条目, 女优名单都是女优.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, override
+
+from parsel import Selector
+
+from ...enums import MetadataField, SiteName
+from ...net.errors import FailureReason, RequestError, SourceError
+from ...parsing.file_info import ContentType
+from ...plugins.models import SourceTrait
+from ..base import Crawler, CrawlerProfile
+from ..host_gate import paced
+from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
+from .avbase import work_key
+from .dmm_cdn import image_candidates, poster_candidates
+
+if TYPE_CHECKING:
+    from parsel import SelectorList
+
+HOST = "av-wiki.net"
+MIN_INTERVAL = 5.0
+"""同一主机相邻请求的最小间隔 (秒)."""
+
+_NUMBER_SPLIT = re.compile(r"^(\d*[a-z]+)[-_ ]?(\d+)$")
+_TITLE_PREFIX = re.compile(r"^\s*[【\[]\s*[^】\]]+\s*[】\]]\s*")
+
+
+def page_url(base_url: str, number: str) -> str | None:
+    """番号 → 作品页网址 (``/huntc-024/``); 拆不出「字母 + 数字」两部分返回 ``None``."""
+    match = _NUMBER_SPLIT.match(number.strip().lower())
+    if match is None:
+        return None
+    return f"{base_url}/{match.group(1)}-{match.group(2)}/"
+
+
+def _dd(dl: SelectorList[Selector], label: str) -> SelectorList[Selector]:
+    return dl.xpath(f'./dt[normalize-space()="{label}"]/following-sibling::dd[1]')
+
+
+def _dd_text(dl: SelectorList[Selector], label: str) -> str:
+    return " ".join(part.strip() for part in _dd(dl, label).xpath(".//text()").getall() if part.strip())
+
+
+def parse_work_page(text: str, url: str) -> MediaMetadata | None:
+    """作品页 → 元数据; 没有概要表或品番时返回 ``None`` (品番与查询番号是否相符由调用方核对)."""
+    html = Selector(text=text)
+    dl = html.xpath('//dl[contains(@class,"dltable")]')
+    if not dl:
+        return None
+    dl = dl[:1]
+    number = _dd_text(dl, "メーカー品番")
+    if not number:
+        return None
+    title = _TITLE_PREFIX.sub("", " ".join(html.xpath('//div[contains(@class,"blockquote-like")]/p//text()').getall()))
+    names = [n.strip() for n in _dd(dl, "AV女優名").xpath(".//a/text()").getall() if n.strip()]
+    if not names:
+        names = [n.strip() for n in _dd_text(dl, "AV女優名").replace("、", "/").split("/") if n.strip()]
+    maker = _dd_text(dl, "メーカー")
+    label = _dd_text(dl, "レーベル")
+    release = _dd_text(dl, "配信開始日")
+    fanza = _dd_text(dl, "FANZA品番")
+    cover = (html.xpath('//div[contains(@class,"article-thumbnail")]//img/@src').get() or "").split("?", 1)[0]
+    return MediaMetadata(
+        number=number.strip().upper(),
+        title=title.strip() or None,
+        actors=film_actors(names),
+        studio=maker or None,
+        publisher=label or None,
+        release=release or None,
+        release_digital=release or None,
+        thumb_urls=image_candidates(cover) if cover else [],
+        poster_urls=poster_candidates(cover) if cover else [],
+        external_id=fanza or None,
+        source_url=url,
+    )
+
+
+class AvWikiCrawler(Crawler):
+    """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
+
+    @classmethod
+    def profile(cls) -> CrawlerProfile:
+        return CrawlerProfile(
+            name=SiteName.AVWIKI,
+            base_url="https://av-wiki.net",
+            traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.RELEASE,
+                    MetadataField.ACTORS,
+                    MetadataField.STUDIO,
+                    MetadataField.PUBLISHER,
+                    MetadataField.POSTER_URLS,
+                    MetadataField.THUMB_URLS,
+                }
+            ),
+        )
+
+    @override
+    def accepts(self, query: SearchQuery) -> bool:
+        if query.content_type not in (None, ContentType.CENSORED):
+            return False
+        return page_url(self.base_url, query.number) is not None
+
+    @override
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        url = page_url(self.base_url, query.number)
+        if url is None:
+            return None
+        return await self._load(url, query.number)
+
+    @override
+    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        return page_url(self.base_url, query.number)
+
+    @override
+    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return await self._load(url, None)
+
+    async def _load(self, url: str, number: str | None) -> MediaMetadata:
+        """取页并解析; 404、解析不出概要表、页面品番与查询番号 (规范化后) 不等都是「站内查无此片」."""
+        try:
+            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+        except RequestError as exc:
+            if exc.reason is FailureReason.NOT_FOUND:
+                raise SourceError(FailureReason.NOT_FOUND, detail=url) from exc
+            raise
+        parsed = parse_work_page(text, url)
+        if parsed is None or (number is not None and work_key(parsed.number) != work_key(number)):
+            raise SourceError(FailureReason.NOT_FOUND, detail=url)
+        return parsed

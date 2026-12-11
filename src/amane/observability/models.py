@@ -75,6 +75,8 @@ class SiteOutcomeRecord(BaseModel):
     """展示用, 不解析."""
     detail_truncated: bool = False
     """结果里的 detail 是否被截断; 记录文件里始终是完整文本."""
+    fallback_route: bool = False
+    """兜底放行: 该站按番号前缀本应跳过, 因其它来源都没有可用结果才补查的."""
 
 
 class OrganizeConflictReason(StrEnum):
@@ -112,6 +114,8 @@ class TaskSummary(BaseModel):
     eligible_sites: list[str] = Field(default_factory=list)
     """content_routes 下有资格的站点 (未必实际请求)."""
     sites_queried: list[str] = Field(default_factory=list)
+    identity_unchecked_sites: list[str] = Field(default_factory=list)
+    """演员刮削: 因性别未知而放行、页面没给作品番号 (未经身份核对) 的站点; 其头像与资料没有写入, 只留 raw 快照待审."""
     outcomes: dict[str, SiteOutcomeRecord] = Field(default_factory=dict)
     """key = cache_key; 仅 record_site_outcome 写入."""
     failed_sites: list[str] | None = None

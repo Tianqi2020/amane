@@ -4,12 +4,14 @@ from typing import TYPE_CHECKING, assert_never
 
 from ...db.models import TaskType
 from ...handlers import (
+    ActorOverviewTranslatePayload,
     ActorPushPayload,
     ActorScrapePayload,
     CleanupPayload,
     DeletePayload,
     FacetDedupPayload,
     GenreCanonicalizePayload,
+    LegacyCleanupPayload,
     NfoTagRepairPayload,
     OrganizePayload,
     PosterUpscalePayload,
@@ -27,12 +29,14 @@ from ...handlers import (
     VideoInfoBackfillPayload,
 )
 from ..models import (
+    ActorOverviewTranslateSubmission,
     ActorPushSubmission,
     ActorScrapeSubmission,
     CleanupSubmission,
     DeleteSubmission,
     FacetDedupSubmission,
     GenreCanonicalizeSubmission,
+    LegacyCleanupSubmission,
     NfoTagRepairSubmission,
     OrganizeSubmission,
     PosterUpscaleSubmission,
@@ -59,12 +63,14 @@ ResolvedPayload = (
     | ScrapePayload
     | ScanInvalidPayload
     | DeletePayload
+    | LegacyCleanupPayload
     | OrganizePayload
     | CleanupPayload
     | UpscalePayload
     | R18ImportPayload
     | ActorScrapePayload
     | ActorPushPayload
+    | ActorOverviewTranslatePayload
     | RescrapePayload
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
@@ -89,6 +95,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.ORGANIZE, req
         case DeleteSubmission():
             return TaskType.DELETE, req
+        case LegacyCleanupSubmission():
+            return TaskType.LEGACY_CLEANUP, req
         case ScanInvalidSubmission():
             await req.resolve(repo)
             return TaskType.SCAN_INVALID, req
@@ -109,6 +117,14 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.ACTOR_SCRAPE, ActorScrapePayload(actor_id=req.actor_id, use_cache=req.use_cache)
         case ActorPushSubmission():
             return TaskType.ACTOR_PUSH, ActorPushPayload(actor_ids=req.actor_ids, force=req.force)
+        case ActorOverviewTranslateSubmission():
+            return TaskType.ACTOR_OVERVIEW_TRANSLATE, ActorOverviewTranslatePayload(
+                actor_ids=req.actor_ids,
+                force=req.force,
+                force_lang=req.force_lang,
+                confirm_all=req.confirm_all,
+                push_after=req.push_after,
+            )
         case RescrapeSubmission():
             return TaskType.RESCRAPE, RescrapePayload(
                 limit=req.limit, min_age_days=req.min_age_days, targets=req.targets

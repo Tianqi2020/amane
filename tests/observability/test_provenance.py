@@ -66,6 +66,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("类型路由", {("scraping", "content_routes", "censored"): ["dmm"]}, {S.AGGREGATE}),
     ("字段优先级", {("scraping", "field_priority"): {"title": ["dmm"]}}, {S.AGGREGATE}),
     ("字段排除", {("scraping", "field_blacklist"): {"title": ["javdb"]}}, {S.AGGREGATE}),
+    ("标题简介首选来源", {("scraping", "preferred_sites", "censored"): ["javdb"]}, {S.AGGREGATE}),
     ("标题目标语言", {("scraping", "field_language", "title"): "jp"}, {S.AGGREGATE, S.TRANSLATE}),
     ("导演目标语言", {("scraping", "field_language", "directors"): "jp"}, {S.AGGREGATE}),
     ("下载资源", {("scraping", "download_resources"): ["thumb"]}, {S.IMAGES}),
@@ -76,6 +77,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("超分并发不进指纹", {("sr", "concurrency"): 4}, set()),
     ("旧 NFO 把握度", {("nfo_import", "min_confidence"): 0.5}, {S.LEGACY_NFO}),
     ("旧 NFO 裁决模型", {("nfo_import", "model"): "m2"}, {S.LEGACY_NFO}),
+    ("旧 NFO 按来源顺序定的字段", {("nfo_import", "order_fields"): ["title"]}, {S.LEGACY_NFO}),
     ("旧 NFO 限速不进指纹", {("nfo_import", "rate_limit"): 9.0}, set()),
     ("旧 NFO 自动读取不进指纹", {("nfo_import", "auto_on_scrape"): True}, set()),
     ("NFO 分级", {("nfo", "mpaa"): "R18"}, {S.NFO_WRITE}),
@@ -84,6 +86,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("整理查重不进指纹", {("nfo", "duplicate_check"): False}, set()),
     ("插件启用", {("plugins",): {"demo": {"enabled": False, "config": {}}}}, {S.AGGREGATE}),
     ("r18 数据库名", {("r18", "db_name"): "other"}, {S.AGGREGATE}),
+    ("打码还原", {("unmask", "maker_masks"): False}, {S.AGGREGATE}),
     ("r18 导入超时不进指纹", {("r18", "read_timeout"): 5}, set()),
     ("助理设置不进指纹", {("agent", "model"): "other"}, set()),
 ]
@@ -134,6 +137,7 @@ def test_every_rule_resolves_against_defaults() -> None:
         "scraping.site_config.*.base_url": "scraping.site_config.javdb.base_url",
         "scraping.site_config.*.official_routes": "scraping.site_config.official.official_routes",
         "scraping.site_config.*.route_by_number": "scraping.site_config.mgstage.route_by_number",
+        "scraping.site_config.*.fallback_route": "scraping.site_config.mgstage.fallback_route",
         "scraping.site_config.*.extra_number_prefixes": "scraping.site_config.mgstage.extra_number_prefixes",
     }
     for stage, rules in STAGE_RULES.items():
