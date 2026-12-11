@@ -23,6 +23,8 @@ class MediaChangeHook(Protocol):
 
 
 class Repository(
+    repos.ActorFieldReviewsRepoMixin,
+    repos.ActorOverviewRepoMixin,
     repos.AgentRepoMixin,
     repos.DuplicateReviewsRepoMixin,
     repos.FacetDedupReviewsRepoMixin,
@@ -34,6 +36,7 @@ class Repository(
     repos.MediaRepoMixin,
     repos.MetadataRepoMixin,
     repos.NfoReviewsRepoMixin,
+    repos.OrganizeHistoryRepoMixin,
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
     repos.ProvenanceRepoMixin,
@@ -43,6 +46,7 @@ class Repository(
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
+    repos.CostarsRepoMixin,
     repos.UnmaskRepoMixin,
 ):
     def __init__(

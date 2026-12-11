@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.stale import current_sources
 from ...enums import Language
 from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
@@ -213,7 +214,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                         continue
                     raw_tags = [
                         tag
-                        for payload in meta.raw.values()
+                        for payload in current_sources(meta.raw).values()
                         for tag in (payload.get("tags") or [])
                         if isinstance(tag, str)
                     ]

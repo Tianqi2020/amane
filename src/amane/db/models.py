@@ -34,6 +34,7 @@ from ..organize.path_templates import VIDEO_TEMPLATE_DEFAULT, ExtrafanartNameTem
 from ..organize.strm_content import StrmContentTemplate
 from ..parsing import VR_TAGS, ContentType, Mosaic, StereoFormat, is_vr
 from ..utils.name_key import match_key as compute_match_key
+from ..utils.text import overview_source_hash
 
 
 def _utcnow() -> datetime:
@@ -283,8 +284,9 @@ class _VrProperty(property):
 class Metadata(SQLModel, table=True):
     __tablename__ = "metadata"  # type: ignore[assignment]
     __table_args__ = (
-        # number 唯一性大小写不敏感 (COLLATE NOCASE); 存库保留首次写入的原始大小写.
-        Index("ix_metadata_number", text("number COLLATE NOCASE"), unique=True),
+        # (number, variant) 唯一, number 大小写不敏感 (COLLATE NOCASE); 存库保留首次写入的原始大小写.
+        # 只按 number 查询仍能用这个索引的前缀.
+        Index("ix_metadata_number", text("number COLLATE NOCASE"), "variant", unique=True),
         # 列表默认排序 ORDER BY updated_at DESC, id ASC; 方向写进索引定义才不必临时排序:
         # 反向扫描升序索引得到的是 updated_at DESC, id DESC, 兜底列方向相反.
         Index("ix_metadata_updated_at_id", text("updated_at DESC"), "id"),
@@ -292,6 +294,9 @@ class Metadata(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     number: str = Field(nullable=False)
+    #: 同号不同片的区分值, 只在内部使用: 空串是主条目 (现有全部条目), 拆出的条目填年份 (如 "2009") 或序号 ("2");
+    #: 不进对外 PATCH, 不写入 NFO 与文件名. 同号的多个条目称兄弟条目 (契约见 docs/dev/data-model.md).
+    variant: str = Field(default="", sa_column=Column(String, nullable=False, server_default=text("''")))
     #: 番号类型; 只在条目创建时落定 (契约见 docs/dev/data-model.md), 不随挂载文件或后续刮削变化, 也不进对外 PATCH.
     content_type: ContentType = Field(default=ContentType.WESTERN, index=True)
 
@@ -649,6 +654,8 @@ class Actor(SQLModel, table=True):
     hip: int | None = None
     cup: str | None = None
     overview: str | None = None
+    overview_hash: str | None = Field(default=None, index=True)
+    """``overview`` 原文的哈希 (``utils/text.py::overview_source_hash``), 由 ORM 写入事件维护; 译文表按它 join 筛选."""
     tagline: str | None = None
     image_urls: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     provider_ids: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
@@ -662,6 +669,68 @@ class Actor(SQLModel, table=True):
 
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class OverviewTranslationStatus(StrEnum):
+    OK = "ok"
+    """译文已生成 (含中文简繁转换); 显示值取译文."""
+    FAILED = "failed"
+    """需要翻译但没拿到可用译文 (已自动重试一次); 显示值仍是原文, 待重新翻译."""
+    SKIPPED = "skipped"
+    """无需翻译 (来源已是目标语言, 或判不出来源语言); 显示值就是原文."""
+
+
+class ActorOverviewFilter(StrEnum):
+    """演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介、没锁、还没有对应当前原文的记录」."""
+
+    OK = "ok"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    PENDING = "pending"
+
+
+class ActorOverviewTranslation(SQLModel, table=True):
+    """演员简介译文 (第二层数据), 主键 ``(actor_id, source_hash)``.
+
+    第一层 (站点原文, 或用户手写并加锁的文字) 只存在 ``Actor.overview``, 来源站 / 网址 / 抓取时间在
+    ``Actor.raw`` 的站点快照里, 翻译从不改写它们. 本表按原文的哈希存译文与复现信息 (模型、提示词摘要、时间、状态):
+    原文变了哈希就变, 旧译文自然对不上, 不会被当成当前原文的译文. 显示值由 ``db/actor_overview.py::display_overview``
+    计算. 简介对应的行被改动 / 合并后无需搬迁或回写, 按哈希重新匹配即可.
+    """
+
+    __tablename__ = "actor_overview_translations"  # type: ignore[assignment]
+
+    actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
+    source_hash: str = Field(primary_key=True)
+    """``db/actor_overview.py::source_hash(原文)`` (规整空白后的 SHA-256)."""
+    status: OverviewTranslationStatus = Field(nullable=False, index=True)
+    source_lang: str | None = None
+    """翻译时判定的来源语言 (``ja`` / ``en`` / ``zh``), 判不出为空; 手动指定来源语言时也记在这里."""
+    translated_text: str | None = Field(default=None, sa_column=Column(Text))
+    target_lang: Language | None = None
+    model: str | None = None
+    """翻译时实际在用的模型; 简繁转换为空."""
+    prompt_digest: str | None = None
+    """翻译时系统提示词的摘要 (SHA-256 前 12 位); 简繁转换为 ``zhconv``."""
+    error_kind: str | None = None
+    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / names_altered / other)."""
+    error_status_code: int | None = None
+    attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
+    """对这段原文累计的翻译次数 (任务内部的自动重试不计)."""
+    translated_at: datetime | None = None
+    """最近一次翻译尝试的时间 (成功或失败, UTC)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorPushMark(SQLModel, table=True):
+    """上次推送到媒体服务器的简介文本摘要; 摘要变了 (如译文生效) 推送才覆盖服务器上的简介, 不必 force."""
+
+    __tablename__ = "actor_push_marks"  # type: ignore[assignment]
+
+    actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
+    overview_digest: str = Field(nullable=False)
+    pushed_at: datetime = Field(default_factory=_utcnow)
 
 
 class ActorAlias(SQLModel, table=True):
@@ -680,6 +749,94 @@ class ActorAlias(SQLModel, table=True):
     position: int = Field(default=0)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorFieldReviewStatus(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
+class ActorFieldReviewKind(StrEnum):
+    CONFLICT = "conflict"
+    """独立来源各执一词且没有作品佐证, 刮削保留库内原值."""
+    SUSPECT = "suspect"
+    """某个站点结果无作品佐证、与别的独立来源冲突、页面名字孤立, 刮削整条没用."""
+    UNVERIFIED = "unverified"
+    """采用了某个站点结果, 但页面主名不是这个演员、身份只靠页面别名撑着, 没有作品证据, 未核实."""
+
+
+class ActorFieldReview(SQLModel, table=True):
+    """演员刮削合并时多来源取值无法定论 (或有站点结果被判疑似错人) 的待审记录; 同一演员同一字段只有一行, 每次刮削整组替换待审行.
+
+    ``field`` 是 ``ActorField`` 的取值 (冲突) 或 ``source:<站点>`` (疑似错人); 审核入口尚未接入, 行只记事实.
+    """
+
+    __tablename__ = "actor_field_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("actor_id", "field", name="uq_actor_field_reviews_actor_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    field: str
+    kind: ActorFieldReviewKind
+    status: ActorFieldReviewStatus = Field(index=True)
+    candidates: dict[str, list[str]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """取值 -> 给出它的站点."""
+    kept_value: str | int | None = Field(default=None, sa_column=Column(JSON))
+    """刮削之后库里留着的值."""
+    reason: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorIdentityRecord(SQLModel, table=True):
+    """第二层数据: 演员刮削时对每个站点结果做身份核对的判定与依据 (原始结果仍在 ``Actor.raw``, 不因判定改动).
+
+    ``(actor_id, site)`` 唯一, 每次刮削按当时的 ``raw`` 与库里影片重算并整组替换; 判定可复现、可调整规则后重算.
+    """
+
+    __tablename__ = "actor_identity_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("actor_id", "site", name="uq_actor_identity_records_actor_site"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    site: str
+    evidence: str
+    """作品证据: ``confirmed`` / ``none`` / ``foreign``."""
+    status: str
+    """合并处置: ``accepted`` / ``foreign`` / ``suspect``."""
+    common_films: int = 0
+    listed_films: int = 0
+    reason: str = ""
+    detail: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """其它依据: 页面是否列全、最早日期等."""
+    snapshot_fetched_at: str | None = None
+    """被判定的原始结果的取得时间 (``Actor.raw[site].fetched_at``)."""
+    assessed_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorCorrection(SQLModel, table=True):
+    """第二层数据: 对演员别名与字段的纠正记录 (存量核对脚本的 ``--apply``); 记下原值与依据, 可按这条记录还原."""
+
+    __tablename__ = "actor_corrections"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    batch_id: str = Field(index=True)
+    """同一次执行的批次号 (``--revert --batch`` 按它还原)."""
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    kind: str
+    """``alias`` (别名行移出) / ``field`` (字段回退)."""
+    target: str
+    """别名, 或字段名."""
+    old_value: Any = Field(default=None, sa_column=Column(JSON))
+    """别名: 名字; 字段: ``{\"value\": 原值, \"source\": 原来源}``."""
+    new_value: Any = Field(default=None, sa_column=Column(JSON))
+    old_position: int | None = None
+    """别名原来的位置."""
+    reason: str = ""
+    evidence: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    applied_by: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+    reverted_at: datetime | None = None
 
 
 class Director(SQLModel, table=True):
@@ -939,6 +1096,9 @@ class NfoReviewChoice(StrEnum):
     """人工另填的值; 或大模型选了「多数站的值」(值由各站原值重算, 见 ``FieldComparison.majority``)."""
 
 
+LOCKED_FIELD_NOTE = "字段被手改, 待人工 (按来源顺序重定需先解锁)"
+"""按来源顺序定值时发现字段锁不是导入留下的 (用户手改过): 保留的待审行写它作理由, 不再算「没经过大模型」."""
+
 RULE_REASON_PREFIX = "规则:"
 """规则定值的字段审核 (``LLM`` 状态、``confidence`` 为空) 的 ``reason`` 前缀; 这类行不加锁."""
 
@@ -1009,6 +1169,45 @@ class UnmaskRecord(SQLModel, table=True):
     """被后来的判定取代的时间; 为空的是当前有效的记录."""
 
 
+class CostarStatus(StrEnum):
+    ADOPTED = "adopted"
+    """至少两个独立来源 (站点组) 列了 (或用户采纳了), 已补进名单."""
+    SOURCE_GONE = "source_gone"
+    """用户采纳了, 但最近一次刮削各来源里都找不到他, 没补进名单 (来源又列他时自动回到 ``ADOPTED``)."""
+    PENDING = "pending"
+    """没补进名单, 等人看: 只有一个独立来源列了, 或名字在演员库里对应多个实体."""
+    REVOKED = "revoked"
+    """用户撤回: 之后的重刮不再补这个人, 也不再进待审."""
+
+
+class CostarRecord(SQLModel, table=True):
+    """第二层数据: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据. 各来源的原始名单仍在 ``Metadata.raw`` (第一层), 不因此改动.
+
+    每次刮削按当时的 raw 重算, 整组替换 (``revoked`` 行保留, 它是用户的决定). ``(metadata_id, name)`` 唯一.
+    判定规则见 ``aggregate/rescue.py::judge_costar``.
+    """
+
+    __tablename__ = "costar_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "name", name="uq_costar_records_metadata_name"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    name: str
+    """共演的名字 (第一个给出他的来源里的写法)."""
+    status: CostarStatus = Field(index=True)
+    reason: str | None = None
+    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空."""
+    sources: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """给出他的来源键."""
+    groups: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """给出他的站点组 (独立来源数 = 组数; dmm 与 r18dev 同组)."""
+    written: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """来源键 -> 该来源里的写法."""
+    code_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class SeriesFolderReviewStatus(StrEnum):
     PENDING = "pending"
     RESOLVED = "resolved"
@@ -1061,6 +1260,8 @@ class DuplicateResolution(StrEnum):
     """两份都保留, 被拦下的文件继续整理."""
     SOURCE_CHANGED = "source_changed"
     """已无重复 (已有文件被删除或换了条目)."""
+    DIFFERENT_FILMS = "different_films"
+    """两个文件是同号的两部不同的片: 被拦下的文件重新绑定兄弟条目, 两个文件都重新刮削."""
 
 
 class DuplicateReview(SQLModel, table=True):
@@ -1184,6 +1385,36 @@ class OrganizeIntent(SQLModel, table=True):
     """``move``: 挪动前写入, 路径提交后清除. ``sidecars_pending``: 对账已把路径补提交, 但 NFO / 链接 / 图片 / 字幕
     还没写全, 记录保留到补排的整理成功落盘才清除 (用户在启动询问里丢弃补排的整理也不会丢掉这个标记, 下次启动再排)."""
     created_at: datetime = Field(default_factory=_utcnow)
+
+
+class OrganizeHistory(SQLModel, table=True):
+    """一次成功的整理 (视频已挪到新路径并提交) 留下的持久记录: 视频从哪里来.
+
+    ``OrganizeIntent`` 提交后即清除, 没有「从哪来」的记录; 清除整理后留下的旧文件需要知道源目录, 因此另记一行.
+    只追加, 不随影片行删除而删除 (无外键): 影片行被刷新删掉后记录仍说明当时的来源. 同一文件被再次整理产生新的一行,
+    清除只认每个文件最近的一行.
+    """
+
+    __tablename__ = "organize_history"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int = Field(index=True)
+    metadata_id: int | None = None
+    number: str | None = None
+    source_library_id: int = Field(index=True)
+    source_path: str
+    """整理前视频所在的路径."""
+    dest_path: str
+    """整理后视频的路径."""
+    dest_library_id: int | None = None
+    organized_at: datetime = Field(default_factory=_utcnow)
+    """整理提交的时刻; 源目录里修改时间晚于它的文件不是旧资源, 清除时跳过."""
+    cleaned_at: datetime | None = None
+    """旧文件清除完成的时刻; 空表示还没清除."""
+    cleanup_batch: str | None = None
+    """清除时挪进回收目录的批次目录名."""
+    backfilled: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    """由整理工作记录 (CSV) 补读而来, 不是整理时写下的."""
 
 
 class ScrapeProvenance(SQLModel, table=True):
@@ -1368,6 +1599,13 @@ def _sync_match_key(
 ) -> None:
     target.match_key = compute_match_key(target.name)
 
+
+def _sync_overview_hash(_mapper: Mapper[Any], _connection: Connection, target: Actor) -> None:
+    target.overview_hash = overview_source_hash(target.overview)
+
+
+event.listen(Actor, "before_insert", _sync_overview_hash)
+event.listen(Actor, "before_update", _sync_overview_hash)
 
 # 比对键随名字写入 / 改名自动维护: 所有经 ORM 的创建与改名路径 (含批量 ``add_all``) 都不必各自记得写它.
 for _keyed in (Actor, ActorAlias, Tag, Studio, Publisher, Series):

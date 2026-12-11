@@ -50,6 +50,7 @@ import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sent
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorAvatarCropDialog } from "@/components/media/actor-avatar-crop-dialog";
 import { ActorEditDialog } from "@/components/media/actor-edit-dialog";
+import { ActorIdentityPanel } from "@/components/media/actor-identity-panel";
 import { ActorUserTags } from "@/components/media/actor-user-tags";
 import { ClearPersonNotice } from "@/components/media/clear-person-notice";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
@@ -58,6 +59,7 @@ import { LockChip, LockToggle, type LockProps } from "@/components/media/field-l
 import { PosterGrid } from "@/components/media/poster-grid";
 import { ACTOR_FIELD_LABEL_KEY, LOCKABLE_ACTOR_FIELDS } from "@/lib/actors/fields";
 import { extractErrorMessage } from "@/lib/api-error";
+import { ActorOverviewBody } from "@/components/media/actor-overview-body";
 import { confirm } from "@/lib/confirm";
 import { metaSearchForFacet } from "@/lib/facets";
 import { ageFromBirthday } from "@/lib/format-birthday";
@@ -405,6 +407,7 @@ function ActorDetailPage() {
               body: { submissions: [{ type: "actor_scrape", actor_id: id, use_cache: useCache }] },
             })
           }
+          onOverviewQueued={invalidate}
           onEdit={() => setEditOpen(true)}
           onCrop={() => setCropOpen(true)}
           onClear={() => void handleClear()}
@@ -418,6 +421,8 @@ function ActorDetailPage() {
           }
         />
       ) : null}
+
+      {actor && <ActorIdentityPanel actorId={id} />}
 
       <Group gap="sm" align="center" wrap="wrap" style={{ minWidth: 0 }}>
         <Divider
@@ -490,6 +495,7 @@ function ActorHero({
   onToggleLock,
   onApplyLocks,
   onScrape,
+  onOverviewQueued,
   onEdit,
   onCrop,
   onClear,
@@ -510,6 +516,7 @@ function ActorHero({
   onToggleLock: (field: ActorField) => void;
   onApplyLocks: (fields: readonly ActorField[]) => void;
   onScrape: (useCache: CacheKind[]) => void;
+  onOverviewQueued: () => void;
   onEdit: () => void;
   onCrop: () => void;
   onClear: () => void;
@@ -727,9 +734,7 @@ function ActorHero({
         {(actor.overview || lockedFields.has("overview")) && (
           <FieldBlock label={t("browse.person.overview")} lock={lockProps("overview")}>
             {actor.overview ? (
-              <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
-                {actor.overview}
-              </Text>
+              <ActorOverviewBody actor={actor} onQueued={onOverviewQueued} />
             ) : (
               <EmptyValue />
             )}

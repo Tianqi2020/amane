@@ -16,6 +16,21 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class SearchHint:
+    """同号有多个条目 (兄弟条目) 时, 说明这次要的是哪一部片; 取自本文件旁的旧 NFO, 缺项为空."""
+
+    year: int | None = None
+    studio: str | None = None
+    publisher: str | None = None
+    actors: tuple[str, ...] = ()
+    title: str | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return self.year is None and not self.studio and not self.publisher and not self.actors
+
+
+@dataclass(frozen=True)
 class FileDuration:
     """本地文件 (多段 CD 取合计) 的实际总时长与片长核对容差; 来源据此在同号的多部片里挑片长吻合的那部."""
 
@@ -50,6 +65,8 @@ class SearchQuery:
     file_path: str | None = None
     file_hash: str | None = None
     content_type: ContentType | None = None
+    # 同号有兄弟条目时才有; 没有时为 None, 来源与聚合的行为与没有这个字段时完全一致.
+    hint: SearchHint | None = None
     # 前序聚合结果 (已定值单源标量 + 第一段已抓到的图片地址), 只读; 仅 ``SourceTrait.NEEDS_PARTIAL`` 来源非空.
     # 为 ``None`` 当且仅当本次来源不在第二段; 单源路由下是空对象而非 ``None``.
     partial_result: AggregatedMetadata | None = None
@@ -130,6 +147,19 @@ def normalize_score(score: float, score_max: float | None) -> float:
     return score * DEFAULT_SCORE_MAX / score_max
 
 
+class ArchiveRef(BaseModel):
+    """来源页是网页存档里的旧快照: 记存档页网址与存档时间 (数据三层的第一层: 外部原始, 标来源与时间)."""
+
+    service: str
+    """存档服务, 目前只有 ``wayback``."""
+    url: str
+    """存档页网址 (``https://web.archive.org/web/<时间戳>/<原网址>``, 不带 ``id_``, 浏览器里能直接打开)."""
+    original_url: str
+    """存档前的原网址 (站点已下架时点它打不开)."""
+    archived_at: str
+    """存档时间, ISO 8601 UTC (``2020-03-04T05:06:07Z``)."""
+
+
 class MediaMetadata(BaseModel):
     number: str
     title: str | None = None
@@ -162,6 +192,8 @@ class MediaMetadata(BaseModel):
     source_url: str | None = None
     directors: list[str] = Field(default_factory=list)
     extrafanart: list[str] = Field(default_factory=list)
+    # 来源页是网页存档里的快照时才有 (兜底来源); 旧快照没有该键.
+    archive: ArchiveRef | None = None
 
     @field_validator("actors", mode="before")
     @classmethod

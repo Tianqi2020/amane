@@ -13,6 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
+from ...aggregate.stale import StalePlan, merge_raw_keep_stale, stale_sites
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
@@ -45,6 +46,7 @@ from ..models import (
     metadata_vr_predicate,
 )
 from ..repo_types import (
+    MANUAL_FIELD_SOURCE,
     MetadataFields,
     MetadataMatchGroup,
     WriteMode,
@@ -151,6 +153,21 @@ _LOCK_FIELD_COLUMN: dict[MetadataField, str] = {
 }
 _LOCK_COLUMN_FIELD: dict[str, MetadataField] = {column: field for field, column in _LOCK_FIELD_COLUMN.items()}
 
+
+def _unchanged_since_plan(meta: Metadata, plan: Mapping[MetadataField, tuple[object, str | None]]) -> set[str]:
+    """规划解锁之后值或来源没有变过、也不是手动写入的字段名: 只有它们可以在写库事务里解锁."""
+    columns = {_LOCK_FIELD_COLUMN[name] for name in plan}
+    values = meta.model_dump(include=columns)
+    sources = meta.field_sources or {}
+    return {
+        str(name)
+        for name, (value, source) in plan.items()
+        if values.get(_LOCK_FIELD_COLUMN[name]) == value
+        and sources.get(str(name)) == source
+        and source != MANUAL_FIELD_SOURCE
+    }
+
+
 #: 首项即取值、因此顺序参与真值的映射列. 写入这两列时, 仅键序变化也要落库.
 _ORDERED_MAPPING_COLUMNS: frozenset[str] = frozenset({"extrafanart_urls", "scores"})
 
@@ -167,7 +184,11 @@ def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
 
 
 def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
-    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值."""
+    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值.
+
+    评分人数取自**全部**快照 (含带 ``_stale`` 的): 权重只对 ``scores`` 里有分的站生效, 而 ``scores`` 是聚合真正用到的站
+    (含重新请求失败后退回使用的旧快照), 人数必须从同一份快照里取, 不能按假定人数 (与 ``current_sources`` 的口径一致: 被聚合用到的就算).
+    """
     return compute_rating(
         meta.scores or {},
         score_counts_from_raw(meta.raw or {}),
@@ -532,12 +553,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if media.id is not None and meta.plot and len(_KANA.findall(meta.plot)) >= min_kana
         ]
 
-    async def get_metadata_by_number(self, number: str) -> Metadata | None:
-        """大小写不敏感; 返回行保留库内原始大小写."""
+    async def get_metadata_by_number(self, number: str, variant: str = "") -> Metadata | None:
+        """大小写不敏感; 返回行保留库内原始大小写. ``variant`` 缺省是主条目."""
         async with self._session() as session:
-            stmt = select(Metadata).where(metadata_number_predicate(number))
+            stmt = select(Metadata).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
             result = await session.exec(stmt)
             return result.first()
+
+    async def list_metadata_by_number(self, number: str) -> list[Metadata]:
+        """同号的全部条目 (兄弟条目): 主条目在前, 其余按 id 升序."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata)
+                .where(metadata_number_predicate(number))
+                .order_by(col(Metadata.variant) != "", col(Metadata.id))
+            )
+            return list((await session.exec(stmt)).all())
 
     async def content_types_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, ContentType]:
         """文件行派生相位用; 不存在的 id 不在结果里, 调用方按"没有条目"处理."""
@@ -571,21 +602,28 @@ class MetadataRepoMixin(RepositoryMixinBase):
         self,
         number: str,
         *,
+        variant: str = "",
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
         drop_raw_sites: Collection[str] = (),
+        stale: StalePlan | None = None,
         tag_glyph_target: Language | None = None,
+        release_locks: Mapping[MetadataField, tuple[object, str | None]] | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
-        """查重忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
+        """查重按 (number, variant), number 忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
         自动刮削写入; 锁定行为见 docs/dev/data-model.md.
         判定与写入同处一个写事务, 见 docs/dev/database.md; 临界区内不允许出现等待.
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
         ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
+        ``stale`` 说明本次没带来新快照的站怎么处理: 保留旧快照并标 ``_stale`` (原因见 ``aggregate/stale.py``), 缓存命中的原样不动;
+        只有 ``drop_raw_sites`` 才删快照. 仅 ``merge_raw`` 为真时生效.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
+        ``release_locks`` 是字段 -> 规划解锁时的 (值, 来源): 已存在条目里这些字段的值与来源仍是它, 且来源不是手动标记时, 锁先解开再写值
+        (同一个事务: 写库失败时锁也不会丢; 规划之后被用户改过的不解锁也不写).
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -593,16 +631,21 @@ class MetadataRepoMixin(RepositoryMixinBase):
             # pysqlite 只在 DML 之前发出 BEGIN, 查号落在事务之外时并发同号写入会双双判定为「无行」,
             # 后者在插入时违反 ix_metadata_number. 手工取得写锁后判定与写入同处一个事务.
             await acquire_write_lock(session)
-            stmt = select(Metadata).where(metadata_number_predicate(number))
+            stmt = select(Metadata).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
             result = await session.exec(stmt)
             existing = result.first()
             if existing:
                 before = _image_signature(existing)
+                if release_locks:
+                    drop = _unchanged_since_plan(existing, release_locks)
+                    existing.locked_fields = [f for f in existing.locked_fields or [] if f not in drop]
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:
-                    fields["raw"] = {**kept_raw, **incoming_raw}
+                    fields["raw"] = merge_raw_keep_stale(
+                        kept_raw, incoming_raw, stale or StalePlan(at=_utcnow().isoformat())
+                    )
                 elif incoming_raw is None and kept_raw != (existing.raw or {}):
                     fields["raw"] = kept_raw
                 _write_columns(existing, fields)
@@ -624,7 +667,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 changed = _image_signature(existing) != before
                 metadata_id = existing.id
             else:
-                meta = Metadata(number=number, content_type=content_type or infer_content_type(number), **fields)
+                meta = Metadata(
+                    number=number, variant=variant, content_type=content_type or infer_content_type(number), **fields
+                )
                 meta.rating = _derive_rating(meta, self._current_rating_config())
                 session.add(meta)
                 await session.flush()
@@ -656,10 +701,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         bypass_locks: bool = False,
         tag_glyph_target: Language | None = None,
+        align_keys: bool | None = None,
     ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
         """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
 
         ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
+        ``align_keys``: 名字是否按比对键归到已有实体; 省略时 AUTO 归一、MANUAL 保留用户写的. 人工在字段审核里选定的值不是「用户键入的名字」,
+        由 ``resolve_nfo_review`` 显式打开, 免得选了 NFO 里的写法 (``北條麻妃``) 就在库里新建一个与已有演员同键的实体.
         """
         before = _image_signature(metadata)
         locked = _locked_fields_of(metadata)
@@ -667,6 +715,20 @@ class MetadataRepoMixin(RepositoryMixinBase):
             updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
         else:
             metadata.locked_fields = _merge_auto_locks(updates, locked)
+        if mode is WriteMode.MANUAL:
+            # 手动写入的字段 (含合并对话框选定的来源值) 一律记 manual 来源, 与站点来源区分; 合并带来的来源名在此被覆盖.
+            marked = {str(_LOCK_COLUMN_FIELD[column]) for column in updates if column in _LOCK_COLUMN_FIELD}
+            if marked:
+                updates = cast(  # ty: ignore[redundant-cast]  # pyright 需要 cast; ty 能推断出 TypedDict
+                    "MetadataFields",
+                    {
+                        **updates,
+                        "field_sources": {
+                            **(updates.get("field_sources", metadata.field_sources or {})),
+                            **dict.fromkeys(marked, MANUAL_FIELD_SOURCE),
+                        },
+                    },
+                )
         # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
         if "title" in updates:
             metadata.title = updates["title"]
@@ -718,13 +780,54 @@ class MetadataRepoMixin(RepositoryMixinBase):
         session.add(metadata)
         await session.flush()
         rules_by_kind = await load_all_rules(session)
-        align_keys = mode is WriteMode.AUTO
+        if align_keys is None:
+            align_keys = mode is WriteMode.AUTO
         await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
         await apply_facet_rules_to_metadata(
             session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
         )
         await sync_metadata_facets(session, metadata)
         return before
+
+    async def add_raw_snapshots(self, metadata_id: int, snapshots: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """只合并 ``raw`` 这一列: 把 ``snapshots`` 里库里完全没有的站 (含带语言的节点) 放回去, 返回放回的快照键.
+
+        读与写在同一个 ``BEGIN IMMEDIATE`` 写事务里; 不碰任何别的列: 不重算综合评分、不重跑演员名清洗 / 分类规则 /
+        投影同步、不刷新 ``updated_at`` (这是补回原始数据, 不是一次编辑: 刷新会把这部片顶到「最近更新」列表前面).
+        已有的站从不覆盖; 影片不存在返回空列表.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            meta = await session.get(Metadata, metadata_id)
+            if meta is None:
+                return []
+            raw = dict(meta.raw or {})
+            have = {key.split(":", 1)[0] for key in raw}
+            added = [key for key in snapshots if key.split(":", 1)[0] not in have]
+            if not added:
+                return []
+            meta.raw = {**raw, **{key: dict(snapshots[key]) for key in added}}
+            session.add(meta)
+            await session.commit()
+            return added
+
+    async def mark_raw_stale(self, number: str, *, variant: str = "", plan: StalePlan) -> list[str]:
+        """条目存在时, 给 ``raw`` 里没有新快照的站标 ``_stale`` (刮削全部失败、提前返回的路径用); 只写 ``raw`` 一列.
+
+        同 ``add_raw_snapshots``: 一个写事务, 不重算评分、不刷新 ``updated_at``. 返回被标记的快照键 (本次 ``plan.at`` 标的).
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = select(Metadata).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
+            meta = (await session.exec(stmt)).first()
+            if meta is None or not meta.raw:
+                return []
+            merged = merge_raw_keep_stale(meta.raw, {}, plan)
+            if merged != meta.raw:
+                meta.raw = merged
+                session.add(meta)
+                await session.commit()
+            return stale_sites(merged, plan.at)
 
     async def update_metadata(
         self,
@@ -768,10 +871,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updates: MetadataFields | None = None,
         source: tuple[str, str | None] | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
+        unlock: bool = False,
     ) -> NfoFieldReview | None:
         """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
 
         写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁, 写入后仍锁定;
+        ``unlock`` 为真 (按来源顺序规则定值的字段, 规则行不加锁) 时写入后解开该字段的锁;
         ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
         或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
         """
@@ -802,6 +907,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     actor_genders=actor_genders,
                     bypass_locks=True,
                 )
+            if unlock and str(review.field) in (metadata.locked_fields or []):
+                metadata.locked_fields = [f for f in metadata.locked_fields if f != str(review.field)]
+                session.add(metadata)
             review.status = status
             review.choice = choice
             review.confidence = confidence
@@ -832,7 +940,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata is None:
                 return None
             before = await self._write_metadata_fields(
-                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL
+                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL, align_keys=True
             )
             review.status = NfoReviewStatus.MANUAL
             review.choice = choice

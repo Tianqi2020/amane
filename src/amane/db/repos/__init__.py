@@ -1,7 +1,16 @@
 """包外从 ``amane.db`` 导入 ``Repository`` / ``FacetItem``. ``facet_helpers`` 不在本包导出面."""
 
+from .actor_field_reviews import (
+    ActorCorrectionDraft,
+    ActorCorrectionResult,
+    ActorFieldReviewDraft,
+    ActorFieldReviewsRepoMixin,
+    ActorIdentityDraft,
+)
+from .actor_overview import ActorOverviewRepoMixin
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
+from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
@@ -12,6 +21,7 @@ from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
+from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
@@ -34,7 +44,14 @@ from .unmask import UnmaskRepoMixin
 __all__ = [
     "DEDUP_KINDS",
     "ORPHAN_KINDS",
+    "ActorCorrectionDraft",
+    "ActorCorrectionResult",
+    "ActorFieldReviewDraft",
+    "ActorFieldReviewsRepoMixin",
+    "ActorIdentityDraft",
+    "ActorOverviewRepoMixin",
     "AgentRepoMixin",
+    "CostarsRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetDedupReviewsRepoMixin",
@@ -48,6 +65,7 @@ __all__ = [
     "MetadataRepoMixin",
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
+    "OrganizeHistoryRepoMixin",
     "OrganizeIntentsRepoMixin",
     "OrphanCleanupBusy",
     "OrphanEntity",

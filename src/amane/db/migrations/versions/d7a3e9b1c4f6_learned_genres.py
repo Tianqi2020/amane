@@ -3,7 +3,7 @@
 降级删表: 已学到的类别丢失, 这些名字回到「类别表里没有」的判定 (进大模型 / 待审), 影片标签不动.
 
 Revision ID: d7a3e9b1c4f6
-Revises: 7192fb1c478c
+Revises: c0571a2e9b13
 Create Date: 2026-12-09 20:00:00.000000
 """
 
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d7a3e9b1c4f6"
-down_revision: str | None = "7192fb1c478c"
+down_revision: str | None = "c0571a2e9b13"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

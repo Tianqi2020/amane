@@ -73,6 +73,7 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
+from .actor_overview import move_overview_records
 from .base import chunks
 from .media import sync_definition
 
@@ -1770,6 +1771,7 @@ async def merge_link_facets(
         await session.flush()
         # 源标签挂载与别名行已并入 target, 须显式删除 (不依赖 FK pragma).
         await move_actor_user_tag_links(session, target_id, {s.id for s in actor_sources if s.id is not None})
+        await move_overview_records(session, [s.id for s in actor_sources if s.id is not None], target_id)
         for src in actor_sources:
             await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == src.id))
         await session.flush()

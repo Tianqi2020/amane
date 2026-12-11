@@ -226,6 +226,17 @@ const ActorTableRow = memo(function ActorTableRow({
           <Text span c="brand" size="sm" truncate title={actor.name}>
             {actor.name}
           </Text>
+          {actor.overview_translation_status === "failed" && (
+            <Badge
+              size="xs"
+              color="red"
+              variant="light"
+              ml={6}
+              title={t("browse.overviewTranslation.failedTitle")}
+            >
+              {t("browse.overviewTranslation.failedShort")}
+            </Badge>
+          )}
         </Link>
       </Table.Td>
       <Table.Td style={CELL_OVERFLOW}>
