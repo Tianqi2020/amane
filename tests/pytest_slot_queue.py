@@ -9,6 +9,7 @@
 - 全机最多 `AMANE_PYTEST_SLOTS` (默认 3) 组同时跑: 名额是锁目录里的 N 个文件锁 (Windows 用 `msvcrt.locking`,
   posix 用 `fcntl.flock`), 进程退出或崩溃时由操作系统释放, 不会留下死锁. 抢不到就排队, 定时重试并打印中文提示.
 - 只有 xdist 主控进程 (或不开 xdist 的单进程) 抢名额, worker 不抢.
+- 拿到名额后在环境变量 `AMANE_PYTEST_SLOT_HELD` 记下自己的 pid, 子进程 (嵌套 pytest) 继承后不再排队 (`-n` 照常改写).
 - CI (`CI` / `GITHUB_ACTIONS`) 与 `AMANE_PYTEST_NO_QUEUE=1` 不排队、不改 `-n`.
 """
 
@@ -41,6 +42,7 @@ ENV_SLOTS: Final = "AMANE_PYTEST_SLOTS"
 ENV_WORKERS: Final = "AMANE_PYTEST_WORKERS"
 ENV_TIMEOUT: Final = "AMANE_PYTEST_QUEUE_TIMEOUT"
 ENV_POLL: Final = "AMANE_PYTEST_QUEUE_POLL"
+ENV_SLOT_HELD: Final = "AMANE_PYTEST_SLOT_HELD"  # 内部标记: 拿到名额的进程设为自己的 pid, 子进程继承后不再排队
 
 DEFAULT_SLOTS: Final = 3
 DEFAULT_WORKERS: Final = 4
@@ -240,6 +242,8 @@ def _release_held() -> None:
     handle, _held = _held, None
     if handle is not None:
         handle.release()
+        if os.environ.get(ENV_SLOT_HELD) == str(os.getpid()):
+            del os.environ[ENV_SLOT_HELD]
 
 
 def _rewrite_numprocesses(config: pytest.Config) -> None:
@@ -272,12 +276,15 @@ def pytest_configure(config: pytest.Config) -> None:
     global _held
     if queue_disabled() or is_xdist_worker(config) or _held is not None:
         return
+    if os.environ.get(ENV_SLOT_HELD):
+        return  # 祖先进程已持有名额 (嵌套 pytest): 再排队会和父进程互相等死
     if config.getoption("collectonly", False):
         return  # 只收集不跑, 不占名额
     try:
         _held = acquire_slot(load_settings())
     except QueueTimeoutError as exc:
         raise pytest.UsageError(str(exc)) from exc
+    os.environ[ENV_SLOT_HELD] = str(os.getpid())
     atexit.register(_release_held)
 
 

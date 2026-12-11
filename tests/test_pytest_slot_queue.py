@@ -301,3 +301,47 @@ def test_end_to_end_queues_then_runs_and_times_out(tmp_path: Path, clean_env: Pa
             p.wait()
     res = _run_pytest(tmp_path, clean_env, "-q")
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_slot_held_marker_set_and_cleared(clean_env: Path) -> None:
+    config = SimpleNamespace(getoption=lambda *_a, **_k: False)
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    assert os.environ[psq.ENV_SLOT_HELD] == str(os.getpid())
+    psq.pytest_unconfigure(config)  # type: ignore[arg-type]
+    assert psq.ENV_SLOT_HELD not in os.environ
+
+
+def test_marker_not_set_without_slot(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = SimpleNamespace(getoption=lambda *_a, **_k: False)
+    monkeypatch.setenv("CI", "1")
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    monkeypatch.delenv("CI")
+    monkeypatch.setenv(psq.ENV_NO_QUEUE, "1")
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    monkeypatch.delenv(psq.ENV_NO_QUEUE)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    monkeypatch.delenv("PYTEST_XDIST_WORKER")
+    psq.pytest_configure(SimpleNamespace(getoption=lambda *_a, **_k: True))  # type: ignore[arg-type]  # collect-only
+    assert psq.ENV_SLOT_HELD not in os.environ
+    assert psq._held is None
+
+
+def test_nested_pytest_does_not_block_when_slots_full(tmp_path: Path, clean_env: Path) -> None:
+    """名额全满 (其中一个就是父进程自己): 带标记的嵌套 pytest 不排队, -n 照常改写."""
+    holders = [psq.try_acquire_slot(clean_env, 3) for _ in range(3)]
+    try:
+        res = _run_pytest(
+            tmp_path,
+            clean_env,
+            "-q",
+            "-n",
+            "logical",
+            env_extra={psq.ENV_SLOT_HELD: str(os.getpid()), psq.ENV_TIMEOUT: "1", psq.ENV_POLL: "0.2"},
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "排队中" not in res.stderr
+        assert "-n logical 已改为 -n 4" in res.stderr
+    finally:
+        for h in holders:
+            h.release()  # type: ignore[union-attr]
