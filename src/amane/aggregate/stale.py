@@ -133,6 +133,14 @@ def current_sources(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     return {key: snap for key, snap in (raw or {}).items() if not is_stale(snap) and not is_identity_marked(snap)}
 
 
+def vote_sources(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """``raw`` 去掉带 ``_stale`` 的快照, 但保留带 ``_identity`` 的 (被排除 / 定不下的站): 窄化重聚合按全部站点投票.
+
+    被身份核对排除的站正是「与旧 NFO 不一致」的那一票; 只数留下来的站会把窄化的前提 (几个站与旧 NFO 一致、另有不一致的站) 数歪.
+    """
+    return {key: snap for key, snap in (raw or {}).items() if not is_stale(snap)}
+
+
 def stale_marks(
     failed_sites: Iterable[str],
     outcomes: Sequence[SiteOutcomeRecord],
