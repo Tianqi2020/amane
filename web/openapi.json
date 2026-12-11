@@ -4315,6 +4315,59 @@
         }
       }
     },
+    "/api/lineage/movie/{metadata_id}/choose-source": {
+      "post": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Choose Source",
+        "description": "用户给一个字段换来源站: 取该站快照里的值写入, ``field_sources`` 记这个站, 第二层记 ``decided_by=user``.\n\n被排除 / 定不下 / 存疑 / 旧数据的站不能当来源. 只改这一个字段, 不落盘、不整理.",
+        "operationId": "lineage_choose_source",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineageChooseSourceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageChooseSourceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/network/browser": {
       "get": {
         "tags": [
@@ -21606,6 +21659,100 @@
         "type": "object",
         "title": "LibraryUpdateRequest"
       },
+      "LineageChooseSourceRequest": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "keep_locked": {
+            "type": "boolean",
+            "title": "Keep Locked",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "site"
+        ],
+        "title": "LineageChooseSourceRequest"
+      },
+      "LineageChooseSourceResponse": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "field",
+          "site",
+          "value"
+        ],
+        "title": "LineageChooseSourceResponse"
+      },
+      "LineageDisagreement": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "chosen_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Source"
+          },
+          "majority": {
+            "title": "Majority"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Values"
+          },
+          "candidate_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Candidate Sites"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "chosen_source",
+          "majority",
+          "values",
+          "candidate_sites"
+        ],
+        "title": "LineageDisagreement",
+        "description": "字段分歧: 多个独立站点组给出的值与取值站的不一致, 只记录不改值; 可以一键改用多数那边的站."
+      },
       "LineageFieldSource": {
         "properties": {
           "field": {
@@ -21692,6 +21839,57 @@
         "title": "LineageFieldSource",
         "description": "影片详情「字段来源」面板的一行."
       },
+      "LineageIssue": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "source_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Key"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternatives"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "field",
+          "source_key",
+          "verdict",
+          "alternatives"
+        ],
+        "title": "LineageIssue",
+        "description": "详情页的提示: 锁定的值, 它的来源站被判成了另一部 (可以改用别的站, 或解锁让它随刮削更新)."
+      },
       "LineageMovieResponse": {
         "properties": {
           "metadata_id": {
@@ -21724,6 +21922,20 @@
             },
             "type": "array",
             "title": "Fields"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/LineageIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "disagreements": {
+            "items": {
+              "$ref": "#/components/schemas/LineageDisagreement"
+            },
+            "type": "array",
+            "title": "Disagreements"
           }
         },
         "type": "object",
@@ -21731,7 +21943,9 @@
           "metadata_id",
           "judgment",
           "verdicts",
-          "fields"
+          "fields",
+          "issues",
+          "disagreements"
         ],
         "title": "LineageMovieResponse"
       },

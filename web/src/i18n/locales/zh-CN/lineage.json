@@ -71,5 +71,20 @@
     "empty": "这部片还没有来源记录（下次刮削后生成）。",
     "noBasis": "没有判定依据",
     "locked": "已锁定"
+  },
+  "choose": {
+    "done": "已把「{{field}}」改用 {{site}} 的值（记为用户选择）",
+    "failed": "换源失败"
+  },
+  "issue": {
+    "title": "锁定的「{{field}}」来自被判成别的片的来源",
+    "body": "这个值的来源站 {{site}} 现在被判为「{{verdict}}」，值可能是另一部片的。可以改用下面的站，或解锁让它随下次刮削更新。",
+    "useSite": "改用 {{site}}",
+    "unlockHint": "也可以在字段上直接解锁。"
+  },
+  "disagree": {
+    "title": "「{{field}}」各来源不一致",
+    "body": "当前取自 {{chosen}}，多数独立来源给的是：{{majority}}",
+    "useSite": "改用 {{site}}（并锁定）"
   }
 }
