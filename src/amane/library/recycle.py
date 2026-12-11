@@ -259,6 +259,8 @@ class RecycleBatch:
     task_id: int | None = None
     _names: dict[str, list[str]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _move_lock: threading.Lock = field(default_factory=threading.Lock)
+    """挪入时「查目标是否已存在」与「改名」之间的锁: 非 Windows 的改名会静默覆盖已有目标, 退回改名时靠它保证本批次内不互相覆盖."""
 
     @classmethod
     def start(cls, kind: TrashBatchKind = TrashBatchKind.DELETE, task_id: int | None = None) -> RecycleBatch:
@@ -345,7 +347,8 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Pa
         dest = batch_dir / relative
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            _rename_exclusive(path, dest)
+            with batch._move_lock:
+                _rename_exclusive(path, dest)
         except FileExistsError:
             if overflow >= MAX_OVERFLOW_BATCHES:
                 _discard_if_unused(batch_dir)
@@ -407,7 +410,11 @@ def _claims_by_hard_link() -> bool:
 
 
 def _rename_exclusive(path: Path, dest: Path) -> None:
-    """绝不覆盖的改名: 目标已存在抛 ``FileExistsError``. 占位与改名不分两步 (硬链接), 文件系统不支持时退回先查后改名."""
+    """绝不覆盖的改名: 目标已存在抛 ``FileExistsError``. 普通文件用硬链接占位 (原子); 文件系统不支持硬链接、或是目录与符号链接时退回先查后改名.
+
+    退回的先查后改名在 Windows 上由系统保证不覆盖; 其余系统的改名会覆盖已有的文件与空目录, 靠调用方在
+    ``RecycleBatch._move_lock`` 内调用来保证同一批次里不互相覆盖 (批次目录由 Amane 独占写入, 别的写入者不存在).
+    """
     if _claims_by_hard_link() and not path.is_symlink() and path.is_file():
         try:
             os.link(path, dest)
