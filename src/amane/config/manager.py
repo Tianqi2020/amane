@@ -1288,8 +1288,8 @@ class LocalServiceConfig(SettingsModel):
 
     enabled: bool = False
     """关闭时设置页不显示启停卡片, 启停接口一律拒绝."""
-    command: str = ""
-    """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
+    command: str = Field(default="", validate_default=True)
+    """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它. 启用时留空, 保存会自动探测填入."""
     args: list[str] = Field(default_factory=lambda: ["serve"], json_schema_extra={"x-secret": "args"})
     env: dict[str, str] = Field(default_factory=dict, json_schema_extra={"x-secret": "env"})
     """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
@@ -1342,11 +1342,14 @@ class LocalServiceConfig(SettingsModel):
                 raise ValueError(f"环境变量名不合法: {key!r}")
         return value
 
-    @model_validator(mode="after")
-    def _command_required_when_enabled(self) -> Self:
-        if self.enabled and not self.command:
-            raise ValueError("启用本机翻译服务时必须填写可执行文件路径")
-        return self
+    @field_validator("command")
+    @classmethod
+    def _command_required_when_enabled(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("enabled") and not value:
+            raise ValueError(
+                "启用启停管理需要知道服务程序在哪: 没能自动找到, 请点「自动检测」或填写可执行文件的完整路径 (例如 Ollama 的 ollama.exe)"
+            )
+        return value
 
 
 class LLMConfig(SettingsModel):
