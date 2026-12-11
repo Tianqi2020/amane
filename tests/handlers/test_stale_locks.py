@@ -50,7 +50,7 @@ class ChineseTranslator:
     def __init__(self) -> None:
         self.calls: list[tuple[str, MetadataField]] = []
 
-    async def translate(self, text, target, field, *, use_cache=True):
+    async def translate(self, text, target, field, *, use_cache=True, glossary=()):
         self.calls.append((text, field))
         return ZH_TITLE
 
@@ -61,7 +61,7 @@ class CachedOutputs:
     def __init__(self, outputs: set[str]) -> None:
         self.outputs = outputs
 
-    async def translate(self, text, target, field, *, use_cache=True):
+    async def translate(self, text, target, field, *, use_cache=True, glossary=()):
         return None
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:

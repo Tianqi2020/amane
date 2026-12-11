@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import pytest
@@ -159,7 +160,9 @@ class _TableTranslator:
         self.table = table
         self.calls: list[str] = []
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str:
         self.calls.append(text)
         return self.table[text]
 
@@ -197,7 +200,7 @@ class _CachedOutputs:
     def __init__(self, outputs: set[tuple[str, MetadataField]]) -> None:
         self.outputs = outputs
 
-    async def translate(self, text, target, field, *, use_cache=True):
+    async def translate(self, text, target, field, *, use_cache=True, glossary=()):
         return None
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:

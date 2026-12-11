@@ -380,6 +380,18 @@ class FacetsRepoMixin(RepositoryMixinBase):
             out.setdefault(actor_id, []).append(name)
         return out
 
+    async def list_protected_names(self) -> tuple[list[str], list[str], list[str]]:
+        """翻译时要原样保留的库内名字 ``(演员展示名, 片商 / 发行商 / 系列名, 演员别名)``. 去重, 不保证顺序;
+        后两组与前面重复的名字只留在靠前的一组."""
+        async with self._session() as session:
+            actors = {str(n) for n in (await session.exec(select(col(Actor.name)))).all() if n}
+            orgs: set[str] = set()
+            for stmt in (select(col(Studio.name)), select(col(Publisher.name)), select(col(Series.name))):
+                orgs.update(str(n) for n in (await session.exec(stmt)).all() if n)
+            aliases = {str(n) for n in (await session.exec(select(col(ActorAlias.name)))).all() if n}
+        orgs -= actors
+        return list(actors), list(orgs), list(aliases - actors - orgs)
+
     async def get_actors_by_names(self, names: Sequence[str]) -> list[Actor]:
         """按展示名批量查; 不存在的名字不出现."""
         unique = list(dict.fromkeys(n for n in names if n))
