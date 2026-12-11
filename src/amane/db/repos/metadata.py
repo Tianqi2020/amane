@@ -23,6 +23,7 @@ from ...aggregate.stale import (
 )
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
+from ...lineage.guard import lineage_entry
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
@@ -605,6 +606,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await load_rules_for_names(session, names)
 
+    @lineage_entry("upsert")
     async def upsert_metadata(
         self,
         number: str,
@@ -698,6 +700,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await self.notify_media_changed(metadata_id)
         return existing if existing is not None else meta
 
+    @lineage_entry("write_fields")
     async def _write_metadata_fields(
         self,
         session: AsyncSession,
@@ -881,6 +884,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.commit()
             return stale_sites(merged, plan.at)
 
+    @lineage_entry("update_metadata")
     async def update_metadata(
         self,
         metadata_id: int,
@@ -1041,6 +1045,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if len(batch) < _RATING_BATCH_SIZE:
                 return changed
 
+    @lineage_entry("merge_entries")
     async def merge_metadata_entries(self, target_id: int, source_ids: Sequence[int]) -> Metadata | None:
         """把来源条目的 raw 快照补入目标, 迁移关联记录后删除来源.
 
@@ -1186,6 +1191,25 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.commit()
                 await session.refresh(metadata)
             return metadata
+
+    async def list_metadata_values(self, *, offset: int = 0, limit: int = 500) -> list[dict[str, Any]]:
+        """第二层自检用: 条目的身份键、第二层指针与全部登记的值列 (只读, 按 id 分页)."""
+        from ...lineage.fields import RECORDED
+
+        names = ["id", "number", "variant", "lineage_judgment_id", *sorted(RECORDED - {"rating"})]
+        async with self._session() as session:
+            result = await session.exec(
+                select(*[getattr(Metadata, n) for n in names]).order_by(col(Metadata.id)).offset(offset).limit(limit)
+            )
+            return [dict(zip(names, row, strict=True)) for row in result.all()]
+
+    async def set_lineage_judgment(self, metadata_id: int, judgment_id: int | None) -> None:
+        """第二层记录写好后更新指针 (``metadata.lineage_judgment_id``); 不动 ``updated_at``."""
+        async with self._write_session() as session:
+            await session.exec(
+                update(Metadata).where(col(Metadata.id) == metadata_id).values(lineage_judgment_id=judgment_id)
+            )
+            await session.commit()
 
     async def set_metadata_locks(self, metadata_id: int, fields: Collection[MetadataField]) -> Metadata | None:
         """整体替换锁定字段集合, 不修改 ``updated_at``. 不存在返回 None."""
