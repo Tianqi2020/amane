@@ -2,9 +2,12 @@ import {
   Alert,
   Anchor,
   Box,
+  Button,
   Center,
+  Code,
   Group,
   Loader,
+  Modal,
   NavLink,
   Paper,
   Select,
@@ -27,12 +30,61 @@ import {
   type AffectedFocus,
   useStageLabels,
 } from "@/components/provenance/affected-films-card";
-import { isHidden, resolveSchema } from "@/components/schema-form/schema";
+import {
+  isDict,
+  isHidden,
+  type JSONSchemaObject,
+  resolveSchema,
+} from "@/components/schema-form/schema";
+import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
+import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { extractErrorMessage } from "@/lib/api-error";
+
+/** 请求体保留键: 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址 (后端 `config/secrets.py::CONFIRM_KEY`). */
+const CONFIRM_REBIND_KEY = "_confirm_rebind";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 本次补丁里改了的、标 `x-rebind-confirm` 的地址 (返回 `/a.b.c` 形式的根路径).
+ * 这些地址改了以后, 后端要求确认: 已保存的站点 cookie / 代理凭据会随请求发往新地址.
+ */
+function rebindTargets(
+  schema: JSONSchemaObject,
+  patch: unknown,
+  current: unknown,
+  path: string,
+): string[] {
+  if (!isRecord(patch)) return [];
+  const out: string[] = [];
+  const properties = "properties" in schema ? (schema.properties ?? {}) : {};
+  for (const [name, sub] of Object.entries(properties)) {
+    if (typeof sub === "boolean" || !(name in patch)) continue;
+    const here = `${path}.${name}`;
+    const next = patch[name];
+    const before = isRecord(current) ? current[name] : undefined;
+    if (sub["x-rebind-confirm"] === true) {
+      if (next !== before) out.push(`/${here}`);
+    } else {
+      out.push(...rebindTargets(sub, next, before, here));
+    }
+  }
+  // 字典里的模型条目 (如 scraping.site_config.<站点>.proxy): 逐个条目往下找
+  const entry = isDict(schema) ? schema.additionalProperties : undefined;
+  if (entry && typeof entry !== "boolean") {
+    for (const [key, value] of Object.entries(patch)) {
+      const before = isRecord(current) ? current[key] : undefined;
+      out.push(...rebindTargets(entry, value, before, `${path}.${key}`));
+    }
+  }
+  return out;
+}
 
 const settingsSearchSchema = z.object({
   section: z.string().optional(),
@@ -55,6 +107,11 @@ function SettingsPage() {
   const stageLabels = useStageLabels();
   const hintSeq = useRef(0);
   const [focus, setFocus] = useState<AffectedFocus | null>(null);
+  const [rebind, setRebind] = useState<{
+    key: string;
+    patch: Record<string, unknown>;
+    targets: string[];
+  } | null>(null);
 
   const fetchSummary = (): Promise<ProvenanceSummaryResponse> =>
     queryClient.fetchQuery({ ...provenanceSummaryOptions(), staleTime: 0 });
@@ -112,10 +169,12 @@ function SettingsPage() {
     });
   };
 
-  const save = async (key: string, patch: Record<string, unknown>) => {
+  const submit = async (key: string, patch: Record<string, unknown>, confirmed: string[]) => {
     const before = await fetchSummary().catch(() => null);
+    const body: Record<string, unknown> = { [key]: patch };
+    if (confirmed.length > 0) body[CONFIRM_REBIND_KEY] = confirmed;
     saveMutation.mutate(
-      { body: { [key]: patch } },
+      { body },
       {
         onSuccess: () => {
           void notifyAfterSave(before).catch(() => undefined);
@@ -125,6 +184,21 @@ function SettingsPage() {
   };
 
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
+
+  // 改了 solver 这类地址: 先弹窗确认, 确认后带 `_confirm_rebind` 提交.
+  const save = (key: string, patch: Record<string, unknown>) => {
+    const sectionSchema = resolvedSchema?.properties?.[key];
+    const current = (values as Record<string, unknown> | undefined)?.[key];
+    const targets =
+      sectionSchema && typeof sectionSchema !== "boolean"
+        ? rebindTargets(sectionSchema, patch, current, key)
+        : [];
+    if (targets.length > 0) {
+      setRebind({ key, patch, targets });
+      return;
+    }
+    void submit(key, patch, []);
+  };
 
   const sectionKeys = useMemo(() => {
     if (!resolvedSchema?.properties) return [];
@@ -147,6 +221,36 @@ function SettingsPage() {
       </Text>
 
       <AffectedFilmsCard focus={focus} />
+
+      <Modal
+        opened={rebind !== null}
+        onClose={() => setRebind(null)}
+        title={t("rebindConfirm.title")}
+        centered
+      >
+        <Stack gap="md">
+          <Text size="sm">{t("rebindConfirm.body")}</Text>
+          {rebind?.targets.map((target) => (
+            <Code key={target}>{target.slice(1)}</Code>
+          ))}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setRebind(null)}>
+              {t("rebindConfirm.cancel")}
+            </Button>
+            <Button
+              color="orange"
+              disabled={saveMutation.isPending}
+              loading={saveMutation.isPending}
+              onClick={() => {
+                if (rebind) void submit(rebind.key, rebind.patch, rebind.targets);
+                setRebind(null);
+              }}
+            >
+              {t("rebindConfirm.confirm")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
 
       {loading && (
         <Center py="xl">
@@ -214,13 +318,15 @@ function SettingsPage() {
                     </Text>
                   ) : null}
                   {key === "test_mode" ? <TestModeCard /> : null}
+                  {key === "llm" ? <LlmServiceCard /> : null}
+                  {key === "discard" ? <DiscardMovieNfoCard /> : null}
                   <SchemaForm
                     schema={sectionSchema}
                     prefix={key}
                     values={sectionValues}
                     i18nPrefix="settings:fields"
                     actionsPlacement="affix"
-                    onSave={(patch) => void save(key, patch)}
+                    onSave={(patch) => save(key, patch)}
                     saving={saveMutation.isPending}
                   />
                 </Paper>

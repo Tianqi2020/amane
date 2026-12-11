@@ -50,6 +50,14 @@ MULTI_LANGUAGE_SITES: frozenset[SiteName] = frozenset(
 )
 MULTI_LANGUAGE_SOURCE_IDS: frozenset[str] = frozenset(MULTI_LANGUAGE_SITES)
 
+# 内置兜底来源 (第三段, ``SourceTrait.RESCUE``). 它们的快照只有被采用的字段才能当「各站互相印证」的证据, 见 ``aggregate.rescue.evidence_raw``.
+RESCUE_SITES: frozenset[SiteName] = frozenset(
+    s
+    for s in FILM_METADATA_SITES
+    if (cls := registry.get(s)) is not None and SourceTrait.RESCUE in cls.profile().traits
+)
+RESCUE_SOURCE_IDS: frozenset[str] = frozenset(RESCUE_SITES)
+
 
 def builtin_descriptors() -> tuple[SourceDescriptor, ...]:
     """内置影片来源的声明. 插件来源由插件自己声明, 二者由 ``PluginManager`` 合成为一份目录."""

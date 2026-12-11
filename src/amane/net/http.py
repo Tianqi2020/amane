@@ -4,9 +4,12 @@
 """
 
 import asyncio
+import math
 import random
 import re
 import time
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
 from uuid import uuid4
@@ -44,6 +47,27 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 """进程内可用的指纹; 轮换按此顺序取下一个."""
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
+
+
+def parse_retry_after(value: str | None, *, now: float | None = None) -> float | None:
+    """``Retry-After`` 头 (整数秒或 HTTP 日期) 换算成还要等的秒数; 缺失 / 无法解析 / 已过期 (非正数) 返回 ``None``."""
+    if not value or not value.strip():
+        return None
+    text = value.strip()
+    if text.isascii() and text.isdigit():
+        seconds = float(text)
+    else:
+        try:
+            when = parsedate_to_datetime(text)
+            if (
+                when.tzinfo is None
+            ):  # ``-0000`` 等无时区写法: 按 UTC 算 (朴素 datetime 的 timestamp() 在 Windows 上可能抛 OSError)
+                when = when.replace(tzinfo=UTC)
+            seconds = when.timestamp() - (time.time() if now is None else now)
+        except TypeError, ValueError, OverflowError, OSError:
+            return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
 
 _DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
 """``download`` 在 Firefox 指纹下改走的协议版本 (Chrome 指纹照旧按指纹协商 HTTP/2, 不受影响).
@@ -375,6 +399,7 @@ class WebClient:
         stream: bool = False,
         challenge_fails_fast: bool = False,
         for_download: bool = False,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -398,6 +423,9 @@ class WebClient:
         ``cloudflare_challenge`` 失败, 日志只记 info. 不传时质询仍按原逻辑轮换 / 重试 (无处可转), 只把过程日志降为 info,
         最终失败照记 error.
 
+        ``fail_fast_statuses``: 这些状态码不走通用重试 (默认只对 408 / 429 / 503 / 504 退避重试), 第一次收到就按失败抛出,
+        ``RequestFailure.retry_after`` 带上 ``Retry-After`` 头; 调用方要按自己的节奏退避 (如存档门, 见 ``crawlers/archive.py``) 时传.
+
         ``for_download``: 资源下载专用 (``download`` 传入). 该 host 当前用 Firefox 指纹时改走 HTTP/1.1,
         见 ``_DOWNLOAD_HTTP_VERSION``; 其余请求按指纹协商, 与不传相同.
         """
@@ -418,6 +446,7 @@ class WebClient:
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
                 for_download=for_download,
+                fail_fast_statuses=fail_fast_statuses,
             )
 
         current_method: HttpMethod = method
@@ -440,6 +469,7 @@ class WebClient:
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
                 for_download=for_download,
+                fail_fast_statuses=fail_fast_statuses,
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -471,6 +501,7 @@ class WebClient:
         stream: bool = False,
         challenge_fails_fast: bool = False,
         for_download: bool = False,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
@@ -526,8 +557,11 @@ class WebClient:
                     message=f"HTTP {resp.status_code}",
                     body=_failure_body(resp),
                     reason=FailureReason.CLOUDFLARE_CHALLENGE if challenged else None,
+                    retry_after=parse_retry_after(resp.headers.get("Retry-After")),
                 )
-                should_retry = resp.status_code in _RETRYABLE_STATUS_CODES
+                should_retry = resp.status_code in _RETRYABLE_STATUS_CODES and not (
+                    fail_fast_statuses and resp.status_code in fail_fast_statuses
+                )
                 if challenged and challenge_fails_fast:
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
@@ -677,8 +711,11 @@ class WebClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
         use_proxy: bool = True,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
-        resp = await self.request("GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy)
+        resp = await self.request(
+            "GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy, fail_fast_statuses=fail_fast_statuses
+        )
         try:
             return resp.json()
         except Exception as e:
@@ -694,9 +731,18 @@ class WebClient:
         cookies: dict[str, str] | None = None,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
         with skip_body_recording():
-            resp = await self.request("GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy, egress=egress)
+            resp = await self.request(
+                "GET",
+                url,
+                headers=headers,
+                cookies=cookies,
+                use_proxy=use_proxy,
+                egress=egress,
+                fail_fast_statuses=fail_fast_statuses,
+            )
         return resp.content
 
     async def post_text(

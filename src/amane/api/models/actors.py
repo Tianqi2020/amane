@@ -49,8 +49,15 @@ class ActorOverviewTranslationResponse(BaseModel):
     target_lang: Language | None = None
     model: str | None = Field(default=None, description="翻译用的模型; 简繁转换为空")
     prompt_digest: str | None = Field(default=None, description="翻译提示词摘要; 提示词变了摘要就变")
-    translated_at: datetime | None = Field(default=None, description="最近一次翻译尝试的时间 (成功或失败, UTC)")
-    error_kind: str | None = Field(default=None, description="失败原因, 仅 failed")
+    translated_at: datetime | None = Field(
+        default=None,
+        description="最近一次翻译尝试的时间 (成功或失败, UTC); 强制重译被校验挡下时不变, 仍是现有译文的生成时间",
+    )
+    error_kind: str | None = Field(
+        default=None,
+        description="失败原因. status 为 failed 时是这次翻译失败的原因; status 为 ok 时有值表示最近一次强制重译未通过"
+        " (如 names_altered), 仍显示旧译文",
+    )
     error_status_code: int | None = None
     attempts: int = 0
 
@@ -108,6 +115,37 @@ class ActorResponse(BaseModel):
 class ActorListResponse(BaseModel):
     items: list[ActorResponse]
     total: int
+
+
+class ActorIdentityRecordResponse(BaseModel):
+    """一个站点结果的身份核对判定与依据 (只读)."""
+
+    site: str
+    evidence: str
+    status: str
+    common_films: int
+    listed_films: int
+    reason: str
+    detail: dict[str, Any]
+    snapshot_fetched_at: str | None = None
+    assessed_at: datetime
+
+
+class ActorFieldReviewResponse(BaseModel):
+    """多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做)."""
+
+    field: str
+    kind: str
+    status: str
+    candidates: dict[str, list[str]]
+    kept_value: str | int | None = None
+    reason: str
+    updated_at: datetime
+
+
+class ActorIdentityResponse(BaseModel):
+    records: list[ActorIdentityRecordResponse]
+    reviews: list[ActorFieldReviewResponse]
 
 
 class ActorScrapeRequest(BaseModel):
