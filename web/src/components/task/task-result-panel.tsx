@@ -1,4 +1,4 @@
-import { Alert, Badge, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Alert, Badge, Button, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -9,16 +9,26 @@ import {
   IconUser,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type {
   ExcludedSource,
   OrganizeResult,
+  RescueNote,
+  RescueSiteReport,
   SiteOutcomeKind,
   SiteOutcomeRecord,
   TranslationFailure,
 } from "@/client/types.gen";
+import { formatFileSize } from "@/lib/utils";
+import { getLibraryOptions } from "@/client/@tanstack/react-query.gen";
+import { ImageTrashPanel } from "@/components/library/image-trash-panel";
+import {
+  DiscardMovieNfoNote,
+  DiscardMovieNfoResultView,
+} from "@/components/task/discard-movie-nfo-result";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -53,10 +63,18 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
             fields={result.translation_failed ?? []}
             failures={result.translation_failures ?? []}
           />
-          <OutcomeGroups outcomes={outcomes} />
+          <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
+          <StaleSites sites={result.stale_sites ?? []} />
           <ExcludedSources items={result.excluded_sources ?? []} />
           <ExcludedSources items={result.disputed_sources ?? []} disputed />
-          <ScrapeNotes warnings={result.warnings ?? []} actorSources={result.actor_sources ?? {}} />
+          <ScrapeNotes
+            warnings={result.warnings ?? []}
+            actorSources={result.actor_sources ?? {}}
+            rescueRequested={result.rescue_sources ?? []}
+            rescueAccepted={result.rescue_accepted ?? []}
+            rescueReport={result.rescue_report ?? []}
+            rescueNotes={result.rescue_notes ?? []}
+          />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -66,7 +84,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return (
         <>
           <ActorLink actorId={result.actor_id} />
-          <OutcomeGroups outcomes={outcomes} />
+          <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
+          <StaleSites sites={result.stale_sites ?? []} />
           <EmptyHint visible={!failed && outcomes.length === 0} />
         </>
       );
@@ -93,6 +112,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <EmptyHint visible={!failed} />
         </>
       );
+    case "legacy_cleanup":
+      return <LegacyCleanupCounts result={result} />;
     case "semantic_benchmark":
       return <BenchmarkFigures result={result} />;
     case "actor_push":
@@ -104,9 +125,17 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "rescrape":
     case "scan_invalid":
     case "delete":
+      return <EmptyHint visible={!failed} />;
     case "discard":
     case "discard_restore":
-      return <EmptyHint visible={!failed} />;
+      return (
+        <>
+          <DiscardMovieNfoNote movieNfo={result.movie_nfo} notes={result.notes} />
+          <EmptyHint visible={!failed && !result.movie_nfo && (result.notes ?? []).length === 0} />
+        </>
+      );
+    case "discard_movie_nfo":
+      return <DiscardMovieNfoResultView result={result} />;
     case "facet_dedup":
       return <FacetDedupCounts result={result} />;
     case "nfo_field_sync":
@@ -895,6 +924,91 @@ function EmptyHint({ visible }: { visible: boolean }) {
   );
 }
 
+function LegacyCleanupCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "legacy_cleanup" }>;
+}) {
+  const { t } = useTranslation(["tasks", "library"]);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const libraryId = result.library_id ?? 0;
+  const libraryQuery = useQuery({
+    ...getLibraryOptions({ path: { library_id: libraryId } }),
+    enabled: libraryId > 0 && (result.moved ?? 0) > 0,
+  });
+  const skips = result.skips ?? [];
+  const batches = result.batches ?? [];
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Badge color="teal" variant="light">
+          {t("result.legacyCleanup.moved", {
+            count: result.moved ?? 0,
+            size: formatFileSize(result.moved_bytes ?? 0),
+          })}
+        </Badge>
+        {(result.films ?? 0) > 0 ? (
+          <Badge color="blue" variant="light">
+            {t("result.legacyCleanup.films", { count: result.films })}
+          </Badge>
+        ) : null}
+        {(result.dirs_removed ?? 0) > 0 ? (
+          <Badge color="gray" variant="light">
+            {t("result.legacyCleanup.dirsRemoved", { count: result.dirs_removed })}
+          </Badge>
+        ) : null}
+        {(result.excluded ?? 0) > 0 ? (
+          <Badge color="gray" variant="light">
+            {t("result.legacyCleanup.excluded", { count: result.excluded })}
+          </Badge>
+        ) : null}
+        {(result.skipped ?? 0) > 0 ? (
+          <Badge color="yellow" variant="light">
+            {t("result.legacyCleanup.skipped", { count: result.skipped })}
+          </Badge>
+        ) : null}
+        {(result.failed ?? 0) > 0 ? (
+          <Badge color="red" variant="light">
+            {t("result.legacyCleanup.failed", { count: result.failed })}
+          </Badge>
+        ) : null}
+      </Group>
+      {batches.length > 0 ? (
+        <Group gap="xs">
+          <Text size="xs" c="dimmed">
+            {t("result.legacyCleanup.batches", { batches: batches.join(", ") })}
+          </Text>
+          {libraryQuery.data ? (
+            <>
+              <Button size="compact-xs" variant="light" onClick={() => setTrashOpen(true)}>
+                {t("result.legacyCleanup.openTrash")}
+              </Button>
+              <ImageTrashPanel
+                library={libraryQuery.data}
+                opened={trashOpen}
+                onClose={() => setTrashOpen(false)}
+              />
+            </>
+          ) : null}
+        </Group>
+      ) : null}
+      {skips.length > 0 ? (
+        <ScrollArea.Autosize mah={200}>
+          <Stack gap={2}>
+            {skips.map((skip) => (
+              <Text key={`${skip.reason}:${skip.number}:${skip.path}`} size="xs" c="orange">
+                {skip.number ?? ""} {skip.path ?? ""} -{" "}
+                {t(`library:legacyCleanup.reasons.${skip.reason}`)}
+                {skip.detail ? ` (${skip.detail})` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      ) : null}
+    </Stack>
+  );
+}
+
 function OrganizeCounts({ result }: { result: OrganizeResult }) {
   const { t } = useTranslation("tasks");
 
@@ -926,6 +1040,16 @@ function OrganizeCounts({ result }: { result: OrganizeResult }) {
       {result.pruned_dirs > 0 ? (
         <Badge color="gray" variant="light">
           {t("result.organize.prunedDirs", { count: result.pruned_dirs })}
+        </Badge>
+      ) : null}
+      {(result.legacy_cleaned ?? 0) > 0 ? (
+        <Badge color="teal" variant="light">
+          {t("result.organize.legacyCleaned", { count: result.legacy_cleaned })}
+        </Badge>
+      ) : null}
+      {(result.legacy_cleanup_problems ?? 0) > 0 ? (
+        <Badge color="yellow" variant="light">
+          {t("result.organize.legacyProblems", { count: result.legacy_cleanup_problems })}
         </Badge>
       ) : null}
     </Group>
@@ -977,7 +1101,20 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
   );
 }
 
-/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function excludedKey(item: ExcludedSource, disputed: boolean) {
+  switch (item.reason) {
+    case "rescue_conflict":
+      return "result.rescue.rescue_conflict";
+    case "rescue_unsure":
+      return "result.rescue.rescue_unsure";
+    case "rescue_no_reference":
+      return "result.rescue.rescue_no_reference";
+    default:
+      return disputed ? "result.disputed" : "result.excluded";
+  }
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它; 带 `reason` 的是被丢弃的兜底来源结果 (比不出或不同片). */
 function ExcludedSources({
   items,
   disputed = false,
@@ -991,9 +1128,12 @@ function ExcludedSources({
     <Stack gap={4}>
       {items.map((item) => (
         <Text key={item.site} size="sm" c="orange">
-          {t(disputed ? "result.disputed" : "result.excluded", {
+          {t(excludedKey(item, disputed), {
             site: item.site,
-            main: (item.conflicts_with ?? []).join(", "),
+            main: (item.conflicts_with ?? [])
+              // 没有主群时参照是前两段已定值合成的内部视图, 不显示内部名.
+              .map((name) => (name === "resolved" ? t("result.resolvedReference") : name))
+              .join(", "),
             dimensions: (item.dimensions ?? [])
               .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
               .join(t("result.excludedSeparator")),
@@ -1061,19 +1201,128 @@ function TranslationFailedAlert({
   );
 }
 
-/** 聚合期的数据质量提示 (如「演员可能不全」) 与多源合并补入的演员及其来源. */
+function rescueFieldName(t: TFunction<"tasks">, field: string): string {
+  return t(`result.rescueField.${field}`, { defaultValue: field });
+}
+
+function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string {
+  const text = rescueReportBase(t, item);
+  // 在存档门前排队的时间不计入取回时限, 单独列出.
+  return item.queue_seconds
+    ? `${text}${t("result.rescueReport.queued", { seconds: item.queue_seconds })}`
+    : text;
+}
+
+function rescueReportBase(t: TFunction<"tasks">, item: RescueSiteReport): string {
+  const site = item.site;
+  switch (item.status) {
+    case "accepted":
+      return t("result.rescueReport.accepted", {
+        site,
+        fields: (item.fields ?? []).map((field) => rescueFieldName(t, field)).join("、"),
+      });
+    case "unused":
+      return t(
+        item.reason === "narrowed" ? "result.rescueReport.narrowed" : "result.rescueReport.unused",
+        {
+          site,
+        },
+      );
+    case "skipped":
+      return t("result.rescueReport.skipped", {
+        site,
+        reason: t(`result.rescueReport.skipReason.${item.reason ?? "nothing_to_fill"}`, {
+          defaultValue: item.reason ?? "",
+        }),
+      });
+    case "timeout":
+      return t(
+        item.reason === "queue_timeout"
+          ? "result.rescueReport.queueTimeout"
+          : item.reason === "fetch_timeout"
+            ? "result.rescueReport.fetchTimeout"
+            : "result.rescueReport.timeout",
+        { site },
+      );
+    default:
+      return t(`result.rescueReport.${item.status}`, { site });
+  }
+}
+
+/** 提示里的取值可能是整段简介: 截断到 80 字. */
+function clip(text: string, limit = 80): string {
+  const chars = Array.from(text);
+  return chars.length > limit ? `${chars.slice(0, limit).join("")}...` : text;
+}
+
+function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
+  const field = rescueFieldName(t, note.field);
+  const chosen = note.chosen ?? (note.sites ?? [])[0] ?? "";
+  const values = (note.sites ?? [])
+    .map((site) => `${site}: ${clip(JSON.stringify(note.values?.[site] ?? null))}`)
+    .join("; ");
+  switch (note.kind) {
+    case "single_source":
+      return t("result.rescueNote.single_source", { field, site: chosen });
+    case "actors_contradict":
+      return t("result.rescueNote.actors_contradict", { values });
+    case "field_disagreement":
+      return t("result.rescueNote.field_disagreement", { field, site: chosen, values });
+    default:
+      return assertNever(note.kind);
+  }
+}
+
+/** 聚合期的数据质量提示 (如「演员可能不全」)、多源合并补入的演员及其来源, 以及第三段兜底来源的请求与采用情况. */
 function ScrapeNotes({
   warnings,
   actorSources,
+  rescueRequested,
+  rescueAccepted,
+  rescueReport,
+  rescueNotes,
 }: {
   warnings: string[];
   actorSources: Record<string, string[]>;
+  rescueRequested: string[];
+  rescueAccepted: string[];
+  rescueReport: RescueSiteReport[];
+  rescueNotes: RescueNote[];
 }) {
   const { t } = useTranslation("tasks");
   const added = Object.entries(actorSources);
-  if (warnings.length === 0 && added.length === 0) return null;
+  // 身份核对没过的站已在「排除的来源」里逐条说明, 这里只列其余结果.
+  const reports = rescueReport.filter((item) => item.status !== "discarded");
+  if (
+    warnings.length === 0 &&
+    added.length === 0 &&
+    rescueRequested.length === 0 &&
+    reports.length === 0 &&
+    rescueNotes.length === 0
+  ) {
+    return null;
+  }
   return (
     <Stack gap={4}>
+      {rescueRequested.length > 0 ? (
+        <Text size="sm" c="dimmed">
+          {t("result.rescueSummary", {
+            requested: rescueRequested.join(", "),
+            accepted:
+              rescueAccepted.length > 0 ? rescueAccepted.join(", ") : t("result.rescueNone"),
+          })}
+        </Text>
+      ) : null}
+      {reports.map((item) => (
+        <Text key={item.key} size="sm" c="dimmed">
+          {rescueReportText(t, item)}
+        </Text>
+      ))}
+      {rescueNotes.map((note) => (
+        <Text key={`${note.kind}:${note.field}`} size="sm" c="orange">
+          {rescueNoteText(t, note)}
+        </Text>
+      ))}
       {warnings.length > 0 ? (
         <Text size="sm" fw={500}>
           {t("result.warningsTitle")}
@@ -1093,17 +1342,49 @@ function ScrapeNotes({
   );
 }
 
-function OutcomeGroups({ outcomes }: { outcomes: SiteOutcomeRecord[] }) {
+function OutcomeGroups({
+  outcomes,
+  staleFallback,
+}: {
+  outcomes: SiteOutcomeRecord[];
+  staleFallback: string[];
+}) {
   return (
     <>
       {groupByOutcome(outcomes).map(({ kind, rows }) => (
-        <OutcomeGroup key={kind} kind={kind} rows={rows} />
+        <OutcomeGroup key={kind} kind={kind} rows={rows} staleFallback={staleFallback} />
       ))}
     </>
   );
 }
 
-function OutcomeGroup({ kind, rows }: { kind: SiteOutcomeKind; rows: SiteOutcomeRecord[] }) {
+/** 本次没取到、库里保留旧快照并标了「旧数据」的站 (含失败后退回旧快照的). */
+function StaleSites({ sites }: { sites: string[] }) {
+  const { t } = useTranslation("tasks");
+  if (sites.length === 0) return null;
+  return (
+    <Group gap={6}>
+      <Text size="xs" c="dimmed">
+        {t("result.staleSites")}
+      </Text>
+      {sites.map((site) => (
+        <Badge key={site} size="sm" variant="light" color="yellow" tt="none" radius="sm">
+          {site}
+        </Badge>
+      ))}
+    </Group>
+  );
+}
+
+function OutcomeGroup({
+  kind,
+  rows,
+  staleFallback,
+}: {
+  kind: SiteOutcomeKind;
+  rows: SiteOutcomeRecord[];
+  staleFallback: string[];
+}) {
   const { t } = useTranslation("tasks");
   const color = outcomeColor(kind);
 
@@ -1124,7 +1405,7 @@ function OutcomeGroup({ kind, rows }: { kind: SiteOutcomeKind; rows: SiteOutcome
       {kind === "failed" ? (
         <Stack gap={4}>
           {rows.map((row) => (
-            <FailedSiteRow key={row.site} row={row} />
+            <FailedSiteRow key={row.site} row={row} fallback={staleFallback.includes(row.site)} />
           ))}
         </Stack>
       ) : (
@@ -1140,7 +1421,7 @@ function OutcomeGroup({ kind, rows }: { kind: SiteOutcomeKind; rows: SiteOutcome
   );
 }
 
-function FailedSiteRow({ row }: { row: SiteOutcomeRecord }) {
+function FailedSiteRow({ row, fallback }: { row: SiteOutcomeRecord; fallback: boolean }) {
   const { t } = useTranslation("tasks");
   // 原因/状态码/详情均为结构化字段, 不做任何文本解析.
   const reasonText = row.reason != null ? t(`reason.${row.reason}`) : null;
@@ -1157,6 +1438,11 @@ function FailedSiteRow({ row }: { row: SiteOutcomeRecord }) {
         {primary}
         {suffix}
       </Text>
+      {fallback ? (
+        <Badge size="xs" variant="light" color="yellow" tt="none" style={{ flexShrink: 0 }}>
+          {t("result.staleFallback")}
+        </Badge>
+      ) : null}
       {row.detail_truncated ? (
         <Badge size="xs" variant="light" color="gray" tt="none" style={{ flexShrink: 0 }}>
           {t("result.detailTruncated")}

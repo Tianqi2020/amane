@@ -1,14 +1,22 @@
+import json
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Unpack, cast
 
-from sqlalchemy import asc, func
+from sqlalchemy import String, asc, func, or_
+from sqlalchemy import cast as sa_cast
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, listed_apart
+from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys
+from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
+from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
 from ..actor_lookup import build_actor_lookup_names, find_actors_like_name, list_actor_aliases, lookup_actors_by_name
 from ..actor_person import (
@@ -127,6 +135,8 @@ async def _ensure_user_tags_once(session: AsyncSession, names: Sequence[str]) ->
 
 
 _ACTOR_FIELD_NAMES = frozenset(str(field) for field in ActorField)
+# 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
+_EVIDENCE_PATTERN_LIMIT = 128
 
 
 def _merge_written_locks(locked: set[ActorField], field_names: Collection[str]) -> list[str]:
@@ -370,6 +380,18 @@ class FacetsRepoMixin(RepositoryMixinBase):
             out.setdefault(actor_id, []).append(name)
         return out
 
+    async def list_protected_names(self) -> tuple[list[str], list[str], list[str]]:
+        """翻译时要原样保留的库内名字 ``(演员展示名, 片商 / 发行商 / 系列名, 演员别名)``. 去重, 不保证顺序;
+        后两组与前面重复的名字只留在靠前的一组."""
+        async with self._session() as session:
+            actors = {str(n) for n in (await session.exec(select(col(Actor.name)))).all() if n}
+            orgs: set[str] = set()
+            for stmt in (select(col(Studio.name)), select(col(Publisher.name)), select(col(Series.name))):
+                orgs.update(str(n) for n in (await session.exec(stmt)).all() if n)
+            aliases = {str(n) for n in (await session.exec(select(col(ActorAlias.name)))).all() if n}
+        orgs -= actors
+        return list(actors), list(orgs), list(aliases - actors - orgs)
+
     async def get_actors_by_names(self, names: Sequence[str]) -> list[Actor]:
         """按展示名批量查; 不存在的名字不出现."""
         unique = list(dict.fromkeys(n for n in names if n))
@@ -401,6 +423,136 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     out[name] = ActorGender.MALE
         return out
 
+    async def get_film_actor_genders(self, metadata: Metadata) -> dict[str, ActorGender]:
+        """写 NFO 与渲染路径模板用的性别表 (「只收女演员」): 演员库的性别, 再把演员库里性别未定、但有正面男性证据的人记为男.
+
+        判断只用于写出, 不写回演员库. 证据口径见 ``actor_gender_evidence``: 没有证据的人照写.
+        """
+        return (await self.get_films_actor_genders([metadata]))[metadata.id or 0]
+
+    async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
+        """``get_film_actor_genders`` 的批量版: metadata id → 名字 → 性别; 整批一起查证据."""
+        names = list(dict.fromkeys(n for meta in metas for n in meta.actors if n))
+        base = await self.get_actor_genders(names)
+        undecided = [n for n in names if base.get(n) not in (ActorGender.MALE, ActorGender.FEMALE)]
+        evidence = await self.actor_gender_evidence(undecided)
+        males = {name for name, found in evidence.items() if found.is_male}
+        out: dict[int, dict[str, ActorGender]] = {}
+        for meta in metas:
+            genders = {n: base[n] for n in meta.actors if n in base}
+            genders.update({n: ActorGender.MALE for n in meta.actors if n in males})
+            out[meta.id or 0] = genders
+        return out
+
+    async def actor_gender_evidence(self, names: Sequence[str]) -> dict[str, GenderEvidence]:
+        """名字 → 性别证据 (只读). 只认来源明确说出的性别, 不从「没被列出」推断.
+
+        - 演员库实体 (展示名或别名命中的全部实体, 歧义也算): 任一实体性别为女、有三围 / 罩杯、有只收女优站的快照,
+          或资料快照标女 → 女性证据; 命中的实体全都标男 (性别为男或资料快照标男) → 男性证据.
+        - 全库影片的站点快照 (不含旧 NFO): 按名字写法对上 (规范名与括号别名, 全半角不计) 且标男 → 男性证据;
+          名字本身或命中实体的任一展示名 / 别名被标女 → 女性证据.
+        调用方按 ``GenderEvidence.is_male`` 判男: 有男性证据且没有任何女性证据. 演员库里已有女性证据的名字不再查影片快照
+        (结论已定), 其证据只列演员库部分.
+        """
+        unique = list(dict.fromkeys(n for n in names if n))
+        evidence = {n: GenderEvidence() for n in unique}
+        if not unique:
+            return evidence
+        hits: dict[str, set[int]] = {n: set() for n in unique}
+        actors: dict[int, Actor] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    assert actor.id is not None
+                    hits[actor.name].add(actor.id)
+                    actors[actor.id] = actor
+                rows = await session.exec(
+                    select(ActorAlias.name, ActorAlias.actor_id).where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor_id in rows.all():
+                    hits[alias].add(int(actor_id))
+            pending = [i for found in hits.values() for i in found if i not in actors]
+            for batch in chunks(unique_ids(pending)):
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    assert actor.id is not None
+                    actors[actor.id] = actor
+        aliases = await self.get_actor_aliases_map(list(actors))
+
+        female_of: dict[int, list[str]] = {}
+        male_of: dict[int, list[str]] = {}
+        for actor_id, actor in actors.items():
+            female, male = female_of.setdefault(actor_id, []), male_of.setdefault(actor_id, [])
+            tag = f"actor#{actor_id}"
+            if actor.gender == ActorGender.FEMALE:
+                female.append(f"{tag}:gender")
+            elif actor.gender == ActorGender.MALE:
+                male.append(f"{tag}:gender")
+            if any(v is not None for v in (actor.cup, actor.bust, actor.waist, actor.hip)):
+                female.append(f"{tag}:body")
+            for site, snapshot in current_sources(actor.raw).items():  # 旧快照不当性别证据
+                gender = snapshot.get("gender") if isinstance(snapshot, Mapping) else None
+                if site in FEMALE_ONLY_ACTOR_SITES or gender == ActorGender.FEMALE.value:
+                    female.append(f"{tag}:{site}")
+                elif gender == ActorGender.MALE.value:
+                    male.append(f"{tag}:{site}")
+
+        for name in unique:
+            found = hits[name]
+            ev = evidence[name]
+            for actor_id in found:
+                ev.female.update(female_of[actor_id])
+            if found and all(male_of[i] for i in found):
+                ev.male.update(s for i in found for s in male_of[i])
+
+        # 影片快照分两轮查, 已有女性证据的名字不再查 (结论已定, 也省得每部片都扫全库):
+        # 第一轮按名字本身找男、女标注; 第二轮只给有男性证据的人, 按命中实体的其余展示名 / 别名找女性标注.
+        own = [name for name in unique if not evidence[name].female]
+        await self._collect_film_labels(evidence, {name: {name} for name in own}, male=True)
+        entity_names = {
+            name: {n for i in hits[name] for n in (actors[i].name, *aliases.get(i, []))} - {name}
+            for name in own
+            if evidence[name].is_male
+        }
+        await self._collect_film_labels(evidence, {n: names for n, names in entity_names.items() if names}, male=False)
+        return evidence
+
+    async def _collect_film_labels(
+        self, evidence: Mapping[str, GenderEvidence], names_of: Mapping[str, Collection[str]], *, male: bool
+    ) -> None:
+        """全库影片快照里, 名字写法对上 ``names_of[问的名字]`` 任一名字的标注记进该名字的证据; ``male`` 为假时只收女性标注."""
+        if not names_of:
+            return
+        index: dict[str, set[str]] = {}
+        for name, names in names_of.items():
+            for key in (k for n in names for k in name_keys(n)):
+                index.setdefault(key, set()).add(name)
+        terms = {t for names in names_of.values() for t in names}
+        for number, raw in await self._films_mentioning(terms):
+            for site, label, gender in film_gender_labels(raw):
+                if gender == ActorGender.MALE and not male:
+                    continue
+                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                    target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
+                    target.add(f"{site}@{number}")
+
+    async def _films_mentioning(self, terms: Collection[str]) -> list[tuple[str, Mapping[str, object]]]:
+        """站点快照可能提到这些名字的影片 (番号, raw).
+
+        先按子串粗筛 (库里的 JSON 有 ``\\uXXXX`` 转义与原文两种写法, 都试), 写法太多时整库读出.
+        粗筛只认原样与 NFKC 写法: 别的影片里空格位置不同的写法筛不到 (比对本身不计空格).
+        """
+        patterns: set[str] = set()
+        for term in terms:
+            for form in {term, unicodedata.normalize("NFKC", term)}:
+                if form:
+                    patterns.update({form, json.dumps(form)[1:-1]})
+        stmt = select(Metadata.number, Metadata.raw)
+        if len(patterns) <= _EVIDENCE_PATTERN_LIMIT:
+            text = sa_cast(col(Metadata.raw), String)
+            stmt = stmt.where(or_(*(func.instr(text, p) > 0 for p in sorted(patterns))))
+        async with self._session() as session:
+            return [(number, raw or {}) for number, raw in (await session.exec(stmt)).all()]
+
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
         async with self._session() as session:
@@ -411,6 +563,77 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 .order_by(col(Metadata.number))
             )
             return [str(number) for number in (await session.exec(stmt)).all()]
+
+    async def get_actor_film_refs(self, actor_id: int, exclude_actor_ids: Sequence[int] = ()) -> FilmRefs:
+        """该演员出演的影片 (番号、各来源的原文标题、发行日), 供站点结果的作品比对.
+
+        ``exclude_actor_ids`` 是页面那位的实体: 影片的**同一个来源快照的同一份出演名单**
+        (``Metadata.raw[site].actors``, 旧 NFO 不算) 里同时有该演员与这些实体的名字时, 两者必是不同的人, 这部片不算证据.
+        只在别处 (旧 NFO、不同来源) 并列出现的, 可能是库里的错挂或同一人, 仍算.
+        影片全被这样排除时 ``shared_only`` 为真. 不读完整 raw: 标题由 SQLite 的 ``json_each`` 只取各快照的 ``title``,
+        名单只对与页面那位同片的影片读.
+        """
+        excluded = [other for other in dict.fromkeys(exclude_actor_ids) if other != actor_id]
+        snapshots = func.json_each(col(Metadata.raw)).table_valued("value")
+        titles = (
+            select(func.json_group_array(func.json_extract(snapshots.c.value, "$.title")))
+            .select_from(snapshots)
+            .where(func.json_extract(snapshots.c.value, "$._stale").is_(None))  # 旧快照不当证据
+            .scalar_subquery()
+        )
+        async with self._session() as session:
+            base = select(Metadata.id, Metadata.number, Metadata.title, Metadata.release).join(
+                MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
+            )
+            rows = (await session.exec(base.where(col(MetadataActor.actor_id) == actor_id))).all()
+            site_titles = dict(
+                (
+                    await session.exec(
+                        select(Metadata.id, titles)
+                        .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                        .where(col(MetadataActor.actor_id) == actor_id)
+                    )
+                ).all()
+            )
+            same_list = await self._films_sharing_a_cast_list(session, actor_id, excluded) if excluded else set()
+        kept = [row for row in rows if row[0] not in same_list]
+        refs = build_film_refs(
+            (str(number), [title, *_json_strings(site_titles.get(film_id))], release)
+            for film_id, number, title, release in kept
+        )
+        if rows and not kept:
+            return FilmRefs(shared_only=True, excluded_ids=tuple(excluded))
+        return replace(refs, excluded_ids=tuple(excluded))
+
+    @staticmethod
+    async def _films_sharing_a_cast_list(session: AsyncSession, actor_id: int, excluded: Sequence[int]) -> set[int]:
+        """``actor_id`` 与 ``excluded`` 里的实体在同一个来源快照的出演名单里同时出现的影片 id."""
+        names: dict[int, set[str]] = {}
+        for owner, name in (
+            await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_([actor_id, *excluded])))
+        ).all():
+            if owner is not None:
+                names.setdefault(owner, set()).add(match_key(name))
+        for owner, name in (
+            await session.exec(
+                select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_([actor_id, *excluded]))
+            )
+        ).all():
+            if owner is not None:
+                names.setdefault(owner, set()).add(match_key(name))
+        mine = names.get(actor_id, set())
+        theirs = set().union(*(names.get(other, set()) for other in excluded))
+        co_films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
+        candidates = select(col(MetadataActor.metadata_id)).where(
+            col(MetadataActor.actor_id) == actor_id, col(MetadataActor.metadata_id).in_(co_films)
+        )
+        found: set[int] = set()
+        for film_id, raw in (
+            await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(candidates)))
+        ).all():
+            if film_id is not None and listed_apart(cast_list_keys(current_sources(raw)), mine, theirs):
+                found.add(film_id)
+        return found
 
     async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
         """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
@@ -446,7 +669,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
             rows = (await session.exec(stmt)).all()
         return [
-            int(actor_id) for actor_id, raw in rows if actor_id is not None and _snapshot_stale(raw, site, stale_before)
+            int(actor_id)
+            for actor_id, raw in rows
+            if actor_id is not None and _snapshot_stale(current_sources(raw), site, stale_before)  # 旧快照要重新核对
         ]
 
     async def find_actors_like_name(self, name: str, *, exclude_id: int | None = None) -> list[Actor]:
@@ -518,38 +743,66 @@ class FacetsRepoMixin(RepositoryMixinBase):
             return await list_actor_aliases(session, actor_id)
 
     async def actor_entities_by_names(self, names: Collection[str]) -> dict[str, tuple[frozenset[int], ActorGender]]:
-        """批量只读: 名字 → (演员实体 id, 已知性别), 供聚合判断不同艺名是否同一人.
+        """批量只读: 名字 → (演员实体 id, 已知性别), 供聚合判断不同艺名是否同一人. 没命中的名字不出现在结果里.
 
-        每批两条查询 (展示名 ``Actor.name IN`` 与别名 ``ActorAlias.name IN``); 展示名命中优先于别名命中.
-        命中多个实体时不给 id (歧义不猜), 性别只在这些实体全是男时给男. 没命中的名字不出现.
+        展示名命中与别名命中的实体合起来算 (新旧艺名两行实体互为别名时, 如 Nia 是 A 的展示名、又是 B 的别名). 命中多个实体时,
+        只有这些实体能连成一个整体 (一个实体的展示名是另一个的别名) 才给全部 id; 互不相干的多个实体是同名异人, 不给 id (歧义不猜),
+        性别只在这些实体全是男时给男. 见 ``actor_entities_with_ambiguity``.
         """
+        found = await self.actor_entities_with_ambiguity(names)
+        return {name: (ids, gender) for name, (ids, gender, _) in found.items()}
+
+    async def actor_entities_with_ambiguity(
+        self, names: Collection[str]
+    ) -> dict[str, tuple[frozenset[int], ActorGender, bool]]:
+        """名字 → (实体 id, 已知性别, 是否同名异人). 每批三条查询 (展示名、别名、命中实体的别名)."""
         unique = list(dict.fromkeys(n for n in names if n))
         if not unique:
             return {}
-        by_name: dict[str, list[Actor]] = {}
-        by_alias: dict[str, list[Actor]] = {}
+        hits: dict[str, dict[int, Actor]] = {}
         async with self._session() as session:
             for batch in chunks(unique):
                 for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
-                    by_name.setdefault(actor.name, []).append(actor)
+                    if actor.id is not None:
+                        hits.setdefault(actor.name, {})[actor.id] = actor
                 alias_stmt = (
                     select(ActorAlias.name, Actor)
                     .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
                     .where(col(ActorAlias.name).in_(batch))
                 )
                 for alias, actor in (await session.exec(alias_stmt)).all():
-                    by_alias.setdefault(alias, []).append(actor)
-        out: dict[str, tuple[frozenset[int], ActorGender]] = {}
+                    if actor.id is not None:
+                        hits.setdefault(alias, {})[actor.id] = actor
+            multi = {i for found in hits.values() if len(found) > 1 for i in found}
+            aliases_of: dict[int, set[str]] = {}
+            for batch in chunks(sorted(multi)):
+                rows = await session.exec(
+                    select(col(ActorAlias.actor_id), col(ActorAlias.name)).where(col(ActorAlias.actor_id).in_(batch))
+                )
+                for actor_id, alias in rows.all():
+                    aliases_of.setdefault(actor_id, set()).add(alias)
+        out: dict[str, tuple[frozenset[int], ActorGender, bool]] = {}
         for name in unique:
-            found = {a.id: a for a in (by_name.get(name) or by_alias.get(name) or []) if a.id is not None}
+            found = hits.get(name)
             if not found:
                 continue
             if len(found) == 1:
                 ((actor_id, actor),) = found.items()
-                out[name] = (frozenset({actor_id}), actor.gender)
+                out[name] = (frozenset({actor_id}), actor.gender, False)
+                continue
+            genders = {a.gender for a in found.values()}
+            male = genders == {ActorGender.MALE}
+            if _one_person(found, aliases_of):
+                gender = (
+                    ActorGender.MALE
+                    if male
+                    else ActorGender.FEMALE
+                    if ActorGender.FEMALE in genders and ActorGender.MALE not in genders
+                    else ActorGender.UNKNOWN
+                )
+                out[name] = (frozenset(found), gender, False)
             else:
-                male = all(a.gender == ActorGender.MALE for a in found.values())
-                out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN)
+                out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN, True)
         return out
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
@@ -963,3 +1216,32 @@ class FacetsRepoMixin(RepositoryMixinBase):
             await session.delete(comment)
             await session.commit()
             return True
+
+
+def _json_strings(value: object) -> list[object]:
+    """``json_group_array`` 的结果 (JSON 文本) 解成列表; 写坏的当空."""
+    if not isinstance(value, str):
+        return []
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
+    """同名命中的几个实体是不是同一个人: 一个实体的展示名是另一个实体的别名就连在一起, 全部连成一个整体才算."""
+    ids = list(found)
+    parent = {i: i for i in ids}
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a in ids:
+        for b in ids:
+            if a != b and found[a].name in aliases_of.get(b, ()):
+                parent[root(a)] = root(b)
+    return len({root(i) for i in ids}) == 1

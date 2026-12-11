@@ -94,6 +94,7 @@
     "title": "Edit film"
   },
   "detail": {
+    "variantHint": "Another film with the same number, told apart by year or ordinal",
     "fields": {
       "title": "Title",
       "studio": "Studio",
@@ -260,6 +261,8 @@
       "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
       "batchAll": "Re-translate all",
       "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "retranslateRejectedTitle": "Latest re-translation was rejected",
+      "retranslateRejectedBody": "The latest re-translation did not pass validation; the previous translation is still shown (reason: {{reason}}).",
       "failedTitle": "Bio translation failed",
       "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
       "failedShort": "Translation failed",
@@ -274,6 +277,7 @@
         "timeout": "Request timed out",
         "http_error": "Translation service returned an error",
         "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
+        "names_altered": "Translation altered names or proper nouns (still failed after one retry)",
         "other": "Unknown error"
       },
       "sourceSite": "Source {{site}}",
@@ -385,7 +389,20 @@
     "filmography_other": "Filmography ({{count}})",
     "viewAll": "View all {{count}}",
     "viewAll_one": "View all {{count}}",
-    "viewAll_other": "View all {{count}}"
+    "viewAll_other": "View all {{count}}",
+    "identity": {
+      "title": "Source identity check",
+      "suspect": "Possible wrong person",
+      "unverified": "Identity rests on an alias only, unverified",
+      "conflict": "Conflicting values (pending review)",
+      "status": {
+        "accepted": "Used (no work evidence)",
+        "foreign": "No overlapping works, not used",
+        "suspect": "Possibly another person, not used",
+        "held": "Name matches only through an alias, not used",
+        "unchecked": "Unverified, not used"
+      }
+    }
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
@@ -511,7 +528,9 @@
     "changedCount_other": "{{count}} field(s) changed",
     "loadImages": "Load images",
     "loadAllImages": "Load all images",
-    "useAll": "Use all from {{source}}"
+    "useAll": "Use all from {{source}}",
+    "manualCurrent": "Currently a manual edit",
+    "staleSource": "stale"
   },
   "lock": {
     "manage": "Field Locks",

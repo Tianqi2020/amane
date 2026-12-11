@@ -1,0 +1,77 @@
+"""aggregate/stale.py: 旧数据标记的原因优先级与 current_sources 过滤."""
+
+from __future__ import annotations
+
+from amane.aggregate.stale import STALE_MARK, StalePlan, current_sources, merge_raw_keep_stale, stale_marks, stale_sites
+
+
+def test_marks_reason_priority() -> None:
+    marks = stale_marks(
+        ["javdb", "r18dev:jp"], [], skipped_by_prefix=["mgstage", "javdb"], clue_mismatch=["dmm", "r18dev:jp"]
+    )
+    assert marks["mgstage"]["reason"] == "skipped_by_prefix"
+    assert marks["javdb"]["reason"] == "unknown"  # 失败压过前缀跳过 (没有 outcome 明细时原因未知)
+    assert marks["dmm"]["reason"] == "clue_mismatch"
+    assert marks["r18dev"]["reason"] == "clue_mismatch"  # 线索对不上压过失败
+
+
+def test_current_sources_and_merge() -> None:
+    plan = StalePlan(at="t", default_reason="ambiguous")
+    merged = merge_raw_keep_stale({"a": {"x": 1}, "b:jp": {"x": 2}}, {}, plan)
+    assert merged["a"][STALE_MARK] == {"at": "t", "reason": "ambiguous"}
+    assert current_sources(merged) == {}
+    assert stale_sites(merged, "t") == ["a", "b:jp"]
+    # 已有标记的快照没有新理由时保持原因, 时间更新为本次 (stale_sites 要包含它们).
+    again = merge_raw_keep_stale(merged, {}, StalePlan(at="t2"))
+    assert again["a"][STALE_MARK] == {"at": "t2", "reason": "ambiguous"}
+    assert stale_sites(again, "t2") == ["a", "b:jp"]
+
+
+def test_cache_hit_overlay_keeps_internal_keys_and_takes_intentional_changes() -> None:
+    old = {"minnano": {"name": "A", "identity_unchecked": True, "_restored_from": {"backup": "x"}}}
+    new = {"minnano": {"name": "A", "identity_unchecked": False}}  # 本次有意修改, 且 model_dump 抹掉了内部键
+    merged = merge_raw_keep_stale(old, new, StalePlan(at="t", untouched_sites={"minnano"}))
+    assert merged["minnano"] == {"name": "A", "identity_unchecked": False, "_restored_from": {"backup": "x"}}
+
+
+def test_retry_decision_by_reason() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from amane.aggregate.stale import retry_decision
+
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+
+    def snap(reason: str, tried: timedelta | None) -> dict:
+        mark = {"at": "x", "reason": reason}
+        if tried is not None:
+            mark["tried_at"] = (now - tried).isoformat()
+        return {STALE_MARK: mark}
+
+    assert retry_decision({"a": 1}, now) == "reuse"
+    assert retry_decision(snap("clue_mismatch", None), now) == "refetch"
+    assert retry_decision(snap("ambiguous", None), now) == "refetch"
+    assert retry_decision(snap("not_in_route", None), now) == "retry"
+    assert retry_decision(snap("login_required", timedelta(hours=23)), now) == "cooling"
+    assert retry_decision(snap("login_required", timedelta(hours=25)), now) == "retry"
+    assert retry_decision(snap("cloudflare_challenge", timedelta(hours=1)), now) == "cooling"
+    assert retry_decision(snap("not_found", timedelta(days=6)), now) == "cooling"
+    assert retry_decision(snap("no_usable_metadata", timedelta(days=8)), now) == "retry"
+    assert retry_decision(snap("timeout", timedelta(minutes=59)), now) == "cooling"
+    assert retry_decision(snap("network", timedelta(hours=2)), now) == "retry"
+    assert retry_decision(snap("timeout", None), now) == "retry"
+
+
+def test_persistent_failure_reasons_cool_down_a_day() -> None:
+    """IP 被封、地区限制、年龄验证、解析错误都是持续性的: 冷却 24 小时, 不按默认 1 小时反复碰."""
+    from datetime import UTC, datetime, timedelta
+
+    from amane.aggregate.stale import STALE_MARK, retry_decision
+
+    now = datetime.now(UTC)
+    for reason in ("ip_banned", "geo_restricted", "age_verification", "parse_error"):
+        tried = (now - timedelta(hours=2)).isoformat()
+        snap = {"title": "x", STALE_MARK: {"at": tried, "tried_at": tried, "reason": reason}}
+        assert retry_decision(snap, now) == "cooling", reason
+        tried = (now - timedelta(hours=25)).isoformat()
+        snap = {"title": "x", STALE_MARK: {"at": tried, "tried_at": tried, "reason": reason}}
+        assert retry_decision(snap, now) == "retry", reason

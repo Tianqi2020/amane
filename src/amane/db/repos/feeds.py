@@ -332,11 +332,11 @@ class FeedsRepoMixin(RepositoryMixinBase):
                 .outerjoin(Metadata, col(FeedItem.number) == col(Metadata.number).collate("NOCASE"))
                 .where(col(FeedItem.id).in_(page_ids))
             )
-            by_id = {
-                item.id: (item, metadata_id)
-                for item, metadata_id in (await session.exec(page_stmt)).all()
-                if item.id is not None
-            }
+            # 同号有多个条目 (兄弟条目) 时一行 FeedItem 连出多行: 任一条目都算库里有, 取 id 最小的.
+            by_id: dict[int, tuple[FeedItem, int | None]] = {}
+            for item, metadata_id in (await session.exec(page_stmt.order_by(col(Metadata.id).desc()))).all():
+                if item.id is not None:
+                    by_id[item.id] = (item, metadata_id)
             return [by_id[item_id] for item_id in page_ids], total
 
     async def ignore_feed_items(self, feed_id: int, item_ids: list[int]) -> tuple[int, int]:

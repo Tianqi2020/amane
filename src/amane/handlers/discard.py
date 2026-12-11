@@ -22,10 +22,12 @@ from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata
 from ..library import discard as files
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
-from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_discard_mark
+from ..media.movie_nfo import MirrorOutcome
+from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
+from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
 from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
 from .protocol import TaskHandler, TaskResult
@@ -81,7 +83,7 @@ async def _lock_libraries(stack: AsyncExitStack, locks: LibraryTaskLocks, librar
 
 async def _nfo_mark(
     video: Path, library: Library | None, config: HotSettings, *, discarded: bool
-) -> FileMarksNfoOutcome:
+) -> FileMarksNfoResult:
     """给视频旁的 NFO 加 / 去「弃置」标签; 失败只记日志 (NFO 不是弃置的前提)."""
     try:
         result = await patch_nfo_discard_mark(
@@ -93,16 +95,17 @@ async def _nfo_mark(
         )
     except Exception:
         logger.warning("discard nfo mark failed", video=str(video), exc_info=True)
-        return FileMarksNfoOutcome.FAILED
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED)
     if result.outcome is FileMarksNfoOutcome.FAILED:
         logger.warning("discard nfo mark failed", video=str(video), reason=result.reason)
     else:
         logger.info("discard nfo mark", video=str(video), outcome=str(result.outcome))
-    return result.outcome
+    return result
 
 
-def _combine(outcomes: Sequence[FileMarksNfoOutcome]) -> str:
+def _combine(results: Sequence[FileMarksNfoResult]) -> str:
     """多个 NFO 的结果合成一个取值: 有失败报失败, 有改动报改动, 否则取第一个 (没有 NFO 时为 no_nfo)."""
+    outcomes = [result.outcome for result in results]
     for wanted in (FileMarksNfoOutcome.FAILED, FileMarksNfoOutcome.CHANGED):
         if wanted in outcomes:
             return str(wanted)
@@ -262,17 +265,29 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         leftovers = await asyncio.to_thread(files.delete_staged, staged, plans)
         for problem in leftovers:
             logger.error("discard staged file not removed", detail=problem)
-        outcomes = [
+        marks = [
             await _nfo_mark(plan.source.video, libraries.get(plan.source.library_id), self._hot, discarded=True)
             for plan in plans
         ]
+        # 正片挪走、NFO 加过标签之后, 影片文件夹里若只剩这一部片, 补一份 movie.nfo (Emby 才读得到完整元数据).
+        metadata = await self._repo.get_metadata(payload.metadata_id)
+        mirrors = await ensure_movie_nfos(
+            [
+                (plan.source.video, libraries.get(plan.source.library_id), mark.path)
+                for plan, mark in zip(plans, marks, strict=True)
+            ],
+            self._hot,
+            number=metadata.number if metadata is not None else None,
+        )
         await self.report_progress(total, total, "")
         result = DiscardResult(
             metadata_id=payload.metadata_id,
             archives=[str(plan.archive) for plan in plans],
             moved_files=len(staged),
             bytes_moved=sum(plan.total_size for plan in plans),
-            nfo=_combine(outcomes),
+            nfo=_combine(marks),
+            movie_nfo=combine_mirror(mirrors),
+            notes=mirror_notes(mirrors),
             leftovers=leftovers,
         )
         logger.info("discard done", metadata_id=payload.metadata_id, archives=len(plans), moved=len(staged))
@@ -344,16 +359,25 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 )
             if check.state is not files.ArchiveState.MISSING:
                 raise files.DiscardError(check.describe(archive.archive_path, archive_root))
-        outcomes = [
+        present = [
+            archive for archive in record.archives if await asyncio.to_thread(Path(archive.video.path).parent.is_dir)
+        ]
+        # 只清状态: 文件没放回, 影片仍是只剩预告片的样子, movie.nfo 副本保留 (Emby 靠它读元数据);
+        # 下面去「弃置」标签时经 NFO 写出口把副本同步成不带标签的版本.
+        marks = [
             await _nfo_mark(Path(archive.video.path), libraries.get(archive.library_id), self._hot, discarded=False)
-            for archive in record.archives
-            if await asyncio.to_thread(Path(archive.video.path).parent.is_dir)
+            for archive in present
         ]
         await self._repo.clear_metadata_discard(payload.metadata_id)
         logger.info("discard state cleared without restoring files", metadata_id=payload.metadata_id)
         return TaskResult(
             True,
-            result=DiscardRestoreResult(metadata_id=payload.metadata_id, cleared_only=True, nfo=_combine(outcomes)),
+            result=DiscardRestoreResult(
+                metadata_id=payload.metadata_id,
+                cleared_only=True,
+                nfo=_combine(marks),
+                movie_nfo=str(MirrorOutcome.UNCHANGED),
+            ),
         )
 
     async def _extract_and_place(
@@ -416,7 +440,11 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         for archive in record.archives:
             await self._register(archive, libraries[archive.library_id], payload.metadata_id)
             restored.extend(member.path for member in archive.members)
-        outcomes = [
+        # 正片已放回: 先删 movie.nfo 副本 (正片在了, 不再需要), 再去标签.
+        mirrors = await remove_movie_nfos(
+            [(Path(archive.video.path).parent, libraries[archive.library_id]) for archive in record.archives]
+        )
+        marks = [
             await _nfo_mark(Path(archive.video.path), libraries[archive.library_id], self._hot, discarded=False)
             for archive in record.archives
         ]
@@ -425,7 +453,13 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         logger.info("discard restore done", metadata_id=payload.metadata_id, restored=len(restored))
         return TaskResult(
             True,
-            result=DiscardRestoreResult(metadata_id=payload.metadata_id, restored=restored, nfo=_combine(outcomes)),
+            result=DiscardRestoreResult(
+                metadata_id=payload.metadata_id,
+                restored=restored,
+                nfo=_combine(marks),
+                movie_nfo=combine_mirror(mirrors),
+                notes=mirror_notes(mirrors),
+            ),
         )
 
     async def _register(self, archive: DiscardedArchive, library: Library, metadata_id: int) -> None:

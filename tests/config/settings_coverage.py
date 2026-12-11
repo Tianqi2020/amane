@@ -63,6 +63,7 @@ _ENGINE = "tests/aggregate/test_engine.py"
 _BEHAVIOR_NEW = "tests/config/test_settings_behavior.py"
 _SETTINGS_SOURCE = "tests/handlers/test_organize_settings_source.py"
 _LEGACY_NFO = "tests/handlers/test_legacy_nfo_import.py"
+_SOURCE_ORDER = "tests/handlers/test_source_order.py"
 _FACET_DEDUP = "tests/handlers/test_facet_dedup.py"
 _ACTOR_SCRAPE = "tests/handlers/test_actor_scrape.py"
 _WORKER = "tests/scheduler/test_worker.py"
@@ -99,6 +100,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.content_routes": (
         f"{_SCRAPER}::TestContentRoutesFiltering::test_only_routed_sites_requested",
         f"{_SCRAPER}::TestContentRoutesFiltering::test_empty_route_returns_error",
+    ),
+    "scraping.preferred_sites": (f"{_SOURCE_ORDER}::test_text_anchor_prefers_configured_site",),
+    "scraping.preferred_fields": (f"{_SOURCE_ORDER}::test_preferred_fields_limit_where_anchor_applies",),
+    "scraping.rescue_routes": (
+        "tests/handlers/test_scrape_rescue.py::test_rescue_still_runs_after_the_user_saved_content_routes",
+        "tests/handlers/test_scrape_rescue.py::test_rescue_list_is_rescue_routes_then_route_members_without_duplicates",
+    ),
+    "scraping.costar_supplement": (
+        "tests/aggregate/test_costar_supplement.py::TestEngine::test_setting_off_leaves_the_list_alone",
+        "tests/aggregate/test_costar_supplement.py::TestEngine::test_two_groups_add_the_missing_costar",
     ),
     "scraping.field_priority": (f"{_ENGINE}::TestComplexScenarios::test_per_field_priority_overrides",),
     "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
@@ -180,6 +191,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
     "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
+    "nfo_import.order_fields": (f"{_SOURCE_ORDER}::test_fields_outside_order_fields_still_go_to_adjudicator",),
     "nfo_import.min_confidence": (f"{_BEHAVIOR_NEW}::test_nfo_import_min_confidence_gates_llm_ruling",),
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
@@ -230,6 +242,17 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
+    "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),
+    "llm.local_service.command": (
+        "tests/llm/test_local_service.py::test_start_missing_command_is_config_error",
+        "tests/llm/test_local_service.py::test_stop_refuses_when_listener_is_not_the_configured_executable",
+    ),
+    "llm.local_service.args": ("tests/llm/test_local_service.py::test_start_reports_immediate_exit_with_log",),
+    "llm.local_service.env": ("tests/llm/test_local_service.py::test_env_and_log_file_reach_the_service",),
+    "llm.local_service.log_file": ("tests/llm/test_local_service.py::test_env_and_log_file_reach_the_service",),
+    "llm.local_service.start_timeout": (
+        "tests/llm/test_local_service.py::test_start_timeout_reports_log_and_leaves_process",
+    ),
     # --- r18 ---
     "r18.dsn": ("tests/handlers/test_r18_import.py::TestR18ImportHandler::test_disabled_when_no_dsn",),
     "r18.download_url": (
@@ -267,6 +290,17 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
     # --- 弃置 ---
+    "legacy_cleanup.enabled": (
+        "tests/handlers/test_legacy_cleanup.py::test_disabled_setting_blocks_the_task_and_touches_nothing",
+        "tests/api/test_legacy_cleanup.py::test_enabled_preview_of_empty_library_and_paging",
+    ),
+    "legacy_cleanup.after_organize": (
+        "tests/handlers/test_legacy_cleanup.py::test_auto_cleanup_only_runs_when_both_switches_are_on",
+    ),
+    "legacy_cleanup.remove_empty_dirs": (
+        "tests/organize/test_legacy_cleanup.py::test_execute_moves_into_trash_keeps_nfo_copy_and_removes_empty_dirs",
+        "tests/organize/test_legacy_cleanup.py::test_execute_without_dir_removal_keeps_empty_directories",
+    ),
     "discard.rar_path": (f"{_DISCARD}::test_discard_refuses_missing_rar_program",),
     "discard.archive_root": (f"{_DISCARD}::test_discard_refuses_bad_archive_root",),
     "discard.password": (f"{_DISCARD}::test_restore_after_password_change_uses_old_password",),

@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable, Iterable, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
@@ -50,6 +51,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .secrets import SecretText
 
 logger = structlog.get_logger()
 
@@ -118,6 +120,15 @@ _SITES_WITH_NUMBER_ROUTING: list[Any] = [
 ]
 
 
+def _field_choices_schema(allowed: Sequence[MetadataField]) -> Callable[[dict[str, Any]], None]:
+    """字段列表设置的 items 收窄到允许的字段 (界面只列这些), 校验另见各自的 validator."""
+
+    def apply(schema: dict[str, Any]) -> None:
+        schema["items"] = {"type": "string", "enum": [str(field) for field in allowed]}
+
+    return apply
+
+
 def _languages_schema(schema: dict[str, Any]) -> None:
     """items 是站点间共用的一份取值集合, 收窄到维基支持的词条语言; 展示由 x-visible-keys 逐站点控制."""
     schema["items"] = {"type": "string", "enum": list(WIKI_LANGUAGES)}
@@ -125,12 +136,24 @@ def _languages_schema(schema: dict[str, Any]) -> None:
     schema["x-visible-keys"] = _SITES_WITH_LANGUAGES
 
 
-#: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级).
+#: 各内容类型默认兜底来源 (第三段, 见 ``SourceTrait.RESCUE``): 不进 ``content_routes`` 与字段链, 单独存放, 顺序即请求顺序.
+#: 单独成项的原因: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 ``content_routes`` 落盘, 之后新增的默认站不会自动带上.
+_DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
+    ContentType.CENSORED: [
+        SiteName.WAYBACK_DMM,
+        SiteName.WAYBACK_OFFICIAL,
+        SiteName.AVWIKI,
+        SiteName.SOUGOUWIKI_FILM,
+        SiteName.MINNANO_FILM,
+        SiteName.AVBASE,
+    ],
+}
+
+#: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
+#: 不当来源回灌. 旧 NFO 可拖进列表调整位置, 不在列表里时排在最后; 导入旧 NFO 时它不进字段链, 而按这个位置与网上来源比先后
+#: (``nfo_import.order_fields``).
 _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.CENSORED: [
-        SiteName.DMM,
-        SiteName.JAVDB,
-        SiteName.JAVBUS,
         SiteName.OFFICIAL,
         SiteName.FALENO,
         SiteName.DAHLIA,
@@ -140,12 +163,16 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.WAAP,
         SiteName.MOUSOUZOKU,
         SiteName.AURORA,
+        SiteName.GIGA,
+        SiteName.PRESTIGE,
+        SiteName.DMM,
+        SiteName.MGSTAGE,
+        SiteName.R18DEV,
+        SiteName.JAVLIBRARY,
+        SiteName.JAVBUS,
+        SiteName.JAVDB,
     ],
     ContentType.UNCENSORED: [
-        SiteName.JAVDB,
-        SiteName.JAVBUS,
-        SiteName.AVSOX,
-        SiteName.FREEJAVBT,
         SiteName.ONEPONDO,
         SiteName.CARIBBEANCOM,
         SiteName.TENMUSUME,
@@ -155,11 +182,15 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.C0930,
         SiteName.H0930,
         SiteName.HEYZO,
+        SiteName.JAVDB,
+        SiteName.JAVBUS,
+        SiteName.AVSOX,
+        SiteName.FREEJAVBT,
     ],
     ContentType.FC2: [
-        SiteName.JAVDB,
-        SiteName.FC2PPVDB,
         SiteName.FC2,
+        SiteName.FC2PPVDB,
+        SiteName.JAVDB,
         SiteName.FREEJAVBT,
         SiteName.AIRAV,
     ],
@@ -187,28 +218,40 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ],
 }
 
+#: 各类型的首选来源 (``scraping.preferred_sites``): 有码取 DMM 的写法.
+_DEFAULT_PREFERRED_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
+
+
+_PG_IDENT = r"^[A-Za-z_][A-Za-z0-9_]*$"
+"""库名 / 角色名只许这种标识符: 这些值会进 psql 的命令行与 SQL (``-d`` 遇到 ``=`` 会被当成连接串展开)."""
+
 
 class R18Config(SettingsModel):
     """放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
     """
 
-    dsn: str | None = None
+    dsn: str | None = Field(default=None, json_schema_extra={"x-secret": "dsn"})
     """超级用户连接串, 须具备 CREATEDB/CREATEROLE. 为空 = 禁用 r18 (爬虫返回 None, 导入任务报错跳过)."""
 
-    db_name: str = "r18dev"
+    db_name: str = Field(default="r18dev", pattern=_PG_IDENT, max_length=63)
     """导入先灌临时库, 校验通过后原子换名为此名."""
 
-    read_user: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    read_user: str = Field(
+        default="r18dev_readonly", pattern=_PG_IDENT, max_length=63, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT)
+    )
     """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
 
-    read_password: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    read_password: str = Field(
+        default="r18dev_readonly",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
+    )
     """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
     """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
 
-    download_url: str | None = None
+    download_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
 
     psql_path: str = "psql"
@@ -395,8 +438,15 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
     schema["x-ordered"] = True
 
 
+_PROXY_PATH = "/network.proxy"
+_SITE_PROXY_PATH = "/scraping.site_config.*.proxy"
+"""请求经代理发出 (net/http.py 对 https 关了证书校验), 换一个代理就能截获站点 cookie 与 api_token: 这两个代理地址改了要确认."""
+_SOLVER_URL_PATH = "/network.browser.solver_url"
+"""站点 cookie 与代理凭据经 solver 渲染时会发往这个地址 (跨段的 ``x-secret-bound-to``)."""
+
+
 class SiteConfig(SettingsModel):
-    base_url: str | None = None
+    base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
         default=True,
         description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
@@ -405,6 +455,8 @@ class SiteConfig(SettingsModel):
     proxy: str | None = Field(
         default=None,
         description="该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
+        # 代理凭据会写进 solver 的请求体: 改 solver 地址要确认
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
     )
     """该站点的专用代理; 留空使用 ``network.proxy``. 浏览器渲染后端: patchright / camoufox 按来源 context 设置, solver 写入请求体与会话,
     bsk 驱动用户自己的浏览器, 不接受代理."""
@@ -413,7 +465,11 @@ class SiteConfig(SettingsModel):
     browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
-    cookie: dict[str, str] = {}
+    cookie: dict[str, SecretText] = Field(
+        default_factory=dict,
+        json_schema_extra={"x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH]},
+    )
+    """浏览器渲染时 cookie 会随请求发给 solver, 所以也绑定 ``network.browser.solver_url``."""
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
     """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
 
@@ -465,7 +521,14 @@ class SiteConfig(SettingsModel):
         """去重并丢弃 ``off``; 不可用的引擎不拒绝, 运行期失败会切到下一个."""
         return [_require_browser_engine(b, strict=False) for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
 
-    api_token: str | None = Field(default=None, json_schema_extra={"x-visible-keys": _SITES_WITH_API_TOKEN})
+    api_token: str | None = Field(
+        default=None,
+        json_schema_extra={
+            "x-secret": True,
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-visible-keys": _SITES_WITH_API_TOKEN,
+        },
+    )
     official_routes: dict[str, Manufacturer] = Field(
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
     )
@@ -539,8 +602,29 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+    # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
+    SiteName.WAYBACK_DMM: {"use_proxy": False, "rate_limit": 0.25},
+    SiteName.WAYBACK_OFFICIAL: {"use_proxy": False, "rate_limit": 0.25},
+    # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (25960 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
+    # みんなのAV 作品页每 6 秒一次 (与演员资料来源合计由主机门保证).
+    SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
+
+
+PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
+    MetadataField.TITLE,
+    MetadataField.TAGS,
+    MetadataField.RUNTIME,
+    MetadataField.DIRECTORS,
+    MetadataField.SERIES,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.PLOT,
+)
+"""可设首选来源的字段: 单源标量字段 (``aggregate.SCALAR_FIELDS``) 去掉演员与发行日期; 聚合包依赖本模块, 故清单写在这里, 由测试核对."""
 
 
 class ScrapingConfig(SettingsModel):
@@ -579,7 +663,59 @@ class ScrapingConfig(SettingsModel):
             }
         ),
     )
-    """该类型实际请求的站点 ⊆ 此表; field_priority 只在表内重排."""
+    """该类型实际请求的站点 ⊆ 此表; field_priority 只在表内重排.
+
+    表内顺序同时是取值顺序: 排在前面的先取. ``local_nfo`` (旧 NFO) 也可放入, 导入旧 NFO 时按它的位置与网上来源比先后.
+    """
+
+    preferred_sites: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {
+            ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType
+        },
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """该类型的首选来源: 对 preferred_fields 里的字段, 与 content_routes 求交后排在 field_priority 之前, 不在路由中的站无效; 仍受 field_blacklist 剔除."""
+
+    preferred_fields: list[MetadataField] = Field(
+        default_factory=lambda: [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ],
+        description="首选来源适用的字段",
+        json_schema_extra=_field_choices_schema(PREFERABLE_FIELDS),
+    )
+    """只允许单源标量字段; 演员合并多源名单, 发行日期有实体日与配信日之分, 都不适用."""
+
+    rescue_routes: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType},
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """该类型的兜底来源 (第三段, 兜底来源只补空字段): 前两段缺关键字段时按此顺序请求. 不是 ``content_routes`` 的一部分,
+    也不进字段链; ``field_priority`` 里写了这些站会被忽略, ``field_blacklist[字段]`` 里列了的站不能补该字段.
+    路由里带 ``SourceTrait.RESCUE`` 的站 (插件声明) 也算兜底来源, 接在这份列表后面."""
+
+    costar_supplement: bool = Field(
+        default=True,
+        description="演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; "
+        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+    )
+    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单."""
 
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
@@ -621,6 +757,20 @@ class ScrapingConfig(SettingsModel):
             v, {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType}
         )
 
+    @field_validator("preferred_sites", mode="before")
+    @classmethod
+    def _complete_preferred_sites(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType}
+        )
+
+    @field_validator("rescue_routes", mode="before")
+    @classmethod
+    def _complete_rescue_routes(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType}
+        )
+
     @field_validator("field_language", mode="before")
     @classmethod
     def _complete_field_language(cls, v: Any) -> Any:
@@ -647,6 +797,43 @@ class ScrapingConfig(SettingsModel):
         allowed = frozenset(FILM_METADATA_SITES)
         for ct, sites in v.items():
             assert_sites_allowed(sites, allowed, field=f"content_routes.{ct}", allow_external=True)
+        return v
+
+    @field_validator("preferred_fields")
+    @classmethod
+    def _preferable_fields(cls, v: list[MetadataField]) -> list[MetadataField]:
+        out: list[MetadataField] = []
+        for item in v:
+            if item not in PREFERABLE_FIELDS:
+                allowed = ", ".join(str(f) for f in PREFERABLE_FIELDS)
+                reason = (
+                    "演员由多个来源合并"
+                    if item is MetadataField.ACTORS
+                    else "发行日期有自己的规则"
+                    if item is MetadataField.RELEASE
+                    else "不是单源标量字段"
+                )
+                raise ValueError(f"字段 {item} 不能设首选来源 ({reason}); 允许的字段: {allowed}")
+            if item not in out:
+                out.append(item)
+        return out
+
+    @field_validator("preferred_sites")
+    @classmethod
+    def _film_preferred_sites(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
+        allowed = frozenset(FILM_METADATA_SITES)
+        for ct, sites in v.items():
+            if SiteName.LOCAL_NFO in sites:
+                raise ValueError(f"preferred_sites.{ct}: 旧 NFO 不能作首选来源 (它与网上来源的先后由来源顺序决定)")
+            assert_sites_allowed(sites, allowed, field=f"preferred_sites.{ct}", allow_external=True)
+        return v
+
+    @field_validator("rescue_routes")
+    @classmethod
+    def _film_rescue_routes(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
+        allowed = frozenset(FILM_METADATA_SITES)
+        for ct, sites in v.items():
+            assert_sites_allowed(sites, allowed, field=f"rescue_routes.{ct}", allow_external=True)
         return v
 
     @model_validator(mode="before")
@@ -793,7 +980,12 @@ class BrowserConfig(SettingsModel):
     """``bsk`` CLI 的路径; 桌面壳的 PATH 不含登录 shell 条目, 留空时从 PATH 查找."""
     timeout: int = Field(default=60000, ge=5000, le=120000)
     """页面导航默认超时 (毫秒); 单次渲染可覆盖."""
-    solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
+    solver_url: str = Field(
+        default="http://127.0.0.1:8191",
+        pattern=r"^https?://.+",
+        # 站点 cookie 与代理凭据会随渲染请求发到这里: 改地址时须确认 (见 config/secrets.py 的跨段绑定)
+        json_schema_extra={"x-secret": "url", "x-rebind-confirm": True},
+    )
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
     solver_concurrency: int = Field(default=2, ge=1, le=16)
     """同时发给 solver 的页面请求数上限 (全站合计). 服务不支持会话时同一网站也并行; 支持会话时同一网站仍串行.
@@ -801,7 +993,7 @@ class BrowserConfig(SettingsModel):
     solver_reuse_clearance: bool = True
     """solver 过盾成功后记下 cookie 与 UA, 同来源后续请求由本机直连 (同 UA、同族 TLS 指纹) 取页, 不再经 solver;
     遇到挑战或出错时丢弃并回退 solver. cf_clearance 绑定出口 IP, 须与 solver 同出口."""
-    solver_reuse_proxy: str = ""
+    solver_reuse_proxy: str = Field(default="", json_schema_extra={"x-secret": "url"})
     """直连复用所用代理; 留空不走代理 (与 solver 同出口, 如 solver 与本程序在同一网络)."""
 
     @field_validator("backend", mode="before")
@@ -827,7 +1019,11 @@ class BrowserConfig(SettingsModel):
 
 
 class NetworkConfig(SettingsModel):
-    proxy: str | None = None
+    proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
+    )
+    """全局代理; 凭据会写进 solver 的请求体, 所以绑定 ``network.browser.solver_url``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -964,11 +1160,12 @@ class DiscardConfig(SettingsModel):
             "rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. "
             "改密码后, 旧密码会自动保留用于解开之前的压缩包."
         ),
+        json_schema_extra={"x-secret": True},
     )
-    previous_passwords: list[str] = Field(
+    previous_passwords: list[SecretText] = Field(
         default_factory=list,
         description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
-        json_schema_extra={"x-hidden": True},
+        json_schema_extra={"x-hidden": True, "x-server-managed": True},
     )
     recovery_percent: int = Field(
         default=3, ge=0, le=10, description="rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭"
@@ -1012,6 +1209,33 @@ class DiscardConfig(SettingsModel):
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
+class LegacyCleanupConfig(SettingsModel):
+    """清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+
+    默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+    (可还原), 旧 NFO 另在数据目录留一份底.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. "
+            "清除只把文件挪进源库的回收目录, 可以还原"
+        ),
+    )
+    after_organize: bool = Field(
+        default=False,
+        description="整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理",
+    )
+    remove_empty_dirs: bool = Field(
+        default=True,
+        description=(
+            "清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). "
+            "库根与回收目录永远不删"
+        ),
+    )
+
+
 class SrConfig(SettingsModel):
     enabled: bool = False
     """是否允许批量超分任务 (``poster_upscale``) 运行. 刮削主流程不再超分, 与此开关无关."""
@@ -1053,6 +1277,78 @@ def _default_translate_fields() -> list[TranslatableField]:
     return [MetadataField.TITLE, MetadataField.PLOT]
 
 
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class LocalServiceConfig(SettingsModel):
+    """本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.
+
+    命令只能来自这里: 启停接口的请求体不接受命令或参数.
+    """
+
+    enabled: bool = False
+    """关闭时设置页不显示启停卡片, 启停接口一律拒绝."""
+    command: str = ""
+    """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
+    args: list[str] = Field(default_factory=lambda: ["serve"], json_schema_extra={"x-secret": "args"})
+    env: dict[str, str] = Field(default_factory=dict, json_schema_extra={"x-secret": "env"})
+    """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
+
+    Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的变量都写在这里.
+    """
+    log_file: str = ""
+    """服务输出追加写到哪里; 空 = 日志目录下的 ``translation-service.log``; 相对路径相对日志目录.
+
+    非空时须以 ``.log`` 结尾、不含 ``..``; 不许落在数据目录里 (那里是数据库与设置).
+    """
+    start_timeout: float = Field(default=60.0, ge=1, le=600)
+    """启动后等它能响应 ``/api/version`` 的秒数."""
+
+    @field_validator("command", "log_file")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("command", "log_file")
+    @classmethod
+    def _no_nul_text(cls, value: str) -> str:
+        if chr(0) in value:
+            raise ValueError("路径不能含空字符")
+        return value
+
+    @field_validator("log_file")
+    @classmethod
+    def _log_file_shape(cls, value: str) -> str:
+        if not value:
+            return value
+        if not value.lower().endswith(".log"):
+            raise ValueError("日志文件必须以 .log 结尾")
+        if ".." in re.split(r"[\\/]", value):
+            raise ValueError("日志文件路径不能含 ..")
+        return value
+
+    @field_validator("args")
+    @classmethod
+    def _args_no_nul(cls, value: list[str]) -> list[str]:
+        if any("\0" in arg for arg in value):
+            raise ValueError("启动参数不能含空字符")
+        return value
+
+    @field_validator("env")
+    @classmethod
+    def _env_names(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, val in value.items():
+            if not _ENV_NAME_RE.fullmatch(key) or "\0" in val:
+                raise ValueError(f"环境变量名不合法: {key!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _command_required_when_enabled(self) -> Self:
+        if self.enabled and not self.command:
+            raise ValueError("启用本机翻译服务时必须填写可执行文件路径")
+        return self
+
+
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
@@ -1074,11 +1370,11 @@ class LLMConfig(SettingsModel):
     可用 ``{target_lang}`` 引用目标语言名. 未列出的字段使用内置说明.
     """
 
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     """为空时即使 enabled 也不翻译."""
 
     api_type: ApiType = ApiType.CHAT
-    base_url: str = "https://api.openai.com/v1"
+    base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     model: str = ""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
@@ -1091,6 +1387,8 @@ class LLMConfig(SettingsModel):
 
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
+
+    local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
 
     @field_validator("translate_fields")
     @classmethod
@@ -1127,8 +1425,8 @@ class AgentConfig(SettingsModel):
     """与 llm 翻译 section 分离: 凭据/模型/限速各自独立."""
 
     api_type: ApiType = ApiType.RESPONSE
-    api_key: str | None = None
-    base_url: str = "https://api.openai.com/v1"
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
+    base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     """可指向自建/第三方代理; anthropic 须填 Anthropic 端点."""
 
     model: str = "gpt-4o-mini"
@@ -1232,7 +1530,10 @@ class NfoConfig(SettingsModel):
     )
     male_actors: bool = Field(
         default=False,
-        description="NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+        description=(
+            "NFO 里也写男演员; 关闭时只写女演员与性别未知者: 演员库标男, 或演员库未定而站点 / 演员资料明确标男且没有女性证据的人不写"
+            " (路径模板的 {actress} 同此规则)"
+        ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     series_folder_check: bool = Field(
@@ -1313,8 +1614,41 @@ class NfoLlmProvider(StrEnum):
     """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
 
 
+ORDERABLE_FIELDS: tuple[MetadataField, ...] = (
+    MetadataField.TITLE,
+    MetadataField.TAGS,
+    MetadataField.RUNTIME,
+    MetadataField.DIRECTORS,
+    MetadataField.SERIES,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.PLOT,
+)
+"""可以按来源顺序定值的字段: 旧 NFO 比对的字段 (``aggregate.reconcile.RECONCILE_FIELDS``) 去掉发行日期与演员 (各有专门规则).
+聚合包依赖本模块, 故清单写在这里, 由测试核对与比对字段一致."""
+
+
+def validate_order_fields(fields: Iterable[MetadataField]) -> list[MetadataField]:
+    """校验并去重 (保序); 含不可按来源顺序定值的字段时抛 ``ValueError``, 信息写明字段与允许的取值."""
+    out: list[MetadataField] = []
+    for item in fields:
+        if item not in ORDERABLE_FIELDS:
+            allowed = ", ".join(str(f) for f in ORDERABLE_FIELDS)
+            reason = (
+                "发行日期有自己的规则"
+                if item is MetadataField.RELEASE
+                else "演员有专门规则"
+                if item is MetadataField.ACTORS
+                else "不参与旧 NFO 比对"
+            )
+            raise ValueError(f"字段 {item} 不能按来源顺序定值 ({reason}); 允许的字段: {allowed}")
+        if item not in out:
+            out.append(item)
+    return out
+
+
 class NfoImportConfig(SettingsModel):
-    """旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+    """旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.
 
     未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
     """
@@ -1327,14 +1661,29 @@ class NfoImportConfig(SettingsModel):
     provider: NfoLlmProvider = Field(
         default=NfoLlmProvider.API, description="裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code"
     )
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     api_type: ApiType = ApiType.ANTHROPIC
-    base_url: str = "https://api.anthropic.com"
+    base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
     model: str = "claude-opus-5-5"
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
     """大模型给出的把握程度低于此值时转人工审核."""
+    order_fields: list[MetadataField] = Field(
+        default_factory=lambda: [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ],
+        description="旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)",
+        json_schema_extra=_field_choices_schema(ORDERABLE_FIELDS),
+    )
+    """旧 NFO 与网上不一致时, 这些字段按 ``scraping.content_routes`` 的来源顺序取排在前面的一方. 发行日期与演员有各自的规则, 不可加入."""
     cli_path: str | None = Field(
         default=None,
         description="claude 可执行文件路径; 留空则在 PATH 中查找",
@@ -1366,6 +1715,11 @@ class NfoImportConfig(SettingsModel):
         if value is None:
             return None
         return value.strip() or None
+
+    @field_validator("order_fields")
+    @classmethod
+    def _orderable_fields(cls, value: list[MetadataField]) -> list[MetadataField]:
+        return validate_order_fields(value)
 
 
 type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag"]
@@ -1445,8 +1799,14 @@ class VideoInfoConfig(SettingsModel):
 class MediaServerConfig(SettingsModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
-    url: str | None = Field(default=None, description="服务器地址, 含协议、端口与可选子路径")
-    api_key: str | None = Field(default=None, description="管理员 API Key")
+    url: str | None = Field(
+        default=None, description="服务器地址, 含协议、端口与可选子路径", json_schema_extra={"x-secret": "url"}
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="管理员 API Key",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
+    )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
 
     @field_validator("url")
@@ -1491,7 +1851,11 @@ class ActorScrapingConfig(SettingsModel):
     auto_push: bool = Field(default=False, description="演员刮削成功后自动将该演员推送到媒体服务器")
     """媒体服务器未配置时静默跳过."""
 
-    gfriends_repo: str = Field(default="https://github.com/gfriends/gfriends", description="gFriends GitHub 仓库 URL")
+    gfriends_repo: str = Field(
+        default="https://github.com/gfriends/gfriends",
+        description="gFriends GitHub 仓库 URL",
+        json_schema_extra={"x-secret": "url"},
+    )
 
     @field_validator("profile_sites")
     @classmethod
@@ -1669,6 +2033,7 @@ class HotSettings(SettingsModel):
     logging: LoggingConfig = LoggingConfig()
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
+    legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

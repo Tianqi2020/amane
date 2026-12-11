@@ -48,6 +48,12 @@ def _reset_watch_suspension() -> Iterator[None]:
     suspension.reset()
 
 
+@pytest.fixture(autouse=True)
+def _no_host_gate_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """按主机的请求间隔 (``crawlers/host_gate``) 在测试里不等待."""
+    monkeypatch.setattr("amane.crawlers.host_gate.INTERVAL_SCALE", 0.0)
+
+
 @pytest.fixture
 def test_mode_journal(tmp_path: Path) -> Iterator[ChangeJournal]:
     """已启用的测试模式账本 (文件在 tmp_path/_journal), 用例结束后还原进程内的当前账本; 快照比较请只取子目录."""
@@ -185,3 +191,20 @@ def bmp_bytes() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(buf, "BMP")
     return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_task_recorder():
+    """每个用例从「没有任务记录器」开始: 同步用例里 ``Recorder.begin`` 没收尾时 ContextVar 会留在同一线程的上下文里,
+    让后面的用例 (如 ``net/http`` 的日志级别断言) 以为在任务里. 用例结束后复原."""
+    from amane.observability.recorder import _recorder_ctx, _task_id_ctx
+
+    rec_token = _recorder_ctx.set(None)
+    task_token = _task_id_ctx.set(None)
+    yield
+    try:
+        _recorder_ctx.reset(rec_token)
+        _task_id_ctx.reset(task_token)
+    except ValueError:  # 用例在别的上下文里 (async) 跑完, token 不属于当前上下文
+        _recorder_ctx.set(None)
+        _task_id_ctx.set(None)

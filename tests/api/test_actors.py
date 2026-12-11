@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 import pytest
 from PIL import Image
 
-from amane.db.models import Actor, FacetKind
+from amane.db.models import Actor, ActorFieldReviewKind, FacetKind
+from amane.db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.enums import ActorGender
 
 if TYPE_CHECKING:
@@ -323,3 +324,49 @@ class TestActorsApi:
                 json={"left": 0, "top": 0, "right": 200, "bottom": 200, "rotation": 180.5},
             )
         ).status_code == 422
+
+
+class TestActorIdentityApi:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_identity_lists_records_and_reviews(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        await repo.upsert_metadata(number="IDN-1", actors=["Someone"])
+        actors, _ = await repo.list_facets(FacetKind.ACTOR)
+        actor_id = next(a.id for a in actors if a.name == "Someone")
+        assert actor_id is not None
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft(
+                    site="minnano",
+                    evidence="foreign",
+                    status="foreign",
+                    common_films=0,
+                    listed_films=12,
+                    reason="作品零重合",
+                    detail={"films_in_window": 5},
+                    snapshot_fetched_at=None,
+                )
+            ],
+        )
+        await repo.replace_actor_field_reviews(
+            actor_id,
+            [
+                ActorFieldReviewDraft(
+                    field="birthday",
+                    kind=ActorFieldReviewKind.CONFLICT,
+                    candidates={"1990-01-01": ["minnano"], "1991-01-01": ["javdb"]},
+                    kept_value="1990-01-01",
+                    reason="各执一词",
+                )
+            ],
+        )
+
+        resp = await client.get(f"actors/{actor_id}/identity")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["records"][0]["site"] == "minnano" and body["records"][0]["detail"] == {"films_in_window": 5}
+        assert body["reviews"][0]["field"] == "birthday" and body["reviews"][0]["status"] == "pending"
+        assert (await client.get("actors/99999/identity")).status_code == 404

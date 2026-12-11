@@ -14,6 +14,7 @@ from amane.aggregate.unmask import (
     has_word_mask,
     load_lexicon,
     mask_runs,
+    swap_masked_sources,
     unmask_metadata,
     unmask_text,
     unresolved_masks,
@@ -384,6 +385,143 @@ def test_kyou_left_context_blocks_punctuation_rule() -> None:
     got, [span] = unmask_text("バイブでアクメ強●！膣粘膜", {}, DEFAULT)
     assert (got, span.status) == ("バイブでアクメ強●！膣粘膜", S.REVIEW)
     assert unmask_text("バイトの人妻を強●！", {}, DEFAULT)[0] == "バイトの人妻を強姦！"
+
+
+# --- 还原不了时换来源 ---
+
+_TITLE = MetadataField.TITLE
+_PLOT = MetadataField.PLOT
+
+
+def _swap(
+    meta: AggregatedMetadata,
+    raw: dict[str, dict],
+    candidates: dict[MetadataField, list[str]],
+    accept: object = lambda field, text: True,
+):
+    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept)  # type: ignore[arg-type]
+
+
+def _masked_meta(source: str = "official") -> AggregatedMetadata:
+    meta = _meta(title="女子●生とJ●", plot="簡介です")
+    meta.field_sources.update({"title": source, "plot": source})
+    return meta
+
+
+def test_swap_to_first_clean_source_in_chain_order() -> None:
+    meta = _masked_meta()
+    raw = {
+        "official": {"title": "女子●生とJ●"},
+        "javbus": {"title": "女子●生とJ●"},
+        "dmm": {"title": "女子高生とJK"},
+        "javdb": {"title": "別の写法"},
+    }
+    unmasked, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "javbus", "dmm", "javdb"]})
+    assert [item.field for item in unmasked] == [_TITLE]
+    assert meta.title == "女子高生とJK"
+    assert meta.field_sources["title"] == "dmm"
+    assert [(s.field, s.original, s.replacement) for s in swaps] == [(_TITLE, "official", "dmm")]
+    # 指向旧文本的还原判定不再保留.
+    assert remaining == []
+
+
+def test_swap_skips_unclean_empty_missing_and_rejected_candidates() -> None:
+    meta = _masked_meta()
+    raw = {
+        "official": {"title": "女子●生とJ●"},
+        "javbus": {"title": "女子●生とJ●"},
+        "garbled": {"title": "女子高生とJK�"},
+        "blank": {"title": "  "},
+        "javdb": {"title": "女子高生とJK"},
+    }
+
+    def accept(field: MetadataField, text: str) -> bool:
+        return "�" not in text
+
+    _, remaining, swaps = _swap(
+        meta, raw, {_TITLE: ["official", "javbus", "garbled", "blank", "nothing", "javdb"]}, accept
+    )
+    assert meta.title == "女子高生とJK"
+    assert swaps[0].replacement == "javdb"
+    assert remaining == []
+
+
+def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
+    """候选里的旧 NFO 不当来源 (也不当还原依据); 只有 ``nfo_fallback`` 才在候选走完后看旧 NFO."""
+    raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子高生とJK"}}
+    meta = _masked_meta()
+    _, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "local_nfo"]})
+    assert swaps == [] and meta.title == "女子●生とJ●" and remaining
+
+    meta = _masked_meta()
+    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
+    assert [(s.replacement, s.value) for s in swaps] == [("local_nfo", "女子高生とJK")]
+    assert meta.field_sources["title"] == "local_nfo"
+
+
+def test_swap_limits_fields_and_needs_clean_nfo_value() -> None:
+    raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子●生とJ●"}}
+    meta = _masked_meta()
+    unmasked = unmask_metadata(meta, raw, DEFAULT)
+    # 旧 NFO 的值也有打码: 不取.
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
+    assert swaps == []
+    # fields 不含标题: 不换.
+    raw["local_nfo"]["title"] = "女子高生とJK"
+    _, swaps = swap_masked_sources(
+        meta, raw, unmasked, {_TITLE: []}, lambda f, t: True, fields=[_PLOT], nfo_fallback=True
+    )
+    assert swaps == [] and meta.title == "女子●生とJ●"
+
+
+def test_swap_keeps_original_when_no_clean_source() -> None:
+    meta = _masked_meta()
+    raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": "女子●生とJ●"}}
+    unmasked, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "javbus", "dmm"]})
+    assert swaps == []
+    assert meta.title == "女子●生とJ●"
+    assert meta.field_sources["title"] == "official"
+    assert remaining == unmasked and remaining[0].pending == 2
+
+
+def test_swap_ignores_clean_and_restored_fields() -> None:
+    """已还原 (无待审、值里没有打码) 与本来干净的字段不动."""
+    meta = _meta(title="痴●電車", plot="普通の簡介")
+    meta.field_sources.update({"title": "dmm", "plot": "dmm"})
+    raw = {"dmm": {"title": "痴●電車"}, "javbus": {"title": "別写法", "plot": "別の簡介"}}
+    unmasked, remaining, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus"], _PLOT: ["dmm", "javbus"]})
+    assert meta.title == "痴漢電車"
+    assert swaps == [] and remaining == unmasked
+    assert meta.plot == "普通の簡介"
+
+
+def test_swap_works_on_plot_and_multi_language_key() -> None:
+    meta = _meta(plot="痴●電車に乗った。女子●生とJ●")
+    meta.field_sources["plot"] = "dmm:ja"
+    raw = {
+        "dmm:ja": {"plot": "痴●電車に乗った。女子●生とJ●"},
+        "r18dev:zh_cn": {"plot": "乘坐了电车"},
+    }
+    _, remaining, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn"]})
+    assert meta.plot == "乘坐了电车"
+    assert meta.field_sources["plot"] == "r18dev:zh_cn"
+    assert swaps[0].original == "dmm:ja" and remaining == []
+
+
+def test_swap_does_not_replace_values_taken_from_legacy_nfo() -> None:
+    meta = _masked_meta(source="local_nfo")
+    raw = {"dmm": {"title": "女子高生とJK"}}
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm"]})
+    assert swaps == [] and meta.title == "女子●生とJ●" and meta.field_sources["title"] == "local_nfo"
+
+
+def test_swap_ignores_series() -> None:
+    meta = _meta(series="女子●生とJ●")
+    meta.field_sources["series"] = "official"
+    _, _, swaps = _swap(meta, {"dmm": {"series": "女子高生とJK"}}, {MetadataField.SERIES: ["dmm"]})
+    assert swaps == [] and meta.series == "女子●生とJ●"
 
 
 @pytest.mark.parametrize(

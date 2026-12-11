@@ -48,7 +48,9 @@ class R18DevCrawler(Crawler):
         t0 = time.monotonic()
         try:
             async with self._db.session() as session:
-                detail = await R18Repository(session).get_detail(query.number)
+                detail = await R18Repository(session).get_detail(
+                    query.number, query.hint.year if query.hint is not None else None
+                )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
             self.logger.warning("query failed", error=str(e), duration_s=round(time.monotonic() - t0, 3))

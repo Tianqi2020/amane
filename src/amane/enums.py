@@ -27,6 +27,7 @@ class SiteName(StrEnum):
     AURORA = "aurora"
     AVBASE = "avbase"
     AVSOX = "avsox"
+    AVWIKI = "avwiki"
     C0930 = "c0930"
     CARIBBEANCOM = "caribbeancom"
     DAHLIA = "dahlia"
@@ -53,6 +54,7 @@ class SiteName(StrEnum):
     LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"
     MINNANO = "minnano"
+    MINNANO_FILM = "minnano_film"
     MOUSOUZOKU = "mousouzoku"
     MURAMURA = "muramura"
     NAGAE = "nagae"
@@ -61,8 +63,11 @@ class SiteName(StrEnum):
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
     SOUGOUWIKI = "sougouwiki"
+    SOUGOUWIKI_FILM = "sougouwiki_film"
     THEPORNDB = "theporndb"
     WAAP = "waap"
+    WAYBACK_DMM = "wayback_dmm"
+    WAYBACK_OFFICIAL = "wayback_official"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 
@@ -289,6 +294,8 @@ class TaskType(StrEnum):
     GENRE_CANONICALIZE = "genre_canonicalize"
     TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
     ACTOR_OVERVIEW_TRANSLATE = "actor_overview_translate"
+    LEGACY_CLEANUP = "legacy_cleanup"
+    DISCARD_MOVIE_NFO = "discard_movie_nfo"
 
 
 class GenreMappingAction(StrEnum):

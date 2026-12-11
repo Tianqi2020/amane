@@ -509,8 +509,11 @@ class RecordingFactory:
 def _config_with(routes, field_priority=None, field_blacklist=None):
     scraping = ScrapingConfig(
         content_routes=routes,
+        # 本组测试只看主路由: 兜底来源 (第三段) 的请求另见 test_scrape_rescue.py.
+        rescue_routes={ct: [] for ct in ContentType},
         field_priority=field_priority or {},
         field_blacklist=field_blacklist or {},
+        preferred_fields=[],
     )
     return HotSettings(scraping=scraping)
 
@@ -623,9 +626,9 @@ class TestRawCacheWriteback:
                 frozenset({"freejavbt", "javdb"}),
                 "Mock Title",
             ),
-            (frozenset({"freejavbt", "javdb"}), frozenset(), frozenset({"javdb"}), "Mock Title"),
+            (frozenset({"freejavbt", "javdb"}), frozenset(), frozenset({"freejavbt", "javdb"}), "Mock Title"),
         ],
-        ids=["removed-site-preserved", "new-site-added", "force-replaces"],
+        ids=["removed-site-preserved", "new-site-added", "force-replaces-fetched-site"],
     )
     async def test_metadata_cache_raw_is_replace_add_only(
         self,
@@ -636,7 +639,7 @@ class TestRawCacheWriteback:
         expected_sites: frozenset[str],
         expected_title: str,
     ):
-        """metadata 缓存生效时 raw 只替换/新增; 强制刮削仍由本次结果整体替换."""
+        """raw 一律只替换/新增: 强制刮削 (不复用快照) 也只替换本次取到的站, 没查的站快照保留 (数据三层)."""
         raw: dict[str, dict] = {}
         if "freejavbt" in raw_sites:
             raw["freejavbt"] = MediaMetadata.model_validate({"number": "MIDV-123", "title": "FreeTitle"}).model_dump()
@@ -710,7 +713,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class StubTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return f"[{target}]{text}"
 
         config = HotSettings()
@@ -736,7 +739,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class BrokenTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 raise RuntimeError("llm down")
 
         config = HotSettings()
@@ -766,7 +769,7 @@ class TestScrapeTranslation:
         from amane.enums import Language, MetadataField
 
         class FailingTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return None
 
         config = HotSettings()
@@ -801,7 +804,7 @@ class TestScrapeTranslation:
             def __init__(self) -> None:
                 self.calls: list[tuple[str, MetadataField]] = []
 
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 self.calls.append((text, field))
                 return f"[{target}]{text}"
 
@@ -838,7 +841,7 @@ class TestScrapeTranslation:
         from amane.enums import Language
 
         class FailingTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 return None
 
         config = HotSettings()
@@ -870,7 +873,7 @@ class TestScrapeTranslation:
         from amane.llm.failures import TranslationFailureKind, record_failure
 
         class DownTranslator:
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 record_failure(field, TranslationFailureKind.UNREACHABLE)
                 return
 
@@ -934,7 +937,7 @@ class TestScrapeTranslation:
         class Flaky:
             up = False
 
-            async def translate(self, text, target, field, *, use_cache=True):
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 if self.up:
                     record_success()
                     return "译文"
@@ -1632,6 +1635,8 @@ class TestScrapeUnmask:
         """DMM 删掉的类别: 片商官网给了就补上, 只有一个收录站给的也补 (分级记 archive_single); 关闭时不补、不留记录."""
         config = HotSettings()
         config.unmask = config.unmask.model_copy(update={"tags": tags_on})
+        # 标签取自路由里第一个有值的站: 固定 dmm 在前.
+        config.scraping.content_routes[ContentType.CENSORED] = ["dmm", "official", "javbus"]
         crawlers = {
             "dmm": _TagsCrawler(["巨乳"]),
             "official": _TagsCrawler(["レイプ", "巨乳"]),

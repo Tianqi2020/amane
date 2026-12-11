@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import pytest
@@ -27,7 +28,7 @@ class FakeTranslator:
         self.calls: list[str] = []
 
     async def translate(
-        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
     ) -> str | None:
         assert field is MetadataField.TAGS
         if not tag_needs_translation(text, target):
@@ -129,7 +130,13 @@ async def test_concurrent_scrapes_of_a_new_tag_leave_one_row_and_one_translation
         """每次请求给不同译文, 模拟没有合并请求时的采样漂移."""
 
         async def translate(
-            self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+            self,
+            text: str,
+            target: Language,
+            field: MetadataField,
+            *,
+            use_cache: bool = True,
+            glossary: Sequence[str] = (),
         ) -> str | None:
             await super().translate(text, target, field, use_cache=use_cache)
             return f"译{len(self.calls)}"
@@ -221,3 +228,15 @@ async def test_chinese_target_honours_manual_rows_for_kana_free_tags(repo: Repos
     out = await TagTranslator(repo, fake).translate(["素人", "不倫", "単体作品"], Language.ZH_CN, use_cache=True)
 
     assert out.tags == ["素人系", "不伦", "单体作品"] and fake.calls == []
+
+
+async def test_without_translator_only_the_table_is_consulted(repo: Repository) -> None:
+    """不给翻译器时只查表: 表里有的照用, 没有的当作没拿到译名 (``None``), 不写表."""
+    await repo.add_tag_translation("ないしょの写法", "内绪写法", Language.ZH_CN)
+
+    out = await TagTranslator(repo, None).translate_names(
+        ["ないしょの写法", "ひみつの写法", "単体作品"], Language.ZH_CN, use_cache=True
+    )
+
+    assert out == {"ないしょの写法": "内绪写法", "ひみつの写法": None, "単体作品": "单体作品"}
+    assert await _rows(repo) == {"ないしょの写法": "内绪写法"}

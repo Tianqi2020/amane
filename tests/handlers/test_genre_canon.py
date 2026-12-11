@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import pytest
@@ -221,7 +222,15 @@ async def test_pipeline_for_one_film_translates_only_what_is_left(repo: Reposito
         def __init__(self) -> None:
             self.calls: list[str] = []
 
-        async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+        async def translate(
+            self,
+            text: str,
+            target: Language,
+            field: MetadataField,
+            *,
+            use_cache: bool = True,
+            glossary: Sequence[str] = (),
+        ) -> str:
             self.calls.append(text)
             return f"译:{text}"
 
@@ -294,7 +303,9 @@ class DictTranslator:
         self.table = table
         self.calls: list[str] = []
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str:
         self.calls.append(text)
         return self.table[text]
 

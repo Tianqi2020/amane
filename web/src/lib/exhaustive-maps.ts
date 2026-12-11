@@ -51,6 +51,8 @@ export type SubmittableTaskType = TaskPayload["type"];
 /** 面板专用类型: 由页内面板发起, 不出现在手动提交入口. */
 export type PanelOnlyTaskType =
   | "delete"
+  | "legacy_cleanup"
+  | "discard_movie_nfo"
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
@@ -126,8 +128,10 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "rescrape",
   "scan_invalid",
   "delete",
+  "legacy_cleanup",
   "discard",
   "discard_restore",
+  "discard_movie_nfo",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",
@@ -303,6 +307,7 @@ export const TRANSLATION_FAILURE_KINDS = exhaustiveTuple<TranslationFailureKind>
   "timeout",
   "http_error",
   "invalid_output",
+  "names_altered",
   "other",
 );
 
