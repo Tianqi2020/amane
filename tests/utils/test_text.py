@@ -229,3 +229,11 @@ def test_strip_promo_removes_s1_coupon_notice() -> None:
 def test_strip_promo_removes_distribution_variant() -> None:
     value = "她最终和一位高级员工一起过夜… *内容可能有所不同取决于分配方法"
     assert strip_promo_boilerplate(value) == "她最终和一位高级员工一起过夜…"
+
+
+def test_looks_repetitive() -> None:
+    from amane.utils.text import looks_repetitive
+
+    assert looks_repetitive("她走进了房间并坐了下来。" * 4)
+    assert not looks_repetitive("她走进了房间。然后坐了下来。最后离开了。")
+    assert not looks_repetitive(None) and not looks_repetitive("")

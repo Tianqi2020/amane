@@ -71,8 +71,10 @@
     "rescrape": "重新刮削",
     "scan_invalid": "扫描无效文件",
     "delete": "删除",
+    "legacy_cleanup": "清除旧文件",
     "discard": "弃置影片",
     "discard_restore": "撤销弃置",
+    "discard_movie_nfo": "补写 movie.nfo",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -85,7 +87,8 @@
     "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名",
     "tag_translate_leftover": "翻译残留标签",
-    "nfo_tag_repair": "清理旧 NFO 标签"
+    "nfo_tag_repair": "清理旧 NFO 标签",
+    "actor_overview_translate": "翻译演员简介"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -127,7 +130,54 @@
       "ok": "成功",
       "cache_hit": "缓存"
     },
+    "rescue": {
+      "rescue_conflict": "兜底来源 {{site}} 的结果已丢弃: 与 {{main}} 等不是同一部 ({{dimensions}}), 未补任何字段",
+      "rescue_unsure": "兜底来源 {{site}} 的结果已丢弃: 与前两段结果一致的维度不足两个, 比不出是不是同一部, 未补任何字段",
+      "rescue_no_reference": "兜底来源 {{site}} 的结果已丢弃: 前两段没有可比的日期 / 时长 / 演员 / 标题, 未补任何字段"
+    },
     "warningsTitle": "提示",
+    "rescueSummary": "兜底来源 (第三段): 已请求 {{requested}}; 采用 {{accepted}}",
+    "rescueNone": "无",
+    "resolvedReference": "前两段已定的取值",
+    "rescueField": {
+      "title": "标题",
+      "actors": "演员",
+      "tags": "标签",
+      "release": "发售日",
+      "runtime": "时长",
+      "directors": "导演",
+      "series": "系列",
+      "studio": "片商",
+      "publisher": "发行商",
+      "plot": "简介",
+      "poster_urls": "封面",
+      "thumb_urls": "缩略图",
+      "extrafanart": "剧照"
+    },
+    "rescueReport": {
+      "accepted": "兜底来源 {{site}}: 已采用 ({{fields}})",
+      "unused": "兜底来源 {{site}}: 通过身份核对, 但它给的字段都没被采用 (已有值或与其它来源矛盾)",
+      "narrowed": "兜底来源 {{site}}: 按旧 NFO 窄化重聚合, 兜底结果未用",
+      "discarded": "兜底来源 {{site}}: 结果已丢弃 (见「排除的来源」)",
+      "not_found": "兜底来源 {{site}}: 没查到 (存档里没有快照 / 站内查无此片)",
+      "failed": "兜底来源 {{site}}: 请求出错",
+      "timeout": "兜底来源 {{site}}: 第三段总时限到了, 没来得及请求",
+      "fetchTimeout": "兜底来源 {{site}}: 取回超时 (时限不含存档门前排队的时间), 已放弃",
+      "queueTimeout": "兜底来源 {{site}}: 在存档门前排队超过上限, 没能发出请求",
+      "queued": " (在存档门前排队 {{seconds}} 秒)",
+      "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
+      "skipReason": {
+        "nothing_to_fill": "它能补的字段都已有值",
+        "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
+        "number_routing": "按番号 / 参照信息判定不该查",
+        "no_reference": "前两段完全没有可比的数据, 无从核对身份"
+      }
+    },
+    "rescueNote": {
+      "single_source": "{{field}}只有一个兜底来源 ({{site}}) 给出, 没有第二个来源印证, 已采用",
+      "actors_contradict": "兜底来源给出的演员名单互相矛盾 (没有共同的名字), 都没采用: {{values}}",
+      "field_disagreement": "兜底来源在「{{field}}」上互相不一致, 采用了 {{site}} 的 ({{values}})"
+    },
     "actorAdded": "演员由多个来源合并补入: {{name}} (来自 {{sources}})",
     "excludedSeparator": "、",
     "disputed": "存疑 (未排除, 已记身份待审): {{site}} 与 {{main}} 等不是同一部 ({{dimensions}})",
@@ -140,6 +190,16 @@
     },
     "detail": {
       "unknown": "原因未知"
+    },
+    "legacyCleanup": {
+      "moved": "已挪进回收目录 {{count}} 个文件 ({{size}})",
+      "films": "{{count}} 部片",
+      "dirsRemoved": "删除空目录 {{count}} 个",
+      "excluded": "未选中 {{count}} 部",
+      "skipped": "跳过 {{count}} 个",
+      "failed": "失败 {{count}} 个",
+      "batches": "已挪进回收批次: {{batches}}",
+      "openTrash": "到旧图片回收站还原"
     },
     "organize": {
       "organized": "已整理 {{count}}",
@@ -157,9 +217,13 @@
         "identity_unconfirmed": "视频是不是这部片待确认 (旧 NFO 与网上数据差别很大, 或片长与标称不符)",
         "segments_pending": "这份多段副本还有分段没刮削, 自动整理暂缓, 刮完后自动补排 (手动整理不受限)"
       },
-      "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志"
+      "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志",
+      "legacyCleaned": "清除旧文件 {{count}} 个",
+      "legacyProblems": "旧文件清除未做完 {{count}} 部"
     },
     "detailTruncated": "已截断",
+    "staleFallback": "沿用旧快照",
+    "staleSites": "旧数据 (本次没取到, 沿用库里旧快照)",
     "loadFailed": "详情加载失败",
     "noResultHint": "该任务没有结果载荷; 完整明细在任务记录里",
     "semanticIndexed": "已索引 {{value}}",
@@ -320,8 +384,40 @@
         "timeout": "翻译服务超时",
         "http_error": "翻译服务返回错误 {{status}}",
         "invalid_output": "没有得到可用译文",
+        "names_altered": "译文改动了人名或专名",
         "other": "翻译出错"
       }
+    },
+    "actorOverview": {
+      "requested": "选中 {{value}}",
+      "translated": "已译 {{value}}",
+      "skipped": "无需翻译 {{value}}",
+      "unchanged": "无变化 {{value}}",
+      "failed": "失败 {{value}}"
+    },
+    "discardMovieNfo": {
+      "label": "movie.nfo",
+      "written": "补写 {{value}}",
+      "unchanged": "已最新 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "skippedBusy": "库忙跳过 {{value}}",
+      "failed": "失败 {{value}}",
+      "embyNfo": "{{value}} 个文件夹里有 Emby 自建的 NFO, 会挡住 movie.nfo: 请关掉 Emby 的 NFO 保存器, 并删除这些文件 (Amane 不会替你删).",
+      "truncated": "只列出了前 500 个文件夹, 其余只计数.",
+      "outcome": {
+        "written": "已补写",
+        "unchanged": "已是最新",
+        "no_nfo": "找不到影片的 NFO",
+        "skipped_multi": "跳过: 文件夹里还有别的片",
+        "skipped_foreign": "跳过: 已有别人写的 movie.nfo. Emby 会读它, 看不到 Amane 的元数据和「弃置」标签; 确认不需要后删掉或改名它, 再点补写",
+        "skipped_source": "跳过: 影片 NFO 本身就是 movie.nfo, Emby 已能读到",
+        "skipped_busy": "跳过: 库里有任务在跑",
+        "removed": "已删除",
+        "not_found": "没有 movie.nfo",
+        "not_mirror": "没有删除: 不是 Amane 写的副本",
+        "failed": "失败"
+      },
+      "foreignNfo": "{{value}} 个文件夹里已有别人写的 movie.nfo, 没有补写: Emby 会读它, 看不到 Amane 的元数据和「弃置」标签. 确认不需要后删掉或改名它, 再点补写."
     }
   },
   "status": {
@@ -345,8 +441,10 @@
       "rescrape": "重新刮削",
       "scan_invalid": "扫描无效文件",
       "delete": "删除",
+      "legacy_cleanup": "清除旧文件",
       "discard": "弃置影片",
       "discard_restore": "撤销弃置",
+      "discard_movie_nfo": "补写 movie.nfo",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",
@@ -359,7 +457,8 @@
       "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名",
       "tag_translate_leftover": "翻译残留标签",
-      "nfo_tag_repair": "清理旧 NFO 标签"
+      "nfo_tag_repair": "清理旧 NFO 标签",
+      "actor_overview_translate": "翻译演员简介"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -573,6 +672,20 @@
         "description": "覆盖媒体库设置"
       }
     },
+    "legacy_cleanup": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "要清除旧文件的源媒体库"
+      },
+      "preview_id": {
+        "label": "预览标识",
+        "description": "媒体库页面的预览产出; 手动填写不会命中任何预览, 任务会失败"
+      },
+      "include": {
+        "label": "要清除的影片",
+        "description": "预览里勾选的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片"
+      }
+    },
     "delete": {
       "library_id": {
         "label": "媒体库",
@@ -709,6 +822,32 @@
       "dry_run": {
         "label": "只试跑",
         "description": "只翻译并列出清单, 不写译名表、不改库、不备份"
+      }
+    },
+    "actor_overview_translate": {
+      "actor_ids": {
+        "label": "演员 ID",
+        "description": "留空表示全部有简介的演员"
+      },
+      "force": {
+        "label": "重新翻译",
+        "description": "忽略翻译记录与缓存, 全部重做; 关闭时只处理没翻译过或上次失败的"
+      },
+      "force_lang": {
+        "label": "按来源语言翻译",
+        "description": "手动指定来源语言 (ja 日文 / en 英文), 覆盖判定; 隐含重新翻译, 必须指定演员",
+        "options": {
+          "ja": "日文",
+          "en": "英文"
+        }
+      },
+      "confirm_all": {
+        "label": "确认全部重新翻译",
+        "description": "演员 ID 为空且重新翻译时必须开启, 确认对全部有简介的演员重做 (耗时长)"
+      },
+      "push_after": {
+        "label": "翻译后推送",
+        "description": "处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用)"
       }
     }
   },
