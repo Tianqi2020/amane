@@ -7997,7 +7997,8 @@ export const HotSettingsSchema = {
                 lexicon_auto: true,
                 maker_masks: true,
                 tags: true,
-                minor_words: true
+                minor_words: true,
+                tag_exclude_sources: []
             }
         },
         rating: {
@@ -9725,6 +9726,15 @@ export const LegacySkipReasonSchema = {
     ],
     title: 'LegacySkipReason',
     description: '跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项.'
+} as const;
+
+export const LexiconClassSchema = {
+    type: 'string',
+    enum: [
+        'site',
+        'maker'
+    ],
+    title: 'LexiconClass'
 } as const;
 
 export const LibraryAutomationSchema = {
@@ -20232,6 +20242,17 @@ export const SourceDescriptorSchema = {
     description: 'Stable, serializable description of a metadata source.'
 } as const;
 
+export const SourceGradeSchema = {
+    type: 'string',
+    enum: [
+        'maker',
+        'archive',
+        'archive_single',
+        'store'
+    ],
+    title: 'SourceGrade'
+} as const;
+
 export const SourceKindSchema = {
     type: 'string',
     enum: [
@@ -20560,6 +20581,52 @@ export const StereoFormatSchema = {
     ],
     title: 'StereoFormat',
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
+} as const;
+
+export const TagRestoreItemSchema = {
+    properties: {
+        status: {
+            $ref: '#/components/schemas/UnmaskStatus'
+        },
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        tag: {
+            type: 'string',
+            title: 'Tag'
+        },
+        grade: {
+            $ref: '#/components/schemas/SourceGrade'
+        },
+        sources: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason',
+            default: ''
+        },
+        manual: {
+            type: 'boolean',
+            title: 'Manual',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'status',
+        'code',
+        'tag',
+        'grade',
+        'sources'
+    ],
+    title: 'TagRestoreItem',
+    description: '一个被删的类别: 补没补、补了什么写法、哪些来源给了.'
 } as const;
 
 export const TagTranslateLeftoverItemSchema = {
@@ -23227,12 +23294,501 @@ export const UnmaskConfigSchema = {
             description: '涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码',
             default: true,
             'x-apply': 'new_items'
+        },
+        tag_exclude_sources: {
+            items: {
+                $ref: '#/components/schemas/SiteName'
+            },
+            type: 'array',
+            title: 'Tag Exclude Sources',
+            description: '补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效',
+            'x-apply': 'new_items'
         }
     },
     additionalProperties: false,
     type: 'object',
     title: 'UnmaskConfig',
     description: '刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``.'
+} as const;
+
+export const UnmaskDecisionActionSchema = {
+    type: 'string',
+    enum: [
+        'fill',
+        'keep_masked',
+        'skip_category'
+    ],
+    title: 'UnmaskDecisionAction',
+    description: '打码还原的人工判定动作 (第二层 ``unmask_decisions``).'
+} as const;
+
+export const UnmaskDecisionRequestItemSchema = {
+    properties: {
+        start: {
+            type: 'integer',
+            title: 'Start'
+        },
+        masked: {
+            type: 'string',
+            title: 'Masked'
+        },
+        action: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/UnmaskDecisionAction'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        fill: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fill'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        }
+    },
+    type: 'object',
+    required: [
+        'start',
+        'masked',
+        'action'
+    ],
+    title: 'UnmaskDecisionRequestItem',
+    description: '对一处打码 (或一个类别) 的判定. ``action`` 为空表示撤销人工判定、回到自动判定.'
+} as const;
+
+export const UnmaskDecisionViewSchema = {
+    properties: {
+        start: {
+            type: 'integer',
+            title: 'Start'
+        },
+        masked: {
+            type: 'string',
+            title: 'Masked'
+        },
+        action: {
+            $ref: '#/components/schemas/UnmaskDecisionAction'
+        },
+        fill: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fill'
+        },
+        decided_by: {
+            type: 'string',
+            title: 'Decided By'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'start',
+        'masked',
+        'action',
+        'fill',
+        'decided_by',
+        'note',
+        'created_at'
+    ],
+    title: 'UnmaskDecisionView',
+    description: '一条当前有效的人工判定.'
+} as const;
+
+export const UnmaskMethodSchema = {
+    type: 'string',
+    enum: [
+        'source',
+        'lexicon',
+        'context',
+        'rule',
+        'manual'
+    ],
+    title: 'UnmaskMethod'
+} as const;
+
+export const UnmaskRecordItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        field: {
+            $ref: '#/components/schemas/MetadataField'
+        },
+        original: {
+            type: 'string',
+            title: 'Original'
+        },
+        restored: {
+            type: 'string',
+            title: 'Restored'
+        },
+        pending: {
+            type: 'integer',
+            title: 'Pending'
+        },
+        spans: {
+            items: {
+                $ref: '#/components/schemas/UnmaskSpan'
+            },
+            type: 'array',
+            title: 'Spans'
+        },
+        tag_items: {
+            items: {
+                $ref: '#/components/schemas/TagRestoreItem'
+            },
+            type: 'array',
+            title: 'Tag Items'
+        },
+        decisions: {
+            items: {
+                $ref: '#/components/schemas/UnmaskDecisionView'
+            },
+            type: 'array',
+            title: 'Decisions'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'number',
+        'title',
+        'field',
+        'original',
+        'restored',
+        'pending',
+        'created_at'
+    ],
+    title: 'UnmaskRecordItem',
+    description: '一部片一个字段当前的还原记录: 原文、还原后, 每处的判定与依据, 以及这份原文上的人工判定.'
+} as const;
+
+export const UnmaskRecordListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnmaskRecordItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'UnmaskRecordListResponse'
+} as const;
+
+export const UnmaskResolveRequestSchema = {
+    properties: {
+        decisions: {
+            items: {
+                $ref: '#/components/schemas/UnmaskDecisionRequestItem'
+            },
+            type: 'array',
+            maxItems: 200,
+            minItems: 1,
+            title: 'Decisions'
+        },
+        rescrape: {
+            type: 'boolean',
+            title: 'Rescrape',
+            default: true
+        }
+    },
+    type: 'object',
+    required: [
+        'decisions'
+    ],
+    title: 'UnmaskResolveRequest'
+} as const;
+
+export const UnmaskResolveResponseSchema = {
+    properties: {
+        written: {
+            type: 'integer',
+            title: 'Written'
+        },
+        rescrape_task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Rescrape Task Id'
+        },
+        item: {
+            $ref: '#/components/schemas/UnmaskRecordItem'
+        }
+    },
+    type: 'object',
+    required: [
+        'written',
+        'rescrape_task_id',
+        'item'
+    ],
+    title: 'UnmaskResolveResponse'
+} as const;
+
+export const UnmaskSpanSchema = {
+    properties: {
+        start: {
+            type: 'integer',
+            title: 'Start'
+        },
+        end: {
+            type: 'integer',
+            title: 'End'
+        },
+        masked: {
+            type: 'string',
+            title: 'Masked'
+        },
+        context: {
+            type: 'string',
+            title: 'Context'
+        },
+        status: {
+            $ref: '#/components/schemas/UnmaskStatus'
+        },
+        fill: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fill'
+        },
+        method: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/UnmaskMethod'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        word: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Word'
+        },
+        word_class: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LexiconClass'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        grade: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SourceGrade'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        sources: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        options: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Options'
+        },
+        suggestion: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggestion'
+        },
+        seen: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Seen'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'start',
+        'end',
+        'masked',
+        'context',
+        'status'
+    ],
+    title: 'UnmaskSpan',
+    description: '一处打码的判定. ``start`` / ``end`` 是原值里的字符下标 (打码字之间夹着空白时只覆盖打码字本身).'
+} as const;
+
+export const UnmaskStatusSchema = {
+    type: 'string',
+    enum: [
+        'applied',
+        'review',
+        'kept',
+        'legacy'
+    ],
+    title: 'UnmaskStatus'
+} as const;
+
+export const UnmaskTagSourceCountSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        titles: {
+            type: 'integer',
+            title: 'Titles'
+        },
+        categories: {
+            type: 'integer',
+            title: 'Categories'
+        },
+        excluded: {
+            type: 'boolean',
+            title: 'Excluded'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'titles',
+        'categories',
+        'excluded'
+    ],
+    title: 'UnmaskTagSourceCount',
+    description: '只有这一个收录站给了、因此补上的类别: 涉及多少部、多少个类别.'
+} as const;
+
+export const UnmaskTagSourcesResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnmaskTagSourceCount'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'UnmaskTagSourcesResponse'
 } as const;
 
 export const UnreachableCauseSchema = {
