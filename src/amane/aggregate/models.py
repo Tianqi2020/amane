@@ -58,6 +58,15 @@ class AggregateResult:
     """合并时补入的演员 → 给出他的来源 (不入库, 随返回值与 debug 日志)."""
     excluded_sources: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
+    held_sources: list[dict[str, Any]] = field(default_factory=list)
+    """用户文件的证据定不下时与它判为不同片的站 (JSON 可序列化, 同 ``excluded_sources``): 快照留着, 不给字段供值, 记身份待审."""
+    witness: dict[str, Any] | None = None
+    """用户文件的证据参与判定的记录 (``identity.WitnessReport.to_dict``): ``decision`` / ``strength`` / ``supporting`` / ``opposing`` / ``note``;
+    没有证据或没有对立站时为 None."""
+    witness_filled: dict[str, str] = field(default_factory=dict)
+    """用户文件的证据处置后没有站可取值的字段 → 改用的值 (``local_nfo`` 取旧 NFO / ``kept`` 保留库里原值); 由调用方 (刮削处理器) 填."""
+    identity_raw: dict[str, dict] = field(default_factory=dict)
+    """被排除站的快照 (节点键 → 带 ``_identity`` 标记的快照): 不进 ``raw`` (下游按 raw 现算的路径不会把另一部片带回来), 只供落库保留."""
     identity_disputes: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对里存疑却没有排除的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 取值与 raw 照旧, 只记身份待审."""
     field_disagreements: list[dict[str, Any]] = field(default_factory=list)

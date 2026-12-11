@@ -184,7 +184,7 @@ class R18Importer:
             "-U",
             url.username or "postgres",
             "-d",
-            db_name,
+            _psql_dbname_arg(db_name),
             "-f",
             str(sql_file),
         ]
@@ -270,6 +270,13 @@ async def _quote_ident(conn: AsyncConnection, identifier: str) -> str:
 
 async def _quote_literal(conn: AsyncConnection, literal: str) -> str:
     return (await conn.execute(text("SELECT quote_literal(:l)"), {"l": literal})).scalar() or ""
+
+
+def _psql_dbname_arg(db_name: str) -> str:
+    """``psql -d`` 的值里只要含 ``=`` 或以 ``postgresql://`` 开头, 就会被当作连接串展开 (能改主机、用户等).
+    统一写成 ``dbname='...'`` 形式并转义 ``\\`` 与 ``'``, 库名只会被当作库名."""
+    escaped = db_name.replace("\\", "\\\\").replace("'", "\\'")
+    return f"dbname='{escaped}'"
 
 
 async def _db_exists(conn: AsyncConnection, db_name: str) -> bool:

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.reconcile import DifferenceReason
+from amane.aggregate.stale import current_sources
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
@@ -135,6 +136,16 @@ TIE_SITES = {"javdb": right(), "javbus": other()}
 THREE_SITES = {"dmm": right(), "javdb": right(), "javbus": other()}
 
 
+@pytest.fixture
+def no_file_witness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只测旧 NFO 导入自己的身份流程: 关掉用户文件证据 (它的判定另见 test_scrape_witness.py)."""
+
+    async def none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("amane.handlers.scrape.build_file_witness", none)
+
+
 @pytest.mark.asyncio
 async def test_tie_holds_identity_and_keeps_values(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
@@ -174,7 +185,8 @@ async def test_authoritative_site_excludes_aggregator_without_review(
     assert result.result.disputed_sources == []
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None and meta.series is None
-    assert "javbus" not in meta.raw and "dmm" in meta.raw
+    assert "javbus" not in current_sources(meta.raw) and "dmm" in meta.raw
+    assert meta.raw["javbus"]["_identity"]["state"] == "excluded"
     assert await repo.get_identity_review_by_media(media_id) is None
 
 
@@ -195,7 +207,7 @@ async def test_clear_majority_excludes_without_holding(
 
 @pytest.mark.asyncio
 async def test_legacy_nfo_without_finding_does_not_clear_source_conflict(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path, SMALL_NFO)
 
@@ -240,7 +252,7 @@ async def test_no_conclusion_clears_source_conflict_review(
 
 @pytest.mark.asyncio
 async def test_no_conclusion_with_legacy_nfo_clears_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path, SMALL_NFO)
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id, legacy=True))
@@ -281,7 +293,7 @@ async def test_scrape_by_number_without_file_still_reports_excluded(
 async def test_stale_excluded_snapshot_is_dropped_on_rescrape(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """旧库里已存的错片快照: 重刮时判掉并从 raw 删除, 含复用缓存的路径."""
+    """旧库里已存的错片快照: 重刮时判掉, 快照保留并打 ``_identity`` 标记 (不再删除), 含复用缓存的路径."""
     media_id = await _media(repo, tmp_path)
     await repo.upsert_metadata(
         NUMBER, content_type=ContentType.CENSORED, raw={"dmm": right().model_dump(), "javbus": other().model_dump()}
@@ -298,7 +310,10 @@ async def test_stale_excluded_snapshot_is_dropped_on_rescrape(
         await _handler(repo, resource_store, TWO_SITES).handle(payload)
         meta = await repo.get_metadata_by_number(NUMBER)
         assert meta is not None
-        assert "javbus" not in meta.raw and "dmm" in meta.raw
+        assert "dmm" in meta.raw and "_identity" not in meta.raw["dmm"]
+        assert meta.raw["javbus"]["_identity"]["state"] == "excluded"
+        assert meta.raw["javbus"]["_identity"]["conflicts_with"] == ["dmm"]
+        assert "javbus" not in current_sources(meta.raw)
         assert meta.series is None
 
 
@@ -634,3 +649,27 @@ async def test_without_any_unprotected_site_a_tie_excludes_nothing(
     assert result.result.excluded_sources == []
     assert {e.site for e in result.result.disputed_sources} <= {"1pondo", "pacopacomama"}
     assert result.result.disputed_sources
+
+
+@pytest.mark.asyncio
+async def test_marked_snapshot_in_cache_is_refetched_not_reused(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """库里带 _identity 标记的快照 (另一部片) 缓存模式下不当缓存: 重新请求, 站点这次给对了就换成新快照."""
+    media_id = await _media(repo, tmp_path)
+    await repo.upsert_metadata(
+        NUMBER,
+        content_type=ContentType.CENSORED,
+        raw={
+            "dmm": right().model_dump(),
+            "javbus": {**other().model_dump(), "_identity": {"state": "excluded", "at": "t"}},
+        },
+    )
+    payload = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=media_id)
+
+    await _handler(repo, resource_store, {"dmm": right(), "javbus": right()}).handle(payload)
+
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None
+    assert "_identity" not in meta.raw["javbus"]
+    assert meta.raw["javbus"]["title"] == TITLE

@@ -12,6 +12,7 @@ import httpx2
 import structlog
 
 from ..enums import BrowserBackendName
+from ..secret_scrub import redact_text, redact_url
 from .bsk import probe_bsk
 
 logger = structlog.get_logger()
@@ -80,7 +81,9 @@ async def probe_solver(
             response = await client.post(endpoint, json={"cmd": "sessions.list"})
     except Exception as exc:
         return BackendProbe(
-            backend=BrowserBackendName.SOLVER, available=False, detail=f"无法连接 solver: {type(exc).__name__}: {exc}"
+            backend=BrowserBackendName.SOLVER,
+            available=False,
+            detail=redact_text(f"无法连接 solver: {type(exc).__name__}: {exc}"),
         )
     try:
         payload = response.json()
@@ -96,13 +99,15 @@ async def probe_solver(
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail="solver 应答不是对象")
     if payload.get("status") != "ok" and _is_envelope(payload):
         return BackendProbe(
-            backend=BrowserBackendName.SOLVER, available=True, detail=f"{endpoint} (不支持会话, 按无会话方式请求)"
+            backend=BrowserBackendName.SOLVER,
+            available=True,
+            detail=f"{redact_url(endpoint)} (不支持会话, 按无会话方式请求)",
         )
     if payload.get("status") != "ok":
         message = payload.get("message")
-        detail = message if isinstance(message, str) and message else "solver 应答不是 ok"
+        detail = redact_text(message) if isinstance(message, str) and message else "solver 应答不是 ok"
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail=detail)
-    return BackendProbe(backend=BrowserBackendName.SOLVER, available=True, detail=endpoint)
+    return BackendProbe(backend=BrowserBackendName.SOLVER, available=True, detail=redact_url(endpoint))
 
 
 def _is_envelope(payload: object) -> bool:
