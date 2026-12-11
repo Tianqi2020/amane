@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldComparison, Verdict, compare_field, reconcile
+from amane.aggregate.reconcile import DifferenceReason, FieldComparison, Verdict, compare_field, reconcile
+from amane.aggregate.stale import current_sources
 from amane.config import HotSettings, NfoImportConfig
 from amane.config.manager import UnmaskConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
@@ -171,6 +172,16 @@ async def _media(repo: Repository, tmp_path: Path, *, with_nfo: bool = True) -> 
 
 def _payload(media_id: int | None) -> ScrapePayload:
     return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id, legacy_nfo=True)
+
+
+@pytest.fixture
+def no_file_witness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只测旧 NFO 导入自己的身份流程: 关掉用户文件证据 (它的判定另见 test_scrape_witness.py)."""
+
+    async def none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("amane.handlers.scrape.build_file_witness", none)
 
 
 @pytest.mark.asyncio
@@ -603,7 +614,7 @@ class MultiFactory:
 
 @pytest.mark.asyncio
 async def test_identity_no_reaggregates_with_nfo_consistent_sites(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     """dmm 给的是合集, javdb / javbus 与 NFO 吻合: 判「不是」后只用后两者重新聚合, 不再待审; 被丢的 dmm 记入 excluded_sources、清掉其快照."""
     adjudicator = IdentityFake(SameFilm.NO)
@@ -624,8 +635,10 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
     assert meta.runtime == 100 and meta.actors == ["演员甲"]
-    # 被丢的 dmm 不进库里的快照, 记入排除名单; 一致的站点保留.
-    assert set(meta.raw) >= {"javdb", "javbus", "local_nfo"} and "dmm" not in meta.raw
+    # 被丢的 dmm 记入排除名单, 快照保留并打 _identity 标记 (不再删除); 一致的站点正常保留.
+    assert set(meta.raw) >= {"javdb", "javbus", "local_nfo", "dmm"}
+    assert meta.raw["dmm"]["_identity"]["state"] == "excluded"
+    assert "dmm" not in current_sources(meta.raw)
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.identity_held is False
     assert "dmm" in [e.site for e in result.result.excluded_sources]
@@ -636,7 +649,7 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
 
 @pytest.mark.asyncio
 async def test_identity_no_with_single_consistent_site_still_holds(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     adjudicator = IdentityFake(SameFilm.NO)
     handler = ScrapeHandler(
@@ -652,6 +665,267 @@ async def test_identity_no_with_single_consistent_site_still_holds(
 
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.verdict is IdentityVerdict.NO
+
+
+@pytest.mark.asyncio
+async def test_file_duration_evidence_decides_before_the_llm_is_asked(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """证据开启时 (主路径): 文件 100 分与旧 NFO 吻合、dmm 是 1300 分的合集 -> 站级核对直接排除 dmm, 不必问大模型, 也不留待审."""
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler(), "javbus": SameFilmCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert adjudicator.questions == []
+    assert result.result.witness is not None and result.result.witness.decision == "file"
+    assert [e.site for e in result.result.excluded_sources] == ["dmm"]
+    assert result.result.held_sources == []
+    assert await repo.get_identity_review_by_media(media_id) is None
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.runtime == 100
+    assert meta.raw["dmm"]["_identity"]["state"] == "excluded"
+
+
+@pytest.mark.asyncio
+async def test_held_with_legacy_nfo_import_and_llm_no_keeps_the_other_film_out_of_the_library(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """文件读不到时长 (证据定不下, javdb held), 旧 NFO 导入里大模型判「不是」: 另一部片的值不进库, 身份待审照出."""
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert len(adjudicator.questions) == 1
+    assert [e.site for e in result.result.held_sources] == ["javdb"]
+    assert result.result.legacy_nfo is not None and result.result.legacy_nfo.identity_held is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.title != "日本語タイトル" and meta.runtime != 130
+    assert meta.raw["javdb"]["_identity"]["state"] == "held"
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING and review.verdict is IdentityVerdict.NO
+
+
+@pytest.mark.asyncio
+async def test_held_with_legacy_nfo_import_and_llm_same_film_releases_the_held_sites(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """同样定不下, 但大模型判「是同一部」且把握够: 按全部站重新聚合, 解除 held, 站点的值照常进库."""
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert result.result.held_sources == [] and result.result.witness is None
+    assert result.result.legacy_nfo is not None and result.result.legacy_nfo.identity_held is False
+    assert len(adjudicator.questions) == 1  # 解除 held 的那次判定就是旧 NFO 导入本身, 不重复问
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "released"
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
+def _force_assessment(monkeypatch: pytest.MonkeyPatch, *, large: bool) -> list[bool]:
+    """把「差别大不大」钉死 (``large``), 返回每次比对原本的结论 (看第二次比对是不是也差别很大)."""
+    import amane.handlers.scrape as scrape_module
+    from amane.aggregate.reconcile import DifferenceAssessment
+
+    original = scrape_module.assess_difference
+    seen: list[bool] = []
+
+    def fake(*args, **kwargs):
+        seen.append(original(*args, **kwargs).large)
+        return DifferenceAssessment(reasons=(DifferenceReason.ACTORS_DISJOINT,)) if large else DifferenceAssessment()
+
+    monkeypatch.setattr(scrape_module, "assess_difference", fake)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_held_second_import_with_a_large_difference_does_not_ask_identity_again(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保持 held 时第二次导入 (扣掉 held 站后) 差别也很大: 身份只在试判时问一次, 结论沿用试判的「不是」."""
+    _force_assessment(monkeypatch, large=True)
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert len(adjudicator.questions) == 1
+    assert [e.site for e in result.result.held_sources] == ["javdb"]
+    assert result.result.legacy_nfo is not None and result.result.legacy_nfo.identity_held is True
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.verdict is IdentityVerdict.NO and review.reason.startswith("理由")
+
+
+@pytest.mark.asyncio
+async def test_held_is_not_released_without_an_explicit_same_film_answer(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """试判时差别不大、根本没问大模型: 不算「判为同一部」, held 不解除."""
+    _force_assessment(monkeypatch, large=False)
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert adjudicator.questions == []
+    assert [e.site for e in result.result.held_sources] == ["javdb"]
+    assert result.result.witness is not None and result.result.witness.decision == "held"
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "held"
+
+
+@pytest.mark.asyncio
+async def test_held_is_not_released_when_the_trial_does_not_settle_on_the_held_sites(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """javbus 与旧 NFO 同片、javdb 是另一部 (没有权威站, 两边平票): 重聚合里 javdb 仍是存疑, 大模型答「是」也不解除 held."""
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({"javdb": OtherFilmCrawler(), "javbus": SameFilmCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert result.result.witness is not None and result.result.witness.decision == "held"
+    assert [e.site for e in result.result.held_sources] == ["javdb"]
+    assert result.result.legacy_nfo is not None and result.result.legacy_nfo.identity_held is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and "別人" not in meta.actors and "别人" not in meta.actors
+
+
+@pytest.mark.asyncio
+async def test_held_then_narrowed_by_the_second_import_clears_held_and_witness(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """dmm / mgstage (两组权威) 给的是合集, javdb / javbus 与旧 NFO 同片, 读不到文件时长: 两组对两组, 证据定不下 (held).
+    试判答「不是」, 第二次导入按 NFO 一致的两组窄化: held 与证据判定一并清掉, 合集的站转为排除; 身份只问一次."""
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory(
+            {
+                "dmm": BundleCrawler(),
+                "mgstage": BundleCrawler(),
+                "javdb": SameFilmCrawler(),
+                "javbus": SameFilmCrawler(),
+            }
+        ),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert len(adjudicator.questions) == 1
+    assert result.result.held_sources == [] and result.result.witness is None
+    assert {"dmm", "mgstage"} <= {e.site for e in result.result.excluded_sources}
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.runtime == 100
+    assert meta.raw["dmm"]["_identity"]["state"] == "excluded"
+    assert meta.raw["mgstage"]["_identity"]["state"] == "excluded"
+    # 窄化后只剩与旧 NFO 吻合的站, 差别不再大: 没有身份待审.
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
+class FirstNoThenYes(IdentityFake):
+    """第一次问身份答「不是」, 之后答「是」."""
+
+    async def adjudicate_identity(self, number, conflicts, question) -> Adjudication:
+        self.ruling = IdentityRuling(
+            same_film=SameFilm.NO if not self.questions else SameFilm.YES, confidence=0.95, reason="理由"
+        )
+        return await super().adjudicate_identity(number, conflicts, question)
+
+
+@pytest.mark.asyncio
+async def test_narrowing_asks_identity_again_and_a_yes_answer_leaves_no_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复审员的探针: dmm / mgstage 给合集, javdb / javbus 与旧 NFO 同片, 读不到时长; 试判答「不是」, 窄化后重新问, 这次答「是」.
+    端到端: 一共问了 2 次身份 (窄化后不沿用试判的答复), 最后没有待审."""
+    _force_assessment(monkeypatch, large=True)
+    adjudicator = FirstNoThenYes(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory(
+            {
+                "dmm": BundleCrawler(),
+                "mgstage": BundleCrawler(),
+                "javdb": SameFilmCrawler(),
+                "javbus": SameFilmCrawler(),
+            }
+        ),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert len(adjudicator.questions) == 2
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reuse_identity", "expect_same_film"), [(True, SameFilm.NO), (False, SameFilm.YES)])
+async def test_memo_identity_answer_is_reused_unless_narrowing_changed_the_sites(
+    repo: Repository, resource_store: ResourceStore, reuse_identity: bool, expect_same_film: SameFilm
+) -> None:
+    """探针: 带试判答复 (身份「不是」) 的第二次比对, 默认沿用它; 窄化后 (``reuse_identity=False``) 差别仍然大就重新问, 这次答「是」."""
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.handlers.legacy_nfo import JudgeMemo
+
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    nfo = MediaMetadata.model_validate({"number": "ABC-123", "title": "NFO 标题", "actors": ["演员甲"], "runtime": 100})
+    online = MediaMetadata.model_validate({"number": "ABC-123", "title": "別題", "actors": ["别人"], "runtime": 130})
+    metadata = AggregatedMetadata(number="ABC-123", title="別題", actors=[FilmActor(name="别人")], runtime=130)
+    memo = JudgeMemo(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="试判"), finding=None)
+
+    _, _, outcome = await handler._judge_against_nfo(
+        "ABC-123", nfo, metadata, {"dmm": online.model_dump()}, 100 * 60, 0.8, memo=memo, reuse_identity=reuse_identity
+    )
+
+    assert len(adjudicator.questions) == (0 if reuse_identity else 1)
+    assert outcome.memo is not None and outcome.memo.identity is not None
+    assert outcome.memo.identity.same_film is expect_same_film
 
 
 @pytest.mark.asyncio
@@ -721,6 +995,67 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
     assert set(result.raw) == {"javdb", "javbus", "local_nfo"}
     # 标题仍冲突且没有裁决理由: 理由保持空, 不只剩一句「已改用…」.
     assert outcome.reviews and all(r.reason == "" for r in outcome.reviews)
+
+
+@pytest.mark.asyncio
+async def test_narrow_votes_with_identity_excluded_sites_and_passes_their_snapshots_unmarked(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """窄化重聚合按全部快照投票: 被站级核对排除的站 (identity_raw) 也算「与旧 NFO 一致」的票, 交给重聚合的缓存不带 _identity 标记."""
+    from amane.aggregate.models import AggregateResult
+    from amane.aggregate.stale import IDENTITY_MARK, identity_mark
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=IdentityFake(SameFilm.NO),
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+
+    def snap(meta: dict) -> dict:
+        return MediaMetadata.model_validate(meta).model_dump()
+
+    bundle = snap({"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300})
+    same = snap({"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100})
+    marked = {**same, IDENTITY_MARK: identity_mark("excluded", "2026-12-11T00:00:00+00:00")}
+    result = AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300
+        ),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"dmm": bundle, "javdb": same},
+        log="",
+        identity_raw={"javbus": marked},
+    )
+    seen: dict[str, dict] = {}
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        seen.update(raw)
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="日本語タイトル", actors=[FilmActor(name="演员甲")], runtime=100
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={k: v for k, v in raw.items() if k in sites},
+            log="",
+        )
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+
+    assert not isinstance(summary, str)
+    assert {"dmm", "javdb", "javbus"} <= set(seen)
+    assert all(IDENTITY_MARK not in v for v in seen.values())
+    assert "dmm" in {e["site"] for e in result.excluded_sources}
 
 
 @pytest.mark.asyncio
@@ -919,6 +1254,50 @@ async def test_rescrape_reuses_kept_ruling_and_readjudicate_asks_again(
         conn.close()
     assert [(r[1], r[2]) for r in rows] == [(media_id, meta.id), (media_id, meta.id)]
     assert rows[0][3] == rows[1][0] and rows[1][3] is None
+
+
+@pytest.mark.asyncio
+async def test_released_held_sites_stay_released_on_the_next_rescrape_by_number(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """大模型确认同一部而解除 held 后留下记录: 之后按条目重刮 (不带文件载荷) 不再 held、不再出待审, 库里的值也不被清."""
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+    first = await handler.handle(_payload(media_id))
+    assert first.result is not None and first.result.held_sources == []
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "released"
+    await repo.update_media_file(media_id, metadata_id=meta.id)
+    title = meta.title
+
+    again = await _handler(repo, resource_store, OtherFilmCrawler(), None).handle(
+        ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, use_cache=set())
+    )
+
+    assert again.result is not None
+    assert again.result.held_sources == []
+    assert again.result.witness is None  # 放行过的站当支持方, 没有对立站, 旧 NFO 的证据不再起作用
+    after = await repo.get_metadata_by_number("ABC-123")
+    assert after is not None and after.title == title
+    assert after.raw["javdb"]["_identity"]["state"] == "released"
+    assert after.raw["javdb"]["_identity"]["fp"]  # 重新取到后记录仍在 (再刮一次也不会变回 held)
+    assert (await repo.get_identity_review_by_media(media_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_same_film_answer_does_not_release_held(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """把握 0.6 虽过了字段裁决的门槛, 但不够解除 held (门槛是 max(min_confidence, 0.8))."""
+    adjudicator = IdentityFake(SameFilm.YES, confidence=0.6)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.result is not None
+    assert [e.site for e in result.result.held_sources] == ["javdb"]
 
 
 class PlotCrawler:

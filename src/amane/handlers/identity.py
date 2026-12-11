@@ -49,7 +49,10 @@ async def record_identity(
 SOURCE_REASON_PREFIX = "网上来源之间认成了不同的片"
 FALLBACK_REASON_PREFIX = "只有兜底放行的"
 """兜底放行取得的结果记成待审时理由的开头 (站级部分的一行, 与 ``SOURCE_REASON_PREFIX`` 一样不属于旧 NFO 部分)."""
-_SITE_REASON_PREFIXES = (SOURCE_REASON_PREFIX, FALLBACK_REASON_PREFIX)
+WITNESS_CONFLICT_PREFIX = "用户文件与一部分网上来源不是同一部"
+WITNESS_OVERRIDE_PREFIX = "用户文件的证据推翻了网上来源的多数"
+"""用户文件证据 (旧 NFO / 锁定值 / 文件时长) 参与站级核对留下的待审理由的开头 (站级部分的一行)."""
+_SITE_REASON_PREFIXES = (SOURCE_REASON_PREFIX, FALLBACK_REASON_PREFIX, WITNESS_CONFLICT_PREFIX, WITNESS_OVERRIDE_PREFIX)
 
 
 def _fallback_reason(sites: Collection[str]) -> str:
@@ -103,6 +106,45 @@ def source_identity_finding(
     )
 
 
+def witness_identity_finding(
+    witness: Mapping[str, Any] | None,
+    held: Sequence[Mapping[str, Any]],
+    excluded: Sequence[Mapping[str, Any]],
+    file_duration: float | None,
+) -> IdentityFinding | None:
+    """用户文件的证据 (``AggregateResult.witness``) 留下的待审: 定不下 (``held``) => ``witness_conflict``, 对立站不供值;
+    证据胜出但没有文件时长印证 (``vote``) => ``witness_override``. 其余情形 (用户定的 / 文件印证 / 失信 / 无对立站) 不进待审.
+
+    两种待审都挡住整理 (身份待审未处理就不可整理). 差异行带 ``site``: ``nfo`` 是用户文件 (旧 NFO / 锁定值) 的取值, ``online`` 是对立站的取值.
+    """
+    if not witness:
+        return None
+    decision = witness.get("decision")
+    if decision == "held":
+        rows = held
+        reason_code, prefix = DifferenceReason.WITNESS_CONFLICT, WITNESS_CONFLICT_PREFIX
+        tail = "定不下哪边对: 对立站没有排除, 但它们的值不进任何字段 (没有站可取的字段改用旧 NFO 的值或保留原值)"
+    elif decision == "vote":
+        rows = [item for item in excluded if item.get("basis") == "file_witness"]
+        reason_code, prefix = DifferenceReason.WITNESS_OVERRIDE, WITNESS_OVERRIDE_PREFIX
+        tail = "已排除对立站, 但没有文件时长印证, 请确认"
+    else:
+        return None
+    sites = [str(item["site"]) for item in rows]
+    if not sites:
+        return None
+    differences = [dict(row) for item in rows for row in item.get("differences", [])]
+    note = str(witness.get("note") or "")
+    return IdentityFinding(
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason=f"{prefix} ({'、'.join(sites)}), {tail}" + (f"; {note}" if note else ""),
+        file_duration=file_duration,
+        difference_reasons=[str(reason_code)],
+        differences=differences,
+    )
+
+
 def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFinding | None:
     """旧 NFO 的结论与站级核对的结论合并: 任一有就保留, 都没有才是 None. 先给出的结论决定判定与把握."""
     present = [f for f in findings if f is not None]
@@ -123,6 +165,10 @@ def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFindin
 
 
 _SOURCE_CONFLICT = str(DifferenceReason.SOURCE_CONFLICT)
+_SITE_LEVEL_REASONS = frozenset(
+    {_SOURCE_CONFLICT, str(DifferenceReason.WITNESS_CONFLICT), str(DifferenceReason.WITNESS_OVERRIDE)}
+)
+"""站级部分的待审原因 (相对于旧 NFO 导入留下的原因)."""
 
 
 def _site_rows(review: IdentityReview) -> list[dict[str, Any]]:
@@ -131,7 +177,7 @@ def _site_rows(review: IdentityReview) -> list[dict[str, Any]]:
 
 def nfo_part_of(review: IdentityReview) -> IdentityFinding | None:
     """待审里旧 NFO 的那部分 (去掉站级的原因与带 site 的差异行), 判定与把握保留旧值; 没有旧 NFO 的原因时 None."""
-    reasons = [r for r in review.difference_reasons if r != _SOURCE_CONFLICT]
+    reasons = [r for r in review.difference_reasons if r not in _SITE_LEVEL_REASONS]
     if not reasons:
         return None
     # 合并待审的理由是按行分开存的: 站级那一行不属于旧 NFO 部分.
@@ -153,16 +199,21 @@ def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = No
     rows = [row for row in _site_rows(review) if only_sites is None or row["site"] in only_sites]
     if not rows:
         return None
+    reasons = [r for r in review.difference_reasons if r in _SITE_LEVEL_REASONS] or [_SOURCE_CONFLICT]
+    if all(row.get("field") == FALLBACK_DIMENSION for row in rows):
+        reason = _fallback_reason(sorted({row["site"] for row in rows}))
+    elif str(DifferenceReason.WITNESS_CONFLICT) in reasons:
+        reason = f"{WITNESS_CONFLICT_PREFIX} ({'、'.join(sorted({row['site'] for row in rows}))}), 还没有重新核对"
+    elif str(DifferenceReason.WITNESS_OVERRIDE) in reasons:
+        reason = f"{WITNESS_OVERRIDE_PREFIX} ({'、'.join(sorted({row['site'] for row in rows}))}), 还没有重新核对"
+    else:
+        reason = f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对"
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,
-        reason=(
-            _fallback_reason(sorted({row["site"] for row in rows}))
-            if all(row.get("field") == FALLBACK_DIMENSION for row in rows)
-            else f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对"
-        ),
+        reason=reason,
         file_duration=review.file_duration,
-        difference_reasons=[_SOURCE_CONFLICT],
+        difference_reasons=reasons,
         differences=rows,
     )
 

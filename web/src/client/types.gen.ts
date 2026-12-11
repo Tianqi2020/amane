@@ -2632,6 +2632,10 @@ export type ExcludedSource = {
      * Reason
      */
     reason?: string | null;
+    /**
+     * Basis
+     */
+    basis?: string | null;
 };
 
 /**
@@ -4118,7 +4122,7 @@ export type HotSettings = {
 /**
  * IdentityAction
  */
-export type IdentityAction = 'same';
+export type IdentityAction = 'same' | 'nfo' | 'online' | 'undo';
 
 /**
  * IdentityDifference
@@ -4144,7 +4148,7 @@ export type IdentityDifference = {
 /**
  * IdentityResolution
  */
-export type IdentityResolution = 'confirmed' | 'recheck_passed';
+export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
 
 /**
  * IdentityResolveRequest
@@ -9413,6 +9417,11 @@ export type ScrapeResult = {
      */
     disputed_sources?: Array<ExcludedSource>;
     /**
+     * Held Sources
+     */
+    held_sources?: Array<ExcludedSource>;
+    witness?: WitnessOutcome | null;
+    /**
      * Field Disagreements
      */
     field_disagreements?: Array<FieldDisagreement>;
@@ -12880,6 +12889,40 @@ export type WatermarkCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom
  * 整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.
  */
 export type WatermarkKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | 'definition';
+
+/**
+ * WitnessOutcome
+ *
+ * 用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``).
+ */
+export type WitnessOutcome = {
+    /**
+     * Decision
+     */
+    decision: 'none' | 'discredited' | 'user' | 'file' | 'vote' | 'held';
+    /**
+     * Strength
+     */
+    strength: 'user' | 'file' | 'nfo';
+    /**
+     * Supporting
+     */
+    supporting?: Array<string>;
+    /**
+     * Opposing
+     */
+    opposing?: Array<string>;
+    /**
+     * Note
+     */
+    note?: string;
+    /**
+     * Filled
+     */
+    filled?: {
+        [key: string]: string;
+    };
+};
 
 /**
  * WorkerConfig
