@@ -37,11 +37,27 @@ def narrowed_note(kept: Iterable[str], dropped: Iterable[str]) -> str:
 
 
 @dataclass
+class JudgeMemo:
+    """一次旧 NFO 比对里大模型给过的答复, 供同一次刮削里的第二次比对复用 (不再问身份, 字段裁决能复用的不再问)."""
+
+    identity: IdentityRuling | None = None
+    """「是不是这部片」的答复; 没问 (差别不大) 或没有能回答的裁决器时 None."""
+    finding: IdentityFinding | None = None
+    """那次比对得出的身份结论 (``ImportOutcome.identity``)."""
+    rulings: dict[MetadataField, tuple[FieldValue | None, FieldValue | None, Ruling]] = field(default_factory=dict)
+    """字段 → (旧 NFO 值, 网上值, 大模型的裁决): 两边的值都没变才复用."""
+
+
+@dataclass
 class ImportOutcome:
     reviews: list[NfoFieldReview] = field(default_factory=list)
     locked: set[MetadataField] = field(default_factory=set)
     identity: IdentityFinding | None = None
     """差别很大且没能确认是同一部片时有值; 其余为 None."""
+    identity_confirmed: bool = False
+    """差别很大、大模型明确答了「是同一部」且把握够 (不是因为差别不大没问). 解除 held 只认这一种."""
+    memo: JudgeMemo | None = None
+    """这次比对里大模型的答复 (见 ``JudgeMemo``)."""
 
     @property
     def pending(self) -> int:
