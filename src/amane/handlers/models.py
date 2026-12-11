@@ -160,7 +160,7 @@ class ExcludedSource(BaseModel):
 class WitnessOutcome(BaseModel):
     """用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."""
 
-    decision: Literal["none", "discredited", "user", "file", "vote", "held"]
+    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held"]
     """``user`` 用户本人定的 / ``file`` 文件时长印证 / ``vote`` 旧 NFO 加多个独立站点组 (无文件印证, 留待审) /
     ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则."""
     strength: Literal["user", "file", "nfo"]
@@ -301,6 +301,11 @@ class ScrapeResult(BaseModel):
     """站级身份核对排除的站; 没有时不出现在载荷里."""
     disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """站级身份核对存疑的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 没有排除, 只记了身份待审; 没有时不出现在载荷里."""
+    demoted_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """同作品、不同商品的站 (片长与文件差很远、其余维度对得上或比不出): 没有排除, 商品字段 (片长 / 日期 / 图片 / 预告 / 评分 / 外部 ID /
+    链接 / 厂牌) 不取它, 除非别的站都没有值; 没有时不出现在载荷里."""
+    duration_relations: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """每个站的片长与文件时长的关系 (match / near / far / none); 文件时长未知时不出现在载荷里."""
     held_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """用户文件的证据定不下时与它判为不同片的站: 快照留着但不给任何字段供值, 记了身份待审 (``witness_conflict``); 没有时不出现在载荷里."""
     witness: WitnessOutcome | None = Field(default=None, exclude_if=lambda v: v is None)
