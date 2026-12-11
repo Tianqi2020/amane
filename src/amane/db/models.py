@@ -1324,7 +1324,11 @@ class IdentityReviewKind(StrEnum):
 
 class IdentityResolution(StrEnum):
     CONFIRMED = "confirmed"
-    """人工确认是同一部片."""
+    """人工放行整理 (「只放行整理」): 不改变身份判定, 只让这个文件不再被这条待审拦着."""
+    NFO = "nfo"
+    """人工确认视频就是旧 NFO 那部 (用户本人的判断): 下次刮削按用户强度排除与旧 NFO 对立的站."""
+    ONLINE = "online"
+    """人工确认视频就是网上那部: 扣着 / 被排除的站放行当支持方 (按站记指纹), 旧 NFO 在这几站上不作判据."""
     RECHECKED = "recheck_passed"
     """重新刮削后判定是同一部 (或已无明显差别)."""
 
