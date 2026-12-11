@@ -10,7 +10,7 @@ from amane.aggregate.identity import (
     judge_sites,
     witness_view,
 )
-from amane.crawlers.models import MediaMetadata
+from amane.crawlers.models import FilmActor, MediaMetadata
 from tests.aggregate.moon_data import NUMBER, file_duration, lunatics, yonaka
 from tests.aggregate.test_identity import fns004, midv023
 
@@ -260,15 +260,28 @@ class TestManualSubView:
     """手改锁只让手改的字段 (``user_view``) 有强度 USER; 旧 NFO 其余字段 (``view``) 仍是强度 NFO."""
 
     @staticmethod
-    def _witness(nfo: MediaMetadata, manual: MediaMetadata) -> FileWitness:
-        return FileWitness(view=witness_view(nfo), user_view=witness_view(manual), nfo=nfo, user_note="手改")
+    def _witness(
+        nfo: MediaMetadata,
+        manual: MediaMetadata,
+        *,
+        original: MediaMetadata | None = None,
+        minutes: float | None = None,
+    ) -> FileWitness:
+        return FileWitness(
+            view=witness_view(nfo),
+            user_view=witness_view(manual),
+            original_view=witness_view(original) if original is not None else None,
+            file_duration=file_duration(minutes) if minutes else None,
+            nfo=nfo,
+            user_note="手改",
+        )
 
     def test_manual_title_matching_the_sites_discredits_the_old_nfo(self) -> None:
         """旧 NFO 是 YONAKA, 用户只把标题改成了 LUNATICS 的: 不能拿旧 NFO 的演员 / 片长去排除 LUNATICS 的站."""
         nfo = yonaka(title=lunatics().title)  # 叠上手改的标题
         manual = MediaMetadata(number=NUMBER, title=lunatics().title)
         judgement = judge_sites(
-            _views({"dmm": lunatics(), "r18dev:jp": lunatics()}), witness=self._witness(nfo, manual)
+            _views({"dmm": lunatics(), "r18dev:jp": lunatics()}), witness=self._witness(nfo, manual, original=yonaka())
         )
         assert judgement.excluded == {} and judgement.held == {}
         assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.DISCREDITED
@@ -305,3 +318,41 @@ def test_candidate_counts_site_groups_not_sites() -> None:
     main = [by_site[s] for s in ("dmm", "r18dev", "mgstage", "javlibrary")]
     assert _candidate(by_site["javbus"], main) is None
     assert _candidate(by_site["javbus"], main[:3]) is not None  # 1 组对 2 组: 正好一半, 照旧排除
+
+
+class TestManualEditsDoNotOverrideFileEvidence:
+    """只手改了不改变判断的字段时, 文件时长的印证 (FILE) 优先, dmm / r18dev 仍被排除."""
+
+    @staticmethod
+    def _run(nfo: MediaMetadata, manual: MediaMetadata, original: MediaMetadata):
+        witness = FileWitness(
+            view=witness_view(nfo),
+            user_view=witness_view(manual),
+            original_view=witness_view(original),
+            file_duration=file_duration(147),
+            nfo=nfo,
+            user_note="手改",
+        )
+        return judge_sites(_views(MOON003), witness=witness)
+
+    def _assert_file(self, judgement) -> None:
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.FILE
+
+    def test_only_actors_edited_with_the_same_value(self) -> None:
+        """演员只是手改锁了一下 (值不变); 总集编里也有这个人时也不能让 FILE 作废."""
+        original = yonaka(actors=["松本いちか", "枢木あおい"])
+        manual = MediaMetadata(number=NUMBER, actors=[FilmActor(name=n) for n in ("松本いちか", "枢木あおい")])
+        self._assert_file(self._run(original, manual, original))
+
+    def test_only_release_edited_within_sixty_days(self) -> None:
+        original = yonaka(release="2023-06-01")
+        manual = MediaMetadata(number=NUMBER, release="2023-07-14")  # 与总集编相差 43 天, 在容差内
+        nfo = original.model_copy(update={"release": "2023-07-14"})
+        self._assert_file(self._run(nfo, manual, original))
+
+    def test_only_runtime_edited_to_a_nearby_value(self) -> None:
+        original = yonaka(runtime=147)
+        manual = MediaMetadata(number=NUMBER, runtime=150)
+        nfo = original.model_copy(update={"runtime": 150})
+        self._assert_file(self._run(nfo, manual, original))

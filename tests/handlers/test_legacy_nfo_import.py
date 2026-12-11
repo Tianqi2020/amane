@@ -725,14 +725,14 @@ async def test_held_with_legacy_nfo_import_and_llm_same_film_releases_the_held_s
     assert result.result.legacy_nfo is not None and result.result.legacy_nfo.identity_held is False
     assert len(adjudicator.questions) == 1  # 解除 held 的那次判定就是旧 NFO 导入本身, 不重复问
     meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and "_identity" not in meta.raw["javdb"]
+    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "released"
     assert await repo.get_identity_review_by_media(media_id) is None
 
 
 def _force_assessment(monkeypatch: pytest.MonkeyPatch, *, large: bool) -> list[bool]:
     """把「差别大不大」钉死 (``large``), 返回每次比对原本的结论 (看第二次比对是不是也差别很大)."""
     import amane.handlers.scrape as scrape_module
-    from amane.aggregate.reconcile import DifferenceAssessment, DifferenceReason
+    from amane.aggregate.reconcile import DifferenceAssessment
 
     original = scrape_module.assess_difference
     seen: list[bool] = []
@@ -843,8 +843,39 @@ async def test_held_then_narrowed_by_the_second_import_clears_held_and_witness(
     assert meta is not None and meta.runtime == 100
     assert meta.raw["dmm"]["_identity"]["state"] == "excluded"
     assert meta.raw["mgstage"]["_identity"]["state"] == "excluded"
-    review = await repo.get_identity_review_by_media(media_id)
-    assert review is None or str(DifferenceReason.NARROWED) in review.difference_reasons
+    # 窄化后只剩与旧 NFO 吻合的站, 差别不再大: 没有身份待审.
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reuse_identity", "expect_same_film"), [(True, SameFilm.NO), (False, SameFilm.YES)])
+async def test_memo_identity_answer_is_reused_unless_narrowing_changed_the_sites(
+    repo: Repository, resource_store: ResourceStore, reuse_identity: bool, expect_same_film: SameFilm
+) -> None:
+    """探针: 带试判答复 (身份「不是」) 的第二次比对, 默认沿用它; 窄化后 (``reuse_identity=False``) 差别仍然大就重新问, 这次答「是」."""
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.handlers.legacy_nfo import JudgeMemo
+
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    nfo = MediaMetadata.model_validate({"number": "ABC-123", "title": "NFO 标题", "actors": ["演员甲"], "runtime": 100})
+    online = MediaMetadata.model_validate({"number": "ABC-123", "title": "別題", "actors": ["别人"], "runtime": 130})
+    metadata = AggregatedMetadata(number="ABC-123", title="別題", actors=[FilmActor(name="别人")], runtime=130)
+    memo = JudgeMemo(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="试判"), finding=None)
+
+    _, _, outcome = await handler._judge_against_nfo(
+        "ABC-123", nfo, metadata, {"dmm": online.model_dump()}, 100 * 60, 0.8, memo=memo, reuse_identity=reuse_identity
+    )
+
+    assert len(adjudicator.questions) == (0 if reuse_identity else 1)
+    assert outcome.memo is not None and outcome.memo.identity is not None
+    assert outcome.memo.identity.same_film is expect_same_film
 
 
 @pytest.mark.asyncio
@@ -1173,3 +1204,46 @@ async def test_rescrape_reuses_kept_ruling_and_readjudicate_asks_again(
         conn.close()
     assert [(r[1], r[2]) for r in rows] == [(media_id, meta.id), (media_id, meta.id)]
     assert rows[0][3] == rows[1][0] and rows[1][3] is None
+
+
+@pytest.mark.asyncio
+async def test_released_held_sites_stay_released_on_the_next_rescrape_by_number(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """大模型确认同一部而解除 held 后留下记录: 之后按条目重刮 (不带文件载荷) 不再 held、不再出待审, 库里的值也不被清."""
+    adjudicator = IdentityFake(SameFilm.YES)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+    first = await handler.handle(_payload(media_id))
+    assert first.result is not None and first.result.held_sources == []
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "released"
+    await repo.update_media_file(media_id, metadata_id=meta.id)
+    title = meta.title
+
+    again = await _handler(repo, resource_store, OtherFilmCrawler(), None).handle(
+        ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, use_cache=set())
+    )
+
+    assert again.result is not None
+    assert again.result.held_sources == []
+    assert again.result.witness is not None and again.result.witness.decision == "discredited"
+    after = await repo.get_metadata_by_number("ABC-123")
+    assert after is not None and after.title == title
+    assert after.raw["javdb"]["_identity"]["state"] == "released"  # 重新取到后记录仍在 (再刮一次也不会变回 held)
+    assert (await repo.get_identity_review_by_media(media_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_same_film_answer_does_not_release_held(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """把握 0.6 虽过了字段裁决的门槛, 但不够解除 held (门槛是 max(min_confidence, 0.8))."""
+    adjudicator = IdentityFake(SameFilm.YES, confidence=0.6)
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path, duration=None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.result is not None
+    assert [e.site for e in result.result.held_sources] == ["javdb"]
