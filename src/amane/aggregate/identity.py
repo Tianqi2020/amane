@@ -3,7 +3,10 @@
 聚合把类型路由里的站全部查一遍, 某站把同番号的另一部片认成了这部时, 它的值会混进来.
 本模块纯函数 (不读配置与数据库): 每对站比日期 / 时长 / 演员 / 标题四个维度, 按「同一片」边并查集分群,
 站数最多的群为主群 (并列取含路由最靠前站的群), 与主群多数成员判为「不同片」的站被排除.
-旧 NFO (``local_nfo``) 不参与: 它与网上的核对由旧 NFO 导入流程负责.
+旧 NFO (``local_nfo``) 不参与站与站之间的比对: 它与网上的核对由旧 NFO 导入流程负责.
+
+独立来源按站点组 (``actor_merge.site_group``) 计: dmm 与 r18dev 数据同源算一组, 权威站之间互相「确认」必须来自不同的组;
+只有一组权威站时它们合起来是单锚, 适用「单锚 + 聚合站扎堆」的保险.
 """
 
 import dataclasses
@@ -17,6 +20,7 @@ from typing import Any
 
 from ..crawlers.models import MediaMetadata
 from ..enums import ActorGender, SiteName
+from .actor_merge import site_group
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -445,13 +449,22 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
                 disputed[v.site] = _build(v, auth[:i], pairs, different, needs_review=True)
         if disputed:
             return Judgement(main=(), excluded={}, disputed=disputed, settled=False)
-        # 权威站之间能互相印证 (至少与另一个权威站同一片) 的才算「已确认」; 只有一个权威站时它自己就是锚.
-        # 权威站之间比不出结论时, 谁也不能当锚: 聚合站只与已确认的权威站同一片才并入主群, 也只有与已确认的锚
-        # 判为不同片才会被排除, 否则宁可一个都不排.
+        # 权威站之间能互相印证 (与另一个**不同站点组**的权威站同一片: dmm 与 r18dev 是同一份数据, 不算互证) 的才算「已确认」;
+        # 只有一组权威站时它们合起来就是锚. 权威站之间比不出结论时, 谁也不能当锚: 聚合站只与已确认的权威站同一片才并入主群,
+        # 也只有与已确认的锚判为不同片才会被排除, 否则宁可一个都不排.
+        single_anchor = len({site_group(a.site) for a in auth}) == 1
         confirmed = (
             list(auth)
-            if len(auth) == 1
-            else [a for a in auth if any(compare_views(a, b).relation is Relation.SAME for b in auth if b is not a)]
+            if single_anchor
+            else [
+                a
+                for a in auth
+                if any(
+                    compare_views(a, b).relation is Relation.SAME
+                    for b in auth
+                    if b is not a and site_group(b.site) != site_group(a.site)
+                )
+            ]
         )
         if not confirmed:
             return Judgement(main=tuple(a.site for a in auth), excluded={}, settled=False)
@@ -475,8 +488,8 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
                 excluded[v.site] = cand
         disputed = {}
         deferred: dict[str, SiteExclusion] = {}
-        if len(auth) == 1:
-            # 只有一个权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
+        if single_anchor:
+            # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
             for site in _same_film_clusters(excluded, by_site):
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
@@ -547,7 +560,11 @@ def judge_new_sites(
             cands[v.site] = cand
     excluded: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
-    clustered = _same_film_clusters(cands, {v.site: v for v in new_views}) if len(anchors) == 1 else set()
+    clustered = (
+        _same_film_clusters(cands, {v.site: v for v in new_views})
+        if len({site_group(a) for a in anchors}) == 1
+        else set()
+    )
     for site, cand in cands.items():
         if site in AUTHORITATIVE_SITES or site in clustered:
             disputed[site] = _as_dispute(cand)
@@ -559,12 +576,12 @@ def judge_new_sites(
 
 
 def _same_film_clusters(cands: Mapping[str, SiteExclusion], views: Mapping[str, SiteView]) -> set[str]:
-    """待排除的站里, 与另一个待排除的站判为「同一片」的那些."""
+    """待排除的站里, 与另一个**不同站点组**的待排除站判为「同一片」的那些 (同组的站数据同源, 不算扎堆)."""
     out: set[str] = set()
     sites = list(cands)
     for i, a in enumerate(sites):
         for b in sites[i + 1 :]:
-            if compare_views(views[a], views[b]).relation is Relation.SAME:
+            if site_group(a) != site_group(b) and compare_views(views[a], views[b]).relation is Relation.SAME:
                 out.update((a, b))
     return out
 
