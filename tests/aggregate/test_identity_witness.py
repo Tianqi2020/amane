@@ -205,3 +205,52 @@ class TestCounterExamples:
         assert judgement.witness is not None
         # 有文件时长印证的不留待审; 没有时是旧 NFO 加两个独立站点组的多数, 留一条待审.
         assert judgement.witness.needs_review is (minutes is None)
+
+
+class TestSingleAnchorFallback:
+    def test_two_authority_groups_that_cannot_confirm_each_other_fall_back_to_the_lead_group(self) -> None:
+        """dmm + r18dev (一组) 与 mgstage (另一组) 只有片长一维可比, 互相证实不了: 不能整批不定, 用路由最前的 dmm 组作锚."""
+        views = _views(
+            {
+                "dmm": yonaka(),
+                "r18dev:jp": yonaka(),
+                "mgstage": MediaMetadata(number=NUMBER, runtime=147),
+                "javbus": yonaka(),
+            }
+        )
+        judgement = judge_sites(views)
+        assert judgement.settled
+        assert {"dmm", "r18dev", "mgstage"} <= set(judgement.main)
+        assert judgement.excluded == {} and judgement.disputed == {}
+
+    def test_fallback_keeps_the_clustering_insurance(self) -> None:
+        """退回单锚后, 将被排除的聚合站扎堆 (>= 2 个且彼此同一片) 时仍不排除, 只记存疑."""
+        views = _views(
+            {
+                "dmm": lunatics(),
+                "r18dev:jp": lunatics(),
+                "mgstage": MediaMetadata(number=NUMBER, runtime=2317),
+                "javlibrary": yonaka(),
+                "javbus": yonaka(),
+            }
+        )
+        judgement = judge_sites(views)
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javlibrary", "javbus"}
+
+
+def test_identity_marked_and_cooling_stale_snapshot_is_skipped() -> None:
+    from datetime import UTC, datetime
+
+    from amane.aggregate.stale import identity_mark, retry_decision
+
+    now = datetime.now(UTC).isoformat()
+    snap = {
+        "title": "x",
+        "_identity": identity_mark("excluded", now),
+        "_stale": {"reason": "timeout", "at": now, "tried_at": now},
+    }
+    assert retry_decision(snap) == "skip"
+    old = {**snap, "_stale": {"reason": "timeout", "at": now, "tried_at": "2020-01-01T00:00:00+00:00"}}
+    assert retry_decision(old) == "refetch"
+    assert retry_decision({"title": "x", "_identity": identity_mark("held", now)}) == "refetch"

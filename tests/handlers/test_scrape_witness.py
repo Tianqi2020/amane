@@ -289,3 +289,28 @@ async def test_without_any_witness_nothing_changes(
     assert result.result.witness is None and result.result.held_sources == []
     assert result.result.excluded_sources == []
     assert {e.site for e in result.result.disputed_sources} == {"javlibrary", "javbus", "javdb"}
+
+
+@pytest.mark.asyncio
+async def test_manual_correction_overrides_the_old_nfo_in_the_witness(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """旧 NFO 是 A (YONAKA), 用户手改并锁定成了 B (LUNATICS): 比对视图以手改值为准, 不能拿旧 NFO 的 A 去排除 B 的站."""
+    await _bound_file(repo, tmp_path, minutes=2317)  # 文件旁的旧 NFO 是 YONAKA (已过时), 文件时长是总集编的
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    await repo.update_metadata(
+        meta.id,
+        mode=WriteMode.MANUAL,
+        title=lunatics().title,
+        actors=[a if isinstance(a, str) else a.name for a in lunatics().actors],
+        runtime=lunatics().runtime,
+    )
+
+    result = await _handler(repo, resource_store, _all_sites()).handle(_by_number())
+
+    assert result.result is not None and result.result.witness is not None
+    assert result.result.witness.decision == "user"
+    assert {e.site for e in result.result.excluded_sources} == {"javlibrary", "javbus", "javdb"}
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None and after.title == lunatics().title and after.runtime == 2317

@@ -68,7 +68,8 @@ def _snapshot_match_sql(field: str) -> str:
 
     只在 SQL 里取这一个字段, 不把整份 raw 读进 Python. 演员元素是 ``{name: ...}`` 或字符串.
     """
-    live = "json_extract(je.value, '$._stale') IS NULL AND "  # 带 _stale 的旧快照不当证据 (aggregate/stale.py)
+    # 带 _stale 的旧快照、带 _identity 的快照 (被排除 / 身份未定, 可能是另一部片) 都不当证据 (aggregate/stale.py)
+    live = "json_extract(je.value, '$._stale') IS NULL AND json_extract(je.value, '$._identity') IS NULL AND "
     if field == "actors":
         return live + (
             "EXISTS (SELECT 1 FROM json_each(je.value, '$.actors') t WHERE "

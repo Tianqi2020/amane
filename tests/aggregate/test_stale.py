@@ -91,9 +91,13 @@ def test_identity_marked_snapshot_is_not_current_and_is_always_refetched() -> No
     marked = {"title": "另一部片", IDENTITY_MARK: identity_mark("excluded", "t", {"conflicts_with": ["dmm"]})}
     assert current_sources({"javbus": marked, "dmm": {"title": "ok"}}) == {"dmm": {"title": "ok"}}
     assert retry_decision(marked) == "refetch"
-    # 同时带 _stale 也一样: 另一部片的快照永不当缓存复用.
+    # 同时带 _stale: 另一部片的快照永不当缓存复用; 失败冷却期内不发请求也不复用 (skip), 冷却已过照常重新请求.
     assert (
         retry_decision({**marked, STALE_MARK: {"at": "t", "reason": "timeout", "tried_at": "2999-01-01T00:00:00"}})
+        == "skip"
+    )
+    assert (
+        retry_decision({**marked, STALE_MARK: {"at": "t", "reason": "timeout", "tried_at": "2000-01-01T00:00:00"}})
         == "refetch"
     )
     assert retry_decision({"title": "ok"}) == "reuse"

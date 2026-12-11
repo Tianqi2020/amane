@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..aggregate.actor_merge import independent_count
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
@@ -231,7 +232,7 @@ async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_d
     names = snapshot_actor_names(nfo).union(*(snapshot_actor_names(v) for v in online.values()))
     ids = await repo.actor_ids_by_name(names)
     consistent, others = split_sites_by_nfo(nfo, online, actor_ids=ids, file_duration=file_duration)
-    return len(consistent) >= CONSISTENT_MIN_SITES and bool(others)
+    return independent_count(consistent) >= CONSISTENT_MIN_SITES and bool(others)
 
 
 def _online_source(review: NfoFieldReview, raw: Mapping[str, Any], order: OrderRule | None = None) -> str | None:

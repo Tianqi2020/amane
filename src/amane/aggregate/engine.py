@@ -1599,6 +1599,8 @@ async def _fetch_one(
     retry_first = False
     if cached:
         decision = retry_decision(cached)
+        if decision == "skip":
+            return node, None
         if decision == "refetch":
             cached = None
         elif decision == "retry":

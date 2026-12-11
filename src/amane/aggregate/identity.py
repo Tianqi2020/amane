@@ -476,7 +476,11 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None) -> Ju
             ]
         )
         if not confirmed:
-            return Judgement(main=tuple(a.site for a in auth), excluded={}, settled=False)
+            # 组与组之间比不出结论 (没有互证、也没有判为不同片): 退回单锚模式, 用路由最前的那组作锚, 并保留扎堆保险.
+            # (dmm 与 r18dev 同组, 只有这两个权威站时没有「另一组」可互证, 不能因此整批不定.)
+            lead = site_group(auth[0].site)
+            confirmed = [a for a in auth if site_group(a.site) == lead]
+            single_anchor = True
         anchors = {a.site for a in confirmed}
         main_views = list(auth)
         main_views.extend(
@@ -599,8 +603,6 @@ class FileWitness:
     nfo: MediaMetadata | None = None
     """旧 NFO 的完整内容 (回退取值用, 判定本身只看 ``view``)."""
     nfo_values: Mapping[str, Any] = field(default_factory=dict)
-    llm_decides: bool = False
-    """这次刮削会随带的文件读旧 NFO 并自己做身份判定 (大模型回答「是不是这部片」, 没有大模型时记「未启用」待审): 只有旧 NFO、站点多数也定不下 (``HELD``) 时交给它, 不先把站点扣住."""
 
 
 def witness_view(meta: MediaMetadata) -> SiteView | None:
@@ -771,10 +773,8 @@ def judge_sites(
     plain = _judge_plain(views, first_site)
     plan = _plan_witness(views, witness, plain.excluded)
     report = plan.report
-    if report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED) or (
-        report.decision is WitnessDecision.HELD and witness.llm_decides
-    ):
-        plain.witness = report if report.decision is not WitnessDecision.HELD else None
+    if report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED):
+        plain.witness = report
         return plain
     opposing = {v.site for v in plan.opp}
     if report.overrides:
