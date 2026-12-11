@@ -53,11 +53,11 @@ def test_censored_names_map_to_genres(name: str, code: str) -> None:
                 ("n4", S.APPLIED, G.STORE),
             ],
         ),
-        # 两个收录站都给了才补; 只有一个的记成待审.
+        # 收录站给了就补; 只有一个的也补, 分级记 archive_single (可按来源撤回).
         (["巨乳"], {"javbus": ["輪姦"], "javdb": ["輪姦"]}, ["輪姦"], [("cu", S.APPLIED, G.ARCHIVE)]),
-        (["巨乳"], {"javlibrary": ["强奸"]}, [], [("bi", S.REVIEW, G.ARCHIVE_SINGLE)]),
+        (["巨乳"], {"javlibrary": ["强奸"]}, ["强奸"], [("bi", S.APPLIED, G.ARCHIVE_SINGLE)]),
         # 同一站的两个变体只算一票.
-        (["巨乳"], {"javbus": ["輪姦"], "javbus:zh_cn": ["輪姦"]}, [], [("cu", S.REVIEW, G.ARCHIVE_SINGLE)]),
+        (["巨乳"], {"javbus": ["輪姦"], "javbus:zh_cn": ["輪姦"]}, ["輪姦"], [("cu", S.APPLIED, G.ARCHIVE_SINGLE)]),
         # 同组 (レイプ / 強姦) 已有一个就不补另一个.
         (["强奸"], {"official": ["レイプ"]}, [], []),
         # 不在被删名单里的类别不补.

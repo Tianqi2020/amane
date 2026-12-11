@@ -57,6 +57,7 @@ from ..aggregate.unmask import (
     load_lexicon,
     swap_masked_sources,
     unmask_metadata,
+    unresolved_masks,
 )
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
@@ -498,7 +499,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             trial_imported: tuple[LegacyNfoSummary, ImportOutcome] | str | None = None
             if result.held_sources:
                 held_released, trial_imported = await self._try_release_held(
-                    payload.number, file.path, result, copy_seconds, start_hot.nfo_import.min_confidence, order, narrow
+                    payload.number,
+                    file.path,
+                    result,
+                    copy_seconds,
+                    start_hot.nfo_import.min_confidence,
+                    order,
+                    narrow,
+                    unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
                 )
             # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
             imported: tuple[LegacyNfoSummary, ImportOutcome] | str
@@ -514,6 +522,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     min_confidence=start_hot.nfo_import.min_confidence,
                     order=order,
                     narrow=narrow,
+                    unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
                     memo=trial_imported[1].memo if isinstance(trial_imported, tuple) else None,
                 )
                 if not isinstance(imported, str) and result.held_sources:
@@ -1250,19 +1259,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         order: OrderRule | None = None,
         memo: JudgeMemo | None = None,
         reuse_identity: bool = True,
+        unmask: UnmaskOptions | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
         ``order`` 指定的字段与发行日期在比对时由规则定值 (``Verdict.RULED``), 不进入 ``asked``; 剩下的冲突才交大模型.
         ``memo`` 是同一次刮削里前一次比对的答复: 两边值都没变的字段沿用它的裁决, 其余字段才问; 身份答复默认也沿用 (不再问),
         ``reuse_identity=False`` (窄化后站点集合变了, 比的是另一批站) 时差别大就重新问身份.
+        ``unmask`` 为 None (没开打码还原) 时不套「带打码的旧 NFO 简介」规则.
         """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
         comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
-        ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(site_raw))
+        ctx = RuleContext(
+            self._repo.actor_ids_by_name,
+            self._repo.get_actor_genders,
+            genders_from_raw(site_raw),
+            plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
+        )
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
@@ -1363,6 +1379,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         order: OrderRule | None = None,
         narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]] | None = None,
         memo: JudgeMemo | None = None,
+        unmask: UnmaskOptions | None = None,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
 
@@ -1397,6 +1414,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             primary_actors=result.primary_actors or None,
             order=order,
             memo=memo,
+            unmask=unmask,
         )
         if memo is not None:
             # 第一次比对的结论原样保留: 第二次比的是扣掉 held 站后的结果, 不能用它推翻 / 抹掉前一次的结论.
@@ -1490,6 +1508,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         order=order,
                         memo=memo,
                         reuse_identity=False,
+                        unmask=unmask,
                     )
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
@@ -1554,6 +1573,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         min_confidence: float,
         order: OrderRule | None,
         narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]],
+        unmask: UnmaskOptions | None = None,
     ) -> tuple[bool, tuple[LegacyNfoSummary, ImportOutcome] | str | None]:
         """用户文件证据定不下、对立站 held: 在不带证据的全站重聚合上做一遍旧 NFO 导入的身份判定 (试判, 不窄化).
 
@@ -1583,7 +1603,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         lead = trial.field_sources.get(str(MetadataField.TITLE)) or trial.field_sources.get(str(MetadataField.ACTORS))
         from_held = isinstance(lead, str) and site_group(base_site(lead)) in held_groups
         outcome = await self._import_legacy_nfo(
-            number, video_path, trial, file_duration, min_confidence=min_confidence, order=order
+            number, video_path, trial, file_duration, min_confidence=min_confidence, order=order, unmask=unmask
         )
         if isinstance(outcome, str):
             return False, outcome
