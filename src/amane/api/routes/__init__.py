@@ -42,6 +42,7 @@ from .task_groups import router as task_groups_router
 from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
+from .unmask_records import router as unmask_records_router
 from .webhooks import router as webhooks_router
 from .ws import router as ws_router
 
@@ -66,6 +67,7 @@ router.include_router(duplicate_reviews_router)
 router.include_router(facet_dedup_reviews_router)
 router.include_router(costars_router)
 router.include_router(identity_reviews_router)
+router.include_router(unmask_records_router)
 router.include_router(network_router)
 router.include_router(playback_router)
 router.include_router(plugins_router)
