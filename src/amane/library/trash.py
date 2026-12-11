@@ -26,6 +26,7 @@ from .recycle import (
     BATCH_META_NAMES,
     TrashBatchKind,
     TrashBatchManifest,
+    is_reparse,
     read_manifest,
     trash_location,
 )
@@ -196,7 +197,7 @@ def list_image_trash(library_root: Path, *, limit: int = IMAGE_TRASH_LIST_LIMIT)
     trash_dir = library_root / TRASH_DIRNAME
     found: list[tuple[str, TrashBatchManifest]] = []
     try:
-        children = [child for child in trash_dir.iterdir() if child.is_dir() and not child.is_symlink()]
+        children = [child for child in trash_dir.iterdir() if child.is_dir() and not is_reparse(child)]
     except OSError:
         children = []
     for child in children:
@@ -301,6 +302,8 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
         return result(RestoreOutcome.FAILED, "不能还原到回收目录内")
     if not os.path.lexists(source):
         return result(RestoreOutcome.MISSING)
+    if is_reparse(batch_dir):
+        return result(RestoreOutcome.FAILED, "批次目录是链接")
     if _read_manifest(batch_dir) is None:
         return result(RestoreOutcome.FAILED, "批次没有清单")
     if source.is_symlink() or not source.is_file():

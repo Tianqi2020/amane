@@ -25,7 +25,7 @@ from ..utils.path import existing_disk_path, path_is_under, resolved_path
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import RecycleBatch, in_store, read_manifest, remove_batch, store_refusal, tree_size
+from .recycle import RecycleBatch, in_store, is_reparse, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
@@ -175,8 +175,11 @@ def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
             _remove_file(target, files)
 
     def remover(target: Path) -> None:
+        # 链接只删链接本身 (顺着它进去删的是别处的内容).
+        if is_reparse(target):
+            fsops.rmtree_nofollow(target)
         # 回收目录根下带清单的批次: 与自动清理同一套 (改名、先删内容、最后删清单), 中途失败仍能看到并重试.
-        if target.parent == library_root / TRASH_DIRNAME and read_manifest(target) is not None:
+        elif target.parent == library_root / TRASH_DIRNAME and read_manifest(target) is not None:
             remove_batch(target, remove_any)
         else:
             remove_any(target)
