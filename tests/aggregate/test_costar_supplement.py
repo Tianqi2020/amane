@@ -468,3 +468,140 @@ class TestNotesAreNotAliases:
         assert not matcher.same("甲花子（さくらさん）", "丙花子（さくらさん）")
         assert not matcher.same("甲花子", "丙花子")
         assert not matcher.same("甲花子（さくらさん）", "さくらさん")  # 共用の別名は連ね先にならない
+
+
+class TestDuplicateWritingsAndFailures:
+    """同一份名单里同一个人的两种写法 (Q142 第四轮 H1): 不能让这个写法一个比较键都不剩, 也不能拖垮第三段."""
+
+    def test_two_writings_of_one_person_in_a_list_are_one_person(self) -> None:
+        from amane.aggregate.actor_merge import _LinkedMatcher
+
+        sources = [("javdb", _fa(A, B, "波多野結衣", "波多野结衣")), ("avbase", _fa(A, B, "波多野结衣"))]
+        assert find_extra_costars(_fa(A, B, "波多野結衣"), sources) == []
+        matcher = _LinkedMatcher({}, [["成瀬 心美", "成瀬心美", A], ["Nia", "Nia（伊東める）"], ["伊東める"]])
+        assert matcher.same("成瀬 心美", "成瀬心美")
+        assert matcher.same("Nia", "Nia（伊東める）") and matcher.same("Nia", "伊東める")
+        assert not matcher.same(A, "成瀬心美")
+
+    def test_a_name_always_keeps_its_own_keys(self) -> None:
+        # 「甲（乙）」与「乙」同列: 共用的「乙」不拿来连人, 但「乙」这个写法自己仍对得上别处的「乙」.
+        from amane.aggregate.actor_merge import _LinkedMatcher
+
+        matcher = _LinkedMatcher({}, [["甲花子（乙花子）", "乙花子"], ["乙花子"]])
+        assert matcher.same("乙花子", "乙花子") and not matcher.same("甲花子（乙花子）", "乙花子")
+        extra = find_extra_costars(_fa(A, "乙花子"), [("javdb", _fa(A, "乙花子", "乙花子 ")), ("avbase", _fa(A))])
+        assert extra == []
+
+    @pytest.mark.asyncio
+    async def test_a_list_with_two_writings_does_not_abort_the_third_phase(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B, "波多野結衣", "波多野结衣", C, D))),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+            SGW: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        result = await _run(crawlers)
+        assert _names(result) == [A, B, C]
+        assert _costars(result)[C] == ("adopted", None)
+        assert {r["site"] for r in result.rescue_report} == {AVB, SGW}
+
+    @pytest.mark.asyncio
+    async def test_a_failing_gap_check_only_turns_the_costar_check_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from amane.aggregate import engine
+
+        def boom(*_: object, **__: object) -> bool:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(engine, "_costar_gap", boom)
+        crawlers = {
+            DMM: MockCrawler(None),  # dmm 没结果: 第三段本来就会因别的原因触发
+            DB: MockCrawler(_film(actors=_f(A, B))),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+            SGW: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        result = await _run(crawlers)
+        assert result.rescue_report != []  # 第三段照常进行
+        assert result.costars == []  # 共演缺口当作没有
+
+
+class TestSiteGroupsAcrossActorAndFilmSources:
+    """同一网站的演员资料来源与影片来源、存档旧页与原站是一个站点组 (Q142 第四轮 H2)."""
+
+    def test_site_groups(self) -> None:
+        from amane.aggregate.actor_merge import site_group
+
+        assert site_group("sougouwiki") == site_group("sougouwiki_film")
+        assert site_group("minnano") == site_group("minnano_film")
+        assert site_group("wayback_dmm") == site_group("dmm") == site_group("r18dev:en")
+        assert site_group("wayback_official") == site_group("official")
+        assert site_group("avbase") == "avbase" and site_group("javdb:zh") == "javdb"
+
+    def test_an_archived_dmm_page_does_not_add_a_second_group(self) -> None:
+        sources = [("javlibrary", _fa(A, B)), ("r18dev", _fa(A, B, C)), ("wayback_dmm", _fa(A, B, C))]
+        found = find_extra_costars(_fa(A, B), sources)
+        assert [(e.actor.name, e.groups) for e in found] == [(C, ("dmm",))]
+
+    @pytest.mark.asyncio
+    async def test_the_actor_page_of_the_same_wiki_is_not_a_second_source(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),  # 名单只有 dmm 一组撑着: 触发共演核实
+            DB: MockCrawler(None),
+            SGW: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+
+        def by(site: str):
+            async def check(ids_by_name):
+                return {n: ("confirmed", frozenset({site})) for n in ids_by_name}
+
+            return check
+
+        same_wiki = await _run(crawlers, [SGW], check_costar_identity=by("sougouwiki"))
+        assert _names(same_wiki) == [A, B]
+        assert _costars(same_wiki) == {C: ("pending", "single_source")}
+        other_site = await _run(crawlers, [SGW], check_costar_identity=by("avbase"))
+        assert _names(other_site) == [A, B, C]
+        assert _costars(other_site) == {C: ("adopted", "identity_confirmed")}
+
+
+class TestApprovedNamesUseTheSamePersonRule:
+    """「是不是采纳过的那个人」按共演口径比 (Q142 第四轮 M3): 繁简写法、别处的括号别名都认."""
+
+    @pytest.mark.asyncio
+    async def test_approved_traditional_name_matches_a_simplified_listing(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B])),
+            AVB: MockCrawler(_film(actors=_f(A, B, "波多野结衣"))),
+        }
+        result = await _run(crawlers, approved_costars=["波多野結衣"])
+        assert _names(result) == [A, B, "波多野结衣"]
+        assert _costars(result) == {"波多野结衣": ("adopted", "approved")}
+
+    @pytest.mark.asyncio
+    async def test_approved_name_already_listed_under_a_bracket_alias_is_not_missing(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, "木下ひまり（花沢ひまり）")),
+            DB: MockCrawler(_film(actors=[A, "木下ひまり（花沢ひまり）"])),
+            "wayback_dmm": MockCrawler(_film(actors=_f(A, "木下ひまり"))),
+        }
+        result = await _run(crawlers, ["wayback_dmm"], approved_costars=["花沢ひまり"])
+        assert _names(result) == [A, "木下ひまり（花沢ひまり）"]
+        assert crawlers["wayback_dmm"].fetch_calls == []  # 采纳的人已在名单里: 不算缺人, 不触发第三段
+
+
+class TestTwoCharacterAliases:
+    """括号里两个字的艺名照常算别名, 单个字符与年龄、「仮名」之类不算 (Q142 第四轮 M1)."""
+
+    def test_is_alias_note(self) -> None:
+        from amane.aggregate.actor_merge import is_alias_note
+
+        assert not is_alias_note("葵司") and not is_alias_note("Nia")
+        assert is_alias_note("仮") and is_alias_note("A") and is_alias_note("20歳") and is_alias_note("仮名")
+
+    def test_two_character_alias_links(self) -> None:
+        from amane.aggregate.actor_merge import _LinkedMatcher
+
+        assert _LinkedMatcher({}, [["葵つかさ（葵司）"], ["葵司"]]).same("葵つかさ（葵司）", "葵司")
+        assert not _LinkedMatcher({}, [["ひな（Ａ）"], ["ゆい（Ａ）"]]).same("ひな（Ａ）", "ゆい（Ａ）")
+        sources = [("javlibrary", _fa("葵司", "miru")), ("avbase", _fa("葵司", "miru"))]
+        assert find_extra_costars(_fa("葵つかさ（葵司）", "miru"), sources) == []

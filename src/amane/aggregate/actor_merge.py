@@ -23,7 +23,18 @@ ACTOR_LARGE_EXTRA_COUNT = 3
 ACTOR_LARGE_EXTRA_RATIO = 2
 
 # 数据同源的站点: 这些站点合成一个站点组.
-_SITE_GROUPS = {"dmm": "dmm", "r18dev": "dmm"}
+# - dmm 与 r18dev 的数据都来自 DMM; 网页存档里的 DMM 旧页 / 官网旧页与 dmm / official 是同一份数据.
+# - 同一网站的演员资料来源与影片来源是一个站: 演员页作品列表 (身份核对的 ``confirmed_by``) 与该站的影片结果不能算两个独立来源
+#   (``sougouwiki_film`` 本身就是读 sougouwiki 的演员页, ``minnano_film`` 与 ``minnano`` 同是みんなのAV).
+#   avbase / javdb / theporndb 的演员来源与影片来源同名, 本来就在一组; wikipedia / gfriends 没有影片来源.
+_SITE_GROUPS = {
+    "dmm": "dmm",
+    "r18dev": "dmm",
+    "wayback_dmm": "dmm",
+    "wayback_official": "official",
+    "sougouwiki": "sougouwiki_film",
+    "minnano": "minnano_film",
+}
 
 
 @dataclass(frozen=True)
@@ -37,7 +48,8 @@ class ActorEntity:
 
 
 def site_group(key: str) -> str:
-    """来源键 (``site`` 或 ``site:lang``) 所在的站点组: dmm 与 r18dev 数据同源合成一组, 其余按站点名, 各语言节点同组."""
+    """来源键 (``site`` 或 ``site:lang``) 所在的站点组: 数据同源的站合成一组 (``_SITE_GROUPS``: dmm 与 r18dev、存档旧页与原站、
+    同一网站的演员资料来源与影片来源), 其余按站点名, 各语言节点同组."""
     base = key.split(":", 1)[0]
     return _SITE_GROUPS.get(base, base)
 
@@ -347,24 +359,58 @@ _NOTE_WORDS = frozenset(
     {"仮名", "仮", "素人", "別名義", "別名", "旧名", "旧芸名", "本名", "源氏名", "通称", "自称", "推定", "不明"}
 )
 _AGE_NOTE = re.compile(r"^[0-9０-９]+(歳|才|岁|代)?$")
-MIN_ALIAS_LENGTH = 3
-"""括号别名至少这么长才拿来连人: 太短的 (``X（20）`` 的年龄、``X（仮名）`` 的注记) 是注释, 不是另一个艺名."""
+MIN_ALIAS_LENGTH = 2
+"""括号别名至少这么长才拿来连人: 单个字符不是艺名; 两个字的艺名 (``葵つかさ（葵司）``) 照常算. 年龄与「仮名」之类另按词表与数字判断."""
 
 
-def _is_note(piece: str) -> bool:
-    """括号里的注记 (年龄、「仮名」「素人」「別名義」之类, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人."""
-    text = unicodedata.normalize("NFKC", piece).strip(" 	()（）[]【】")
+def is_alias_note(piece: str) -> bool:
+    """括号里的注记 (年龄、「仮名」「素人」「別名義」之类, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人.
+
+    共演核实 (``_LinkedMatcher``) 与共演记录按同一人去重 (``db/repos/costars.py``) 用同一个口径.
+    """
+    text = unicodedata.normalize("NFKC", piece).strip(" \t()（）[]【】")
     return len(text) < MIN_ALIAS_LENGTH or text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
+
+
+def costar_pieces(name: str) -> list[str]:
+    """共演比对用的名字片段: 原写法、规范名与括号别名 (注记不算, ``is_alias_note``)."""
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    return [piece for piece in (name, canonical, *(a for a in aliases if not is_alias_note(a))) if piece]
+
+
+def _own_keys(name: str) -> frozenset[str]:
+    """名字本身 (原写法与规范名, 不含括号别名与演员库实体) 的比较键: 繁简、标点、全半角与空格不计."""
+    canonical, _ = split_actor_aliases(normalize_actor_name(name))
+    return frozenset(
+        key for piece in (name, canonical) if piece for key in (match_key(piece), gender_key(piece)) if key
+    )
+
+
+def _dedupe_writings(names: Sequence[str]) -> dict[str, str]:
+    """一份名单里同一个人的几种写法 (名字本身的比较键相同: ``波多野結衣`` / ``波多野结衣``, ``成瀬 心美`` / ``成瀬心美``,
+    ``Nia`` / ``Nia（伊東める）``) 归到第一次出现的写法: 写法 -> 代表写法."""
+    rep: dict[str, str] = {}
+    seen: list[tuple[frozenset[str], str]] = []
+    for name in dict.fromkeys(names):
+        own = _own_keys(name)
+        first = next((head for keys, head in seen if keys & own), None)
+        if first is None:
+            seen.append((own, name))
+            first = name
+        rep[name] = first
+    return rep
 
 
 class _LinkedMatcher(_Matcher):
     """共演核实用的同一人比对: 在 ``_Matcher`` 之上补三件事, 用于「名单之外的人是不是其实已在名单里」.
 
     - 繁简异体、标点与全半角按 ``utils/name_key.match_key`` 折叠 (波多野结衣 / 波多野結衣);
-    - 任一来源里的括号别名都当作同一人的证据: ``X（Y）`` 出现过, 别处单写 ``Y`` 就是 ``X`` (传递); 括号里是注记 (``_is_note``) 的不算;
+    - 任一来源里的括号别名都当作同一人的证据: ``X（Y）`` 出现过, 别处单写 ``Y`` 就是 ``X`` (传递); 括号里是注记 (``is_alias_note``) 的不算;
     - 演员库实体 id 沿用 ``identity`` (展示名与别名命中的 id 已由查询合并).
 
-    同一份来源名单里的两个人任何情况下都不会被连成同一个人: 连接 (并查集) 若会让同一份名单里的两个不同写法落进一类就不连.
+    同一份来源名单里的两个人任何情况下都不会被连成同一个人: 两人共用的键 (共同的括号别名、同一演员库实体) 不用来连人,
+    连接 (并查集) 若会让同一份名单里的两个人落进一类也不连. 同一个人在一份名单里出现两种写法 (名字本身的比较键相同, 见
+    ``_dedupe_writings``) 算一个人, 不触发这两条. 名字本身的比较键 (``_own_keys``) 永远不被剔除, 每个写法至少能和自己对上.
     """
 
     def __init__(self, identity: Mapping[str, ActorEntity], lists: Sequence[Sequence[str]]) -> None:
@@ -373,15 +419,16 @@ class _LinkedMatcher(_Matcher):
         self._members: dict[str, set[tuple[int, str]]] = {}
         # 同一份名单里两个不同的人共用的键 (共同的括号别名、同一演员库实体) 不用来连人: 不然这两个人经它就成了一个.
         self._poison: set[str] = set()
-        for names in lists:
+        reps = [_dedupe_writings(names) for names in lists]
+        for rep in reps:
             owner: dict[str, str] = {}
-            for name in dict.fromkeys(names):
+            for name, head in rep.items():
                 for key in self._raw_keys(name):
-                    if owner.setdefault(key, name) != name:
+                    if owner.setdefault(key, head) != head:
                         self._poison.add(key)
-        for list_id, names in enumerate(lists):
-            for name in dict.fromkeys(names):
-                tag = (list_id, name)
+        for list_id, rep in enumerate(reps):
+            for name, head in rep.items():
+                tag = (list_id, head)
                 found = sorted(self._base_keys(name))
                 for key in found:
                     self._members.setdefault(self._root(key), set()).add(tag)
@@ -389,11 +436,10 @@ class _LinkedMatcher(_Matcher):
                     self._union(found[0], other)
 
     def pieces(self, name: str) -> list[str]:
-        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
-        return [piece for piece in (name, canonical, *(a for a in aliases if not _is_note(a))) if piece]
+        return costar_pieces(name)
 
     def _base_keys(self, name: str) -> frozenset[str]:
-        return frozenset(self._raw_keys(name) - self._poison)
+        return frozenset(self._raw_keys(name) - (self._poison - _own_keys(name)))
 
     def _raw_keys(self, name: str) -> frozenset[str]:
         pieces = self.pieces(name)
@@ -428,6 +474,14 @@ class _LinkedMatcher(_Matcher):
         if cached is None:
             cached = self._keys[name] = frozenset(self._root(key) for key in self._base_keys(name))
         return cached
+
+
+def costar_matcher(identity: Mapping[str, ActorEntity], lists: Sequence[Sequence[FilmActor]]) -> _Matcher:
+    """共演核实用的同一人比对 (``_LinkedMatcher``): ``lists`` 是这次用到的各份名单 (当前名单与各来源; 旧 NFO 由调用方剔除).
+
+    「这个人是不是用户采纳过的那个」「采纳过的人在不在名单里」与找多出的共演用同一套口径 (繁简、括号别名、演员库实体).
+    """
+    return _LinkedMatcher(identity, [[item.name for item in actors if item.name] for actors in lists])
 
 
 @dataclass(frozen=True)
@@ -478,7 +532,7 @@ def find_extra_costars(
         written: dict[str, str] = {}
         for key, actors in usable:
             if key in keys:
-                written[key] = next(a.name for a in actors if matcher.same(a.name, item.name))
+                written[key] = next((a.name for a in actors if matcher.same(a.name, item.name)), item.name)
         out.append(
             ExtraCostar(
                 actor=item.model_copy(),
