@@ -237,7 +237,8 @@ class R18Config(SettingsModel):
     """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
 
     read_password: str = Field(
-        default="r18dev_readonly", json_schema_extra={"x-secret": True, **_apply(ApplyTiming.NEXT_IMPORT)}
+        default="r18dev_readonly",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
     )
     """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
 
@@ -450,7 +451,7 @@ class SiteConfig(SettingsModel):
     browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
-    cookie: dict[str, SecretText] = {}
+    cookie: dict[str, SecretText] = Field(default_factory=dict, json_schema_extra={"x-secret-bound-to": "base_url"})
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
     """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
 
@@ -503,7 +504,8 @@ class SiteConfig(SettingsModel):
         return [_require_browser_engine(b, strict=False) for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
 
     api_token: str | None = Field(
-        default=None, json_schema_extra={"x-secret": True, "x-visible-keys": _SITES_WITH_API_TOKEN}
+        default=None,
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url", "x-visible-keys": _SITES_WITH_API_TOKEN},
     )
     official_routes: dict[str, Manufacturer] = Field(
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
@@ -1134,7 +1136,7 @@ class DiscardConfig(SettingsModel):
     previous_passwords: list[SecretText] = Field(
         default_factory=list,
         description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
-        json_schema_extra={"x-hidden": True},
+        json_schema_extra={"x-hidden": True, "x-server-managed": True},
     )
     recovery_percent: int = Field(
         default=3, ge=0, le=10, description="rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭"
@@ -1259,8 +1261,8 @@ class LocalServiceConfig(SettingsModel):
     """关闭时设置页不显示启停卡片, 启停接口一律拒绝."""
     command: str = ""
     """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
-    args: list[str] = Field(default_factory=lambda: ["serve"])
-    env: dict[str, str] = Field(default_factory=dict, json_schema_extra={"x-secret": "by-key"})
+    args: list[str] = Field(default_factory=lambda: ["serve"], json_schema_extra={"x-secret": "args"})
+    env: dict[str, str] = Field(default_factory=dict, json_schema_extra={"x-secret": "env"})
     """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
 
     Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的变量都写在这里.
@@ -1339,7 +1341,7 @@ class LLMConfig(SettingsModel):
     可用 ``{target_lang}`` 引用目标语言名. 未列出的字段使用内置说明.
     """
 
-    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True})
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     """为空时即使 enabled 也不翻译."""
 
     api_type: ApiType = ApiType.CHAT
@@ -1394,7 +1396,7 @@ class AgentConfig(SettingsModel):
     """与 llm 翻译 section 分离: 凭据/模型/限速各自独立."""
 
     api_type: ApiType = ApiType.RESPONSE
-    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True})
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     """可指向自建/第三方代理; anthropic 须填 Anthropic 端点."""
 
@@ -1630,7 +1632,7 @@ class NfoImportConfig(SettingsModel):
     provider: NfoLlmProvider = Field(
         default=NfoLlmProvider.API, description="裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code"
     )
-    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True})
+    api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     api_type: ApiType = ApiType.ANTHROPIC
     base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
     model: str = "claude-opus-5-5"
@@ -1771,7 +1773,11 @@ class MediaServerConfig(SettingsModel):
     url: str | None = Field(
         default=None, description="服务器地址, 含协议、端口与可选子路径", json_schema_extra={"x-secret": "url"}
     )
-    api_key: str | None = Field(default=None, description="管理员 API Key", json_schema_extra={"x-secret": True})
+    api_key: str | None = Field(
+        default=None,
+        description="管理员 API Key",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
+    )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
 
     @field_validator("url")

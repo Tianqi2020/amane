@@ -2005,6 +2005,7 @@
   "secretField": {
     "set": "已设置 (留空不修改)",
     "unset": "未设置",
+    "rebind": "已改地址: 请重新输入密钥, 否则保存会被拒绝",
     "clear": "清除"
   },
   "siteCookie": {

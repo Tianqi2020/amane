@@ -1,4 +1,4 @@
-import { Button, Group, Input, Textarea } from "@mantine/core";
+import { Button, Group, Input, Stack, Text, Textarea } from "@mantine/core";
 import type { AnyFieldApi } from "@tanstack/react-form";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,11 +21,26 @@ import { fieldError } from "./field-error";
  * has no effect and overflowing content only shows a scrollbar.
  */
 export function TextField(props: FieldProps<TextJSONSchema>) {
-  return props.schema["x-secret"] === true ? (
-    <SecretTextField {...props} />
-  ) : (
-    <PlainTextField {...props} />
+  // 值是占位 = 服务端遮蔽了的密钥 (含字典里按键名遮蔽的值): 一旦见过就一直用密钥控件, 免得用户在占位后面接着输入.
+  const seen = useRef(false);
+  return (
+    <props.form.Field name={props.name}>
+      {(field: AnyFieldApi) => {
+        if (field.state.value === SECRET_PLACEHOLDER) seen.current = true;
+        return props.schema["x-secret"] === true || seen.current ? (
+          <SecretTextField {...props} />
+        ) : (
+          <PlainTextField {...props} />
+        );
+      }}
+    </props.form.Field>
   );
+}
+
+/** 兄弟字段的绑定路径: 与本字段同一父对象下的 `field`. */
+function siblingPath(name: string, field: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? field : `${name.slice(0, dot)}.${field}`;
 }
 
 /**
@@ -48,6 +63,7 @@ function SecretTextField({
   const empty = nullable ? null : "";
   // 表单里出现过占位 = 这个字段已设置; 点「清除」后才算未设置.
   const wasSet = useRef(false);
+  const bound = schema["x-secret-bound-to"];
 
   return (
     <form.Field name={name}>
@@ -64,34 +80,47 @@ function SecretTextField({
             description={description}
             error={fieldError(field)}
           >
-            <Group gap="xs" wrap="nowrap">
-              <Input
-                id={id}
-                type="password"
-                autoComplete="new-password"
-                value={typed}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                  field.handleChange(
-                    e.target.value || (wasSet.current ? SECRET_PLACEHOLDER : empty),
-                  )
-                }
-                placeholder={isSet ? t("secretField.set") : t("secretField.unset")}
-                style={{ flex: 1 }}
-              />
-              {(isSet || typed !== "") && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="compact-sm"
-                  onClick={() => {
-                    wasSet.current = false;
-                    field.handleChange(empty);
-                  }}
-                >
-                  {t("secretField.clear")}
-                </Button>
+            <Stack gap={4}>
+              <Group gap="xs" wrap="nowrap">
+                <Input
+                  id={id}
+                  type="password"
+                  autoComplete="new-password"
+                  value={typed}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    field.handleChange(
+                      e.target.value || (wasSet.current ? SECRET_PLACEHOLDER : empty),
+                    )
+                  }
+                  placeholder={isSet ? t("secretField.set") : t("secretField.unset")}
+                  style={{ flex: 1 }}
+                />
+                {(isSet || typed !== "") && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="compact-sm"
+                    onClick={() => {
+                      wasSet.current = false;
+                      field.handleChange(empty);
+                    }}
+                  >
+                    {t("secretField.clear")}
+                  </Button>
+                )}
+              </Group>
+              {bound && isSet && (
+                <form.Field name={siblingPath(name, bound)}>
+                  {(sibling: AnyFieldApi) =>
+                    sibling.state.meta.isDirty ? (
+                      <Text size="xs" c="orange">
+                        {t("secretField.rebind")}
+                      </Text>
+                    ) : null
+                  }
+                </form.Field>
               )}
-            </Group>
+            </Stack>
           </FieldChrome>
         );
       }}
