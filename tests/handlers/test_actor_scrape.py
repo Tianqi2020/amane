@@ -1036,3 +1036,30 @@ async def test_actor_stale_failure_snapshot_is_retried_in_cache_mode(repo: Repos
     assert saved is not None
     assert saved.raw["minnano"]["overview"] == "新"
     assert "_stale" not in saved.raw["minnano"]
+
+
+@pytest.mark.asyncio
+async def test_actor_site_with_identity_marked_cooling_snapshot_is_skipped() -> None:
+    """演员快照万一带了 _identity 又在失败冷却期内 (retry_decision -> skip): 不请求, 也不把旧快照当缓存用."""
+    from datetime import UTC, datetime
+
+    from amane.aggregate.stale import identity_mark
+    from amane.handlers.actor_scrape import _fetch_site
+
+    class Never:
+        calls = 0
+
+        async def fetch(self, name):
+            Never.calls += 1
+            raise AssertionError("不应请求")
+
+    now = datetime.now(UTC).isoformat()
+    snap = {
+        "name": "旧名",
+        "overview": "可能是另一个人",
+        "_identity": identity_mark("excluded", now),
+        "_stale": {"reason": "timeout", "at": now, "tried_at": now},
+    }
+    found, hit = await _fetch_site(SiteName.MINNANO, Never(), ["旧名"], {"minnano": snap})  # type: ignore[arg-type]
+    assert found is None and hit is False
+    assert Never.calls == 0
