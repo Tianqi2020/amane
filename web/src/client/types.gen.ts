@@ -5461,6 +5461,76 @@ export type LibraryUpdateRequest = {
 };
 
 /**
+ * LineageChooseSourceRequest
+ */
+export type LineageChooseSourceRequest = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Keep Locked
+     */
+    keep_locked?: boolean;
+};
+
+/**
+ * LineageChooseSourceResponse
+ */
+export type LineageChooseSourceResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Value
+     */
+    value: unknown;
+};
+
+/**
+ * LineageDisagreement
+ *
+ * 字段分歧: 多个独立站点组给出的值与取值站的不一致, 只记录不改值; 可以一键改用多数那边的站.
+ */
+export type LineageDisagreement = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Chosen Source
+     */
+    chosen_source: string | null;
+    /**
+     * Majority
+     */
+    majority: unknown;
+    /**
+     * Values
+     */
+    values: {
+        [key: string]: unknown;
+    };
+    /**
+     * Candidate Sites
+     */
+    candidate_sites: Array<string>;
+};
+
+/**
  * LineageFieldSource
  *
  * 影片详情「字段来源」面板的一行.
@@ -5509,6 +5579,34 @@ export type LineageFieldSource = {
 };
 
 /**
+ * LineageIssue
+ *
+ * 详情页的提示: 锁定的值, 它的来源站被判成了另一部 (可以改用别的站, 或解锁让它随刮削更新).
+ */
+export type LineageIssue = {
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Source Key
+     */
+    source_key: string | null;
+    /**
+     * Verdict
+     */
+    verdict: string | null;
+    /**
+     * Alternatives
+     */
+    alternatives: Array<string>;
+};
+
+/**
  * LineageMovieResponse
  */
 export type LineageMovieResponse = {
@@ -5532,6 +5630,14 @@ export type LineageMovieResponse = {
      * Fields
      */
     fields: Array<LineageFieldSource>;
+    /**
+     * Issues
+     */
+    issues: Array<LineageIssue>;
+    /**
+     * Disagreements
+     */
+    disagreements: Array<LineageDisagreement>;
 };
 
 /**
@@ -15866,6 +15972,36 @@ export type LineageMovieResponses = {
 };
 
 export type LineageMovieResponse2 = LineageMovieResponses[keyof LineageMovieResponses];
+
+export type LineageChooseSourceData = {
+    body: LineageChooseSourceRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/lineage/movie/{metadata_id}/choose-source';
+};
+
+export type LineageChooseSourceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageChooseSourceError = LineageChooseSourceErrors[keyof LineageChooseSourceErrors];
+
+export type LineageChooseSourceResponses = {
+    /**
+     * Successful Response
+     */
+    200: LineageChooseSourceResponse;
+};
+
+export type LineageChooseSourceResponse2 = LineageChooseSourceResponses[keyof LineageChooseSourceResponses];
 
 export type BrowserBackendsData = {
     body?: never;

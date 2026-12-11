@@ -19,11 +19,23 @@
 
 所有第二层的表 (含和谐词线程的 `unmask_decisions`) 都用 `amane.lineage.append_only` 建表和写入, 公共列由底座填: `created_at` / `superseded_at` / `superseded_by` / `code_version` / `source` / `decided_by` / `note`. 用法与列含义见该模块的 docstring. 取代规则: 带 `key` 追加时, 同键旧行的 `superseded_at` 置为现在, `superseded_by` 填新行 id (值变空时填 0); 一批行用 `append_rows`, 旧行指向这批里同键的第一行. 读取: `current_rows` (只含当前有效) / `history_rows` (含已被取代).
 
-后续项 (本期不做): `unmask_decisions` 与 `unmask_records` 改用底座 helper 并迁进 `lineage.db`; `llm_rulings.db` 的 `rulings` 表原样搬进 `lineage.db` (补通用列 `source` / `reason`).
+后续项 (留到下一期, 本期不做):
+
+- `unmask_decisions` 与 `unmask_records` 改用底座 helper 并迁进 `lineage.db` (统一格式; `unmask_records` 里的 `record_code_version` 一并改用 `build_info.code_version()`).
+- `llm_rulings.db` 的 `rulings` 表原样搬进 `lineage.db` (补通用列 `source` / `reason`); 搬完后 `identity_site_verdicts.ruling_id` 才能填 (现在大模型裁决记在 `llm_rulings.db`, 两库之间没有稳定的外键, 所以这一列本期留空).
+- 切换到正式版的脚本提示 (脚本在 amane 仓库之外).
+- 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
 
 ## 写库守卫与契约测试
 
-`Metadata` 的值列只能在 `lineage.guard.lineage_write(origin)` 范围里被改 (仓库层写值的函数用 `@lineage_entry(origin)` 声明). 守卫监听 ORM 的 `before_insert` / `before_update` 和核心 `update(Metadata)` 语句: 范围里的改动在范围结束时写成 `field_values` 记录 (刮削自己写完整记录, 用 `manual_record=True`); 不在任何范围里的改动是违规, 测试里直接抛 `LineageViolation`, 运行时记 warning. `lineage.fields` 登记每个值列 (`RECORDED`) 或豁免理由 (`EXEMPT`), 契约测试枚举 `Metadata` 全部列与登记逐一核对: **新增值列没有登记, CI 就不过**.
+`Metadata` 的值列只能在 `lineage.guard.lineage_write(origin)` 范围里被改 (仓库层写值的函数用 `@lineage_entry(origin)` 声明). 守卫监听 ORM 的 `before_insert` / `before_update` 和经 ORM 会话执行的核心 `update(Metadata)` 语句: 范围里的改动在范围结束时写成 `field_values` 记录 (刮削自己写完整记录, 用 `manual_record=True`); 不在任何范围里的改动是违规, 测试里直接抛 `LineageViolation`, 运行时记 warning. `lineage.fields` 登记每个值列 (`RECORDED`) 或豁免理由 (`EXEMPT`), 契约测试枚举 `Metadata` 全部列与登记逐一核对: **新增值列没有登记, CI 就不过**.
+
+## 用户的选择与换源
+
+- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo`, 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它.
+- 刮削写库前重读库里这部片 (`prior`), 其间用户的放行点击不会被开头读到的旧值冲掉.
+- 详情页「字段来源」: 锁定值的来源站被判成另一部时给红色提示和「改用 X 站」按钮 (也可直接解锁); 字段分歧 (多个独立站点组与取值站不一致) 给黄色卡片和一键换源 (`POST /api/lineage/movie/{id}/choose-source`: 取该站快照里的值写入, `field_sources` 记这个站, 第二层记 `decided_by=user`、`steps=["user_chose_source"]`). 被排除 / 定不下 / 存疑 / 旧数据的站不能当来源.
+- 其它入口的轻量记录: 手改 (`update_metadata`, MANUAL) 与分类批量改名 / 去掉 (`facet_rename` / `facet_delete`) 记 `decided_by=user`、`origin`、改前值 (`field_values.before_value`) 和新值; 规则批量应用 (`facet_rewrite`) 记 `decided_by=system` 加改前值. `settings_fingerprint` 取判定时刮削设置的指纹 (`recorder.settings_fingerprint`). `ruling_id` 见上一节后续项.
 
 ## 来源追溯
 
@@ -38,3 +50,7 @@
 ## 缓存与可疑站
 
 快照带 `_identity` 标记 (`excluded` / `held` / `disputed` / `demoted` 的缓存模式都重新请求; 只有 `released` 的复用). 被排除、定不下、存疑的站提供的任何东西 (图片、预告片、评分、外部 ID、链接、剧照) 都不能进库值; 降级的站只在没有别的站有值时才作最后的来源.
+
+## 守卫的盲区与静态扫描
+
+动态守卫只看得到 ORM 的 `before_update` 和经会话执行的 `update(Metadata)`; 连接上直接执行的核心 `insert(...).values(...)`、`...__table__`、`bulk_*_mappings`、手写 SQL 文本、executemany 都绕得过去. 契约测试 `test_functions_that_write_metadata_declare_a_lineage_scope` 用 AST 扫描整个 `src/amane`, 凡是这些写法写 `Metadata` 表的函数, 必须带 `@lineage_entry` (或由调用者全部带范围) 才通过; `test_scanner_recognizes_every_core_write_form` 守着扫描自己认得全这几种写法. 仍不覆盖的: 通过变量间接传给 `update()` 的目标 (`stmt = update(model)`, model 是变量), 这种写法目前源码里没有, 出现时扫描认不出, 需要靠评审.

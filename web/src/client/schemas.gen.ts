@@ -10840,6 +10840,103 @@ export const LibraryUpdateRequestSchema = {
     title: 'LibraryUpdateRequest'
 } as const;
 
+export const LineageChooseSourceRequestSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        keep_locked: {
+            type: 'boolean',
+            title: 'Keep Locked',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'site'
+    ],
+    title: 'LineageChooseSourceRequest'
+} as const;
+
+export const LineageChooseSourceResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        value: {
+            title: 'Value'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'field',
+        'site',
+        'value'
+    ],
+    title: 'LineageChooseSourceResponse'
+} as const;
+
+export const LineageDisagreementSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        chosen_source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chosen Source'
+        },
+        majority: {
+            title: 'Majority'
+        },
+        values: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Values'
+        },
+        candidate_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Candidate Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'chosen_source',
+        'majority',
+        'values',
+        'candidate_sites'
+    ],
+    title: 'LineageDisagreement',
+    description: '字段分歧: 多个独立站点组给出的值与取值站的不一致, 只记录不改值; 可以一键改用多数那边的站.'
+} as const;
+
 export const LineageFieldSourceSchema = {
     properties: {
         field: {
@@ -10927,6 +11024,58 @@ export const LineageFieldSourceSchema = {
     description: '影片详情「字段来源」面板的一行.'
 } as const;
 
+export const LineageIssueSchema = {
+    properties: {
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        source_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Key'
+        },
+        verdict: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Verdict'
+        },
+        alternatives: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Alternatives'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'field',
+        'source_key',
+        'verdict',
+        'alternatives'
+    ],
+    title: 'LineageIssue',
+    description: '详情页的提示: 锁定的值, 它的来源站被判成了另一部 (可以改用别的站, 或解锁让它随刮削更新).'
+} as const;
+
 export const LineageMovieResponseSchema = {
     properties: {
         metadata_id: {
@@ -10959,6 +11108,20 @@ export const LineageMovieResponseSchema = {
             },
             type: 'array',
             title: 'Fields'
+        },
+        issues: {
+            items: {
+                $ref: '#/components/schemas/LineageIssue'
+            },
+            type: 'array',
+            title: 'Issues'
+        },
+        disagreements: {
+            items: {
+                $ref: '#/components/schemas/LineageDisagreement'
+            },
+            type: 'array',
+            title: 'Disagreements'
         }
     },
     type: 'object',
@@ -10966,7 +11129,9 @@ export const LineageMovieResponseSchema = {
         'metadata_id',
         'judgment',
         'verdicts',
-        'fields'
+        'fields',
+        'issues',
+        'disagreements'
     ],
     title: 'LineageMovieResponse'
 } as const;
