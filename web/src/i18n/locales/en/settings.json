@@ -1965,6 +1965,10 @@
       "minor_words": {
         "label": "Also restore words about minors",
         "description": "Words about minors (中学生, JK, ロリ, ...) are restored like any other word by default; only ones with several possible readings (J● can be JK/JC/JS) go to review (these words end up in organized folder names and Emby). When off they always go to review and stay masked in the title"
+      },
+      "tag_exclude_sources": {
+        "label": "Sources not trusted for restored genres",
+        "description": "When adding back deleted genres, do not use these sources as evidence: genres only they give are no longer added (withdraw by source, e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source added alone"
       }
     }
   },
