@@ -121,7 +121,8 @@ class PluginConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
-    config: dict[str, object] = Field(default_factory=dict)
+    config: dict[str, object] = Field(default_factory=dict, json_schema_extra={"x-secret": "by-key"})
+    """自由格式; 键名像密钥 (api_key / token / password ...) 的值对外遮蔽, 见 ``config/secrets.py``."""
 
 
 class PluginOrigin(BaseModel):
