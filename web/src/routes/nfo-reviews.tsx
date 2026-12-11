@@ -36,6 +36,7 @@ import {
   FacetDedupReviews,
   useFacetDedupPendingCount,
 } from "@/components/reviews/facet-dedup-reviews";
+import { CostarReviews, useCostarPendingCount } from "@/components/reviews/costar-reviews";
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
@@ -44,7 +45,7 @@ import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews"
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 
-const TABS = ["nfo", "series", "duplicates", "identity", "facetDedup"] as const;
+const TABS = ["nfo", "series", "duplicates", "identity", "facetDedup", "costars"] as const;
 
 const nfoReviewsSearchSchema = z.object({
   tab: z.enum(TABS).catch("nfo").default("nfo"),
@@ -239,6 +240,7 @@ function NfoReviewsPage() {
   const { tab } = Route.useSearch();
   const navigate = Route.useNavigate();
   const dedupPending = useFacetDedupPendingCount();
+  const costarPending = useCostarPendingCount();
   return (
     <Stack gap="md">
       <Title order={2}>{t("title")}</Title>
@@ -267,6 +269,18 @@ function NfoReviewsPage() {
           >
             {t("tabs.facetDedup")}
           </Tabs.Tab>
+          <Tabs.Tab
+            value="costars"
+            rightSection={
+              costarPending > 0 ? (
+                <Badge size="sm" circle>
+                  {costarPending}
+                </Badge>
+              ) : undefined
+            }
+          >
+            {t("tabs.costars")}
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts />
@@ -282,6 +296,9 @@ function NfoReviewsPage() {
         </Tabs.Panel>
         <Tabs.Panel value="facetDedup" pt="md">
           <FacetDedupReviews />
+        </Tabs.Panel>
+        <Tabs.Panel value="costars" pt="md">
+          <CostarReviews />
         </Tabs.Panel>
       </Tabs>
     </Stack>

@@ -61,7 +61,8 @@
     "series": "系列文件夹",
     "duplicates": "重复影片",
     "identity": "视频身份",
-    "facetDedup": "分类重名"
+    "facetDedup": "分类重名",
+    "costars": "共演补充"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",
@@ -298,5 +299,34 @@
     "stop": "停止",
     "nothingInFlight": "这些条目已在重试中 ({{inFlight}} 项), 没有重复提交",
     "nothingHandled": "没有可重试的条目: 已被处理或不再待审"
+  },
+  "costars": {
+    "hint": "名单已有人、别的来源又列了不在名单里的共演时: 至少两个独立来源都列了的已自动补入; 这里是只有一个来源列了、或名字对应多个人 (身份定不下) 的. 采纳后下次重刮补进名单, 驳回后重刮不再补.",
+    "empty": "没有共演记录",
+    "done": "已处理",
+    "status": {
+      "pending": "待审",
+      "adopted": "已补入",
+      "revoked": "已驳回",
+      "sourceGone": "采纳后来源已无"
+    },
+    "columns": {
+      "name": "共演",
+      "sources": "给出他的来源",
+      "reason": "原因"
+    },
+    "reason": {
+      "single_source": "只有一个独立来源",
+      "identity_ambiguous": "名字对应多个人",
+      "identity_suspect": "身份核对未通过",
+      "approved": "已采纳",
+      "identity_confirmed": "演员页作品列表里有本片"
+    },
+    "actions": {
+      "adopt": "采纳",
+      "reject": "驳回",
+      "revoke": "撤回",
+      "unrevoke": "撤销撤回"
+    }
   }
 }

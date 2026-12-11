@@ -46,6 +46,7 @@ class Repository(
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
+    repos.CostarsRepoMixin,
     repos.UnmaskRepoMixin,
 ):
     def __init__(

@@ -691,6 +691,13 @@ class ScrapingConfig(SettingsModel):
     也不进字段链; ``field_priority`` 里写了这些站会被忽略, ``field_blacklist[字段]`` 里列了的站不能补该字段.
     路由里带 ``SourceTrait.RESCUE`` 的站 (插件声明) 也算兜底来源, 接在这份列表后面."""
 
+    costar_supplement: bool = Field(
+        default=True,
+        description="演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; "
+        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+    )
+    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单."""
+
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
         json_schema_extra=kv(

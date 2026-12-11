@@ -9,7 +9,8 @@ import pytest
 
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import MediaMetadata
-from amane.enums import SiteName
+from amane.db.models import CostarStatus
+from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.parsing import ContentType
 
@@ -400,3 +401,108 @@ async def test_judge_against_nfo_gets_evidence_without_unadopted_rescue_fields(
     assert site_raw["javdb"]["title"] == "日本語タイトル"
     # 存进库里的 raw 仍是完整快照 (取证据时才裁).
     assert result.raw["wayback_dmm"]["title"] == "日本語タイトル"
+
+
+def _actors(*names: str) -> list[dict]:
+    return [{"name": n, "gender": "female"} for n in names]
+
+
+@pytest.mark.asyncio
+async def test_costar_supplement_is_recorded_and_a_revoked_name_stays_out_on_rescrape(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """名单不空漏了共演 (Q142): javdb 与 avbase 两个独立来源都列了 -> 补进名单并留第二层记录; 撤回后重刮不再补."""
+    full = _film(
+        plot="あらすじ",
+        poster_urls=["http://dmm/p.jpg"],
+        thumb_urls=["http://dmm/t.jpg"],
+        extrafanart=["http://dmm/e1.jpg"],
+        actors=_actors("試験花子", "試験次郎"),
+    )
+    factory = _Factory(
+        {
+            "dmm": _Crawler(full),
+            "javdb": _Crawler(_film(actors=["試験花子", "試験次郎", "深月めい"])),
+            "avbase": _Crawler(_film(actors=_actors("試験花子", "試験次郎", "深月めい"))),
+        }
+    )
+    handler = _handler(repo, resource_store, factory)
+
+    result = await handler.handle(_payload())
+
+    assert result.success is True and result.result is not None
+    assert [(c.name, c.status) for c in result.result.costars] == [("深月めい", "adopted")]
+    assert result.result.actor_sources["深月めい"] == ["javdb", "avbase"]
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    assert "深月めい" in list(meta.actors)
+    records = await repo.list_costar_records(meta.id)
+    assert [(r.name, r.status.value, r.groups) for r in records] == [("深月めい", "adopted", ["javdb", "avbase"])]
+    # 第一层: 各来源的原始名单不动.
+    assert [a["name"] for a in meta.raw["javdb"]["actors"]] == ["試験花子", "試験次郎", "深月めい"]
+
+    await repo.revoke_costar(meta.id, "深月めい")
+    again = await handler.handle(_payload())
+    assert again.success is True and again.result is not None
+    assert again.result.costars == []
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None
+    assert "深月めい" not in list(meta.actors)
+
+
+def _costar_factory() -> _Factory:
+    full = _film(
+        plot="あらすじ",
+        poster_urls=["http://dmm/p.jpg"],
+        thumb_urls=["http://dmm/t.jpg"],
+        extrafanart=["http://dmm/e1.jpg"],
+        actors=_actors("試験花子", "試験次郎"),
+    )
+    return _Factory(
+        {
+            "dmm": _Crawler(full),
+            "javdb": _Crawler(_film(actors=["試験花子", "試験次郎", "深月めい"])),
+            "avbase": _Crawler(_film(actors=_actors("試験花子", "試験次郎"))),
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_single_source_goes_pending_and_a_user_adoption_adds_it_on_rescrape(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    handler = _handler(repo, resource_store, _costar_factory())
+    first = await handler.handle(_payload())
+    assert first.result is not None
+    assert [(c.name, c.status, c.reason) for c in first.result.costars] == [("深月めい", "pending", "single_source")]
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    assert "深月めい" not in meta.actors
+    row = (await repo.list_costar_records(meta.id))[0]
+    assert row.id is not None
+    await repo.set_costar_decision(row.id, CostarStatus.ADOPTED)
+
+    again = await handler.handle(_payload())
+    assert again.result is not None
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    assert "深月めい" in meta.actors
+    assert [(r.name, r.status.value, r.reason) for r in await repo.list_costar_records(meta.id)] == [
+        ("深月めい", "adopted", "approved")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_locked_actors_field_is_neither_supplemented_nor_recorded(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    handler = _handler(repo, resource_store, _costar_factory())
+    await handler.handle(_payload())
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    await repo.set_metadata_locks(meta.id, [MetadataField.ACTORS])
+
+    result = await handler.handle(_payload())
+
+    assert result.result is not None and result.result.costars == []
+    assert await repo.list_costar_records(meta.id) == []

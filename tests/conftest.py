@@ -68,20 +68,6 @@ async def _reset_trailer_sweep_state() -> AsyncGenerator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _no_leaked_task_recorder() -> Iterator[None]:
-    """有的用例 ``Recorder.begin`` 之后没 ``close``, 任务记录器的 ContextVar 留在主线程上下文里, 同一进程后面的用例就以为
-    自己在任务里 (例如 ``net/http`` 看到绑定的记录器, 把「request failed」降成 debug). 每个用例前后都清掉, 让结果不随
-    xdist 怎么分组而变."""
-    from amane.observability import recorder
-
-    recorder._recorder_ctx.set(None)
-    recorder._task_id_ctx.set(None)
-    yield
-    recorder._recorder_ctx.set(None)
-    recorder._task_id_ctx.set(None)
-
-
-@pytest.fixture(autouse=True)
 def _no_host_gate_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     """按主机的请求间隔 (``crawlers/host_gate``) 在测试里不等待."""
     monkeypatch.setattr("amane.crawlers.host_gate.INTERVAL_SCALE", 0.0)
@@ -232,3 +218,20 @@ def retain_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     只是借刮削任务造数据, 用它关掉保留; 保留行为另见 ``tests/api/test_task_retention.py``."""
     monkeypatch.setattr("amane.db.repos.task_groups.RETAINED_TASK_TYPES", frozenset())
     monkeypatch.setattr("amane.api.support.task_batch.RETAINED_TASK_TYPES", frozenset())
+
+
+@pytest.fixture(autouse=True)
+def _isolate_task_recorder():
+    """每个用例从「没有任务记录器」开始: 同步用例里 ``Recorder.begin`` 没收尾时 ContextVar 会留在同一线程的上下文里,
+    让后面的用例 (如 ``net/http`` 的日志级别断言) 以为在任务里. 用例结束后复原."""
+    from amane.observability.recorder import _recorder_ctx, _task_id_ctx
+
+    rec_token = _recorder_ctx.set(None)
+    task_token = _task_id_ctx.set(None)
+    yield
+    try:
+        _recorder_ctx.reset(rec_token)
+        _task_id_ctx.reset(task_token)
+    except ValueError:  # 用例在别的上下文里 (async) 跑完, token 不属于当前上下文
+        _recorder_ctx.set(None)
+        _task_id_ctx.set(None)

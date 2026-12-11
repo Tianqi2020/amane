@@ -50,6 +50,7 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
     ProvenanceStage.AGGREGATE: (
         "scraping.content_routes",
         "scraping.rescue_routes",
+        "scraping.costar_supplement",
         "scraping.field_priority",
         "scraping.field_blacklist",
         "scraping.preferred_sites",

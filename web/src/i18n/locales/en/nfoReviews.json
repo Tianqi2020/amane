@@ -61,7 +61,8 @@
     "series": "Series folders",
     "duplicates": "Duplicates",
     "identity": "Video identity",
-    "facetDedup": "Duplicate names"
+    "facetDedup": "Duplicate names",
+    "costars": "Co-stars"
   },
   "series": {
     "empty": "No series folders to confirm",
@@ -302,5 +303,34 @@
     "stop": "Stop",
     "nothingInFlight": "Already retrying ({{inFlight}} item(s)); not submitted again",
     "nothingHandled": "Nothing to retry: already handled or no longer pending"
+  },
+  "costars": {
+    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopted ones are added on the next re-scrape; rejected ones are not added again.",
+    "empty": "No co-star records",
+    "done": "Done",
+    "status": {
+      "pending": "Pending",
+      "adopted": "Added",
+      "revoked": "Rejected",
+      "sourceGone": "Adopted, source gone"
+    },
+    "columns": {
+      "name": "Co-star",
+      "sources": "Listed by",
+      "reason": "Reason"
+    },
+    "reason": {
+      "single_source": "Only one independent source",
+      "identity_ambiguous": "Name matches several people",
+      "identity_suspect": "Identity check failed",
+      "approved": "Adopted",
+      "identity_confirmed": "Listed on an actor page"
+    },
+    "actions": {
+      "adopt": "Adopt",
+      "reject": "Reject",
+      "revoke": "Revoke",
+      "unrevoke": "Undo revoke"
+    }
   }
 }
