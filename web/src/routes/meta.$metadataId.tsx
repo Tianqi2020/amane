@@ -69,6 +69,7 @@ import { CompletenessDetail } from "@/components/media/completeness-detail";
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
+import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -1037,6 +1038,8 @@ function TitleDetailPage() {
           onSeek={requestSeek}
         />
       </SimpleGrid>
+
+      <LineagePanel metadataId={id} />
 
       <Modal
         opened={editOpen}
