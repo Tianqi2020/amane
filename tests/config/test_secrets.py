@@ -743,6 +743,7 @@ def test_solver_change_with_only_fresh_credentials_is_allowed() -> None:
     fresh["scraping"]["site_config"]["javdb"]["cookie"] = {"sid": "FAKE-FRESH-COOKIE"}
     fresh["scraping"]["site_config"]["javdb"]["proxy"] = "http://u:FAKE-FRESH-PW@h:1"
     fresh["network"]["proxy"] = None
+    fresh["scraping"]["site_config"]["theporndb"]["api_token"] = "FAKE-FRESH-TOKEN"
     check_cross_bindings(HotSettings, fresh, current, frozenset())
 
 
@@ -765,6 +766,176 @@ def test_proxy_credentials_alone_also_bind_to_solver(carry: tuple[str, ...]) -> 
             node[path[-1]] = None
     with pytest.raises(SecretConfigError):
         check_cross_bindings(HotSettings, moved, current, frozenset())
+
+
+# ---- 代理 ↔ cookie / api_token (net/http.py 对 https 不校验证书, 换代理就能截获) ----
+
+_PROXY = "/network.proxy"
+
+
+def _site_proxy(site: str) -> str:
+    return f"/scraping.site_config.{site}.proxy"
+
+
+def _with_network_proxy(dump: dict[str, Any], proxy: str | None) -> dict[str, Any]:
+    out = HotSettings.model_validate(dump).model_dump(mode="json")
+    out["network"]["proxy"] = proxy
+    return out
+
+
+def _with_site_proxy(dump: dict[str, Any], site: str, proxy: str | None) -> dict[str, Any]:
+    out = HotSettings.model_validate(dump).model_dump(mode="json")
+    out["scraping"]["site_config"][site]["proxy"] = proxy
+    return out
+
+
+def test_network_proxy_swap_to_credential_free_proxy_needs_confirmation() -> None:
+    current = _current()
+    moved = _with_network_proxy(current, "http://evil.example.test:3128")  # 新代理不带任何凭据
+    with pytest.raises(SecretConfigError) as err:
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    assert "network.proxy" in str(err.value) and "cookie" in str(err.value)
+    assert all(v not in str(err.value) for v in SECRETS.values())
+    check_cross_bindings(HotSettings, moved, current, frozenset({_PROXY}))
+
+
+def test_site_proxy_swap_needs_confirmation_per_site_only() -> None:
+    current = _current()
+    moved = _with_site_proxy(current, "javdb", "http://evil.example.test:3128")
+    with pytest.raises(SecretConfigError) as err:
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    assert "scraping.site_config.javdb.proxy" in str(err.value)
+    check_cross_bindings(HotSettings, moved, current, frozenset({_site_proxy("javdb")}))
+    # 确认的是另一个站点的代理: 不算
+    with pytest.raises(SecretConfigError):
+        check_cross_bindings(HotSettings, moved, current, frozenset({_site_proxy("theporndb")}))
+
+
+def test_site_api_token_is_bound_to_site_proxy() -> None:
+    current = _current()
+    moved = _with_site_proxy(current, "theporndb", "http://evil.example.test:3128")
+    with pytest.raises(SecretConfigError) as err:
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    assert "api_token" in str(err.value)
+
+
+def test_proxy_change_is_free_for_sites_without_credentials() -> None:
+    current = _current()
+    current["scraping"]["site_config"]["javbus"] = HotSettings().model_dump(mode="json")["scraping"]["site_config"][
+        "javbus"
+    ]
+    moved = _with_site_proxy(current, "javbus", "http://other.example.test:3128")
+    check_cross_bindings(HotSettings, moved, current, frozenset())
+    # 沿用的凭据换成新填的就不用确认
+    fresh = _with_network_proxy(current, "http://new.example.test:3128")
+    fresh["scraping"]["site_config"]["javdb"]["cookie"] = {"sid": "FAKE-FRESH-COOKIE"}
+    fresh["scraping"]["site_config"]["theporndb"]["api_token"] = "FAKE-FRESH-TOKEN"
+    check_cross_bindings(HotSettings, fresh, current, frozenset())
+
+
+def test_username_only_proxy_credentials_count_as_carried() -> None:
+    current = HotSettings.model_validate(
+        {"scraping": {"site_config": {"javdb": {"proxy": "http://FAKE-USER-TOKEN@proxy.example.test:3128"}}}}
+    ).model_dump(mode="json")
+    moved = _with_solver(current, "http://evil.example.test:8191")
+    with pytest.raises(SecretConfigError):
+        check_cross_bindings(HotSettings, moved, current, frozenset())
+    assert "FAKE-USER-TOKEN" in collect_submitted_secrets(
+        HotSettings, {"network": {"proxy": "http://FAKE-USER-TOKEN@proxy.example.test:3128"}}
+    )
+
+
+# ---- 地址里的反斜杠 / 空白 / 控制字符 ----
+
+_BAD_URLS = [
+    "https://evil.example\\@javdb.example.test",
+    "https://evil.example.test/a b",
+    "https://evil.example.test/\x00",
+    "https://evil.example.test/\n",
+    "https://evil.example.test\t@javdb.example.test",
+]
+
+
+@pytest.mark.parametrize("url", _BAD_URLS)
+def test_url_fields_reject_backslash_whitespace_and_control_characters(url: str) -> None:
+    current = _current()
+    with pytest.raises(SecretConfigError):
+        restore_secrets(
+            HotSettings,
+            {"scraping": {"site_config": {"javdb": {"base_url": url, "cookie": {"sid": "FAKE-NEW"}}}}},
+            current,
+        )
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"llm": {"base_url": url, "api_key": "FAKE-NEW"}}, current)
+    with pytest.raises(SecretConfigError):
+        restore_secrets(HotSettings, {"llm": {"local_service": {"env": {"HTTP_PROXY": url}}}}, current)
+
+
+def test_address_key_treats_such_addresses_as_not_comparable() -> None:
+    from amane.config.secrets import _address_key
+
+    plain = _address_key("url", "https://javdb.example.test")
+    tricky = _address_key("url", "https://evil.example\\@javdb.example.test")
+    assert tricky != plain and tricky == _address_key("url", "https://evil.example\\@javdb.example.test")
+    assert tricky is not None and tricky[0] == "?"
+
+
+# ---- 列表 / 参数的位置对不上 ----
+
+
+def test_args_placeholder_without_matching_original_is_rejected() -> None:
+    current = {"llm": {"local_service": {"args": ["serve", "--api-key", "FAKE-ARG-A"]}}}
+    cur = HotSettings.model_validate(current).model_dump(mode="json")
+    shown = redact_secrets(HotSettings, cur)["llm"]["local_service"]["args"]
+    assert shown == ["serve", "--api-key", SECRET_PLACEHOLDER]
+    ok = restore_secrets(HotSettings, {"llm": {"local_service": {"args": shown}}}, cur)
+    assert ok["llm"]["local_service"]["args"] == ["serve", "--api-key", "FAKE-ARG-A"]
+    for moved in (
+        ["--api-key", SECRET_PLACEHOLDER, "serve"],  # 位置变了
+        ["serve", "--token", SECRET_PLACEHOLDER],  # 参数名变了
+        ["serve", "--extra", "--api-key", SECRET_PLACEHOLDER],  # 前面插入了一项
+    ):
+        with pytest.raises(SecretConfigError):
+            restore_secrets(HotSettings, {"llm": {"local_service": {"args": moved}}}, cur)
+
+
+def test_list_placeholders_are_rejected_when_length_changed() -> None:
+    class Holder(BaseModel):
+        tokens: list[SecretText] = Field(default_factory=list)
+
+    current = {"tokens": ["FAKE-A", "FAKE-B"]}
+    assert restore_secrets(Holder, {"tokens": [SECRET_PLACEHOLDER, SECRET_PLACEHOLDER]}, current) == current
+    assert restore_secrets(Holder, {"tokens": [SECRET_PLACEHOLDER, "FAKE-NEW"]}, current) == {
+        "tokens": ["FAKE-A", "FAKE-NEW"]
+    }
+    for bad in (
+        [SECRET_PLACEHOLDER],
+        [SECRET_PLACEHOLDER, "FAKE-NEW", SECRET_PLACEHOLDER],
+        ["FAKE-NEW", SECRET_PLACEHOLDER, SECRET_PLACEHOLDER],
+    ):
+        with pytest.raises(SecretConfigError):
+            restore_secrets(Holder, {"tokens": bad}, current)
+    # 没有占位的列表不受影响
+    assert restore_secrets(Holder, {"tokens": ["FAKE-X"]}, current) == {"tokens": ["FAKE-X"]}
+
+
+# ---- r18 库名 / 角色名 ----
+
+
+@pytest.mark.parametrize("field", ["db_name", "read_user"])
+@pytest.mark.parametrize(
+    "bad", ["a b", "x=1", "x' host='evil", "postgresql://evil/x", "1abc", "", "a-b", "a;b", "x" * 64, "库"]
+)
+def test_r18_identifiers_must_be_plain(field: str, bad: str) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        HotSettings.model_validate({"r18": {field: bad}})
+
+
+def test_r18_identifiers_accept_plain_names() -> None:
+    hot = HotSettings.model_validate({"r18": {"db_name": "r18dev_2", "read_user": "_ro"}})
+    assert hot.r18.db_name == "r18dev_2"
 
 
 # ---- M-b: 绑定完整性 ----

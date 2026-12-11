@@ -38,6 +38,7 @@ GET 的兜底 (``redact_urls_fallback``) 遮蔽过、而模型上没标注的地
 from __future__ import annotations
 
 import collections.abc as abc
+import re
 from types import UnionType
 from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -203,10 +204,24 @@ def schema_secret_kind(schema: dict[str, Any]) -> bool | str | None:
 # ---- 地址 ----
 
 
+_BAD_ADDRESS_CHARS = re.compile(r"[\\\x00-\x20\x7f]")
+"""反斜杠、空白与控制字符: ``urlsplit`` 与浏览器 (WHATWG) 对 ``https://evil\\@host`` 的主机判断不一致, 地址里不许出现."""
+
+
+_URL_START = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _check_address_text(value: str) -> None:
+    if _BAD_ADDRESS_CHARS.search(value.strip(" ")):
+        raise SecretConfigError("地址里不能含反斜杠、空白或控制字符")
+
+
 def _address_key(kind: object, value: object) -> tuple[Any, ...] | None:
     """地址的「去向」: dsn 取 (主机, 端口), 其余取 (协议, 主机, 端口); 空值为 None."""
     if not isinstance(value, str) or not value.strip():
         return None
+    if kind != "dsn" and _BAD_ADDRESS_CHARS.search(value.strip(" ")):
+        return ("?", value)  # 无法可靠比较: 与任何别的值都不同, 走「地址改了」的拒绝流程
     try:
         if kind == "dsn":
             url = make_url(value)
@@ -361,6 +376,8 @@ def _url_credentials(value: str) -> list[str]:
             out.append(parts.password)
         if parts.username and parts.password:
             out.append(f"{parts.username}:{parts.password}")
+        elif parts.username:  # ``http://TOKEN@proxy``: 只有用户名的形式, 用户名本身就是凭据
+            out.append(parts.username)
         for text in (parts.query, parts.fragment):
             out.extend(v for k, v in parse_qsl(text, keep_blank_values=True) if is_secret_key(k) and v)
         out.extend(seg for seg in parts.path.split("/") if seg and looks_like_secret_value(seg))
@@ -392,6 +409,17 @@ def _contains_placeholder(value: Any) -> bool:
     if isinstance(value, list):
         return any(_contains_placeholder(v) for v in value)
     return False
+
+
+def _check_list_aligned(value: list[Any], old: Any, *, text: bool = False) -> None:
+    """列表按下标还原占位: 长度变了 (增删或插入过元素), 下标就对不上原值, 拒绝而不是还原成别的元素."""
+    found = (
+        any(isinstance(v, str) and SECRET_PLACEHOLDER in v for v in value)
+        if text
+        else any(_contains_placeholder(v) for v in value)
+    )
+    if found and (not isinstance(old, list) or len(old) != len(value)):
+        raise SecretConfigError("列表的长度变了, 占位无法对应到原来的项, 请重新填写这些密钥")
 
 
 # ---- 遍历 ----
@@ -428,6 +456,8 @@ class _Walker:
         if kind == "dsn":
             return _restore_dsn(value, old)
         if kind == "url":
+            if value:
+                _check_address_text(value)
             return _restore_url(value, old)
         return value
 
@@ -457,6 +487,8 @@ class _Walker:
                 self._check_dict_binding(value, out, old, merged)
             return out
         if isinstance(value, list):
+            if self.mode == "restore":
+                _check_list_aligned(value, old)
             items = []
             for i, v in enumerate(value):
                 old_v = old[i] if isinstance(old, list) and i < len(old) else None
@@ -485,6 +517,8 @@ class _Walker:
         if value == SECRET_PLACEHOLDER:
             return old if isinstance(old, str) and old else _DROP
         if "://" in value:
+            if _URL_START.match(value.strip(" ")):  # 整个值就是一个地址才查 (插件配置里可能是含地址的多行文本)
+                _check_address_text(value)
             return _restore_url(value, old)
         return value
 
@@ -515,6 +549,8 @@ class _Walker:
         out: list[Any] = []
         pending = False
         old_list = old if isinstance(old, list) else []
+        if self.mode == "restore":
+            _check_list_aligned(value, old, text=True)
         for i, item in enumerate(value):
             if not isinstance(item, str):
                 out.append(item)
@@ -553,9 +589,9 @@ class _Walker:
         if val != SECRET_PLACEHOLDER:
             return item
         if not isinstance(old_item, str) or (prev is not None and prev != old_prev):
-            return _DROP
+            raise SecretConfigError("命令行参数的位置变了, 占位找不到对应的原值, 请重新填写")
         if prefix and not old_item.startswith(prefix):
-            return _DROP
+            raise SecretConfigError("命令行参数的位置变了, 占位找不到对应的原值, 请重新填写")
         return old_item
 
     # -- 沿类型 --
@@ -589,6 +625,8 @@ class _Walker:
         if shape == "list":
             if not isinstance(value, list):
                 return value
+            if self.mode == "restore":
+                _check_list_aligned(value, old)
             items = []
             for i, v in enumerate(value):
                 old_v = old[i] if isinstance(old, list) and i < len(old) else None
@@ -684,19 +722,32 @@ def iter_field_extras(model: type[BaseModel]) -> list[tuple[str, dict[str, Any],
 
 
 def resolve_root_path(model: type[BaseModel], path: str) -> tuple[type[BaseModel], str]:
-    """``/a.b.c`` → (c 所在的模型, "c"); 中间只许经过子模型. 找不到抛 ``SecretSchemaError``."""
+    """``/a.b.c`` → (c 所在的模型, "c"); 中间只许经过子模型, 或 ``*`` (字典里的模型条目). 找不到抛 ``SecretSchemaError``."""
     parts = path.lstrip("/").split(".")
     current = model
+    pending_dict = False
     for i, part in enumerate(parts):
+        if part == "*":
+            if not pending_dict:
+                raise SecretSchemaError(f"绑定路径 {path} 的 * 前面须是字典")
+            pending_dict = False
+            continue
         info = current.model_fields.get(part)
         if info is None:
             raise SecretSchemaError(f"绑定路径 {path} 不存在 ({part})")
         if i == len(parts) - 1:
             return current, part
         shape, inner = shape_of(info.annotation)
-        if shape != "model":
+        if shape == "dict":
+            inner_shape, inner_model = shape_of(inner)
+            if inner_shape != "model":
+                raise SecretSchemaError(f"绑定路径 {path} 只能经过子模型 ({part} 不是)")
+            pending_dict = True
+            current = inner_model
+        elif shape == "model":
+            current = inner
+        else:
             raise SecretSchemaError(f"绑定路径 {path} 只能经过子模型 ({part} 不是)")
-        current = inner
     raise SecretSchemaError(f"绑定路径为空: {path!r}")
 
 
@@ -746,25 +797,56 @@ def check_cross_bindings(
         if not target_extra.get(REBIND_CONFIRM_KEY):
             raise SecretSchemaError(f"跨段绑定的目标 {target} 须标 {REBIND_CONFIRM_KEY}")
         kind = target_extra.get(SECRET_KEY)
-        parts = target.lstrip("/").split(".")
-        if _address_key(kind, _get_path(result, parts)) == _address_key(kind, _get_path(current, parts)):
-            continue
-        if target in confirmed:
-            continue
-        carried: list[str] = []
-        for path in secret_paths:
-            tokens = path.split(".")
-            new_sub, old_sub = _extract(result, tokens), _extract(current, tokens)
-            if new_sub is None or old_sub is None:
+        for concrete, concrete_secrets in _expand_wildcard(target, secret_paths, result, current):
+            parts = concrete.lstrip("/").split(".")
+            if _address_key(kind, _get_path(result, parts)) == _address_key(kind, _get_path(current, parts)):
                 continue
-            new_vals = set(_collect_values(model, new_sub))
-            old_vals = set(_collect_values(model, old_sub))
-            if new_vals & old_vals:
-                carried.append(path)
-        if carried:
-            raise SecretConfigError(
-                f"{target.lstrip('/')} 改了: 已保存的凭据 ({', '.join(carried)}) 会发往新地址, 请确认后再保存"
-            )
+            if concrete in confirmed:
+                continue
+            carried: list[str] = []
+            for path in concrete_secrets:
+                tokens = path.split(".")
+                new_sub, old_sub = _extract(result, tokens), _extract(current, tokens)
+                if new_sub is None or old_sub is None:
+                    continue
+                new_vals = set(_collect_values(model, new_sub))
+                old_vals = set(_collect_values(model, old_sub))
+                if new_vals & old_vals:
+                    carried.append(path)
+            if carried:
+                raise SecretConfigError(
+                    f"{concrete.lstrip('/')} 改了: 已保存的凭据 ({', '.join(carried)}) 会发往新地址, 请确认后再保存"
+                )
+
+
+def _expand_wildcard(
+    target: str, secret_paths: list[str], result: dict[str, Any], current: dict[str, Any]
+) -> list[tuple[str, list[str]]]:
+    """目标路径里的 ``*`` (字典条目, 如 ``/scraping.site_config.*.proxy``) 按实际存在的键展开成具体路径;
+    凭据路径在同一位置的 ``*`` 取同一个键 (只看同一个站点自己的 cookie), 其余原样."""
+    tokens = target.lstrip("/").split(".")
+    if "*" not in tokens:
+        return [(target, secret_paths)]
+    star = tokens.index("*")
+    prefix = tokens[:star]
+    keys: dict[str, None] = {}
+    for dump in (result, current):
+        node = _get_path(dump, prefix)
+        if isinstance(node, dict):
+            keys.update(dict.fromkeys(node))
+    out: list[tuple[str, list[str]]] = []
+    for key in keys:
+        concrete = "/" + ".".join([*prefix, key, *tokens[star + 1 :]])
+        secrets = []
+        for path in secret_paths:
+            ptoks = path.split(".")
+            if ptoks[:star] == prefix and len(ptoks) > star and ptoks[star] == "*":
+                ptoks[star] = key
+                secrets.append(".".join(ptoks))
+            else:
+                secrets.append(path)
+        out.append((concrete, secrets))
+    return out
 
 
 def _collect_values(model: type[BaseModel], sub: dict[str, Any]) -> list[str]:

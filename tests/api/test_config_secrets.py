@@ -91,6 +91,7 @@ async def test_patch_new_value_replaces_and_empty_clears(client: AsyncClient, ap
                 "site_config": {
                     "javdb": {
                         "base_url": "https://javdb.example.test",
+                        "proxy": "http://***@h:1",
                         "cookie": {"sid": SECRET_PLACEHOLDER, "extra": "FAKE-NEW-COOKIE"},
                     }
                 }
@@ -235,3 +236,28 @@ async def test_fallback_masked_unannotated_url_round_trips(client: AsyncClient, 
     resp = await client.patch("config", json={"actor_scraping": body["actor_scraping"]})
     assert resp.status_code == 200, resp.text
     assert _hot(app).actor_scraping.gfriends_repo == "https://u:FAKE-GH-PW-77@github.com/gfriends/gfriends"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_proxy_swap_over_saved_credentials_needs_confirmation(client: AsyncClient, app: FastAPI) -> None:
+    _seed(app)
+    resp = await client.patch("config", json={"network": {"proxy": "http://new.example.test:3128"}})
+    assert resp.status_code == 422 and "network.proxy" in resp.text
+    _assert_no_secret(resp.text)
+    assert _hot(app).network.proxy == f"socks5://u:{SECRETS['proxy']}@127.0.0.1:1080"
+    ok = await client.patch(
+        "config", json={"network": {"proxy": "http://new.example.test:3128"}, "_confirm_rebind": ["/network.proxy"]}
+    )
+    assert ok.status_code == 200, ok.text
+    assert _hot(app).network.proxy == "http://new.example.test:3128"
+
+    site = {
+        "base_url": "https://javdb.example.test",
+        "proxy": "http://other.example.test:3128",
+        "cookie": {"sid": SECRET_PLACEHOLDER},
+    }
+    patch = {"scraping": {"site_config": {"javdb": site}}}
+    assert (await client.patch("config", json=patch)).status_code == 422
+    confirmed = await client.patch("config", json={**patch, "_confirm_rebind": ["/scraping.site_config.javdb.proxy"]})
+    assert confirmed.status_code == 200, confirmed.text
+    assert _hot(app).scraping.site_config["javdb"].cookie == {"sid": SECRETS["cookie"]}
