@@ -795,6 +795,7 @@ def _file_entry(path: Path) -> InventoryEntry:
         reason=InventoryReason.EXPLICIT,
         size=st.st_size,
         mtime_ns=st.st_mtime_ns,
+        ino=st.st_ino,
     )
 
 
@@ -823,7 +824,9 @@ def _trashed_files(root: Path) -> list[str]:
     if not trash.is_dir():
         return []
     return sorted(
-        p.relative_to(trash).parts[-1] for p in trash.rglob("*") if p.is_file() and not p.name.startswith(".amane-")
+        p.relative_to(trash).parts[-1]
+        for p in trash.rglob("*")
+        if p.is_file() and not p.name.startswith(".amane-") and p.name != ".ignore"
     )
 
 
@@ -934,7 +937,14 @@ async def test_delete_directory_reverify_uses_configured_video_extensions(repo: 
 
 @pytest.mark.parametrize(
     ("mutation", "refused"),
-    [("none", False), ("size", True), ("mtime", True), ("same_size_new_mtime", True), ("gone", False)],
+    [
+        ("none", False),
+        ("size", True),
+        ("mtime", True),
+        ("same_size_new_mtime", True),
+        ("swapped_same_size_and_mtime", True),
+        ("gone", False),
+    ],
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_delete_reverifies_file_entries(repo: Repository, tmp_path: Path, mutation: str, refused: bool) -> None:
@@ -952,6 +962,13 @@ async def test_delete_reverifies_file_entries(repo: Repository, tmp_path: Path, 
             target.write_bytes(b"abcdefghij")
             st = target.stat()
             os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 3_000_000_000))
+        case "swapped_same_size_and_mtime":
+            # 换成另一个文件 (新的文件 ID), 大小与修改时间做成一样: 只有文件 ID 能认出来.
+            st = target.stat()
+            replacement = target.with_name("swap.tmp")
+            replacement.write_bytes(b"abcdefghij")
+            os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+            replacement.replace(target)
         case "gone":
             target.unlink()
         case _:
