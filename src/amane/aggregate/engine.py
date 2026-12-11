@@ -89,7 +89,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
-from .stale import REASON_AMBIGUOUS, REASON_CLUE_MISMATCH, is_failure_reason, stale_reason
+from .stale import retry_decision
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -1478,14 +1478,14 @@ async def _fetch_one(
                 cached = db_cache[key_candidate]
                 break
 
-    # 带 _stale 的旧快照 (aggregate/stale.py): 同号分不清 / 线索对不上留下的可能属于另一部片, 不当缓存复用, 重新请求;
-    # 因失败留下的是最后一次取到的数据, 缓存模式也先重新请求一次, 请求不到才退回用它 (保留标记, 记入 stale_fallback).
+    # 带 _stale 的旧快照 (aggregate/stale.py::retry_decision): 同号分不清 / 线索对不上的不当缓存、重新请求且失败也不退回;
+    # 失败类在冷却期内照常复用 (不请求), 冷却已过与非失败类 (站点回到路由里了) 先重新请求一次, 请求不到才退回旧快照 (记入 stale_fallback).
     retry_first = False
     if cached:
-        stale = stale_reason(cached)
-        if stale in (REASON_AMBIGUOUS, REASON_CLUE_MISMATCH):
+        decision = retry_decision(cached)
+        if decision == "refetch":
             cached = None
-        elif stale is not None and is_failure_reason(stale):
+        elif decision == "retry":
             retry_first = True
 
     def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:

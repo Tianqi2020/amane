@@ -239,6 +239,8 @@ class ScrapeResult(BaseModel):
     failed_sites: list[str]
     stale_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """本次没取到、库里保留旧快照并标 ``_stale`` 的站 (快照键; 含失败、没查、路由里删掉、前缀跳过、分不清、线索对不上). 没有时不出现在载荷里."""
+    stale_fallback_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """重新请求失败、退回使用库里旧快照的站 (它们进了聚合, 也在 ``stale_sites`` 里; 原因见 ``outcomes``). 没有时不出现在载荷里."""
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
     skipped_by_prefix: list[str] = Field(default_factory=list)
@@ -806,6 +808,8 @@ class ActorScrapeResult(BaseModel):
     failed_sites: list[str]
     stale_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """本次没取到、库里保留旧快照并标 ``_stale`` 的站 (含没查的); 没有时不出现在载荷里."""
+    stale_fallback_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """重新请求失败、退回使用库里旧快照的站 (它们进了聚合, 也在 ``stale_sites`` 里; 原因见 ``outcomes``). 没有时不出现在载荷里."""
     image_count: int
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""

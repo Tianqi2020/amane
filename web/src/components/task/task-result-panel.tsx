@@ -63,7 +63,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
             fields={result.translation_failed ?? []}
             failures={result.translation_failures ?? []}
           />
-          <OutcomeGroups outcomes={outcomes} />
+          <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
+          <StaleSites sites={result.stale_sites ?? []} />
           <ExcludedSources items={result.excluded_sources ?? []} />
           <ExcludedSources items={result.disputed_sources ?? []} disputed />
           <ScrapeNotes
@@ -83,7 +84,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return (
         <>
           <ActorLink actorId={result.actor_id} />
-          <OutcomeGroups outcomes={outcomes} />
+          <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
+          <StaleSites sites={result.stale_sites ?? []} />
           <EmptyHint visible={!failed && outcomes.length === 0} />
         </>
       );
@@ -1340,17 +1342,49 @@ function ScrapeNotes({
   );
 }
 
-function OutcomeGroups({ outcomes }: { outcomes: SiteOutcomeRecord[] }) {
+function OutcomeGroups({
+  outcomes,
+  staleFallback,
+}: {
+  outcomes: SiteOutcomeRecord[];
+  staleFallback: string[];
+}) {
   return (
     <>
       {groupByOutcome(outcomes).map(({ kind, rows }) => (
-        <OutcomeGroup key={kind} kind={kind} rows={rows} />
+        <OutcomeGroup key={kind} kind={kind} rows={rows} staleFallback={staleFallback} />
       ))}
     </>
   );
 }
 
-function OutcomeGroup({ kind, rows }: { kind: SiteOutcomeKind; rows: SiteOutcomeRecord[] }) {
+/** 本次没取到、库里保留旧快照并标了「旧数据」的站 (含失败后退回旧快照的). */
+function StaleSites({ sites }: { sites: string[] }) {
+  const { t } = useTranslation("tasks");
+  if (sites.length === 0) return null;
+  return (
+    <Group gap={6}>
+      <Text size="xs" c="dimmed">
+        {t("result.staleSites")}
+      </Text>
+      {sites.map((site) => (
+        <Badge key={site} size="sm" variant="light" color="yellow" tt="none" radius="sm">
+          {site}
+        </Badge>
+      ))}
+    </Group>
+  );
+}
+
+function OutcomeGroup({
+  kind,
+  rows,
+  staleFallback,
+}: {
+  kind: SiteOutcomeKind;
+  rows: SiteOutcomeRecord[];
+  staleFallback: string[];
+}) {
   const { t } = useTranslation("tasks");
   const color = outcomeColor(kind);
 
@@ -1371,7 +1405,7 @@ function OutcomeGroup({ kind, rows }: { kind: SiteOutcomeKind; rows: SiteOutcome
       {kind === "failed" ? (
         <Stack gap={4}>
           {rows.map((row) => (
-            <FailedSiteRow key={row.site} row={row} />
+            <FailedSiteRow key={row.site} row={row} fallback={staleFallback.includes(row.site)} />
           ))}
         </Stack>
       ) : (
@@ -1387,7 +1421,7 @@ function OutcomeGroup({ kind, rows }: { kind: SiteOutcomeKind; rows: SiteOutcome
   );
 }
 
-function FailedSiteRow({ row }: { row: SiteOutcomeRecord }) {
+function FailedSiteRow({ row, fallback }: { row: SiteOutcomeRecord; fallback: boolean }) {
   const { t } = useTranslation("tasks");
   // 原因/状态码/详情均为结构化字段, 不做任何文本解析.
   const reasonText = row.reason != null ? t(`reason.${row.reason}`) : null;
@@ -1404,6 +1438,11 @@ function FailedSiteRow({ row }: { row: SiteOutcomeRecord }) {
         {primary}
         {suffix}
       </Text>
+      {fallback ? (
+        <Badge size="xs" variant="light" color="yellow" tt="none" style={{ flexShrink: 0 }}>
+          {t("result.staleFallback")}
+        </Badge>
+      ) : null}
       {row.detail_truncated ? (
         <Badge size="xs" variant="light" color="gray" tt="none" style={{ flexShrink: 0 }}>
           {t("result.detailTruncated")}
