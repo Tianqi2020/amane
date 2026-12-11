@@ -1,7 +1,7 @@
 """unmask decisions: 打码还原的人工判定 (第二层), 只追加, 改判时旧行补 superseded_at / superseded_by.
 
 Revision ID: 666eb4005246
-Revises: d7a3e9b1c4f6
+Revises: d7a41c9e5b28
 Create Date: 2026-12-11 16:27:14.814876
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "666eb4005246"
-down_revision: str | None = "d7a3e9b1c4f6"
+down_revision: str | None = "d7a41c9e5b28"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
