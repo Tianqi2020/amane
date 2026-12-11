@@ -32,6 +32,7 @@ import { useLlmServiceStatus } from "@/hooks/use-llm-service";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { formatFileSize } from "@/lib/utils";
+import { LlmServiceDetect } from "./llm-service-detect";
 
 const CARD_POLL_MS = 5000;
 const LOG_POLL_MS = 3000;
@@ -91,6 +92,7 @@ export function LlmServiceCard() {
     return (
       <Alert variant="light" color="gray" mb="md" icon={<IconAlertCircle size={18} />}>
         {t("llmService.notManaged")}
+        <LlmServiceDetect />
       </Alert>
     );
   }

@@ -1215,6 +1215,29 @@ export type CancelledRow = {
 };
 
 /**
+ * Candidate
+ */
+export type Candidate = {
+    /**
+     * Path
+     */
+    path: string;
+    source: DetectSource;
+    /**
+     * Running
+     *
+     * 就是现在占着服务端口的那个进程
+     */
+    running?: boolean;
+    /**
+     * Confirmed
+     *
+     * 文件名确实是 ollama; 否则只是占着端口的某个程序, 无法确认是翻译服务, 不会被自动填写
+     */
+    confirmed?: boolean;
+};
+
+/**
  * CleanupResult
  */
 export type CleanupResult = {
@@ -2056,6 +2079,43 @@ export type DesktopResponse = {
      */
     supervised?: boolean;
 };
+
+/**
+ * DetectResult
+ */
+export type DetectResult = {
+    /**
+     * Kind
+     *
+     * 识别出的服务类型 (目前只有 ollama), 认不出为空
+     */
+    kind?: string | null;
+    /**
+     * Candidates
+     *
+     * 按可信度从高到低
+     */
+    candidates?: Array<Candidate>;
+    /**
+     * Env
+     *
+     * 读到的 OLLAMA_* 环境变量 (只含白名单里的名字)
+     */
+    env?: {
+        [key: string]: string;
+    };
+    /**
+     * Notes
+     *
+     * 给用户看的中文提示
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * DetectSource
+ */
+export type DetectSource = 'listening_process' | 'path' | 'install_dir';
 
 /**
  * DisagreementMajority
@@ -17599,6 +17659,22 @@ export type GetLlmServiceStatusResponses = {
 };
 
 export type GetLlmServiceStatusResponse = GetLlmServiceStatusResponses[keyof GetLlmServiceStatusResponses];
+
+export type DetectLlmServiceData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/detect';
+};
+
+export type DetectLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: DetectResult;
+};
+
+export type DetectLlmServiceResponse = DetectLlmServiceResponses[keyof DetectLlmServiceResponses];
 
 export type GetLlmServiceImpactData = {
     body?: never;

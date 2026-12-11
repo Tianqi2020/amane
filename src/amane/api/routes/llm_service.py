@@ -14,6 +14,7 @@ from ...llm.local_service import (
     ServiceImpact,
     ServiceStatus,
 )
+from ...llm.service_detect import DetectResult
 from ..deps import LlmServiceDep
 
 router = APIRouter(prefix="/llm/service", tags=["llm"])
@@ -41,6 +42,12 @@ def _reject(exc: LocalServiceError) -> NoReturn:
 async def get_llm_service_status(service: LlmServiceDep) -> ServiceStatus:
     """是否在运行、版本、占端口的进程、已加载模型与显存、最近一次启停结果. 不做任何改动."""
     return await service.status()
+
+
+@router.get("/detect")
+async def detect_llm_service(service: LlmServiceDep) -> DetectResult:
+    """探测可执行文件 (占端口的进程 / PATH / 常见安装位置) 与能读到的环境变量; 只读, 不启动任何东西."""
+    return await service.detect()
 
 
 @router.get("/impact")

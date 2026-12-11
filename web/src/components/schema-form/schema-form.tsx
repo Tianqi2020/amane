@@ -1,11 +1,12 @@
 import { Box, Button, Group, SimpleGrid, Stack } from "@mantine/core";
 import { useForm } from "@tanstack/react-form";
-import { useCallback, useId, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { UnsavedChangesBar } from "@/components/common/unsaved-changes-bar";
 import { isRecord } from "@/lib/utils";
 import { encodeFormBody } from "./encode";
 import { FieldRouter } from "./fields";
+import { ServerErrorsContext } from "./fields/server-errors";
 import type { JSONSchemaObject } from "./schema";
 import {
   createSchemaValidator,
@@ -151,7 +152,14 @@ interface SchemaFormProps {
    * - `grid`: consecutive short scalars share a 2-col row on `sm+`.
    */
   fieldLayout?: "stack" | "grid";
+  /**
+   * 服务端校验失败时逐字段的说明 (`field_path` → 消息, 路径与表单字段名一致, 如 `llm.local_service.command`).
+   * 显示在对应字段下; 只用来显示 (不参与校验, 不锁保存按钮); 表单里任何值一变就整体清掉. 表单里找不到的字段忽略 (调用方另行提示).
+   */
+  serverErrors?: Record<string, string>;
 }
+
+const NO_ERRORS: Record<string, string> = {};
 
 export function SchemaForm({
   schema,
@@ -165,6 +173,7 @@ export function SchemaForm({
   submitLabel,
   submitDisabled = false,
   fieldLayout = "stack",
+  serverErrors,
 }: SchemaFormProps) {
   const { t } = useTranslation("common");
   const formId = useId();
@@ -232,6 +241,19 @@ export function SchemaForm({
       }
     },
   });
+
+  // 服务端逐字段错误: 只用来显示 (经 context 交给字段), 不写进表单校验, 不会锁住保存按钮;
+  // 表单里任何一个值变了就整体清掉 (错误是针对上一次提交的内容).
+  const [dismissed, setDismissed] = useState<Record<string, string> | undefined>();
+  const shownErrors = serverErrors && serverErrors !== dismissed ? serverErrors : NO_ERRORS;
+  useEffect(() => {
+    if (!serverErrors || Object.keys(serverErrors).length === 0) return;
+    const base = JSON.stringify(form.state.values);
+    const sub = form.store.subscribe(() => {
+      if (JSON.stringify(form.state.values) !== base) setDismissed(serverErrors);
+    });
+    return () => sub.unsubscribe();
+  }, [form, serverErrors]);
 
   const handleReset = useCallback(() => {
     form.reset(defaultValues);
@@ -325,7 +347,9 @@ export function SchemaForm({
         form.handleSubmit();
       }}
     >
-      <Stack gap={0}>{fieldBlocks}</Stack>
+      <ServerErrorsContext.Provider value={shownErrors}>
+        <Stack gap={0}>{fieldBlocks}</Stack>
+      </ServerErrorsContext.Provider>
       {actions}
     </Stack>
   );

@@ -1555,7 +1555,7 @@
         },
         "command": {
           "label": "Executable",
-          "description": "Full path, e.g. C:\\Users\\you\\DevTools\\ollama\\ollama.exe. Used to start it, and on stop to check that the process holding the port is this executable; a mismatch is refused"
+          "description": "Full path of the service program, e.g. Ollama's ollama.exe. If left empty when management is enabled, saving looks for it automatically (running process, then PATH, then common install locations); you can also click Auto-detect in the card above. Used to start the service, and on stop to confirm the process holding the port is this executable."
         },
         "args": {
           "label": "Arguments",
@@ -1563,7 +1563,7 @@
         },
         "env": {
           "label": "Environment variables",
-          "description": "Extra or overriding variables (names: letters, digits, underscore), e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables, the same as a program started from a shortcut), not variables set only in the Amane process (such as a proxy), so list everything it needs here; on Linux/macOS it inherits Amane's environment plus these",
+          "description": "Extra or overriding environment variables (names: letters, digits, underscore). If your models live outside the default directory you must set OLLAMA_MODELS (the models folder), or the downloaded models will not show up after start; OLLAMA_MAX_LOADED_MODELS limits loaded models. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables), not variables set only inside the Amane process (such as a proxy); put anything it needs here. On Linux / macOS it inherits Amane's environment plus these.",
           "$": {
             "label": "Environment variables"
           }
@@ -2173,7 +2173,19 @@
     "logMissing": "log file does not exist yet",
     "logEmpty": "(log is empty)",
     "logError": "Failed to read the log",
-    "logUnreadable": "Cannot read the log: {{value}}"
+    "logUnreadable": "Cannot read the log: {{value}}",
+    "detect": {
+      "button": "Auto-detect",
+      "use": "Use and enable",
+      "failed": "Detection failed",
+      "env": "Found environment variable {{name}} = {{value}} (filled in when you use it)",
+      "source": {
+        "listening_process": "running process",
+        "path": "found on PATH",
+        "install_dir": "common install location"
+      },
+      "unconfirmed": "Cannot confirm this is a translation service"
+    }
   },
   "discardMovieNfo": {
     "description": "After a film is discarded only its trailer is left in the folder, and Emby treats the trailer as the film and loses the plot, tags, actors and rating. Newly discarded films get a movie.nfo automatically; this writes it once for films discarded earlier (only when the folder holds that single film; a movie.nfo written by someone else is never overwritten).",
