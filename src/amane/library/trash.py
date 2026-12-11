@@ -2,6 +2,7 @@
 
 挪入按批次归档, 一个任务一个批次目录, 目录内带清单文件 ``.amane-batch.json``.
 没有清单的目录是历史遗留内容, 不在此处列出与还原, 由清理面板处置.
+删除任务与零散删除的批次 (类型 ``delete``) 由 ``recycle.py`` 写入, 同样在这里列出与还原.
 """
 
 from __future__ import annotations
@@ -15,41 +16,29 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
 import structlog
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from ..utils.path import is_descendant, path_key
 from ..utils.threads import in_thread
 from . import fsops
+from .recycle import (
+    BATCH_MANIFEST_NAME,
+    BATCH_META_NAMES,
+    TrashBatchKind,
+    TrashBatchManifest,
+    is_reparse,
+    read_manifest,
+    trash_location,
+)
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
 
 _WIN_NOT_SAME_DEVICE = 17
 
-BATCH_MANIFEST_NAME = ".amane-batch.json"
-"""批次目录内的清单文件名; 带清单的目录才是本模块管理的批次."""
-
 BATCH_NAME_FORMAT = "%Y%m%d-%H%M%S"
 IMAGE_TRASH_LIST_LIMIT = 5000
 """单次列出的文件条数上限."""
-
-
-class TrashBatchKind(StrEnum):
-    ORGANIZE = "organize"
-    FILE_MARKS = "file_marks"
-    DUPLICATE = "duplicate"
-    RESTORE = "restore"
-    POSTER_UPSCALE = "poster_upscale"
-    LEGACY_CLEANUP = "legacy_cleanup"
-    DISCARD = "discard"
-    UNKNOWN = "unknown"
-
-
-class TrashBatchManifest(BaseModel):
-    """批次清单: 回收目录里批次目录的自描述, 随首次挪入创建."""
-
-    kind: TrashBatchKind
-    started_at: datetime
 
 
 @dataclass
@@ -94,19 +83,7 @@ class TrashBatch:
             return trash_dir / name
 
 
-def _trash_location(target: Path, library_root: Path | None) -> tuple[Path, Path]:
-    """返回 (回收目录, 批次目录内的相对路径).
-
-    目标在库根内用库根下的回收目录并保留相对路径; 库外 (链接树等) 或无库时用目标所在目录旁的回收目录.
-    """
-    if library_root is not None:
-        try:
-            relative = target.relative_to(library_root)
-        except ValueError:
-            pass
-        else:
-            return library_root / TRASH_DIRNAME, relative
-    return target.parent / TRASH_DIRNAME, Path(target.name)
+_trash_location = trash_location
 
 
 def _unique(path: Path) -> Path:
@@ -191,11 +168,7 @@ def _same_file(left: Path, right: Path) -> bool:
     return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
 
 
-def _read_manifest(batch_dir: Path) -> TrashBatchManifest | None:
-    try:
-        return TrashBatchManifest.model_validate_json((batch_dir / BATCH_MANIFEST_NAME).read_bytes())
-    except OSError, ValidationError:
-        return None
+_read_manifest = read_manifest
 
 
 def _is_link(path: Path) -> bool:
@@ -210,7 +183,7 @@ def _batch_files(batch_dir: Path) -> list[Path]:
         dirs[:] = [name for name in dirs if not _is_link(Path(dirpath) / name)]
         for name in names:
             path = Path(dirpath) / name
-            if path.parent == batch_dir and name == BATCH_MANIFEST_NAME:
+            if path.parent == batch_dir and name in BATCH_META_NAMES:
                 continue
             if path.is_symlink():
                 continue
@@ -224,7 +197,7 @@ def list_image_trash(library_root: Path, *, limit: int = IMAGE_TRASH_LIST_LIMIT)
     trash_dir = library_root / TRASH_DIRNAME
     found: list[tuple[str, TrashBatchManifest]] = []
     try:
-        children = [child for child in trash_dir.iterdir() if child.is_dir() and not child.is_symlink()]
+        children = [child for child in trash_dir.iterdir() if child.is_dir() and not is_reparse(child)]
     except OSError:
         children = []
     for child in children:
@@ -275,7 +248,7 @@ def _resolve_restore(library_root: Path, item: RestoreItem) -> tuple[Path, Path,
     parts = raw.split("/")
     if any(part in {"", ".", ".."} for part in parts):
         raise ValueError(f"路径不合法: {raw!r}")
-    if len(parts) == 1 and parts[0] == BATCH_MANIFEST_NAME:
+    if len(parts) == 1 and parts[0] in BATCH_META_NAMES:
         raise ValueError("不能还原批次清单")
     if parts[0] == TRASH_DIRNAME:
         raise ValueError("不能还原到回收目录内")
@@ -303,9 +276,10 @@ def _prune_after_restore(restored_dir: Path, batch_dir: Path, library_root: Path
         remaining = [child.name for child in batch_dir.iterdir()]
     except OSError:
         return
-    if remaining == [BATCH_MANIFEST_NAME]:
+    if remaining and set(remaining) <= BATCH_META_NAMES:
         try:
-            fsops.remove(batch_dir / BATCH_MANIFEST_NAME, library_root=library_root)
+            for name in remaining:
+                fsops.remove(batch_dir / name, library_root=library_root)
             fsops.rmdir(batch_dir, library_root=library_root)
         except OSError as exc:
             logger.warning("trash batch cleanup failed", batch=str(batch_dir), error=str(exc))
@@ -328,6 +302,8 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
         return result(RestoreOutcome.FAILED, "不能还原到回收目录内")
     if not os.path.lexists(source):
         return result(RestoreOutcome.MISSING)
+    if is_reparse(batch_dir):
+        return result(RestoreOutcome.FAILED, "批次目录是链接")
     if _read_manifest(batch_dir) is None:
         return result(RestoreOutcome.FAILED, "批次没有清单")
     if source.is_symlink() or not source.is_file():
