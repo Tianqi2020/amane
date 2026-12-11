@@ -195,7 +195,8 @@ def test_load_settings_from_env(tmp_path: Path) -> None:
     assert (s.slot_dir, s.slots, s.workers, s.timeout, s.poll) == (tmp_path, 5, 2, 30.0, 0.5)
     d = psq.load_settings({"LOCALAPPDATA": str(tmp_path), "HOME": str(tmp_path)})
     assert (d.slots, d.workers, d.timeout) == (3, 4, 7200.0)
-    assert d.slot_dir.name == "pytest-slots"
+    assert d.slot_dir.name == "amane-pytest-slots"
+    assert "amane" + os.sep + "pytest-slots" not in str(d.slot_dir).lower()
     bad = psq.load_settings({psq.ENV_SLOTS: "x", psq.ENV_WORKERS: "0"})
     assert (bad.slots, bad.workers) == (3, 1)
 
