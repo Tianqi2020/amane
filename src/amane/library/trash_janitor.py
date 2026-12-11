@@ -16,7 +16,7 @@ import structlog
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import BATCH_LEDGER_NAME, BATCH_MANIFEST_NAME, TrashBatchKind, last_ledger_time, read_manifest, tree_size
+from .recycle import TrashBatchKind, last_ledger_time, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
@@ -33,16 +33,8 @@ class PurgeSummary:
 
 
 def _remove_batch(batch_dir: Path) -> None:
-    """永久删除一个批次: 先删内容, 最后才删台账与清单, 再删目录.
-
-    中途失败 (文件被占用等) 时批次仍带清单, 照常出现在回收站里并由下一轮清理重试, 不会留下没人认领的孤儿内容.
-    """
-    for child in sorted(batch_dir.iterdir()):
-        if child.name not in {BATCH_MANIFEST_NAME, BATCH_LEDGER_NAME}:
-            fsops.rmtree_nofollow(child)
-    (batch_dir / BATCH_LEDGER_NAME).unlink(missing_ok=True)
-    (batch_dir / BATCH_MANIFEST_NAME).unlink(missing_ok=True)
-    batch_dir.rmdir()
+    """永久删除一个批次 (改名、删内容、最后删清单, 见 ``recycle.remove_batch``)."""
+    remove_batch(batch_dir, fsops.rmtree_nofollow)
 
 
 def _expired(batch_dir: Path, started_at: datetime, *, now: datetime, retention_days: int) -> bool:
@@ -72,6 +64,11 @@ def purge_expired(
         return summary
     now = now or datetime.now(UTC)
     trash_dir = library_root / TRASH_DIRNAME
+    refusal = store_refusal(trash_dir, library_root)
+    if refusal is not None:
+        summary.failed.append(f"{TRASH_DIRNAME}: {refusal}")
+        logger.warning("trash purge refused", trash=str(trash_dir), reason=refusal)
+        return summary
     try:
         children = [child for child in trash_dir.iterdir() if child.is_dir() and not child.is_symlink()]
     except OSError:
@@ -87,7 +84,7 @@ def purge_expired(
         size = tree_size(batch_dir)
         try:
             fsops.purge(batch_dir, library_root=library_root, reason=reason, remover=_remove_batch)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             summary.failed.append(f"{batch_dir.name}: {exc}")
             logger.warning("trash purge failed", batch=str(batch_dir), error=str(exc))
             return False
@@ -118,6 +115,10 @@ def purge_batches(library_root: Path, names: list[str], *, reason: str) -> Purge
     """手动永久清理指定的批次 (任意类型, 但必须带清单); 名字不合法或没有清单的记入失败, 不动磁盘."""
     summary = PurgeSummary()
     trash_dir = library_root / TRASH_DIRNAME
+    refusal = store_refusal(trash_dir, library_root)
+    if refusal is not None:
+        summary.failed.append(f"{TRASH_DIRNAME}: {refusal}")
+        return summary
     for name in dict.fromkeys(names):
         batch_dir = trash_dir / name
         if not name or name in {".", ".."} or any(ch in name for ch in "/\\:") or read_manifest(batch_dir) is None:
@@ -129,7 +130,7 @@ def purge_batches(library_root: Path, names: list[str], *, reason: str) -> Purge
         size = tree_size(batch_dir)
         try:
             fsops.purge(batch_dir, library_root=library_root, reason=reason, remover=_remove_batch)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             summary.failed.append(f"{name}: {exc}")
             continue
         summary.batches += 1

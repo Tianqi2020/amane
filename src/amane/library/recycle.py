@@ -15,6 +15,7 @@ import os
 import stat
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -24,6 +25,7 @@ from typing import Literal
 import structlog
 from pydantic import BaseModel, ValidationError
 
+from ..utils.path import is_name_surrogate
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME
 
 logger = structlog.get_logger()
@@ -39,6 +41,9 @@ PURGE_LOG_NAME = ".amane-purge.jsonl"
 
 IGNORE_FILE_NAME = ".ignore"
 """回收目录根下的 ``.ignore`` 空文件: 让支持它的媒体服务器 (Jellyfin) 跳过回收目录; 不是批次, 清空回收站时保留."""
+
+PURGING_PREFIX = ".purging-"
+"""清理中的批次目录名前缀: 清理先把批次改名成它再删内容, 正在进行的零散删除因此不会再把东西挪进这个批次."""
 
 BATCH_NAME_FORMAT = "%Y%m%d-%H%M%S"
 
@@ -157,18 +162,13 @@ def in_store(path: Path, library_root: Path | None) -> bool:
     return ".." in parts or any(part in RESERVED_DIRNAMES for part in parts)
 
 
-_REPARSE_POINT_ATTRIBUTE = 0x400
-"""Windows ``FILE_ATTRIBUTE_REPARSE_POINT``: 符号链接、junction、挂载点等."""
-
-
 def _is_reparse(path: Path) -> bool:
-    """符号链接或任何重解析点; 读不到 (含不存在) 返回 False."""
+    """符号链接或目录链接 (Windows 的 junction、挂载点); 云盘占位符、去重标记等别的重解析点不算. 读不到返回 False."""
     try:
         st = os.lstat(path)
     except OSError:
         return False
-    attributes: int = getattr(st, "st_file_attributes", 0)
-    return stat.S_ISLNK(st.st_mode) or path.is_junction() or bool(attributes & _REPARSE_POINT_ATTRIBUTE)
+    return stat.S_ISLNK(st.st_mode) or is_name_surrogate(st)
 
 
 def store_refusal(path: Path, library_root: Path) -> str | None:
@@ -241,17 +241,23 @@ def _is_real_dir(st: os.stat_result) -> bool:
     return stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
 
 
+MAX_OVERFLOW_BATCHES = 1000
+"""同一路径在同一批次里被反复删除时最多另开这么多个溢出批次; 超过即失败, 不覆盖."""
+
+
 @dataclass
 class RecycleBatch:
     """一次任务 (或一段时间内零散删除) 的回收批次.
 
     批次目录名取开始的本地时间, 同一个回收目录里已有同名目录时加数字后缀; 目录与清单在该回收目录首次挪入时创建.
+    同一路径再次挪入时批次里已有它, 就在同一个回收目录里另开一个溢出批次 (同样的清单、``<批次>-<n>`` 名字),
+    每个批次里的相对路径始终等于原路径, 还原不必认后缀.
     """
 
     kind: TrashBatchKind
     started_at: datetime
     task_id: int | None = None
-    _names: dict[str, str] = field(default_factory=dict)
+    _names: dict[str, list[str]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
@@ -260,34 +266,41 @@ class RecycleBatch:
 
     @property
     def names(self) -> list[str]:
-        """已创建的批次目录名 (按回收目录各一个; 没挪过东西时为空)."""
+        """已创建的批次目录名 (含溢出批次, 先到先排; 没挪过东西时为空)."""
         with self._lock:
-            return list(self._names.values())
+            return [name for names in self._names.values() for name in names]
 
-    def directory(self, trash_dir: Path) -> Path:
-        """``trash_dir`` 下本批次的目录; 不存在或清单已不在 (回收站被清空过) 时换一个新批次目录并写入清单."""
+    def directory(self, trash_dir: Path, overflow: int = 0) -> Path:
+        """``trash_dir`` 下本批次 (``overflow`` 为 0) 或第 ``overflow`` 个溢出批次的目录.
+
+        不存在或清单已不在 (回收站被清空过、批次被清理改了名) 时换一个新目录并写入清单.
+        """
         with self._lock:
-            key = str(trash_dir)
-            name = self._names.get(key)
-            if name is not None and not (trash_dir / name / BATCH_MANIFEST_NAME).is_file():
-                name = None
-            if name is None:
-                base = self.started_at.strftime(BATCH_NAME_FORMAT)
-                name = base
-                trash_dir.mkdir(parents=True, exist_ok=True)
-                write_ignore_file(trash_dir)
-                suffix = 0
-                while True:
-                    try:
-                        (trash_dir / name).mkdir()
-                        break
-                    except FileExistsError:
-                        suffix += 1
-                        name = f"{base}-{suffix}"
-                manifest = TrashBatchManifest(kind=self.kind, started_at=self.started_at, task_id=self.task_id)
-                (trash_dir / name / BATCH_MANIFEST_NAME).write_text(manifest.model_dump_json(), encoding="utf-8")
-                self._names[key] = name
-            return trash_dir / name
+            names = self._names.setdefault(str(trash_dir), [])
+            for index, name in enumerate(names):
+                if not (trash_dir / name / BATCH_MANIFEST_NAME).is_file():
+                    del names[index:]  # 这一个起往后都当作丢了, 重新开
+                    break
+            while len(names) <= overflow:
+                names.append(self._create(trash_dir))
+            return trash_dir / names[overflow]
+
+    def _create(self, trash_dir: Path) -> str:
+        base = self.started_at.strftime(BATCH_NAME_FORMAT)
+        name = base
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        write_ignore_file(trash_dir)
+        suffix = 0
+        while True:
+            try:
+                (trash_dir / name).mkdir()
+                break
+            except FileExistsError:
+                suffix += 1
+                name = f"{base}-{suffix}"
+        manifest = TrashBatchManifest(kind=self.kind, started_at=self.started_at, task_id=self.task_id)
+        (trash_dir / name / BATCH_MANIFEST_NAME).write_text(manifest.model_dump_json(), encoding="utf-8")
+        return name
 
 
 @dataclass
@@ -319,26 +332,35 @@ def default_batch(library_root: Path | None) -> RecycleBatch:
 def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Path:
     """把 ``path`` (文件、目录或符号链接) 同卷改名挪进 ``batch``, 返回存放位置并追加台账.
 
-    批次里已有同名项 (同一批次内重复删除同一路径) 时在扩展名前加`` (1)``、`` (2)``…, 不覆盖; 跨卷、权限、路径过长等抛 ``OSError``, ``path`` 保持原样.
-    台账写不进去只记警告: 文件已挪走, 目录布局本身记着原位置, 仍可还原.
+    批次里已有同名项 (同一批次内重复删除同一路径) 时换到下一个溢出批次, 不覆盖、不改名; 跨卷、权限、路径过长等
+    抛 ``OSError``, ``path`` 保持原样. 台账写不进去只记警告: 文件已挪走, 目录布局本身记着原位置, 仍可还原.
     """
     trash_dir, relative = trash_location(path, library_root)
-    batch_dir = batch.directory(trash_dir)
-    dest = batch_dir / relative
     st = path.lstat()
     size = tree_size(path)
     kind: Literal["file", "dir", "symlink"] = "symlink" if _is_link(st) else "dir" if _is_real_dir(st) else "file"
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest = _move_unique(path, dest)
-    except OSError:
-        _discard_if_unused(batch_dir)
-        raise
+    overflow = 0
+    while True:
+        batch_dir = batch.directory(trash_dir, overflow)
+        dest = batch_dir / relative
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            _rename_exclusive(path, dest)
+        except FileExistsError:
+            if overflow >= MAX_OVERFLOW_BATCHES:
+                _discard_if_unused(batch_dir)
+                raise
+            overflow += 1
+            continue
+        except OSError:
+            _discard_if_unused(batch_dir)
+            raise
+        break
     try:
         original = relative.as_posix() if library_root is not None and trash_dir.parent == library_root else str(path)
         item = TrashLedgerItem(
             original=original,
-            stored=f"{batch_dir.name}/{dest.relative_to(batch_dir).as_posix()}",
+            stored=f"{batch_dir.name}/{relative.as_posix()}",
             kind=kind,
             size=size,
             time=datetime.now(UTC),
@@ -352,31 +374,50 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Pa
     return dest
 
 
-def _move_unique(path: Path, dest: Path) -> Path:
-    """改名到 ``dest``, 已被占用时换 ``名字 (n).扩展名``, 返回实际位置. 占位与改名不分两步, 不会覆盖别人."""
-    candidate = dest
-    counter = 0
-    while True:
-        try:
-            _rename_exclusive(path, candidate)
-        except FileExistsError:
+def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
+    """永久删除一个批次: 先改名成 ``.purging-*``, 再逐个删内容 (``remove_child``), 最后才删台账与清单和目录.
+
+    改名让同一时刻正在进行的零散删除另开新批次, 不会把东西挪进正在清理的目录. 中途失败 (文件被占用等) 时
+    ``.purging-*`` 仍带清单, 照常出现在回收站里, 下一轮清理按同一个清单重试 (已带前缀的不再改名), 不会成为孤儿.
+    """
+    if not batch_dir.name.startswith(PURGING_PREFIX):
+        counter = 0
+        while True:
+            suffix = "" if counter == 0 else f"-{counter}"
+            renamed = batch_dir.with_name(f"{PURGING_PREFIX}{batch_dir.name}{suffix}")
+            if not os.path.lexists(renamed):
+                break
             counter += 1
-            candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-            continue
-        return candidate
+        batch_dir.rename(renamed)
+        batch_dir = renamed
+    for child in sorted(batch_dir.iterdir()):
+        if child.name not in BATCH_META_NAMES:
+            remove_child(child)
+    (batch_dir / BATCH_LEDGER_NAME).unlink(missing_ok=True)
+    (batch_dir / BATCH_MANIFEST_NAME).unlink(missing_ok=True)
+    batch_dir.rmdir()
+
+
+def _claims_by_hard_link() -> bool:
+    """普通文件是否先用硬链接占位再删源: 改名在 Windows 以外会静默覆盖已有目标, 硬链接则遇到已有目标即失败."""
+    return os.name != "nt"
 
 
 def _rename_exclusive(path: Path, dest: Path) -> None:
-    """绝不覆盖的改名: Windows 的改名遇到已有目标即失败; 其余系统的普通文件先硬链接 (已有目标即失败) 再删源."""
-    if os.name != "nt" and not path.is_symlink() and path.is_file():
+    """绝不覆盖的改名: 目标已存在抛 ``FileExistsError``. 占位与改名不分两步 (硬链接), 文件系统不支持时退回先查后改名."""
+    if _claims_by_hard_link() and not path.is_symlink() and path.is_file():
         try:
             os.link(path, dest)
         except FileExistsError:
             raise
         except OSError:
-            pass  # 文件系统不支持硬链接: 退回下面的先查后改名
+            pass  # 文件系统不支持硬链接 (或跨卷): 退回下面的先查后改名, 由改名给出最终的错误
         else:
-            path.unlink()
+            try:
+                path.unlink()
+            except OSError:
+                dest.unlink(missing_ok=True)  # 源删不掉: 撤掉刚占的位, 不留两份
+                raise
             return
     if os.path.lexists(dest):
         raise FileExistsError(errno.EEXIST, "回收目录里已有同名项", str(dest))

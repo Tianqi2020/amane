@@ -1025,7 +1025,7 @@ class TestForeignContentGuard:
         outcome = self._expand(lib, metas, item)
 
         refused = [n for n in outcome.notices if n.detail is not None and "读不到" in n.detail]
-        assert [n.kind for n in refused] == [FootprintNoticeKind.WORK_DIR_SHARED]
+        assert [n.kind for n in refused] == [FootprintNoticeKind.SNAPSHOT_UNREADABLE]
         assert "cover.jpg" not in [e.path.name for e in outcome.inventory.entries]
 
     @pytest.mark.asyncio(loop_scope="function")
