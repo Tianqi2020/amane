@@ -11,7 +11,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..aggregate.identity import OVERRIDE_DECISIONS, FileWitness, WitnessDecision, witness_view
+from ..aggregate.identity import (
+    OVERRIDE_DECISIONS,
+    FileWitness,
+    Relation,
+    WitnessDecision,
+    compare_views,
+    witness_view,
+)
 from ..aggregate.stale import current_sources
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -74,6 +81,24 @@ def _locked_values(prior: Metadata, locked: set[str]) -> MediaMetadata | None:
     return MediaMetadata(number=prior.number, **values) if values else None
 
 
+def _overlay_manual(nfo: MediaMetadata, prior: Metadata, manual: Sequence[str]) -> MediaMetadata:
+    """手改锁成立的字段以手改值为准, 覆盖到旧 NFO 上: 用户把旧 NFO 的 A 手改成了 B 就是 B, 不能拿旧 NFO 的 A 去推翻站点."""
+    values = _locked_values(prior, set(manual))
+    if values is None:
+        return nfo
+    old_view, new_view = witness_view(nfo), witness_view(values)
+    if (
+        old_view is not None
+        and new_view is not None
+        and compare_views(old_view, new_view).relation is Relation.DIFFERENT
+    ):
+        return values  # 手改值与旧 NFO 已是两部片: 旧 NFO 属于被改掉的那部, 其余维度 (发行日、片长) 一并不用
+    updates = {k: v for k, v in values.model_dump(exclude={"number"}).items() if v not in (None, "", [])}
+    if "actors" in updates:
+        updates["actors"] = values.actors
+    return nfo.model_copy(update=updates)
+
+
 async def build_file_witness(
     repo: Repository,
     *,
@@ -119,6 +144,8 @@ async def build_file_witness(
             user, note = True, "用户对判为「不是同一部」的身份待审点过确认, 确认时标题与演员取自旧 NFO"
     if nfo is None and prior is not None:
         nfo = _locked_values(prior, locked)
+    elif nfo is not None and prior is not None and manual:
+        nfo = _overlay_manual(nfo, prior, manual)
     view = witness_view(nfo) if nfo is not None else None
     if view is None:
         return None
