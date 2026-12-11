@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -63,7 +63,9 @@ class _CountingTranslator:
     def __init__(self) -> None:
         self.calls: list[MetadataField] = []
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str:
         self.calls.append(field)
         return f"[{target}]{text}"
 
@@ -129,7 +131,7 @@ async def test_nfo_import_min_confidence_gates_llm_ruling(
         repo=repo,
         factory=legacy.Factory(legacy.OnlineCrawler()),  # type: ignore[arg-type]
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence)),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence, order_fields=[])),
         adjudicator=adjudicator,  # type: ignore[arg-type]
     )
     media_id = await legacy._media(repo, tmp_path)

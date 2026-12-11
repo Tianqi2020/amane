@@ -178,3 +178,6 @@ export function getEffectiveType(schema: JSONSchemaObject): JSONSchemaObject {
   }
   return schema;
 }
+
+/** 后端对已设置的密钥字段返回的占位值; 须与 `amane/config/secrets.py::SECRET_PLACEHOLDER` 一致. 原样提交回去 = 不改. */
+export const SECRET_PLACEHOLDER = "__REDACTED__";

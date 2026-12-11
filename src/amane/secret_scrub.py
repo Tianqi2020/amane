@@ -13,11 +13,28 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from sqlalchemy.engine.url import make_url
+
 PLACEHOLDER = "***"
 
-SECRET_KEY_PARTS = ("api_key", "apikey", "token", "secret", "password", "cookie", "credential", "dsn", "proxy")
+SECRET_KEY_PARTS = (
+    "api_key",
+    "apikey",
+    "access_key",
+    "accesskey",
+    "token",
+    "secret",
+    "password",
+    "passphrase",
+    "cookie",
+    "credential",
+    "dsn",
+    "proxy",
+)
 # 作为独立词才算, 避免误伤 author / key_xxx 一类字段.
-_SECRET_KEY_WORD = re.compile(r"(?:^|_)(?:auth|authorization|passwd|pwd|bearer)(?:_|$)|(?:^|_)key$")
+_SECRET_KEY_WORD = re.compile(
+    r"(?:^|_)(?:auth|authorization|passwd|pwd|bearer|pass|pin|sid|jwt|sessionid|session_id)(?:_|$)|(?:^|_)key$"
+)
 
 # 登记门槛 (N2): 太短或太像普通词的值 (cookie 里的 "1"、"session" 之类) 按值替换会改坏日志和记录, 不登记.
 _MIN_SECRET_LEN = 6
@@ -191,8 +208,36 @@ def redact_proxy(proxy: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
+_BOT_TOKEN_PATH = re.compile(r"/bot\d+:[A-Za-z0-9_-]+")
+_SECRET_VALUE = re.compile(
+    r"^(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|gho_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[bap]-[A-Za-z0-9-]{8,}"
+    r"|(?:AKIA|ASIA)[A-Z0-9]{12,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)$"
+)
+_USERINFO_IN_TEXT = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@")
+
+
+def looks_like_secret_value(value: str) -> bool:
+    """值本身像常见凭据 (sk- / ghp_ / AKIA / JWT 等前缀), 与键名无关."""
+    return bool(_SECRET_VALUE.match(value.strip()))
+
+
+def redact_text(text: str) -> str:
+    """错误文本用: 已登记的密钥值换成 ``***``, 并去掉文本里任何 ``scheme://user:pass@`` 的 userinfo."""
+    return _USERINFO_IN_TEXT.sub(r"\1***@", scrub_text(text))
+
+
+def _mask_pairs(text: str) -> str:
+    pairs = parse_qsl(text, keep_blank_values=True)
+    if not pairs or not any(is_secret_key(k) and v for k, v in pairs):
+        return text
+    return urlencode([(k, PLACEHOLDER if is_secret_key(k) and v else v) for k, v in pairs], safe="*")
+
+
 def redact_url(url: str) -> str:
-    """去掉 userinfo (留 ``***@`` 占位) 并把密钥类 query 参数的值换成 ``***``; 解析不出主机时原样返回."""
+    """去掉 userinfo (留 ``***@`` 占位), 并遮蔽密钥类 query / fragment 参数的值、路径里的 ``/bot<token>`` 与像凭据的路径段.
+
+    解析不出主机时原样返回.
+    """
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -204,9 +249,17 @@ def redact_url(url: str) -> str:
     userinfo, sep, authority = netloc.rpartition("@")
     if sep and userinfo:
         netloc = f"{PLACEHOLDER}@{authority}"
-    query = parts.query
-    if query:
-        pairs = parse_qsl(query, keep_blank_values=True)
-        if any(is_secret_key(k) and v for k, v in pairs):
-            query = urlencode([(k, PLACEHOLDER if is_secret_key(k) and v else v) for k, v in pairs], safe="*")
-    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+    path = _BOT_TOKEN_PATH.sub("/bot***", parts.path)
+    if any(looks_like_secret_value(seg) for seg in path.split("/") if seg):
+        path = "/".join(PLACEHOLDER if looks_like_secret_value(seg) else seg for seg in path.split("/"))
+    return urlunsplit((parts.scheme, netloc, path, _mask_pairs(parts.query), _mask_pairs(parts.fragment)))
+
+
+def redact_dsn(dsn: str) -> str:
+    """数据库连接串: 密码与 query 里的 password / sslpassword 等换成 ``***`` (主机、库名保留); 解析失败整体打码."""
+    try:
+        url = make_url(dsn)
+        query = {k: (PLACEHOLDER if is_secret_key(k) else v) for k, v in url.query.items()}
+        return url.set(query=query).render_as_string(hide_password=True)
+    except Exception:
+        return PLACEHOLDER

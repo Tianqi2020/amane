@@ -15,6 +15,7 @@ from ...library.discard import ArchiveState, UnreachableCause
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
 from .comments import CommentResponse
+from .costars import CostarItem
 from .crop import CropBoxRequest
 from .media import MediaFileResponse
 from .user_tags import UserTagLinksResponse, UserTagResponse
@@ -37,6 +38,8 @@ class MetadataListItem(BaseModel):
 
     id: int
     number: str
+    variant: str = ""
+    """同号不同片的区分值 (年份或序号), 主条目为空; 只读, 只用于详情页在番号旁区分显示."""
     content_type: ContentType
     title: str | None = None
     actors: list[str] = []
@@ -113,6 +116,7 @@ PartialMetadata = create_partial_model(
     ignore_fields=(
         "id",
         "number",
+        "variant",
         "content_type",
         "created_at",
         "updated_at",
@@ -419,3 +423,11 @@ class MetadataDiscardArchivesResponse(BaseModel):
     """弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回."""
 
     archives: list[DiscardArchiveStatus]
+
+
+class MetadataCostarsResponse(BaseModel):
+    items: list[CostarItem]
+
+
+class MetadataCostarRevokeRequest(BaseModel):
+    name: str = Field(min_length=1, description="要撤回的共演名 (记录里的名字)")

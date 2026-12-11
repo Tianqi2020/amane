@@ -6,8 +6,9 @@
 
 ## 原则
 
-- 类型专属源靠前, 综合索引排在链尾.
-- 厂牌站若对不匹配的番号仍发 HTTP, 不纳入默认表 (用户可按前缀自行加).
+- 厂商官网靠前, 其后是 DMM / MGS 等权威图文, 再是 JavLibrary、综合索引. 取值顺序即来源顺序, 同时决定旧 NFO 与网上不一致时谁的值生效.
+- 默认表不含 `local_nfo` (视频旁的 NFO 可能是 amane 自己写的, 不当来源回灌); 用户可把它拖进列表, 不在列表里时旧 NFO 排在最后.
+- 厂牌站若对不匹配的番号仍发 HTTP, 不纳入默认表 (用户可按前缀自行加); giga / prestige / mgstage 与片商官网按番号前缀路由, 前缀不符不发请求, 因此在默认表内.
 - 未配置即立即返回 `None` 的源 (theporndb 无 token、r18dev 无 PG、official 前缀未命中) 可以排在链尾.
 - 会把无关番号拼成「看起来像详情页」的站不纳入默认表.
 
@@ -17,11 +18,11 @@
 
 | 类型 | 意图 | 不纳入默认表 |
 |------|------|----------|
-| censored | 中文索引 → FANZA 权威图文 → 稳定镜像 → 可空返回的官网 / r18 | 单厂牌 API (Prestige 等对每个候选 SKU 都请求; faleno / dahlia / deeps / gloryquest / nagae 按番号路由, 前缀不符不发请求); iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前) |
-| uncensored | 有独立无碼区的索引 + 无碼专站 | — |
-| fc2 | javdb 分类 + 专用索引 + 官方电子市场 + BT 与在线看索引排在链尾 | fc2club (跳转镜像不稳定) |
+| censored | 片商官网与按前缀路由的专属站 → FANZA / MGS → r18dev → JavLibrary → JavBus / JavDB; 默认首选 DMM (`preferred_sites`) | iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前); kin8 等对任意番号发 HTTP 的单厂牌站 |
+| uncensored | 无碼专站在前, 有独立无碼区的索引在后 | — |
+| fc2 | 官方电子市场 → 专用索引 → javdb 分类 → BT 与在线看索引 | fc2club (跳转镜像不稳定) |
 | chinese | 有國產区的中文站第一, 综合 / BT 兜底 | javdb 当第一源 |
-| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*` | MGS 不纳入有碼默认, 否则 MIDV 会请求 MGS |
+| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*` | — |
 | western | TPDB 第一 (需 token 才真正请求); 有歐美分类的索引排在链尾 | javbus 欧美域 (目录空); 不实现该域爬虫 |
 | hentai | getchu 对路径关键词分类的里番第一; DMM 动画 / 同人; javdb 兜底 | getchu 商品是数字 id 不是 JAV 番号, 仅因路径分类而纳入此链 |
 
@@ -39,7 +40,7 @@
 
 **jav321.com** — DMM 目录镜像; 有碼与素人排链尾, 无无碼 / FC2 / 欧美入口. 检索是 POST `sn` 表单, 详情地址为站内 content id; 相近番号也会被重定向, 必须按详情页的 品番 确认. 信息面板首图是竖版缩略 (`ps.jpg` 或 Prestige 系的 `pf_o1`), 横版封面与剧照在快照序列: 首张是封面, 其余 `jp-N` / `cap_e_N` 是剧照.
 
-**javlibrary.com** — 常命中 Cloudflare 等待页, 不纳入默认表.
+**javlibrary.com** — 常命中 Cloudflare 等待页; 排在 JavBus 之前, 无结果时由后续来源补位.
 
 **avbase.net** — 名单来自用户投稿而非官方; 受 Cloudflare managed challenge 保护, 指纹不过关即拦截. 不纳入默认表: 进入 `censored` 会让每次刮削多一次可能退化为浏览器 / solver 的请求.
 
@@ -53,7 +54,7 @@
 
 **dmm.co.jp / FANZA** — 有碼权威源, 高清图, 字段齐全 (含 plot), 覆盖几乎全部有碼厂; 也是素人第二源, 动漫可排在链尾. 不是 FC2 / 欧美 / 国产站. 站点设置 `base_url` 只决定检索页 (`/search/`) 与连通性探测的主机; GraphQL 接口主机固定, 详情页主机取自检索结果.
 
-**adult.contents.fc2.com** — 官方 FC2 电子市场, 商品 ID 纯数字; 元数据偏卖家自填, 但属第一方, 置于 javdb / fc2ppvdb 之后.
+**adult.contents.fc2.com** — 官方 FC2 电子市场, 商品 ID 纯数字; 元数据偏卖家自填, 但属第一方, 是 fc2 路由第一源.
 
 **fc2ppvdb.com** — FC2 专用索引, 可能被 Cloudflare Access denied; 拦截后回退后续源.
 
@@ -71,7 +72,7 @@
 
 **official** — Will / Outvision 官网集群; 前缀对不上不发 HTTP.
 
-**faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora** — 单厂牌 (集团) 官网, 按番号前缀路由 (前缀表见 [crawlers.md](crawlers.md) 的「番号路由」), 前缀不在表内不发请求, 因此顺序排在 official 之后纳入 censored 默认表. 此前 faleno / dahlia 不在默认表, 理由是它们对每部片都发 REST 请求; 有了前缀路由这个理由不再成立.
+**faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora** — 单厂牌 (集团) 官网, 按番号前缀路由 (前缀表见 [crawlers.md](crawlers.md) 的「番号路由」), 前缀不在表内不发请求, 因此顺序排在 official 之后纳入 censored 默认表.
 - faleno / dahlia 同属一个 WordPress `works` 主题 (共用 `sites/wp_works.py`), faleno.jp 兼发 maryGOLD 与 JimmyScandal, 发行商按番号前缀判定.
 - **deeps.net** (DEEP'S) — `/item/detail.php?<小写番号带短横线>`, 静态 UTF-8, 无年龄墙. 不存在的番号回 200 与「この商品は廃盤もしくは存在しません」, 没有 `table.t1`, 以此判未命中. 出演栏是企划描述 (「本物素人娘50人」)、监督栏是制作公司, 都不写进 actors / directors. 封面 `img/<前缀>/<番号>.jpg` 是正反面合一的横版全封 (实测 1500x1000), 没有竖版正面, 只写 thumb. 预告只有 DMM litevideo 的 iframe 播放页, 不是视频文件, 不写 trailer_urls. 発売日是 DVD 发售日, 写 release 与 release_physical. studio 固定「ディープス」.
 - **gloryquest.tv** (グローリークエスト) — `/item.php?id=<大写番号带短横线>`, 静态 UTF-8, R18 弹窗只在前端. 不存在的番号回 200 的空页 (标题、品番、简介全空, 封面 `/package/800/.jpg`), 以标题或品番为空判未命中. 旧作也是空页 (实测 `GVH-001`), 站内只留较新的作品. 封面 `/package/800/<小写无横线>.jpg` 是正反面合一的横版全封 (800x538); 页面上点封面只是把同一张图放大, 没有单独的背面或竖版地址, 只写 thumb. 无剧照、无预告. 発売日是 DVD 发售日 (release 与 release_physical). studio 固定「グローリークエスト」.
@@ -83,7 +84,16 @@
 
 **r18dev** — 未配 PG 直接 skip; dump 图片补全后是 DMM CDN, 见 [crawlers.md](crawlers.md).
 
-**prestige / giga** — 单厂牌, 对每个候选 SKU 都发 API 请求, 不纳入默认表; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 同样不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
+**prestige / giga** — 单厂牌; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 因此纳入有码默认表, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
+
+## 兜底来源 (第三段, `rescue_routes`)
+
+兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认只有有码: `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase`.
+
+- **avbase 在 `content_routes` 里也会被挪走**: avbase 声明了 `RESCUE` (且只补演员), 路由里写了它与写了其它带 `RESCUE` 特性的站一样, 被挪到第三段 (去重保序), 不再作为主路由的一员参与字段链.
+- scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
+- `field_priority` 里出现兜底站: 忽略. `field_blacklist[字段]` 里列了某兜底站: 它不能补该字段. 条目锁定字段同样不补.
+- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). **avwiki / sougouwiki_film / minnano_film** 各自声明 `rescue_fields`: avwiki = 标题、发售日、演员、片商、发行商、竖版封面、缩略图; sougouwiki_film = 标题、发售日、演员; minnano_film = 标题、简介、发售日、时长、演员、导演、片商、发行商; 默认顺序见 [crawlers.md](crawlers.md); 全部请求并互证后才采用. 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
 
 ## 官网与 FANZA
 
