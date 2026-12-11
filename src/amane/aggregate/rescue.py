@@ -40,6 +40,7 @@ from .identity import (
 )
 from .models import AggregatedMetadata
 from .reconcile import norm_text
+from .stale import is_identity_marked
 
 MIN_AGREE_DIMENSIONS = 2
 """兜底结果至少要在这么多个维度上与参照一致才算同一片."""
@@ -296,6 +297,8 @@ def evidence_raw(
     wanted = str(field) if field is not None else None
     out: dict[str, dict[str, Any]] = {}
     for key, snapshot in raw.items():
+        if is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held":
+            continue  # 被排除 (另一部片) 的快照不当证据; 身份未定 (held) 的仍参与旧 NFO 比对, 让「是不是这部」照常交给裁决
         if not is_rescue_snapshot(key, snapshot, rescue_ids):
             out[key] = dict(snapshot)
             continue

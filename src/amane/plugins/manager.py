@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from ..config.manager import HotSettings
 from ..crawlers.site_roles import FILM_METADATA_SITES, builtin_descriptors
+from ..secret_scrub import is_secret_key
 from .api import (
     FilmSourcePlugin,
     FilmSourceProvider,
@@ -160,7 +161,13 @@ class PluginManager:
         plugin = self._plugins.get(plugin_id)
         if plugin is None:
             raise KeyError(plugin_id)
-        return plugin.configuration_model().model_json_schema()
+        schema = plugin.configuration_model().model_json_schema()
+        properties = schema.get("properties")
+        if isinstance(properties, dict):  # 键名像密钥的字段按密钥处理: 设置页显示「已设置」, 不回显值
+            for name, prop in properties.items():
+                if isinstance(prop, dict) and is_secret_key(name) and prop.get("type") in ("string", None):
+                    prop.setdefault("x-secret", True)
+        return schema
 
     def validate_plugin_config(self, plugin_id: str, config: PluginConfig) -> BaseModel:
         plugin = self._plugins.get(plugin_id)

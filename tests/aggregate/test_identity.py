@@ -276,14 +276,34 @@ class TestJudgeSites:
         assert not judgement.settled
 
     def test_two_confirming_authorities_exclude_the_aggregators_on_the_wrong_film(self) -> None:
+        """dmm 与 official 属不同站点组, 能互相印证: 即使两个聚合站彼此同一片也被确定排除."""
+        results = midv023()
+        wrong = results["javbus"]
+        judgement = judge_sites(
+            _views({"javdb": wrong, "javbus": wrong, "dmm": results["dmm"], "official": results["official"]})
+        )
+        assert judgement.main == ("dmm", "official")
+        assert set(judgement.excluded) == {"javdb", "javbus"}
+        assert judgement.disputed == {}
+
+    def test_dmm_and_r18dev_count_as_one_group_so_the_single_anchor_guard_stays(self) -> None:
+        """dmm 与 r18dev 数据同源 (一组): 不算两个互证的权威站, 两个聚合站扎堆在另一部片上时只记存疑 (MOON-003)."""
         results = midv023()
         wrong = results["javbus"]
         judgement = judge_sites(
             _views({"javdb": wrong, "javbus": wrong, "dmm": results["dmm"], "r18dev": results["r18dev:jp"]})
         )
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javdb", "javbus"}
+        assert not judgement.settled
+
+    def test_mirror_authorities_alone_still_anchor_a_single_aggregator(self) -> None:
+        results = midv023()
+        judgement = judge_sites(
+            _views({"javbus": results["javbus"], "dmm": results["dmm"], "r18dev": results["r18dev:jp"]})
+        )
         assert judgement.main == ("dmm", "r18dev")
-        assert set(judgement.excluded) == {"javdb", "javbus"}
-        assert judgement.disputed == {}
+        assert set(judgement.excluded) == {"javbus"}
 
     def test_authoritative_site_not_first_survives_when_first_result_is_an_aggregator(self) -> None:
         """情形 B: dmm 无结果, javbus 认成另一部片, r18dev 正确且不是第一个有结果的站: 排除的是 javbus."""
