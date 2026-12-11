@@ -1,7 +1,7 @@
 """directors.match_key: 导演接入分类重名查重
 
 Revision ID: d7a41c9e5b28
-Revises: c5e8a7d1b3f2
+Revises: d7a3e9b1c4f6
 Create Date: 2026-12-09 23:00:00.000000
 """
 
@@ -15,7 +15,7 @@ from amane.utils.name_key import match_key
 
 # revision identifiers, used by Alembic.
 revision: str = "d7a41c9e5b28"
-down_revision: str | None = "c5e8a7d1b3f2"
+down_revision: str | None = "d7a3e9b1c4f6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
