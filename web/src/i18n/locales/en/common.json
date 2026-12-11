@@ -112,6 +112,8 @@
     "metadataUpdated": "Film updated",
     "metadataDeleted": "Film deleted",
     "configSaved": "Configuration saved",
+    "configInvalid_one": "Not saved: {{first}} ({{count}} problem, see the red text under the field)",
+    "configInvalid_other": "Not saved: {{first}} ({{count}} problems, see the red text under each field)",
     "watchPathAdded": "Watch path added",
     "watchPathRemoved": "Watch path removed",
     "watchPathUpdated": "Watch path updated",

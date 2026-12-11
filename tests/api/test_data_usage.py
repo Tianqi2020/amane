@@ -469,6 +469,7 @@ async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, 
     _write(root / TRASH_DIRNAME / "legacy" / "x.jpg", 30)
     _write(root / UNDO_DIRNAME / "1-abcd" / "v.mp4", 999)
     _write(root / "A" / "keep.mp4", 10)
+    (root / TRASH_DIRNAME / ".ignore").write_bytes(b"")
 
     assert not [k for k in _by_key((await client.get("data-usage")).json()) if k.startswith("library:")]
 
@@ -476,7 +477,7 @@ async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, 
     items = _by_key(body)
     trash = items[f"library:{library_id}/library_trash"]
     undo = items[f"library:{library_id}/library_undo"]
-    assert (trash["size_bytes"], trash["file_count"], trash["level"], trash["clearable"]) == (150, 2, "lossy", True)
+    assert (trash["size_bytes"], trash["file_count"], trash["level"], trash["clearable"]) == (150, 3, "lossy", True)
     assert (undo["size_bytes"], undo["level"], undo["clearable"]) == (999, "protected", False)
     assert body["libraries_included"] is True
     assert any(loc["location"] == f"library:{library_id}" for loc in body["locations"])
@@ -490,7 +491,7 @@ async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, 
         2,
         False,
     )
-    assert (root / TRASH_DIRNAME).is_dir() and not list((root / TRASH_DIRNAME).iterdir())
+    assert [p.name for p in (root / TRASH_DIRNAME).iterdir()] == [".ignore"]
     assert (root / "A" / "keep.mp4").is_file()
     assert (root / UNDO_DIRNAME / "1-abcd" / "v.mp4").is_file()
 

@@ -26,6 +26,10 @@
 留下的那段还在用 poster / fanart, 按共用处理. 「本片产物」是按模板为这些视频渲染出的路径 (如 trailer.mp4), 它们带视频扩展名,
 但不是别的影片.
 
+V 独占还要过两道兜底 (扩展名清单不可能穷尽): 子树里有下载进行中的文件 (``DOWNLOAD_EXTENSIONS``, 不论大小), 或有本片文件 / 产物之外、
+体积不小于 ``foreign_file_size_floor`` 的任何文件 (别的片下载到一半的残片、少见容器格式), 都按「别的影片」处理, V 判为共用.
+原因写进 ``FootprintNotice.detail``.
+
 不论哪种归属, 另有几条硬性限制: 产物必须严格在 V 之下 (V 自身与 V 之外一概不收); V 到产物之间经过目录链接的不收;
 产物自身是目录链接的不收; 剧照目录里有影片文件或目录链接的不收; 产物恰好是别的影片的索引文件的不收.
 同名字幕按名字归属判断. 整目录删除要求 V 独占.
@@ -48,7 +52,13 @@ from ...organize.path_templates import resolve_companion_paths
 from ...parsing import parse_file_info
 from ...utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, path_key
 from ...utils.threads import in_thread
-from ..rules import DEFAULT_SUBTITLE_EXTENSIONS, MEDIA_EXTENSIONS
+from ..rules import (
+    DEFAULT_SUBTITLE_EXTENSIONS,
+    MEDIA_EXTENSIONS,
+    foreign_file_size_floor,
+    is_archive,
+    is_download_in_progress,
+)
 from .inventory import (
     MAX_INVENTORY_ENTRIES,
     CleanupInventory,
@@ -58,6 +68,7 @@ from .inventory import (
     InventorySource,
     new_inventory_id,
 )
+from .tree_check import SnapshotUnreadable, snapshot_tree
 
 if TYPE_CHECKING:
     from ...db.models import Library, MediaFile, Metadata
@@ -66,7 +77,7 @@ logger = structlog.get_logger()
 
 _Add = Callable[[Path], None]
 
-_LIKELY_VIDEO_EXTENSIONS = frozenset(
+LIKELY_VIDEO_EXTENSIONS = frozenset(
     {
         ".3g2",
         ".3gp",
@@ -116,7 +127,9 @@ class FootprintNoticeKind(StrEnum):
     WORK_DIR_IS_ROOT = "work_dir_is_root"
     WORK_DIR_MULTIPLE = "work_dir_multiple"
     WORK_DIR_SHARED = "work_dir_shared"
-    """作品目录 (含子目录) 里还有没进索引的别的影片, 或有目录链接、读不到的子目录: 不能确认整个目录都属于本片."""
+    """作品目录 (含子目录) 里还有没进索引的别的影片、下载进行中的文件、体积很大的未识别文件, 或有目录链接、读不到的子目录: 不能确认整个目录都属于本片."""
+    SNAPSHOT_UNREADABLE = "snapshot_unreadable"
+    """目录里有读不到的地方 (权限、占用、盘掉线): 拿不到内容快照, 没法确认预览之后有没有变, 不提供该目录的删除."""
     TEMPLATE_ERROR = "template_error"
 
 
@@ -126,7 +139,7 @@ class FootprintNotice:
     path: Path | None = None
     count: int | None = None
     detail: str | None = None
-    """解析器给出的原因; 只有模板解析失败带出."""
+    """原因: 模板解析失败时是解析器给出的, 作品目录共用时是不独占的原因 (含文件名)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +193,10 @@ def build_footprint(
             return
         try:
             entry = _entry(disk)
+        except SnapshotUnreadable as exc:
+            # 目录里有读不到的地方: 没法确认预览之后有没有变, 明确拒绝整目录删除 (而不是退化成不复核).
+            notices.append(FootprintNotice(FootprintNoticeKind.SNAPSHOT_UNREADABLE, path=disk, detail=str(exc)))
+            return
         except OSError:
             # 存在性检查与 stat 之间文件消失, 或挂载盘掉线: 与不在磁盘上同样是这次展开拿不到.
             notices.append(FootprintNotice(FootprintNoticeKind.MISSING, path=path))
@@ -196,9 +213,8 @@ def build_footprint(
         items=items,
         indexed=indexed,
         products=[products for products, _notice in rendered],
-        film_extensions=frozenset(ext.lower() for ext in media_extensions)
-        | MEDIA_EXTENSIONS
-        | _LIKELY_VIDEO_EXTENSIONS,
+        film_extensions=frozenset(ext.lower() for ext in media_extensions) | MEDIA_EXTENSIONS | LIKELY_VIDEO_EXTENSIONS,
+        size_floor=foreign_file_size_floor(library.min_file_size),
     )
 
     for item, (products, template_notice) in zip(items, rendered, strict=True):
@@ -258,6 +274,8 @@ def _entry(disk: Path) -> InventoryEntry:
         kind=kind,
         reason=InventoryReason.EXPLICIT,
         size=st.st_size if is_file else None,
+        mtime_ns=st.st_mtime_ns if is_file else None,
+        snapshot=None if is_file else snapshot_tree(disk),
         dev=st.st_dev if is_file else None,
         ino=st.st_ino if is_file else None,
         nlink=st.st_nlink if is_file else None,
@@ -317,8 +335,10 @@ class _Attribution:
         indexed: Sequence[MediaFile],
         products: Sequence[Sequence[Path]],
         film_extensions: frozenset[str],
+        size_floor: int,
     ) -> None:
         self._root = root
+        self._size_floor = size_floor
         self._root_key = path_key(root)
         self._film_extensions = film_extensions
         # 本片文件 / 本片产物, 按同一部片分组.
@@ -343,7 +363,7 @@ class _Attribution:
                 bucket = self._indexed_under.get(os.fspath(parent))
                 if bucket is not None:
                     bucket.append(key)
-        self._exclusive: dict[tuple[str, str], bool] = {}
+        self._shared_reason: dict[tuple[str, str], str | None] = {}
         self._listings: dict[str, _Listing] = {}
 
     def claims(self, item: MediaFile, product: Path) -> bool:
@@ -359,7 +379,7 @@ class _Attribution:
         if _link_between(directory, product) or is_name_surrogate_dir(product):
             return False
         if product.is_dir() and not product.is_symlink():
-            return self.exclusive(item) and not self._tree_blocked(product, excluded=frozenset())
+            return self.exclusive(item) and self._tree_block_reason(product, excluded=frozenset()) is None
         if self.exclusive(item):
             return True
         # 别片名取产物所在目录与本片视频目录两处: 产物在子目录 (如 ``{link_dir}/art/{video_name}-poster.jpg``) 时,
@@ -372,23 +392,25 @@ class _Attribution:
 
     def exclusive(self, item: MediaFile) -> bool:
         """本片视频目录由本片独占 (见模块文档)."""
+        return self.shared_reason(item) is None
+
+    def shared_reason(self, item: MediaFile) -> str | None:
+        """本片视频目录不独占的原因; 独占时为 None."""
         directory = Path(item.path).parent
         cache_key = (path_key(directory), _film_group(item))
-        cached = self._exclusive.get(cache_key)
-        if cached is None:
-            cached = self._judge_exclusive(directory, cache_key[1])
-            self._exclusive[cache_key] = cached
-        return cached
+        if cache_key not in self._shared_reason:
+            self._shared_reason[cache_key] = self._judge_shared(directory, cache_key[1])
+        return self._shared_reason[cache_key]
 
-    def _judge_exclusive(self, directory: Path, group: str) -> bool:
+    def _judge_shared(self, directory: Path, group: str) -> str | None:
         key = path_key(directory)
         if key == self._root_key or not path_is_under(directory, self._root):
-            return False
+            return "目录是库根或不在库内"
         own = self._own[group]
         # 先看索引 (便宜, 且覆盖暂时不在磁盘上的文件), 再走磁盘 (没进索引的影片).
         if any(indexed not in own for indexed in self._indexed_under.get(key, ())):
-            return False
-        return not self._tree_blocked(directory, excluded=own | self._own_products[group])
+            return "索引里还有别的影片"
+        return self._tree_block_reason(directory, excluded=own | self._own_products[group])
 
     def work_dir_refusal(self, item: MediaFile) -> FootprintNotice | None:
         """整目录删除的拒绝原因; 可以整目录删除时返回 None."""
@@ -399,8 +421,9 @@ class _Attribution:
         count = len(self._indexed_under.get(key, ()))
         if count > 1:
             return FootprintNotice(FootprintNoticeKind.WORK_DIR_MULTIPLE, path=directory, count=count)
-        if not self.exclusive(item):
-            return FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=directory)
+        reason = self.shared_reason(item)
+        if reason is not None:
+            return FootprintNotice(FootprintNoticeKind.WORK_DIR_SHARED, path=directory, detail=reason)
         return None
 
     def rival_stems(self, directory: Path, item: MediaFile) -> list[str] | None:
@@ -443,8 +466,11 @@ class _Attribution:
         self._listings[key] = cached
         return cached
 
-    def _tree_blocked(self, directory: Path, *, excluded: Collection[str]) -> bool:
-        """子树里有 ``excluded`` 之外的影片文件、目录链接或读不到的目录 (任一即真, 遇到即停)."""
+    def _tree_block_reason(self, directory: Path, *, excluded: Collection[str]) -> str | None:
+        """子树里有 ``excluded`` 之外的影片、下载进行中的文件、体积不小于下限的文件、目录链接或读不到的目录 (遇到即停).
+
+        返回原因 (含文件名, 面板直接展示); 没有则 None.
+        """
         stack = [directory]
         while stack:
             current = stack.pop()
@@ -452,22 +478,34 @@ class _Attribution:
                 with os.scandir(current) as scanned:
                     children = list(scanned)
             except OSError:
-                return True
+                return f"读不到目录: {current.name}"
             for child in children:
                 path = Path(child.path)
                 try:
                     real_dir = child.is_dir(follow_symlinks=False)
                     dir_link = child.is_symlink() and child.is_dir()
                 except OSError:
-                    return True
+                    return f"读不到子项: {path.name}"
                 if dir_link or (real_dir and is_name_surrogate_dir(path)):
-                    return True
+                    return f"有目录链接: {path.name}"
                 if real_dir:
                     stack.append(path)
                     continue
-                if path.suffix.lower() in self._film_extensions and path_key(path) not in excluded:
-                    return True
-        return False
+                if is_download_in_progress(path):
+                    return f"有下载进行中的文件: {path.name}"
+                if path_key(path) in excluded:
+                    continue
+                if is_archive(path):
+                    return f"有压缩包 (按别的影片处理): {path.name}"
+                if path.suffix.lower() in self._film_extensions:
+                    return f"有别的影片: {path.name}"
+                try:
+                    size = child.stat(follow_symlinks=False).st_size
+                except OSError:
+                    return f"读不到子项: {path.name}"
+                if size >= self._size_floor:
+                    return f"有体积很大的未识别文件 (按别的影片处理): {path.name}"
+        return None
 
 
 def _link_between(directory: Path, product: Path) -> bool:

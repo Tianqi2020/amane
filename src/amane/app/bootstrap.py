@@ -52,6 +52,7 @@ from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
 from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
+from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -96,6 +97,7 @@ class AppSession:
     _feed_service: FeedService
     _feed_task: asyncio.Task[None]
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -105,6 +107,10 @@ class AppSession:
             self._emitter_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._emitter_task
+        if self._janitor_task is not None:
+            self._janitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._janitor_task
         if self.runtime.watcher_service is not None:
             await self.runtime.watcher_service.stop()
         await self._feed_service.stop()
@@ -346,6 +352,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if cold.test_log:
         emitter_task = asyncio.create_task(run_random_logging())
 
+    janitor_task = asyncio.create_task(TrashJanitor(repo, config, library_locks).run_forever())
+
     watcher_service = None
     try:
         watcher_service = WatcherService(
@@ -424,4 +432,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _feed_service=feed_service,
         _feed_task=feed_task,
         _emitter_task=emitter_task,
+        _janitor_task=janitor_task,
     )
