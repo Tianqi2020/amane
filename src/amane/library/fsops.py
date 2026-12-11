@@ -32,7 +32,16 @@ import structlog
 
 from ..utils.path import link_target
 from .journal import JournalOp, fingerprint_of, get_journal
-from .recycle import PurgeRecord, RecycleBatch, append_purge_record, default_batch, in_store, recycle, tree_size
+from .recycle import (
+    PurgeRecord,
+    RecycleBatch,
+    append_purge_record,
+    default_batch,
+    in_store,
+    recycle,
+    store_refusal,
+    tree_size,
+)
 from .rules import PART_SUFFIX, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
@@ -340,6 +349,10 @@ def _remove(
     path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool, batch: RecycleBatch | None = None
 ) -> Path | None:
     """返回开启记账时原件被挪到的存放位置 (其余情形 None)."""
+    if library_root is not None:
+        refusal = store_refusal(path, library_root)
+        if refusal is not None:
+            raise PermissionError(f"拒绝删除 {path}: {refusal}")
     journal = get_journal()
     if not journal.active:
         _remove_untracked(path, library_root=library_root, missing_ok=missing_ok, tree=tree, batch=batch)
@@ -413,6 +426,9 @@ def purge(
     """
     if not in_store(path, library_root):
         raise ValueError(f"只能清理回收目录或存放处内的内容: {path}")
+    refusal = store_refusal(path, library_root)
+    if refusal is not None:
+        raise ValueError(f"拒绝清理 {path}: {refusal}")
     journal = get_journal()
     if journal.active:
         _remove(path, library_root=library_root, missing_ok=False, tree=path.is_dir() and not path.is_symlink())
@@ -424,7 +440,7 @@ def purge(
 
 def _purge_untracked(path: Path, *, reason: str, remover: Callable[[Path], None] | None, record: bool) -> None:
     size = tree_size(path)
-    (remover if remover is not None else _rmtree_nofollow)(path)
+    (remover if remover is not None else rmtree_nofollow)(path)
     trash_dir = _store_root(path)
     shown = _relative_to_store(path, trash_dir)
     logger.info("trash purged", path=str(path), size=size, reason=reason)
@@ -449,7 +465,7 @@ def _relative_to_store(path: Path, root: Path | None) -> str:
         return str(path)
 
 
-def _rmtree_nofollow(path: Path) -> None:
+def rmtree_nofollow(path: Path) -> None:
     """删除文件、链接或目录树; 链接只删链接自身 (``shutil.rmtree`` 不跟随符号链接与 junction)."""
     if path.is_symlink():
         path.unlink()

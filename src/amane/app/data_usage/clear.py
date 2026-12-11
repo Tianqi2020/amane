@@ -12,6 +12,7 @@ import structlog
 from ...handlers.file import collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
+from ...library.recycle import IGNORE_FILE_NAME
 from ...library.rules import TRASH_DIRNAME
 from ...utils.threads import in_thread
 from .fs import files_usage, remove_entry
@@ -244,6 +245,8 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int) -> _Outcome
         tally = DeleteTally()
         outcome = _Outcome()
         for child in children:
+            if child.name == IGNORE_FILE_NAME:
+                continue  # 让媒体服务器跳过回收目录的标记, 清空后仍要保留
             # 经库内删除执行单元: 边界复核、测试模式记账 (挪进 .amane_undo) 都由它负责.
             result = await delete_target(child, library_root=root)
             tally.record(result)

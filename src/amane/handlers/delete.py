@@ -400,7 +400,7 @@ def _reverify(
     if entry.reason is InventoryReason.EMPTY_DIR:
         return _reverify_empty_dir(entry.path)
     if entry.kind is InventoryEntryKind.FILE:
-        refusal = file_refusal(entry.path, size=entry.size, mtime_ns=entry.mtime_ns)
+        refusal = file_refusal(entry.path, size=entry.size, mtime_ns=entry.mtime_ns, ino=entry.ino)
         if refusal is not None:
             return refusal
     elif entry.kind is InventoryEntryKind.DIR and entry.reason is not InventoryReason.ORPHAN:
