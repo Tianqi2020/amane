@@ -30,6 +30,7 @@ from ...handlers.scrape import pick_bound_file
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
+from ...media.resource_store import ResourceStore
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
 from ...semantic import SemanticUnavailable
@@ -442,8 +443,18 @@ async def merge_metadata_entries(req: MetadataMergeEntriesRequest, repo: RepoDep
     return to_resp(MetadataResponse, metadata)
 
 
+async def _trailer_local_url(store: ResourceStore, metadata: Metadata) -> str | None:
+    """候选预告片里第一个已在本地资源库的, 按站内资源地址给出; 播放走本地, 不再依赖外网与出口."""
+    for url in metadata.trailer_urls:
+        if await store.resolve(url) is not None:
+            return f"/api/resources/{ResourceStore.url_hash(url)}"
+    return None
+
+
 @router.get("/{metadata_id}")
-async def get_metadata(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MetadataDetailResponse:
+async def get_metadata(
+    metadata_id: int, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> MetadataDetailResponse:
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
@@ -468,6 +479,7 @@ async def get_metadata(metadata_id: int, repo: RepoDep, config: ConfigDep) -> Me
         completeness=[
             CompletenessEntry(item=item, state=state, required=item in required) for item, state in states.items()
         ],
+        trailer_local_url=await _trailer_local_url(runtime.resource_store, metadata),
         metadata=to_resp(MetadataResponse, metadata).model_copy(
             update={
                 "missing": missing,

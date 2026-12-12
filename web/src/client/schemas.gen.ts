@@ -12895,6 +12895,17 @@ export const MetadataDetailResponseSchema = {
         metadata: {
             $ref: '#/components/schemas/MetadataResponse'
         },
+        trailer_local_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trailer Local Url'
+        },
         completeness: {
             items: {
                 $ref: '#/components/schemas/CompletenessEntry'

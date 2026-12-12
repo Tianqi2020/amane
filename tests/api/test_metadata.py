@@ -1,6 +1,8 @@
 """/metadata HTTP 接线: 状态码、JSON 形状、422. 列表筛选/级联删除见 tests/db; 合并规则见 tests/aggregate."""
 
+from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -10,8 +12,6 @@ from amane.db.models import FacetKind, MediaFileStatus, Metadata, TaskType
 from amane.enums import ActorGender
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from fastapi import FastAPI
     from httpx2 import AsyncClient
 
@@ -630,3 +630,57 @@ class TestReleaseKindsHttp:
         assert (await client.patch(f"metadata/{meta.id}", json={"release_digital": "2000-01-01"})).status_code == 422
         again = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
         assert again["release_digital"] == "2025-06-17"
+
+
+_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
+_TRAILERS = ["https://cdn.example/a.mp4", "https://cdn.example/b.mp4"]
+
+
+@pytest.mark.parametrize(
+    ("cached", "deleted", "expected"),
+    [
+        ((), (), None),
+        ((0, 1), (), 0),
+        ((1,), (), 1),
+        # 本地文件被清理 (预告片落盘后删原件) 时退回线上地址
+        ((0,), (0,), None),
+        ((0, 1), (0,), 1),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_detail_trailer_local_url(
+    client: AsyncClient,
+    repo: Repository,
+    app: FastAPI,
+    public_dns: None,
+    cached: tuple[int, ...],
+    deleted: tuple[int, ...],
+    expected: int | None,
+) -> None:
+    """详情给出第一个本地已缓存的预告片地址, 该地址能直接取回视频; 本地没有时为空."""
+    store = app.state.runtime.resource_store
+    web_client = AsyncMock()
+
+    async def download(_url: str, dest: Path, **_kwargs: object) -> bool:
+        dest.write_bytes(_MP4)
+        return True
+
+    web_client.download = AsyncMock(side_effect=download)
+    for index in cached:
+        path = await store.acquire(_TRAILERS[index], web_client)
+        assert path is not None
+        if index in deleted:
+            path.unlink()
+    meta = await repo.upsert_metadata(number="TRL-001", trailer_urls=_TRAILERS)
+
+    body = (await client.get(f"metadata/{meta.id}")).json()
+
+    if expected is None:
+        assert body["trailer_local_url"] is None
+        return
+    local = body["trailer_local_url"]
+    assert local == f"/api/resources/{store.url_hash(_TRAILERS[expected])}"
+    served = await client.get(local.removeprefix("/api/"))
+    assert served.status_code == 200
+    assert served.headers["content-type"] == "video/mp4"
+    assert served.content == _MP4
