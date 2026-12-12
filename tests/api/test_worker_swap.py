@@ -452,3 +452,14 @@ async def test_worker_concurrency_caps_running_tasks(
         release.set()
     for task_id in task_ids:
         await _await_status(client, task_id, "done")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_genre_handler_is_wired_with_the_data_dir(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], tmp_path: Path
+) -> None:
+    """标签收敛真跑前的备份靠 handler 拿到数据目录; 接线断了就悄悄不备份."""
+    _client, _blocker, runtime = swap_client
+    handler = runtime.worker.handler(TaskType.GENRE_CANONICALIZE)
+    assert handler is not None
+    assert handler._state_dir == tmp_path / "data"  # type: ignore[attr-defined]
