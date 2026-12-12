@@ -42,6 +42,7 @@ import structlog
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.urls import normalize_detail_url
+from .safeopen import DatabaseUnavailable, OpenBackoff, open_guarded
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,6 +66,9 @@ FETCH_ATTEMPTS = "fetch_attempts"
 PURGE_LOG = "purge_log"
 PURGED_SNAPSHOTS = "purged_snapshots"
 RESOURCE_FETCHES = "resource_fetches"
+_KNOWN_TABLES = frozenset(
+    {SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, FETCH_ATTEMPTS, PURGE_LOG, PURGED_SNAPSHOTS, RESOURCE_FETCHES}
+)
 
 TIME_BASIS_OBSERVED = "observed"
 TIME_BASIS_TASK = "task"
@@ -151,6 +155,7 @@ class SourcesStore:
         self._pages = pages
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
+        self._backoff = OpenBackoff(SOURCES_DB_NAME)
 
     @property
     def path(self) -> str:
@@ -165,29 +170,36 @@ class SourcesStore:
         if self._conn is None:
             async with self._lock:
                 if self._conn is None:
-                    conn = await aiosqlite.connect(self._db_path)
+                    self._backoff.check()
                     try:
-                        await conn.execute("PRAGMA journal_mode=WAL")
-                        async with conn.execute("PRAGMA user_version") as cur:
-                            row = await cur.fetchone()
-                        version = int(row[0]) if row else 0
-                        if version > SCHEMA_VERSION:
-                            raise RuntimeError(f"{SOURCES_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
-                        await self._create_tables(conn)
-                        if 0 < version < 2:
-                            await self._migrate_1_to_2(conn)
-                        if 0 < version < 3:
-                            await self._migrate_2_to_3(conn)
-                        if 0 < version < 5:
-                            await self._migrate_4_to_5(conn)
-                        if version < SCHEMA_VERSION:
-                            await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                            await conn.commit()
-                    except BaseException:
-                        await conn.close()
-                        raise
-                    self._conn = conn
+                        self._conn = await self._open()
+                    except Exception as exc:
+                        raise self._backoff.fail(exc) from exc
         return self._conn
+
+    async def _open(self) -> aiosqlite.Connection:
+        conn = await open_guarded(self._db_path, SOURCES_DB_NAME, _KNOWN_TABLES)
+        try:
+            await conn.execute("PRAGMA journal_mode=WAL")
+            async with conn.execute("PRAGMA user_version") as cur:
+                row = await cur.fetchone()
+            version = int(row[0]) if row else 0
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(f"{SOURCES_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
+            await self._create_tables(conn)
+            if 0 < version < 2:
+                await self._migrate_1_to_2(conn)
+            if 0 < version < 3:
+                await self._migrate_2_to_3(conn)
+            if 0 < version < 5:
+                await self._migrate_4_to_5(conn)
+            if version < SCHEMA_VERSION:
+                await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                await conn.commit()
+        except BaseException:
+            await conn.close()
+            raise
+        return conn
 
     @staticmethod
     async def _create_tables(conn: aiosqlite.Connection) -> None:
@@ -396,6 +408,8 @@ class SourcesStore:
                     await conn.rollback()
                     raise
             return row_id
+        except DatabaseUnavailable:
+            return None
         except Exception:
             logger.error("sources resource fetch record failed", url=url, outcome=outcome, exc_info=True)
             return None
@@ -444,6 +458,8 @@ class SourcesStore:
                 source=source,
                 decided_by=decided_by,
             )
+        except DatabaseUnavailable:
+            return {}
         except Exception:
             logger.error(
                 "sources record failed",
