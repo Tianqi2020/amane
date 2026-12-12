@@ -890,6 +890,9 @@ class TestInvalidTranslationReasonTable:
             ("あいうえお", "译" * 61, Language.ZH_CN, "length_mismatch"),
             # 目标是英文: 短日文标题的英文译文字母多, 不误判
             ("あいうえお", "Busty Housewife Caught Cheating With Her Husbands Boss At A Hot Spring", Language.EN, None),
+            ("あいうえお", "x" * 100, Language.EN, None),
+            ("あいうえお", "x" * 240, Language.EN, None),
+            ("あいうえお", "x" * 241, Language.EN, "length_mismatch"),
             ("あいうえお", "x" * 300, Language.EN, "length_mismatch"),
         ],
     )
