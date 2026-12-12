@@ -100,13 +100,14 @@ def _handler(
     )
 
 
-async def _media(repo: Repository, tmp_path: Path, nfo: str | None = None) -> int:
+async def _media(repo: Repository, tmp_path: Path, nfo: str | None = None, duration: float | None = 123 * 60) -> int:
+    """``duration=None`` 读不到文件时长: 测站与站之间的核对 (有文件时长时时长先行, 另见 test_scrape_duration.py)."""
     video = tmp_path / NUMBER / f"{NUMBER}.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
     if nfo is not None:
         (video.parent / f"{NUMBER}.nfo").write_text(nfo, encoding="utf-8")
-    media = await repo.create_media_file(library_id=1, path=str(video), duration=123 * 60)
+    media = await repo.create_media_file(library_id=1, path=str(video), duration=duration)
     assert media.id is not None
     return media.id
 
@@ -150,7 +151,7 @@ def no_file_witness(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_tie_holds_identity_and_keeps_values(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    media_id = await _media(repo, tmp_path)
+    media_id = await _media(repo, tmp_path, duration=None)
 
     result = await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
 
@@ -238,7 +239,7 @@ async def test_legacy_nfo_finding_merges_with_source_conflict(
 async def test_no_conclusion_clears_source_conflict_review(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    media_id = await _media(repo, tmp_path)
+    media_id = await _media(repo, tmp_path, duration=None)
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
     assert await repo.get_identity_review_by_media(media_id) is not None
 
@@ -391,7 +392,7 @@ def _mixed_handler(repo: Repository, resource_store: ResourceStore, crawlers: di
 async def test_site_review_kept_when_flagged_site_failed_to_fetch_this_time(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    media_id = await _media(repo, tmp_path)
+    media_id = await _media(repo, tmp_path, duration=None)
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
 
     # javbus 这次因网络错误没抓到: 无从判断是否已解决, 待审保持不动.
@@ -408,7 +409,7 @@ async def test_site_review_kept_when_flagged_site_failed_to_fetch_this_time(
 async def test_site_review_cleared_when_flagged_site_is_no_longer_queried(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    media_id = await _media(repo, tmp_path)
+    media_id = await _media(repo, tmp_path, duration=None)
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
 
     # javbus 这次不在可用来源里 (不在路由 / 已禁用): 没有什么可核对的, 站级待审清掉.
@@ -639,7 +640,7 @@ async def test_without_any_unprotected_site_a_tie_excludes_nothing(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     """有结果的站都是前缀路由站或同格式撞号站: 没有可保护的站, 平票不排除任何一个, 只记存疑."""
-    media_id = await _media(repo, tmp_path)
+    media_id = await _media(repo, tmp_path, duration=None)
     payload = _payload(media_id).model_copy(update={"content_type": ContentType.UNCENSORED})
     crawlers = {"1pondo": other(), "pacopacomama": right()}
 

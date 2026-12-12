@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -16,6 +15,7 @@ from amane.enums import Language, MetadataField, SiteName
 from amane.handlers import LibraryTaskLocks, OrganizeHandler, OrganizePayload, ScrapeHandler, ScrapePayload
 from amane.handlers.legacy_nfo import ImportOutcome
 from amane.handlers.models import LegacyNfoSummary
+from amane.media.pipeline import MaterializedImages
 from amane.observability.provenance import ProvenanceStage, snapshots
 from amane.parsing import ContentType
 
@@ -119,7 +119,7 @@ async def test_translate_images_and_legacy_nfo_stages(
     repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def fake_materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
-        return SimpleNamespace(poster_urls=posters, thumb_urls=thumbs, trailer_urls=trailers)
+        return MaterializedImages(poster_urls=posters, thumb_urls=thumbs, trailer_urls=trailers)
 
     monkeypatch.setattr("amane.handlers.scrape.materialize_images", fake_materialize)
 
@@ -263,3 +263,21 @@ async def test_organize_records_nfo_write_with_the_handlers_config(
     assert set(stages) == {"nfo_write"}
     assert stages["nfo_write"]["fingerprint"] == snapshots(config)[S.NFO_WRITE].fingerprint
     assert stages["nfo_write"]["fingerprint"] != snapshots(HotSettings())[S.NFO_WRITE].fingerprint
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_organize_payload_never_chains_organize_even_with_auto_organize(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """点选后自动排的重刮与来源追溯的一键重刮带 ``no_organize``: 库开了自动整理也不链整理 (整理只由用户本人发起); 普通刮削照常链."""
+    library = await repo.create_library(name="auto", path="/auto", auto_organize=True)
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path="/auto/MIDV-123.mp4")
+    handler = _handler(repo, resource_store, HotSettings())
+
+    plain = await handler._auto_organize_followups(ScrapePayload(number="MIDV-123", media_file_id=media.id), media)
+    flagged = await handler._auto_organize_followups(
+        ScrapePayload(number="MIDV-123", media_file_id=media.id, no_organize=True), media
+    )
+
+    assert len(plain) == 1 and flagged == []
