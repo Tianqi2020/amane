@@ -312,6 +312,18 @@ class TestSubmitTask:
             assert (await client.post("tasks", json=body)).status_code == 202
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_outer_request_models_reject_unknown_fields(self, client: AsyncClient, stop_worker: None):
+        assert (await client.post("tasks/retranslate", json={"dry_run": True, "typo": 1})).status_code == 422
+        whole = await client.post("tasks/retranslate", json={})
+        assert whole.status_code == 422 and "confirm_all" in json.dumps(whole.json(), ensure_ascii=False)
+        assert (await client.post("tasks/retranslate", json={"library_id": 1})).status_code == 200
+        batch = await client.post(
+            "tasks/batch/submit", json={"submissions": [{"type": "semantic_benchmark"}], "payload": {}}
+        )
+        assert batch.status_code == 422
+        assert (await client.patch("schedules/1", json={"name": "x", "typo": 1})).status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_batch_submit_applies_the_same_checks(self, client: AsyncClient, stop_worker: None):
         response = await client.post("tasks/batch/submit", json={"submissions": [{"type": "genre_canonicalize"}]})
         assert response.status_code == 422
@@ -822,7 +834,7 @@ class TestRetranslate:
         other = await client.post("tasks/retranslate", json={"library_id": lib_id + 99})
         assert other.json()["matched"] == 0
 
-        real = await client.post("tasks/retranslate", json={})
+        real = await client.post("tasks/retranslate", json={"confirm_all": True})
         assert real.json()["submitted"] == 1
         [task] = await repo.list_tasks()
         assert task.payload["number"] == "RT-1"
@@ -830,5 +842,5 @@ class TestRetranslate:
         assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
 
         # 再提交一次: 覆盖既有排队任务, 沿用其 legacy_nfo.
-        again = await client.post("tasks/retranslate", json={})
+        again = await client.post("tasks/retranslate", json={"confirm_all": True})
         assert again.json()["overwritten"] == 1
