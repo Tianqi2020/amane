@@ -1,0 +1,859 @@
+"""FACET_NAMES_SYNC: 片商 / 厂牌显示名映射. 同一个牌子 (r18dev 的 maker_id / label_id) 在库里只留一个名字.
+
+算法与口径见 ``db/facet_names.py``: 一个牌子的名字集合是 {name_ja, name_en}, 显示名按设置里的顺序取
+(手动加的名字 > 英文 > 日文 / 厂牌只有手动 > 日文), 其余名字各写一条单跳 alias (``origin=r18dev``, 依据记 r18dev 的表与 id、
+数据包导入时间、代码版本); 认不出来或对应不唯一的保持原名, 在「未映射」清单里列出.
+
+只改数据库: 规则整批重算 (只动 ``origin=r18dev`` 的行, 手动行一律不动, 重跑结果不变), 库里已有的影片与实体用现有的
+``rename_facet_change`` / ``merge_facets_change`` 改名或合并. **不提交 NFO 同步任务、不触发整理** (未整理片在存储上的旧 NFO
+不许改写, 新 NFO 由整理按库内数据写出); 路由里的 ``submit_change_sync`` 不在这里调.
+
+测试模式: 测试模式账本只记媒体库文件系统条目与 ``MediaFile.path``, 数据库里的改名与合并从来不进账本 (用户定: 还原不退回数据库),
+本任务只改数据库, 照旧不记; 每部影片的改动由第二层记录 (``lineage_write("facet_names")``) 留前后值.
+按片反查: 名字比对认不出来 (none / multiple) 的库内名字, 逐片查 r18dev (``FilmBrandLookup``, 与刮削同一套选行逻辑, 每部片一次、同号缓存),
+片全指向同一个牌子写名字级规则 (依据多一项 ``by_film``), 指向两个及以上牌子则每部片各自改成自己牌子的显示名 (不写规则, 每部片一个 lineage 范围);
+认不到的保持原名并细分原因 (``not_in_r18`` / ``no_brand_in_r18`` / ``split``). 查询在写任何东西之前做完, r18dev 查询抛错时整个任务失败、规则与库都不动.
+真跑的顺序: 先算计划 (规则差、库里要改的实体) → 有改名 / 合并就先做数据库在线备份, 备份不成功就什么也不改 (规则表与库都不动) →
+写规则 → 重新读一遍实体 (备份期间刮削可能新建了显示名的实体) → 逐个改名 / 并入 (每个改名 / 并入一个 lineage 范围).
+先写规则后改名是有意的: 先改名的话 ``_upsert_alias`` 会新建手动规则. 改名撞上同名实体时改成并入; 被拒绝的计数, 有拒绝任务标为失败.
+自动规则要删得太多 (r18dev 读到 0 行, 或要删超过 20% 且超过 50 条) 时拒绝执行, 一条规则也不动.
+"""
+
+import asyncio
+from collections import defaultdict
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+from weakref import WeakKeyDictionary
+
+import structlog
+from sqlalchemy import text
+
+from ..build_info import code_version
+from ..config import DB_FILENAME, FacetNamesConfig, HotSettings
+from ..crawlers.r18dev import R18Database
+from ..crawlers.r18dev.names import (
+    FilmBrandLookup,
+    generic_keys,
+    load_brand_rows,
+    load_dvd_ids,
+    same_dvd_film,
+)
+from ..db.facet_names import (
+    R18_TABLES,
+    ByFilmPlan,
+    ByFilmStats,
+    DisplayFallback,
+    FilmChange,
+    Ids,
+    NamePlan,
+    NameSource,
+    R18Row,
+    RawFilm,
+    RuleDiff,
+    UnmappedReason,
+    classify_library_names,
+    contested_pairs,
+    diff_rules,
+    find_twin_groups,
+    plan_by_film,
+    plan_names,
+)
+from ..db.models import FacetKind, TaskType
+from ..db.repository import Repository
+from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ..lineage.guard import lineage_write
+from ..utils.name_key import match_key
+from .hot_source import HotSource
+from .models import (
+    FACET_NAMES_SAMPLE_LIMIT,
+    FacetNamesByFilmConflict,
+    FacetNamesByFilmRule,
+    FacetNamesChange,
+    FacetNamesDisplayFallback,
+    FacetNamesExtraRule,
+    FacetNamesFallbackEvidence,
+    FacetNamesFilmChange,
+    FacetNamesKindOutcome,
+    FacetNamesManualBrand,
+    FacetNamesMultiple,
+    FacetNamesRejected,
+    FacetNamesRemovedTarget,
+    FacetNamesSyncPayload,
+    FacetNamesSyncResult,
+    FacetNamesTwin,
+)
+from .protocol import FollowupTask, TaskHandler, TaskResult
+
+logger = structlog.get_logger()
+
+__all__ = ["FacetNamesSyncHandler", "UnmappedItem", "facet_names_followup", "unmapped_names", "unmapped_report"]
+
+NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
+_BACKUP_KEEP = 5
+_BACKUP_SUBDIR = "facet-names"
+"""同步的备份放 ``backups/facet-names/``, 与孤儿清理等放在 ``backups/`` 里的备份分开轮换 (保留最近 5 份各自算)."""
+REFUSE_REMOVED_RATIO = 0.2
+REFUSE_REMOVED_MIN = 50
+"""要删的自动规则超过现有的 20% 且超过 50 条时拒绝执行 (r18dev 数据包被换成不完整的表时不会整批清掉规则)."""
+STATE_FILENAME = "r18_import.json"
+"""r18dev 导入器记已导入版本的文件 (``handlers/r18_import.py``); 它的修改时间就是数据包的导入时间."""
+
+
+def orders(config: FacetNamesConfig) -> dict[FacetKind, list[NameSource]]:
+    return {
+        FacetKind.STUDIO: [NameSource(s) for s in config.studio_order],
+        FacetKind.PUBLISHER: [NameSource(s) for s in config.publisher_order],
+    }
+
+
+def facet_names_followup() -> FollowupTask:
+    """r18dev 导入成功后接着跑的同步任务."""
+    return FollowupTask(
+        key="facet_names_sync",
+        task_type=TaskType.FACET_NAMES_SYNC,
+        payload=FacetNamesSyncPayload().model_dump(mode="json"),
+    )
+
+
+def imported_at(state_dir: Path | None) -> str | None:
+    """数据包的导入时间: 导入器写已导入版本的状态文件的修改时间; 没有这个文件为 ``None``."""
+    if state_dir is None:
+        return None
+    try:
+        stamp = (state_dir / STATE_FILENAME).stat().st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
+
+
+@dataclass
+class _Op:
+    """库里一组要并成同一个显示名的实体."""
+
+    target: str
+    sources: list[tuple[str, int, int]] = field(default_factory=list)
+    """(旧名, 实体 id, 影片数)."""
+    target_entity: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _R18Derived:
+    """只取决于 r18dev 数据包 (与库里的名字无关) 的计算结果: 孪生组与泛称的比对键."""
+
+    twins: list[list[Ids]]
+    generic: frozenset[str]
+
+
+_DERIVED_CACHE: WeakKeyDictionary[R18Database, dict[tuple[FacetKind, str], _R18Derived]] = WeakKeyDictionary()
+"""按 r18dev 数据包缓存 (库指纹 + ``imported_at``): 数据包换了才重算; 两个都取不到时不缓存."""
+
+
+async def _r18_fingerprint(db: R18Database) -> int | None:
+    """r18dev 库本身的指纹 (``pg_database.oid``): 导入是「灌临时库再改名」, 每次导入都会变; 查不到为 ``None``."""
+    try:
+        async with db.session() as session:
+            result = await session.execute(text("SELECT oid FROM pg_database WHERE datname = current_database()"))
+            rows = result.all()
+        return int(rows[0][0]) if rows and rows[0][0] is not None else None
+    except Exception as exc:  # 只是缓存键, 查不到就退回只看导入时间
+        logger.debug("r18dev fingerprint unavailable", error=str(exc))
+        return None
+
+
+async def _r18_derived(db: R18Database, kind: FacetKind, rows: list[R18Row], stamp: str | None) -> _R18Derived:
+    """``stamp`` 是导入时间; 缓存键 = r18dev 库指纹 + 导入时间 (任何一个换了都重算), 两个都取不到时不缓存."""
+    fingerprint = await _r18_fingerprint(db)
+    key = (
+        None
+        if fingerprint is None and stamp is None
+        else f"{fingerprint if fingerprint is not None else ''}|{stamp or ''}"
+    )
+    cache = _DERIVED_CACHE.setdefault(db, {}) if key is not None else None
+    if cache is not None and key is not None and (kind, key) in cache:
+        return cache[kind, key]
+    # 孪生牌子: 比对键争用的牌子对里 dvd_id 重合够多 (同一部片才算) 的并成一个; 只对有争用的牌子对查 (r18dev 只读).
+    pairs = contested_pairs(rows)
+    twins = (
+        find_twin_groups(pairs, await load_dvd_ids(db, kind, {ids for pair in pairs for ids in pair}), same_dvd_film)
+        if pairs
+        else []
+    )
+    derived = _R18Derived(twins=twins, generic=await generic_keys(db, kind))
+    if cache is not None and key is not None:
+        for stale in [k for k in cache if k[1] != key]:
+            del cache[stale]  # 数据包换了, 旧的不再需要
+        cache[kind, key] = derived
+    return derived
+
+
+async def _plan_kind(
+    repo: Repository,
+    db: R18Database,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
+) -> tuple[NamePlan, _R18Derived]:
+    rows = await load_brand_rows(db, kind)
+    derived = await _r18_derived(db, kind, rows, stamp)
+    # 候选名 = 库里在用的名字 ∪ 实体表里的名字 (含没有影片的孤儿实体) ∪ 已有自动规则的来源名 (实体消失后规则也不会被删, 重跑结果不变).
+    extra = {
+        *await repo.in_use_scalar_names(kind),
+        *await repo.scalar_entity_counts(kind),
+        *await repo.list_auto_rules(kind),
+    }
+    plan = plan_names(
+        kind, rows, order, await repo.list_manual_rules(kind), extra_names=extra, exclude=exclude, twins=derived.twins
+    )
+    return plan, derived
+
+
+def _evidence(
+    kind: FacetKind,
+    ids: tuple[int, ...],
+    *,
+    stamp: str | None,
+    version: str,
+    twin: bool = False,
+    fallback: DisplayFallback | None = None,
+) -> dict[str, object]:
+    evidence: dict[str, object] = {
+        "source": "r18dev",
+        "table": R18_TABLES[kind],
+        "ids": list(ids),
+        "imported_at": stamp,
+        "code_version": version,
+    }
+    if twin:
+        evidence["twins"] = list(ids)
+    if fallback is not None:
+        evidence["display_fallback"] = fallback.evidence()
+    return evidence
+
+
+def _desired(plan: NamePlan, *, stamp: str | None, version: str) -> dict[str, tuple[str, dict[str, object]]]:
+    return {
+        name: (
+            rule.target,
+            _evidence(plan.kind, rule.ids, stamp=stamp, version=version, twin=rule.twin, fallback=rule.fallback),
+        )
+        for name, rule in plan.rules.items()
+    }
+
+
+def _entity_ops(rules: Mapping[str, str], entities: Mapping[str, tuple[int, int]]) -> list[_Op]:
+    """库里有哪些实体要改名或并入显示名. ``rules`` 是来源名 → 显示名 (名字比对的规则加按片的名字级规则),
+    来源名在库里有实体的才算; 显示名有实体就并入它, 否则影片最多的先改名."""
+    by_target: dict[str, _Op] = {}
+    for name, target in sorted(rules.items()):
+        found = entities.get(name)
+        if found is None:
+            continue
+        op = by_target.setdefault(target, _Op(target=target))
+        op.sources.append((name, found[0], found[1]))
+    for op in by_target.values():
+        existing = entities.get(op.target)
+        op.target_entity = existing[0] if existing else None
+        op.sources.sort(key=lambda s: (-s[2], s[1]))
+    return sorted(by_target.values(), key=lambda o: o.target)
+
+
+def _changes(ops: list[_Op]) -> list[FacetNamesChange]:
+    out: list[FacetNamesChange] = []
+    for op in ops:
+        for index, (name, _entity_id, films) in enumerate(op.sources):
+            renames = op.target_entity is None and index == 0
+            out.append(FacetNamesChange(old=name, new=op.target, films=films, action="rename" if renames else "merge"))
+    return out
+
+
+@dataclass
+class KindAnalysis:
+    """一类 (片商或厂牌) 的计划: 名字比对 + 按片反查."""
+
+    plan: NamePlan
+    in_use: dict[str, int]
+    reasons: dict[str, UnmappedReason]
+    """名字比对的未映射原因 (按片反查之前)."""
+    by_film: ByFilmPlan
+    existing: dict[str, tuple[str | None, dict[str, object] | None]]
+    """库里已有的自动规则."""
+    entities: dict[str, tuple[int, int]] = field(default_factory=dict)
+    """分析时实体表里的名字 → (实体 id, 影片数)."""
+
+    def rules(self) -> dict[str, str]:
+        """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
+        return {
+            **{name: rule.target for name, rule in self.plan.rules.items()},
+            **{name: rule.target for name, rule in self.by_film.all_rules().items()},
+        }
+
+    def unmapped(self) -> dict[str, UnmappedReason]:
+        """同步之后库里仍认不出来的名字 (按片处理完的不算)."""
+        return self.by_film.unmapped_reasons(self.reasons)
+
+
+async def analyze_kind(
+    repo: Repository,
+    db: R18Database,
+    lookup: FilmBrandLookup,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
+) -> KindAnalysis:
+    """名字比对出规则与未映射名单, 再对 none / multiple 的名字逐片查 r18dev. 只读; r18dev 查询抛错照常抛出.
+
+    ``stamp`` 是 r18dev 数据包的导入时间 (``imported_at``): 孪生与泛称按它缓存, 数据包不变就不重算.
+    """
+    plan, derived = await _plan_kind(repo, db, kind, order, exclude, stamp)
+    in_use = await repo.in_use_scalar_names(kind)
+    manual = await repo.list_manual_rules(kind)
+    reasons = classify_library_names(plan, in_use, manual)
+    auto = await repo.list_auto_rules(kind)
+    existing_auto = {name: value for name, value in auto.items() if name not in manual}
+    excluded = {match_key(n) for n in exclude}
+    names = [
+        name
+        for name, reason in reasons.items()
+        if reason in (UnmappedReason.NONE, UnmappedReason.MULTIPLE) and match_key(name) not in excluded
+    ]
+    films_of = await repo.films_by_scalar_names(kind, names)
+    films = {name: [(ref, await lookup.brand_id(kind, ref)) for ref in refs] for name, refs in sorted(films_of.items())}
+    entities = await repo.scalar_entity_counts(kind)
+    rule_names = [
+        n
+        for n, (_t, evidence) in existing_auto.items()
+        if isinstance((evidence or {}).get("by_film"), dict) and match_key(n) not in excluded
+    ]
+    candidates = sorted({*names, *rule_names})
+    generic = {n for n in candidates if match_key(n) in derived.generic}
+    # 名字级规则的证据也看原始快照 (含旧 NFO): 这个字段出现过这个来源名 (按比对键, 同键不同写法也算) 的片在 r18dev 里属于哪个牌子.
+    spellings = await repo.raw_name_spellings(kind, {match_key(n) for n in candidates})
+    found = await repo.films_with_raw_names(kind, sorted({sp for group in spellings.values() for sp in group}))
+    raw_films: dict[str, list[RawFilm]] = {}
+    for name in candidates:
+        items = [item for sp in sorted(spellings.get(match_key(name), ())) for item in found.get(sp, ())]
+        if items:
+            raw_films[name] = [RawFilm(ref, current, await lookup.brand_id(kind, ref)) for ref, current in items]
+    by_film = plan_by_film(
+        plan,
+        reasons,
+        films,
+        exclude=exclude,
+        existing=existing_auto,
+        present=in_use,
+        entity_names=entities,
+        generic=generic,
+        raw_films=raw_films,
+    )
+    return KindAnalysis(plan=plan, in_use=in_use, reasons=reasons, by_film=by_film, existing=auto, entities=entities)
+
+
+@dataclass(frozen=True, slots=True)
+class UnmappedItem:
+    name: str
+    count: int
+    reason: UnmappedReason
+    by_film: ByFilmStats | None = None
+
+
+async def unmapped_report(
+    repo: Repository,
+    db: R18Database,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
+) -> list[UnmappedItem]:
+    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的: 名字、影片数、原因、按片统计; 影片多的在前.
+    ``stamp`` 是 r18dev 数据包的导入时间, 孪生与泛称按它缓存."""
+    analysis = await analyze_kind(repo, db, FilmBrandLookup(db), kind, order, exclude, stamp)
+    items = [
+        UnmappedItem(name, analysis.in_use[name], reason, analysis.by_film.stats.get(name))
+        for name, reason in analysis.unmapped().items()
+    ]
+    return sorted(items, key=lambda i: (-i.count, i.name))
+
+
+async def unmapped_names(
+    repo: Repository,
+    db: R18Database,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
+) -> list[tuple[str, int, UnmappedReason]]:
+    """``unmapped_report`` 只要 (名字, 影片数, 原因)."""
+    return [(i.name, i.count, i.reason) for i in await unmapped_report(repo, db, kind, order, exclude, stamp)]
+
+
+def excludes(config: FacetNamesConfig) -> dict[FacetKind, list[str]]:
+    return {FacetKind.STUDIO: list(config.exclude.studio), FacetKind.PUBLISHER: list(config.exclude.publisher)}
+
+
+def refusal(kind: FacetKind, rows_read: int, existing: int, removed: int) -> str | None:
+    """要删自动规则但数据不可信时的拒绝原因; 没有要删的规则就不拒绝."""
+    if removed == 0:
+        return None
+    if rows_read == 0:
+        return f"{kind}: r18dev 读到 0 行, 却要删 {removed} 条自动规则, 拒绝执行 (数据包为空或表被清空?)"
+    if removed > REFUSE_REMOVED_MIN and removed > existing * REFUSE_REMOVED_RATIO:
+        return (
+            f"{kind}: 要删 {removed} 条自动规则 (现有 {existing} 条), 超过 {int(REFUSE_REMOVED_RATIO * 100)}% 且超过"
+            f" {REFUSE_REMOVED_MIN} 条, 拒绝执行 (r18dev 数据包不完整?); 确认无误后请先在 r18dev 里补全数据"
+        )
+    return None
+
+
+class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncResult]):
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        r18_db: R18Database | None,
+        state_dir: Path | None = None,
+        hot_source: HotSource | None = None,
+    ) -> None:
+        super().__init__(payload_t=FacetNamesSyncPayload, result_t=FacetNamesSyncResult)
+        self._repo = repo
+        self._hot = hot
+        self._r18_db = r18_db
+        self._state_dir = state_dir
+        self._hot_source = hot_source
+
+    async def handle(self, payload: FacetNamesSyncPayload) -> TaskResult[FacetNamesSyncResult]:
+        hot = self._hot_source.hot() if self._hot_source is not None else self._hot
+        result = FacetNamesSyncResult(dry_run=payload.dry_run)
+        if not hot.facet_names.enabled:
+            logger.info("facet names sync skipped: facet_names.enabled is off")
+            result.skipped = "disabled"
+            return TaskResult(success=True, result=result)
+        if self._r18_db is None:
+            logger.info("facet names sync skipped: r18dev is not configured")
+            result.skipped = "r18_unavailable"
+            return TaskResult(success=True, result=result)
+
+        stamp, version = imported_at(self._state_dir), code_version()
+        order_of = orders(hot.facet_names)
+        exclude_of = excludes(hot.facet_names)
+        lookup = FilmBrandLookup(self._r18_db)  # 同一部片只查一次, 片商与厂牌两类共用
+        analyses: dict[FacetKind, KindAnalysis] = {}
+        diffs: dict[FacetKind, RuleDiff] = {}
+        desired: dict[FacetKind, dict[str, tuple[str, dict[str, object]]]] = {}
+        entities0: dict[FacetKind, dict[str, tuple[int, int]]] = {}
+        for index, kind in enumerate(NAME_KINDS):
+            await self.report_progress(index, 4, f"{kind}: 计算规则")
+            analysis = await analyze_kind(
+                self._repo, self._r18_db, lookup, kind, order_of[kind], exclude_of[kind], stamp
+            )
+            analyses[kind] = analysis
+            existing = analysis.existing
+            wanted = _desired(analysis.plan, stamp=stamp, version=version)
+            # 按片写的名字级规则: 依据多一项 by_film.
+            for name, by_film_rule in analysis.by_film.all_rules().items():
+                evidence = _evidence(
+                    kind,
+                    by_film_rule.ids,
+                    stamp=stamp,
+                    version=version,
+                    twin=by_film_rule.twin,
+                    fallback=by_film_rule.fallback,
+                )
+                if by_film_rule.counts:
+                    evidence["by_film"] = by_film_rule.by_film()
+                if by_film_rule.contested_with:
+                    evidence["contested_with"] = list(by_film_rule.contested_with)
+                wanted[name] = (by_film_rule.target, evidence)
+            # 显示名来自手动规则却属于别的牌子的牌子, 以及已有按片规则遇到指向别的牌子的片: 不新写规则, 已有的自动规则行原样保留.
+            keep = [*analysis.plan.preserve, *(c.name for c in analysis.by_film.conflicts if c.keep_rule)]
+            for name in keep:
+                kept = existing.get(name)
+                if kept is not None and kept[0] is not None and name not in wanted:
+                    wanted[name] = (kept[0], dict(kept[1] or {}))
+            desired[kind] = wanted
+            diffs[kind] = diff_rules(existing, wanted)
+            entities0[kind] = await self._repo.scalar_entity_counts(kind)
+
+        result.refused = [
+            reason
+            for kind in NAME_KINDS
+            if (
+                reason := refusal(
+                    kind, analyses[kind].plan.rows_read, len(analyses[kind].existing), len(diffs[kind].removed)
+                )
+            )
+        ]
+        ops: dict[FacetKind, list[_Op]] = {k: _entity_ops(analyses[k].rules(), entities0[k]) for k in NAME_KINDS}
+        done: dict[FacetKind, list[FacetNamesChange]] = {}
+        film_done: dict[FacetKind, list[FilmChange]] = {}
+        rejected: dict[FacetKind, list[FacetNamesRejected]] = {k: [] for k in NAME_KINDS}
+        still: dict[FacetKind, list[FacetNamesMultiple]] = {k: [] for k in NAME_KINDS}
+
+        if result.refused and not payload.dry_run:
+            logger.warning("facet names sync refused", reasons=result.refused)
+            await self._fill(result, analyses, diffs, desired, entities0, {}, {}, rejected, still, applied=False)
+            return TaskResult(success=False, result=result, error="; ".join(result.refused))
+
+        if not payload.dry_run:
+            # 备份先于任何写入: 备份不成功规则表与库都不动. 片级改动也算有改动.
+            has_changes = any(ops.values()) or any(a.by_film.film_changes for a in analyses.values())
+            if has_changes and await self._backup() is False:
+                reason = "数据库备份失败, 规则与库里的名字都没有改动"
+                result.refused = [reason]
+                await self._fill(result, analyses, diffs, desired, entities0, {}, {}, rejected, still, applied=False)
+                return TaskResult(success=False, result=result, error=reason)
+            await self.report_progress(2, 4, "写规则")
+            for kind in NAME_KINDS:
+                await self._repo.replace_auto_rules(kind, desired[kind])
+            await self.report_progress(3, 4, "改库里的名字")
+            for kind in NAME_KINDS:
+                # 备份与写规则期间刮削可能新建了显示名的实体, 按现在的实体表重算再改.
+                fresh = _entity_ops(analyses[kind].rules(), await self._repo.scalar_entity_counts(kind))
+                done[kind], rejected[kind] = await self._apply_ops(kind, fresh)
+                film_done[kind], film_rejected = await self._apply_film_changes(
+                    kind, analyses[kind].by_film.film_changes
+                )
+                rejected[kind].extend(film_rejected)
+                still[kind] = await self._still_multiple(kind, analyses[kind].rules())
+        else:
+            for kind in NAME_KINDS:
+                done[kind] = _changes(ops[kind])
+                film_done[kind] = list(analyses[kind].by_film.film_changes)
+                for change in done[kind]:
+                    logger.info(
+                        "facet names sync: planned change (dry run)",
+                        kind=str(kind),
+                        old=change.old,
+                        new=change.new,
+                        films=change.films,
+                        action=change.action,
+                    )
+                for film in film_done[kind]:
+                    logger.info(
+                        "facet names sync: planned film change (dry run)",
+                        kind=str(kind),
+                        number=film.number,
+                        old=film.old,
+                        new=film.new,
+                    )
+
+        await self._fill(result, analyses, diffs, desired, entities0, done, film_done, rejected, still)
+        logger.info(
+            "facet names sync done",
+            dry_run=payload.dry_run,
+            studio=result.studio.model_dump(exclude={"changes", "film_change_items"}),
+            publisher=result.publisher.model_dump(exclude={"changes", "film_change_items"}),
+        )
+        refused_total = sum(len(v) for v in rejected.values())
+        if refused_total:
+            for kind in NAME_KINDS:
+                for item in rejected[kind]:
+                    logger.warning("facet names sync rejected", kind=str(kind), old=item.old, new=item.new)
+            return TaskResult(
+                success=False,
+                result=result,
+                error=f"{refused_total} 个名字没能改名或并入 (已保持原名, 重跑会再试), 详见结果",
+            )
+        return TaskResult(success=True, result=result)
+
+    async def _fill(
+        self,
+        result: FacetNamesSyncResult,
+        analyses: Mapping[FacetKind, KindAnalysis],
+        diffs: Mapping[FacetKind, RuleDiff],
+        desired: Mapping[FacetKind, Mapping[str, object]],
+        entities: Mapping[FacetKind, Mapping[str, tuple[int, int]]],
+        done: Mapping[FacetKind, list[FacetNamesChange]],
+        film_done: Mapping[FacetKind, list[FilmChange]],
+        rejected: Mapping[FacetKind, list[FacetNamesRejected]],
+        still: Mapping[FacetKind, list[FacetNamesMultiple]],
+        *,
+        applied: bool = True,
+    ) -> None:
+        """``applied`` 为假 (拒绝执行或备份失败) 时规则一条也没写, 规则的增改删数置 0 (计划数只在预演里给)."""
+        for kind in NAME_KINDS:
+            outcome = await self._summarize(
+                kind,
+                analyses[kind],
+                diffs[kind],
+                desired[kind],
+                done.get(kind, []),
+                film_done.get(kind, []),
+                rejected[kind],
+                still[kind],
+            )
+            if not applied:
+                outcome.rules_added = outcome.rules_changed = outcome.rules_removed = 0
+                outcome.by_film_rules = 0
+                outcome.by_film_rule_items = []
+                outcome.extra_rules = 0
+                outcome.extra_rule_items = []
+            outcome.removed_targets_in_use = _removed_targets(diffs[kind], analyses[kind].existing, entities[kind])[
+                :FACET_NAMES_SAMPLE_LIMIT
+            ]
+            setattr(result, str(kind), outcome)
+
+    async def _summarize(
+        self,
+        kind: FacetKind,
+        analysis: KindAnalysis,
+        diff: RuleDiff,
+        desired: Mapping[str, object],
+        changes: list[FacetNamesChange],
+        film_changes: list[FilmChange],
+        rejected: list[FacetNamesRejected],
+        still: list[FacetNamesMultiple],
+    ) -> FacetNamesKindOutcome:
+        plan = analysis.plan
+        reasons = analysis.unmapped()
+        by_film = analysis.by_film
+        written = {*diff.added, *diff.changed}
+        rule_items = [
+            FacetNamesByFilmRule(
+                name=name,
+                target=rule.target,
+                films=rule.counts.get("films", 0),
+                resolved=rule.counts.get("resolved", 0),
+                not_in_r18=rule.counts.get("not_in_r18", 0),
+                no_brand=rule.counts.get("no_brand", 0),
+                contested_with=list(rule.contested_with),
+                twins=list(rule.ids) if rule.twin else [],
+                display_fallback=(
+                    FacetNamesFallbackEvidence(
+                        wanted=rule.fallback.wanted,
+                        used=rule.fallback.used,
+                        contested_with=list(rule.fallback.contested_with),
+                    )
+                    if rule.fallback is not None
+                    else None
+                ),
+            )
+            for name, rule in sorted(by_film.rules.items())
+            if name in written and rule.counts
+        ]
+        extra_items = [
+            FacetNamesExtraRule(name=name, target=rule.target, contested_with=list(rule.contested_with))
+            for name, rule in sorted(by_film.extra_rules.items())
+            if name in written
+        ]
+        library_keys = {match_key(n) for n in (*analysis.in_use, *analysis.entities)}
+        twin_items = [
+            FacetNamesTwin(names=list(brand.names()), ids=list(brand.ids), display=plan.display_of(index))
+            for index, brand in plan.twin_brands()
+            if any(match_key(n) in library_keys for n in brand.names())
+        ]
+        fallback_items = [
+            FacetNamesDisplayFallback(
+                names=list(brand.names()),
+                display=plan.display_of(index) or "",
+                wanted=fallback.wanted,
+                used=fallback.used,
+                wanted_name=brand.name_en if fallback.wanted == "en" else brand.name_ja,
+                contested_with=list(fallback.contested_with),
+            )
+            for index, brand, fallback in plan.fallback_brands()
+            if any(match_key(n) in library_keys for n in brand.names())
+        ]
+        manual_brands = [
+            FacetNamesManualBrand(names=list(b.names), display=b.display, conflict=b.conflict)
+            for b in plan.manual_brands
+        ]
+        conflicts = [
+            FacetNamesByFilmConflict(
+                name=c.name,
+                target=c.target,
+                others=list(c.others),
+                films=c.films,
+                contested=c.contested,
+                samples=list(c.samples),
+                rule_removed=not c.keep_rule,
+                moved=c.moved,
+            )
+            for c in by_film.conflicts
+        ]
+        return FacetNamesKindOutcome(
+            brands=plan.brands,
+            skipped_brands=plan.skipped_brands,
+            rules_wanted=len(desired),
+            rules_added=len(diff.added),
+            rules_changed=len(diff.changed),
+            rules_removed=len(diff.removed),
+            entities_renamed=sum(1 for c in changes if c.action == "rename"),
+            entities_merged=sum(1 for c in changes if c.action == "merge"),
+            films_changed=sum(c.films for c in changes) + len(film_changes),
+            unmapped=len(reasons),
+            unmapped_multiple=sum(1 for r in reasons.values() if r is UnmappedReason.MULTIPLE),
+            unmapped_manual_conflict=sum(1 for r in reasons.values() if r is UnmappedReason.MANUAL_CONFLICT),
+            unmapped_not_in_r18=sum(1 for r in reasons.values() if r is UnmappedReason.NOT_IN_R18),
+            unmapped_no_brand_in_r18=sum(1 for r in reasons.values() if r is UnmappedReason.NO_BRAND_IN_R18),
+            unmapped_contested_in_library=sum(1 for r in reasons.values() if r is UnmappedReason.CONTESTED_IN_LIBRARY),
+            unmapped_split=sum(1 for r in reasons.values() if r is UnmappedReason.SPLIT),
+            unmapped_by_film_conflict=sum(1 for r in reasons.values() if r is UnmappedReason.BY_FILM_CONFLICT),
+            unmapped_owner_mismatch=sum(1 for r in reasons.values() if r is UnmappedReason.OWNER_MISMATCH),
+            by_film_rules=len(rule_items),
+            by_film_rule_items=rule_items[:FACET_NAMES_SAMPLE_LIMIT],
+            extra_rules=len(extra_items),
+            extra_rule_items=extra_items[:FACET_NAMES_SAMPLE_LIMIT],
+            twin_brands=twin_items[:FACET_NAMES_SAMPLE_LIMIT],
+            twin_brands_total=len(twin_items),
+            display_fallbacks=fallback_items[:FACET_NAMES_SAMPLE_LIMIT],
+            display_fallbacks_total=len(fallback_items),
+            film_changes=len(film_changes),
+            film_change_items=[
+                FacetNamesFilmChange(number=f.number, old=f.old, new=f.new)
+                for f in film_changes[:FACET_NAMES_SAMPLE_LIMIT]
+            ],
+            by_film_conflicts=conflicts[:FACET_NAMES_SAMPLE_LIMIT],
+            by_film_conflicts_total=len(conflicts),
+            changes=changes[:FACET_NAMES_SAMPLE_LIMIT],
+            truncated=len(changes) > FACET_NAMES_SAMPLE_LIMIT,
+            rejected=len(rejected),
+            rejected_items=rejected[:FACET_NAMES_SAMPLE_LIMIT],
+            still_multiple=still[:FACET_NAMES_SAMPLE_LIMIT],
+            still_multiple_total=len(still),
+            manual_display=manual_brands[:FACET_NAMES_SAMPLE_LIMIT],
+            manual_display_total=len(manual_brands),
+        )
+
+    async def _backup(self) -> Path | bool | None:
+        """做数据库在线备份. 没有数据目录 (精简构造) 时跳过返回 ``None``; 做了返回路径; 失败返回 ``False``."""
+        if self._state_dir is None:
+            return None
+        try:
+            path = await asyncio.to_thread(
+                backup_sqlite_database,
+                self._state_dir / DB_FILENAME,
+                dest_dir=self._state_dir / BACKUP_DIRNAME / _BACKUP_SUBDIR,
+                keep=_BACKUP_KEEP,
+                label="facet-names",
+            )
+        except Exception:
+            logger.error("facet names sync backup failed", exc_info=True)
+            return False
+        return path if path is not None else False
+
+    async def _apply_ops(
+        self, kind: FacetKind, ops: list[_Op]
+    ) -> tuple[list[FacetNamesChange], list[FacetNamesRejected]]:
+        """逐个改名 / 并入, 每次一个 lineage 范围 (已提交的都有第二层记录). 被拒绝的记下原因, 不影响后面的."""
+        done: list[FacetNamesChange] = []
+        rejected: list[FacetNamesRejected] = []
+        for op in ops:
+            target_id = op.target_entity
+            for name, entity_id, films in op.sources:
+                action: Literal["rename", "merge"]
+                try:
+                    if target_id is None:
+                        try:
+                            await self._rename(kind, entity_id, op.target)
+                            target_id = entity_id
+                            action = "rename"
+                        except ValueError:
+                            # 显示名刚被并发创建了实体 (名称已存在): 按显示名重新取实体, 改成并入.
+                            found = (await self._repo.scalar_entity_counts(kind)).get(op.target)
+                            if found is None or found[0] == entity_id:
+                                raise
+                            target_id = found[0]
+                            await self._merge(kind, target_id, entity_id, op.target)
+                            action = "merge"
+                    else:
+                        await self._merge(kind, target_id, entity_id, op.target)
+                        action = "merge"
+                except ValueError as exc:
+                    logger.warning(
+                        "facet names sync: entity change refused",
+                        kind=str(kind),
+                        old=name,
+                        new=op.target,
+                        exc_info=True,
+                    )
+                    rejected.append(FacetNamesRejected(old=name, new=op.target, reason=str(exc)))
+                    continue
+                logger.info(
+                    "facet names sync: entity changed",
+                    kind=str(kind),
+                    old=name,
+                    new=op.target,
+                    films=films,
+                    action=action,
+                )
+                done.append(FacetNamesChange(old=name, new=op.target, films=films, action=action))
+        return done, rejected
+
+    async def _apply_film_changes(
+        self, kind: FacetKind, changes: list[FilmChange]
+    ) -> tuple[list[FilmChange], list[FacetNamesRejected]]:
+        """片级改动: 每部片一个 lineage 范围 (记前后值). 这部片的名字已不是旧名 (备份期间被别处改了) 的不覆盖, 记为被拒绝.
+        改完把没有影片在用的旧名字实体清掉 (判定与孤儿清理同一套, 收藏过的、在规则里的留着)."""
+        done: list[FilmChange] = []
+        rejected: list[FacetNamesRejected] = []
+        for change in changes:
+            async with lineage_write(
+                "facet_names", decided_by="system", note=f"{kind} → {change.new} ({change.number})"
+            ):
+                changed = await self._repo.set_film_scalar_name(kind, change.metadata_id, change.old, change.new)
+            if not changed:
+                logger.warning(
+                    "facet names sync: film change refused", kind=str(kind), number=change.number, old=change.old
+                )
+                rejected.append(
+                    FacetNamesRejected(
+                        old=change.old, new=change.new, reason=f"{change.number} 的名字已不是「{change.old}」, 保持现状"
+                    )
+                )
+                continue
+            logger.info(
+                "facet names sync: film changed",
+                kind=str(kind),
+                number=change.number,
+                old=change.old,
+                new=change.new,
+            )
+            done.append(change)
+        if done:
+            await self._repo.delete_unused_scalar_entities(kind, {c.old for c in done})
+        return done, rejected
+
+    async def _rename(self, kind: FacetKind, entity_id: int, target: str) -> None:
+        async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
+            change = await self._repo.rename_facet_change(kind, entity_id, target)
+        if change.item is None:
+            raise ValueError("实体已不存在")
+
+    async def _merge(self, kind: FacetKind, target_id: int, entity_id: int, target: str) -> None:
+        async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
+            change = await self._repo.merge_facets_change(kind, target_id, [entity_id])
+        if change.item is None:
+            raise ValueError("合并目标已不存在")
+
+    async def _still_multiple(self, kind: FacetKind, rules: Mapping[str, str]) -> list[FacetNamesMultiple]:
+        """自检: 同一个显示名 (连同它的自动规则来源名) 在库里是否仍有多个实体."""
+        entities = await self._repo.scalar_entity_counts(kind)
+        sources: dict[str, list[str]] = defaultdict(list)
+        for name, target in rules.items():
+            sources[target].append(name)
+        out: list[FacetNamesMultiple] = []
+        for target, names in sorted(sources.items()):
+            present = [n for n in (target, *sorted(names)) if n in entities]
+            if len(present) > 1:
+                out.append(FacetNamesMultiple(display=target, names=present))
+        return out
+
+
+def _removed_targets(
+    diff: RuleDiff,
+    existing: Mapping[str, tuple[str | None, dict[str, object] | None]],
+    entities: Mapping[str, tuple[int, int]],
+) -> list[FacetNamesRemovedTarget]:
+    """要删的自动规则里目标在库里仍有实体的: 删规则不会把已改的名字改回去."""
+    out: list[FacetNamesRemovedTarget] = []
+    for name in diff.removed:
+        target = existing[name][0]
+        if target is not None and target in entities:
+            out.append(FacetNamesRemovedTarget(source=name, target=target, films=entities[target][1]))
+    return out

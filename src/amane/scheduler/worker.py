@@ -25,8 +25,13 @@ if TYPE_CHECKING:
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
 
-DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
-"""内置的按类型并发上限 (演员简介翻译一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
+DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1, TaskType.FACET_NAMES_SYNC: 1}
+"""内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
+
+MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
+    frozenset({TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP}),
+)
+"""同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 两者都会改名 / 并入分类实体与规则."""
 
 logger = structlog.get_logger()
 
@@ -246,6 +251,15 @@ class AsyncWorker:
             running[task_type] = running.get(task_type, 0) + 1
         return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
 
+    def _exclusive_blocked(self) -> set[TaskType]:
+        """本 worker 在跑的任务所在互斥组里的其他类型 (本轮不认领); 退役中的旧 worker 不计入."""
+        running = set(self._active_types.values())
+        blocked: set[TaskType] = set()
+        for group in MUTUALLY_EXCLUSIVE_TYPES:
+            for task_type in running & group:
+                blocked |= group - {task_type} if len(running & group) == 1 else group
+        return blocked
+
     def _has_capacity(self) -> bool:
         external = self._external_active() if self._external_active is not None else 0
         return self._semaphore._value > 0 and len(self._active_tasks) + external < self._concurrency
@@ -265,7 +279,7 @@ class AsyncWorker:
                 exempt = worker_cfg.start_interval_exempt_types
                 type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
-            exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps)}
+            exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps), *self._exclusive_blocked()}
             interval_wait = 0.0
             if not self._paused:
                 # 启动间隔: 认领一个受限类型的任务后等满再认领下一个; 可被 retire() 立刻唤醒.

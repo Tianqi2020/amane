@@ -2814,5 +2814,13 @@
   "keep_name": null,
   "confidence": 0.98,
   "reason": "宣传词 (DMM 的「有试看视频」标记, 不是内容分类); F44"
+ },
+ {
+  "alias": "特典版",
+  "action": "keep",
+  "code": null,
+  "keep_name": "特典版",
+  "confidence": 1.0,
+  "reason": "商品版次标签: 文件对应的是内容不同的特典版商品 (程序自己写入, 不是来源站的分类)"
  }
 ]
