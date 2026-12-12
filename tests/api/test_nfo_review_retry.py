@@ -913,3 +913,22 @@ async def test_failed_field_review_is_unadjudicated_and_retry_redecides(
     assert [i["outcome"] for i in resp.json()["items"]] == ["decided"]
     row = await repo.get_nfo_review(review_id)
     assert row is not None and row.status is NfoReviewStatus.LLM
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("reason", ["", "裁决请求失败：内容审核拦截"])
+async def test_replace_keep_marks_locked_pending_rows_whatever_the_unadjudicated_reason(
+    repo: Repository, reason: str
+) -> None:
+    """被锁保留的待审行 (理由为空或是失败理由) 都补「已锁定」说明, 之后不再被批量重新裁决选中."""
+    meta = await repo.upsert_metadata("KEEP-001", title="t")
+    assert meta.id is not None
+    await repo.create_media_file(
+        library_id=(await repo.create_library(name="k", path="/k")).id, path="/k/a.mp4", metadata_id=meta.id
+    )  # type: ignore[arg-type]
+    await repo.replace_nfo_reviews(meta.id, [review(F.TITLE, P, "a", "b", reason=reason)])
+    assert [f.number for f in await repo.list_unadjudicated_files()] == ["KEEP-001"]
+    await repo.replace_nfo_reviews(meta.id, [], keep=[F.TITLE])
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    assert [r.review.reason for r in rows] == [LOCKED_FIELD_NOTE]
+    assert await repo.list_unadjudicated_files() == []
