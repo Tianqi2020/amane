@@ -563,6 +563,14 @@ def test_title_containment_requires_same_numbers_and_volume(nfo_title: str, site
     assert not _title_consistent(site_title, nfo_title)
 
 
+@pytest.mark.parametrize("mask", ["×", "□", "Ｏ", "〇", "■", "◎"])
+def test_title_mask_chars_act_as_wildcards(mask: str) -> None:
+    """站点遮挡字符都当通配 (Q107): 一边打码、一边明文的同一个标题算吻合."""
+    from amane.aggregate.reconcile import _title_consistent
+
+    assert _title_consistent(f"人妻と過ごす濃厚な{mask}{mask}の物語", "人妻と過ごす濃厚な夜伽の物語")
+
+
 def test_title_containment_still_matches_without_number_or_volume_change() -> None:
     from amane.aggregate.reconcile import _title_consistent
 
