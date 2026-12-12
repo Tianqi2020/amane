@@ -150,12 +150,6 @@ async def test_circuit_skip_keeps_snapshot_and_is_not_a_failure(
     # 任务摘要里仍能看到被熔断跳过 (login_required / circuit_open)
     row = next(o for o in result.outcomes if o.site == "javdb")
     assert row.reason is FailureReason.LOGIN_REQUIRED and row.detail == CIRCUIT_OPEN_DETAIL
-    # 解除熔断后缓存模式会真的去请求
-    javdb.mode = "ok"
-    javdb.title = "javdb title 3"
-    javdb.calls = 0
-    await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans}, fresh_sites=["javdb"])
-    assert javdb.calls == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -173,4 +167,44 @@ async def test_circuit_skip_without_snapshot_leaves_no_mark_and_cooldown(
     javdb.mode = "ok"
     javdb.calls = 0
     await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})
+    assert javdb.calls == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_noncache_circuit_skip_still_uses_stored_snapshot_in_aggregation(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """非缓存重刮 (``use_cache`` 为空, db_cache 是 None): 熔断跳过的站照常拿库里的快照参与聚合, 影片字段与 field_sources 里仍有它."""
+    javdb, dmm = _Site("javdb title"), _Site("dmm title")
+    handler = _handler(repo, resource_store, javdb=javdb)
+    await _run(handler)
+    first = await repo.get_metadata_by_number("MIDV-123")
+    assert first is not None and first.title == "javdb title"
+    javdb.mode = "circuit"
+    result = await _run(handler, use_cache=set())
+    after = await repo.get_metadata_by_number("MIDV-123")
+    assert after is not None and after.title == "javdb title"
+    assert "javdb" in set(result.field_sources.values())
+    assert STALE_MARK not in after.raw["javdb"]
+    del dmm
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_circuit_skip_does_not_refresh_failure_cooldown(repo: Repository, resource_store: ResourceStore) -> None:
+    """库里 javdb 是很久以前的失败标记: 熔断跳过不重写 ``tried_at`` (否则冷却重新计时); 解除熔断后缓存模式 (不带 fresh_sites) 真的去请求."""
+    javdb, dmm = _Site("javdb title"), _Site("dmm title")
+    handler = _handler(repo, resource_store, javdb=javdb, dmm=dmm)
+    await _run(handler)
+    first = await repo.get_metadata_by_number("MIDV-123")
+    assert first is not None
+    long_ago = "2026-01-01T00:00:00+00:00"
+    stale = {"at": long_ago, "tried_at": long_ago, "reason": "timeout"}
+    await repo.upsert_metadata(number="MIDV-123", raw={**first.raw, "javdb": {**first.raw["javdb"], STALE_MARK: stale}})
+    javdb.mode = "circuit"
+    await _run(handler, use_cache=set())
+    mid = await repo.get_metadata_by_number("MIDV-123")
+    assert mid is not None and mid.raw["javdb"][STALE_MARK] == stale  # 原因 / at / tried_at 原样
+    javdb.mode = "ok"
+    javdb.calls = 0
+    await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})  # 没有 fresh_sites
     assert javdb.calls == 1

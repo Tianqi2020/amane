@@ -9,7 +9,7 @@ from ..enums import ActorGender, MetadataField
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..net.errors import FailureReason, SourceError
-from ..net.site_session import CIRCUIT_OPEN_DETAIL
+from ..net.site_session import CIRCUIT_OPEN_DETAIL, last_send_seq
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
 from .http import HttpClient
@@ -30,14 +30,15 @@ def guard_login_circuit(client: HttpClient | None, url: str) -> None:
 
 
 def login_seq(client: HttpClient | None) -> int | None:
-    """抓取开始时领的请求序号: 重置 / 解除熔断之前开始的抓取, 失败了也不再触发熔断."""
-    return client.issue_seq() if client is not None else None
+    """抓取开始: 清掉「最近一次发出的请求序号」, 抓取过程中 ``WebClient`` 每次真正发出请求时再记 (见 ``site_session.last_send_seq``)."""
+    last_send_seq.set(None)
+    return None
 
 
 def note_login_failure(client: HttpClient | None, exc: SourceError, seq: int | None = None) -> None:
     """来源实际撞到登录墙 (不是被熔断跳过的那一次): 强信号, 进入登录失效状态."""
     if client is not None and exc.reason is FailureReason.LOGIN_REQUIRED and exc.detail != CIRCUIT_OPEN_DETAIL:
-        client.trip_login_circuit(exc.detail, strong=True, seq=seq)
+        client.trip_login_circuit(exc.detail, strong=True, seq=seq if seq is not None else last_send_seq.get())
 
 
 @dataclass
