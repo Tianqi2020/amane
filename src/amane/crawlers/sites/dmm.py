@@ -34,7 +34,7 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
-from ..r18dev.repository import R18Repository
+from ..r18dev.repository import R18Repository, is_edition_of, split_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -84,6 +84,12 @@ _CATEGORY_PRIORITY: dict[Category, int] = {
     Category.RENTAL: 30,
     Category.OTHER: 0,
 }
+
+
+def _cid_suffix(cid: str) -> str | None:
+    """cid 的版本后缀 (``1sdde733v`` → ``v``, 普通版为空串); 拆不出时 None."""
+    parts = split_cid(cid)
+    return parts[3] if parts is not None else None
 
 
 def _mono_url(cid: str) -> str:
@@ -395,6 +401,15 @@ class DmmCrawler(Crawler):
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        if (
+            result is not None
+            and query.file_duration is not None
+            and query.file_duration.matches(result.runtime) is False
+        ):
+            # 选中的商品片长与文件对不上: 同一部片的特典版等另有 cid (``1sdde00733v`` 一类后缀), 改用片长吻合的那个版本 (Q157).
+            edition = await self._edition_by_duration(primary, urls, query.file_duration, options, cache)
+            if edition is not None:
+                primary, result = edition
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -541,6 +556,60 @@ class DmmCrawler(Crawler):
                 continue
             if page is not None and file_duration.matches(page.runtime) is True:
                 return url
+        return None
+
+    async def _edition_by_duration(
+        self,
+        primary: str,
+        urls: Sequence[str],
+        file_duration: FileDuration,
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> tuple[str, MediaMetadata] | None:
+        """候选里与 ``primary`` 同一部片的其他版本 (同厂牌前导、同前缀同数字, 只差零填充与字母后缀) 中, 片长与文件吻合的一个:
+        配信页优先, 有同版本通販页时合并. 没有吻合的返回 None, 调用方保留原结果."""
+        primary_cid = self._url_content_id(primary)
+        if primary_cid is None:
+            return None
+        editions = [
+            url
+            for url in urls
+            if url != primary
+            and (cid := self._url_content_id(url)) is not None
+            and cid != primary_cid
+            and is_edition_of(cid, [primary_cid])
+        ]
+        editions.sort(key=lambda url: 0 if _parse_category(url) in _MERGEABLE_PRIMARY else 1)
+        for url in editions[:_DURATION_PROBE_LIMIT]:
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("edition probe page failed, skipped", url=url, error=str(exc))
+                continue
+            if page is None or file_duration.matches(page.runtime) is not True:
+                continue
+            edition_cid = self._url_content_id(url) or ""
+            partner = next(
+                (
+                    u
+                    for u in editions
+                    if u != url
+                    and _parse_category(u) is Category.MONO
+                    and _cid_suffix(self._url_content_id(u) or "") == _cid_suffix(edition_cid)
+                ),
+                None,
+            )
+            result: MediaMetadata = page
+            if partner is not None and _parse_category(url) in _MERGEABLE_PRIMARY:
+                try:
+                    partner_page = await self._scrape_cached(partner, options, cache)
+                except Exception as exc:
+                    self._note_partial("mono page failed, digital only", partner, exc)
+                    partner_page = None
+                if partner_page is not None and _same_film(page, partner_page):
+                    result = merge_digital_mono(page, partner_page)
+            self.logger.info("edition chosen by file duration", url=url, replaced=primary, runtime=page.runtime)
+            return url, result
         return None
 
     def _pick_primary(
