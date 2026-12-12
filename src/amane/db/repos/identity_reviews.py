@@ -7,7 +7,8 @@ from typing import Any, Protocol
 from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
 
-from ...aggregate.stale import current_sources
+from ...aggregate.stale import IDENTITY_MARK, current_sources
+from ...enums import SiteName
 from ...parsing import (
     CopyFile,
     CopyGroup,
@@ -32,6 +33,11 @@ from ..models import (
 from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+
+def _identity_state(snapshot: Any) -> str | None:
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, dict) else None
+    return str(mark["state"]) if isinstance(mark, dict) and mark.get("state") else None
 
 
 def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -508,14 +514,18 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                         status=IdentityReviewStatus.PENDING,
                     )
                     result.created += 1
-                elif review.status is IdentityReviewStatus.PENDING:
-                    if self._duration_review_same(review, metadata_id, mismatch, gap=gap, with_gap=True):
-                        continue
-                    result.refreshed += 1
-                elif review.resolution is IdentityResolution.CONFIRMED and self._duration_review_same(
-                    review, metadata_id, mismatch
+                elif self._duration_review_same(review, metadata_id, mismatch) and (
+                    review.status is IdentityReviewStatus.PENDING or review.resolution is IdentityResolution.CONFIRMED
                 ):
-                    continue  # 同一部影片、同样的标称与实际: 确认过的不再回到待审
+                    # 同一部影片、同样的标称与实际: 待确认的不刷新、确认过的不回到待审; 只有差距说明变了时就地更新说明
+                    # (状态、请求分组、更新时间都不动: 说明只用于展示).
+                    context = self._duration_gap_context(gap)
+                    if [d for d in review.differences if d.get("context")] != context:
+                        review.differences = [*self._duration_differences(mismatch), *context]
+                        session.add(review)
+                    continue
+                elif review.status is IdentityReviewStatus.PENDING:
+                    result.refreshed += 1
                 else:
                     result.created += 1  # 撤掉过的重新转待审; 确认过但影片或数字变了的也回到待审
                 review.metadata_id = metadata_id
@@ -539,9 +549,12 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
 
     @staticmethod
     def _site_runtimes(raw: dict[str, dict[str, Any]]) -> list[int | None]:
-        """各站快照里的标称片长 (只取当前有效的快照: 去掉过时的与身份核对打了标记的站, 同 ``current_sources``)."""
+        """各站快照里的标称片长. 只取真正的站: 去掉旧 NFO (用户文件这边的证据, 不是站)、过时的快照与身份核对打了标记的站
+        (``current_sources``), 再去掉降级 (同作品、不同商品, 片长本来就差很远) 与存疑的站; 放行的站照常算."""
         runtimes: list[int | None] = []
-        for snap in current_sources(raw).values():
+        for key, snap in current_sources(raw).items():
+            if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or _identity_state(snap) in ("demoted", "disputed"):
+                continue
             value = snap.get("runtime") if isinstance(snap, dict) else None
             runtimes.append(value if isinstance(value, int) and not isinstance(value, bool) else None)
         return runtimes
@@ -560,19 +573,11 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         review: IdentityReview,
         metadata_id: int,
         mismatch: DurationMismatch,
-        *,
-        gap: DurationGap | None = None,
-        with_gap: bool = False,
     ) -> bool:
-        """同一部影片、同样的标称与实际; ``with_gap`` 时连差距细分说明也要一致 (待确认的刷新用: 说明变了要更新展示).
-        不带时只看判定本身: 人工确认过的据此保持确认, 细分说明只用于展示, 变了也不把已确认的退回待审."""
+        """同一部影片、同样的标称与实际 (不看差距细分说明: 它只用于展示, 变了不算判定变了)."""
         plain = [d for d in review.differences if not d.get("context")]
-        if (
-            review.metadata_id != metadata_id
-            or review.reason != mismatch.reason
-            or plain != cls._duration_differences(mismatch)
-        ):
-            return False
-        if not with_gap:
-            return True
-        return [d for d in review.differences if d.get("context")] == cls._duration_gap_context(gap)
+        return (
+            review.metadata_id == metadata_id
+            and review.reason == mismatch.reason
+            and plain == cls._duration_differences(mismatch)
+        )

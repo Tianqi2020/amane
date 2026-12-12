@@ -351,3 +351,32 @@ async def test_duration_review_list_exposes_gap_note_but_hides_context_entry(
     assert items["GAP-900"]["duration_gap"] == {"kind": "likely_trimmed", "minutes": 12}
     assert items["GAP-900"]["differences"] == [{"field": "runtime", "nfo": 120, "online": 108, "site": None}]
     assert items["GAP-901"]["duration_gap"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bad_duration_gap_detail_does_not_break_the_list(client: AsyncClient, repo: Repository) -> None:
+    from amane.db.models import IdentityReview, IdentityReviewKind
+
+    meta = await repo.upsert_metadata("GAP-910", runtime=120)
+    library = await repo.create_library(name="bad", path="/bad")
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(library.id, path="/bad/GAP-910.mp4", metadata_id=meta.id, number="GAP-910")
+    assert media.id is not None
+    async with repo._write_session() as session:
+        session.add(
+            IdentityReview(
+                media_file_id=media.id,
+                kind=IdentityReviewKind.DURATION,
+                metadata_id=meta.id,
+                verdict=IdentityVerdict.DURATION,
+                status=IdentityReviewStatus.PENDING,
+                differences=[
+                    {"field": "runtime", "nfo": 120, "online": 108},
+                    {"context": "duration_gap", "kind": "bogus", "minutes": "x"},
+                ],
+            )
+        )
+        await session.commit()
+    resp = await client.get("identity-reviews")
+    assert resp.status_code == 200
+    assert resp.json()["items"][0]["duration_gap"] is None
