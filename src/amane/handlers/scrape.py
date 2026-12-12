@@ -104,7 +104,7 @@ from ..llm.failures import (
 from ..llm.protocol import TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
-from ..media import materialize_images
+from ..media import RatioGate, materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
@@ -857,7 +857,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         content_type=content_type,
                         extrafanart_urls=result.metadata.extrafanart_urls,
                         fallback_poster_urls=list(result.metadata.poster_fallback),
+                        ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
+                            thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
+                            poster_sources=result.metadata.item_sources.get("poster_urls", {}),
+                            tolerance=images_hot.scraping.cover_ratio_tolerance,
+                        ),
                     )
+                for note_field, notes in materialized.ratio_notes.items():
+                    result.field_notes.setdefault(note_field, []).extend(notes)
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls

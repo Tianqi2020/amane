@@ -15,6 +15,7 @@ from ..config import DownloadableResource
 from ..parsing import ContentType
 from ..sr import get_preset_meta
 from .cover_check import CoverKind, assess_cover, is_front_shape
+from .cover_ratio import RatioChoice, RatioGate, RatioKind, SizeReader, choose_by_ratio
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -50,6 +51,8 @@ class MaterializedImages:
     trailer_urls: list[str]
     origins: dict[str, str] = field(default_factory=dict)
     """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
+    ratio_notes: dict[str, list[str]] = field(default_factory=dict)
+    """来源取舍留痕: 字段名 (``thumb_urls`` / ``poster_urls``) -> ``RatioChoice.notes()``; 没做取舍判断的字段不在里面."""
 
 
 def _internal_url(store: ResourceStore, locator_url: str) -> str:
@@ -224,6 +227,21 @@ async def _tall_poster_candidate(
     return winner, size
 
 
+def _log_ratio_choice(name: str, choice: RatioChoice) -> None:
+    for item in choice.rejected:
+        logger.info(
+            "image source replaced by ratio",
+            field=name,
+            url=item.url,
+            source=item.source,
+            reason=item.reason,
+            size=item.size,
+            ref_source=item.ref_source,
+            ref_size=item.ref_size,
+            chosen=choice.chosen_url,
+        )
+
+
 async def materialize_images(
     poster_urls: list[str],
     thumb_urls: list[str],
@@ -236,6 +254,7 @@ async def materialize_images(
     content_type: ContentType,
     extrafanart_urls: dict[str, list[str]] | None = None,
     fallback_poster_urls: Sequence[str] = (),
+    ratio_gate: RatioGate | None = None,
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -245,12 +264,37 @@ async def materialize_images(
     ``_acquire_cover`` 挑选, 选不出封套扫描图就不裁切, 海报改取剧照首张或来源海报中的竖版图.
     ``fallback_poster_urls`` 是降级站 (同作品、不同商品) 的海报: 只在上面的流程走完海报仍是空的 (没有来源海报, 且裁切没成功、
     关了 ``crop_poster`` 或没开海报下载) 时作为最后的候选, 开着海报下载时按序下载, 没开时原样给地址; 裁切成功就不用.
+    ``ratio_gate`` 给定且 ``verify_cover`` 生效时, 下载前先按宽高比取舍封面与海报的来源 (``cover_ratio.choose_by_ratio``),
+    被换掉的候选移到表尾, 留痕在返回值的 ``ratio_notes``.
     """
     kinds = set(config.scraping.download_resources)
     crop_enabled = config.scraping.crop_poster and allows_poster_crop(content_type)
     verify_cover = config.scraping.verify_cover and allows_poster_crop(content_type)
     recheck = config.scraping.resource_recheck_hours
     policy = size_policy_from_config(config.scraping)
+
+    ratio_notes: dict[str, list[str]] = {}
+    if ratio_gate is not None and verify_cover:
+        sizer = ratio_gate.sizer or SizeReader(store, client)
+        for name, kind, candidates, sources in (
+            ("thumb_urls", RatioKind.JACKET, thumb_urls, ratio_gate.thumb_sources),
+            ("poster_urls", RatioKind.POSTER, poster_urls, ratio_gate.poster_sources),
+        ):
+            choice = await choose_by_ratio(
+                kind,
+                candidates,
+                sources,
+                sizer,
+                tolerance=ratio_gate.tolerance,
+                poster_ratio=config.scraping.poster_ratio,
+            )
+            _log_ratio_choice(name, choice)
+            if choice.notes():
+                ratio_notes[name] = choice.notes()
+            if name == "thumb_urls":
+                thumb_urls = choice.urls
+            else:
+                poster_urls = choice.urls
 
     async def acquire_thumb() -> tuple[str | None, Path | None, CoverKind | None]:
         if verify_cover:
@@ -373,6 +417,7 @@ async def materialize_images(
         thumb_urls=_winner_first(thumb_urls, thumb_winner),
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
         origins=origins,
+        ratio_notes=ratio_notes,
     )
     logger.debug(
         "images materialized",

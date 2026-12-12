@@ -1,4 +1,5 @@
 from .cover_check import CoverKind, assess_cover
+from .cover_ratio import RatioGate
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -41,6 +42,7 @@ __all__ = [
     "NfoRatingOutcome",
     "NfoRatingResult",
     "PatchOutcome",
+    "RatioGate",
     "ResourceStore",
     "TagRule",
     "UpscaleOutcome",

@@ -125,6 +125,7 @@ export const SETTINGS_LAYOUT = [
               "verify_cover",
               "trailer_keep_days",
               "poster_ratio",
+              "cover_ratio_tolerance",
               "poster_crop_skip_ratio",
               "placeholder_min_bytes",
               "placeholder_min_ratio",
@@ -133,6 +134,7 @@ export const SETTINGS_LAYOUT = [
             ],
             advanced: [
               "poster_ratio",
+              "cover_ratio_tolerance",
               "poster_crop_skip_ratio",
               "placeholder_min_bytes",
               "placeholder_min_ratio",
