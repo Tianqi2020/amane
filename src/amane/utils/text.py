@@ -221,7 +221,7 @@ def _compile_noise(pattern: str) -> re.Pattern[str] | None:
     if not pattern.strip():
         return None
     try:
-        return re.compile(pattern)
+        return re.compile(pattern, re.IGNORECASE)
     except re.error:
         return None
 
