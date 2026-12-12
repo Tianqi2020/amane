@@ -36,6 +36,7 @@ from .semantic import router as semantic_router
 from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
 from .site_cookies import router as site_cookies_router
+from .sources import router as sources_router
 from .sr import router as sr_router
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
@@ -69,6 +70,7 @@ router.include_router(facet_dedup_reviews_router)
 router.include_router(costars_router)
 router.include_router(identity_reviews_router)
 router.include_router(lineage_router)
+router.include_router(sources_router)
 router.include_router(unmask_records_router)
 router.include_router(network_router)
 router.include_router(playback_router)

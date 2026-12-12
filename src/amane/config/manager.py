@@ -1268,6 +1268,36 @@ class TrashConfig(SettingsModel):
     )
 
 
+class SourcesPurgeScope(StrEnum):
+    SUPERSEDED_ONLY = "superseded_only"
+    """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照永远不清."""
+    ALL = "all"
+    """当前快照也可以清 (超过保留期没再观测到的); 等用户确认前不使用."""
+
+
+class SourcesConfig(SettingsModel):
+    """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
+
+    清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
+    """
+
+    retention_months: int = Field(
+        default=6,
+        ge=1,
+        le=120,
+        description="被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理",
+    )
+    purge_scope: SourcesPurgeScope = Field(
+        default=SourcesPurgeScope.SUPERSEDED_ONLY,
+        description='清理范围. "superseded_only" (默认) 只清已被取代的旧快照; "all" 当前快照也可清 (等用户确认, 默认不用)',
+    )
+    auto_purge: bool = Field(
+        default=False,
+        description="自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭",
+    )
+
+
 class SrConfig(SettingsModel):
     enabled: bool = False
     """是否允许批量超分任务 (``poster_upscale``) 运行. 刮削主流程不再超分, 与此开关无关."""
@@ -2075,6 +2105,7 @@ class HotSettings(SettingsModel):
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     trash: TrashConfig = Field(default_factory=TrashConfig)
+    sources: SourcesConfig = Field(default_factory=SourcesConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

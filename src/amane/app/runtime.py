@@ -46,6 +46,7 @@ from ..handlers import (
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
     SeriesRefreshHandler,
+    SourcesBackfillHandler,
     TagTranslateLeftoverHandler,
     TagTranslationRepairHandler,
     TestModeUndoHandler,
@@ -71,6 +72,7 @@ from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninsta
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
+from ..sources.purge import SourcesPurger
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -98,7 +100,7 @@ logger = structlog.get_logger()
 PROXY_DOWNLOAD_CONCURRENCY = 16
 """``GET /resources/proxy`` 的并发上限. 每个请求都起一次出站下载, 该端点由用户点击触发, 需要端点级上限."""
 
-REBUILD_INERT_SECTIONS = {"logging", "test_mode", "library_defaults"}
+REBUILD_INERT_SECTIONS = {"logging", "test_mode", "library_defaults", "sources"}
 """改动即时生效 (见 ``_apply_instant_settings``) 或只被 API 层读取的热配置分区: 只改它们不重建 worker 与网络栈."""
 
 
@@ -329,6 +331,8 @@ class AppRuntime:
     """详情页原文库 (``raw-pages.db``); 会话级, 热重载时复用同一实例."""
     sources_store: SourcesStore | None = None
     """第一层来源库 (``sources.db``): 站点快照观测、页面观测、失败尝试; 会话级."""
+    sources_purger: SourcesPurger | None = None
+    """第一层来源库的保留期清理 / 还原 / 回收包到期; 会话级."""
     lineage_store: LineageStore | None = None
     """第二层 (``lineage.db``): 字段来源与身份判定记录; 会话级."""
     hot_source: LiveHotSource | None = None
@@ -886,6 +890,7 @@ def build_handlers(
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
+        TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(repo, data_dir=state_dir),
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
         ),

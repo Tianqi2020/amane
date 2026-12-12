@@ -38,6 +38,7 @@ from amane.handlers.models import (
     SemanticBenchmarkResult,
     SemanticIndexResult,
     SeriesRefreshResult,
+    SourcesBackfillResult,
     TagTranslateLeftoverResult,
     TagTranslationRepairResult,
     TestModeUndoResult,
@@ -181,6 +182,9 @@ RESULT_CASES = [
     pytest.param(
         VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
         id="video_info_backfill",
+    ),
+    pytest.param(
+        SourcesBackfillResult(metadata_scanned=3, written=5, written_by_basis={"task": 5}), id="sources_backfill"
     ),
     pytest.param(
         SemanticBenchmarkResult(

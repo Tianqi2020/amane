@@ -194,6 +194,7 @@ class TestSubmitTask:
                 TaskType.DISCARD,
                 TaskType.DISCARD_RESTORE,
                 TaskType.DISCARD_MOVIE_NFO,
+                TaskType.SOURCES_BACKFILL,
                 TaskType.NFO_FIELD_SYNC,
             }
         )

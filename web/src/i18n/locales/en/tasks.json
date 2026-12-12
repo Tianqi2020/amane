@@ -94,6 +94,7 @@
     "discard": "Discard film",
     "discard_restore": "Undo discard",
     "discard_movie_nfo": "Backfill movie.nfo",
+    "sources_backfill": "Backfill source store",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
@@ -485,6 +486,20 @@
         "failed": "Failed"
       },
       "foreignNfo": "{{value}} folder(s) already have a movie.nfo not written by Amane, so nothing was written: Emby reads it and cannot see Amane's metadata or the \"discarded\" tag. Once you are sure you do not need it, delete or rename it and run this again."
+    },
+    "sourcesBackfill": {
+      "written": "{{value}} written",
+      "duplicates": "{{value}} already present",
+      "empty": "{{value}} empty",
+      "scanned": "{{value}} movies scanned, {{snapshots}} snapshots",
+      "archive": "{{rows}} archive rows ({{skipped}} skipped)",
+      "basis": {
+        "task": "from task records",
+        "import_inferred": "inferred from import",
+        "archive": "phase-0 archive",
+        "observed": "observed live"
+      },
+      "backup": "Backup before backfill: {{path}}"
     }
   },
   "status": {
@@ -517,6 +532,7 @@
       "discard": "Discard film",
       "discard_restore": "Undo discard",
       "discard_movie_nfo": "Backfill movie.nfo",
+      "sources_backfill": "Backfill source store",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",

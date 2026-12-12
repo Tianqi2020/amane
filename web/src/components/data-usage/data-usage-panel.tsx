@@ -25,6 +25,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { DataClearResult } from "@/client/types.gen";
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
+import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useDataUsage } from "@/hooks/use-data-usage";
@@ -57,6 +58,7 @@ export function DataUsagePanel() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const [results, setResults] = useState<DataClearResult[] | null>(null);
+  const [purgingSources, setPurgingSources] = useState(false);
 
   const local = useDataUsage(false, true);
   const full = useDataUsage(true, withLibraries);
@@ -288,6 +290,7 @@ export function DataUsagePanel() {
               runningTasks={runningTasks}
               onToggleItem={toggleItem}
               onToggleGroup={toggleGroup}
+              onOpenSourcesPurge={() => setPurgingSources(true)}
             />
           )}
 
@@ -316,6 +319,8 @@ export function DataUsagePanel() {
               </Button>
             </Group>
           </Paper>
+
+          <SourcesPurgeModal opened={purgingSources} onClose={() => setPurgingSources(false)} />
 
           <ClearConfirmModal
             items={confirming ? chosen : []}

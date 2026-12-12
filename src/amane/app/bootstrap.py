@@ -38,6 +38,7 @@ from ..media.trailer_retention import (
     cancel_background_sweeps,
     reset_sweep_throttle,
     schedule_trailer_sweep,
+    sweep_test_mode_state,
 )
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
@@ -50,6 +51,7 @@ from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from ..sources import runtime as sources_runtime
+from ..sources.purge import SourcesPurger
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -228,6 +230,19 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 来源库 (第一层: 站点快照观测、页面观测、失败尝试): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
     sources_store = SourcesStore(cold.data_dir / SOURCES_DB_NAME, raw_page_store)
     sources_runtime.set_store(sources_store)
+
+    async def _test_mode_active() -> bool:
+        skip, _ledger_open = await sweep_test_mode_state(config.hot)
+        return skip
+
+    # 来源库保留期清理: 先打回收包再删, 第二层在用的不清, 测试模式不清; 回收包到期与自动清理由 TrashJanitor 调度.
+    sources_purger = SourcesPurger(
+        sources_store,
+        raw_page_store,
+        lineage_path=cold.data_dir / "lineage.db",
+        archive_dir=cold.data_dir / ARCHIVE_DIRNAME,
+        test_mode_active=_test_mode_active,
+    )
     # 第二层 (字段来源、身份判定记录): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
     lineage_store = LineageStore(cold.data_dir / "lineage.db")
     lineage_runtime.set_store(lineage_store)
@@ -365,7 +380,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if cold.test_log:
         emitter_task = asyncio.create_task(run_random_logging())
 
-    janitor_task = asyncio.create_task(TrashJanitor(repo, config, library_locks).run_forever())
+    janitor_task = asyncio.create_task(
+        TrashJanitor(repo, config, library_locks, sources_purger=sources_purger).run_forever()
+    )
 
     watcher_service = None
     try:
@@ -406,6 +423,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ruling_store=ruling_store,
         raw_page_store=raw_page_store,
         sources_store=sources_store,
+        sources_purger=sources_purger,
         lineage_store=lineage_store,
         hot_source=hot_source,
         r18_db=r18_db,

@@ -1,0 +1,154 @@
+"""SOURCES_BACKFILL: 把现有 ``metadata.raw`` 的每份站点快照与第 0 期归档补进第一层来源库 (``sources.db``).
+
+只读主库与 jsonl, 只写 ``sources.db``; 可取消、可重跑 (幂等: 重跑不多出行). 抓取时间怎么补、取代关系怎么写见
+``sources/backfill.py`` 的模块说明. 前提是还没有「清除已完成任务」: SCRAPE 记录是补抓取时间的依据.
+回填前先对 ``sources.db`` 做一次在线备份 (新文件, 不动原库).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..db.raw_archive import ARCHIVE_DIRNAME
+from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ..sources import runtime as sources_runtime
+from ..sources.backfill import (
+    BackfillCounts,
+    BackfillItem,
+    ScrapeRecord,
+    detail_url_of,
+    infer_fetch_time,
+    item_from_archive_row,
+    read_archive_rows,
+    scrape_record_from_task,
+    write_snapshots,
+)
+from ..sources.store import SNAPSHOTS
+from .models import SourcesBackfillPayload, SourcesBackfillResult
+from .protocol import TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+__all__ = ["SourcesBackfillHandler"]
+
+_PAGE = 200
+_TASK_PAGE = 500
+_BACKUP_KEEP = 5
+
+
+class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfillResult]):
+    def __init__(self, repo: Repository, *, data_dir: Path | None) -> None:
+        super().__init__(payload_t=SourcesBackfillPayload, result_t=SourcesBackfillResult)
+        self._repo = repo
+        self._data_dir = data_dir
+
+    async def _scrape_index(self, result: SourcesBackfillResult) -> dict[int, list[ScrapeRecord]]:
+        index: dict[int, list[ScrapeRecord]] = {}
+        after = 0
+        while True:
+            page = await self._repo.list_done_scrape_tasks(after, _TASK_PAGE)
+            if not page:
+                return index
+            for task in page:
+                parsed = scrape_record_from_task(task.id, task.created_at, task.started_at, task.payload, task.result)
+                if parsed is not None:
+                    index.setdefault(parsed[0], []).append(parsed[1])
+                result.scrape_tasks += 1
+            after = page[-1].id
+
+    async def handle(self, payload: SourcesBackfillPayload) -> TaskResult[SourcesBackfillResult]:
+        store = sources_runtime.get_store()
+        if store is None:
+            return TaskResult(False, error="来源库未启用")
+        result = SourcesBackfillResult()
+        totals = BackfillCounts()
+
+        if self._data_dir is not None:
+            backup = await asyncio.to_thread(
+                backup_sqlite_database,
+                Path(store.path),
+                dest_dir=self._data_dir / BACKUP_DIRNAME,
+                keep=_BACKUP_KEEP,
+                label="sources-backfill",
+            )
+            result.backup = str(backup) if backup is not None else None
+
+        index = await self._scrape_index(result)
+        total = await self._repo.count_metadata_rows()
+        await self.report_progress(0, total, "metadata")
+        after = 0
+        done = 0
+        while True:
+            page = await self._repo.list_backfill_metadata(after, _PAGE)
+            if not page:
+                break
+            items: list[BackfillItem] = []
+            for row in page:
+                records = index.get(row.id, [])
+                for site_key, snapshot in row.raw.items():
+                    if not isinstance(snapshot, dict):
+                        continue
+                    result.snapshots_seen += 1
+                    when = infer_fetch_time(records, site_key, snapshot, row.updated_at)
+                    items.append(
+                        BackfillItem(
+                            subject_kind="movie",
+                            subject_key=row.number,
+                            site_key=site_key,
+                            payload=snapshot,
+                            fetched_at=when.fetched_at,
+                            time_basis=when.time_basis,
+                            metadata_id=row.id,
+                            task_id=when.task_id,
+                            note=when.note,
+                            detail_url=detail_url_of(snapshot),
+                        )
+                    )
+            totals.add(await write_snapshots(store, items))
+            result.metadata_scanned += len(page)
+            after = page[-1].id
+            done += len(page)
+            await self.report_progress(done, total, "metadata")
+
+        await self.report_progress(0, 0, "archive")
+        archive_dir = self._data_dir / ARCHIVE_DIRNAME if self._data_dir is not None else None
+        if archive_dir is not None:
+            files: set[str] = set()
+            batch: list[BackfillItem] = []
+            for name, _line, row in read_archive_rows(archive_dir):
+                files.add(name)
+                result.archive_rows += 1
+                item = item_from_archive_row(row)
+                if item is None:
+                    result.archive_skipped += 1
+                    continue
+                batch.append(item)
+                if len(batch) >= _PAGE * 5:
+                    totals.add(await write_snapshots(store, batch))
+                    batch = []
+            totals.add(await write_snapshots(store, batch))
+            result.archive_files = len(files)
+
+        result.snapshots_empty = totals.empty
+        result.duplicates = totals.duplicates
+        result.written = totals.total_written
+        result.written_by_basis = dict(sorted(totals.written.items()))
+        conn = await store.connection()
+        async with conn.execute(f"SELECT time_basis, COUNT(*) FROM {SNAPSHOTS} GROUP BY time_basis") as cur:
+            result.totals_by_basis = {str(basis): int(count) for basis, count in await cur.fetchall()}
+        logger.info(
+            "sources backfill completed",
+            metadata=result.metadata_scanned,
+            snapshots=result.snapshots_seen,
+            written=result.written,
+            duplicates=result.duplicates,
+            archive_rows=result.archive_rows,
+        )
+        return TaskResult(True, result=result)
