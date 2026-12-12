@@ -9,19 +9,31 @@ _NUMBER_PARTS = re.compile(r"^\d*([a-z]+)[-_ ]?(\d+)(?:so|sp|tk|hd)?$")
 
 #: 带分隔符的番号: 前缀可含数字 (``T28-595`` 的 ``T28``), 开头的纯数字门店段 (``1SDDE`` 的 ``1``) 不计入.
 _SEPARATED = re.compile(r"^\d*([a-z][a-z\d_]*)[-_ ](\d+)")
+#: 多个字母段时 (``XXX-AV-12345``, ``S-CUTE-123``) 取最后一对「字母段-数字」.
+_ANY_SEPARATED = re.compile(r"([a-z][a-z\d]*)[-_ ](\d+)")
 #: 没有分隔符时只能从数字起点切: 前缀只取字母 (``MIDE824``).
 _UNSEPARATED = re.compile(r"([a-z]+)(\d+)")
+#: DMM 的门店前缀 (``h_1234abc00123`` 的 ``h_1234``): 不是番号的一部分.
+_STORE_PREFIX = re.compile(r"^[a-z]_\d+(?=[a-z])")
+#: FC2 的商品 ID 不是「前缀 + 编号」, 拆了只会得到错的结果.
+_FC2 = re.compile(r"^fc2\b")
 
 
 def split_cid_number(number: str) -> tuple[str, str] | None:
     """番号 → (小写前缀, 数字段原样); 拆不出返回 ``None``.
 
     有分隔符时前缀是分隔符前的整段, 数字也算前缀的一部分 (``T28-595`` → ``t28`` 与 ``595``,
-    DMM 的 cid 是 ``t2800595``); 开头的纯数字门店码丢掉 (``1SDDE-123`` → ``sdde``). 没有分隔符时数字起点
-    前的字母是前缀 (``MIDE824``). DMM / r18dev 生成 cid 与检索串都走这里, 不要各自写正则.
+    DMM 的 cid 是 ``t2800595``); 开头的纯数字门店码丢掉 (``1SDDE-123`` → ``sdde``), ``h_1234`` 一类门店前缀也丢掉.
+    有多个字母段时取最后一对 (``XXX-AV-12345`` → ``av``). 没有分隔符时数字起点前的字母是前缀 (``MIDE824``).
+    FC2 番号不拆. DMM / r18dev 生成 cid 与检索串都走这里, 不要各自写正则.
     """
-    text = number.strip().lower()
-    match = _SEPARATED.match(text) or _UNSEPARATED.search(text)
+    text = _STORE_PREFIX.sub("", number.strip().lower())
+    if _FC2.match(text):
+        return None
+    match = _SEPARATED.match(text)
+    if match is None:
+        found = list(_ANY_SEPARATED.finditer(text))
+        match = found[-1] if found else _UNSEPARATED.search(text)
     if match is None:
         return None
     return match.group(1), match.group(2)
