@@ -30,28 +30,40 @@
 - 否则 (当前行是实时观测, 或新项不比它新): 新项排在它之前, 被它取代.
 
 每次写完检查这次碰过的行, 违反「``superseded_at`` 不早于 ``fetched_at``」就整批回滚 (``SupersededBeforeFetched``).
+
+**Resource 回填 (``resource_fetches``)**: 主库 ``resources`` 每行 (``derived:`` 与非 http(s) 网址除外) 补下载记录, 规则见 ``resource_items``.
+抓取时间怎么定 (``time_basis``): 对每个时刻 (``downloaded_at`` / 历史条目的下载时间 / ``sr_legacy`` 的归档时间), 在 DONE 状态的下载类任务
+(``SCRAPE`` / ``RESCRAPE`` / ``ACTOR_SCRAPE`` / ``ORGANIZE`` / ``POSTER_UPSCALE``) 的 ``[started_at, finished_at]`` 窗口里找: **恰好一个**
+窗口包含它 -> ``task`` 并填该任务号. 多个窗口重叠 (刮削常常几十个任务并发) 时再按「对象」收窄: 窗口里的 SCRAPE / ACTOR_SCRAPE 任务有它处理的影片 /
+演员 (``result.metadata_id`` / ``result.actor_id``), 而 ``metadata.raw`` / ``actors.raw`` 的各站快照里记着这个网址属于哪些影片 / 演员 (原网址在
+``poster_urls`` / ``thumb_urls`` / ``trailer_urls`` / ``extrafanart`` / ``image_urls``): 重叠的任务里**恰好一个**的对象引用了这个网址 -> ``task``
+(``note`` 记「按对象收窄」); 收窄后仍不是唯一一个 (没有, 或同一对象的多个任务重叠), 或本来没有任何窗口 (任务已被清除 / 时刻不在任何任务里) ->
+``import_inferred``, 不填任务号, ``note`` 写原因. 时刻本身缺失时用 ``resources`` 行的 ``downloaded_at`` 兜底.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Generator, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from ..lineage import append_only as ao
+from ..net.urls import normalize_detail_url
 from .store import (
+    RESOURCE_FETCHES,
     SNAPSHOTS,
     TIME_BASIS_ARCHIVE,
     TIME_BASIS_IMPORT_INFERRED,
     TIME_BASIS_TASK,
     encode_payload,
     is_empty_snapshot,
-    normalize_detail_url,
 )
 
 if TYPE_CHECKING:
@@ -366,3 +378,344 @@ def item_from_archive_row(row: Mapping[str, Any]) -> BackfillItem | None:
         note=f"第 0 期归档: {reason}" if reason else "第 0 期归档",
         detail_url=detail_url_of(payload),
     )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Resource 回填
+# ---------------------------------------------------------------------------------------------------------------------
+
+DOWNLOAD_TASK_TYPES = ("scrape", "rescrape", "actor_scrape", "organize", "poster_upscale")
+"""会下载图片 / 预告的任务类型 (``TaskType`` 的取值), 用来给 Resource 下载时刻找任务."""
+OVERLAP_NOTE = "多个任务时间重叠, 无法确定是哪个"
+NARROWED_NOTE = "多个任务时间重叠, 按引用该网址的对象收窄到一个"
+SR_UNKNOWN_NOTE = "已被就地超分覆盖, 原图哈希未知"
+
+
+@dataclass(frozen=True, slots=True)
+class TaskWindow:
+    task_id: int
+    start: datetime
+    end: datetime
+    subject: tuple[str, int] | None = None
+    """任务处理的对象 (``("movie", metadata_id)`` / ``("actor", actor_id)``), 取自任务结果; 没有为空."""
+
+
+class TaskWindowIndex:
+    """DONE 任务的 ``[started_at, finished_at]`` 窗口, 查「某时刻落在哪些窗口里」. 按开始时间排序 + 前缀最大结束时间, 往回扫到不可能再包含为止."""
+
+    def __init__(self, windows: Sequence[TaskWindow] = ()) -> None:
+        self._windows = sorted(windows, key=lambda w: (w.start, w.task_id))
+        self._starts = [w.start for w in self._windows]
+        self._max_end: list[datetime] = []
+        latest: datetime | None = None
+        for window in self._windows:
+            latest = window.end if latest is None or window.end > latest else latest
+            self._max_end.append(latest)
+
+    def __len__(self) -> int:
+        return len(self._windows)
+
+    def find(self, moment: datetime) -> list[TaskWindow]:
+        moment = _utc(moment)
+        found: list[TaskWindow] = []
+        index = bisect_right(self._starts, moment) - 1
+        while index >= 0 and self._max_end[index] >= moment:
+            window = self._windows[index]
+            if window.end >= moment:
+                found.append(window)
+            index -= 1
+        return found
+
+
+def task_window_from_task(
+    task_id: int,
+    started_at: datetime | None,
+    finished_at: datetime | None,
+    subject: tuple[str, int] | None = None,
+) -> TaskWindow | None:
+    """没有开始或结束时间的任务没有窗口."""
+    if started_at is None or finished_at is None:
+        return None
+    start, end = _utc(started_at), _utc(finished_at)
+    return TaskWindow(task_id, start, max(start, end), subject)
+
+
+def window_subject(task_type: str, result: Mapping[str, Any] | None) -> tuple[str, int] | None:
+    """任务结果里记的处理对象: SCRAPE 的 ``metadata_id`` / ACTOR_SCRAPE 的 ``actor_id``; 其余任务没有."""
+    if not isinstance(result, Mapping):
+        return None
+    if task_type == "scrape" and isinstance(result.get("metadata_id"), int):
+        return "movie", int(result["metadata_id"])
+    if task_type == "actor_scrape" and isinstance(result.get("actor_id"), int):
+        return "actor", int(result["actor_id"])
+    return None
+
+
+_SNAPSHOT_URL_KEYS = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart", "extrafanart_urls", "image_urls")
+
+
+def snapshot_resource_urls(snapshot: Mapping[str, Any]) -> Iterator[str]:
+    """一份站点快照里引用的图片 / 预告原网址 (列表, 或 ``extrafanart_urls`` 那样按站分组的字典)."""
+    for key in _SNAPSHOT_URL_KEYS:
+        value = snapshot.get(key)
+        groups = value.values() if isinstance(value, Mapping) else [value]
+        for group in groups:
+            if isinstance(group, list):
+                yield from (u for u in group if isinstance(u, str) and u)
+
+
+class UrlSubjects:
+    """网址 -> 引用它的对象 (影片 / 演员), 回填时按快照逐个登记, 给 Resource 下载时刻收窄任务用."""
+
+    def __init__(self) -> None:
+        self._by_url: dict[str, set[tuple[str, int]]] = {}
+
+    def add_snapshots(self, kind: str, subject_id: int, snapshots: Mapping[str, Any]) -> None:
+        for snapshot in snapshots.values():
+            if isinstance(snapshot, Mapping):
+                for url in snapshot_resource_urls(snapshot):
+                    self._by_url.setdefault(url, set()).add((kind, subject_id))
+
+    def of(self, url: str) -> frozenset[tuple[str, int]]:
+        return frozenset(self._by_url.get(url, ()))
+
+    def __len__(self) -> int:
+        return len(self._by_url)
+
+
+@dataclass(slots=True)
+class ResourceBackfillItem:
+    url: str
+    fetched_at: datetime
+    time_basis: str
+    outcome: str
+    task_id: int | None = None
+    kind: str | None = None
+    size: int | None = None
+    sha256: str | None = None
+    content_type: str | None = None
+    prior_sha256: str | None = None
+    note: str | None = None
+    detail: dict[str, Any] | None = None
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return _utc(datetime.fromisoformat(value))
+    except ValueError:
+        return None
+
+
+def _basis_for(
+    windows: TaskWindowIndex,
+    moment: datetime,
+    note: str | None = None,
+    subjects: Collection[tuple[str, int]] = (),
+) -> tuple[str, int | None, str | None]:
+    """``(time_basis, task_id, note)``: 恰好一个任务窗口包含这个时刻才算 ``task``; 多个窗口重叠时再按引用这个网址的对象收窄."""
+    found = windows.find(moment)
+    if len(found) == 1:
+        return TIME_BASIS_TASK, found[0].task_id, note
+    if len(found) > 1 and subjects:
+        narrowed = [w for w in found if w.subject is not None and w.subject in subjects]
+        if len(narrowed) == 1:
+            return TIME_BASIS_TASK, narrowed[0].task_id, f"{NARROWED_NOTE}; {note}" if note else NARROWED_NOTE
+    reason = NO_TASK_NOTE if not found else OVERLAP_NOTE
+    return TIME_BASIS_IMPORT_INFERRED, None, f"{reason}; {note}" if note else reason
+
+
+def resource_items(
+    *,
+    url: str,
+    content_hash: str | None,
+    size: int | None,
+    mime_type: str | None,
+    meta: Mapping[str, Any] | None,
+    downloaded_at: datetime,
+    windows: TaskWindowIndex,
+    subjects: Collection[tuple[str, int]] = (),
+) -> list[ResourceBackfillItem]:
+    """一行 ``resources`` 补出的下载记录 (按时间从旧到新).
+
+    - ``meta.history`` 里每条旧版本一行: 版本 ``i`` 的下载时间取该条的 ``downloaded_at`` (缺失时退到上一条的 ``replaced_at``), ``sha256`` /
+      ``size`` 取该条的 ``content_hash`` / ``size``; 第一个版本是 ``ok``, 之后的是 ``redownloaded`` (上一条标了 ``content_unchanged``
+      的是 ``content_unchanged``), ``prior_sha256`` 是上一个版本的哈希, ``detail.reason`` 是上一条记的重下原因.
+    - 当前版本一行 (有历史时是 ``redownloaded`` / ``content_unchanged``, 否则 ``ok``): 时间 = ``downloaded_at``, ``sha256`` = 当前
+      ``content_hash``; 带 ``sr`` 标记的取 ``sr.src_sha256`` (下载来的原图哈希), 没有 (早先就地超分覆盖, 原图已不在) 时为空并在 ``note`` 说明.
+    - ``meta.sr_legacy`` (取回原图前另存的旧超分结果) 一行 ``restored``: 时间 = ``archived_at``, ``sha256`` = 当前 ``content_hash``
+      (取回的原图), ``prior_sha256`` = 旧超分结果的哈希.
+
+    ``time_basis`` / 任务号按 ``TaskWindowIndex`` 判定 (见模块说明). 本机文件的增删不是外部观测, 不补.
+    """
+    meta = meta or {}
+    kind = "video" if (mime_type or "").startswith("video/") else None
+    history = [h for h in meta.get("history") or [] if isinstance(h, Mapping)]
+    sr = meta.get("sr")
+    current_sha = content_hash
+    current_note: str | None = None
+    if isinstance(sr, Mapping):
+        src = sr.get("src_sha256")
+        if isinstance(src, str) and src:
+            current_sha = src
+        elif "file" not in sr:
+            current_sha, current_note = None, SR_UNKNOWN_NOTE
+    out: list[ResourceBackfillItem] = []
+
+    def add(
+        moment: datetime,
+        outcome: str,
+        *,
+        sha: str | None,
+        item_size: int | None,
+        prior: str | None,
+        note: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        basis, task_id, why = _basis_for(windows, moment, note, subjects)
+        out.append(
+            ResourceBackfillItem(
+                url=url,
+                fetched_at=moment,
+                time_basis=basis,
+                outcome=outcome,
+                task_id=task_id,
+                kind=kind,
+                size=item_size,
+                sha256=sha,
+                content_type=mime_type,
+                prior_sha256=prior,
+                note=why,
+                detail=detail,
+            )
+        )
+
+    versions: list[tuple[datetime, str | None, int | None]] = []
+    previous_end: datetime | None = None
+    for entry in history:
+        moment = _parse_time(entry.get("downloaded_at")) or previous_end or _utc(downloaded_at)
+        versions.append((moment, entry.get("content_hash"), entry.get("size")))
+        previous_end = _parse_time(entry.get("replaced_at")) or previous_end
+    versions.append((_utc(downloaded_at), current_sha, size))
+    for index, (moment, sha, item_size) in enumerate(versions):
+        is_current = index == len(versions) - 1
+        if index == 0:
+            outcome, prior, detail = "ok", None, None
+        else:
+            before = history[index - 1]
+            outcome = "content_unchanged" if before.get("content_unchanged") else "redownloaded"
+            prior = versions[index - 1][1]
+            detail = {"reason": before.get("reason")} if before.get("reason") else None
+        add(
+            moment,
+            outcome,
+            sha=sha,
+            item_size=item_size,
+            prior=prior,
+            note=current_note if is_current else None,
+            detail={**(detail or {}), "backfill": "current" if is_current else "history"},
+        )
+    legacy = meta.get("sr_legacy")
+    if isinstance(legacy, Mapping):
+        moment = _parse_time(legacy.get("archived_at")) or _utc(downloaded_at)
+        file_info = legacy.get("file")
+        prior_sha = file_info.get("sha256") if isinstance(file_info, Mapping) else None
+        add(
+            moment,
+            "restored",
+            sha=content_hash,
+            item_size=size,
+            prior=prior_sha if isinstance(prior_sha, str) else None,
+            detail={"backfill": "sr_legacy"},
+        )
+    out.sort(key=lambda item: item.fetched_at)  # 稳定排序: 同一时刻保持上面的先后
+    return out
+
+
+async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBackfillItem]) -> BackfillCounts:
+    """把一批 Resource 回填行写进 ``resource_fetches`` (一个事务, 持写入锁); 幂等.
+
+    同一网址的回填行与库里已有的行 (实时观测或上次回填) 合在一起按抓取时间排成一条链: 每行被下一行取代, 最新的一行是当前行.
+    已有 (同 ``fetched_at`` / ``outcome`` / ``sha256`` / ``method=GET``, 来源为回填) 的回填行不重复写, 计入 ``duplicates``.
+    """
+    counts = BackfillCounts()
+    if not items:
+        return counts
+    by_url: dict[str, list[ResourceBackfillItem]] = {}
+    for item in items:
+        by_url.setdefault(item.url, []).append(item)
+    conn = await store.connection()
+    async with store.write_lock:
+        try:
+            for url, members in by_url.items():
+                existing = await ao.history_rows(conn, RESOURCE_FETCHES, {"url": url})
+                known = {
+                    (r["fetched_at"], r["outcome"], r["sha256"])
+                    for r in existing
+                    if r["source"] == BACKFILL_SOURCE and r["method"] == "GET"
+                }
+                fresh: list[tuple[ResourceBackfillItem, int]] = []
+                for item in members:
+                    key = (_iso(item.fetched_at), item.outcome, item.sha256)
+                    if key in known:
+                        counts.duplicates += 1
+                        continue
+                    known.add(key)
+                    row_id = await ao.append_row(
+                        conn,
+                        RESOURCE_FETCHES,
+                        {
+                            "url": url,
+                            "site_key": None,
+                            "kind": item.kind,
+                            "method": "GET",
+                            "subject_kind": None,
+                            "subject_key": None,
+                            "metadata_id": None,
+                            "actor_id": None,
+                            "fetched_at": _iso(item.fetched_at),
+                            "time_basis": item.time_basis,
+                            "task_id": item.task_id,
+                            "http_status": None,
+                            "content_type": item.content_type,
+                            "size": item.size,
+                            "sha256": item.sha256,
+                            "outcome": item.outcome,
+                            "prior_sha256": item.prior_sha256,
+                            "detail": json.dumps(item.detail, ensure_ascii=False) if item.detail else None,
+                        },
+                        source=BACKFILL_SOURCE,
+                        decided_by="system",
+                        note=item.note,
+                        commit=False,
+                    )
+                    fresh.append((item, row_id))
+                    counts.written[item.time_basis] = counts.written.get(item.time_basis, 0) + 1
+                if not fresh:
+                    continue
+                fresh_ids = {row_id for _item, row_id in fresh}
+                # (抓取时间, 已有排前 / 新增在后, id, 是新增, 已被取代)
+                merged: list[tuple[datetime, int, int, bool, bool]] = [
+                    (
+                        _utc(datetime.fromisoformat(row["fetched_at"])),
+                        0,
+                        int(row["id"]),
+                        False,
+                        row["superseded_by"] is not None,
+                    )
+                    for row in existing
+                ]
+                merged.extend((_utc(item.fetched_at), 1, row_id, True, False) for item, row_id in fresh)
+                merged.sort(key=lambda m: (m[0], m[1], m[2]))
+                for (_at, _rank, row_id, is_new, superseded), (next_at, _r, next_id, _n, _s) in pairwise(merged):
+                    if is_new or (not superseded and next_id in fresh_ids):
+                        await conn.execute(
+                            f"UPDATE {RESOURCE_FETCHES} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
+                            [_iso(next_at), next_id, row_id],
+                        )
+            await conn.commit()
+        except BaseException:
+            await conn.rollback()
+            raise
+    return counts

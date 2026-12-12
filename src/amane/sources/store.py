@@ -15,10 +15,13 @@
 写入顺序: 第一层 -> 第二层 -> 主库. ``record_observations`` 一部片的全部观测在一个事务里写完; 写失败只记 error, 不抛 (不挡刮削).
 表结构版本用 ``PRAGMA user_version`` 自管; 会话级单连接, 首次用到才建文件.
 - ``purge_log`` / ``purged_snapshots``: 保留期清理的记录 (清理本身见 ``sources.purge``, 是唯一的删除路径).
+- ``resource_fetches``: 图片 / 预告逐个网址的外部观测 (下载结果、被拒的原因、HEAD 核对). 逻辑键 ``(url)``: 同网址新观测追加并取代旧行,
+  每个网址最新一条是当前行 (保留期清理永不清). ``method`` 是 ``GET`` / ``HEAD``; 视频只记地址、大小、类型、哈希, 不存文件. 裁切派生
+  (``derived:``) 不是外部观测, 不记. 由 ``ResourceStore`` 在下载 / 取回原图 / HEAD 核对处写入 (``sources.resource_context``), 失败只记 error.
 
 表结构版本 (``PRAGMA user_version``): 1 = B1 初版; 2 = 快照逻辑键加入 ``detail_url`` (旧行的空 ``detail_url`` 改成空串, 重建键索引),
-并新增清理记录两张表; 3 = ``detail_url`` 按规范化规则重算 (同键出现多条当前行时, 抓取时间最晚的留作当前行, 其余被它取代).
-本期不含 resource_fetches.
+并新增清理记录两张表; 3 = ``detail_url`` 按规范化规则重算 (同键出现多条当前行时, 抓取时间最晚的留作当前行, 其余被它取代);
+4 = 新增 ``resource_fetches`` 表 (``_create_tables`` 用 ``IF NOT EXISTS`` 建, 旧库打开时补上, 旧行不动).
 """
 
 from __future__ import annotations
@@ -30,13 +33,13 @@ from compression import zstd
 from datetime import UTC, datetime
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import aiosqlite
 import structlog
 
 from ..db import raw_archive
 from ..lineage import append_only as ao
+from ..net.urls import normalize_detail_url
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,7 +51,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SOURCES_DB_NAME = "sources.db"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -59,6 +62,7 @@ PAGE_FETCHES = "page_fetches"
 FETCH_ATTEMPTS = "fetch_attempts"
 PURGE_LOG = "purge_log"
 PURGED_SNAPSHOTS = "purged_snapshots"
+RESOURCE_FETCHES = "resource_fetches"
 
 TIME_BASIS_OBSERVED = "observed"
 TIME_BASIS_TASK = "task"
@@ -94,6 +98,15 @@ _PURGED_COLUMNS = (
 )
 
 
+_RESOURCE_COLUMNS = (
+    "url TEXT NOT NULL, site_key TEXT, kind TEXT, method TEXT NOT NULL DEFAULT 'GET', "
+    "subject_kind TEXT, subject_key TEXT, metadata_id INTEGER, actor_id INTEGER, "
+    "fetched_at TEXT NOT NULL, time_basis TEXT NOT NULL DEFAULT 'observed', task_id INTEGER, "
+    "http_status INTEGER, content_type TEXT, size INTEGER, sha256 TEXT, outcome TEXT NOT NULL, "
+    "prior_sha256 TEXT, detail TEXT"
+)
+
+
 def is_sources_file(name: str) -> bool:
     """文件名是否属于来源库 (含 WAL / SHM / journal 旁路文件)."""
     return name.lower() in _SOURCES_FILES
@@ -102,32 +115,6 @@ def is_sources_file(name: str) -> bool:
 def is_empty_snapshot(payload: Mapping[str, Any]) -> bool:
     """除番号外没有任何字段 (全是空值): 站点其实没给东西, 不当快照."""
     return not any(value for key, value in payload.items() if key != "number" and not str(key).startswith("_"))
-
-
-_TRACKING_PREFIXES = ("i3_", "utm_")
-_TRACKING_NAMES = frozenset({"dmmref", "fbclid", "gclid"})
-
-
-def _is_tracking_param(name: str) -> bool:
-    lowered = name.lower()
-    return lowered in _TRACKING_NAMES or lowered.startswith(_TRACKING_PREFIXES)
-
-
-def normalize_detail_url(url: str | None) -> str:
-    """详情页网址的规范形式, 用作快照逻辑键里的 ``detail_url``: 去掉跟踪参数 (``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` /
-    ``gclid``) 与 ``#fragment``, 保留 ``id=`` 这类标识参数并按名称、值排序, 协议与主机名转小写. 空值为空串.
-
-    同一部片从搜索结果的不同位置进来 (``i3_ord`` 不同) 网址不同, 规范化后是同一个键. 实时写入与回填共用这一个函数.
-    """
-    if not url:
-        return ""
-    text = url.strip()
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        return text
-    pairs = sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not _is_tracking_param(k))
-    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, urlencode(pairs), ""))
 
 
 def _iso(moment: datetime) -> str:
@@ -249,6 +236,16 @@ class SourcesStore:
             ),
         )
 
+        await ao.ensure_table(
+            conn,
+            RESOURCE_FETCHES,
+            _RESOURCE_COLUMNS,
+            indexes=(
+                f"CREATE INDEX IF NOT EXISTS ix_{RESOURCE_FETCHES}_url ON {RESOURCE_FETCHES}(url)",
+                f"CREATE INDEX IF NOT EXISTS ix_{RESOURCE_FETCHES}_subject ON {RESOURCE_FETCHES}(subject_kind, subject_key)",
+            ),
+        )
+
     @staticmethod
     async def _migrate_1_to_2(conn: aiosqlite.Connection) -> None:
         """v1 -> v2: 键里加入 ``detail_url`` (空值统一成空串, 与新行一致), 旧的三列键索引换掉. 不改旧行的取代关系.
@@ -294,6 +291,79 @@ class SourcesStore:
                     [_iso(stamp), new_id, old_id],
                 )
         await conn.commit()
+
+    async def record_resource_fetch(
+        self,
+        *,
+        url: str,
+        outcome: str,
+        method: str = "GET",
+        kind: str | None = None,
+        site_key: str | None = None,
+        subject_kind: str | None = None,
+        subject_key: str | None = None,
+        metadata_id: int | None = None,
+        actor_id: int | None = None,
+        task_id: int | None = None,
+        http_status: int | None = None,
+        content_type: str | None = None,
+        size: int | None = None,
+        sha256: str | None = None,
+        prior_sha256: str | None = None,
+        detail: Mapping[str, Any] | None = None,
+        fetched_at: datetime | None = None,
+        time_basis: str = TIME_BASIS_OBSERVED,
+        source: str = "resource",
+        decided_by: str = "system",
+        note: str | None = None,
+    ) -> int | None:
+        """记一次图片 / 预告的外部观测, 同网址旧行被它取代. ``derived:`` 网址不记 (返回 ``None``).
+
+        写失败只记 error, 返回 ``None``, 不抛 (第一层是旁路, 不能影响取图结果).
+        """
+        if not url or url.startswith("derived:"):
+            return None
+        try:
+            conn = await self.connection()
+            async with self._lock:
+                try:
+                    row_id = await ao.append_row(
+                        conn,
+                        RESOURCE_FETCHES,
+                        {
+                            "url": url,
+                            "site_key": site_key or None,
+                            "kind": kind,
+                            "method": method,
+                            "subject_kind": subject_kind,
+                            "subject_key": subject_key,
+                            "metadata_id": metadata_id,
+                            "actor_id": actor_id,
+                            "fetched_at": _iso(fetched_at or datetime.now(UTC)),
+                            "time_basis": time_basis,
+                            "task_id": task_id,
+                            "http_status": http_status,
+                            "content_type": content_type,
+                            "size": size,
+                            "sha256": sha256,
+                            "outcome": outcome,
+                            "prior_sha256": prior_sha256,
+                            "detail": json.dumps(detail, ensure_ascii=False, default=str) if detail else None,
+                        },
+                        key={"url": url},
+                        source=source,
+                        decided_by=decided_by,
+                        note=note,
+                        commit=False,
+                    )
+                    await conn.commit()
+                except BaseException:
+                    await conn.rollback()
+                    raise
+            return row_id
+        except Exception:
+            logger.error("sources resource fetch record failed", url=url, outcome=outcome, exc_info=True)
+            return None
 
     async def _store_pages(self, pages: Sequence[CapturedPage]) -> list[str | None]:
         """页面原文放进原文库, 返回各页的 sha256 (超限没截下正文的为 None)."""
@@ -493,6 +563,7 @@ class SourcesStore:
                         att.pages,
                         attempt_shas[id(att)],
                         att.duration_ms,
+                        att.http_status,
                     )
                 await conn.commit()
             except BaseException:

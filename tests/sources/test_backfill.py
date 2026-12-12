@@ -528,3 +528,313 @@ async def test_task_reads_archive_jsonl_off_the_event_loop_thread(
         sources_runtime.set_store(None)
         await store.close()
     assert threads and all(name != threading.main_thread().name for name in threads)
+
+
+# ---------------------------------------------------------------- Resource 回填 (resource_fetches)
+
+
+def _w(task_id: int, start: datetime, end: datetime) -> backfill.TaskWindow:
+    return backfill.TaskWindow(task_id, start, end)
+
+
+def _hours(hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 12, 10, hour, minute, tzinfo=UTC)
+
+
+def test_task_window_index_finds_only_containing_windows() -> None:
+    index = backfill.TaskWindowIndex(
+        [_w(1, _hours(9), _hours(10)), _w(2, _hours(9, 30), _hours(9, 40)), _w(3, _hours(12), _hours(13))]
+    )
+    assert [w.task_id for w in index.find(_hours(9, 45))] == [1]
+    assert sorted(w.task_id for w in index.find(_hours(9, 35))) == [1, 2]  # 重叠
+    assert index.find(_hours(11)) == [] and index.find(_hours(8)) == []
+    assert [w.task_id for w in index.find(_hours(10))] == [1]  # 结束时刻含在内
+    assert backfill.task_window_from_task(5, None, _hours(1)) is None
+
+
+def test_resource_items_current_only_uses_task_when_exactly_one_window_matches() -> None:
+    index = backfill.TaskWindowIndex(
+        [_w(7, _hours(9), _hours(10)), _w(8, _hours(14), _hours(15)), _w(9, _hours(14), _hours(16))]
+    )
+    inside = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="h1",
+        size=10,
+        mime_type="image/jpeg",
+        meta={},
+        downloaded_at=_hours(9, 30),
+        windows=index,
+    )
+    (item,) = inside
+    assert (item.outcome, item.time_basis, item.task_id, item.sha256, item.size, item.prior_sha256) == (
+        "ok",
+        TIME_BASIS_TASK,
+        7,
+        "h1",
+        10,
+        None,
+    )
+    none = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="h1",
+        size=10,
+        mime_type="video/mp4",
+        meta=None,
+        downloaded_at=_hours(12),
+        windows=index,
+    )
+    assert (none[0].time_basis, none[0].task_id, none[0].note, none[0].kind) == (
+        TIME_BASIS_IMPORT_INFERRED,
+        None,
+        backfill.NO_TASK_NOTE,
+        "video",
+    )
+    overlap = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="h1",
+        size=10,
+        mime_type=None,
+        meta={},
+        downloaded_at=_hours(14, 30),
+        windows=index,
+    )
+    assert (overlap[0].time_basis, overlap[0].task_id, overlap[0].note) == (
+        TIME_BASIS_IMPORT_INFERRED,
+        None,
+        backfill.OVERLAP_NOTE,
+    )
+
+
+def test_resource_items_history_and_sr_legacy_each_get_a_row_with_prior_hash() -> None:
+    meta = {
+        "history": [
+            {
+                "content_hash": "v1",
+                "size": 1,
+                "downloaded_at": "2026-12-01T00:00:00+00:00",
+                "replaced_at": "2026-12-03T00:00:00+00:00",
+                "reason": "local_missing",
+            },
+            {
+                "content_hash": "v2",
+                "size": 2,
+                "downloaded_at": "2026-12-03T00:00:00+00:00",
+                "replaced_at": "2026-12-05T00:00:00+00:00",
+                "reason": "remote_changed",
+                "content_unchanged": True,
+            },
+        ],
+        "sr_legacy": {"file": {"sha256": "srprod"}, "archived_at": "2026-12-06T00:00:00+00:00"},
+    }
+    items = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="v3",
+        size=3,
+        mime_type="image/jpeg",
+        meta=meta,
+        downloaded_at=datetime(2026, 12, 5, tzinfo=UTC),
+        windows=backfill.TaskWindowIndex(),
+    )
+    got = [(i.fetched_at.day, i.outcome, i.sha256, i.prior_sha256) for i in items]
+    assert got == [
+        (1, "ok", "v1", None),
+        (3, "redownloaded", "v2", "v1"),
+        (5, "content_unchanged", "v3", "v2"),
+        (6, "restored", "v3", "srprod"),
+    ]
+    assert all(i.time_basis == TIME_BASIS_IMPORT_INFERRED for i in items)
+    assert '"reason": "local_missing"' in json.dumps(items[1].detail)
+
+
+def test_resource_items_sr_marker_sha_rules() -> None:
+    index = backfill.TaskWindowIndex()
+    base = {
+        "url": "https://s/a.jpg",
+        "size": 5,
+        "mime_type": "image/jpeg",
+        "downloaded_at": _hours(1),
+        "windows": index,
+    }
+    with_src = backfill.resource_items(
+        content_hash="product", meta={"sr": {"file": {"path": "p"}, "src_sha256": "orig"}}, **base
+    )
+    assert with_src[0].sha256 == "orig"
+    legacy = backfill.resource_items(content_hash="product", meta={"sr": {"scale": 2}}, **base)
+    assert legacy[0].sha256 is None and backfill.SR_UNKNOWN_NOTE in (legacy[0].note or "")
+
+
+def _ritem(
+    when: datetime, outcome: str = "ok", sha: str = "h", url: str = "https://s/a.jpg"
+) -> backfill.ResourceBackfillItem:
+    return backfill.ResourceBackfillItem(
+        url=url, fetched_at=when, time_basis=TIME_BASIS_IMPORT_INFERRED, outcome=outcome, sha256=sha
+    )
+
+
+async def _rrows(store: SourcesStore, url: str | None = None) -> list[dict]:
+    return await ao.history_rows(await store.connection(), "resource_fetches", {"url": url} if url else None)
+
+
+@pytest.mark.asyncio
+async def test_write_resource_fetches_chain_and_idempotent(store: SourcesStore) -> None:
+    items = [
+        _ritem(_hours(3), "redownloaded", "v2"),
+        _ritem(_hours(1), "ok", "v1"),
+        _ritem(_hours(5), "restored", "v3"),
+    ]
+    first = await backfill.write_resource_fetches(store, items)
+    assert first.total_written == 3 and first.duplicates == 0
+    rows = sorted(await _rrows(store), key=lambda r: r["fetched_at"])
+    assert [r["superseded_by"] for r in rows] == [rows[1]["id"], rows[2]["id"], None]
+    assert rows[0]["superseded_at"] == rows[1]["fetched_at"]
+    again = await backfill.write_resource_fetches(store, items)
+    assert again.total_written == 0 and again.duplicates == 3 and len(await _rrows(store)) == 3
+
+
+@pytest.mark.asyncio
+async def test_write_resource_fetches_slots_old_rows_before_a_live_observation(store: SourcesStore) -> None:
+    await store.record_resource_fetch(url="https://s/a.jpg", outcome="unchanged", method="HEAD", fetched_at=_hours(20))
+    await backfill.write_resource_fetches(store, [_ritem(_hours(1)), _ritem(_hours(3), "redownloaded", "v2")])
+    rows = sorted(await _rrows(store), key=lambda r: r["fetched_at"])
+    assert [r["outcome"] for r in rows] == ["ok", "redownloaded", "unchanged"]
+    assert [r["superseded_by"] is None for r in rows] == [False, False, True]  # 实时观测仍是当前行
+    for r in rows:
+        if r["superseded_at"] is not None:
+            assert datetime.fromisoformat(r["superseded_at"]) >= datetime.fromisoformat(r["fetched_at"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_backfills_resources_with_task_basis_and_is_idempotent(repo: Repository, tmp_path: Path) -> None:
+    from amane.db.models import Resource
+
+    task_id = await _scrape(repo, 1, ["dmm"])
+    done = await repo.get_task(task_id)
+    assert done is not None and done.started_at is not None
+    inside = done.started_at.replace(tzinfo=UTC) if done.started_at.tzinfo is None else done.started_at
+    async with repo._session() as session:
+        session.add_all(
+            [
+                Resource(
+                    url="https://s/in-task.jpg",
+                    file_path="aa/1",
+                    content_hash="h1",
+                    size=1,
+                    mime_type="image/jpeg",
+                    downloaded_at=inside,
+                ),
+                Resource(
+                    url="https://s/old.jpg",
+                    file_path="aa/2",
+                    content_hash="h3",
+                    size=3,
+                    mime_type="image/jpeg",
+                    downloaded_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    meta={
+                        "history": [
+                            {
+                                "content_hash": "h2",
+                                "size": 2,
+                                "downloaded_at": "2025-12-01T00:00:00+00:00",
+                                "replaced_at": "2026-01-01T00:00:00+00:00",
+                                "reason": "local_missing",
+                            }
+                        ],
+                        "sr_legacy": {"file": {"sha256": "sr"}, "archived_at": "2026-01-02T00:00:00+00:00"},
+                    },
+                ),
+                Resource(url="derived:abc:crop:0.7", file_path="aa/3", content_hash="d"),
+                Resource(url="/api/resources/xyz", file_path="aa/4", content_hash="e"),
+            ]
+        )
+        await session.commit()
+    data = tmp_path / "data"
+    data.mkdir()
+    pages = RawPageStore(data / RAW_PAGES_DB_NAME)
+    store = SourcesStore(data / SOURCES_DB_NAME, pages)
+    sources_runtime.set_store(store)
+    try:
+        handler = SourcesBackfillHandler(repo, data_dir=data)
+        first = await handler.handle(SourcesBackfillPayload())
+        assert first.success and first.result is not None
+        r = first.result
+        assert (r.resources_scanned, r.resource_rows_seen, r.resource_written, r.resource_duplicates) == (2, 4, 4, 0)
+        assert r.resource_written_by_basis == {"import_inferred": 3, "task": 1}
+        assert r.resource_totals_by_basis == r.resource_written_by_basis
+        by_url = {u: await _rrows(store, u) for u in ("https://s/in-task.jpg", "https://s/old.jpg")}
+        (in_task,) = by_url["https://s/in-task.jpg"]
+        assert (in_task["time_basis"], in_task["task_id"], in_task["outcome"], in_task["sha256"]) == (
+            "task",
+            task_id,
+            "ok",
+            "h1",
+        )
+        old = sorted(by_url["https://s/old.jpg"], key=lambda x: x["fetched_at"])
+        assert [(x["outcome"], x["sha256"], x["prior_sha256"]) for x in old] == [
+            ("ok", "h2", None),
+            ("redownloaded", "h3", "h2"),
+            ("restored", "h3", "sr"),
+        ]
+        assert sum(1 for x in old if x["superseded_by"] is None) == 1 and old[-1]["superseded_by"] is None
+        assert not await _rrows(store, "derived:abc:crop:0.7")
+
+        second = await handler.handle(SourcesBackfillPayload())
+        assert second.result is not None
+        assert second.result.resource_written == 0 and second.result.resource_duplicates == 4
+        assert len(await _rrows(store)) == 4
+    finally:
+        sources_runtime.set_store(None)
+        await store.close()
+        await pages.close()
+
+
+def test_overlapping_tasks_are_narrowed_by_the_subject_that_references_the_url() -> None:
+    movie1, movie2, actor1 = ("movie", 1), ("movie", 2), ("actor", 9)
+    index = backfill.TaskWindowIndex(
+        [
+            backfill.TaskWindow(1, _hours(9), _hours(11), movie1),
+            backfill.TaskWindow(2, _hours(9), _hours(11), movie2),
+            backfill.TaskWindow(3, _hours(9), _hours(11), actor1),
+            backfill.TaskWindow(4, _hours(9), _hours(11), None),  # 如整理任务: 没有对象
+        ]
+    )
+    base = {
+        "url": "https://s/a.jpg",
+        "content_hash": "h",
+        "size": 1,
+        "mime_type": None,
+        "meta": {},
+        "downloaded_at": _hours(10),
+        "windows": index,
+    }
+    only_one = backfill.resource_items(subjects={movie2}, **base)[0]
+    assert (only_one.time_basis, only_one.task_id, only_one.note) == (TIME_BASIS_TASK, 2, backfill.NARROWED_NOTE)
+    shared = backfill.resource_items(subjects={movie1, movie2}, **base)[0]  # 两部片都引用它: 分不清
+    assert (shared.time_basis, shared.task_id, shared.note) == (TIME_BASIS_IMPORT_INFERRED, None, backfill.OVERLAP_NOTE)
+    unknown = backfill.resource_items(**base)[0]  # 没有任何对象引用这个网址
+    assert (unknown.time_basis, unknown.task_id) == (TIME_BASIS_IMPORT_INFERRED, None)
+    assert backfill.resource_items(subjects={("movie", 99)}, **base)[0].task_id is None  # 引用它的对象没有重叠任务
+
+
+def test_url_subjects_collect_urls_from_snapshots_and_task_subjects_from_results() -> None:
+    urls = backfill.UrlSubjects()
+    urls.add_snapshots(
+        "movie",
+        5,
+        {
+            "dmm": {
+                "thumb_urls": ["https://s/t.jpg"],
+                "extrafanart": ["https://s/e1.jpg"],
+                "extrafanart_urls": {"dmm": ["https://s/e2.jpg"]},
+            },
+            "javbus": {"poster_urls": ["https://s/p.jpg", 3], "title": "x"},
+            "broken": "not a mapping",
+        },
+    )
+    urls.add_snapshots("actor", 7, {"gfriends": {"image_urls": ["https://s/t.jpg"]}})
+    assert urls.of("https://s/t.jpg") == {("movie", 5), ("actor", 7)}
+    assert urls.of("https://s/e1.jpg") == urls.of("https://s/e2.jpg") == {("movie", 5)}
+    assert urls.of("https://s/p.jpg") == {("movie", 5)} and urls.of("https://s/none.jpg") == frozenset()
+    assert backfill.window_subject("scrape", {"metadata_id": 3}) == ("movie", 3)
+    assert backfill.window_subject("actor_scrape", {"actor_id": 4}) == ("actor", 4)
+    assert backfill.window_subject("organize", {"metadata_id": 3}) is None
+    assert backfill.window_subject("scrape", None) is None
