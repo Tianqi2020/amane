@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from amane.utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate
+from amane.config import DEFAULT_TITLE_NOISE_PATTERNS
+from amane.utils.text import (
+    normalize_long_text,
+    strip_number_prefix,
+    strip_promo_boilerplate,
+    strip_title_noise,
+)
 
 CASES: list[tuple[str | None, str | None]] = [
     (None, None),
@@ -287,3 +293,48 @@ TITLE_CASES: list[tuple[str | None, str, str | None]] = [
 def test_strip_number_prefix(title: str | None, number: str, expected: str | None) -> None:
     assert strip_number_prefix(title, number) == expected
     assert strip_number_prefix(expected, number) == expected  # 幂等
+
+
+NOISE_CASES: list[tuple[str | None, str | None]] = [
+    ("美人教師の誘惑【圧倒的4K映像でヌク！】", "美人教師の誘惑"),
+    ("美人教師の誘惑 【圧倒的4K映像でヌク!】", "美人教師の誘惑"),
+    ("美人教師の誘惑（BOD）", "美人教師の誘惑"),
+    ("美人教師の誘惑(BOD)", "美人教師の誘惑"),
+    ("美人教師の誘惑【MGSだけのおまけ映像付き+15分】", "美人教師の誘惑"),
+    ("【MGSだけのおまけ映像付き】美人教師の誘惑", "美人教師の誘惑"),
+    ("美人教師の誘惑【DMM独占配信】", "美人教師の誘惑"),
+    ("美人教師の誘惑【先行配信】【特典映像付き】", "美人教師の誘惑"),
+    ("美人教師の誘惑 [期間限定配信]", "美人教師の誘惑"),
+    ("【特典付き】美人教師（BOD）の誘惑", "美人教師の誘惑"),
+    # 不是促销标记的括号与正文原样保留
+    ("【前編】美人教師の誘惑", "【前編】美人教師の誘惑"),
+    ("美人教師の誘惑（仮）", "美人教師の誘惑（仮）"),
+    ("美人教師の誘惑 4K映像でヌク", "美人教師の誘惑 4K映像でヌク"),
+    ("BODYの誘惑", "BODYの誘惑"),
+    ("美人教師の誘惑 BOD", "美人教師の誘惑 BOD"),
+    ("配信限定の秘密【前後編】", "配信限定の秘密【前後編】"),
+    # 清完为空时保持原样
+    ("【圧倒的4K映像でヌク！】", "【圧倒的4K映像でヌク！】"),
+    (None, None),
+    ("", ""),
+]
+
+
+@pytest.mark.parametrize(("title", "expected"), NOISE_CASES)
+def test_strip_title_noise_defaults(title: str | None, expected: str | None) -> None:
+    assert strip_title_noise(title, DEFAULT_TITLE_NOISE_PATTERNS) == expected
+    assert strip_title_noise(expected, DEFAULT_TITLE_NOISE_PATTERNS) == expected  # 幂等
+
+
+@pytest.mark.parametrize(
+    ("title", "patterns", "expected"),
+    [
+        ("題名【自分用】", [r"【自分用】"], "題名"),
+        ("題名【自分用】", [], "題名【自分用】"),
+        ("題名【自分用】", ["", "  "], "題名【自分用】"),
+        # 非法正则被忽略, 其余照常
+        ("題名【自分用】", ["(", r"【自分用】"], "題名"),
+    ],
+)
+def test_strip_title_noise_custom_patterns(title: str, patterns: list[str], expected: str) -> None:
+    assert strip_title_noise(title, patterns) == expected
