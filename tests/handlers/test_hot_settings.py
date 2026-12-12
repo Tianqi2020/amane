@@ -28,6 +28,7 @@ from amane.handlers import (
 )
 from amane.handlers import file as file_mod
 from amane.handlers import poster_upscale as poster_mod
+from amane.media.pipeline import MaterializedImages
 from amane.observability.provenance import ProvenanceStage, snapshots
 from amane.parsing import ContentType
 from amane.sr.run import SrResult
@@ -127,7 +128,7 @@ def materialize_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, HotSet
         posters: list[str], thumbs: list[str], trailers: list[str], store: Any, web: Any, cfg: Any, *_: Any, **__: Any
     ):
         calls.append((web, cfg))
-        return SimpleNamespace(poster_urls=posters, thumb_urls=thumbs, trailer_urls=trailers)
+        return MaterializedImages(poster_urls=posters, thumb_urls=thumbs, trailer_urls=trailers)
 
     monkeypatch.setattr("amane.handlers.scrape.materialize_images", fake)
     return calls

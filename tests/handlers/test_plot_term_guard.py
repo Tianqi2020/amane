@@ -266,3 +266,31 @@ async def test_fill_credits_includes_sibling_entries_actors(repo: Repository, re
     await _handler(repo, resource_store)._fill_credits(meta)
 
     assert [a.name for a in meta.actors] == ["木下ひまり", "春陽モカ"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field_sources", "raw", "barred", "kept"),
+    [
+        ({"plot": "siteA"}, {"siteA": {"plot": "x"}}, (), True),
+        ({"plot": "siteA"}, {"siteA": {"plot": "x"}}, ("siteA",), False),  # 这次判定里来源站被排除
+        ({"plot": "siteA"}, {"siteA": {"plot": "x", "_identity": {"state": "excluded", "at": "t"}}}, (), False),
+        ({"plot": "siteA"}, {"siteA": {"plot": "x", "_identity": {"state": "disputed", "at": "t"}}}, (), True),
+        ({"plot": "manual"}, {"siteA": {"plot": "x", "_identity": {"state": "excluded", "at": "t"}}}, ("siteA",), True),
+    ],
+    ids=["accepted", "barred-now", "excluded-before", "disputed-keeps", "manual"],
+)
+async def test_existing_plot_is_kept_only_when_its_source_is_not_barred(
+    repo: Repository,
+    resource_store: ResourceStore,
+    field_sources: dict[str, str],
+    raw: dict[str, dict[str, Any]],
+    barred: tuple[str, ...],
+    kept: bool,
+) -> None:
+    """旧简介的来源站被排除 / 存疑 (这次或以前), 旧简介可能是另一部片的, 不能当「已有的中文简介」保留."""
+    await repo.upsert_metadata("PLT-001", plot="旧的中文简介", field_sources=field_sources, raw=raw)
+
+    got = await _handler(repo, resource_store)._existing_plot("PLT-001", "", barred=barred)
+
+    assert (got == "旧的中文简介") is kept
