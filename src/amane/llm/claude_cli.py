@@ -265,6 +265,10 @@ class ClaudeCliClient:
                 if outcome.limited:
                     self._enter_cooldown(outcome.limited_until)
                     return CliAnswer(None, failure="额度用尽")
+                if outcome.category == "内容审核拦截":
+                    # 同样的请求重试必定再被拦, 不再重试.
+                    logger.warning("claude cli request blocked", label=label, error=outcome.error)
+                    return CliAnswer(None, failure=outcome.category)
                 logger.info(
                     "claude cli attempt failed",
                     label=label,
