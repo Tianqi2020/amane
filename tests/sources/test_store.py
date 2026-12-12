@@ -11,9 +11,10 @@ from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.crawlers.http import CapturedPage
 from amane.db import raw_archive
 from amane.lineage import append_only as ao
+from amane.lineage.store import payload_sha256
 from amane.net.urls import normalize_detail_url
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
-from amane.sources.store import SCHEMA_VERSION, is_sources_file
+from amane.sources.store import SCHEMA_VERSION, is_empty_snapshot, is_sources_file
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -397,7 +398,6 @@ async def test_migration_2_to_3_renormalizes_detail_url_and_merges_current_rows(
 @pytest.mark.asyncio
 async def test_same_film_with_different_search_rank_only_records_seen(tmp_path: Path) -> None:
     """同一部片、内容完全一样, 只有 dmm 详情网址里的 ``i3_ord`` 不同: 规范化后哈希相同, 只记 seen; 第二层现算的哈希与第一层返回的一致."""
-    from amane.lineage.store import payload_sha256
 
     def observation(rank: int) -> SiteObservation:
         meta = {
@@ -421,7 +421,6 @@ async def test_same_film_with_different_search_rank_only_records_seen(tmp_path: 
 
 def test_is_empty_snapshot_ignores_number_and_source_url() -> None:
     """小问题: 只有番号与详情网址 (没有任何内容字段) 的结果不算快照."""
-    from amane.sources.store import is_empty_snapshot
 
     assert is_empty_snapshot({"number": "AAA-001", "source_url": "https://x/1", "title": None, "actors": []})
     assert is_empty_snapshot({"number": "AAA-001", "_stale": True})

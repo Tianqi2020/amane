@@ -11,6 +11,7 @@
 import asyncio
 import hashlib
 import io
+import json
 import os
 import sqlite3
 import tarfile
@@ -1285,7 +1286,6 @@ async def test_resource_dry_run_and_test_mode_change_nothing(env: Env) -> None:
 @pytest.mark.asyncio
 async def test_package_without_resource_fetches_still_scans(env: Env, tmp_path: Path) -> None:
     """旧版回收包 (manifest 的 counts / rows 没有 resource_fetches 一项, 也没有该行文件) 照样读得出来."""
-    import json
 
     await seed(env)
     report = await purge(env)
