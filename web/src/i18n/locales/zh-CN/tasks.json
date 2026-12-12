@@ -172,6 +172,7 @@
       "trigger": {
         "primary_missing": "权威来源本次没有结果",
         "identity_unsettled": "站级身份核对存疑 / 留待审, 需要第三方佐证",
+        "stale_snapshot": "旧快照被标为要重新核对 (留待审 / 存疑 / 降级, 或固定原因的失败标记)",
         "no_plot": "简介为空",
         "no_poster": "竖版封面为空",
         "no_thumb": "缩略图为空",

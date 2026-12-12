@@ -2182,12 +2182,20 @@ async def _collect_rescue(
         state.costar_triggered = True
         state.costar_approved_missing = approved_missing
     on_demand = state.on_demand_sites
+    # 旧快照被判为要重新核对的按需站 (带 held / disputed / demoted 标记、或固定原因的 _stale): 它没进聚合, 单独触发一次复查.
+    stale_sites = {
+        name
+        for name in names
+        if name in on_demand
+        and retry_decision(_find_snapshot(snapshots, name, None) or _find_snapshot(_FROZEN_RAW.get(), name, None))
+        == "refetch"
+    }
     if not on_demand_reasons:
         # 按需站没触发: 不请求, 库里的旧快照冻结原样保留 (``_freeze_unrequested_on_demand``), 报告里写明原因.
         for name in names:
-            if name in on_demand:
+            if name in on_demand and name not in stale_sites:
                 state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, ON_DEMAND_NOT_TRIGGERED)
-        names = [name for name in names if name not in on_demand]
+        names = [name for name in names if name not in on_demand or name in stale_sites]
     if not reasons:
         names = [name for name in names if name in on_demand]  # 兜底来源本次不触发; 按需站另有触发条件
     if not names:
@@ -2232,8 +2240,9 @@ async def _collect_rescue(
             continue
         # 按需站只看自己的触发条件 (不借共演缺口的光); 只因身份存疑才请求时 (没有要补的字段) 取回结果只用来核对身份、留作佐证.
         is_on_demand = node.site in on_demand
+        stale_wanted = node.site in stale_sites
         wanted = allowed[node.site] & (base_empty if is_on_demand else empty)
-        if not wanted and not (is_on_demand and identity_wanted):
+        if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
@@ -2243,7 +2252,8 @@ async def _collect_rescue(
             continue
         wanted_by_key[node.cache_key] = frozenset(wanted)
         allowed_by_key[node.cache_key] = allowed[node.site]
-        trigger_by_key[node.cache_key] = [str(r) for r in (on_demand_reasons if is_on_demand else reasons)]
+        site_reasons = [*on_demand_reasons, *([RescueTrigger.STALE_SNAPSHOT] if stale_wanted else [])]
+        trigger_by_key[node.cache_key] = [str(r) for r in (site_reasons if is_on_demand else reasons)]
         asked.append(node)
     # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
     failures: dict[SourceKey, FailureReason] = {}
@@ -2345,6 +2355,9 @@ async def _collect_rescue(
             retained = _retain_on_demand(state, key, is_on_demand)
             if not is_on_demand:
                 state.fetched[key] = None
+            elif not retained and state.fetched.get(key) is not None and key in state.clue_mismatch:
+                state.fetched[key] = None  # 线索对不上: 旧快照退出聚合, 它给过的字段重新取
+                reassemble.add(key)
             # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
             missing = failures.get(key) is FailureReason.NOT_FOUND
             if (
@@ -2416,8 +2429,8 @@ async def _collect_rescue(
 
 def _retain_on_demand(state: ExecutionState, key: SourceKey, is_on_demand: bool) -> bool:
     """按需站这次没取到 (请求失败 / 超时): 前两段的旧快照继续参与聚合, 记入 ``stale_fallback`` (库里保留旧快照并打失败标记). 返回是否沿用了旧快照."""
-    if not is_on_demand or state.fetched.get(key) is None:
-        return False
+    if not is_on_demand or state.fetched.get(key) is None or key in state.clue_mismatch:
+        return False  # 新结果与线索对不上: 旧快照也不沿用 (它可能同样是另一部片), 不进 stale_fallback
     state.stale_fallback.add(key)
     return True
 

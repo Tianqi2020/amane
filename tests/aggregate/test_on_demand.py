@@ -321,3 +321,92 @@ async def test_budget_exhausted_with_old_snapshot_is_skipped_not_requested() -> 
     assert DB not in result.rescue_sources and DB in result.frozen_sites and DB in result.circuit_skipped_sites
     assert result.metadata.tags == OLD_TAGS and result.metadata.field_sources["tags"] == DB
     assert "_rescue" not in result.raw[DB] and "_identity" not in result.raw[DB]
+
+
+def _marked_raw(state: str) -> dict[str, Any]:
+    snap = _db_film(tags=OLD_TAGS, extrafanart=[]).model_dump()
+    snap["_identity"] = {"state": state, "at": "2026-12-12T00:00:00+00:00", "details": {}}
+    return {DB: snap}
+
+
+async def _run_with_old(raw: dict[str, Any], db: Any) -> Any:
+    with frozen_snapshots(raw):
+        return await aggregate(
+            SearchQuery(NUMBER),
+            {DMM: MockCrawler(_complete()), BUS: MockCrawler(_complete()), DB: db},  # 权威来源齐全: 平时不会触发
+            _priority([DMM, BUS, DB]),
+            rescue_sites=frozenset({DB}),
+            rescue_fields=FIELDS,
+            on_demand_sites=frozenset({DB}),
+            costar_supplement=False,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["held", "disputed", "demoted"])
+async def test_snapshot_flagged_for_recheck_triggers_the_on_demand_site(state: str) -> None:
+    """身份待审 / 存疑 / 降级标记的旧快照没进聚合: 即使权威来源齐全也触发一次复查, 并计入触发原因 stale_snapshot."""
+    db = MockCrawler(_db_film())
+    result = await _run_with_old(_marked_raw(state), db)
+    assert db.fetch_calls == [NUMBER]
+    assert _report(result)["triggers"] == ["stale_snapshot"]
+
+
+@pytest.mark.asyncio
+async def test_unflagged_snapshot_does_not_trigger_the_on_demand_site() -> None:
+    db = MockCrawler(_db_film())
+    result = await _run_with_old({DB: _db_film(tags=OLD_TAGS).model_dump()}, db)
+    assert db.fetch_calls == [] and result.skip_reasons[DB] == ON_DEMAND_NOT_TRIGGERED
+
+
+@pytest.mark.asyncio
+async def test_reassembly_drops_external_ids_of_the_replaced_or_excluded_snapshot() -> None:
+    """L-1: 通过核对时旧快照的 external_id 被新的取代 (不残留旧值); 被丢弃时被排除快照的 id 不残留."""
+    old = {DB: _db_film(tags=OLD_TAGS, extrafanart=[], external_id="OLD-ID").model_dump()}
+    with frozen_snapshots(old):
+        accepted = await aggregate(
+            SearchQuery(NUMBER),
+            {DMM: MockCrawler(_film()), BUS: MockCrawler(_film()), DB: MockCrawler(_db_film(external_id="NEW-ID"))},
+            _priority([DMM, BUS, DB]),
+            rescue_sites=frozenset({DB}),
+            rescue_fields=FIELDS,
+            on_demand_sites=frozenset({DB}),
+            costar_supplement=False,
+        )
+    assert accepted.metadata.external_ids[DB] == "NEW-ID"
+    other = _db_film(external_id="OTHER-ID", release="2001-01-01", runtime=30, actors=["別人"], title="全然別の作品")
+    with frozen_snapshots(old):
+        discarded = await aggregate(
+            SearchQuery(NUMBER),
+            {DMM: MockCrawler(_film()), BUS: MockCrawler(_film()), DB: MockCrawler(other)},
+            _priority([DMM, BUS, DB]),
+            rescue_sites=frozenset({DB}),
+            rescue_fields=FIELDS,
+            on_demand_sites=frozenset({DB}),
+            costar_supplement=False,
+        )
+    assert _report(discarded)["status"] == "discarded" and DB not in discarded.metadata.external_ids
+
+
+@pytest.mark.asyncio
+async def test_clue_mismatch_from_the_new_result_does_not_retain_the_old_snapshot() -> None:
+    """L-4: 按需站的新结果与线索 (hint) 对不上: 不沿用旧快照 (不进 stale_fallback), 旧快照给过的字段重新取."""
+    from amane.crawlers.models import SearchHint
+
+    hint_query = SearchQuery(NUMBER, hint=SearchHint(year=2018))
+    with frozen_snapshots(_old_raw()):
+        result = await aggregate(
+            hint_query,
+            {
+                DMM: MockCrawler(None),
+                BUS: MockCrawler(_film(thumb_urls=["http://bus/t.jpg"])),
+                DB: MockCrawler(_db_film(tags=NEW_TAGS, release="2001-01-01")),
+            },
+            _priority([DMM, BUS, DB]),
+            rescue_sites=frozenset({DB}),
+            rescue_fields=FIELDS,
+            on_demand_sites=frozenset({DB}),
+            costar_supplement=False,
+        )
+    assert DB not in result.stale_fallback_sites
+    assert DB not in result.metadata.field_sources.values()

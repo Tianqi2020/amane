@@ -192,6 +192,7 @@
       "trigger": {
         "primary_missing": "no authoritative source result",
         "identity_unsettled": "site identity check disputed or held, needs a third party",
+        "stale_snapshot": "the cached snapshot is flagged for re-checking (held / disputed / demoted, or a fixed stale reason)",
         "no_plot": "plot empty",
         "no_poster": "portrait cover empty",
         "no_thumb": "thumbnail empty",
