@@ -547,7 +547,7 @@ def test_swap_rejects_truncated_translation_but_prefers_aligned_same_language() 
     meta.field_sources["plot"] = "dmm:ja"
     raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": "乘坐了电车"}}
     _, remaining, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn"]})
-    assert swaps == [] and "乘坐" not in meta.plot and remaining
+    assert swaps == [] and "乘坐" not in (meta.plot or "") and remaining
 
     meta = _meta(plot=plot)
     meta.field_sources["plot"] = "dmm:ja"
