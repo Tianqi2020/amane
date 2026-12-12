@@ -1538,3 +1538,68 @@ async def test_mirror_query_swallows_only_database_style_errors() -> None:
         assert await dmm_editions._mirror_products(database(error), "START-331", None, logger) is None
     with pytest.raises(ValueError, match="bug"):
         await dmm_editions._mirror_products(database(ValueError("bug")), "START-331", None, logger)
+
+
+@pytest.mark.asyncio
+async def test_edition_anchor_follows_the_digital_candidate_picked_against_the_mono_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """核对实体页后改选了第二个配信候选 (排第一的是同号别片): 版次查询的镜像锚点也要换成选中的那个."""
+    from amane.crawlers.editions import url_cid
+
+    other = "https://video.dmm.co.jp/av/content/?id=414moon00026&i3_ref=search"
+    right = "https://video.dmm.co.jp/av/content/?id=1moon00026&i3_ref=search"
+    mono = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1moon026/"
+    pages = {
+        "414moon00026": ("ずっと昔の全然違う別作品タイトル", 60),
+        "1moon00026": ("新しい作品の本当のタイトル", 120),
+        "1moon026": ("新しい作品の本当のタイトル", 120),
+    }
+    crawler = DmmCrawler(AsyncMock(spec=HttpClient))
+
+    async def search(_query: object) -> list[str]:
+        return [other, right, mono]
+
+    async def scrape(url: str, _options: object) -> MediaMetadata:
+        title, runtime = pages[url_cid(url) or ""]
+        return MediaMetadata.model_validate(
+            {"number": "MOON-026", "title": title, "runtime": runtime, "source_url": url}
+        )
+
+    monkeypatch.setattr(crawler, "_search_urls", search)
+    monkeypatch.setattr(crawler, "_scrape", scrape)
+    asked = _mirror(monkeypatch, [])
+    meta = await crawler.fetch(SearchQuery("MOON-026", file_duration=_file(140)))
+    assert meta is not None and url_cid(meta.source_url or "") == "1moon00026"
+    assert asked == [("MOON-026", "1moon00026")]
+
+
+def test_mirror_product_without_runtime_falls_back_to_the_suffix_rule() -> None:
+    """镜像里有这个后缀商品但没有片长: 判不出版次, 按后缀规则决定抓不抓 (与镜像不可用时一致)."""
+    products = [
+        EditionProduct(product_id="start00331", service="digital", runtime=120),
+        EditionProduct(product_id="start00331a", suffix="a", service="digital", runtime=None),
+        EditionProduct(product_id="start00331tk", suffix="tk", service="digital", runtime=None),
+    ]
+    assert dmm_editions._worth_fetching("START-331", _A_URL, products) is True
+    assert dmm_editions._worth_fetching("START-331", _A_URL, None) is True
+    assert dmm_editions._worth_fetching("START-331", _TK_URL, products) is False
+
+
+@pytest.mark.asyncio
+async def test_slow_mirror_query_gives_up_without_failing_the_scrape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """镜像查询超过总时限: 当作镜像不可用 (返回 ``None``), 不拖垮整站抓取."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from amane.crawlers.r18dev import R18Database
+
+    @asynccontextmanager
+    async def slow_session():
+        await asyncio.sleep(10)
+        yield
+
+    db = MagicMock(spec=R18Database)
+    db.session.side_effect = slow_session
+    monkeypatch.setattr(dmm_editions, "_MIRROR_TIMEOUT_S", 0.05)
+    assert await dmm_editions._mirror_products(db, "START-331", None, MagicMock()) is None
