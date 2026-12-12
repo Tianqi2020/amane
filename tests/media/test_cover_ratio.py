@@ -28,10 +28,12 @@ from amane.media.cover_ratio import (
     SizeStatus,
     is_dmm,
 )
+from amane.media.resource_store import IMAGE_FETCH_EGRESS
 from amane.net.http import PeekResult
 from amane.observability import provenance
 from amane.parsing import ContentType
 from tests.media.test_pipeline import FakeClient
+from tests.net.test_http import _blocked_client, _StubResponse, _StubSession
 
 if TYPE_CHECKING:
     from amane.net.http import WebClient
@@ -391,7 +393,11 @@ async def test_size_reader_rereads_larger_prefix_for_big_exif(resource_store: Re
         ([PeekResult(None, 503, None, "x"), PeekResult(None, 500, None, "x")], SizeStatus.UNAVAILABLE, 2),
         ([PeekResult(None, 404, None, "x")], SizeStatus.MISSING, 1),  # 4xx 不重试
         ([_ok(b"not an image")], SizeStatus.UNREADABLE, 1),  # 拿到字节但读不出尺寸
-        ([PeekResult(b"x", 200, "https://pics.dmm.co.jp/common/now_printing.jpg")], SizeStatus.UNREADABLE, 1),  # 占位图
+        (
+            [PeekResult(_jpeg((800, 800)), 200, "https://imgsrc.dmm.com/x/now_printing/now_printing.jpg")],
+            SizeStatus.UNREADABLE,  # 字节本身是能读出尺寸的真图, 但终址是占位图: 当读不到
+            1,
+        ),
     ],
     ids=["network_twice", "5xx_twice", "404", "bytes_unreadable", "placeholder_final_url"],
 )
@@ -522,7 +528,7 @@ async def test_rejected_candidate_is_used_when_dmm_cannot_be_downloaded(
         async def download(self, url: str, dest: Path, **kwargs) -> bool:
             reject = kwargs.get("reject_final_url")
             if dmm_fails == "placeholder" and url == DMM_T and reject is not None:
-                reject("https://pics.dmm.co.jp/common/now_printing.jpg")
+                reject("https://imgsrc.dmm.com/x/now_printing/now_printing.jpg")
                 return False
             return await super().download(url, dest, **kwargs)
 
@@ -540,7 +546,7 @@ async def test_rejected_candidate_is_used_when_dmm_cannot_be_downloaded(
 async def test_rejected_poster_candidate_does_not_beat_a_qualified_one_in_fallback(
     resource_store: ResourceStore, tmp_path: Path
 ):
-    """海报: 官网 (比例不符) 与另一站 (符合) 与 DMM: 采用第二个, 被拒的官网排到表尾."""
+    """海报: 官网 600x900 偏矮, 先换成够高的另一站 (与 DMM 比例一致): 用它, 官网留在表里 DMM 之后不再抢位."""
     other = "https://other.example/p.jpg"
     sizes = {
         OFFICIAL_T: (1600, 1076),
@@ -552,7 +558,7 @@ async def test_rejected_poster_candidate_does_not_beat_a_qualified_one_in_fallba
     reader = StubReader({DMM_T: (800, 538), DMM_P: (500, 700)})
     gate = _gate(reader, poster={OFFICIAL_P: "mgs", other: "javdb", DMM_P: "dmm"})
     out = await _run(resource_store, tmp_path, sizes, gate, posters=[OFFICIAL_P, other, DMM_P])
-    assert out.poster_urls == [other, DMM_P, OFFICIAL_P]
+    assert out.poster_urls == [other, OFFICIAL_P, DMM_P]
     assert out.ratio_notes["poster_urls"][0].startswith("ratio_gate:used:javdb:dmm_ratio_match:1000x1420")
 
 
@@ -647,3 +653,135 @@ async def test_poster_tolerance_decides(resource_store: ResourceStore, tmp_path:
 def test_new_settings_are_registered_as_image_provenance():
     stage = provenance.STAGE_RULES[provenance.ProvenanceStage.IMAGES]
     assert {"scraping.cover_ratio_tolerance", "scraping.poster_ratio_tolerance"} <= set(stage)
+
+
+# --- 第 2 轮: 海报不推翻够高的来源海报 ---
+
+DMM_P_TALL = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/abc00001/abc00001ps.jpg"
+DEAD_P = "https://dead.example/p.jpg"
+
+
+@pytest.mark.asyncio
+async def test_tall_source_poster_is_kept_over_a_short_first_one(resource_store: ResourceStore, tmp_path: Path):
+    """官网海报 300x428 排前面 (偏矮, 本来要换成够高的 DMM 800x1120), 官网封面 1600x1076: 海报仍用 DMM 800x1120, 不改走裁切;
+    表里的死链只请求一次."""
+    sizes = {OFFICIAL_T: (1600, 1076), DMM_T: (800, 538), OFFICIAL_P: (300, 428), DMM_P: (800, 1120)}
+    reader = StubReader({DMM_T: (800, 538), DMM_P: (800, 1120)})
+    client = FakeClient(sizes, fail={DEAD_P})
+    out = await _run(
+        resource_store,
+        tmp_path,
+        sizes,
+        _gate(reader, poster={OFFICIAL_P: "mgs", DEAD_P: "x", DMM_P: "dmm"}),
+        posters=[OFFICIAL_P, DEAD_P, DMM_P],
+        client=client,
+    )
+    assert out.poster_urls[0] == DMM_P
+    assert client.downloaded.count(DEAD_P) == 1
+    assert "poster_urls" not in out.ratio_notes  # DMM 排首位之外的取舍里没有被拒的, 用的又是 DMM
+
+
+@pytest.mark.asyncio
+async def test_rejected_tall_poster_moves_on_to_a_later_tall_one(resource_store: ResourceStore, tmp_path: Path):
+    """够高的官网海报比例不符被拒: 往后找够高又合格的 (DMM), 不回头收偏矮的."""
+    short = "https://short.example/p.jpg"
+    sizes = {
+        OFFICIAL_T: (1600, 1076),
+        DMM_T: (800, 538),
+        short: (300, 428),
+        OFFICIAL_P: (800, 1200),
+        DMM_P: (500, 1000),
+    }
+    reader = StubReader({DMM_T: (800, 538), DMM_P: (500, 1000)})
+    gate = _gate(reader, poster={short: "a", OFFICIAL_P: "mgs", DMM_P: "dmm"})
+    out = await _run(resource_store, tmp_path, sizes, gate, posters=[short, OFFICIAL_P, DMM_P])
+    assert out.poster_urls[0] == DMM_P
+    assert out.ratio_notes["poster_urls"][0].startswith("ratio_gate:used:dmm:is_dmm:500x1000")
+
+
+@pytest.mark.asyncio
+async def test_nothing_qualifies_then_crop_when_crop_is_possible(resource_store: ResourceStore, tmp_path: Path):
+    """够高的候选都被拒、其余偏矮: 开着裁切就从封面裁 (不拿被拒的), 海报不写留痕."""
+    sizes = {OFFICIAL_T: (1600, 1076), DMM_T: (800, 538), OFFICIAL_P: (800, 1200), DMM_P: (300, 428)}
+    reader = StubReader({DMM_T: (800, 538), DMM_P: (500, 700)})
+    out = await _run(resource_store, tmp_path, sizes, _gate(reader))
+    assert out.poster_urls[0].startswith("/api/resources/")
+    assert "poster_urls" not in out.ratio_notes
+
+
+# --- 补: 变异检验里活下来的情形 ---
+
+
+@pytest.mark.asyncio
+async def test_jacket_shaped_but_mismatched_cover_is_used_when_dmm_cannot_be_downloaded(
+    resource_store: ResourceStore, tmp_path: Path
+):
+    """R13: 官网封面 1.55 落在封套范围内、但与 DMM 1.487 差 4.2% 被拒; DMM 下载失败 -> 回退用被拒的封套图."""
+    sizes = {OFFICIAL_T: (1550, 1000), DMM_T: (800, 538)}
+    reader = StubReader({DMM_T: (800, 538)})
+    client = FakeClient(sizes, fail={DMM_T})
+    out = await _run(resource_store, tmp_path, sizes, _gate(reader), posters=[], client=client)
+    assert out.thumb_urls[0] == OFFICIAL_T
+    assert out.ratio_notes["thumb_urls"][0].startswith(f"ratio_gate:used:mgs:{BASIS_USED_REJECTED_FALLBACK}:1550x1000")
+    assert out.ratio_notes["thumb_urls"][1].startswith("ratio_gate:rejected:mgs:ratio_mismatch:1550x1000")
+
+
+@pytest.mark.asyncio
+async def test_all_posters_rejected_falls_back_to_the_first_rejected(resource_store: ResourceStore, tmp_path: Path):
+    """R17: 不能裁切 (关了裁切) 且来源海报都不合格 (DMM 的海报下载失败): 用第一张被拒的."""
+    other = "https://other.example/p.jpg"
+    sizes = {OFFICIAL_T: (800, 538), DMM_T: (800, 538), OFFICIAL_P: (800, 1200), other: (900, 1500), DMM_P: (500, 700)}
+    reader = StubReader({DMM_T: (800, 538), DMM_P: (500, 700)})
+    gate = _gate(reader, poster={OFFICIAL_P: "mgs", other: "javdb", DMM_P: "dmm"})
+    config = HotSettings(scraping=ScrapingConfig(crop_poster=False))
+    out = await _run(
+        resource_store,
+        tmp_path,
+        sizes,
+        gate,
+        posters=[OFFICIAL_P, other, DMM_P],
+        config=config,
+        client=FakeClient(sizes, fail={DMM_P}),
+    )
+    assert out.poster_urls[0] == OFFICIAL_P
+    assert out.ratio_notes["poster_urls"][0].startswith(f"ratio_gate:used:mgs:{BASIS_USED_REJECTED_FALLBACK}:800x1200")
+    assert [n.split(":")[2] for n in out.ratio_notes["poster_urls"][1:]] == ["mgs", "javdb"]
+
+
+@pytest.mark.asyncio
+async def test_poster_path_for_a_non_jacket_cover_only_takes_portrait_images(
+    resource_store: ResourceStore, tmp_path: Path
+):
+    """R18: 封面不是封套图 (不裁切, 用来源海报): 第一张竖版海报被拒后, 后面横版的即使与参照比例一致也不能收; 用被拒的竖版那张."""
+    port, land = "https://port.example/p.jpg", "https://land.example/p.jpg"
+    sizes = {OFFICIAL_T: (1920, 1080), port: (600, 1000), land: (900, 600), DMM_P: (900, 600)}
+    reader = StubReader({DMM_P: (900, 600)})
+    gate = _gate(reader, thumb={OFFICIAL_T: "mgs"}, poster={port: "a", land: "b", DMM_P: "dmm"})
+    out = await _run(resource_store, tmp_path, sizes, gate, thumbs=[OFFICIAL_T], posters=[port, land, DMM_P])
+    assert out.poster_urls[0] == port
+    assert out.ratio_notes["poster_urls"][0].startswith(f"ratio_gate:used:a:{BASIS_USED_REJECTED_FALLBACK}:600x1000")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_delay")
+async def test_size_reader_without_egress_override_refuses_private_addresses(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, noted
+):
+    """R25: 读尺寸固定带图片下载的出站策略, 内网地址一个请求也不发."""
+    session = _StubSession(_StubResponse(url="http://127.0.0.1/a.jpg", content=b"abc", stream=True))
+    client = _blocked_client(monkeypatch, session)
+    result = await SizeReader(resource_store, client).read("http://127.0.0.1/a.jpg")
+    assert result.status is SizeStatus.UNAVAILABLE
+    assert session.calls == []
+    assert IMAGE_FETCH_EGRESS is not None
+
+
+@pytest.mark.asyncio
+async def test_local_placeholder_file_is_not_used_as_size(resource_store: ResourceStore, noted):
+    """本地那份是已知占位图 (``meta["placeholder"]``): 不拿它量尺寸, 改读远端."""
+    url = "https://a/ph.jpg"
+    await resource_store.acquire(url, cast("WebClient", FakeClient({url: (111, 222)})))
+    await resource_store.patch_meta(url, set_={"placeholder": {"sha256": "x"}})
+    client = _PeekClient({url: [_ok(_jpeg((640, 480)))]})
+    result = await SizeReader(resource_store, cast("WebClient", client)).read(url)
+    assert (result.size, result.source) == ((640, 480), "peek")
