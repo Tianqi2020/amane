@@ -36,6 +36,8 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
   );
   const [loading, setLoading] = useState(true);
   const [resolution, setResolution] = useState<{ w: number; h: number } | null>(null);
+  // 原尺寸查看: 纵向长图 / 大图缩进视口后看不清, 点图切到原尺寸并可滚动, 再点回到适应窗口.
+  const [zoomed, setZoomed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
 
   // 触屏滑动切换: 起手点与"这次滑动已经切换过"的时刻. 横向拖动不算页面的滚动手势, 浏览器随后仍可能补一次
@@ -66,6 +68,8 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     const start = swipeStartRef.current;
     swipeStartRef.current = null;
+    // 原尺寸下横向拖动是在看图, 不切换.
+    if (zoomed) return;
     if (start == null || start.id !== event.pointerId) return;
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
@@ -82,6 +86,7 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
     setSeenSrc(queuedSrc);
     setLoading(true);
     setResolution(null);
+    setZoomed(false);
   }
 
   // 缓存命中在 layout 阶段同步完成 (勿在 ref 回调里 setState).
@@ -113,6 +118,10 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
   if (images.length === 0 || !src) return null;
 
   const multi = images.length > 1;
+  // 与下方适应窗口的上限 (90% 视口) 同一口径: 原图比它大才有放大的意义.
+  const canZoom =
+    resolution != null &&
+    (resolution.w > window.innerWidth * 0.9 || resolution.h > window.innerHeight * 0.9);
 
   // Portal 出 Modal: 打开态带 transform, 会把 position:fixed 的包含块收成弹窗,
   // 大图被 overflow 裁切. 高于 Overlay(400) / Affix, 低于 max.
@@ -122,7 +131,11 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
       <Box
         pos="fixed"
         inset={0}
-        style={{ zIndex: 500, background: "rgba(0,0,0,0.92)", touchAction: "pan-y" }}
+        style={{
+          zIndex: 500,
+          background: "rgba(0,0,0,0.92)",
+          touchAction: zoomed ? "auto" : "pan-y",
+        }}
         onMouseDown={(e) => e.stopPropagation()}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
@@ -204,7 +217,20 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           </ActionIcon>
         )}
 
-        <Group justify="center" align="center" h="100%" p="xl" style={{ pointerEvents: "none" }}>
+        <Box
+          h="100%"
+          p="xl"
+          style={
+            zoomed
+              ? { display: "flex", overflow: "auto" }
+              : {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  pointerEvents: "none",
+                }
+          }
+        >
           {loading && (
             <Loader
               color="gray"
@@ -218,14 +244,23 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
             alt={`fanart-${index}`}
             referrerPolicy="no-referrer"
             style={{
-              maxHeight: "calc(var(--amane-vh) * 0.9)",
-              maxWidth: "90vw",
-              objectFit: "contain",
+              // 原尺寸时用 margin:auto 居中: flex 居中在内容超出时会裁掉起始一侧, 滚不到.
+              ...(zoomed
+                ? { margin: "auto", flexShrink: 0 }
+                : {
+                    maxHeight: "calc(var(--amane-vh) * 0.9)",
+                    maxWidth: "90vw",
+                    objectFit: "contain",
+                  }),
               pointerEvents: "auto",
+              cursor: canZoom ? (zoomed ? "zoom-out" : "zoom-in") : undefined,
               opacity: loading ? 0 : 1,
               transition: "opacity 150ms ease",
             }}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (canZoom) setZoomed((z) => !z);
+            }}
             onLoad={(e) => {
               release();
               const img = e.currentTarget;
@@ -242,7 +277,7 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
               setLoading(false);
             }}
           />
-        </Group>
+        </Box>
       </Box>
     </Portal>
   );
