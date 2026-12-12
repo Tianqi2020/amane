@@ -1,7 +1,37 @@
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
+from ..crawlers.http import CapturedPage
 from ..crawlers.models import FilmActor
+
+
+@dataclass
+class SiteObservation:
+    """第一层观测: 引擎真去请求某个站并拿到结果 (缓存复用的不算). ``payload`` 是规范化后的快照 (与写进 raw 的同一份, 未加标记)."""
+
+    key: str
+    """节点缓存键 (``site`` 或 ``site:lang``)."""
+    payload: dict[str, Any]
+    detail_url: str | None
+    fetched_at: datetime
+    pages: list[CapturedPage] = field(default_factory=list)
+    duration_ms: int | None = None
+
+
+@dataclass
+class FetchAttempt:
+    """第一层观测: 真请求没有产出可用快照 (没找到 / 与线索对不上 / 出错); 只记尝试, 不顶替已有快照."""
+
+    key: str
+    outcome: str
+    """``miss`` / ``clue_mismatch`` / ``error`` (空结果、http_error 由来源库按快照内容与原因再细分)."""
+    fetched_at: datetime
+    reason: str | None = None
+    pages: list[CapturedPage] = field(default_factory=list)
+    duration_ms: int | None = None
+    http_status: int | None = None
+    """来源抛 ``SourceError`` 时它自带的状态码; 没有时来源库取截到的最后一个页面的状态码."""
 
 
 @dataclass
@@ -65,6 +95,10 @@ class AggregateResult:
     """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
     held_sources: list[dict[str, Any]] = field(default_factory=list)
     """用户文件的证据定不下时与它判为不同片的站 (JSON 可序列化, 同 ``excluded_sources``): 快照留着, 不给字段供值, 记身份待审."""
+    observations: list[SiteObservation] = field(default_factory=list)
+    """第一层观测: 本次真请求成功拿到快照的节点 (含被排除 / held 的站; 缓存复用的不收). 判定归第二层, 这里只管观测."""
+    attempts: list[FetchAttempt] = field(default_factory=list)
+    """第一层观测: 本次真请求没产出可用快照的节点 (没找到 / 与线索对不上 / 出错)."""
     witness: dict[str, Any] | None = None
     """用户文件的证据参与判定的记录 (``identity.WitnessReport.to_dict``): ``decision`` / ``strength`` / ``supporting`` / ``opposing`` / ``note``;
     没有证据或没有对立站时为 None."""
