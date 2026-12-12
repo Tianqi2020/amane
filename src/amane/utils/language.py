@@ -30,6 +30,14 @@ def has_kana(s: str) -> bool:
     return bool(KANA.search(s))
 
 
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def is_romanized(s: str) -> bool:
+    """文本是罗马字写法: 含拉丁字母, 且没有假名与汉字."""
+    return bool(_LATIN.search(s)) and not has_kana(s) and not has_han(s)
+
+
 def has_han(s: str) -> bool:
     """文本是否含汉字. 日文汉字同样命中, 调用方须先排除假名."""
     return bool(HAN.search(s))
