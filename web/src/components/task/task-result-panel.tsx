@@ -277,6 +277,9 @@ export function FacetNamesSyncCounts({
         const byFilmRules = part.by_film_rule_items ?? [];
         const filmChanges = part.film_change_items ?? [];
         const byFilmConflicts = part.by_film_conflicts ?? [];
+        const extraRules = part.extra_rule_items ?? [];
+        const twinBrands = part.twin_brands ?? [];
+        const displayFallbacks = part.display_fallbacks ?? [];
         return (
           <Stack key={kind} gap={4}>
             <Group gap="xs">
@@ -311,6 +314,8 @@ export function FacetNamesSyncCounts({
                   noBrand: part.unmapped_no_brand_in_r18 ?? 0,
                   split: part.unmapped_split ?? 0,
                   contested: part.unmapped_contested_in_library ?? 0,
+                  byFilmConflict: part.unmapped_by_film_conflict ?? 0,
+                  ownerMismatch: part.unmapped_owner_mismatch ?? 0,
                 })}
               </Badge>
               {(part.by_film_rules ?? 0) > 0 && (
@@ -364,6 +369,75 @@ export function FacetNamesSyncCounts({
                       notInR18: rule.not_in_r18,
                       noBrand: rule.no_brand,
                     })}
+                    {(rule.contested_with ?? []).length > 0 &&
+                      ` · ${t("result.facetNamesSync.noteContested", { ids: (rule.contested_with ?? []).join(", ") })}`}
+                    {(rule.twins ?? []).length > 0 &&
+                      ` · ${t("result.facetNamesSync.noteTwins", { ids: (rule.twins ?? []).join(", ") })}`}
+                    {rule.display_fallback &&
+                      ` · ${t("result.facetNamesSync.noteFallback", {
+                        wanted: rule.display_fallback.wanted,
+                        used: rule.display_fallback.used,
+                        ids: (rule.display_fallback.contested_with ?? []).join(", "),
+                      })}`}
+                  </Text>
+                ))}
+                {(part.by_film_rules ?? 0) > byFilmRules.length && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: byFilmRules.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {extraRules.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.extraRuleList")}
+                </Text>
+                {extraRules.map((rule) => (
+                  <Text key={rule.name} size="xs" c="dimmed">
+                    {rule.name} → {rule.target} (
+                    {t("result.facetNamesSync.noteContested", {
+                      ids: (rule.contested_with ?? []).join(", "),
+                    })}
+                    )
+                  </Text>
+                ))}
+                {(part.extra_rules ?? 0) > extraRules.length && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: extraRules.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {twinBrands.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.twinList", {
+                    value: part.twin_brands_total ?? twinBrands.length,
+                  })}
+                </Text>
+                {twinBrands.map((twin) => (
+                  <Text key={twin.ids.join(",")} size="xs" c="dimmed">
+                    {twin.names.join(" / ")} [{twin.ids.join(", ")}] → {twin.display ?? "-"}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {displayFallbacks.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.fallbackList", {
+                    value: part.display_fallbacks_total ?? displayFallbacks.length,
+                  })}
+                </Text>
+                {displayFallbacks.map((item) => (
+                  <Text key={item.names.join("|")} size="xs" c="dimmed">
+                    {item.names.join(" / ")} → {item.display} ({item.wanted_name ?? item.wanted} →{" "}
+                    {item.used};{" "}
+                    {t("result.facetNamesSync.noteContested", {
+                      ids: (item.contested_with ?? []).join(", "),
+                    })}
+                    )
                   </Text>
                 ))}
               </Stack>
@@ -393,7 +467,11 @@ export function FacetNamesSyncCounts({
                   })}
                 </Text>
                 {byFilmConflicts.map((conflict) => (
-                  <Text key={conflict.name} size="xs" c="orange">
+                  <Text
+                    key={`${conflict.name}:${conflict.target}:${conflict.contested}`}
+                    size="xs"
+                    c="orange"
+                  >
                     {t("result.facetNamesSync.byFilmConflictItem", {
                       name: conflict.name,
                       target: conflict.target,
@@ -403,6 +481,8 @@ export function FacetNamesSyncCounts({
                         ? t("result.facetNamesSync.byFilmConflictContested")
                         : "",
                     })}
+                    {(conflict.samples ?? []).length > 0 &&
+                      ` (${t("result.facetNamesSync.samples", { value: (conflict.samples ?? []).join(", ") })})`}
                   </Text>
                 ))}
               </Stack>

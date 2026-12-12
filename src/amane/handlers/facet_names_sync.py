@@ -32,18 +32,22 @@ import structlog
 from ..build_info import code_version
 from ..config import DB_FILENAME, FacetNamesConfig, HotSettings
 from ..crawlers.r18dev import R18Database
-from ..crawlers.r18dev.names import FilmBrandLookup, load_brand_rows
+from ..crawlers.r18dev.names import FilmBrandLookup, generic_names, load_brand_rows, load_dvd_ids
 from ..db.facet_names import (
     R18_TABLES,
     ByFilmPlan,
     ByFilmStats,
+    DisplayFallback,
     FilmChange,
     NamePlan,
     NameSource,
+    RawFilm,
     RuleDiff,
     UnmappedReason,
     classify_library_names,
+    contested_pairs,
     diff_rules,
+    find_twin_groups,
     plan_by_film,
     plan_names,
 )
@@ -58,6 +62,9 @@ from .models import (
     FacetNamesByFilmConflict,
     FacetNamesByFilmRule,
     FacetNamesChange,
+    FacetNamesDisplayFallback,
+    FacetNamesExtraRule,
+    FacetNamesFallbackEvidence,
     FacetNamesFilmChange,
     FacetNamesKindOutcome,
     FacetNamesManualBrand,
@@ -66,6 +73,7 @@ from .models import (
     FacetNamesRemovedTarget,
     FacetNamesSyncPayload,
     FacetNamesSyncResult,
+    FacetNamesTwin,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
@@ -125,28 +133,51 @@ async def _plan_kind(
     repo: Repository, db: R18Database, kind: FacetKind, order: list[NameSource], exclude: Collection[str] = ()
 ) -> NamePlan:
     rows = await load_brand_rows(db, kind)
+    # 孪生牌子: 比对键争用的牌子对里 dvd_id 重合够多的 (同一家的配信 / 通販两套编号) 并成一个; 只对有争用的牌子对查 (r18dev 只读).
+    pairs = contested_pairs(rows)
+    twins = (
+        find_twin_groups(pairs, await load_dvd_ids(db, kind, {ids for pair in pairs for ids in pair})) if pairs else []
+    )
     # 候选名 = 库里在用的名字 ∪ 实体表里的名字 (含没有影片的孤儿实体) ∪ 已有自动规则的来源名 (实体消失后规则也不会被删, 重跑结果不变).
     extra = {
         *await repo.in_use_scalar_names(kind),
         *await repo.scalar_entity_counts(kind),
         *await repo.list_auto_rules(kind),
     }
-    return plan_names(kind, rows, order, await repo.list_manual_rules(kind), extra_names=extra, exclude=exclude)
+    return plan_names(
+        kind, rows, order, await repo.list_manual_rules(kind), extra_names=extra, exclude=exclude, twins=twins
+    )
 
 
-def _evidence(kind: FacetKind, ids: tuple[int, ...], *, stamp: str | None, version: str) -> dict[str, object]:
-    return {
+def _evidence(
+    kind: FacetKind,
+    ids: tuple[int, ...],
+    *,
+    stamp: str | None,
+    version: str,
+    twin: bool = False,
+    fallback: DisplayFallback | None = None,
+) -> dict[str, object]:
+    evidence: dict[str, object] = {
         "source": "r18dev",
         "table": R18_TABLES[kind],
         "ids": list(ids),
         "imported_at": stamp,
         "code_version": version,
     }
+    if twin:
+        evidence["twins"] = list(ids)
+    if fallback is not None:
+        evidence["display_fallback"] = fallback.evidence()
+    return evidence
 
 
 def _desired(plan: NamePlan, *, stamp: str | None, version: str) -> dict[str, tuple[str, dict[str, object]]]:
     return {
-        name: (rule.target, _evidence(plan.kind, rule.ids, stamp=stamp, version=version))
+        name: (
+            rule.target,
+            _evidence(plan.kind, rule.ids, stamp=stamp, version=version, twin=rule.twin, fallback=rule.fallback),
+        )
         for name, rule in plan.rules.items()
     }
 
@@ -188,6 +219,8 @@ class KindAnalysis:
     by_film: ByFilmPlan
     existing: dict[str, tuple[str | None, dict[str, object] | None]]
     """库里已有的自动规则."""
+    entities: dict[str, tuple[int, int]] = field(default_factory=dict)
+    """分析时实体表里的名字 → (实体 id, 影片数)."""
 
     def rules(self) -> dict[str, str]:
         """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
@@ -224,8 +257,35 @@ async def analyze_kind(
     ]
     films_of = await repo.films_by_scalar_names(kind, names)
     films = {name: [(ref, await lookup.brand_id(kind, ref)) for ref in refs] for name, refs in sorted(films_of.items())}
-    by_film = plan_by_film(plan, reasons, films, exclude=exclude, existing=existing_auto, present=in_use)
-    return KindAnalysis(plan=plan, in_use=in_use, reasons=reasons, by_film=by_film, existing=auto)
+    entities = await repo.scalar_entity_counts(kind)
+    rule_names = [n for n, (_t, evidence) in existing_auto.items() if isinstance((evidence or {}).get("by_film"), dict)]
+    generic = await generic_names(db, kind, [*names, *rule_names])
+
+    def run(raw_films: dict[str, list[RawFilm]] | None = None) -> ByFilmPlan:
+        return plan_by_film(
+            plan,
+            reasons,
+            films,
+            exclude=exclude,
+            existing=existing_auto,
+            present=in_use,
+            entity_names=entities,
+            generic=generic,
+            raw_films=raw_films,
+        )
+
+    by_film = run()
+    # 写好的名字级规则再按原始快照 (含旧 NFO) 逐片核对: 规则写进去之后新来的片库里的列已被改成目标, 只有 raw 里还留着原来的写法.
+    sources = sorted(name for name, rule in by_film.rules.items() if rule.counts)
+    if sources:
+        found = await repo.films_with_raw_names(kind, sources)
+        raw_films = {
+            name: [RawFilm(ref, current, await lookup.brand_id(kind, ref)) for ref, current in items]
+            for name, items in found.items()
+        }
+        if raw_films:
+            by_film = run(raw_films)
+    return KindAnalysis(plan=plan, in_use=in_use, reasons=reasons, by_film=by_film, existing=auto, entities=entities)
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,7 +378,14 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             wanted = _desired(analysis.plan, stamp=stamp, version=version)
             # 按片写的名字级规则: 依据多一项 by_film.
             for name, by_film_rule in analysis.by_film.all_rules().items():
-                evidence = _evidence(kind, by_film_rule.ids, stamp=stamp, version=version)
+                evidence = _evidence(
+                    kind,
+                    by_film_rule.ids,
+                    stamp=stamp,
+                    version=version,
+                    twin=by_film_rule.twin,
+                    fallback=by_film_rule.fallback,
+                )
                 if by_film_rule.counts:
                     evidence["by_film"] = by_film_rule.by_film()
                 if by_film_rule.contested_with:
@@ -446,6 +513,8 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 outcome.rules_added = outcome.rules_changed = outcome.rules_removed = 0
                 outcome.by_film_rules = 0
                 outcome.by_film_rule_items = []
+                outcome.extra_rules = 0
+                outcome.extra_rule_items = []
             outcome.removed_targets_in_use = _removed_targets(diffs[kind], analyses[kind].existing, entities[kind])[
                 :FACET_NAMES_SAMPLE_LIMIT
             ]
@@ -474,9 +543,43 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 resolved=rule.counts.get("resolved", 0),
                 not_in_r18=rule.counts.get("not_in_r18", 0),
                 no_brand=rule.counts.get("no_brand", 0),
+                contested_with=list(rule.contested_with),
+                twins=list(rule.ids) if rule.twin else [],
+                display_fallback=(
+                    FacetNamesFallbackEvidence(
+                        wanted=rule.fallback.wanted,
+                        used=rule.fallback.used,
+                        contested_with=list(rule.fallback.contested_with),
+                    )
+                    if rule.fallback is not None
+                    else None
+                ),
             )
             for name, rule in sorted(by_film.rules.items())
             if name in written and rule.counts
+        ]
+        extra_items = [
+            FacetNamesExtraRule(name=name, target=rule.target, contested_with=list(rule.contested_with))
+            for name, rule in sorted(by_film.extra_rules.items())
+            if name in written
+        ]
+        library_keys = {match_key(n) for n in (*analysis.in_use, *analysis.entities)}
+        twin_items = [
+            FacetNamesTwin(names=list(brand.names()), ids=list(brand.ids), display=plan.display_of(index))
+            for index, brand in plan.twin_brands()
+            if any(match_key(n) in library_keys for n in brand.names())
+        ]
+        fallback_items = [
+            FacetNamesDisplayFallback(
+                names=list(brand.names()),
+                display=plan.display_of(index) or "",
+                wanted=fallback.wanted,
+                used=fallback.used,
+                wanted_name=brand.name_en if fallback.wanted == "en" else brand.name_ja,
+                contested_with=list(fallback.contested_with),
+            )
+            for index, brand, fallback in plan.fallback_brands()
+            if any(match_key(n) in library_keys for n in brand.names())
         ]
         manual_brands = [
             FacetNamesManualBrand(names=list(b.names), display=b.display, conflict=b.conflict)
@@ -484,7 +587,12 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         ]
         conflicts = [
             FacetNamesByFilmConflict(
-                name=c.name, target=c.target, others=list(c.others), films=c.films, contested=c.contested
+                name=c.name,
+                target=c.target,
+                others=list(c.others),
+                films=c.films,
+                contested=c.contested,
+                samples=list(c.samples),
             )
             for c in by_film.conflicts
         ]
@@ -505,8 +613,16 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             unmapped_no_brand_in_r18=sum(1 for r in reasons.values() if r is UnmappedReason.NO_BRAND_IN_R18),
             unmapped_contested_in_library=sum(1 for r in reasons.values() if r is UnmappedReason.CONTESTED_IN_LIBRARY),
             unmapped_split=sum(1 for r in reasons.values() if r is UnmappedReason.SPLIT),
+            unmapped_by_film_conflict=sum(1 for r in reasons.values() if r is UnmappedReason.BY_FILM_CONFLICT),
+            unmapped_owner_mismatch=sum(1 for r in reasons.values() if r is UnmappedReason.OWNER_MISMATCH),
             by_film_rules=len(rule_items),
             by_film_rule_items=rule_items[:FACET_NAMES_SAMPLE_LIMIT],
+            extra_rules=len(extra_items),
+            extra_rule_items=extra_items[:FACET_NAMES_SAMPLE_LIMIT],
+            twin_brands=twin_items[:FACET_NAMES_SAMPLE_LIMIT],
+            twin_brands_total=len(twin_items),
+            display_fallbacks=fallback_items[:FACET_NAMES_SAMPLE_LIMIT],
+            display_fallbacks_total=len(fallback_items),
             film_changes=len(film_changes),
             film_change_items=[
                 FacetNamesFilmChange(number=f.number, old=f.old, new=f.new)

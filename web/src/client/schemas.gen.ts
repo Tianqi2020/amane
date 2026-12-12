@@ -5435,6 +5435,13 @@ export const FacetNamesByFilmConflictSchema = {
             type: 'boolean',
             title: 'Contested',
             default: false
+        },
+        samples: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Samples'
         }
     },
     type: 'object',
@@ -5473,6 +5480,30 @@ export const FacetNamesByFilmRuleSchema = {
         no_brand: {
             type: 'integer',
             title: 'No Brand'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        },
+        twins: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Twins'
+        },
+        display_fallback: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FacetNamesFallbackEvidence'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -5485,7 +5516,7 @@ export const FacetNamesByFilmRuleSchema = {
         'no_brand'
     ],
     title: 'FacetNamesByFilmRule',
-    description: '这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子.'
+    description: '这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半).'
 } as const;
 
 export const FacetNamesChangeSchema = {
@@ -5563,6 +5594,57 @@ export const FacetNamesConfigSchema = {
     description: '片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.\n\n口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;\n认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.'
 } as const;
 
+export const FacetNamesDisplayFallbackSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        display: {
+            type: 'string',
+            title: 'Display'
+        },
+        wanted: {
+            type: 'string',
+            title: 'Wanted'
+        },
+        used: {
+            type: 'string',
+            title: 'Used'
+        },
+        wanted_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Wanted Name'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        }
+    },
+    type: 'object',
+    required: [
+        'names',
+        'display',
+        'wanted',
+        'used'
+    ],
+    title: 'FacetNamesDisplayFallback',
+    description: '显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法.'
+} as const;
+
 export const FacetNamesExcludeSchema = {
     properties: {
         studio: {
@@ -5586,6 +5668,60 @@ export const FacetNamesExcludeSchema = {
     type: 'object',
     title: 'FacetNamesExclude',
     description: '按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回).'
+} as const;
+
+export const FacetNamesExtraRuleSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target'
+    ],
+    title: 'FacetNamesExtraRule',
+    description: '启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写).'
+} as const;
+
+export const FacetNamesFallbackEvidenceSchema = {
+    properties: {
+        wanted: {
+            type: 'string',
+            title: 'Wanted'
+        },
+        used: {
+            type: 'string',
+            title: 'Used'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        }
+    },
+    type: 'object',
+    required: [
+        'wanted',
+        'used'
+    ],
+    title: 'FacetNamesFallbackEvidence',
+    description: '显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法.'
 } as const;
 
 export const FacetNamesFilmChangeSchema = {
@@ -5695,6 +5831,16 @@ export const FacetNamesKindOutcomeSchema = {
             title: 'Unmapped Split',
             default: 0
         },
+        unmapped_by_film_conflict: {
+            type: 'integer',
+            title: 'Unmapped By Film Conflict',
+            default: 0
+        },
+        unmapped_owner_mismatch: {
+            type: 'integer',
+            title: 'Unmapped Owner Mismatch',
+            default: 0
+        },
         by_film_rules: {
             type: 'integer',
             title: 'By Film Rules',
@@ -5706,6 +5852,42 @@ export const FacetNamesKindOutcomeSchema = {
             },
             type: 'array',
             title: 'By Film Rule Items'
+        },
+        extra_rules: {
+            type: 'integer',
+            title: 'Extra Rules',
+            default: 0
+        },
+        extra_rule_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesExtraRule'
+            },
+            type: 'array',
+            title: 'Extra Rule Items'
+        },
+        twin_brands: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesTwin'
+            },
+            type: 'array',
+            title: 'Twin Brands'
+        },
+        twin_brands_total: {
+            type: 'integer',
+            title: 'Twin Brands Total',
+            default: 0
+        },
+        display_fallbacks: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesDisplayFallback'
+            },
+            type: 'array',
+            title: 'Display Fallbacks'
+        },
+        display_fallbacks_total: {
+            type: 'integer',
+            title: 'Display Fallbacks Total',
+            default: 0
         },
         film_changes: {
             type: 'integer',
@@ -5958,6 +6140,43 @@ export const FacetNamesSyncSubmissionSchema = {
         'type'
     ],
     title: 'FacetNamesSyncSubmission'
+} as const;
+
+export const FacetNamesTwinSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ids'
+        },
+        display: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Display'
+        }
+    },
+    type: 'object',
+    required: [
+        'names',
+        'ids'
+    ],
+    title: 'FacetNamesTwin',
+    description: '两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子.'
 } as const;
 
 export const FacetRenameRequestSchema = {
@@ -26128,10 +26347,12 @@ export const UnmappedFacetNameSchema = {
                 'not_in_r18',
                 'no_brand_in_r18',
                 'contested_in_library',
-                'split'
+                'split',
+                'by_film_conflict',
+                'owner_mismatch'
             ],
             title: 'Reason',
-            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; contested_in_library: 片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有, 不猜; split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片'
+            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改'
         },
         by_film: {
             anyOf: [

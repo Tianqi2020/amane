@@ -40,12 +40,31 @@ def test_missing_english_falls_back_to_japanese() -> None:
     assert _targets([R18Row(1, "ソド", None)])[1] == {}
 
 
-def test_two_brands_sharing_a_name_are_not_touched() -> None:
+def test_two_brands_sharing_an_english_name_fall_back_to_their_own_japanese_names() -> None:
     rows = [R18Row(1, "A", "Same"), R18Row(2, "B", "Same"), R18Row(3, "C", "C-en"), R18Row(4, "C", "C-other")]
     plan, targets = _targets(rows)
-    assert targets == {}
-    assert plan.skipped_brands == 2  # 显示名 Same 对应两个牌子; C 的两行显示名各自唯一但 C 是争用名
+    assert targets == {}  # 被争用的名字 (Same / C) 不当来源; 退位后的显示名本身不需要规则
+    assert plan.skipped_brands == 0
+    assert [plan.display_of(i) for i in range(4)] == ["A", "B", "C-en", "C-other"]
+    assert [(f.wanted, f.used, f.contested_with) for _i, _b, f in plan.fallback_brands()] == [
+        ("en", "ja", (2,)),
+        ("en", "ja", (1,)),
+    ]
     assert plan.contested["Same"] is UnmappedReason.MULTIPLE and plan.contested["C"] is UnmappedReason.MULTIPLE
+
+
+def test_brands_whose_every_name_is_contested_are_skipped() -> None:
+    rows = [R18Row(1, "Same", "Other"), R18Row(2, "Other", "Same")]
+    plan, targets = _targets(rows)
+    assert targets == {} and plan.skipped_brands == 2
+    assert plan.contested_of(0) == ("Other", frozenset({1}))
+
+
+def test_manual_display_is_never_replaced_by_a_fallback() -> None:
+    manual = {"Same": RuleEntry(FacetRuleAction.ALIAS, "手动名")}
+    plan, _targets_unused = _targets([R18Row(1, "A", "Same"), R18Row(2, "B", "Same")], manual=manual)
+    assert plan.fallback_of(0) is None and plan.fallback_of(1) is None
+    assert plan.display_of(0) == "手动名"
 
 
 def test_publisher_with_shared_english_name_still_maps_other_names() -> None:
@@ -171,3 +190,46 @@ def test_manual_brands_conflict_flag_matches_what_is_skipped() -> None:
     manual = {"A": RuleEntry(FacetRuleAction.ALIAS, "B"), "B": RuleEntry(FacetRuleAction.ALIAS, "C")}
     plan = plan_names(FacetKind.STUDIO, rows, STUDIO, manual)
     assert plan.rules == {} and [(b.display, b.conflict) for b in plan.manual_brands] == [("B", True)]
+
+
+# --- 孪生牌子 ---
+
+from amane.db.facet_names import Brand, contested_pairs, find_twin_groups, twin_overlap  # noqa: E402
+
+
+def test_contested_pairs_lists_brands_sharing_a_name_key() -> None:
+    rows = [R18Row(1, "ロイヤル", "Royal"), R18Row(2, "ROYAL", None), R18Row(3, "別", "Other")]
+    assert contested_pairs(rows) == [((1,), (2,))]
+
+
+def test_twin_needs_at_least_half_of_the_smaller_side_and_one() -> None:
+    assert twin_overlap({"A", "B", "C", "D"}, {"A", "B", "X", "Y", "Z"})  # 2 >= 4/2
+    assert twin_overlap({"A", "B", "C", "D"}, {"A", "X"})  # 较小一方是 2, 重合 1 -> 1 * 2 >= 2
+    assert not twin_overlap({"A", "B", "C", "D"}, {"A", "X", "Y", "Z", "W", "V"})  # 1 * 2 < 4
+    assert not twin_overlap({"A", "B", "C"}, {"X", "Y"})
+    assert not twin_overlap(set(), {"A"})
+
+
+def test_twin_groups_pick_the_bigger_side_as_primary_and_chain_pairs() -> None:
+    dvd = {(1,): {"A1", "A2"}, (2,): {"A1", "A2", "A3", "A4"}, (3,): {"A3", "A4", "B1"}, (4,): {"Z"}}
+    groups = find_twin_groups([((1,), (2,)), ((2,), (3,)), ((3,), (4,))], dvd)
+    assert groups == [[(2,), (3,), (1,)]]  # 4 号没有重合, 不并
+
+
+def test_twins_are_merged_into_one_brand_with_all_names_and_ids() -> None:
+    rows = [R18Row(12, "ロイヤル", "Royal"), R18Row(13, "ROYAL", None), R18Row(14, "別", "Other")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, twins=[[(13,), (12,)]])
+    assert plan.brands == 2
+    twin: Brand = plan.brand_of(0)
+    assert twin.ids == (12, 13) and twin.twin and set(twin.names()) == {"ロイヤル", "Royal", "ROYAL"}
+    assert plan.display_of(0) == "ROYAL"  # 片数多的 13 号: 英文名没有 -> 日文名
+    assert plan.contested == {}  # 争用只发生在两个孪生之间, 并起来就没有争用了
+    assert plan.rules["ロイヤル"].target == "ROYAL" and plan.rules["ロイヤル"].twin
+    assert plan.rules["Royal"].target == "ROYAL"
+    assert plan.brand_index(12) == plan.brand_index(13) == 0
+
+
+def test_twin_display_falls_to_the_other_member_when_the_primary_has_no_name_of_that_kind() -> None:
+    rows = [R18Row(1, None, "Primary En"), R18Row(2, "副", "Twin En")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, twins=[[(1,), (2,)]])
+    assert plan.display_of(0) == "Primary En"

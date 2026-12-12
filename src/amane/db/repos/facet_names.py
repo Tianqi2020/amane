@@ -1,11 +1,11 @@
 """片商 / 厂牌显示名同步用的读写: 自动规则 (origin=r18dev) 的整批重算与库内名字的读取. 只改数据库."""
 
-import re
 from collections.abc import Collection, Mapping
 from typing import Any
 
+from sqlalchemy import bindparam, func, text
 from sqlalchemy import delete as sqla_delete
-from sqlalchemy import func
+from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...utils.name_key import match_key
@@ -13,11 +13,20 @@ from ..facet_names import FilmRef, RuleDiff, diff_rules
 from ..facet_rules import RuleEntry
 from ..models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin, Metadata
 from ..repo_types import _utcnow
+from ..siblings import year_of
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .facet_dedup_reviews import _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
 from .orphans import scan_orphans
 
 NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
+
+
+def _film_ref(metadata_id: object, number: object, release: object, variant: object) -> FilmRef:
+    """影片引用; 年份与刮削取法一致 (variant 是四位年份时取它, 否则取发行日里的年份)."""
+    text_variant = str(variant or "")
+    year = int(text_variant) if text_variant.isdigit() and len(text_variant) == 4 else year_of(str(release or ""))
+    return FilmRef(metadata_id=int(metadata_id), number=str(number), year=year)  # type: ignore[call-overload]
 
 
 def _check_kind(kind: FacetKind) -> None:
@@ -74,25 +83,58 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         return {str(name): int(n) for name, n in rows if name}
 
     async def films_by_scalar_names(self, kind: FacetKind, names: Collection[str]) -> dict[str, list[FilmRef]]:
-        """带这些片商 / 发行商名字的影片: 名字 → 影片 (id、番号、发行年份), 按影片 id 排. 年份取 ``release`` 的前四位, 取不到为 ``None``."""
+        """带这些片商 / 发行商名字的影片: 名字 → 影片 (id、番号、发行年份), 按影片 id 排. 年份与刮削取法一致: variant 是四位年份时取它, 否则取 ``release`` 里的年份, 取不到为 ``None``."""
         _check_kind(kind)
         spec = SCALAR_FACETS[kind]
         out: dict[str, list[FilmRef]] = {}
         async with self._session() as session:
             for chunk in chunks(sorted(set(names))):
                 rows = (
-                    await session.exec(
-                        select(col(Metadata.id), col(Metadata.number), col(Metadata.release), spec.meta_col)
+                    await session.execute(
+                        sa_select(
+                            col(Metadata.id),
+                            col(Metadata.number),
+                            col(Metadata.release),
+                            col(Metadata.variant),
+                            spec.meta_col,
+                        )
                         .where(spec.meta_col.in_(chunk))
                         .order_by(col(Metadata.id))
                     )
                 ).all()
-                for metadata_id, number, release, name in rows:
+                for metadata_id, number, release, variant, name in rows:
                     if metadata_id is None:
                         continue
-                    year = re.match(r"\d{4}", release or "")
-                    out.setdefault(str(name), []).append(
-                        FilmRef(metadata_id=int(metadata_id), number=str(number), year=int(year[0]) if year else None)
+                    out.setdefault(str(name), []).append(_film_ref(metadata_id, number, release, variant))
+        return out
+
+    async def films_with_raw_names(
+        self, kind: FacetKind, names: Collection[str]
+    ) -> dict[str, list[tuple[FilmRef, str]]]:
+        """原始快照 (``Metadata.raw`` 各站点, 含旧 NFO) 里这一字段出现过这些名字的影片: 名字 → [(影片, 它现在的值)], 按影片 id 排.
+
+        规则会把新写入的值直接改成目标, 库里的列已看不出原来的写法, 只有 raw 里还留着; 过期 / 身份没放行的快照不算 (与查重取来源同一套判定).
+        """
+        _check_kind(kind)
+        field = str(kind)
+        out: dict[str, list[tuple[FilmRef, str]]] = {}
+        seen: set[tuple[str, int]] = set()
+        async with self._session() as session:
+            connection = await session.connection()
+            for chunk in chunks(sorted(set(names))):
+                query = text(
+                    f"SELECT DISTINCT m.id, m.number, m.release, m.variant, m.{field}, "
+                    f"json_extract(je.value, '$.{field}') FROM metadata m, json_each(m.raw) je "
+                    f"WHERE je.type = 'object' AND {_snapshot_match_sql(field)} ORDER BY m.id"
+                ).bindparams(bindparam("names", expanding=True))
+                for metadata_id, number, release, variant, current, matched in (
+                    await connection.execute(query, {"names": chunk})
+                ).all():
+                    if metadata_id is None or not current or (str(matched), int(metadata_id)) in seen:
+                        continue
+                    seen.add((str(matched), int(metadata_id)))
+                    out.setdefault(str(matched), []).append(
+                        (_film_ref(metadata_id, number, release, variant), str(current))
                     )
         return out
 
@@ -106,7 +148,11 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             meta = await session.get(Metadata, metadata_id)
-            if meta is None or getattr(meta, str(kind)) != old:
+            if meta is None:
+                return False
+            if getattr(meta, str(kind)) == new:
+                return True  # 已经是新名 (备份期间被别处改成了一样的): 算完成, 不再写
+            if getattr(meta, str(kind)) != old:
                 return False
             setattr(meta, str(kind), new)
             meta.updated_at = _utcnow()

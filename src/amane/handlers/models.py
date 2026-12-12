@@ -926,8 +926,19 @@ class FacetNamesRemovedTarget(BaseModel):
     films: int
 
 
+class FacetNamesFallbackEvidence(BaseModel):
+    """显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法."""
+
+    wanted: str
+    """原来要的来源 (``en`` / ``ja``)."""
+    used: str
+    """实际用的来源."""
+    contested_with: list[int] = Field(default_factory=list)
+    """占着那个名字的别的牌子的 r18dev id."""
+
+
 class FacetNamesByFilmRule(BaseModel):
-    """这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子."""
+    """这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半)."""
 
     name: str
     target: str
@@ -937,6 +948,41 @@ class FacetNamesByFilmRule(BaseModel):
     """其中在 r18dev 里认到牌子的片数."""
     not_in_r18: int
     no_brand: int
+    contested_with: list[int] = Field(default_factory=list)
+    """牌子的所有显示名来源都被别的 r18dev 牌子占着、因这些牌子在库里都不存在才启用时, 它们的 r18dev id."""
+    twins: list[int] = Field(default_factory=list)
+    """牌子是两个孪生牌子并成的 (同一家的配信 / 通販两套编号): 并起来的全部 r18dev id."""
+    display_fallback: FacetNamesFallbackEvidence | None = None
+
+
+class FacetNamesExtraRule(BaseModel):
+    """启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写)."""
+
+    name: str
+    target: str
+    contested_with: list[int] = Field(default_factory=list)
+
+
+class FacetNamesTwin(BaseModel):
+    """两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子."""
+
+    names: list[str]
+    ids: list[int]
+    display: str | None = None
+    """并成之后的显示名 (没有显示名的牌子为空)."""
+
+
+class FacetNamesDisplayFallback(BaseModel):
+    """显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法."""
+
+    names: list[str]
+    display: str
+    wanted: str
+    """原来要的来源 (``en`` / ``ja``)."""
+    used: str
+    wanted_name: str | None = None
+    """原来要的那个名字."""
+    contested_with: list[int] = Field(default_factory=list)
 
 
 class FacetNamesFilmChange(BaseModel):
@@ -957,7 +1003,9 @@ class FacetNamesByFilmConflict(BaseModel):
     """那些片指向的别的牌子 (显示名)."""
     films: int
     contested: bool = False
-    """那些牌子正是规则的牌子的争用对象 (r18dev 里同一个显示名的另一个牌子出现在库里了)."""
+    """那些牌子正是规则的牌子的争用对象 (争用牌子的片落进了启用牌子的显示名)."""
+    samples: list[str] = Field(default_factory=list)
+    """样例番号 (指向别的牌子的片)."""
 
 
 class FacetNamesManualBrand(BaseModel):
@@ -998,10 +1046,23 @@ class FacetNamesKindOutcome(BaseModel):
     unmapped_contested_in_library: int = 0
     """其中片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有 (不猜)."""
     unmapped_split: int = 0
-    """其中片指向多个牌子, 认到牌子的片已按片改了, 仍剩认不到的片."""
+    """其中片指向多个牌子 (或认到的片太少不写名字级规则), 认到牌子的片已按片改了, 仍剩认不到的片."""
+    unmapped_by_film_conflict: int = 0
+    """其中已有按片规则的来源名又出现、却有片指向别的牌子 (规则保留、片不动)."""
+    unmapped_owner_mismatch: int = 0
+    """其中名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者, 不猜)."""
     by_film_rules: int = 0
     """这次按片新写 (或改) 的名字级规则数 (名字下的片全指向同一个牌子; 已有的原样保留不计)."""
     by_film_rule_items: list[FacetNamesByFilmRule] = Field(default_factory=list)
+    extra_rules: int = 0
+    """启用争用牌子后补写 (或改) 的规则数 (没有按片依据)."""
+    extra_rule_items: list[FacetNamesExtraRule] = Field(default_factory=list)
+    twin_brands: list[FacetNamesTwin] = Field(default_factory=list)
+    """库里用到的名字所在的孪生牌子 (只列前若干个)."""
+    twin_brands_total: int = 0
+    display_fallbacks: list[FacetNamesDisplayFallback] = Field(default_factory=list)
+    """库里用到的名字所在、显示名退位的牌子 (只列前若干个)."""
+    display_fallbacks_total: int = 0
     film_changes: int = 0
     """片级改动数: 名字下的片指向两个及以上牌子, 每部认到牌子的片改成自己牌子的显示名 (也计入 ``films_changed``)."""
     film_change_items: list[FacetNamesFilmChange] = Field(default_factory=list)

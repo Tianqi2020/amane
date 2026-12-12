@@ -639,7 +639,7 @@
       "sync": "Sync",
       "unmapped": "Unmapped"
     },
-    "syncIntro": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, and a Chinese name added by hand wins. Names that do not match are then resolved film by film (the film's brand in r18dev, by number): if all films point to one brand a rule is written and the name is unified; if they point to several brands each film is renamed on its own; films r18dev cannot place keep their name. Database only: no NFO writes, no organizing. Preview first, then run; the database is backed up before a run.",
+    "syncIntro": "One brand (by r18dev maker_id / label_id, not by spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, a manually added Chinese name wins. When the wanted spelling is taken by another brand the next free spelling is used; two brands that are one company's digital / retail id sets (enough dvd_id overlap) are merged into one. Names that do not match are looked up film by film by number in r18dev: a name-level rule is written only when at least 2 films (and at least half) resolve to the same brand; otherwise each film takes its own brand's name, and films that cannot be resolved keep their name. Only the database is changed; no NFO is written and nothing is organized. Preview first; the database is backed up before a run.",
     "preview": "Preview",
     "run": "Run",
     "runTitle": "Sync studio / label names",
@@ -660,9 +660,11 @@
       "multiple": "Matches several brands",
       "manual_conflict": "Manual display name clashes with another brand; needs a decision",
       "not_in_r18": "None of these films is in r18dev",
-      "no_brand_in_r18": "r18dev has the films but no brand id",
-      "contested_in_library": "The brand's display name is shared with another r18dev brand that is also in the library; cannot tell them apart",
-      "split": "Films point to several brands; the resolved ones are changed per film, some are left"
+      "no_brand_in_r18": "r18dev has the films but no brand id (or the same number maps to several brands and the year does not tell them apart)",
+      "contested_in_library": "Every spelling of the brand's display name is shared with another r18dev brand that is also in the library; cannot tell them apart",
+      "split": "The resolved films are changed per film (they point to several brands, or too few resolved to write a name-level rule); some are left",
+      "by_film_conflict": "An existing per-film rule met films that point to another brand; the rule is kept, those films were left alone, please look",
+      "owner_mismatch": "The films point to a brand that does not own this name in r18dev; not guessed"
     },
     "byFilm": "By film: {{films}} total, {{resolved}} resolved to a brand, {{notInR18}} not in r18dev, {{noBrand}} without a brand id",
     "byFilmBrand": "{{name}} {{films}}{{skipped}}",
