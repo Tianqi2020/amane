@@ -58,7 +58,9 @@ class SeriesFolderResolveRequest(BaseModel):
 class SeriesFolderResolveResponse(BaseModel):
     review: SeriesFolderReviewItem
     organize_task_ids: list[int]
-    """放行后为该文件入队的整理任务."""
+    """放行后为该文件入队的整理任务; 所在库没开自动整理时为空, 见 ``organize_manual``."""
+    organize_manual: bool = False
+    """所在库没开自动整理: 没有排整理, 要整理请用户自己发起 (Q130, 整理只由用户发起)."""
 
 
 class SeriesFolderMismatchResponse(BaseModel):
