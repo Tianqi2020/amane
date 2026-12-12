@@ -153,6 +153,9 @@ export function DuplicateReviews() {
           color: "blue",
         });
       }
+      if (res.organize_manual) {
+        notifications.show({ message: t("organizeManual"), color: "yellow" });
+      }
     },
     onError: (err) =>
       notifications.show({
