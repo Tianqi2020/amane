@@ -1,6 +1,6 @@
 """商品编号的通用规则: 从来源网址和图片网址里提取 DMM 一系的 cid, 拆成「厂牌前缀数字 + 字母 + 数字 + 后缀」.
 
-``1moon003`` -> ``1:moon:3:``, ``moon00003`` -> ``0:moon:3:``, ``1sgki00010c`` -> ``1:sgki:10:c``.
+``1moon003`` -> ``1:moon3:``, ``moon00003`` -> ``0:moon3:``, ``1sgki00010c`` -> ``1:sgki10:c``; 前缀自带数字时配信 ``t2800595`` 与通販 ``t28595`` 同为 ``0:t28595:``.
 数字按整数比 (补零不同算同一个); 厂牌前缀数字或后缀不同算不同商品; 别的站各自的编号体系只在同站内比较, 所以只对 DMM 一系的网址取编号.
 """
 
@@ -24,7 +24,8 @@ def _normalize(cid: str) -> str | None:
     if len(number) > 5:
         # 配信 cid 的编号是 5 位补零: 多出来的数字属于前缀 (t2800595 与 t28 + 00595 是同一件).
         letters, number = letters + number[:-5], number[-5:]
-    return f"{int(prefix or 0)}:{letters}:{int(number)}:{suffix}"
+    # 通販 cid 把前缀里的数字写进编号 (t28595), 配信写成 t28 + 00595: 都折成字母段拼去零后的编号.
+    return f"{int(prefix or 0)}:{letters}{number.lstrip('0') or '0'}:{suffix}"
 
 
 def product_key_of_url(url: str) -> str | None:

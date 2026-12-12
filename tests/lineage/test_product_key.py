@@ -8,14 +8,22 @@ from amane.lineage.product import product_key_of_url
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("https://video.dmm.co.jp/av/content/?id=t2800595", "0:t28:595:"),
-        ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=t2800595/", "0:t28:595:"),
+        ("https://video.dmm.co.jp/av/content/?id=t2800595", "0:t28595:"),
+        ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=t2800595/", "0:t28595:"),
         ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=s2m00012/", None),
-        ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=ssis00497/", "0:ssis:497:"),
-        ("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1moon003/", "1:moon:3:"),
-        ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=1sgki00010c/", "1:sgki:10:c"),
+        ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=ssis00497/", "0:ssis497:"),
+        ("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1moon003/", "1:moon3:"),
+        ("https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=1sgki00010c/", "1:sgki10:c"),
+        # 通販 cid 把前缀里的数字写进编号: 与配信是同一个商品键
+        ("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=t28595/", "0:t28595:"),
         ("https://example.com/?id=t2800595", None),
     ],
 )
 def test_product_key_of_url(url: str, expected: str | None) -> None:
     assert product_key_of_url(url) == expected
+
+
+def test_digital_and_retail_cid_share_one_key() -> None:
+    digital = product_key_of_url("https://video.dmm.co.jp/av/content/?id=t2800595")
+    retail = product_key_of_url("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=t28595/")
+    assert digital is not None and digital == retail
