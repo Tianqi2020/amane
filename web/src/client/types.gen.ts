@@ -3216,12 +3216,16 @@ export type FacetNamesByFilmConflict = {
      * Contested
      */
     contested?: boolean;
+    /**
+     * Samples
+     */
+    samples?: Array<string>;
 };
 
 /**
  * FacetNamesByFilmRule
  *
- * 这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子.
+ * 这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半).
  */
 export type FacetNamesByFilmRule = {
     /**
@@ -3248,6 +3252,15 @@ export type FacetNamesByFilmRule = {
      * No Brand
      */
     no_brand: number;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+    /**
+     * Twins
+     */
+    twins?: Array<number>;
+    display_fallback?: FacetNamesFallbackEvidence | null;
 };
 
 /**
@@ -3314,6 +3327,38 @@ export type FacetNamesConfig = {
 };
 
 /**
+ * FacetNamesDisplayFallback
+ *
+ * 显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法.
+ */
+export type FacetNamesDisplayFallback = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Wanted
+     */
+    wanted: string;
+    /**
+     * Used
+     */
+    used: string;
+    /**
+     * Wanted Name
+     */
+    wanted_name?: string | null;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
  * FacetNamesExclude
  *
  * 按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回).
@@ -3331,6 +3376,46 @@ export type FacetNamesExclude = {
      * 厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样
      */
     publisher?: Array<string>;
+};
+
+/**
+ * FacetNamesExtraRule
+ *
+ * 启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写).
+ */
+export type FacetNamesExtraRule = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesFallbackEvidence
+ *
+ * 显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法.
+ */
+export type FacetNamesFallbackEvidence = {
+    /**
+     * Wanted
+     */
+    wanted: string;
+    /**
+     * Used
+     */
+    used: string;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
 };
 
 /**
@@ -3424,6 +3509,14 @@ export type FacetNamesKindOutcome = {
      */
     unmapped_split?: number;
     /**
+     * Unmapped By Film Conflict
+     */
+    unmapped_by_film_conflict?: number;
+    /**
+     * Unmapped Owner Mismatch
+     */
+    unmapped_owner_mismatch?: number;
+    /**
      * By Film Rules
      */
     by_film_rules?: number;
@@ -3431,6 +3524,30 @@ export type FacetNamesKindOutcome = {
      * By Film Rule Items
      */
     by_film_rule_items?: Array<FacetNamesByFilmRule>;
+    /**
+     * Extra Rules
+     */
+    extra_rules?: number;
+    /**
+     * Extra Rule Items
+     */
+    extra_rule_items?: Array<FacetNamesExtraRule>;
+    /**
+     * Twin Brands
+     */
+    twin_brands?: Array<FacetNamesTwin>;
+    /**
+     * Twin Brands Total
+     */
+    twin_brands_total?: number;
+    /**
+     * Display Fallbacks
+     */
+    display_fallbacks?: Array<FacetNamesDisplayFallback>;
+    /**
+     * Display Fallbacks Total
+     */
+    display_fallbacks_total?: number;
     /**
      * Film Changes
      */
@@ -3599,6 +3716,26 @@ export type FacetNamesSyncSubmission = {
      * Type
      */
     type: 'facet_names_sync';
+};
+
+/**
+ * FacetNamesTwin
+ *
+ * 两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子.
+ */
+export type FacetNamesTwin = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Ids
+     */
+    ids: Array<number>;
+    /**
+     * Display
+     */
+    display?: string | null;
 };
 
 /**
@@ -14514,9 +14651,9 @@ export type UnmappedFacetName = {
     /**
      * Reason
      *
-     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; contested_in_library: 片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有, 不猜; split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改
      */
-    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split';
+    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split' | 'by_film_conflict' | 'owner_mismatch';
     /**
      * 按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空
      */

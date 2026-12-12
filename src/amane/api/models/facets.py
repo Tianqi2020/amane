@@ -154,14 +154,25 @@ class UnmappedFacetName(BaseModel):
     name: str
     count: int = Field(description="影片数")
     reason: Literal[
-        "none", "multiple", "manual_conflict", "not_in_r18", "no_brand_in_r18", "contested_in_library", "split"
+        "none",
+        "multiple",
+        "manual_conflict",
+        "not_in_r18",
+        "no_brand_in_r18",
+        "contested_in_library",
+        "split",
+        "by_film_conflict",
+        "owner_mismatch",
     ] = Field(
         description=(
             "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
             "manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; "
-            "not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; "
-            "contested_in_library: 片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有, 不猜; "
-            "split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片"
+            "not_in_r18: 按片反查, 这些片 r18dev 都没有; "
+            "no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); "
+            "contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; "
+            "split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; "
+            "by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; "
+            "owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改"
         )
     )
     by_film: UnmappedByFilm | None = Field(
