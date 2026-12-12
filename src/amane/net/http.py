@@ -297,7 +297,7 @@ class RateLimiters:
                 if host:
                     if cfg.rate_limit is not None:
                         instance._limiters[host] = _make_limiter(cfg.rate_limit)
-                    if cfg.max_concurrency is not None:
+                    if cfg.max_concurrency:  # 0 = 明确不限, 与留空一样不设上限
                         instance.set_max_concurrency(host, cfg.max_concurrency)
 
         # Plugin descriptors can provide a source-level default without being
@@ -412,6 +412,10 @@ def _with_same_origin_referer(
     return {**(headers or {}), "Referer": f"https://{host}/"}
 
 
+type CookieSource = Mapping[str, str] | Callable[[], Mapping[str, str] | None] | None
+"""请求带的 cookie: 现成的映射, 或在占到并发名额、真正发出前才取值的函数 (取当时的会话值, 不用调用时就算好的旧值)."""
+
+
 class WebClient:
     """出站 HTTP 通道. 代理按 host 解析 (站点级覆盖全局), 指纹按 host 选用, 被拦后换下一个."""
 
@@ -475,7 +479,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         data: Any | None = None,
         json: Any | None = None,
         use_proxy: bool = True,
@@ -578,7 +582,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         data: Any | None = None,
         json: Any | None = None,
         use_proxy: bool = True,
@@ -594,7 +598,9 @@ class WebClient:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
         headers = _with_same_origin_referer(host, headers, self._same_origin_referer_hosts)
-        await self._limiters.get(host).acquire()
+        need_permit = (
+            True  # 限速许可在占到并发名额之后再取: 先取许可再排队, 排队期间许可作废, 名额一放开两个请求会同时发出
+        )
 
         key = host or url
         total_attempts = 1 + self._max_retries
@@ -617,11 +623,15 @@ class WebClient:
             should_retry = False
             try:
                 async with self._limiters.slot(host):
+                    if need_permit:
+                        await self._limiters.get(host).acquire()
+                        need_permit = False
+                    sent_cookies = cast("Mapping[str, str] | None", cookies() if callable(cookies) else cookies)
                     resp = await session.request(
                         method,
                         url,
                         headers=headers,
-                        cookies=cookies,
+                        cookies=dict(sent_cookies) if sent_cookies else None,
                         data=data,
                         json=json,
                         proxy=self._proxy_for(host) if use_proxy else None,
@@ -680,8 +690,8 @@ class WebClient:
                         rejected=impersonate,
                         impersonate=rotated,
                     )
-                    # 轮换重发是同一 host 的额外请求, 与首次请求一样先取限速许可: 严格平滑桶不允许突发.
-                    await self._limiters.get(host).acquire()
+                    # 轮换重发是同一 host 的额外请求, 与首次请求一样要限速许可 (严格平滑桶不允许突发); 下一轮占到名额后再取.
+                    need_permit = True
                     await self._close(resp)
                     continue
 
@@ -787,7 +797,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
         challenge_fails_fast: bool = False,
@@ -811,7 +821,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         use_proxy: bool = True,
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
@@ -830,7 +840,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
         fail_fast_statuses: frozenset[int] | None = None,
@@ -854,7 +864,7 @@ class WebClient:
         data: Any | None = None,
         json: Any | None = None,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
     ) -> str:
@@ -874,7 +884,7 @@ class WebClient:
         data: Any | None = None,
         json: Any | None = None,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         use_proxy: bool = True,
     ) -> Any:
         resp = await self.request(

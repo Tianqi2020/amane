@@ -34,6 +34,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
+from ..net.site_session import CIRCUIT_OPEN_DETAIL
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
@@ -323,6 +324,7 @@ async def aggregate(
             clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             stale_fallback_keys=sorted(state.stale_fallback),
+            frozen_sites=sorted(state.frozen_sites),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -400,6 +402,7 @@ async def aggregate(
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         stale_fallback_keys=sorted(state.stale_fallback),
+        frozen_sites=sorted(state.frozen_sites),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -528,6 +531,10 @@ class ExecutionState:
     """用户文件证据定不下时与它判为不同片的节点: 不排除 (快照与 raw 照留), 但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
     stale_fallback: set[SourceKey] = _f(default_factory=set)
+    circuit_skipped: set[SourceKey] = _f(default_factory=set)
+    """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
+    frozen_sites: set[str] = _f(default_factory=set)
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     clue_mismatch: set[SourceKey] = _f(default_factory=set)
     """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
@@ -1095,16 +1102,19 @@ async def _fetch_phase(
                 partial_result,
                 clue_mismatch=state.clue_mismatch,
                 stale_fallback=state.stale_fallback,
+                frozen=state.frozen_sites,
+                circuit=state.circuit_skipped,
             )
             for node in nodes
         )
     )
-    cache_only = _CACHE_ONLY_SITES.get()
     for node, data in results:
         cache_key = node.cache_key
         state.fetched[cache_key] = data
-        if data is None and node.site in cache_only:
-            continue  # 只补抓别的站: 这个站没发请求, 既没查过也没失败 (同「爬虫不在映射里」)
+        if data is None and node.site in state.frozen_sites:
+            if cache_key in state.circuit_skipped:
+                state.sites_queried.append(cache_key)  # 熔断跳过也列进任务摘要, 只是不算失败
+            continue  # 这个站这次没发请求 (只补抓别的站 / 登录熔断): 既没查过也没失败 (同「爬虫不在映射里」)
         state.sites_queried.append(cache_key)
         if data is None:
             state.failed.append(cache_key)
@@ -1741,6 +1751,8 @@ async def _fetch_one(
     failures: dict[SourceKey, FailureReason] | None = None,
     clue_mismatch: set[SourceKey] | None = None,
     stale_fallback: set[SourceKey] | None = None,
+    frozen: set[str] | None = None,
+    circuit: set[SourceKey] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
     """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
@@ -1760,6 +1772,25 @@ async def _fetch_one(
                 cached = db_cache[key_candidate]
                 break
 
+    def _reuse_frozen(snap: Mapping[str, Any] | None) -> tuple[FetchNode, MediaMetadata | None]:
+        """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
+        if frozen is not None:
+            frozen.add(site)
+        if not snap or retry_decision(snap) in ("skip", "refetch"):
+            return node, None  # 被判为另一部片 / 身份待审的快照不进聚合 (库里照旧保留)
+        try:
+            meta = MediaMetadata(**snap)
+        except TypeError:
+            return node, None
+        if _contradicts_hint(site, meta, query):
+            return node, None  # 对不上线索的快照不参与聚合, 也不改库里的标记
+        current().note_cache_hit(node.cache_key)
+        return node, _normalize_source_text(meta)
+
+    if site in _CACHE_ONLY_SITES.get():
+        return _reuse_frozen(cached)
+
+    raw_cached = cached
     # 带 _stale 的旧快照 (aggregate/stale.py::retry_decision): 同号分不清 / 线索对不上的不当缓存、重新请求且失败也不退回;
     # 失败类在冷却期内照常复用 (不请求), 冷却已过与非失败类 (站点回到路由里了) 先重新请求一次, 请求不到才退回旧快照 (记入 stale_fallback).
     retry_first = False
@@ -1800,10 +1831,12 @@ async def _fetch_one(
         return reused
 
     crawler = crawlers.get(site)
-    if crawler is None or site in _CACHE_ONLY_SITES.get():
+    if crawler is None:
         if retry_first and (reused := _use_cached(hit=False)) is not None:
             return reused
         return node, None
+
+    circuit_skipped: list[SourceKey] = []
 
     async def _fetch() -> MediaMetadata | None:
         try:
@@ -1811,6 +1844,10 @@ async def _fetch_one(
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
+            if exc.detail == CIRCUIT_OPEN_DETAIL:
+                circuit_skipped.append(node.cache_key)
+                if circuit is not None:
+                    circuit.add(node.cache_key)
             raise
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
         if found is not None and _contradicts_hint(site, found, query):
@@ -1821,6 +1858,9 @@ async def _fetch_one(
 
     fetched = await invoke_source(node.cache_key, _fetch)
     if fetched is None:
+        if circuit_skipped:
+            # 登录熔断跳过 = 没发请求: 不是失败, 库里的快照与标记原样保留 (任务里仍记一条 login_required / circuit_open 供查看).
+            return _reuse_frozen(raw_cached)
         if (
             retry_first
             and node.cache_key not in (clue_mismatch or ())
@@ -1880,7 +1920,8 @@ async def _guarded_rescue(
     unavailable = {
         name: "no_allowed_fields" for name in dict.fromkeys(ordered) if name in crawlers and not allowed[name]
     }
-    names = [name for name in dict.fromkeys(ordered) if name in crawlers and allowed[name]]
+    cache_only = _CACHE_ONLY_SITES.get()
+    names = [name for name in dict.fromkeys(ordered) if name in crawlers and allowed[name] and name not in cache_only]
     if not names:
         return
     try:
@@ -2014,6 +2055,8 @@ async def _collect_rescue(
                     failures=failures,
                     clue_mismatch=state.clue_mismatch,
                     stale_fallback=state.stale_fallback,
+                    frozen=state.frozen_sites,
+                    circuit=state.circuit_skipped,
                 )
             )
     timed_out: list[SourceKey] = []
@@ -2077,7 +2120,7 @@ async def _collect_rescue(
             state.fetched[key] = None
             # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
             missing = failures.get(key) is FailureReason.NOT_FOUND
-            if not missing:
+            if not missing and node.site not in state.frozen_sites:  # 熔断跳过没发请求, 也不算失败
                 state.failed.append(key)
             gate_reason = _gate_abort_reason(clocks[key], failures.get(key))
             if gate_reason == "queue_timeout":
