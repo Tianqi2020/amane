@@ -1,5 +1,6 @@
 from .manager import (
     DB_FILENAME,
+    DEFAULT_TITLE_NOISE_PATTERNS,
     SAFE_DIRS_ALLOW_ALL,
     ActorScrapingConfig,
     AgentConfig,
@@ -39,6 +40,7 @@ from .manager import (
 
 __all__ = [
     "DB_FILENAME",
+    "DEFAULT_TITLE_NOISE_PATTERNS",
     "SAFE_DIRS_ALLOW_ALL",
     "ActorScrapingConfig",
     "AgentConfig",

@@ -24,6 +24,7 @@ from ..aggregate import (
     field_source_key,
     fresh_sites,
     frozen_snapshots,
+    title_noise_patterns,
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
@@ -115,7 +116,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
-from ..utils.text import looks_repetitive, strip_promo_boilerplate
+from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
@@ -159,11 +160,19 @@ _KANA_RESIDUE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc]{4,}")
 """译文里残留的连续假名 (4 个起; 中点「・」不算, 名字按它拆开后多半不到 4 个): 去掉片内人名后还有, 说明有一段没译 (Q129)."""
 
 
+_KANA_READING = re.compile(r"(?<=[\u3400-\u9fff々])[（(][\u3041-\u309f\u30fc・ ]{2,16}[）)]")
+"""汉字名后括号里的纯平假名读音 (「堀田真央（ほったまお）」): 名字的注音, 不是漏译的句子."""
+
+
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
-    """译文去掉这部片的人名 (必需与别名) 后残留的连续假名段."""
+    """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段.
+
+    只由长音符「ー」组成的不算 (分隔线「ーーーー」, SONE-544).
+    """
     for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
         text = compiled_term(name).sub("", text)
-    return _KANA_RESIDUE.findall(text)
+    text = _KANA_READING.sub("", text)
+    return [run for run in _KANA_RESIDUE.findall(text) if run.strip("ー")]
 
 
 UNAVAILABLE_STREAK_LOG_EVERY = 50
@@ -557,6 +566,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()),
             frozen_snapshots(stored.raw if stored is not None else None),
             fresh_sites([str(name) for name in payload.fresh_sites]),
+            title_noise_patterns(start_hot.scraping.title_noise_patterns),
         ):
             result = await aggregate(
                 q,
@@ -1132,6 +1142,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             lambda field, text: acceptable_text(field, text, field_language, strict=True),
             fields=fields,
             nfo_fallback=order is not None,
+            clean_title=lambda title: strip_title_noise(title, hot.scraping.title_noise_patterns) or title,
         )
         for swap in swaps:
             if outcome is not None:
