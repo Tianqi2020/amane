@@ -137,6 +137,12 @@ def test_archive_row_conversion_recomputes_hash_inputs_and_skips_incomplete_rows
     assert item.task_id is None and "任务号 9" in (item.note or "")
     actor = item_from_archive_row({**row, "kind": "actor", "subject": "某演员"})
     assert actor is not None and (actor.subject_kind, actor.actor_id, actor.metadata_id) == ("actor", 4, None)
+    # 演员的对象键是 actor_id (字符串), 不是展示名: 改名、合并后取代链不断
+    assert actor.subject_key == "4" and "展示名" not in (actor.note or "")
+    nameonly = item_from_archive_row({**row, "kind": "actor", "subject": "某演员", "subject_id": None})
+    assert nameonly is not None and nameonly.subject_key == "某演员" and "展示名" in (nameonly.note or "")
+    assert nameonly.actor_id is None
+    assert item.subject_key == "AAA-001"  # 影片仍用番号
     assert item_from_archive_row({**row, "subject": None}) is None
     assert item_from_archive_row({**row, "archived_at": "bad"}) is None
     assert item_from_archive_row({**row, "kind": "other"}) is None

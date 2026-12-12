@@ -371,6 +371,27 @@ async def test_restore_failure_rows_carry_the_kind_of_the_resource(
     assert (await rows(sources, url))[-1]["kind"] == "video"
 
 
+@pytest.mark.asyncio
+async def test_restore_original_rows_inherit_the_kind_of_the_latest_get_row(
+    resource_store: ResourceStore, sources: SourcesStore
+) -> None:
+    """第 2 轮建议 5: 取回原图的记录沿用这个网址最近一条 GET 行的 kind (当初下载时记的是 poster), 失败与成功都一样."""
+    url = "https://s/legacy-poster.jpg"
+    assert await resource_store.acquire(url, _wc(_Client(_png())), kind="poster") is not None
+    assert (await rows(sources, url))[-1]["kind"] == "poster"
+    assert await resource_store.patch_meta(url, set_={"sr": {"scale": 2}})
+    record = await _resource(resource_store, url)
+    gone = _Client(_png())
+    gone.fail_status = [404]
+    assert (await resource_store.restore_original(record, _wc(gone))) is not None
+    assert (await rows(sources, url))[-1]["outcome"] == "http_error" and (await rows(sources, url))[-1][
+        "kind"
+    ] == "poster"
+    assert await resource_store.restore_original(record, _wc(_Client(_png("blue")))) is None
+    last = (await rows(sources, url))[-1]
+    assert last["outcome"] == "restored" and last["kind"] == "poster"
+
+
 # ---------------------------------------------------------------- 站键与对象 / 旁路 / derived
 
 

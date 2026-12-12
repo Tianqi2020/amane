@@ -1,11 +1,13 @@
 """来源库 (sources.db): 建表、同哈希只写 seen、内容变化取代旧行、失败不顶替、事务、返回哈希、表结构版本."""
 
+import asyncio
 import dataclasses
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import structlog
 
 from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.crawlers.http import CapturedPage
@@ -14,7 +16,8 @@ from amane.lineage import append_only as ao
 from amane.lineage.store import payload_sha256
 from amane.net.urls import normalize_detail_url
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
-from amane.sources.store import SCHEMA_VERSION, is_empty_snapshot, is_sources_file
+from amane.sources import store as store_module
+from amane.sources.store import SCHEMA_VERSION, is_empty_snapshot, is_sources_file, redact_url
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -312,6 +315,9 @@ async def test_migration_1_to_2_normalizes_detail_url_and_replaces_key_index(tmp
         ("https://x.test/d?flag&id=1&dmmref=a", "https://x.test/d?flag&id=1"),  # 只有键没有值
         ("https://x.test/d?a=1&&b&c=%2f%2F", "https://x.test/d?a=1&&b&c=%2f%2F"),  # 空段、大小写不同的编码都原样
         ("https://x.test/d?I3_ORD=1&Fbclid=2&k=v+w", "https://x.test/d?k=v+w"),  # 跟踪参数名不分大小写; + 不动
+        # 建议 7: 只把主机名转小写, userinfo 原样 (区分大小写)
+        ("HTTPS://UsEr:PaSs@X.Test/p?i3_ord=1", "https://UsEr:PaSs@x.test/p"),
+        ("https://x.test/p@q?a=b@C", "https://x.test/p@q?a=b@C"),
     ],
 )
 def test_normalize_detail_url(raw: str | None, expected: str) -> None:
@@ -457,6 +463,40 @@ async def test_page_fetch_urls_are_redacted_but_keep_everything_else(stores) -> 
     assert row["final_url"] == "https://x.test/final?api_key=***&page=2"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # 名字按词边界判, 不误伤 author / keyword / side / design / monkey
+        (
+            "https://x.test/d?author=A&keyword=K&side=1&design=D&monkey=M",
+            "https://x.test/d?author=A&keyword=K&side=1&design=D&monkey=M",
+        ),
+        (
+            "https://x.test/d?api_key=1&apikey=2&access_token=3&Auth=4&SessionId=5&sid=6&key=7",
+            "https://x.test/d?api_key=***&apikey=***&access_token=***&Auth=***&SessionId=***&sid=***&key=***",
+        ),
+        (
+            "https://x.test/d?sig=1&signature=2&session=3&x-amz-signature=4&cid=abc",
+            "https://x.test/d?sig=***&signature=***&session=***&x-amz-signature=***&cid=abc",
+        ),
+        ("https://x.test/d?cid=abc&token=SECRET&i3_ord=1", "https://x.test/d?cid=abc&token=***&i3_ord=1"),
+        # userinfo
+        ("https://user:pw@x.test/d?cid=1", "https://***@x.test/d?cid=1"),
+        ("https://x.test/d@e?cid=a@b", "https://x.test/d@e?cid=a@b"),  # 路径 / 查询里的 @ 不是 userinfo
+        # fragment
+        ("https://x.test/d?cid=1#access_token=ABC&view=2", "https://x.test/d?cid=1#access_token=***&view=2"),
+        ("https://x.test/d#section-2", "https://x.test/d#section-2"),
+        # 按字节原样: 非 UTF-8 百分号编码、只有键没有值、空段、大小写不同的编码都不动
+        ("https://x.test/d?q=%82%A0&flag&&c=%2f%2F&token=t", "https://x.test/d?q=%82%A0&flag&&c=%2f%2F&token=***"),
+        ("https://x.test/d?to%6Ben=SECRET&a=1", "https://x.test/d?to%6Ben=***&a=1"),  # 名字里的百分号编码也认
+        ("AAA-001", "AAA-001"),
+        ("", ""),
+    ],
+)
+def test_redact_url(raw: str, expected: str) -> None:
+    assert redact_url(raw) == expected
+
+
 @pytest.mark.asyncio
 async def test_put_many_stores_a_batch_in_one_transaction(tmp_path: Path) -> None:
     pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
@@ -469,8 +509,6 @@ async def test_put_many_stores_a_batch_in_one_transaction(tmp_path: Path) -> Non
 @pytest.mark.asyncio
 async def test_resource_fetch_is_queued_while_the_write_lock_is_held_and_drained_after(stores) -> None:
     """建议 6: 写入锁被占着 (清理 / 回填) 时 ``record_resource_fetch`` 不等锁, 放进内存队列, 锁释放后补写, 先后顺序不变."""
-    import asyncio
-
     store, _ = stores
     await store.connection()
     async with store.write_lock:
@@ -486,19 +524,127 @@ async def test_resource_fetch_is_queued_while_the_write_lock_is_held_and_drained
 
 
 @pytest.mark.asyncio
-async def test_resource_fetch_queue_overflow_drops_new_rows_and_logs_an_error(stores, monkeypatch, caplog) -> None:
-    import asyncio
-
-    from amane.sources import store as store_module
-
+async def test_resource_fetch_queue_overflow_drops_new_rows_and_logs_an_error(stores, monkeypatch) -> None:
     monkeypatch.setattr(store_module, "PENDING_RESOURCE_FETCHES_MAX", 2)
     store, _ = stores
     await store.connection()
+    with structlog.testing.capture_logs() as logs:
+        async with store.write_lock:
+            for index in range(5):
+                await asyncio.wait_for(store.record_resource_fetch(url=f"https://s/{index}.jpg", outcome="ok"), 2)
+        await store.flush()
+    assert [r["url"] for r in await _all(store, "resource_fetches")] == ["https://s/0.jpg", "https://s/1.jpg"]
+    errors = [e for e in logs if e["log_level"] == "error"]
+    assert [e["event"] for e in errors if "dropped" in e] == [
+        "sources resource fetch queue overflowed: records dropped"
+    ]
+    assert next(e for e in errors if "dropped" in e)["dropped"] == 3  # 5 行进来, 2 行排上, 丢了 3 行
+    assert any(e["event"] == "sources resource fetch queue full, dropping records" for e in errors)  # 溢出当场也记一次
+
+
+@pytest.mark.asyncio
+async def test_resource_fetch_queue_is_written_in_batches_releasing_the_lock_between(stores, monkeypatch) -> None:
+    """清理审核第 3 轮建议 3: 补写队列每次拿锁只写一批 (一个事务), 批与批之间放锁, 别的写入能插进来."""
+    monkeypatch.setattr(store_module, "RESOURCE_FETCH_BATCH", 2)
+    store, _ = stores
+    await store.connection()
+    events: list[str] = []
+    real = store._write_resource_batch
+
+    async def spy(conn, batch):
+        events.append(f"batch{len(batch)}")
+        await real(conn, batch)
+
+    monkeypatch.setattr(store, "_write_resource_batch", spy)
+
+    async def competitor() -> None:
+        async with store.write_lock:
+            events.append("competitor")
+
     async with store.write_lock:
-        for index in range(4):
-            await asyncio.wait_for(store.record_resource_fetch(url=f"https://s/{index}.jpg", outcome="ok"), 2)
+        for index in range(5):
+            await store.record_resource_fetch(url=f"https://s/{index}.jpg", outcome="ok")
+        rival = asyncio.get_running_loop().create_task(competitor())  # 清理 / 回填之类的别的写入, 排在补写之后拿锁
+        await asyncio.sleep(0)
     await store.flush()
-    assert len(await _all(store, "resource_fetches")) == 2  # 满了之后新来的被丢
+    await rival
+    assert events[0] == "batch2" and events.count("batch2") == 2 and events[-1] == "batch1"
+    assert "competitor" in events[1:-1]  # 补写没有一口气占着锁写完
+    assert len(await _all(store, "resource_fetches")) == 5
+
+
+@pytest.mark.asyncio
+async def test_queue_drain_with_unavailable_db_logs_how_many_were_dropped(tmp_path: Path) -> None:
+    """清理审核第 3 轮建议 4: 补写时库打不开, 清队列前记 error 并写明丢了几条."""
+    path = tmp_path / SOURCES_DB_NAME
+    path.write_bytes(b"not sqlite" * 20)
+    store = SourcesStore(path)
+    with structlog.testing.capture_logs() as logs:
+        async with store.write_lock:
+            for index in range(3):
+                await store.record_resource_fetch(url=f"https://s/{index}.jpg", outcome="ok")
+        await store.flush()
+    dropped = [e for e in logs if e["log_level"] == "error" and e.get("dropped") == 3]
+    assert len(dropped) == 1 and "queued resource fetch records dropped" in dropped[0]["event"]
+
+
+@pytest.mark.asyncio
+async def test_raw_pages_unavailable_degrades_to_metadata_only_snapshots(tmp_path: Path) -> None:
+    """清理审核第 3 轮建议 1: raw-pages.db 不可用时快照照写, 页面只记元信息, 正文哈希记空, 并记 error."""
+    pages_path = tmp_path / RAW_PAGES_DB_NAME
+    pages_path.write_bytes(b"garbage" * 30)
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME, RawPageStore(pages_path))
+    with structlog.testing.capture_logs() as logs:
+        hashes = await _record(store, [_obs()], [FetchAttempt("r18dev", "miss", NOW, pages=[_page(b"x")])])
+    assert set(hashes) == {"dmm"}
+    (snap,) = await _all(store, "snapshots")
+    assert snap["page_shas"] is None
+    fetches = await _all(store, "page_fetches")
+    assert len(fetches) == 2 and all(f["page_sha256"] is None and f["size"] for f in fetches)
+    assert any(e["log_level"] == "error" and "raw pages store unavailable" in e["event"] for e in logs)
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_that_never_had_a_body_gets_one_the_next_time_even_if_unchanged(stores) -> None:
+    """第 2 轮必修 1: 回填出来的行 (没有原文) 之后实时刮到同样内容: 存 1 份原文并记进 seen; 再来一次内容没变, 原文库不再增长."""
+    store, pages = stores
+    await _record(store, [_obs(pages=[])])  # 回填: 有快照, 没有页面
+    assert await pages.list_shas(None, 100) == []
+    await _record(store, [_obs()])  # 实时, 同内容
+    first = await pages.list_shas(None, 100)
+    assert len(first) == 1
+    seen = await _all(store, "snapshot_seen")
+    assert len(seen) == 1 and seen[0]["page_shas"]  # 这次存了, 记进这条 seen
+    await _record(store, [_obs(pages=[_page(b"<html>another render</html>")])])  # 再来一次, 内容没变
+    assert await pages.list_shas(None, 100) == first
+    assert not (await _all(store, "snapshot_seen"))[1]["page_shas"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_in_one_batch_stores_the_body_once_when_nothing_was_stored_before(stores) -> None:
+    store, pages = stores
+    await _record(store, [_obs(pages=[])])
+    await _record(store, [_obs(pages=[_page(b"A")]), _obs(pages=[_page(b"B")])])  # 同一批里两条同键同内容
+    assert len(await pages.list_shas(None, 100)) == 1
+
+
+@pytest.mark.asyncio
+async def test_close_closes_the_connection_even_when_cancelled(stores, monkeypatch) -> None:
+    """第 3 轮建议 7: close() 在 flush 时被取消, 连接照样关掉."""
+    store, _ = stores
+    await store.connection()
+
+    async def hang() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(store, "flush", hang)
+    task = asyncio.get_running_loop().create_task(store.close())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store._conn is None
 
 
 @pytest.mark.asyncio

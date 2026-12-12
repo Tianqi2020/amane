@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -242,6 +243,53 @@ async def test_m2_narrowed_reaggregation_adds_its_observations(
     assert seen and factory.crawlers[DMM].calls == 2
     rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
     assert len(rows) == 2 and sum(r["superseded_by"] is None for r in rows) == 1  # 窄化那份也进了来源库
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError("legacy import exploded"), asyncio.CancelledError()])
+async def test_first_layer_is_still_written_when_legacy_import_fails_or_is_cancelled(
+    failure: BaseException,
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    monkeypatch,
+) -> None:
+    """第 2 轮建议 1: 主聚合之后、第一层写入之前 (旧 NFO 导入 / 试判) 出异常或被取消, 已收集的观测 (含窄化那份) 照写."""
+    sources, _ = stores
+    handler, factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
+    factory.crawlers[DMM] = _TitleShifter(DMM, with_extras(yonaka(), DMM))
+
+    async def explode(self: Any, number: Any, path: Any, result: Any, secs: Any, *, narrow: Any, **kw: Any) -> str:
+        await narrow({DMM}, {})
+        raise failure
+
+    monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", explode)
+    with pytest.raises(type(failure)):
+        await handler.handle(
+            ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, legacy_nfo=True)
+        )
+    rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
+    assert len(rows) == 2  # 主聚合一份、窄化一份, 都写进来了
+
+
+@pytest.mark.asyncio
+async def test_local_nfo_fallback_that_finds_nothing_still_records_its_own_attempt(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    """第 2 轮建议 1: 旧 NFO 兜底也没取到数据直接返回时, 兜底那次的尝试 (local_nfo 的 miss) 也记进来源库."""
+    sources, _ = stores
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, "local_nfo": None})
+
+    async def identify(self: Any, payload: Any, file: Any) -> Any:
+        return scrape_module._Identified(variant="", hint=SearchHint(year=2020), ambiguous=False)
+
+    monkeypatch.setattr(ScrapeHandler, "_identify", identify)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert not result.success
+    attempts = await ao.history_rows(await sources.connection(), "fetch_attempts")
+    assert {a["site_key"] for a in attempts} >= {DMM, BUS, "local_nfo"}
 
 
 def test_layer_hash_check_warns_only_when_the_two_layers_disagree(monkeypatch: pytest.MonkeyPatch) -> None:
