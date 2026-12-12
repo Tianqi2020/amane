@@ -436,6 +436,46 @@ class TestSiteProxyOverrides:
         assert overrides == {"shared.example": "http://127.0.0.1:2222"}
 
 
+class TestAssetDomainOverrides:
+    """站点的图床域 (``CrawlerProfile.asset_domains``) 跟站点代理走, 匹配域本身与全部子域 (Q46)."""
+
+    def test_asset_domain_follows_site_proxy(self):
+        overrides = site_proxy_overrides(
+            {"javdb": SiteConfig(proxy=_SITE_PROXY)}, {"javdb": ["https://javdb.com"]}, {"javdb": ["jdbstatic.com"]}
+        )
+        assert overrides == {"javdb.com": _SITE_PROXY, ".jdbstatic.com": _SITE_PROXY}
+
+    def test_asset_domain_direct_when_site_disables_proxy(self):
+        overrides = site_proxy_overrides(
+            {"javdb": SiteConfig(use_proxy=False)}, {"javdb": ["https://javdb.com"]}, {"javdb": [".JDBStatic.com"]}
+        )
+        assert overrides[".jdbstatic.com"] is None
+
+    def test_asset_domain_ignored_without_site_proxy(self):
+        assert site_proxy_overrides({"javdb": SiteConfig()}, {}, {"javdb": ["jdbstatic.com"]}) == {}
+
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("c0.jdbstatic.com", _SITE_PROXY),
+            ("jdbstatic.com", _SITE_PROXY),
+            ("a.b.jdbstatic.com", _SITE_PROXY),
+            ("notjdbstatic.com", "http://global:1"),
+            ("jdbstatic.com.evil.example", "http://global:1"),
+            ("javdb.com", None),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_proxy_for_matches_subdomains(self, host: str, expected: str | None):
+        client = WebClient(
+            proxy="http://global:1",
+            proxy_overrides={".jdbstatic.com": _SITE_PROXY, "javdb.com": None},
+            limiters=RateLimiters(default_rate=100),
+        )
+        assert client._proxy_for(host) == expected
+        await client.close()
+
+
 class TestProxyResolution:
     """代理按 host 解析: 站点级覆盖优先于全局, 调用方 ``use_proxy=False`` 强制直连."""
 
@@ -1282,3 +1322,283 @@ class TestParseRetryAfter:
     )
     def test_parse(self, value: str | None, expected: float | None):
         assert parse_retry_after(value, now=40.0) == expected
+
+
+class TestRemoteInfoAndHead:
+    """``remote_info`` 口径、``head_info`` 对错误码的处理、``download`` 的 ``info_out``."""
+
+    URL = "https://pics.example/a.jpg"
+
+    @staticmethod
+    def _info(headers: dict[str, str], *, status: int = 200, head: bool = False):
+        from amane.net.http import remote_info
+
+        resp = _StubResponse(url="https://pics.example/a.jpg", status=status, headers=headers)
+        return remote_info(cast("Any", resp), "x", head=head)
+
+    def test_content_encoding_makes_length_unknown(self):
+        assert self._info({"Content-Length": "10", "Content-Encoding": "gzip"}).length is None
+
+    def test_identity_encoding_counts_as_unencoded(self):
+        assert self._info({"Content-Length": "10", "Content-Encoding": "identity"}).length == 10
+
+    def test_illegal_content_length_is_unknown(self):
+        assert self._info({"Content-Length": "abc"}).length is None
+        assert self._info({}).length is None
+
+    def test_head_zero_length_is_unknown_but_get_zero_is_kept(self):
+        assert self._info({"Content-Length": "0"}, head=True).length is None
+        assert self._info({"Content-Length": "0"}).length == 0
+
+    def test_error_status_length_is_unknown_and_status_recorded(self):
+        info = self._info({"Content-Length": "99", "Content-Type": "Application/XML"}, status=403)
+        assert info.length is None
+        assert info.status == 403
+        assert info.content_type == "application/xml"
+
+    @pytest.mark.asyncio
+    async def test_head_405_is_not_a_failure(self, monkeypatch: pytest.MonkeyPatch):
+        """405 带状态码交回: 不记 ERROR (通用失败路径), 调用方按 unverifiable 处理."""
+        session = _StubSession(_StubResponse(url=self.URL, status=405))
+        client = _blocked_client(monkeypatch, session)
+        with structlog.testing.capture_logs() as logs:
+            info = await client.head_info(self.URL)
+        assert info is not None
+        assert info.status == 405
+        assert not [e for e in logs if e["log_level"] == "error"]
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_head_403_does_not_rotate_fingerprint(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(url=self.URL, status=403, headers={"Content-Type": "application/xml"}))
+        client = _blocked_client(monkeypatch, session)
+        info = await client.head_info(self.URL)
+        assert info is not None
+        assert (info.status, info.content_type) == (403, "application/xml")
+        assert len(session.calls) == 1  # 没换指纹重发
+        assert client._fingerprints.select("pics.example") == _IMPERSONATE_OPTIONS[0]
+
+    @pytest.mark.asyncio
+    async def test_head_sends_identity_encoding_and_returns_headers(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(
+            _StubResponse(url=self.URL, headers={"Content-Length": "42", "ETag": 'W/"x"', "Last-Modified": "lm"})
+        )
+        client = _blocked_client(monkeypatch, session)
+        info = await client.head_info(self.URL)
+        assert session.calls[0]["method"] == "HEAD"
+        assert session.calls[0]["headers"]["Accept-Encoding"] == "identity"
+        assert info is not None
+        assert (info.length, info.etag, info.last_modified, info.status) == (42, 'W/"x"', "lm", 200)
+
+    @pytest.mark.asyncio
+    async def test_head_network_error_returns_none(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+
+        class _Boom:
+            async def request(self, *_a: Any, **_k: Any) -> Any:
+                raise CurlConnectionError("down")
+
+        client = _blocked_client(monkeypatch, cast("Any", _StubSession()), max_retries=0)
+        stub_web_session(monkeypatch, client, _Boom())
+        assert await client.head_info(self.URL) is None
+
+    @pytest.mark.asyncio
+    async def test_download_fills_info_out_from_first_response_after_resume(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000], extra_headers={"ETag": '"e1"'})
+        client = _stream_client(monkeypatch, session)
+        out: list[Any] = []
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg", info_out=out) is True
+        assert len(out) == 1
+        assert out[0].length == len(_STREAM_BODY)  # 首个应答的长度, 不是续传那段的
+        assert out[0].etag == '"e1"'
+
+    @pytest.mark.asyncio
+    async def test_download_failure_leaves_info_out_empty(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[100_000] * 10)
+        client = _stream_client(monkeypatch, session)
+        out: list[Any] = []
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg", info_out=out) is False
+        assert out == []
+
+
+class _CurlRaisingSession:
+    """每次请求都抛同一个 ``CurlError``, 记录出站参数."""
+
+    def __init__(self, error: Exception) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._error = error
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        self.calls.append({"method": method, "url": url, **kwargs})
+        raise self._error
+
+
+class TestTlsVerify:
+    """Q145: 默认校验 HTTPS 证书; 只有 ``network.tls_insecure_hosts`` 里的主机 (含子域名) 放行."""
+
+    def test_verifies_by_default(self):
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        assert client.verifies_tls("www.javbus.com")
+        assert client.verifies_tls(None)
+
+    def test_allowlist_matches_host_and_subdomains_only(self):
+        client = WebClient(limiters=RateLimiters(default_rate=100), tls_insecure_hosts=["bad.example"])
+        assert not client.verifies_tls("bad.example")
+        assert not client.verifies_tls("img.BAD.example")
+        assert client.verifies_tls("notbad.example")
+        assert client.verifies_tls("bad.example.com")
+
+    @pytest.mark.asyncio
+    async def test_request_passes_verify_per_host(self, monkeypatch: pytest.MonkeyPatch):
+        client = WebClient(limiters=RateLimiters(default_rate=100), tls_insecure_hosts=["bad.example"])
+        session = _StubSession(_StubResponse(status=200))
+        stub_web_session(monkeypatch, client, session)
+
+        await client.request("GET", "https://good.example/x")
+        await client.request("GET", "https://cdn.bad.example/x")
+
+        assert [call["verify"] for call in session.calls] == [True, False]
+
+    @pytest.mark.asyncio
+    async def test_cert_failure_is_not_retried_and_names_setting(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi import CurlError
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = WebClient(max_retries=2, limiters=RateLimiters(default_rate=100))
+        session = _CurlRaisingSession(CurlError("SSL certificate problem", CurlECode.PEER_FAILED_VERIFICATION))
+        stub_web_session(monkeypatch, client, session)
+
+        with pytest.raises(RequestError) as info:
+            await client.request("GET", "https://self-signed.example/x")
+
+        assert len(session.calls) == 1
+        failure = info.value.failure
+        assert failure is not None
+        assert "network.tls_insecure_hosts" in failure.message
+
+    @pytest.mark.asyncio
+    async def test_other_curl_errors_still_retry(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi import CurlError
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = WebClient(max_retries=2, limiters=RateLimiters(default_rate=100))
+        session = _CurlRaisingSession(CurlError("timed out", CurlECode.OPERATION_TIMEDOUT))
+        stub_web_session(monkeypatch, client, session)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", "https://slow.example/x")
+
+        assert len(session.calls) == 3
+
+    def test_config_normalizes_hosts(self):
+        hot = HotSettings.model_validate(
+            {"network": {"tls_insecure_hosts": ["https://Bad.Example:8443/path", "bad.example", " ", "x.test"]}}
+        )
+        assert hot.network.tls_insecure_hosts == ["bad.example", "x.test"]
+        assert HotSettings().network.tls_insecure_hosts == []
+
+    def test_network_stack_wires_setting(self):
+        hot = HotSettings.model_validate({"network": {"tls_insecure_hosts": ["bad.example"]}})
+        stack = build_network_stack(hot)
+        assert not stack.web_client.verifies_tls("bad.example")
+        assert stack.web_client.verifies_tls("good.example")
+
+
+class TestPeekBytes:
+    """``peek_bytes``: 只取开头一段 (读图片尺寸), 带 Range, 读够即切断, 不抛异常."""
+
+    URL = "https://pics.example/a.jpg"
+
+    @pytest.mark.asyncio
+    async def test_reads_only_limit_and_stops_consuming(self, monkeypatch: pytest.MonkeyPatch):
+        body = bytes(range(256)) * 4
+        consumed: list[int] = []
+
+        class _Counting(_StubResponse):
+            async def aiter_content(self) -> AsyncIterator[bytes]:
+                for index, chunk in enumerate(self._chunks):
+                    consumed.append(index)
+                    yield chunk
+
+        session = _StubSession(
+            _Counting(url=self.URL, status=206, chunks=[body[:300], body[300:600], body[600:]], stream=True)
+        )
+        client = _blocked_client(monkeypatch, session)
+        result = await client.peek_bytes(self.URL, 500)
+        assert result.data == body[:500]
+        assert (result.status, result.final_url, result.error) == (206, self.URL, None)
+        assert consumed == [0, 1]  # 读够 500 字节就停, 第三块没有被消费
+        assert session.calls[0]["method"] == "GET"
+        assert session.calls[0]["headers"]["Range"] == "bytes=0-499"
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "data", "http_status"),
+        [
+            (200, {}, b"abc", 200),  # 忽略 Range 回 200 照样可用
+            (404, {}, None, 404),
+            (403, {}, None, 403),
+            (500, {}, None, 500),
+            (206, {"Content-Encoding": "gzip"}, None, 206),  # 编码流的字节位置不可信
+        ],
+    )
+    async def test_status_and_encoding(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status: int,
+        headers: dict[str, str],
+        data: bytes | None,
+        http_status: int,
+    ):
+        session = _StubSession(_StubResponse(url=self.URL, status=status, headers=headers, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        result = await client.peek_bytes(self.URL, 100)
+        assert (result.data, result.status) == (data, http_status)
+
+    @pytest.mark.asyncio
+    async def test_final_url_is_reported(self, monkeypatch: pytest.MonkeyPatch):
+        final = "https://pics.example/common/now_printing.jpg"
+        session = _StubSession(_StubResponse(url=final, status=200, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        assert (await client.peek_bytes(self.URL, 100)).final_url == final
+
+    @pytest.mark.asyncio
+    async def test_network_error_has_no_status(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+
+        class _Boom:
+            async def request(self, *_a: Any, **_k: Any) -> Any:
+                raise CurlConnectionError("down")
+
+        client = _blocked_client(monkeypatch, cast("Any", _Boom()))
+        result = await client.peek_bytes(self.URL, 100)
+        assert (result.data, result.status) == (None, None)
+        assert result.error
+
+    @pytest.mark.asyncio
+    async def test_private_address_is_refused_before_any_request(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(url=self.URL, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        result = await client.peek_bytes("http://127.0.0.1/a.jpg", 100, egress=EgressPolicy())
+        assert (result.data, result.status) == (None, None)
+        assert session.calls == []
+
+    @pytest.mark.asyncio
+    async def test_request_gate_skip_sends_nothing(self, monkeypatch: pytest.MonkeyPatch):
+        """逐请求闸门 (账号停用 / 预算) 不放行: 没有请求发出, 也不抛异常."""
+
+        class _Sessions:
+            def request_gate(self, _host: str) -> str:
+                return "budget exhausted"
+
+            def record_request(self, _host: str) -> None:
+                return
+
+        session = _StubSession(_StubResponse(url=self.URL, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session, sessions=cast("Any", _Sessions()))
+        result = await client.peek_bytes(self.URL, 100)
+        assert (result.data, result.status) == (None, None)
+        assert session.calls == []

@@ -421,6 +421,12 @@ export type ActorOverviewTranslationResponse = {
      */
     error_status_code?: number | null;
     /**
+     * Error Retry
+     *
+     * 失败前重问所用的策略 (换提示词、调温度); 没重问过为空
+     */
+    error_retry?: string | null;
+    /**
      * Attempts
      */
     attempts?: number;
@@ -492,6 +498,12 @@ export type ActorPushSubmission = {
      * 覆盖媒体服务器上已有的头像与人物字段
      */
     force?: boolean;
+    /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
@@ -1431,6 +1443,30 @@ export type CompletenessStatsResponse = {
 };
 
 /**
+ * ConfirmedHash
+ */
+export type ConfirmedHash = {
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Size
+     *
+     * 确认时疑似项的字节数 (HEAD 只拿到长度时判断用)
+     */
+    size?: number | null;
+};
+
+/**
  * ConnectivityCheckRequest
  *
  * 缺省或空 ``source_ids`` = 探测当前配置真正会请求的全部来源.
@@ -1536,6 +1572,10 @@ export type CookieImportResponse = {
      * Skipped
      */
     skipped: Array<CookieSkippedResponse>;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -1607,6 +1647,10 @@ export type CookieTestResponse = {
      * Sent Cookies
      */
     sent_cookies?: Array<string>;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -1966,7 +2010,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'sources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -2567,6 +2611,10 @@ export type DuplicateResolveResponse = {
      * Scrape Task Ids
      */
     scrape_task_ids?: Array<number>;
+    /**
+     * Organize Manual
+     */
+    organize_manual?: boolean;
 };
 
 /**
@@ -2644,6 +2692,11 @@ export type DuplicateReviewStatus = 'pending' | 'resolved';
  * 影片版本: 同一版本的文件才可能互为重复. 有码与类型未知都是普通版; 中文字幕不区分版本.
  */
 export type DuplicateVersion = 'normal' | 'uncensored' | 'cracked' | 'leaked';
+
+/**
+ * DurationGapKind
+ */
+export type DurationGapKind = 'likely_extra' | 'likely_trimmed';
 
 /**
  * EmbeddingKind
@@ -3129,6 +3182,8 @@ export type FacetNameFilmItem = {
     exact: boolean;
 };
 
+export type FacetNameSourceName = 'manual' | 'en' | 'ja';
+
 /**
  * FacetNameSourcesItem
  */
@@ -3153,6 +3208,568 @@ export type FacetNameSourcesItem = {
      * Films
      */
     films: Array<FacetNameFilmItem>;
+};
+
+/**
+ * FacetNamesByFilmConflict
+ *
+ * 有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名.
+ */
+export type FacetNamesByFilmConflict = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Others
+     */
+    others: Array<string>;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Contested
+     */
+    contested?: boolean;
+    /**
+     * Samples
+     */
+    samples?: Array<string>;
+    /**
+     * Rule Removed
+     */
+    rule_removed?: boolean;
+    /**
+     * Moved
+     */
+    moved?: number;
+};
+
+/**
+ * FacetNamesByFilmRule
+ *
+ * 这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半).
+ */
+export type FacetNamesByFilmRule = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Resolved
+     */
+    resolved: number;
+    /**
+     * Not In R18
+     */
+    not_in_r18: number;
+    /**
+     * No Brand
+     */
+    no_brand: number;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+    /**
+     * Twins
+     */
+    twins?: Array<number>;
+    display_fallback?: FacetNamesFallbackEvidence | null;
+};
+
+/**
+ * FacetNamesChange
+ *
+ * 库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体.
+ */
+export type FacetNamesChange = {
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Action
+     */
+    action: 'rename' | 'merge';
+};
+
+/**
+ * FacetNamesConfig
+ *
+ * 片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.
+ *
+ * 口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;
+ * 认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.
+ */
+export type FacetNamesConfig = {
+    /**
+     * Enabled
+     *
+     * 允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效
+     */
+    enabled?: boolean;
+    /**
+     * Studio Order
+     *
+     * 片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的
+     */
+    studio_order?: Array<FacetNameSourceName>;
+    /**
+     * Publisher Order
+     *
+     * 厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用
+     */
+    publisher_order?: Array<FacetNameSourceName>;
+    /**
+     * Sync After R18 Import
+     *
+     * r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)
+     */
+    sync_after_r18_import?: boolean;
+    /**
+     * 保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)
+     */
+    exclude?: FacetNamesExclude;
+};
+
+/**
+ * FacetNamesDisplayFallback
+ *
+ * 显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法.
+ */
+export type FacetNamesDisplayFallback = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Wanted
+     */
+    wanted: string;
+    /**
+     * Used
+     */
+    used: string;
+    /**
+     * Wanted Name
+     */
+    wanted_name?: string | null;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesExclude
+ *
+ * 按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回).
+ */
+export type FacetNamesExclude = {
+    /**
+     * Studio
+     *
+     * 片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样
+     */
+    studio?: Array<string>;
+    /**
+     * Publisher
+     *
+     * 厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样
+     */
+    publisher?: Array<string>;
+};
+
+/**
+ * FacetNamesExtraRule
+ *
+ * 启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写).
+ */
+export type FacetNamesExtraRule = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesFallbackEvidence
+ *
+ * 显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法.
+ */
+export type FacetNamesFallbackEvidence = {
+    /**
+     * Wanted
+     */
+    wanted: string;
+    /**
+     * Used
+     */
+    used: string;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesFilmChange
+ *
+ * 片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则).
+ */
+export type FacetNamesFilmChange = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+};
+
+/**
+ * FacetNamesKindOutcome
+ *
+ * 片商或厂牌一类的结果.
+ */
+export type FacetNamesKindOutcome = {
+    /**
+     * Brands
+     */
+    brands?: number;
+    /**
+     * Skipped Brands
+     */
+    skipped_brands?: number;
+    /**
+     * Rules Wanted
+     */
+    rules_wanted?: number;
+    /**
+     * Rules Added
+     */
+    rules_added?: number;
+    /**
+     * Rules Changed
+     */
+    rules_changed?: number;
+    /**
+     * Rules Removed
+     */
+    rules_removed?: number;
+    /**
+     * Entities Renamed
+     */
+    entities_renamed?: number;
+    /**
+     * Entities Merged
+     */
+    entities_merged?: number;
+    /**
+     * Films Changed
+     */
+    films_changed?: number;
+    /**
+     * Unmapped
+     */
+    unmapped?: number;
+    /**
+     * Unmapped Multiple
+     */
+    unmapped_multiple?: number;
+    /**
+     * Unmapped Manual Conflict
+     */
+    unmapped_manual_conflict?: number;
+    /**
+     * Unmapped Not In R18
+     */
+    unmapped_not_in_r18?: number;
+    /**
+     * Unmapped No Brand In R18
+     */
+    unmapped_no_brand_in_r18?: number;
+    /**
+     * Unmapped Contested In Library
+     */
+    unmapped_contested_in_library?: number;
+    /**
+     * Unmapped Split
+     */
+    unmapped_split?: number;
+    /**
+     * Unmapped By Film Conflict
+     */
+    unmapped_by_film_conflict?: number;
+    /**
+     * Unmapped Owner Mismatch
+     */
+    unmapped_owner_mismatch?: number;
+    /**
+     * By Film Rules
+     */
+    by_film_rules?: number;
+    /**
+     * By Film Rule Items
+     */
+    by_film_rule_items?: Array<FacetNamesByFilmRule>;
+    /**
+     * Extra Rules
+     */
+    extra_rules?: number;
+    /**
+     * Extra Rule Items
+     */
+    extra_rule_items?: Array<FacetNamesExtraRule>;
+    /**
+     * Twin Brands
+     */
+    twin_brands?: Array<FacetNamesTwin>;
+    /**
+     * Twin Brands Total
+     */
+    twin_brands_total?: number;
+    /**
+     * Display Fallbacks
+     */
+    display_fallbacks?: Array<FacetNamesDisplayFallback>;
+    /**
+     * Display Fallbacks Total
+     */
+    display_fallbacks_total?: number;
+    /**
+     * Film Changes
+     */
+    film_changes?: number;
+    /**
+     * Film Change Items
+     */
+    film_change_items?: Array<FacetNamesFilmChange>;
+    /**
+     * By Film Conflicts
+     */
+    by_film_conflicts?: Array<FacetNamesByFilmConflict>;
+    /**
+     * By Film Conflicts Total
+     */
+    by_film_conflicts_total?: number;
+    /**
+     * Changes
+     */
+    changes?: Array<FacetNamesChange>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+    /**
+     * Rejected
+     */
+    rejected?: number;
+    /**
+     * Rejected Items
+     */
+    rejected_items?: Array<FacetNamesRejected>;
+    /**
+     * Still Multiple
+     */
+    still_multiple?: Array<FacetNamesMultiple>;
+    /**
+     * Still Multiple Total
+     */
+    still_multiple_total?: number;
+    /**
+     * Removed Targets In Use
+     */
+    removed_targets_in_use?: Array<FacetNamesRemovedTarget>;
+    /**
+     * Manual Display
+     */
+    manual_display?: Array<FacetNamesManualBrand>;
+    /**
+     * Manual Display Total
+     */
+    manual_display_total?: number;
+};
+
+/**
+ * FacetNamesManualBrand
+ *
+ * 显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对).
+ */
+export type FacetNamesManualBrand = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Conflict
+     */
+    conflict?: boolean;
+};
+
+/**
+ * FacetNamesMultiple
+ *
+ * 同步结束后自检: 同一个显示名在库里仍有多个名字.
+ */
+export type FacetNamesMultiple = {
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Names
+     */
+    names: Array<string>;
+};
+
+/**
+ * FacetNamesRejected
+ *
+ * 库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试.
+ */
+export type FacetNamesRejected = {
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+    /**
+     * Reason
+     */
+    reason: string;
+};
+
+/**
+ * FacetNamesRemovedTarget
+ *
+ * 被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来.
+ */
+export type FacetNamesRemovedTarget = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Films
+     */
+    films: number;
+};
+
+/**
+ * FacetNamesSyncResult
+ */
+export type FacetNamesSyncResult = {
+    /**
+     * Type
+     */
+    type?: 'facet_names_sync';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Skipped
+     */
+    skipped?: 'disabled' | 'r18_unavailable' | null;
+    /**
+     * Refused
+     */
+    refused?: Array<string>;
+    studio?: FacetNamesKindOutcome;
+    publisher?: FacetNamesKindOutcome;
+};
+
+/**
+ * FacetNamesSyncSubmission
+ */
+export type FacetNamesSyncSubmission = {
+    /**
+     * Dry Run
+     *
+     * 只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库
+     */
+    dry_run?: boolean;
+    /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
+     * Type
+     */
+    type: 'facet_names_sync';
+};
+
+/**
+ * FacetNamesTwin
+ *
+ * 两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子.
+ */
+export type FacetNamesTwin = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Ids
+     */
+    ids: Array<number>;
+    /**
+     * Display
+     */
+    display?: string | null;
 };
 
 /**
@@ -3266,6 +3883,20 @@ export type FacetRuleResponse = {
      */
     target_name?: string | null;
     /**
+     * Origin
+     *
+     * manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的
+     */
+    origin?: string;
+    /**
+     * Evidence
+     *
+     * 自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)
+     */
+    evidence?: {
+        [key: string]: unknown;
+    } | null;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -3285,7 +3916,7 @@ export type FacetSortField = 'name' | 'count';
  *
  * summary.json / task report 的 reason 字段.
  */
-export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
+export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'account_suspended' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
 
 /**
  * FeatureTagsConfig
@@ -3865,6 +4496,10 @@ export type GenreCanonicalizeResult = {
      */
     dry_run?: boolean;
     /**
+     * Backup
+     */
+    backup?: string | null;
+    /**
      * Tags Before
      */
     tags_before?: number;
@@ -3973,6 +4608,12 @@ export type GenreCanonicalizeSubmission = {
      */
     tags?: Array<string> | null;
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'genre_canonicalize';
@@ -4046,6 +4687,41 @@ export type GenreKind = 'content' | 'attr';
  * 标签写法落到 JavLibrary 类别表的处理方式.
  */
 export type GenreMappingAction = 'map' | 'attr' | 'keep' | 'review';
+
+/**
+ * GenreMappingDeleteResponse
+ */
+export type GenreMappingDeleteResponse = {
+    /**
+     * Removed
+     */
+    removed: Array<GenreMappingDeleted>;
+    current_action?: GenreMappingAction | null;
+    /**
+     * Current Code
+     */
+    current_code?: string | null;
+    current_origin?: GenreMappingOrigin | null;
+};
+
+/**
+ * GenreMappingDeleted
+ */
+export type GenreMappingDeleted = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    action: GenreMappingAction;
+    /**
+     * Code
+     */
+    code?: string | null;
+    /**
+     * Keep Name
+     */
+    keep_name?: string | null;
+};
 
 /**
  * GenreMappingOrigin
@@ -4197,6 +4873,7 @@ export type HotSettings = {
     nfo?: NfoConfig;
     nfo_import?: NfoImportConfig;
     facet_dedup?: FacetDedupConfig;
+    facet_names?: FacetNamesConfig;
     video_info?: VideoInfoConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
@@ -4216,6 +4893,7 @@ export type HotSettings = {
     discard?: DiscardConfig;
     legacy_cleanup?: LegacyCleanupConfig;
     trash?: TrashConfig;
+    sources?: SourcesConfig;
     /**
      * Plugins
      */
@@ -4251,6 +4929,19 @@ export type IdentityDifference = {
 };
 
 /**
+ * IdentityDurationGap
+ *
+ * 片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短.
+ */
+export type IdentityDurationGap = {
+    kind: DurationGapKind;
+    /**
+     * Minutes
+     */
+    minutes: number;
+};
+
+/**
  * IdentityResolution
  */
 export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
@@ -4260,6 +4951,10 @@ export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passe
  */
 export type IdentityResolveRequest = {
     action: IdentityAction;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
@@ -4329,6 +5024,7 @@ export type IdentityReviewItem = {
      * Differences
      */
     differences: Array<IdentityDifference>;
+    duration_gap?: IdentityDurationGap | null;
     /**
      * Updated At
      */
@@ -6090,6 +6786,34 @@ export type LoggingConfig = {
 };
 
 /**
+ * LoginCircuitResponse
+ *
+ * 站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点.
+ */
+export type LoginCircuitResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Open
+     */
+    open: boolean;
+    /**
+     * Detail
+     */
+    detail?: string | null;
+    /**
+     * Since
+     */
+    since?: number | null;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
+};
+
+/**
  * LoginState
  */
 export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
@@ -6097,7 +6821,7 @@ export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
 /**
  * LoginUnknownReason
  */
-export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported';
+export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported' | 'suspended';
 
 /**
  * Manufacturer
@@ -6448,6 +7172,12 @@ export type MediaServerConfig = {
      * 校验 HTTPS 证书; 自签名证书可关闭
      */
     verify_tls?: boolean;
+    /**
+     * Carry Bif
+     *
+     * 整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成
+     */
+    carry_bif?: boolean;
 };
 
 /**
@@ -6545,6 +7275,18 @@ export type MetadataBatchScrapeRequest = {
      * 启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新
      */
     use_cache?: Array<CacheKind>;
+    /**
+     * Reimport Reset
+     *
+     * 旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用
+     */
+    reimport_reset?: boolean;
+    /**
+     * Reimport Fields
+     *
+     * 只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段
+     */
+    reimport_fields?: Array<MetadataField>;
 };
 
 /**
@@ -6604,6 +7346,10 @@ export type MetadataCostarsResponse = {
  */
 export type MetadataDetailResponse = {
     metadata: MetadataResponse;
+    /**
+     * Trailer Local Url
+     */
+    trailer_local_url?: string | null;
     /**
      * Completeness
      */
@@ -7065,6 +7811,12 @@ export type MetadataLocksRequest = {
      * 锁定的字段集合; 空集解除全部锁定
      */
     fields?: Array<MetadataField>;
+    /**
+     * Mark User
+     *
+     * 明确要锁住的字段 (「全部锁定」): 不论原来是否已锁都记为用户加的锁, 旧版本导入留下的锁也转成用户锁
+     */
+    mark_user?: Array<MetadataField>;
 };
 
 /**
@@ -7481,6 +8233,10 @@ export type NetworkConfig = {
      * Default Rate Limit
      */
     default_rate_limit?: number;
+    /**
+     * Tls Insecure Hosts
+     */
+    tls_insecure_hosts?: Array<string>;
 };
 
 /**
@@ -8129,6 +8885,12 @@ export type NfoTagRepairResult = {
  */
 export type NfoTagRepairSubmission = {
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'nfo_tag_repair';
@@ -8261,6 +9023,10 @@ export type OrganizeResult = {
      * Legacy Cleanup Problems
      */
     legacy_cleanup_problems?: number;
+    /**
+     * Cancelled After Finish
+     */
+    cancelled_after_finish?: boolean;
 };
 
 /**
@@ -8466,6 +9232,191 @@ export type PathTemplateSchemaResponse = {
      * Subtitle Extensions Default
      */
     subtitle_extensions_default: Array<string>;
+};
+
+/**
+ * PlaceholderMinBytes
+ *
+ * 各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
+ * 海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.
+ * 默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 1178 部有码, 封面几乎都来自 awsimgsrc);
+ * 其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」).
+ */
+export type PlaceholderMinBytes = {
+    /**
+     * Cover
+     *
+     * 封面
+     */
+    cover?: number;
+    /**
+     * Poster
+     *
+     * 海报
+     */
+    poster?: number;
+    /**
+     * Fanart
+     *
+     * 剧照
+     */
+    fanart?: number;
+    /**
+     * Actor
+     *
+     * 演员头像 (正常头像本来就小, 默认不按大小判)
+     */
+    actor?: number;
+    /**
+     * Other
+     *
+     * 其他 (小样图等, 默认不按大小判)
+     */
+    other?: number;
+};
+
+/**
+ * PlaceholderReview
+ */
+export type PlaceholderReview = {
+    /**
+     * Suspects
+     */
+    suspects: Array<SuspectedPlaceholder>;
+    /**
+     * Confirmed Placeholder
+     */
+    confirmed_placeholder: Array<ConfirmedHash>;
+    /**
+     * Confirmed Normal
+     */
+    confirmed_normal: Array<ConfirmedHash>;
+};
+
+/**
+ * PlaceholderScanHit
+ */
+export type PlaceholderScanHit = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Why
+     *
+     * known_placeholder (哈希命中占位表) / min_bytes (小于所属类别的下限, 疑似) / shared_hash (同一哈希用在不同番号 / 演员名下, 线索)
+     */
+    why: string;
+    /**
+     * Kind
+     */
+    kind?: string | null;
+    /**
+     * Size
+     */
+    size?: number | null;
+    /**
+     * Sha256
+     */
+    sha256?: string | null;
+    /**
+     * Usages
+     */
+    usages: Array<PlaceholderUsage>;
+    /**
+     * Marked
+     */
+    marked?: boolean;
+};
+
+/**
+ * PlaceholderScanRequest
+ */
+export type PlaceholderScanRequest = {
+    /**
+     * Mark
+     *
+     * 为真才打标记 / 记进待审清单; 默认只出清单
+     */
+    mark?: boolean;
+};
+
+/**
+ * PlaceholderScanResponse
+ */
+export type PlaceholderScanResponse = {
+    /**
+     * Scanned
+     */
+    scanned: number;
+    /**
+     * Placeholders
+     */
+    placeholders: Array<PlaceholderScanHit>;
+    /**
+     * Suspects
+     */
+    suspects: Array<PlaceholderScanHit>;
+    /**
+     * Shared Hash
+     *
+     * 同一哈希出现在不同番号 / 演员名下的行 (占位图的典型特征, 待审线索)
+     */
+    shared_hash: Array<PlaceholderScanHit>;
+    /**
+     * Truncated
+     *
+     * 清单超过 500 条时只返回前 500 条
+     */
+    truncated: boolean;
+};
+
+/**
+ * PlaceholderUsage
+ */
+export type PlaceholderUsage = {
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Actor
+     */
+    actor?: string | null;
+};
+
+/**
+ * PlaceholderVerdictRequest
+ */
+export type PlaceholderVerdictRequest = {
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Verdict
+     *
+     * placeholder: 之后按占位图处理 (不采用、已存的行当作没有); normal: 白名单, 之后不再算疑似
+     */
+    verdict: 'placeholder' | 'normal';
+};
+
+/**
+ * PlaceholderVerdictResponse
+ */
+export type PlaceholderVerdictResponse = {
+    /**
+     * Removed Suspects
+     */
+    removed_suspects: number;
 };
 
 /**
@@ -8943,6 +9894,203 @@ export type ProvenanceSummaryResponse = {
 };
 
 /**
+ * PurgePackage
+ *
+ * 一次清理留下的回收包及其状态.
+ */
+export type PurgePackage = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Status
+     *
+     * available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了
+     */
+    status: 'available' | 'restored' | 'expired' | 'missing';
+    /**
+     * Archive Path
+     */
+    archive_path: string | null;
+    /**
+     * Archive Exists
+     */
+    archive_exists: boolean;
+    /**
+     * Archive Bytes
+     */
+    archive_bytes?: number | null;
+    /**
+     * Expires At
+     */
+    expires_at?: string | null;
+    /**
+     * Restored At
+     */
+    restored_at?: string | null;
+    /**
+     * Decided By
+     */
+    decided_by?: string | null;
+    /**
+     * Cutoff
+     */
+    cutoff?: string | null;
+    /**
+     * Scope
+     */
+    scope?: string | null;
+    /**
+     * Snapshots
+     */
+    snapshots?: number;
+    /**
+     * Seen
+     */
+    seen?: number;
+    /**
+     * Page Fetches
+     */
+    page_fetches?: number;
+    /**
+     * Pages
+     */
+    pages?: number;
+    /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
+     * Bytes
+     */
+    bytes?: number;
+};
+
+/**
+ * PurgeReport
+ *
+ * 预览与执行共用的结果. 预览 (``dry_run``) 时 ``purge_id`` / ``archive_path`` 为空, 没改任何数据.
+ */
+export type PurgeReport = {
+    /**
+     * Dry Run
+     */
+    dry_run: boolean;
+    /**
+     * Cutoff
+     */
+    cutoff: string;
+    /**
+     * Retention Months
+     */
+    retention_months: number;
+    scope: SourcesPurgeScope;
+    /**
+     * Blocked
+     *
+     * 不能真清的原因 (``test_mode``); 预览仍给出会清多少
+     */
+    blocked?: string | null;
+    /**
+     * Snapshots
+     */
+    snapshots?: number;
+    /**
+     * Seen
+     */
+    seen?: number;
+    /**
+     * Page Fetches
+     */
+    page_fetches?: number;
+    /**
+     * Pages
+     */
+    pages?: number;
+    /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
+     * Bytes
+     *
+     * 会释放 / 已释放的字节 (快照正文 + 压缩原文)
+     */
+    bytes?: number;
+    /**
+     * Kept In Use
+     *
+     * 因第二层当前行在用而保留的快照行数 (已过期但不清)
+     */
+    kept_in_use?: number;
+    /**
+     * Kept In Use Hashes
+     */
+    kept_in_use_hashes?: number;
+    /**
+     * Samples
+     */
+    samples?: Array<PurgeSample>;
+    /**
+     * Purge Id
+     */
+    purge_id?: number | null;
+    /**
+     * Archive Path
+     */
+    archive_path?: string | null;
+    /**
+     * Archive Bytes
+     */
+    archive_bytes?: number | null;
+    /**
+     * Ids Digest
+     *
+     * 待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)
+     */
+    ids_digest?: string | null;
+    /**
+     * Pages Leftover
+     *
+     * 行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)
+     */
+    pages_leftover?: number;
+    /**
+     * Orphan Pages
+     *
+     * ``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)
+     */
+    orphan_pages?: number;
+};
+
+/**
+ * PurgeSample
+ */
+export type PurgeSample = {
+    /**
+     * Site Key
+     */
+    site_key: string;
+    /**
+     * Subject Kind
+     */
+    subject_kind: string;
+    /**
+     * Subject Key
+     */
+    subject_key: string;
+    /**
+     * Superseded At
+     */
+    superseded_at?: string | null;
+};
+
+/**
  * R18Config
  *
  * 放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
@@ -9338,6 +10486,10 @@ export type RescueSiteReport = {
      * Queue Seconds
      */
     queue_seconds?: number | null;
+    /**
+     * Triggers
+     */
+    triggers?: Array<string>;
 };
 
 /**
@@ -9358,6 +10510,56 @@ export type RestoreItem = {
  * RestoreOutcome
  */
 export type RestoreOutcome = 'restored' | 'missing' | 'failed';
+
+/**
+ * RestoreReport
+ */
+export type RestoreReport = {
+    /**
+     * Purge Id
+     */
+    purge_id: number;
+    /**
+     * Snapshots
+     */
+    snapshots?: number;
+    /**
+     * Seen
+     */
+    seen?: number;
+    /**
+     * Page Fetches
+     */
+    page_fetches?: number;
+    /**
+     * Pages
+     */
+    pages?: number;
+    /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
+     * Skipped
+     *
+     * 行 id 已存在而跳过的条数 (含原文已在库里的)
+     */
+    skipped?: number;
+    /**
+     * Skipped Ids
+     *
+     * 跳过的行 id, 每张表最多列 50 个
+     */
+    skipped_ids?: {
+        [key: string]: Array<number>;
+    };
+    /**
+     * Superseded On Restore
+     *
+     * 还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)
+     */
+    superseded_on_restore?: Array<number>;
+};
 
 /**
  * RestoreResult
@@ -9394,6 +10596,12 @@ export type RetranslateRequest = {
      * 只统计并列出番号, 不建任务
      */
     dry_run?: boolean;
+    /**
+     * Confirm All
+     *
+     * 不指定库 (全部库) 的真跑必须为真; 预演不需要
+     */
+    confirm_all?: boolean;
 };
 
 /**
@@ -10093,9 +11301,22 @@ export type ScrapingConfig = {
     /**
      * Trailer Offload Video Threshold
      *
-     * 库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
+     * 库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
      */
     trailer_offload_video_threshold?: number;
+    /**
+     * Resource Recheck Hours
+     *
+     * 重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)
+     */
+    resource_recheck_hours?: number;
+    placeholder_min_bytes?: PlaceholderMinBytes;
+    /**
+     * Placeholder Min Ratio
+     *
+     * 同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判
+     */
+    placeholder_min_ratio?: number;
     /**
      * Verify Cover
      */
@@ -10104,6 +11325,14 @@ export type ScrapingConfig = {
      * Poster Ratio
      */
     poster_ratio?: number;
+    /**
+     * Cover Ratio Tolerance
+     */
+    cover_ratio_tolerance?: number;
+    /**
+     * Poster Ratio Tolerance
+     */
+    poster_ratio_tolerance?: number;
     /**
      * Poster Crop Skip Ratio
      */
@@ -10154,6 +11383,12 @@ export type ScrapingConfig = {
     field_blacklist?: {
         [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
+    /**
+     * Title Noise Patterns
+     *
+     * 标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动
+     */
+    title_noise_patterns?: Array<string>;
     /**
      * Field Language
      */
@@ -10763,6 +11998,10 @@ export type SeriesFolderResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Organize Manual
+     */
+    organize_manual?: boolean;
 };
 
 /**
@@ -11203,11 +12442,125 @@ export type SiteConfig = {
      */
     rate_limit?: number | null;
     /**
+     * Jitter Seconds
+     *
+     * 相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加
+     */
+    jitter_seconds?: number;
+    /**
+     * Hourly Limit
+     *
+     * 该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断
+     */
+    hourly_limit?: number | null;
+    /**
+     * Daily Limit
+     *
+     * 该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断
+     */
+    daily_limit?: number | null;
+    /**
+     * On Demand
+     *
+     * 按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求
+     */
+    on_demand?: boolean;
+    /**
+     * Max Concurrency
+     *
+     * 该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数
+     */
+    max_concurrency?: number | null;
+    /**
      * Languages
      *
      * 词条语言优先级, 依序取第一个有正文的词条
      */
     languages?: Array<'zh' | 'ja' | 'en'>;
+};
+
+/**
+ * SiteGapItem
+ */
+export type SiteGapItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant: string;
+    /**
+     * Content Type
+     */
+    content_type: string;
+    /**
+     * State
+     */
+    state: 'failed' | 'missing' | 'circuit_skipped';
+    /**
+     * Reason
+     */
+    reason: string | null;
+    /**
+     * Tried At
+     */
+    tried_at: string | null;
+    /**
+     * Source
+     */
+    source: 'raw' | 'lineage';
+};
+
+/**
+ * SiteGapsRescrapeRequest
+ */
+export type SiteGapsRescrapeRequest = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * States
+     */
+    states?: Array<'failed' | 'missing' | 'circuit_skipped'>;
+    /**
+     * Numbers
+     */
+    numbers?: Array<string>;
+    /**
+     * Limit
+     */
+    limit?: number | null;
+};
+
+/**
+ * SiteGapsResponse
+ */
+export type SiteGapsResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Items
+     */
+    items: Array<SiteGapItem>;
+    /**
+     * Counts
+     */
+    counts: {
+        [key: string]: number;
+    };
+    /**
+     * Truncated
+     */
+    truncated: boolean;
 };
 
 /**
@@ -11362,6 +12715,210 @@ export type SourceSeriesInfo = {
      */
     title: string | null;
 };
+
+/**
+ * SourcesBackfillResponse
+ */
+export type SourcesBackfillResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 SOURCES_BACKFILL 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * SourcesBackfillResult
+ */
+export type SourcesBackfillResult = {
+    /**
+     * Type
+     */
+    type?: 'sources_backfill';
+    /**
+     * Metadata Scanned
+     */
+    metadata_scanned?: number;
+    /**
+     * Snapshots Seen
+     */
+    snapshots_seen?: number;
+    /**
+     * Snapshots Empty
+     */
+    snapshots_empty?: number;
+    /**
+     * Written
+     */
+    written?: number;
+    /**
+     * Written By Basis
+     */
+    written_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Duplicates
+     */
+    duplicates?: number;
+    /**
+     * Archive Files
+     */
+    archive_files?: number;
+    /**
+     * Archive Rows
+     */
+    archive_rows?: number;
+    /**
+     * Archive Skipped
+     */
+    archive_skipped?: number;
+    /**
+     * Scrape Tasks
+     */
+    scrape_tasks?: number;
+    /**
+     * Totals By Basis
+     */
+    totals_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Resources Scanned
+     */
+    resources_scanned?: number;
+    /**
+     * Resource Rows Seen
+     */
+    resource_rows_seen?: number;
+    /**
+     * Resource Written
+     */
+    resource_written?: number;
+    /**
+     * Resource Written By Basis
+     */
+    resource_written_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Resource Duplicates
+     */
+    resource_duplicates?: number;
+    /**
+     * Resource Totals By Basis
+     */
+    resource_totals_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Backup
+     */
+    backup?: string | null;
+};
+
+/**
+ * SourcesConfig
+ *
+ * 第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
+ *
+ * 清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+ * 保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
+ */
+export type SourcesConfig = {
+    /**
+     * Retention Months
+     *
+     * 被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理
+     */
+    retention_months?: number;
+    /**
+     * 清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)
+     */
+    purge_scope?: SourcesPurgeScope;
+    /**
+     * Auto Purge
+     *
+     * 自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭
+     */
+    auto_purge?: boolean;
+};
+
+/**
+ * SourcesPurgeListResponse
+ */
+export type SourcesPurgeListResponse = {
+    /**
+     * Purges
+     *
+     * 每次清理一项, 新的在前; 含已还原 / 已到期的
+     */
+    purges: Array<PurgePackage>;
+    /**
+     * Trash Retention Days
+     *
+     * 回收包保留天数 (``trash.retention_days``); 0 表示不按时间到期
+     */
+    trash_retention_days: number;
+    /**
+     * Unrecorded Packages
+     *
+     * 回收包目录里清理记录没有登记的 ``purged-*.tar.zst`` (只列出, 不自动删: 可能是唯一的一份数据)
+     */
+    unrecorded_packages?: Array<string>;
+};
+
+/**
+ * SourcesPurgeRequest
+ */
+export type SourcesPurgeRequest = {
+    /**
+     * Dry Run
+     *
+     * 为真只预览 (默认), 不改任何数据、不写回收包; 为假才真清
+     */
+    dry_run?: boolean;
+    /**
+     * Cutoff
+     *
+     * 真清必填: 预览返回的 ``cutoff``, 后端按它重算
+     */
+    cutoff?: string | null;
+    /**
+     * 真清必填: 预览返回的 ``scope``
+     */
+    scope?: SourcesPurgeScope | null;
+    /**
+     * Resource Fetches
+     *
+     * 真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409
+     */
+    resource_fetches?: number | null;
+    /**
+     * Snapshots
+     *
+     * 真清必填: 预览返回的 ``snapshots``; 重算对不上就 409
+     */
+    snapshots?: number | null;
+    /**
+     * Ids Digest
+     *
+     * 真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409
+     */
+    ids_digest?: string | null;
+    /**
+     * Retention Months
+     *
+     * 真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值
+     */
+    retention_months?: number | null;
+};
+
+/**
+ * SourcesPurgeScope
+ */
+export type SourcesPurgeScope = 'superseded_only' | 'all';
 
 /**
  * SrConfig
@@ -11528,6 +13085,82 @@ export type StaleProvenanceResponse = {
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
 
 /**
+ * SuspectedPlaceholder
+ */
+export type SuspectedPlaceholder = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Kind
+     *
+     * 图片类别: cover / poster / fanart / actor / other
+     */
+    kind?: string | null;
+    /**
+     * Size
+     */
+    size: number;
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Seen At
+     */
+    seen_at: string;
+    /**
+     * Reason
+     *
+     * min_bytes (小于类别下限, 未采用) / ratio (重下时远小于旧文件, 未替换) / uncalibrated_small (未校准主机的小图, 已照常采用, 请裁决) / shared_hash (同一哈希出现在不同番号 / 演员名下, 线索)
+     */
+    reason: string;
+    /**
+     * Old Size
+     */
+    old_size?: number | null;
+};
+
+/**
+ * SystemAlertResponse
+ */
+export type SystemAlertResponse = {
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Severity
+     */
+    severity: 'warning' | 'error';
+    /**
+     * Params
+     */
+    params: {
+        [key: string]: string;
+    };
+    /**
+     * Since
+     */
+    since: number;
+};
+
+/**
+ * SystemAlertsResponse
+ */
+export type SystemAlertsResponse = {
+    /**
+     * Items
+     */
+    items: Array<SystemAlertResponse>;
+};
+
+/**
  * TagRestoreItem
  *
  * 一个被删的类别: 补没补、补了什么写法、哪些来源给了.
@@ -11662,6 +13295,12 @@ export type TagTranslateLeftoverSubmission = {
      */
     dry_run?: boolean;
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'tag_translate_leftover';
@@ -11774,6 +13413,12 @@ export type TagTranslationRepairResult = {
  * TagTranslationRepairSubmission
  */
 export type TagTranslationRepairSubmission = {
+    /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
@@ -11890,7 +13535,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | FacetNamesSyncSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -12547,8 +14192,12 @@ export type TaskResponse = {
     } & DiscardRestoreResult) | ({
         type: 'discard_movie_nfo';
     } & DiscardMovieNfoResult) | ({
+        type: 'sources_backfill';
+    } & SourcesBackfillResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
+        type: 'facet_names_sync';
+    } & FacetNamesSyncResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
@@ -12656,7 +14305,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync';
 
 /**
  * TaskWorkerHoldRequest
@@ -13012,6 +14661,10 @@ export type TranslationFailure = {
      */
     status_code?: number | null;
     /**
+     * Retry
+     */
+    retry?: string | null;
+    /**
      * Count
      */
     count?: number;
@@ -13232,6 +14885,128 @@ export type UndoReportItem = {
      * Reason
      */
     reason: string;
+};
+
+/**
+ * UnmappedByFilm
+ *
+ * 这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计.
+ */
+export type UnmappedByFilm = {
+    /**
+     * Films
+     *
+     * 库里带这个名字的片数
+     */
+    films: number;
+    /**
+     * Resolved
+     *
+     * 认到牌子的片数
+     */
+    resolved: number;
+    /**
+     * Not In R18
+     *
+     * r18dev 没有的片数
+     */
+    not_in_r18: number;
+    /**
+     * No Brand
+     *
+     * r18dev 有片但没有牌子编号的片数
+     */
+    no_brand: number;
+    /**
+     * Brands
+     *
+     * 认到的牌子, 每个牌子几部片
+     */
+    brands: Array<UnmappedByFilmBrand>;
+    /**
+     * Name Brands
+     *
+     * 名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字
+     */
+    name_brands: number;
+};
+
+/**
+ * UnmappedByFilmBrand
+ */
+export type UnmappedByFilmBrand = {
+    /**
+     * Name
+     *
+     * 牌子的显示名; 牌子被跳过时是它的第一个名字
+     */
+    name: string;
+    /**
+     * Ids
+     *
+     * r18dev 里的行 id (同一牌子的几行都列出)
+     */
+    ids: Array<number>;
+    /**
+     * Films
+     *
+     * 这个名字下指向这个牌子的片数
+     */
+    films: number;
+    /**
+     * Usable
+     *
+     * 牌子可用 (有唯一显示名, 或只因显示名被占而被跳过但争用的牌子不在库里); 为假的牌子不写规则、不改片
+     */
+    usable: boolean;
+};
+
+/**
+ * UnmappedFacetName
+ */
+export type UnmappedFacetName = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Count
+     *
+     * 影片数
+     */
+    count: number;
+    /**
+     * Reason
+     *
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改
+     */
+    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split' | 'by_film_conflict' | 'owner_mismatch';
+    /**
+     * 按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空
+     */
+    by_film?: UnmappedByFilm | null;
+};
+
+/**
+ * UnmappedFacetResponse
+ *
+ * 库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表).
+ */
+export type UnmappedFacetResponse = {
+    /**
+     * Available
+     *
+     * r18dev 已配置且可读; 否则清单为空
+     */
+    available: boolean;
+    /**
+     * Items
+     */
+    items: Array<UnmappedFacetName>;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -14156,6 +15931,71 @@ export type TestSiteLoginResponses = {
 
 export type TestSiteLoginResponse = TestSiteLoginResponses[keyof TestSiteLoginResponses];
 
+export type GetLoginCircuitData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login-circuit';
+};
+
+export type GetLoginCircuitErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLoginCircuitError = GetLoginCircuitErrors[keyof GetLoginCircuitErrors];
+
+export type GetLoginCircuitResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginCircuitResponse;
+};
+
+export type GetLoginCircuitResponse = GetLoginCircuitResponses[keyof GetLoginCircuitResponses];
+
+export type RetryLoginCircuitData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: {
+        /**
+         * Force
+         */
+        force?: boolean;
+    };
+    url: '/api/config/sites/{site}/login-circuit/retry';
+};
+
+export type RetryLoginCircuitErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RetryLoginCircuitError = RetryLoginCircuitErrors[keyof RetryLoginCircuitErrors];
+
+export type RetryLoginCircuitResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginCircuitResponse;
+};
+
+export type RetryLoginCircuitResponse = RetryLoginCircuitResponses[keyof RetryLoginCircuitResponses];
+
 export type GetCleanupInventoryData = {
     body?: never;
     path: {
@@ -14604,6 +16444,75 @@ export type CleanupOrphansResponses = {
 };
 
 export type CleanupOrphansResponse = CleanupOrphansResponses[keyof CleanupOrphansResponses];
+
+export type GetPlaceholderReviewData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders';
+};
+
+export type GetPlaceholderReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderReview;
+};
+
+export type GetPlaceholderReviewResponse = GetPlaceholderReviewResponses[keyof GetPlaceholderReviewResponses];
+
+export type SetPlaceholderVerdictData = {
+    body: PlaceholderVerdictRequest;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders/verdict';
+};
+
+export type SetPlaceholderVerdictErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetPlaceholderVerdictError = SetPlaceholderVerdictErrors[keyof SetPlaceholderVerdictErrors];
+
+export type SetPlaceholderVerdictResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderVerdictResponse;
+};
+
+export type SetPlaceholderVerdictResponse = SetPlaceholderVerdictResponses[keyof SetPlaceholderVerdictResponses];
+
+export type ScanPlaceholdersData = {
+    /**
+     * Req
+     */
+    body?: PlaceholderScanRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders/scan';
+};
+
+export type ScanPlaceholdersErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ScanPlaceholdersError = ScanPlaceholdersErrors[keyof ScanPlaceholdersErrors];
+
+export type ScanPlaceholdersResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderScanResponse;
+};
+
+export type ScanPlaceholdersResponse = ScanPlaceholdersResponses[keyof ScanPlaceholdersResponses];
 
 export type ListMediaData = {
     body?: never;
@@ -16418,6 +18327,69 @@ export type LineageRescrapeResponses = {
 
 export type LineageRescrapeResponse2 = LineageRescrapeResponses[keyof LineageRescrapeResponses];
 
+export type LineageSiteGapsData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Site
+         */
+        site: string;
+        /**
+         * States
+         */
+        states?: Array<'failed' | 'missing' | 'circuit_skipped'> | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/lineage/site-gaps';
+};
+
+export type LineageSiteGapsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageSiteGapsError = LineageSiteGapsErrors[keyof LineageSiteGapsErrors];
+
+export type LineageSiteGapsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SiteGapsResponse;
+};
+
+export type LineageSiteGapsResponse = LineageSiteGapsResponses[keyof LineageSiteGapsResponses];
+
+export type LineageSiteGapsRescrapeData = {
+    body: SiteGapsRescrapeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/site-gaps/rescrape';
+};
+
+export type LineageSiteGapsRescrapeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageSiteGapsRescrapeError = LineageSiteGapsRescrapeErrors[keyof LineageSiteGapsRescrapeErrors];
+
+export type LineageSiteGapsRescrapeResponses = {
+    /**
+     * Successful Response
+     */
+    202: LineageRescrapeResponse;
+};
+
+export type LineageSiteGapsRescrapeResponse = LineageSiteGapsRescrapeResponses[keyof LineageSiteGapsRescrapeResponses];
+
 export type LineageMovieData = {
     body?: never;
     path: {
@@ -16477,6 +18449,93 @@ export type LineageChooseSourceResponses = {
 };
 
 export type LineageChooseSourceResponse2 = LineageChooseSourceResponses[keyof LineageChooseSourceResponses];
+
+export type PurgeSourcesData = {
+    body: SourcesPurgeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/sources/purge';
+};
+
+export type PurgeSourcesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PurgeSourcesError = PurgeSourcesErrors[keyof PurgeSourcesErrors];
+
+export type PurgeSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    200: PurgeReport;
+};
+
+export type PurgeSourcesResponse = PurgeSourcesResponses[keyof PurgeSourcesResponses];
+
+export type ListSourcePurgesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/sources/purges';
+};
+
+export type ListSourcePurgesResponses = {
+    /**
+     * Successful Response
+     */
+    200: SourcesPurgeListResponse;
+};
+
+export type ListSourcePurgesResponse = ListSourcePurgesResponses[keyof ListSourcePurgesResponses];
+
+export type RestoreSourcePurgeData = {
+    body?: never;
+    path: {
+        /**
+         * Purge Id
+         */
+        purge_id: number;
+    };
+    query?: never;
+    url: '/api/sources/purges/{purge_id}/restore';
+};
+
+export type RestoreSourcePurgeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestoreSourcePurgeError = RestoreSourcePurgeErrors[keyof RestoreSourcePurgeErrors];
+
+export type RestoreSourcePurgeResponses = {
+    /**
+     * Successful Response
+     */
+    200: RestoreReport;
+};
+
+export type RestoreSourcePurgeResponse = RestoreSourcePurgeResponses[keyof RestoreSourcePurgeResponses];
+
+export type BackfillSourcesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/sources/backfill';
+};
+
+export type BackfillSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    202: SourcesBackfillResponse;
+};
+
+export type BackfillSourcesResponse = BackfillSourcesResponses[keyof BackfillSourcesResponses];
 
 export type ListUnmaskRecordsData = {
     body?: never;
@@ -17685,6 +19744,33 @@ export type ListFacetsResponses = {
 
 export type ListFacetsResponse = ListFacetsResponses[keyof ListFacetsResponses];
 
+export type ListUnmappedFacetsData = {
+    body?: never;
+    path: {
+        kind: FacetKind;
+    };
+    query?: never;
+    url: '/api/facets/{kind}/unmapped';
+};
+
+export type ListUnmappedFacetsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListUnmappedFacetsError = ListUnmappedFacetsErrors[keyof ListUnmappedFacetsErrors];
+
+export type ListUnmappedFacetsResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmappedFacetResponse;
+};
+
+export type ListUnmappedFacetsResponse = ListUnmappedFacetsResponses[keyof ListUnmappedFacetsResponses];
+
 export type ListFacetRulesData = {
     body?: never;
     path: {
@@ -18246,6 +20332,36 @@ export type ListGenreReviewsResponses = {
 };
 
 export type ListGenreReviewsResponse = ListGenreReviewsResponses[keyof ListGenreReviewsResponses];
+
+export type DeleteGenreMappingData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Source Name
+         */
+        source_name: string;
+    };
+    url: '/api/genres/mappings';
+};
+
+export type DeleteGenreMappingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteGenreMappingError = DeleteGenreMappingErrors[keyof DeleteGenreMappingErrors];
+
+export type DeleteGenreMappingResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreMappingDeleteResponse;
+};
+
+export type DeleteGenreMappingResponse = DeleteGenreMappingResponses[keyof DeleteGenreMappingResponses];
 
 export type SetGenreMappingData = {
     body: GenreMappingRequest;
@@ -18843,6 +20959,22 @@ export type GetReleaseResponses = {
 
 export type GetReleaseResponse = GetReleaseResponses[keyof GetReleaseResponses];
 
+export type GetSystemAlertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/system/alerts';
+};
+
+export type GetSystemAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SystemAlertsResponse;
+};
+
+export type GetSystemAlertsResponse = GetSystemAlertsResponses[keyof GetSystemAlertsResponses];
+
 export type ListTagTranslationsData = {
     body?: never;
     path?: never;
@@ -19200,6 +21332,8 @@ export type SubmitTaskData = {
     } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
+        type: 'facet_names_sync';
+    } & FacetNamesSyncSubmission) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairSubmission) | ({
         type: 'genre_canonicalize';

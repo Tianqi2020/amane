@@ -1,4 +1,4 @@
-import { Badge, Checkbox, Table, Text, Tooltip } from "@mantine/core";
+import { Badge, Button, Checkbox, Table, Text, Tooltip } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import type { DataUsageItem } from "@/client/types.gen";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
@@ -25,6 +25,8 @@ interface UsageTableProps {
   runningTasks: number;
   onToggleItem: (key: string) => void;
   onToggleGroup: (group: UsageGroup, checked: boolean) => void;
+  /** 「来源库」条目旁的第一层历史清理入口. */
+  onOpenSourcesPurge: () => void;
 }
 
 /** 位置 / 类型两种视角共用的分组表: 组标题可整组勾选, 行内勾选只作用于可清除的项. */
@@ -35,6 +37,7 @@ export function UsageTable({
   runningTasks,
   onToggleItem,
   onToggleGroup,
+  onOpenSourcesPurge,
 }: UsageTableProps) {
   const { t } = useTranslation("dataUsage");
   const labels = useUsageLabels();
@@ -161,6 +164,17 @@ export function UsageTable({
                         <Text size="xs" c="red">
                           {t("item.error", { error: item.error })}
                         </Text>
+                      ) : null}
+                      {item.type === "sources" ? (
+                        <Button
+                          mt={4}
+                          size="compact-xs"
+                          variant="light"
+                          data-testid="open-sources-purge"
+                          onClick={onOpenSourcesPurge}
+                        >
+                          {t("sourcesPurge.open")}
+                        </Button>
                       ) : null}
                     </Table.Td>
                     <Table.Td maw={320}>

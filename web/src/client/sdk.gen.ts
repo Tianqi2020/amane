@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { AdoptCostarRecordData, AdoptCostarRecordErrors, AdoptCostarRecordResponses, BackfillDiscardMovieNfoData, BackfillDiscardMovieNfoResponses, BatchActorGenderData, BatchActorGenderErrors, BatchActorGenderResponses, BatchActorsData, BatchActorsErrors, BatchActorsResponses, BatchActorUserTagsData, BatchActorUserTagsErrors, BatchActorUserTagsResponses, BatchDeleteFacetRulesData, BatchDeleteFacetRulesErrors, BatchDeleteFacetRulesResponses, BatchDeleteMediaData, BatchDeleteMediaErrors, BatchDeleteMediaResponses, BatchFacetsData, BatchFacetsErrors, BatchFacetsResponses, BatchFeedItemsData, BatchFeedItemsErrors, BatchFeedItemsResponses, BatchMetadataData, BatchMetadataErrors, BatchMetadataResponses, BatchMetadataUserTagsData, BatchMetadataUserTagsErrors, BatchMetadataUserTagsResponses, BatchRestoreNfoData, BatchRestoreNfoErrors, BatchRestoreNfoResponses, BatchSavedQueriesData, BatchSavedQueriesErrors, BatchSavedQueriesResponses, BatchScrapeMetadataData, BatchScrapeMetadataErrors, BatchScrapeMetadataResponses, BatchSetStereoFormatData, BatchSetStereoFormatErrors, BatchSetStereoFormatResponses, BatchSubmitTasksData, BatchSubmitTasksErrors, BatchSubmitTasksResponses, BatchTasksData, BatchTasksErrors, BatchTasksResponses, BatchUpdateFileMarksData, BatchUpdateFileMarksErrors, BatchUpdateFileMarksResponses, BatchUpdateNfoRatingData, BatchUpdateNfoRatingErrors, BatchUpdateNfoRatingResponses, BrowserBackendsData, BrowserBackendsResponses, CallToolData, CallToolErrors, CallToolResponses, CancelAguiTurnData, CancelAguiTurnErrors, CancelAguiTurnResponses, CancelNfoRetryData, CancelNfoRetryResponses, CheckConnectivityData, CheckConnectivityErrors, CheckConnectivityResponses, CleanupOrphansData, CleanupOrphansErrors, CleanupOrphansResponses, ClearActorPersonData, ClearActorPersonErrors, ClearActorPersonResponses, ClearDataUsageItemsData, ClearDataUsageItemsErrors, ClearDataUsageItemsResponses, ClearTaskGroupsData, ClearTaskGroupsErrors, ClearTaskGroupsResponses, ClearTestModeResiduesData, ClearTestModeResiduesResponses, ClouddriveNotifyData, ClouddriveNotifyErrors, ClouddriveNotifyResponses, CommitTestModeData, CommitTestModeResponses, CountSeriesAlertsData, CountSeriesAlertsResponses, CreateAgentSessionData, CreateAgentSessionErrors, CreateAgentSessionResponses, CreateCommentData, CreateCommentErrors, CreateCommentResponses, CreateFeedData, CreateFeedErrors, CreateFeedResponses, CreateLegacyCleanupPreviewData, CreateLegacyCleanupPreviewErrors, CreateLegacyCleanupPreviewResponses, CreateLibraryData, CreateLibraryErrors, CreateLibraryResponses, CreateSavedQueryData, CreateSavedQueryErrors, CreateSavedQueryResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateUserTagsData, CreateUserTagsErrors, CreateUserTagsResponses, CropActorAvatarData, CropActorAvatarErrors, CropActorAvatarResponses, CropPosterFromThumbData, CropPosterFromThumbErrors, CropPosterFromThumbResponses, DecideTaskResumeData, DecideTaskResumeErrors, DecideTaskResumeResponses, DeleteAgentSessionData, DeleteAgentSessionErrors, DeleteAgentSessionResponses, DeleteCommentData, DeleteCommentErrors, DeleteCommentResponses, DeleteFeedData, DeleteFeedErrors, DeleteFeedResponses, DeleteLibraryData, DeleteLibraryErrors, DeleteLibraryResponses, DeleteMediaData, DeleteMediaErrors, DeleteMediaResponses, DeleteMetadataData, DeleteMetadataErrors, DeleteMetadataResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, DesktopInfoData, DesktopInfoResponses, DetectLlmServiceData, DetectLlmServiceResponses, DiscardMetadataBatchData, DiscardMetadataBatchErrors, DiscardMetadataBatchResponses, DiscardMetadataData, DiscardMetadataErrors, DiscardMetadataResponses, ExpandCleanupSelectionData, ExpandCleanupSelectionErrors, ExpandCleanupSelectionResponses, FollowAgentEventsData, FollowAgentEventsErrors, FollowAgentEventsResponses, GenerateAgentSessionTitleData, GenerateAgentSessionTitleErrors, GenerateAgentSessionTitleResponses, GetActorData, GetActorErrors, GetActorIdentityData, GetActorIdentityErrors, GetActorIdentityResponses, GetActorResponses, GetAgentGuideData, GetAgentGuideResponses, GetAgentTraceData, GetAgentTraceErrors, GetAgentTraceResponses, GetCleanupInventoryData, GetCleanupInventoryErrors, GetCleanupInventoryNodesData, GetCleanupInventoryNodesErrors, GetCleanupInventoryNodesResponses, GetCleanupInventoryResponses, GetCleanupTrashData, GetCleanupTrashErrors, GetCleanupTrashResponses, GetCompletenessStatsData, GetCompletenessStatsResponses, GetConfigData, GetConfigResponses, GetConfigSchemaData, GetConfigSchemaResponses, GetDataUsageData, GetDataUsageErrors, GetDataUsageResponses, GetDbSchemaData, GetDbSchemaResponses, GetDiscardArchivesData, GetDiscardArchivesErrors, GetDiscardArchivesResponses, GetFacetData, GetFacetDedupReviewSourcesData, GetFacetDedupReviewSourcesErrors, GetFacetDedupReviewSourcesResponses, GetFacetErrors, GetFacetResponses, GetFeedData, GetFeedErrors, GetFeedResponses, GetImageTrashData, GetImageTrashErrors, GetImageTrashResponses, GetLibraryData, GetLibraryErrors, GetLibraryResponses, GetLlmServiceImpactData, GetLlmServiceImpactResponses, GetLlmServiceLogData, GetLlmServiceLogErrors, GetLlmServiceLogResponses, GetLlmServiceStatusData, GetLlmServiceStatusResponses, GetMediaData, GetMediaErrors, GetMediaResponses, GetMetadataData, GetMetadataErrors, GetMetadataResponses, GetMetadataSchemaData, GetMetadataSchemaResponses, GetPathTemplateSchemaData, GetPathTemplateSchemaResponses, GetPluginData, GetPluginErrors, GetPluginResponses, GetReleaseData, GetReleaseResponses, GetSavedQueryData, GetSavedQueryErrors, GetSavedQueryResponses, GetSavedQueryResultData, GetSavedQueryResultErrors, GetSavedQueryResultResponses, GetScheduleData, GetScheduleErrors, GetScheduleResponses, GetScheduleSchemaData, GetScheduleSchemaResponses, GetSeriesCatalogBySeriesData, GetSeriesCatalogBySeriesErrors, GetSeriesCatalogBySeriesResponses, GetSrPendingData, GetSrPendingErrors, GetSrPendingResponses, GetTaskChildrenData, GetTaskChildrenErrors, GetTaskChildrenResponses, GetTaskData, GetTaskErrors, GetTaskGroupData, GetTaskGroupErrors, GetTaskGroupResponses, GetTaskLogData, GetTaskLogErrors, GetTaskLogResponses, GetTaskOverviewData, GetTaskOverviewResponses, GetTaskRecordData, GetTaskRecordErrors, GetTaskRecordResponses, GetTaskResponses, GetTaskResumeData, GetTaskResumeResponses, GetTaskSchemaData, GetTaskSchemaResponses, GetTaskWorkerData, GetTaskWorkerResponses, GetTestModeData, GetTestModeResponses, GetToolCatalogData, GetToolCatalogResponses, GetToolDetailData, GetToolDetailErrors, GetToolDetailResponses, HealthCheckData, HealthCheckResponses, HoldTaskTypesData, HoldTaskTypesErrors, HoldTaskTypesResponses, ImportSiteCookiesData, ImportSiteCookiesErrors, ImportSiteCookiesResponses, InstallPluginData, InstallPluginErrors, InstallPluginResponses, LineageChooseSourceData, LineageChooseSourceErrors, LineageChooseSourceResponses, LineageMovieData, LineageMovieErrors, LineageMovieResponses, LineageRescrapeData, LineageRescrapeErrors, LineageRescrapeResponses, LineageTraceData, LineageTraceErrors, LineageTraceResponses, ListActorsData, ListActorsErrors, ListActorsResponses, ListAgentSessionsData, ListAgentSessionsResponses, ListAllFeedItemsData, ListAllFeedItemsErrors, ListAllFeedItemsResponses, ListCookiesData, ListCookiesErrors, ListCookiesResponses, ListCostarRecordsData, ListCostarRecordsErrors, ListCostarRecordsResponses, ListCostarsData, ListCostarsErrors, ListCostarsResponses, ListDuplicateReviewsData, ListDuplicateReviewsErrors, ListDuplicateReviewsResponses, ListFacetDedupReviewsData, ListFacetDedupReviewsErrors, ListFacetDedupReviewsResponses, ListFacetRulesData, ListFacetRulesErrors, ListFacetRulesResponses, ListFacetsData, ListFacetsErrors, ListFacetsResponses, ListFeedItemsData, ListFeedItemsErrors, ListFeedItemsResponses, ListFeedsData, ListFeedsResponses, ListFilesData, ListFilesErrors, ListFilesResponses, ListGenreReviewsData, ListGenreReviewsResponses, ListGenresData, ListGenresResponses, ListIdentityReviewsData, ListIdentityReviewsErrors, ListIdentityReviewsResponses, ListLearnedGenresData, ListLearnedGenresResponses, ListLegacyCleanupFilmsData, ListLegacyCleanupFilmsErrors, ListLegacyCleanupFilmsResponses, ListLibrariesData, ListLibrariesResponses, ListMediaData, ListMediaErrors, ListMediaResponses, ListMetadataData, ListMetadataErrors, ListMetadataResponses, ListNfoReviewsData, ListNfoReviewsErrors, ListNfoReviewsResponses, ListPlaybackSourcesData, ListPlaybackSourcesResponses, ListPlaybackStreamsData, ListPlaybackStreamsErrors, ListPlaybackStreamsResponses, ListPluginsData, ListPluginsResponses, ListSavedQueriesData, ListSavedQueriesErrors, ListSavedQueriesResponses, ListSchedulesData, ListSchedulesResponses, ListSeriesAlertsData, ListSeriesAlertsErrors, ListSeriesAlertsResponses, ListSeriesCatalogsData, ListSeriesCatalogsResponses, ListSeriesFolderReviewsData, ListSeriesFolderReviewsErrors, ListSeriesFolderReviewsResponses, ListTagTranslationsData, ListTagTranslationsErrors, ListTagTranslationsResponses, ListTaskGroupsData, ListTaskGroupsErrors, ListTaskGroupsResponses, ListTaskGroupTasksData, ListTaskGroupTasksErrors, ListTaskGroupTasksResponses, ListTasksData, ListTasksErrors, ListTasksResponses, ListUnmaskRecordsData, ListUnmaskRecordsErrors, ListUnmaskRecordsResponses, MarkSeriesWorksSeenData, MarkSeriesWorksSeenErrors, MarkSeriesWorksSeenResponses, MergeFacetDedupReviewData, MergeFacetDedupReviewErrors, MergeFacetDedupReviewResponses, MergeFacetsData, MergeFacetsErrors, MergeFacetsResponses, MergeMetadataData, MergeMetadataEntriesData, MergeMetadataEntriesErrors, MergeMetadataEntriesResponses, MergeMetadataErrors, MergeMetadataResponses, NfoRetryStatusData, NfoRetryStatusResponses, OverviewTranslateCountData, OverviewTranslateCountResponses, PauseTaskWorkerData, PauseTaskWorkerResponses, PlayMetadataData, PlayMetadataErrors, PlayMetadataHlsPartData, PlayMetadataHlsPartErrors, PlayMetadataHlsPartResponses, PlayMetadataPlaylistData, PlayMetadataPlaylistErrors, PlayMetadataPlaylistResponses, PlayMetadataResponses, PlayMetadataSubtitleData, PlayMetadataSubtitleErrors, PlayMetadataSubtitleResponses, PlayStreamData, PlayStreamErrors, PlayStreamHlsPartData, PlayStreamHlsPartErrors, PlayStreamHlsPartResponses, PlayStreamPlaylistData, PlayStreamPlaylistErrors, PlayStreamPlaylistResponses, PlayStreamResponses, PlayStreamSubtitleData, PlayStreamSubtitleErrors, PlayStreamSubtitleResponses, PollFeedData, PollFeedErrors, PollFeedResponses, ProvenanceSummaryData, ProvenanceSummaryResponses, ProxyImageData, ProxyImageErrors, ProxyImageResponses, PurgeImageTrashData, PurgeImageTrashErrors, PurgeImageTrashResponses, ReadjudicateNfoReviewsData, ReadjudicateNfoReviewsErrors, ReadjudicateNfoReviewsResponses, RedoProvenanceStageData, RedoProvenanceStageErrors, RedoProvenanceStageResponses, RejectFacetDedupReviewData, RejectFacetDedupReviewErrors, RejectFacetDedupReviewResponses, ReleaseSemanticData, ReleaseSemanticResponses, ReleaseTaskTypesData, ReleaseTaskTypesErrors, ReleaseTaskTypesResponses, ReloadPluginsData, ReloadPluginsResponses, RenameFacetData, RenameFacetErrors, RenameFacetResponses, ResetGenreNameData, ResetGenreNameErrors, ResetGenreNameResponses, ResolveDuplicateReviewData, ResolveDuplicateReviewErrors, ResolveDuplicateReviewResponses, ResolveIdentityReviewData, ResolveIdentityReviewErrors, ResolveIdentityReviewResponses, ResolveNfoReviewData, ResolveNfoReviewErrors, ResolveNfoReviewResponses, ResolveSeriesFolderReviewData, ResolveSeriesFolderReviewErrors, ResolveSeriesFolderReviewResponses, ResolveUnmaskRecordData, ResolveUnmaskRecordErrors, ResolveUnmaskRecordResponses, RestartLlmServiceData, RestartLlmServiceErrors, RestartLlmServiceResponses, RestartServerData, RestartServerResponses, RestoreDiscardBatchData, RestoreDiscardBatchErrors, RestoreDiscardBatchResponses, RestoreDiscardData, RestoreDiscardErrors, RestoreDiscardResponses, RestoreImageTrashData, RestoreImageTrashErrors, RestoreImageTrashResponses, ResumeTaskWorkerData, ResumeTaskWorkerResponses, RetranslateUntranslatedData, RetranslateUntranslatedErrors, RetranslateUntranslatedResponses, RetryNfoReviewsData, RetryNfoReviewsErrors, RetryNfoReviewsResponses, RevokeCostarData, RevokeCostarErrors, RevokeCostarRecordData, RevokeCostarRecordErrors, RevokeCostarRecordResponses, RevokeCostarResponses, RunAgentAguiData, RunAgentAguiErrors, RunAgentAguiResponses, ScrapeActorData, ScrapeActorErrors, ScrapeActorResponses, SemanticDiagnosticsData, SemanticDiagnosticsResponses, SemanticStatusData, SemanticStatusResponses, ServeResourceData, ServeResourceErrors, ServeResourceResponses, SetActorLocksData, SetActorLocksErrors, SetActorLocksResponses, SetGenreMappingData, SetGenreMappingErrors, SetGenreMappingResponses, SetGenreNameData, SetGenreNameErrors, SetGenreNameResponses, SetMetadataLocksData, SetMetadataLocksErrors, SetMetadataLocksResponses, SetSeriesCatalogsSubscriptionData, SetSeriesCatalogsSubscriptionErrors, SetSeriesCatalogsSubscriptionResponses, SetSeriesSubscriptionData, SetSeriesSubscriptionErrors, SetSeriesSubscriptionResponses, StaleProvenanceData, StaleProvenanceErrors, StaleProvenanceResponses, StartLlmServiceData, StartLlmServiceErrors, StartLlmServiceResponses, StopLlmServiceData, StopLlmServiceErrors, StopLlmServiceResponses, SubmitTaskData, SubmitTaskErrors, SubmitTaskResponses, TestSiteLoginData, TestSiteLoginErrors, TestSiteLoginResponses, TranslateActorOverviewData, TranslateActorOverviewErrors, TranslateActorOverviewResponses, TriggerScheduleData, TriggerScheduleErrors, TriggerScheduleResponses, UndoFacetDedupReviewData, UndoFacetDedupReviewErrors, UndoFacetDedupReviewResponses, UndoTestModeData, UndoTestModeResponses, UninstallPluginData, UninstallPluginErrors, UninstallPluginResponses, UnmaskTagSourcesData, UnmaskTagSourcesResponses, UnrevokeCostarRecordData, UnrevokeCostarRecordErrors, UnrevokeCostarRecordResponses, UpdateActorData, UpdateActorErrors, UpdateActorResponses, UpdateAgentSessionData, UpdateAgentSessionErrors, UpdateAgentSessionResponses, UpdateCommentData, UpdateCommentErrors, UpdateCommentResponses, UpdateConfigData, UpdateConfigErrors, UpdateConfigResponses, UpdateFeedData, UpdateFeedErrors, UpdateFeedResponses, UpdateLibraryData, UpdateLibraryErrors, UpdateLibraryResponses, UpdateMediaData, UpdateMediaErrors, UpdateMediaResponses, UpdateMetadataData, UpdateMetadataErrors, UpdateMetadataResponses, UpdatePluginData, UpdatePluginErrors, UpdatePluginResponses, UpdateSavedQueryData, UpdateSavedQueryErrors, UpdateSavedQueryResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses, UpdateTagTranslationData, UpdateTagTranslationErrors, UpdateTagTranslationResponses } from './types.gen';
+import type { AdoptCostarRecordData, AdoptCostarRecordErrors, AdoptCostarRecordResponses, BackfillDiscardMovieNfoData, BackfillDiscardMovieNfoResponses, BackfillSourcesData, BackfillSourcesResponses, BatchActorGenderData, BatchActorGenderErrors, BatchActorGenderResponses, BatchActorsData, BatchActorsErrors, BatchActorsResponses, BatchActorUserTagsData, BatchActorUserTagsErrors, BatchActorUserTagsResponses, BatchDeleteFacetRulesData, BatchDeleteFacetRulesErrors, BatchDeleteFacetRulesResponses, BatchDeleteMediaData, BatchDeleteMediaErrors, BatchDeleteMediaResponses, BatchFacetsData, BatchFacetsErrors, BatchFacetsResponses, BatchFeedItemsData, BatchFeedItemsErrors, BatchFeedItemsResponses, BatchMetadataData, BatchMetadataErrors, BatchMetadataResponses, BatchMetadataUserTagsData, BatchMetadataUserTagsErrors, BatchMetadataUserTagsResponses, BatchRestoreNfoData, BatchRestoreNfoErrors, BatchRestoreNfoResponses, BatchSavedQueriesData, BatchSavedQueriesErrors, BatchSavedQueriesResponses, BatchScrapeMetadataData, BatchScrapeMetadataErrors, BatchScrapeMetadataResponses, BatchSetStereoFormatData, BatchSetStereoFormatErrors, BatchSetStereoFormatResponses, BatchSubmitTasksData, BatchSubmitTasksErrors, BatchSubmitTasksResponses, BatchTasksData, BatchTasksErrors, BatchTasksResponses, BatchUpdateFileMarksData, BatchUpdateFileMarksErrors, BatchUpdateFileMarksResponses, BatchUpdateNfoRatingData, BatchUpdateNfoRatingErrors, BatchUpdateNfoRatingResponses, BrowserBackendsData, BrowserBackendsResponses, CallToolData, CallToolErrors, CallToolResponses, CancelAguiTurnData, CancelAguiTurnErrors, CancelAguiTurnResponses, CancelNfoRetryData, CancelNfoRetryResponses, CheckConnectivityData, CheckConnectivityErrors, CheckConnectivityResponses, CleanupOrphansData, CleanupOrphansErrors, CleanupOrphansResponses, ClearActorPersonData, ClearActorPersonErrors, ClearActorPersonResponses, ClearDataUsageItemsData, ClearDataUsageItemsErrors, ClearDataUsageItemsResponses, ClearTaskGroupsData, ClearTaskGroupsErrors, ClearTaskGroupsResponses, ClearTestModeResiduesData, ClearTestModeResiduesResponses, ClouddriveNotifyData, ClouddriveNotifyErrors, ClouddriveNotifyResponses, CommitTestModeData, CommitTestModeResponses, CountSeriesAlertsData, CountSeriesAlertsResponses, CreateAgentSessionData, CreateAgentSessionErrors, CreateAgentSessionResponses, CreateCommentData, CreateCommentErrors, CreateCommentResponses, CreateFeedData, CreateFeedErrors, CreateFeedResponses, CreateLegacyCleanupPreviewData, CreateLegacyCleanupPreviewErrors, CreateLegacyCleanupPreviewResponses, CreateLibraryData, CreateLibraryErrors, CreateLibraryResponses, CreateSavedQueryData, CreateSavedQueryErrors, CreateSavedQueryResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateUserTagsData, CreateUserTagsErrors, CreateUserTagsResponses, CropActorAvatarData, CropActorAvatarErrors, CropActorAvatarResponses, CropPosterFromThumbData, CropPosterFromThumbErrors, CropPosterFromThumbResponses, DecideTaskResumeData, DecideTaskResumeErrors, DecideTaskResumeResponses, DeleteAgentSessionData, DeleteAgentSessionErrors, DeleteAgentSessionResponses, DeleteCommentData, DeleteCommentErrors, DeleteCommentResponses, DeleteFeedData, DeleteFeedErrors, DeleteFeedResponses, DeleteGenreMappingData, DeleteGenreMappingErrors, DeleteGenreMappingResponses, DeleteLibraryData, DeleteLibraryErrors, DeleteLibraryResponses, DeleteMediaData, DeleteMediaErrors, DeleteMediaResponses, DeleteMetadataData, DeleteMetadataErrors, DeleteMetadataResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, DesktopInfoData, DesktopInfoResponses, DetectLlmServiceData, DetectLlmServiceResponses, DiscardMetadataBatchData, DiscardMetadataBatchErrors, DiscardMetadataBatchResponses, DiscardMetadataData, DiscardMetadataErrors, DiscardMetadataResponses, ExpandCleanupSelectionData, ExpandCleanupSelectionErrors, ExpandCleanupSelectionResponses, FollowAgentEventsData, FollowAgentEventsErrors, FollowAgentEventsResponses, GenerateAgentSessionTitleData, GenerateAgentSessionTitleErrors, GenerateAgentSessionTitleResponses, GetActorData, GetActorErrors, GetActorIdentityData, GetActorIdentityErrors, GetActorIdentityResponses, GetActorResponses, GetAgentGuideData, GetAgentGuideResponses, GetAgentTraceData, GetAgentTraceErrors, GetAgentTraceResponses, GetCleanupInventoryData, GetCleanupInventoryErrors, GetCleanupInventoryNodesData, GetCleanupInventoryNodesErrors, GetCleanupInventoryNodesResponses, GetCleanupInventoryResponses, GetCleanupTrashData, GetCleanupTrashErrors, GetCleanupTrashResponses, GetCompletenessStatsData, GetCompletenessStatsResponses, GetConfigData, GetConfigResponses, GetConfigSchemaData, GetConfigSchemaResponses, GetDataUsageData, GetDataUsageErrors, GetDataUsageResponses, GetDbSchemaData, GetDbSchemaResponses, GetDiscardArchivesData, GetDiscardArchivesErrors, GetDiscardArchivesResponses, GetFacetData, GetFacetDedupReviewSourcesData, GetFacetDedupReviewSourcesErrors, GetFacetDedupReviewSourcesResponses, GetFacetErrors, GetFacetResponses, GetFeedData, GetFeedErrors, GetFeedResponses, GetImageTrashData, GetImageTrashErrors, GetImageTrashResponses, GetLibraryData, GetLibraryErrors, GetLibraryResponses, GetLlmServiceImpactData, GetLlmServiceImpactResponses, GetLlmServiceLogData, GetLlmServiceLogErrors, GetLlmServiceLogResponses, GetLlmServiceStatusData, GetLlmServiceStatusResponses, GetLoginCircuitData, GetLoginCircuitErrors, GetLoginCircuitResponses, GetMediaData, GetMediaErrors, GetMediaResponses, GetMetadataData, GetMetadataErrors, GetMetadataResponses, GetMetadataSchemaData, GetMetadataSchemaResponses, GetPathTemplateSchemaData, GetPathTemplateSchemaResponses, GetPlaceholderReviewData, GetPlaceholderReviewResponses, GetPluginData, GetPluginErrors, GetPluginResponses, GetReleaseData, GetReleaseResponses, GetSavedQueryData, GetSavedQueryErrors, GetSavedQueryResponses, GetSavedQueryResultData, GetSavedQueryResultErrors, GetSavedQueryResultResponses, GetScheduleData, GetScheduleErrors, GetScheduleResponses, GetScheduleSchemaData, GetScheduleSchemaResponses, GetSeriesCatalogBySeriesData, GetSeriesCatalogBySeriesErrors, GetSeriesCatalogBySeriesResponses, GetSrPendingData, GetSrPendingErrors, GetSrPendingResponses, GetSystemAlertsData, GetSystemAlertsResponses, GetTaskChildrenData, GetTaskChildrenErrors, GetTaskChildrenResponses, GetTaskData, GetTaskErrors, GetTaskGroupData, GetTaskGroupErrors, GetTaskGroupResponses, GetTaskLogData, GetTaskLogErrors, GetTaskLogResponses, GetTaskOverviewData, GetTaskOverviewResponses, GetTaskRecordData, GetTaskRecordErrors, GetTaskRecordResponses, GetTaskResponses, GetTaskResumeData, GetTaskResumeResponses, GetTaskSchemaData, GetTaskSchemaResponses, GetTaskWorkerData, GetTaskWorkerResponses, GetTestModeData, GetTestModeResponses, GetToolCatalogData, GetToolCatalogResponses, GetToolDetailData, GetToolDetailErrors, GetToolDetailResponses, HealthCheckData, HealthCheckResponses, HoldTaskTypesData, HoldTaskTypesErrors, HoldTaskTypesResponses, ImportSiteCookiesData, ImportSiteCookiesErrors, ImportSiteCookiesResponses, InstallPluginData, InstallPluginErrors, InstallPluginResponses, LineageChooseSourceData, LineageChooseSourceErrors, LineageChooseSourceResponses, LineageMovieData, LineageMovieErrors, LineageMovieResponses, LineageRescrapeData, LineageRescrapeErrors, LineageRescrapeResponses, LineageSiteGapsData, LineageSiteGapsErrors, LineageSiteGapsRescrapeData, LineageSiteGapsRescrapeErrors, LineageSiteGapsRescrapeResponses, LineageSiteGapsResponses, LineageTraceData, LineageTraceErrors, LineageTraceResponses, ListActorsData, ListActorsErrors, ListActorsResponses, ListAgentSessionsData, ListAgentSessionsResponses, ListAllFeedItemsData, ListAllFeedItemsErrors, ListAllFeedItemsResponses, ListCookiesData, ListCookiesErrors, ListCookiesResponses, ListCostarRecordsData, ListCostarRecordsErrors, ListCostarRecordsResponses, ListCostarsData, ListCostarsErrors, ListCostarsResponses, ListDuplicateReviewsData, ListDuplicateReviewsErrors, ListDuplicateReviewsResponses, ListFacetDedupReviewsData, ListFacetDedupReviewsErrors, ListFacetDedupReviewsResponses, ListFacetRulesData, ListFacetRulesErrors, ListFacetRulesResponses, ListFacetsData, ListFacetsErrors, ListFacetsResponses, ListFeedItemsData, ListFeedItemsErrors, ListFeedItemsResponses, ListFeedsData, ListFeedsResponses, ListFilesData, ListFilesErrors, ListFilesResponses, ListGenreReviewsData, ListGenreReviewsResponses, ListGenresData, ListGenresResponses, ListIdentityReviewsData, ListIdentityReviewsErrors, ListIdentityReviewsResponses, ListLearnedGenresData, ListLearnedGenresResponses, ListLegacyCleanupFilmsData, ListLegacyCleanupFilmsErrors, ListLegacyCleanupFilmsResponses, ListLibrariesData, ListLibrariesResponses, ListMediaData, ListMediaErrors, ListMediaResponses, ListMetadataData, ListMetadataErrors, ListMetadataResponses, ListNfoReviewsData, ListNfoReviewsErrors, ListNfoReviewsResponses, ListPlaybackSourcesData, ListPlaybackSourcesResponses, ListPlaybackStreamsData, ListPlaybackStreamsErrors, ListPlaybackStreamsResponses, ListPluginsData, ListPluginsResponses, ListSavedQueriesData, ListSavedQueriesErrors, ListSavedQueriesResponses, ListSchedulesData, ListSchedulesResponses, ListSeriesAlertsData, ListSeriesAlertsErrors, ListSeriesAlertsResponses, ListSeriesCatalogsData, ListSeriesCatalogsResponses, ListSeriesFolderReviewsData, ListSeriesFolderReviewsErrors, ListSeriesFolderReviewsResponses, ListSourcePurgesData, ListSourcePurgesResponses, ListTagTranslationsData, ListTagTranslationsErrors, ListTagTranslationsResponses, ListTaskGroupsData, ListTaskGroupsErrors, ListTaskGroupsResponses, ListTaskGroupTasksData, ListTaskGroupTasksErrors, ListTaskGroupTasksResponses, ListTasksData, ListTasksErrors, ListTasksResponses, ListUnmappedFacetsData, ListUnmappedFacetsErrors, ListUnmappedFacetsResponses, ListUnmaskRecordsData, ListUnmaskRecordsErrors, ListUnmaskRecordsResponses, MarkSeriesWorksSeenData, MarkSeriesWorksSeenErrors, MarkSeriesWorksSeenResponses, MergeFacetDedupReviewData, MergeFacetDedupReviewErrors, MergeFacetDedupReviewResponses, MergeFacetsData, MergeFacetsErrors, MergeFacetsResponses, MergeMetadataData, MergeMetadataEntriesData, MergeMetadataEntriesErrors, MergeMetadataEntriesResponses, MergeMetadataErrors, MergeMetadataResponses, NfoRetryStatusData, NfoRetryStatusResponses, OverviewTranslateCountData, OverviewTranslateCountResponses, PauseTaskWorkerData, PauseTaskWorkerResponses, PlayMetadataData, PlayMetadataErrors, PlayMetadataHlsPartData, PlayMetadataHlsPartErrors, PlayMetadataHlsPartResponses, PlayMetadataPlaylistData, PlayMetadataPlaylistErrors, PlayMetadataPlaylistResponses, PlayMetadataResponses, PlayMetadataSubtitleData, PlayMetadataSubtitleErrors, PlayMetadataSubtitleResponses, PlayStreamData, PlayStreamErrors, PlayStreamHlsPartData, PlayStreamHlsPartErrors, PlayStreamHlsPartResponses, PlayStreamPlaylistData, PlayStreamPlaylistErrors, PlayStreamPlaylistResponses, PlayStreamResponses, PlayStreamSubtitleData, PlayStreamSubtitleErrors, PlayStreamSubtitleResponses, PollFeedData, PollFeedErrors, PollFeedResponses, ProvenanceSummaryData, ProvenanceSummaryResponses, ProxyImageData, ProxyImageErrors, ProxyImageResponses, PurgeImageTrashData, PurgeImageTrashErrors, PurgeImageTrashResponses, PurgeSourcesData, PurgeSourcesErrors, PurgeSourcesResponses, ReadjudicateNfoReviewsData, ReadjudicateNfoReviewsErrors, ReadjudicateNfoReviewsResponses, RedoProvenanceStageData, RedoProvenanceStageErrors, RedoProvenanceStageResponses, RejectFacetDedupReviewData, RejectFacetDedupReviewErrors, RejectFacetDedupReviewResponses, ReleaseSemanticData, ReleaseSemanticResponses, ReleaseTaskTypesData, ReleaseTaskTypesErrors, ReleaseTaskTypesResponses, ReloadPluginsData, ReloadPluginsResponses, RenameFacetData, RenameFacetErrors, RenameFacetResponses, ResetGenreNameData, ResetGenreNameErrors, ResetGenreNameResponses, ResolveDuplicateReviewData, ResolveDuplicateReviewErrors, ResolveDuplicateReviewResponses, ResolveIdentityReviewData, ResolveIdentityReviewErrors, ResolveIdentityReviewResponses, ResolveNfoReviewData, ResolveNfoReviewErrors, ResolveNfoReviewResponses, ResolveSeriesFolderReviewData, ResolveSeriesFolderReviewErrors, ResolveSeriesFolderReviewResponses, ResolveUnmaskRecordData, ResolveUnmaskRecordErrors, ResolveUnmaskRecordResponses, RestartLlmServiceData, RestartLlmServiceErrors, RestartLlmServiceResponses, RestartServerData, RestartServerResponses, RestoreDiscardBatchData, RestoreDiscardBatchErrors, RestoreDiscardBatchResponses, RestoreDiscardData, RestoreDiscardErrors, RestoreDiscardResponses, RestoreImageTrashData, RestoreImageTrashErrors, RestoreImageTrashResponses, RestoreSourcePurgeData, RestoreSourcePurgeErrors, RestoreSourcePurgeResponses, ResumeTaskWorkerData, ResumeTaskWorkerResponses, RetranslateUntranslatedData, RetranslateUntranslatedErrors, RetranslateUntranslatedResponses, RetryLoginCircuitData, RetryLoginCircuitErrors, RetryLoginCircuitResponses, RetryNfoReviewsData, RetryNfoReviewsErrors, RetryNfoReviewsResponses, RevokeCostarData, RevokeCostarErrors, RevokeCostarRecordData, RevokeCostarRecordErrors, RevokeCostarRecordResponses, RevokeCostarResponses, RunAgentAguiData, RunAgentAguiErrors, RunAgentAguiResponses, ScanPlaceholdersData, ScanPlaceholdersErrors, ScanPlaceholdersResponses, ScrapeActorData, ScrapeActorErrors, ScrapeActorResponses, SemanticDiagnosticsData, SemanticDiagnosticsResponses, SemanticStatusData, SemanticStatusResponses, ServeResourceData, ServeResourceErrors, ServeResourceResponses, SetActorLocksData, SetActorLocksErrors, SetActorLocksResponses, SetGenreMappingData, SetGenreMappingErrors, SetGenreMappingResponses, SetGenreNameData, SetGenreNameErrors, SetGenreNameResponses, SetMetadataLocksData, SetMetadataLocksErrors, SetMetadataLocksResponses, SetPlaceholderVerdictData, SetPlaceholderVerdictErrors, SetPlaceholderVerdictResponses, SetSeriesCatalogsSubscriptionData, SetSeriesCatalogsSubscriptionErrors, SetSeriesCatalogsSubscriptionResponses, SetSeriesSubscriptionData, SetSeriesSubscriptionErrors, SetSeriesSubscriptionResponses, StaleProvenanceData, StaleProvenanceErrors, StaleProvenanceResponses, StartLlmServiceData, StartLlmServiceErrors, StartLlmServiceResponses, StopLlmServiceData, StopLlmServiceErrors, StopLlmServiceResponses, SubmitTaskData, SubmitTaskErrors, SubmitTaskResponses, TestSiteLoginData, TestSiteLoginErrors, TestSiteLoginResponses, TranslateActorOverviewData, TranslateActorOverviewErrors, TranslateActorOverviewResponses, TriggerScheduleData, TriggerScheduleErrors, TriggerScheduleResponses, UndoFacetDedupReviewData, UndoFacetDedupReviewErrors, UndoFacetDedupReviewResponses, UndoTestModeData, UndoTestModeResponses, UninstallPluginData, UninstallPluginErrors, UninstallPluginResponses, UnmaskTagSourcesData, UnmaskTagSourcesResponses, UnrevokeCostarRecordData, UnrevokeCostarRecordErrors, UnrevokeCostarRecordResponses, UpdateActorData, UpdateActorErrors, UpdateActorResponses, UpdateAgentSessionData, UpdateAgentSessionErrors, UpdateAgentSessionResponses, UpdateCommentData, UpdateCommentErrors, UpdateCommentResponses, UpdateConfigData, UpdateConfigErrors, UpdateConfigResponses, UpdateFeedData, UpdateFeedErrors, UpdateFeedResponses, UpdateLibraryData, UpdateLibraryErrors, UpdateLibraryResponses, UpdateMediaData, UpdateMediaErrors, UpdateMediaResponses, UpdateMetadataData, UpdateMetadataErrors, UpdateMetadataResponses, UpdatePluginData, UpdatePluginErrors, UpdatePluginResponses, UpdateSavedQueryData, UpdateSavedQueryErrors, UpdateSavedQueryResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses, UpdateTagTranslationData, UpdateTagTranslationErrors, UpdateTagTranslationResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -73,6 +73,23 @@ export const importSiteCookies = <ThrowOnError extends boolean = false>(options:
  * 用该站当前的请求栈取一个登录后才不同的页面. 结论只有三种: 已登录 / 未登录 / 无法判断 (``state`` 为 ``unknown``).
  */
 export const testSiteLogin = <ThrowOnError extends boolean = false>(options: Options<TestSiteLoginData, ThrowOnError>): RequestResult<TestSiteLoginResponses, TestSiteLoginErrors, ThrowOnError> => (options.client ?? client).post<TestSiteLoginResponses, TestSiteLoginErrors, ThrowOnError>({ url: '/api/config/sites/{site}/cookies/test', ...options });
+
+/**
+ * Get Login Circuit
+ *
+ * 登录失效熔断的当前状态.
+ */
+export const getLoginCircuit = <ThrowOnError extends boolean = false>(options: Options<GetLoginCircuitData, ThrowOnError>): RequestResult<GetLoginCircuitResponses, GetLoginCircuitErrors, ThrowOnError> => (options.client ?? client).get<GetLoginCircuitResponses, GetLoginCircuitErrors, ThrowOnError>({ url: '/api/config/sites/{site}/login-circuit', ...options });
+
+/**
+ * Retry Login Circuit
+ *
+ * 手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除.
+ *
+ * 账号被站点临时停用时 (恢复时间前) 一律拒绝 (409), 因为再请求只会延长停用; 明知如此要强行放行传 ``force=true``
+ * (清除停用记录, 下一个请求当探测, 又遇停用页会按新的恢复时间重新熔断).
+ */
+export const retryLoginCircuit = <ThrowOnError extends boolean = false>(options: Options<RetryLoginCircuitData, ThrowOnError>): RequestResult<RetryLoginCircuitResponses, RetryLoginCircuitErrors, ThrowOnError> => (options.client ?? client).post<RetryLoginCircuitResponses, RetryLoginCircuitErrors, ThrowOnError>({ url: '/api/config/sites/{site}/login-circuit/retry', ...options });
 
 /**
  * Get Cleanup Inventory
@@ -203,6 +220,43 @@ export const listFiles = <ThrowOnError extends boolean = false>(options: Options
  */
 export const cleanupOrphans = <ThrowOnError extends boolean = false>(options?: Options<CleanupOrphansData, ThrowOnError>): RequestResult<CleanupOrphansResponses, CleanupOrphansErrors, ThrowOnError> => (options?.client ?? client).post<CleanupOrphansResponses, CleanupOrphansErrors, ThrowOnError>({
     url: '/api/maintenance/orphans',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options?.headers
+    }
+});
+
+/**
+ * Get Placeholder Review
+ *
+ * 疑似占位待审清单 (新的在前) 与用户已裁决的哈希.
+ */
+export const getPlaceholderReview = <ThrowOnError extends boolean = false>(options?: Options<GetPlaceholderReviewData, ThrowOnError>): RequestResult<GetPlaceholderReviewResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetPlaceholderReviewResponses, unknown, ThrowOnError>({ url: '/api/placeholders', ...options });
+
+/**
+ * Set Placeholder Verdict
+ *
+ * 把某个哈希确认为「占位图」或「正常图」; 清单里同哈希的疑似项随之移除. 存进项目数据, 不改代码.
+ */
+export const setPlaceholderVerdict = <ThrowOnError extends boolean = false>(options: Options<SetPlaceholderVerdictData, ThrowOnError>): RequestResult<SetPlaceholderVerdictResponses, SetPlaceholderVerdictErrors, ThrowOnError> => (options.client ?? client).post<SetPlaceholderVerdictResponses, SetPlaceholderVerdictErrors, ThrowOnError>({
+    url: '/api/placeholders/verdict',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Scan Placeholders
+ *
+ * 按占位图表扫已存的资源, 出清单 (网址 / 用到它的影片番号与字段 / 演员).
+ *
+ * ``mark=true`` 时命中占位表的行打 ``meta["placeholder"]`` (不删行、不删文件), 大小疑似的记进待审清单; 默认只出清单.
+ */
+export const scanPlaceholders = <ThrowOnError extends boolean = false>(options?: Options<ScanPlaceholdersData, ThrowOnError>): RequestResult<ScanPlaceholdersResponses, ScanPlaceholdersErrors, ThrowOnError> => (options?.client ?? client).post<ScanPlaceholdersResponses, ScanPlaceholdersErrors, ThrowOnError>({
+    url: '/api/placeholders/scan',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -807,8 +861,10 @@ export const listIdentityReviews = <ThrowOnError extends boolean = false>(option
  * - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
  * - ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).
  *
- * 旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的
+ * 「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):
+ * 旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的
  * 全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.
+ * 每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by=user``.
  * 确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
  *
  * 「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
@@ -850,6 +906,29 @@ export const lineageRescrape = <ThrowOnError extends boolean = false>(options: O
 });
 
 /**
+ * Lineage Site Gaps
+ *
+ * 列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``.
+ */
+export const lineageSiteGaps = <ThrowOnError extends boolean = false>(options: Options<LineageSiteGapsData, ThrowOnError>): RequestResult<LineageSiteGapsResponses, LineageSiteGapsErrors, ThrowOnError> => (options.client ?? client).get<LineageSiteGapsResponses, LineageSiteGapsErrors, ThrowOnError>({ url: '/api/lineage/site-gaps', ...options });
+
+/**
+ * Lineage Site Gaps Rescrape
+ *
+ * 只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
+ *
+ * 站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
+ */
+export const lineageSiteGapsRescrape = <ThrowOnError extends boolean = false>(options: Options<LineageSiteGapsRescrapeData, ThrowOnError>): RequestResult<LineageSiteGapsRescrapeResponses, LineageSiteGapsRescrapeErrors, ThrowOnError> => (options.client ?? client).post<LineageSiteGapsRescrapeResponses, LineageSiteGapsRescrapeErrors, ThrowOnError>({
+    url: '/api/lineage/site-gaps/rescrape',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Lineage Movie
  *
  * 影片详情「字段来源」: 当前判定、逐站结论和每个字段 (每张图) 的来源.
@@ -871,6 +950,49 @@ export const lineageChooseSource = <ThrowOnError extends boolean = false>(option
         ...options.headers
     }
 });
+
+/**
+ * Purge Sources
+ *
+ * 按 ``sources`` 设置清理第一层历史. ``dry_run`` (默认) 只预览; 真清先打回收包、校验无误才删, 之后可还原.
+ *
+ * 测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.
+ * 清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.
+ * 真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches`` / ``ids_digest`` / ``retention_months``: 后端按同一个分界时刻重算,
+ * 条数或待删行的 id 集合摘要对不上 409, 什么都没删.
+ */
+export const purgeSources = <ThrowOnError extends boolean = false>(options: Options<PurgeSourcesData, ThrowOnError>): RequestResult<PurgeSourcesResponses, PurgeSourcesErrors, ThrowOnError> => (options.client ?? client).post<PurgeSourcesResponses, PurgeSourcesErrors, ThrowOnError>({
+    url: '/api/sources/purge',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List Source Purges
+ */
+export const listSourcePurges = <ThrowOnError extends boolean = false>(options?: Options<ListSourcePurgesData, ThrowOnError>): RequestResult<ListSourcePurgesResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListSourcePurgesResponses, unknown, ThrowOnError>({ url: '/api/sources/purges', ...options });
+
+/**
+ * Restore Source Purge
+ *
+ * 把回收包里的行按原 id 插回、原文放回; 行 id 已存在的跳过并在结果里列出.
+ *
+ * 包不在了 410; 路径不合法 400; 包与记下的哈希对不上 / 读不出来 409; 已还原或已到期 409; 没有这条记录 404.
+ */
+export const restoreSourcePurge = <ThrowOnError extends boolean = false>(options: Options<RestoreSourcePurgeData, ThrowOnError>): RequestResult<RestoreSourcePurgeResponses, RestoreSourcePurgeErrors, ThrowOnError> => (options.client ?? client).post<RestoreSourcePurgeResponses, RestoreSourcePurgeErrors, ThrowOnError>({ url: '/api/sources/purges/{purge_id}/restore', ...options });
+
+/**
+ * Backfill Sources
+ *
+ * 提交 ``SOURCES_BACKFILL``: 把现有 ``metadata.raw`` 与第 0 期归档补进来源库 (只读主库, 只写 ``sources.db``).
+ *
+ * 可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).
+ * 只经此端点入队, 只能由用户触发.
+ */
+export const backfillSources = <ThrowOnError extends boolean = false>(options?: Options<BackfillSourcesData, ThrowOnError>): RequestResult<BackfillSourcesResponses, unknown, ThrowOnError> => (options?.client ?? client).post<BackfillSourcesResponses, unknown, ThrowOnError>({ url: '/api/sources/backfill', ...options });
 
 /**
  * List Unmask Records
@@ -1197,6 +1319,16 @@ export const createUserTags = <ThrowOnError extends boolean = false>(options: Op
 export const listFacets = <ThrowOnError extends boolean = false>(options: Options<ListFacetsData, ThrowOnError>): RequestResult<ListFacetsResponses, ListFacetsErrors, ThrowOnError> => (options.client ?? client).get<ListFacetsResponses, ListFacetsErrors, ThrowOnError>({ url: '/api/facets/{kind}', ...options });
 
 /**
+ * List Unmapped Facets
+ *
+ * 库里在用的片商 / 发行商名字中, r18dev 没有对应、对应不唯一或按片反查也认不回的 (影片多的在前); 只读, 不改库.
+ *
+ * 名字比对认不出来的名字会再逐片按番号查 r18dev 的牌子 (按片认得的不列出), 每个名字附上按片统计.
+ * r18dev 没配置时 ``available`` 为假, 清单为空.
+ */
+export const listUnmappedFacets = <ThrowOnError extends boolean = false>(options: Options<ListUnmappedFacetsData, ThrowOnError>): RequestResult<ListUnmappedFacetsResponses, ListUnmappedFacetsErrors, ThrowOnError> => (options.client ?? client).get<ListUnmappedFacetsResponses, ListUnmappedFacetsErrors, ThrowOnError>({ url: '/api/facets/{kind}/unmapped', ...options });
+
+/**
  * List Facet Rules
  */
 export const listFacetRules = <ThrowOnError extends boolean = false>(options: Options<ListFacetRulesData, ThrowOnError>): RequestResult<ListFacetRulesResponses, ListFacetRulesErrors, ThrowOnError> => (options.client ?? client).get<ListFacetRulesResponses, ListFacetRulesErrors, ThrowOnError>({ url: '/api/facets/{kind}/rules', ...options });
@@ -1377,6 +1509,15 @@ export const listLearnedGenres = <ThrowOnError extends boolean = false>(options?
  * 待审映射: 待判的标签 (判定前按原名保留为独立分类). 同一个标签只出一行 (原文行并入译名行), 按影片数倒序.
  */
 export const listGenreReviews = <ThrowOnError extends boolean = false>(options?: Options<ListGenreReviewsData, ThrowOnError>): RequestResult<ListGenreReviewsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListGenreReviewsResponses, unknown, ThrowOnError>({ url: '/api/genres/reviews', ...options });
+
+/**
+ * Delete Genre Mapping
+ *
+ * 撤销一个标签写法的人工判定: 删掉它 (及 ``PUT`` 时一并写上的原文) 的手动行, 再灌一次内置种子, 让种子 / 规则重新生效.
+ *
+ * 只删手动行, 种子、规则、大模型写的行不动; 没有手动行返回 404. 对库里已有影片的生效仍由 ``genre_canonicalize`` 任务按标签重算.
+ */
+export const deleteGenreMapping = <ThrowOnError extends boolean = false>(options: Options<DeleteGenreMappingData, ThrowOnError>): RequestResult<DeleteGenreMappingResponses, DeleteGenreMappingErrors, ThrowOnError> => (options.client ?? client).delete<DeleteGenreMappingResponses, DeleteGenreMappingErrors, ThrowOnError>({ url: '/api/genres/mappings', ...options });
 
 /**
  * Set Genre Mapping
@@ -1587,6 +1728,13 @@ export const restartServer = <ThrowOnError extends boolean = false>(options?: Op
  * 查 GitHub latest; 失败时 latest 为空, 不 5xx.
  */
 export const getRelease = <ThrowOnError extends boolean = false>(options?: Options<GetReleaseData, ThrowOnError>): RequestResult<GetReleaseResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetReleaseResponses, unknown, ThrowOnError>({ url: '/api/system/release', ...options });
+
+/**
+ * Get System Alerts
+ *
+ * 需要用户处理的系统状态 (站点登录失效、缺可选依赖); 界面在每页顶部显示. 状态消失后条目自动撤掉.
+ */
+export const getSystemAlerts = <ThrowOnError extends boolean = false>(options?: Options<GetSystemAlertsData, ThrowOnError>): RequestResult<GetSystemAlertsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetSystemAlertsResponses, unknown, ThrowOnError>({ url: '/api/system/alerts', ...options });
 
 /**
  * List Tag Translations

@@ -24,9 +24,13 @@ from .engine import (
     aggregate,
     anchor_priority,
     build_graph,
+    cache_only_sites,
     compile_priority,
     execute_graph,
     field_source_key,
+    fresh_sites,
+    frozen_snapshots,
+    title_noise_patterns,
 )
 from .merge import compute_merge_updates
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
@@ -52,12 +56,16 @@ __all__ = [
     "aggregate",
     "anchor_priority",
     "build_graph",
+    "cache_only_sites",
     "compile_priority",
     "compute_merge_updates",
     "execute_graph",
     "field_source_key",
     "first_known_gender",
+    "fresh_sites",
+    "frozen_snapshots",
     "merge_actor_metadata",
     "merge_actor_rows_fill_empty",
     "merge_actor_scrape_result",
+    "title_noise_patterns",
 ]

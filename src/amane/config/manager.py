@@ -52,6 +52,7 @@ from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
 from .secrets import SecretText
+from .source_guard import ensure_outside_source_checkout
 
 logger = structlog.get_logger()
 
@@ -293,6 +294,10 @@ class R18Config(SettingsModel):
         )
 
 
+DB_FILENAME = "amane.db"
+"""主库文件名 (``ColdSettings.db_path`` 与按数据目录找主库的代码共用)."""
+
+
 class ColdSettings(BaseSettings):
     """仅从环境变量加载; 运行时不可更改, 须重启才生效."""
 
@@ -395,7 +400,7 @@ class ColdSettings(BaseSettings):
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "amane.db"
+        return self.data_dir / DB_FILENAME
 
 
 _PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
@@ -572,8 +577,43 @@ class SiteConfig(SettingsModel):
             out.append(text)
         return out
 
-    rate_limit: float | None = Field(default=2, ge=0.1, le=100)
-    """req/s. 全局 network.rate_limits 有此站点域名时全局优先."""
+    rate_limit: float | None = Field(default=2, ge=0.01, le=100)
+    """req/s (频率, 不是间隔: 0.25 即每 4 秒一次). 全局 network.rate_limits 有此站点域名时全局优先."""
+
+    jitter_seconds: float = Field(
+        default=0,
+        ge=0,
+        le=600,
+        description="相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加",
+    )
+    """每次请求的间隔 = ``1 / rate_limit`` + ``[0, jitter_seconds]`` 内的均匀随机数 (拟人节奏). 只对该站点自己的限速有效."""
+
+    hourly_limit: int | None = Field(
+        default=None,
+        ge=0,
+        le=100000,
+        description="该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断",
+    )
+    daily_limit: int | None = Field(
+        default=None,
+        ge=0,
+        le=1000000,
+        description="该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断",
+    )
+    """请求预算按站计数, 跨重启保留 (数据目录下的 ``site_state.json``), 只数真正发出的请求 (重试、换指纹重发各算一次)."""
+
+    on_demand: bool = Field(
+        default=False,
+        description="按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求",
+    )
+    """开启后该站从路由的第一、二段挪到第三段 (复用兜底来源的触发、身份互证与只补空字段, 见 ``aggregate.rescue``). 评分单独不触发."""
+
+    max_concurrency: int | None = Field(
+        default=None,
+        ge=0,
+        le=64,
+        description="该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数",
+    )
 
     languages: list[str] = Field(
         default_factory=lambda: list(WIKI_LANGUAGES),
@@ -610,8 +650,34 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
+    # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
+    # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
+    SiteName.JAVDB: {
+        "rate_limit": 0.1,
+        "jitter_seconds": 20,
+        "max_concurrency": 1,
+        "hourly_limit": 240,
+        "daily_limit": 2400,
+        "on_demand": True,
+    },
+    # javlibrary 同样是登录账号 (userid / session cookie), 同样可能被停用.
+    SiteName.JAVLIBRARY: {
+        "rate_limit": 0.1,
+        "jitter_seconds": 10,
+        "max_concurrency": 1,
+        "hourly_limit": 200,
+        "daily_limit": 2000,
+        "on_demand": True,
+    },
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
+
+_SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset({SiteName.JAVDB, SiteName.JAVLIBRARY})
+"""已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
+
+保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
+两者无法区分. javdb 的旧默认 2.0 正是引发登录失效的值, 约定缺键一律按新默认, 想要别的值就明确填不同于站点默认的数
+(布尔 ``on_demand`` 明写 ``false`` 即恢复每部都抓; 预算与并发写 ``0`` 即不限)."""
 
 
 PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
@@ -625,6 +691,29 @@ PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
     MetadataField.PLOT,
 )
 """可设首选来源的字段: 单源标量字段 (``aggregate.SCALAR_FIELDS``) 去掉演员与发行日期; 聚合包依赖本模块, 故清单写在这里, 由测试核对."""
+
+
+class PlaceholderMinBytes(SettingsModel):
+    """各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
+    海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.
+    默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 1178 部有码, 封面几乎都来自 awsimgsrc);
+    其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」)."""
+
+    cover: int = Field(default=20000, ge=0, description="封面")
+    poster: int = Field(default=6000, ge=0, description="海报")
+    fanart: int = Field(default=8000, ge=0, description="剧照")
+    actor: int = Field(default=0, ge=0, description="演员头像 (正常头像本来就小, 默认不按大小判)")
+    other: int = Field(default=0, ge=0, description="其他 (小样图等, 默认不按大小判)")
+
+
+DEFAULT_TITLE_NOISE_PATTERNS: tuple[str, ...] = (
+    r"[【\[]\s*圧倒的4K映像でヌク[!！]?\s*[】\]]",
+    r"[（(]\s*BOD\s*[）)]",
+    r"[【\[]\s*MGSだけのおまけ映像付き(?:\s*[+＋]\s*\d+分)?\s*[】\]]",
+    r"[【\[（(]\s*[A-Za-z0-9\s・]{0,12}(?:独占配信|先行配信|配信限定|限定配信|期間限定配信|期間限定|特典映像付き|特典付き|おまけ映像付き|特典DVD付き)[A-Za-z0-9\s+＋]{0,6}[】\]）)]",
+    r"[【\[]\s*(?:FANZA限定|激熱価格|コスパ最[強强])\s*[】\]]",
+)
+"""标题清洗词表的默认值: 来源站拼进标题的促销 / 配信 / 特典括号标记 (整段括号, 不碰正文)."""
 
 
 class ScrapingConfig(SettingsModel):
@@ -648,7 +737,24 @@ class ScrapingConfig(SettingsModel):
     trailer_offload_video_threshold: int = Field(
         default=10000,
         ge=0,
-        description="库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
+        description="库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
+    )
+
+    resource_recheck_hours: int = Field(
+        default=24,
+        ge=0,
+        le=24 * 365 * 10,
+        description="重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)",
+    )
+
+    placeholder_min_bytes: PlaceholderMinBytes = Field(default_factory=PlaceholderMinBytes)
+    """按图的类别给「疑似占位图」的大小下限: 下载到的图小于它时不采用 (首次不存, 重下不替换) 并进待审清单."""
+
+    placeholder_min_ratio: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判",
     )
 
     verify_cover: bool = True
@@ -656,6 +762,16 @@ class ScrapingConfig(SettingsModel):
 
     poster_ratio: float = Field(default=0.7, ge=0.3, le=1.0)
     """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报)."""
+
+    # (fork) 来源取舍的两个容差
+    cover_ratio_tolerance: float = Field(default=0.03, ge=0.0, le=0.3)
+    """封面的来源排在 DMM 前面时, 它的宽高比与 DMM 封面宽高比允许的相对差 (``|a/b - 1|``), 超出就退回下一个来源.
+    DMM 没有可比的封面时与夹页标准范围比 (``media/cover_check.py``). 读不出尺寸的图不采用. 判定与留痕见 ``media/cover_ratio.py``;
+    只对 ``verify_cover`` 开着且允许裁切海报的类型生效."""
+
+    poster_ratio_tolerance: float = Field(default=0.05, ge=0.0, le=0.3)
+    """来源海报 (不是裁切出来的) 的宽高比相对 DMM 海报的允许差, 用法同 ``cover_ratio_tolerance``; 比封面宽一点, 因为海报尺寸小、取整误差大.
+    DMM 的海报是小图 (高度低于 ``cover_ratio.MIN_REFERENCE_HEIGHT``) 时不作参照, 改与 ``poster_ratio`` 比."""
 
     poster_crop_skip_ratio: float = Field(default=0.9, ge=0.5, le=1.0)
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
@@ -750,6 +866,21 @@ class ScrapingConfig(SettingsModel):
     )
     """该字段取值时跳过这些站点. 编译时从该字段链上剔除; 不在路由中的站无效."""
 
+    title_noise_patterns: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_TITLE_NOISE_PATTERNS),
+        description="标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动",
+    )
+
+    @field_validator("title_noise_patterns")
+    @classmethod
+    def _valid_title_noise_patterns(cls, v: list[str]) -> list[str]:
+        for pattern in v:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"标题清洗词表里的正则不合法: {pattern!r} ({exc})") from exc
+        return [p for p in v if p.strip()]
+
     field_language: dict[MetadataField, Language] = Field(
         default_factory=lambda: {f: Language.ZH_CN for f in MetadataField if f in LANG_METADATA_FIELD_SET},
         json_schema_extra={"x-frozen-keys": True},
@@ -790,6 +921,8 @@ class ScrapingConfig(SettingsModel):
     @field_validator("site_config", mode="before")
     @classmethod
     def _complete_site_config(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            v = {k: _fill_site_defaults(k, val) for k, val in v.items()}
         return _complete_frozen_dict(v, {str(site): dict(_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName})
 
     @field_validator("field_priority")
@@ -922,6 +1055,40 @@ def _site_value(site: Any) -> str:
     return str(site)
 
 
+def _fill_site_defaults(key: Any, value: Any) -> Any:
+    """``_SITE_DEFAULTS_FILL_MISSING`` 里的站点: 用户条目缺的键用站点默认补上 (见该常量)."""
+    site = _site_value(key)
+    if not isinstance(value, dict) or site not in {str(s) for s in _SITE_DEFAULTS_FILL_MISSING}:
+        return value
+    defaults = _SITE_CONFIG_DEFAULTS.get(SiteName(site), {})
+    # 显式写 None 与缺键同义 (TOML 存不了 None): 都按站点默认; 想要「不限」并发写 0, 想要别的限速填具体数.
+    return {**defaults, **{k: v for k, v in value.items() if not (k in defaults and v is None)}}
+
+
+def _apply_site_default_omission(hot: HotSettings, data: dict[str, Any]) -> None:
+    """写盘前: ``_SITE_DEFAULTS_FILL_MISSING`` 站点的站点默认键按「站点默认值」判断是否省略.
+
+    ``exclude_defaults`` 是按类默认值省略的 (rate_limit 2.0 会被省掉), 而这些站点读回时缺键补的是站点默认值 (javdb 0.2),
+    用户明确填的 2.0 就会变成 0.2. 这里改成: 等于站点默认才省略, 不等就明写 (包括恰好等于类默认值的 2.0).
+    """
+    sites = hot.scraping.site_config
+    for site_name in _SITE_DEFAULTS_FILL_MISSING:
+        site = str(site_name)
+        cfg = sites.get(site)
+        if cfg is None:
+            continue
+        defaults = _SITE_CONFIG_DEFAULTS.get(site_name, {})
+        for key, default in defaults.items():
+            value = getattr(cfg, key)
+            if value == default:
+                existing = ((data.get("scraping") or {}).get("site_config") or {}).get(site)
+                if isinstance(existing, dict):
+                    existing.pop(key, None)
+            elif value is not None:
+                scraping: dict[str, Any] = data.setdefault("scraping", {})
+                scraping.setdefault("site_config", {}).setdefault(site, {})[key] = value
+
+
 def _complete_frozen_dict(provided: Any, defaults: dict[str, Any]) -> Any:
     """保留已知 key 的用户值, 缺的用 defaults, 未知 key 丢弃."""
     if not isinstance(provided, dict):
@@ -1046,6 +1213,18 @@ class NetworkConfig(SettingsModel):
 
     default_rate_limit: float = Field(default=5, ge=0.1, le=100)
     """只对没有出现在 network.rate_limits 与站点设置里的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受它影响."""
+
+    tls_insecure_hosts: list[str] = Field(default_factory=list)
+    """HTTPS 证书校验失败也照常连接的主机名 (含其子域名), 默认空 = 全部校验. 只给证书确有问题、又确认可信的站点用;
+    放行后该主机的连接不防中间人. 键规范化为小写主机名 (去掉协议、路径与端口). 内网 ``http://`` 服务不涉及证书, 不用填."""
+
+    @field_validator("tls_insecure_hosts", mode="before")
+    @classmethod
+    def _normalize_tls_hosts(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        hosts = [_normalize_host(str(item)) for item in value if str(item).strip()]
+        return list(dict.fromkeys(h for h in hosts if h))
 
     @field_validator("rate_limits", mode="before")
     @classmethod
@@ -1265,6 +1444,40 @@ class TrashConfig(SettingsModel):
         ge=0,
         le=1_000_000,
         description="每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理",
+    )
+
+
+class SourcesPurgeScope(StrEnum):
+    SUPERSEDED_ONLY = "superseded_only"
+    """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
+    ALL = "all"
+    """当前快照也可以清 (超过保留期没再观测到的); **待用户确认**: 确认前接口与自动清理遇到它一律拒绝 (409 / 跳过)."""
+
+
+class SourcesConfig(SettingsModel):
+    """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
+
+    清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
+    """
+
+    retention_months: int = Field(
+        default=6,
+        ge=1,
+        le=120,
+        description="被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理",
+    )
+    purge_scope: SourcesPurgeScope = Field(
+        default=SourcesPurgeScope.SUPERSEDED_ONLY,
+        description=(
+            '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: '
+            "确认前手动清理与自动清理遇到它一律拒绝)"
+        ),
+        json_schema_extra={"x-hidden": True},
+    )
+    auto_purge: bool = Field(
+        default=False,
+        description="自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭",
     )
 
 
@@ -1800,6 +2013,76 @@ class UnmaskConfig(SettingsModel):
     )
 
 
+type FacetNameSourceName = Literal["manual", "en", "ja"]
+"""片商 / 厂牌显示名的取值来源, 取值同 ``db/facet_names.NameSource``: manual 是人手建的 alias 的目标, en / ja 是 r18dev 牌子的英文 / 日文名."""
+
+
+def _default_studio_order() -> list[FacetNameSourceName]:
+    return ["manual", "en", "ja"]
+
+
+def _default_publisher_order() -> list[FacetNameSourceName]:
+    return ["manual", "ja"]
+
+
+def _unique_order(value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
+    if not value:
+        raise ValueError("至少要有一个取值来源")
+    if len(set(value)) != len(value):
+        raise ValueError("取值来源不能重复")
+    return value
+
+
+class FacetNamesExclude(SettingsModel):
+    """按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回)."""
+
+    studio: list[str] = Field(
+        default_factory=list, description="片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+    )
+    publisher: list[str] = Field(
+        default_factory=list, description="厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+    )
+
+    @field_validator("studio", "publisher")
+    @classmethod
+    def _clean(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(name.strip() for name in value if name.strip()))
+
+
+class FacetNamesConfig(SettingsModel):
+    """片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.
+
+    口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;
+    认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.
+    """
+
+    enabled: bool = Field(
+        default=True,
+        description="允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效",
+    )
+    studio_order: list[FacetNameSourceName] = Field(
+        default_factory=_default_studio_order,
+        description="片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的",
+    )
+    publisher_order: list[FacetNameSourceName] = Field(
+        default_factory=_default_publisher_order,
+        description="厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用",
+    )
+    sync_after_r18_import: bool = Field(
+        default=True, description="r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)"
+    )
+
+    exclude: FacetNamesExclude = Field(
+        default_factory=FacetNamesExclude,
+        description="保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)",
+    )
+
+    @field_validator("studio_order", "publisher_order")
+    @classmethod
+    def _check_order(cls, value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
+        return _unique_order(value)
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1848,6 +2131,14 @@ class MediaServerConfig(SettingsModel):
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
     )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
+    # (fork) 整理时带走 Emby 缩略图轨
+    carry_bif: bool = Field(
+        default=False,
+        description=(
+            "整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. "
+            "关闭时它留在源目录, Emby 会对新位置重新读视频生成"
+        ),
+    )
 
     @field_validator("url")
     @classmethod
@@ -2056,6 +2347,7 @@ class HotSettings(SettingsModel):
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
     facet_dedup: FacetDedupConfig = FacetDedupConfig()
+    facet_names: FacetNamesConfig = Field(default_factory=FacetNamesConfig)
     video_info: VideoInfoConfig = VideoInfoConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
@@ -2075,6 +2367,7 @@ class HotSettings(SettingsModel):
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     trash: TrashConfig = Field(default_factory=TrashConfig)
+    sources: SourcesConfig = Field(default_factory=SourcesConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod
@@ -2276,6 +2569,7 @@ class ConfigManager:
         """TOML 不存在时写入默认文件再加载."""
         if cold is None:
             cold = ColdSettings()
+        ensure_outside_source_checkout(cold.data_dir)
 
         config_path = cold.config_path
 
@@ -2339,6 +2633,7 @@ class ConfigManager:
         config_path.parent.mkdir(parents=True, exist_ok=True)
 
         data = hot.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        _apply_site_default_omission(hot, data)
         self._write_toml(config_path, data)
 
     @staticmethod

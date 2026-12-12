@@ -55,6 +55,7 @@ export type PanelOnlyTaskType =
   | "discard_movie_nfo"
   | "semantic_benchmark"
   | "facet_dedup"
+  | "facet_names_sync"
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "video_info_backfill"
@@ -132,12 +133,14 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "discard",
   "discard_restore",
   "discard_movie_nfo",
+  "sources_backfill",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",
   "test_mode_undo",
   "series_refresh",
   "facet_dedup",
+  "facet_names_sync",
   "nfo_field_sync",
   "nfo_tag_repair",
   "genre_canonicalize",

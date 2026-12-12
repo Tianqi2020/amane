@@ -251,6 +251,20 @@ class TestEngineThirdPhase:
         assert result.metadata.field_sources["plot"] == DMM
 
     @pytest.mark.asyncio
+    async def test_rescue_stills_appended_as_download_fallback(self) -> None:
+        """剧照已有、因别的字段 (简介) 空而走了兜底: 兜底站的剧照排在最后作下载兜底, 已有的顺序与来源不变 (Q46)."""
+        no_plot = _full_dmm().model_copy(update={"plot": None})
+        rescue = MockCrawler(_archived())
+        crawlers = {DMM: MockCrawler(no_plot), DB: MockCrawler(_film()), BUS: MockCrawler(_film()), WB: rescue}
+        result = await _run(crawlers)
+        assert len(rescue.fetch_calls) == 1
+        assert list(result.metadata.extrafanart_urls) == [DMM, WB]
+        assert result.metadata.extrafanart_urls[DMM] == ["http://dmm/e1.jpg"]
+        assert result.metadata.extrafanart_urls[WB] == ["http://wb/e1.jpg", "http://wb/e2.jpg"]
+        assert result.metadata.plot == "存档里的あらすじ"  # 简介照常补上
+        assert result.metadata.poster_urls == ["http://dmm/p.jpg"]  # 封面已有, 不追加
+
+    @pytest.mark.asyncio
     async def test_different_film_is_discarded_and_logged(self) -> None:
         other = _archived(actors=["別人"]).model_copy(update={"release": "2013-02-01", "runtime": 90})
         result = await _run(_gone_dmm_crawlers(MockCrawler(other)))

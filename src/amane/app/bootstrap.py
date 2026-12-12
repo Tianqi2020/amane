@@ -25,10 +25,11 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..lineage import runtime as lineage_runtime
-from ..lineage.store import LineageStore
+from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
@@ -38,7 +39,9 @@ from ..media.trailer_retention import (
     cancel_background_sweeps,
     reset_sweep_throttle,
     schedule_trailer_sweep,
+    sweep_test_mode_state,
 )
+from ..net.site_session import STATE_FILE, SessionStore
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -48,10 +51,20 @@ from ..scheduler.feeds import FeedService
 from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
+from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from ..sources import runtime as sources_runtime
+from ..sources.purge import SourcesPurger
 from ..utils.random_logging import run_random_logging
+from .alerts import (
+    AlertBoard,
+    broadcast_changes,
+    login_state_listener,
+    refresh_dependency_alerts,
+    suspension_listener,
+)
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
+from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -122,6 +135,8 @@ class AppSession:
         with suppress(asyncio.CancelledError):
             await self._cron_task
         await self.runtime.stop_workers()
+        if self.runtime.sessions is not None:
+            self.runtime.sessions.flush()  # 去抖期内尚未写出的会话 cookie: 紧跟在 stop_workers 之后, 不被后面的关闭步骤出错拖累
         # stop_workers 限时等进行中的任务, 其间结束的整理可能刚安排过清理: 要在它之后取消, 且先于关数据库引擎.
         await cancel_background_sweeps()
         if self.runtime.playback_factory is not None:
@@ -133,6 +148,12 @@ class AppSession:
             await self.runtime.translation_cache.close()
         if self.runtime.ruling_store is not None:
             await self.runtime.ruling_store.close()
+        if self.runtime.sources_store is not None:
+            if sources_runtime.get_store() is self.runtime.sources_store:
+                sources_runtime.set_store(None)
+            await self.runtime.sources_store.close()
+        if self.runtime.raw_page_store is not None:
+            await self.runtime.raw_page_store.close()
         if self.runtime.lineage_store is not None:
             if lineage_runtime.get_store() is self.runtime.lineage_store:
                 lineage_runtime.set_store(None)
@@ -197,12 +218,25 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.info("r18 read engine ready", db=hot.r18.db_name)
 
     # 网络层: 限速器 → HTTP 客户端 → 爬虫工厂
+    alerts = AlertBoard()
+    broadcast_changes(alerts, event_bus)
+    sessions = SessionStore(
+        persist=make_cookie_persister(config),
+        on_login_state=login_state_listener(alerts),
+        on_suspension=suspension_listener(alerts),
+        state_path=cold.data_dir / STATE_FILE,
+    )
+    set_alert_sink(alerts)  # 刮削处理器的告警 (按需站退回主路由) 也进告警栏
+    # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
+    refresh_dependency_alerts(hot, alerts)
     stack = build_network_stack(
         hot,
         r18_db=r18_db,
         data_dir=cold.data_dir,
         plugin_manager=plugin_manager,
+        sessions=sessions,
     )
+    sessions.announce_suspensions()  # 重启前还没解除的账号停用: 告警栏照常显示, 到期前仍不请求
     web_client = stack.web_client
     http_client = stack.http_client
     factory = stack.factory
@@ -215,8 +249,26 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     translation_coalescer = TranslationCoalescer()
     # 大模型裁决答复的留存: 独立 SQLite, 不经 Alembic, 数据管理页归「其他数据」不可清. 惰性建连.
     ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
+    # 详情页原文库 (第一层): 独立 SQLite, 不经 Alembic, 数据管理页归「受保护」, 导出与备份不带. 惰性建连.
+    raw_page_store = RawPageStore(cold.data_dir / RAW_PAGES_DB_NAME)
+    # 来源库 (第一层: 站点快照观测、页面观测、失败尝试): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
+    sources_store = SourcesStore(cold.data_dir / SOURCES_DB_NAME, raw_page_store)
+    sources_runtime.set_store(sources_store)
+
+    async def _test_mode_active() -> bool:
+        skip, _ledger_open = await sweep_test_mode_state(config.hot)
+        return skip
+
+    # 来源库保留期清理: 先打回收包再删, 第二层在用的不清, 测试模式不清; 回收包到期与自动清理由 TrashJanitor 调度.
+    sources_purger = SourcesPurger(
+        sources_store,
+        raw_page_store,
+        lineage_path=cold.data_dir / LINEAGE_DB_NAME,
+        archive_dir=cold.data_dir / ARCHIVE_DIRNAME,
+        test_mode_active=_test_mode_active,
+    )
     # 第二层 (字段来源、身份判定记录): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
-    lineage_store = LineageStore(cold.data_dir / "lineage.db")
+    lineage_store = LineageStore(cold.data_dir / LINEAGE_DB_NAME)
     lineage_runtime.set_store(lineage_store)
 
     # 会话级 ResultCache; rebuild 只换工厂, 不清除缓存
@@ -352,7 +404,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if cold.test_log:
         emitter_task = asyncio.create_task(run_random_logging())
 
-    janitor_task = asyncio.create_task(TrashJanitor(repo, config, library_locks).run_forever())
+    janitor_task = asyncio.create_task(
+        TrashJanitor(repo, config, library_locks, sources_purger=sources_purger).run_forever()
+    )
 
     watcher_service = None
     try:
@@ -391,6 +445,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
         ruling_store=ruling_store,
+        raw_page_store=raw_page_store,
+        sources_store=sources_store,
+        sources_purger=sources_purger,
         lineage_store=lineage_store,
         hot_source=hot_source,
         r18_db=r18_db,
@@ -411,6 +468,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             state=playback_state,
         ),
         browser=stack.browser,
+        sessions=sessions,
+        alerts=alerts,
         llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)

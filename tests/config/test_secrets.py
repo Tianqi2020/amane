@@ -43,9 +43,12 @@ from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_ds
 NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
+        "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",
+        "facet_names.exclude.publisher[]",
+        "facet_names.exclude.studio[]",
         "feature_tags.favorite",
         "library_defaults.extrafanart_name_template",
         "library_defaults.extrafanart_template",
@@ -71,6 +74,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "r18.psql_path",
         "r18.read_user",
         "scraping.site_config.*.extra_number_prefixes[]",
+        "scraping.title_noise_patterns[]",
         "watcher.media_extensions[]",
     }
 )

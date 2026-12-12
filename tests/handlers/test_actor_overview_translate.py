@@ -47,6 +47,7 @@ class FakeTranslator:
         self.digest = digest
         self.calls: list[tuple[str, bool]] = []
         self.raises: Exception | None = None
+        self.fail_retry: str | None = None
 
     async def translate(
         self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
@@ -63,7 +64,7 @@ class FakeTranslator:
         if self.raises is not None:
             raise self.raises
         if self.fail:
-            record_failure(MetadataField.PLOT, TranslationFailureKind.TIMEOUT)
+            record_failure(MetadataField.PLOT, TranslationFailureKind.TIMEOUT, retry=self.fail_retry)
             return None
         return self.table.get(text)
 
@@ -305,6 +306,26 @@ async def test_failure_keeps_original_and_marks_failed(repo: Repository) -> None
     assert row.error_kind == "timeout" and row.translated_text is None
     failed, total = await repo.browse_actors(ActorBrowseParams(overview_translation=ActorOverviewFilter.FAILED))
     assert [i.id for i in failed] == [actor_id] and total == 1
+
+
+@pytest.mark.asyncio
+async def test_failure_record_keeps_retry_strategy(repo: Repository) -> None:
+    actor_id = await _actor(repo, "FailRetry", JA)
+    translator = FakeTranslator(fail=True)
+    translator.fail_retry = "minimal_prompt+temperature=0.7"
+
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_retry == "minimal_prompt+temperature=0.7"
+
+
+@pytest.mark.asyncio
+async def test_failure_record_without_retry_has_none(repo: Repository) -> None:
+    actor_id = await _actor(repo, "FailNoRetry", JA)
+    await _run(repo, FakeTranslator(fail=True), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_retry is None
 
 
 @pytest.mark.asyncio
@@ -592,7 +613,11 @@ async def test_followup_gating() -> None:
 
 def test_default_type_concurrency_limits_overview_translation() -> None:
     # 内置默认只在 worker 一处; 配置模型默认为空, 用户列出同一类型则以用户为准
-    assert DEFAULT_TYPE_CONCURRENCY == {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+    assert DEFAULT_TYPE_CONCURRENCY == {
+        TaskType.ACTOR_OVERVIEW_TRANSLATE: 1,
+        TaskType.FACET_NAMES_SYNC: 1,
+        TaskType.GENRE_CANONICALIZE: 1,
+    }
     assert HotSettings().worker.type_concurrency == {}
 
 

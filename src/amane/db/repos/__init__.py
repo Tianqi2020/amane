@@ -13,6 +13,7 @@ from .base import RepositoryMixinBase
 from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
+from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .genres import GenresRepoMixin
@@ -36,6 +37,7 @@ from .series_catalogs import (
     UnresolvedSeries,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
+from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
@@ -51,10 +53,13 @@ __all__ = [
     "ActorIdentityDraft",
     "ActorOverviewRepoMixin",
     "AgentRepoMixin",
+    "BackfillMetadataRow",
+    "BackfillTaskRow",
     "CostarsRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetDedupReviewsRepoMixin",
+    "FacetNamesRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
     "GenresRepoMixin",
@@ -85,6 +90,7 @@ __all__ = [
     "SeriesFolderReviewsRepoMixin",
     "SeriesRef",
     "SeriesWorkRow",
+    "SourcesBackfillRepoMixin",
     "StageCounts",
     "StageEntry",
     "StaleRow",

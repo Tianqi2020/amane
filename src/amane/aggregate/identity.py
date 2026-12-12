@@ -622,7 +622,7 @@ class WitnessStrength(StrEnum):
     FILE = "file"
     """文件实际时长与旧 NFO 片长吻合、与对立方的片长相差很远 (``FileDuration.far_from`` 的严格口径): 文件本身站在旧 NFO 一边."""
     NFO = "nfo"
-    """只有旧 NFO (或自动加的锁): 不算独立来源, 单独不能定锚."""
+    """只有旧 NFO: 不算独立来源, 单独不能定锚."""
 
 
 class WitnessDecision(StrEnum):
