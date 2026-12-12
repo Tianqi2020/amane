@@ -578,6 +578,22 @@
             "label": "最大并发",
             "description": "该站点同时在途的请求上限；0 = 明确不限，留空 = 站点默认（多数站不限，javdb 为 1）。与速率限制独立（速率限制管相邻请求开始的间隔）"
           },
+          "jitter_seconds": {
+            "label": "间隔随机抖动",
+            "description": "相邻两次请求的间隔 = 基础间隔（1 / 速率限制）再加 0 到这个秒数之间的随机数，让节奏不呈固定节拍；0 = 不加"
+          },
+          "hourly_limit": {
+            "label": "每小时请求上限",
+            "description": "该站点滚动 60 分钟内最多发出的请求数；0 或留空 = 不限（javdb / javlibrary 留空为站点默认）。超出后该站这次刮削被跳过，不算失败也不熔断；计数跨重启保留"
+          },
+          "daily_limit": {
+            "label": "每天请求上限",
+            "description": "该站点滚动 24 小时内最多发出的请求数；0 或留空 = 不限（javdb / javlibrary 留空为站点默认）。超出后该站这次刮削被跳过，不算失败也不熔断；计数跨重启保留"
+          },
+          "on_demand": {
+            "label": "按需抓取",
+            "description": "开启后该站不在每部片的主流程里请求，改为第三段：只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或站点身份核对存疑时才请求；评分单独不触发"
+          },
           "languages": {
             "label": "语言优先级",
             "description": "按顺序取第一个有正文的词条",
@@ -2194,6 +2210,7 @@
     },
     "imported": "已导入 {{total}} 项",
     "skipped": "已跳过 (域名不符、格式不对或被同名 Cookie 覆盖): {{items}}",
+    "suspendedNote": "账号停用到 {{until}}，届时自动恢复。期间重新导入 Cookie 无效。",
     "importFailed": "导入失败",
     "testFailed": "测试登录失败",
     "expired": "以下 Cookie 已过期, 不再发送, 请重新导入: {{names}}",
@@ -2206,6 +2223,7 @@
       "blocked": "无法判断: 请求被站点拦截 ({{failure}})",
       "network": "无法判断: 请求失败 ({{failure}})",
       "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
+      "suspended": "账号停用到 {{until}}，届时自动恢复；本次没有发请求，期间重新导入 Cookie 无效",
       "sent": "本次请求带上的 Cookie: {{names}}"
     }
   },

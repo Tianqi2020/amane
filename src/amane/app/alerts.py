@@ -29,6 +29,8 @@ AlertSeverity = Literal["warning", "error"]
 
 CODE_SITE_LOGIN_LOST = "site_login_lost"
 """站点登录失效 (已熔断): ``params = {"site": 站点名}``."""
+CODE_SITE_ACCOUNT_SUSPENDED = "site_account_suspended"
+"""站点账号被临时停用 (已熔断, 到期前不请求): ``params = {"site": 站点名, "until": 恢复时间 (unix 秒, 字符串)}``; 界面按本地时区显示."""
 CODE_MISSING_DEPENDENCY = "missing_dependency"
 """设置里用到的浏览器后端缺可选依赖: ``params = {"package": 包名, "fix": 修复命令}``."""
 
@@ -119,6 +121,19 @@ def login_state_listener(board: AlertBoard) -> Callable[[str, bool], None]:
         key = f"{CODE_SITE_LOGIN_LOST}:{site}"
         if lost:
             board.raise_alert(key, CODE_SITE_LOGIN_LOST, "error", site=site)
+        else:
+            board.clear(key)
+
+    return listen
+
+
+def suspension_listener(board: AlertBoard) -> Callable[[str, float | None], None]:
+    """``SessionStore.on_suspension`` 的实现: 账号停用时登记告警 (带恢复时间), 恢复时清掉."""
+
+    def listen(site: str, until: float | None) -> None:
+        key = f"{CODE_SITE_ACCOUNT_SUSPENDED}:{site}"
+        if until is not None:
+            board.raise_alert(key, CODE_SITE_ACCOUNT_SUSPENDED, "error", site=site, until=str(int(until)))
         else:
             board.clear(key)
 

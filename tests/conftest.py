@@ -278,3 +278,24 @@ def _no_size_judgement(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
         return
     for module in _SIZE_POLICY_USERS:
         monkeypatch.setattr(f"{module}.size_policy_from_config", lambda _scraping: None)
+
+
+@pytest.fixture
+def javdb_always_requested(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """javdb / javlibrary 默认按需抓取 (``on_demand``, 挪到第三段); 其它行为的测试要它们照常当主来源请求时用这个夹具."""
+    import importlib
+
+    from amane.config import HotSettings
+    from amane.enums import SiteName
+
+    manager = importlib.import_module("amane.config.manager")
+    for site in (SiteName.JAVDB, SiteName.JAVLIBRARY):
+        monkeypatch.setitem(
+            manager._SITE_CONFIG_DEFAULTS, site, {**manager._SITE_CONFIG_DEFAULTS[site], "on_demand": False}
+        )
+    # ``HotSettings.scraping`` 的默认值是导入时建好的实例, 站点默认表改了要重建它 (并在收尾时按原表再建回来).
+    monkeypatch.setattr(HotSettings.model_fields["scraping"], "default", manager.ScrapingConfig())
+    HotSettings.model_rebuild(force=True)
+    yield
+    monkeypatch.undo()
+    HotSettings.model_rebuild(force=True)

@@ -3,10 +3,10 @@ from urllib.parse import quote, urljoin
 
 from parsel import Selector
 
-from ...enums import ActorGender, SiteName
+from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
-from ..login_probe import LoginProbe
+from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
 
@@ -63,6 +63,8 @@ JAVDB_LOGIN_PROBE = LoginProbe(
     logged_in_markers=("/users/sign_out", "/users/profile"),
     logged_out_markers=("/login",),
     login_cookie_names=("remember_me_token",),
+    suspended_markers=SUSPENDED_MARKERS,
+    suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
 )
 
 
@@ -75,6 +77,25 @@ class JavDBCrawler(Crawler):
             base_url="https://javdb.com",
             login_probe=JAVDB_LOGIN_PROBE,
             asset_domains=frozenset({"jdbstatic.com"}),
+            reuse_known_url=True,
+            # 按需抓取 (``SiteConfig.on_demand``, javdb 默认开) 时第三段能补的字段: 本站解析得出的; 简介与竖版封面本站没有.
+            # 评分 / 评分人数不在这里: 它们不是「补空字段」, 由引擎在采纳时单独并入评分表.
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.ACTORS,
+                    MetadataField.DIRECTORS,
+                    MetadataField.TAGS,
+                    MetadataField.SERIES,
+                    MetadataField.RELEASE,
+                    MetadataField.RUNTIME,
+                    MetadataField.PUBLISHER,
+                    MetadataField.STUDIO,
+                    MetadataField.THUMB_URLS,
+                    MetadataField.EXTRAFANART,
+                    MetadataField.TRAILER_URLS,
+                }
+            ),
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

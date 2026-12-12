@@ -84,8 +84,10 @@ async def import_site_cookies(
     }
     await save_config_patch(patch, config, runtime, repo)
     # 导入的值与原来完全相同时配置没变化, 重建不会重置会话: 导入 = 用户重新给了 cookie, 一律解除熔断.
+    suspended_until = None
     if runtime.sessions is not None:
         runtime.sessions.release_login(site)
+        suspended_until = runtime.sessions.suspension(site)  # 账号停用不因导入解除
     logger.info(
         "site cookies imported",
         site=site,
@@ -100,6 +102,7 @@ async def import_site_cookies(
             for c in result.cookies
         ],
         skipped=[CookieSkippedResponse(name=s.name, domain=s.domain, reason=s.reason) for s in result.skipped],
+        suspended_until=suspended_until,
     )
 
 
@@ -112,6 +115,10 @@ async def test_site_login(site: str, config: ConfigDep, runtime: RuntimeDep) -> 
     probe = cls.profile().login_probe
     if probe is None:
         return CookieTestResponse(state=None, reason=LoginUnknownReason.UNSUPPORTED)
+    suspended_until = runtime.sessions.suspension(site) if runtime.sessions is not None else None
+    if suspended_until is not None:
+        # 账号停用期间不再往站点发任何请求 (测试登录也是请求), 也不解除熔断.
+        return CookieTestResponse(state=None, reason=LoginUnknownReason.SUSPENDED, suspended_until=suspended_until)
     crawler = await runtime.factory.get(site)
     if not isinstance(crawler, Crawler):
         return CookieTestResponse(state=None, reason=LoginUnknownReason.UNSUPPORTED)
@@ -133,6 +140,14 @@ async def test_site_login(site: str, config: ConfigDep, runtime: RuntimeDep) -> 
 
 def _circuit(runtime: RuntimeDep, site: str) -> LoginCircuitResponse:
     session = runtime.sessions.get(site) if runtime.sessions is not None else None
+    if session is not None and session.suspended_until is not None:
+        return LoginCircuitResponse(
+            site=site,
+            open=True,
+            detail="account_suspended",
+            since=session.suspended_at,
+            suspended_until=session.suspended_until,
+        )
     if session is None or not session.circuit_open():
         return LoginCircuitResponse(site=site, open=False)
     # 只返回固定的原因类别: 插件来源给的 detail 文本不受控, 可能带着请求里的值.
@@ -148,9 +163,23 @@ async def get_login_circuit(site: str, config: ConfigDep, runtime: RuntimeDep) -
 
 
 @router.post("/{site}/login-circuit/retry", response_model=LoginCircuitResponse)
-async def retry_login_circuit(site: str, config: ConfigDep, runtime: RuntimeDep) -> LoginCircuitResponse:
-    """手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除."""
+async def retry_login_circuit(
+    site: str, config: ConfigDep, runtime: RuntimeDep, force: bool = False
+) -> LoginCircuitResponse:
+    """手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除.
+
+    账号被站点临时停用时 (恢复时间前) 一律拒绝 (409), 因为再请求只会延长停用; 明知如此要强行放行传 ``force=true``
+    (清除停用记录, 下一个请求当探测, 又遇停用页会按新的恢复时间重新熔断).
+    """
     _site_config(config, site)
     if runtime.sessions is not None:
+        until = runtime.sessions.suspension(site)
+        if until is not None and not force:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "account_suspended", "suspended_until": until},
+            )
+        if force:
+            runtime.sessions.clear_suspension(site)
         runtime.sessions.release_login(site)
     return _circuit(runtime, site)

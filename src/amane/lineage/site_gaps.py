@@ -104,7 +104,9 @@ async def list_site_gaps(
 ) -> list[SiteGap]:
     """``routes``: 内容类型 -> 该类型路由里的站名 (``hot.scraping.content_routes``); 站不在路由里的影片不列."""
     lineage_failed = await _by_lineage(store, site, "v.verdict = 'failed'")
-    lineage_circuit = await _by_lineage(store, site, "v.verdict = 'skipped' AND v.basis = 'circuit_open'")
+    lineage_circuit = await _by_lineage(
+        store, site, "v.verdict = 'skipped' AND v.basis IN ('circuit_open', 'account_suspended', 'budget_exhausted')"
+    )
     out: list[SiteGap] = []
     offset = 0
     while True:

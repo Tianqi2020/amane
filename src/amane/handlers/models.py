@@ -194,6 +194,8 @@ class RescueSiteReport(BaseModel):
     """这个站被采用 (含佐证) 的字段."""
     queue_seconds: float | None = Field(default=None, exclude_if=lambda v: v is None)
     """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
+    triggers: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """这个站这次为什么被请求 (触发原因, 如 ``primary_missing`` / ``no_thumb`` / ``identity_unsettled``); 没请求的站在 ``reason`` 里 (如 ``on_demand_not_triggered``)."""
 
 
 class RescueNote(BaseModel):

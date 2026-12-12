@@ -9,11 +9,17 @@ from ..enums import ActorGender, MetadataField
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..net.errors import FailureReason, SourceError
-from ..net.site_session import CIRCUIT_OPEN_DETAIL, last_send_seq
+from ..net.site_session import (
+    ACCOUNT_SUSPENDED_DETAIL,
+    BUDGET_EXHAUSTED_DETAIL,
+    CIRCUIT_OPEN_DETAIL,
+    last_send_seq,
+)
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
 from .http import HttpClient
 from .login_probe import LoginProbe
+from .parsing import select_number_index
 
 if TYPE_CHECKING:
     from ..aggregate.engine import CrawlerLike
@@ -27,6 +33,25 @@ def guard_login_circuit(client: HttpClient | None, url: str) -> None:
     """配了 cookie 的来源已判定登录失效时直接跳过 (不发请求); outcome 是 ``login_required`` 加 ``detail="circuit_open"``."""
     if client is not None and client.login_circuit_open() is True:
         raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
+
+
+def guard_site_access(client: HttpClient | None, url: str) -> bool:
+    """发请求前的总闸: 账号停用 (outcome ``account_suspended``) → 登录熔断 (``login_required`` / ``circuit_open``) → 请求预算 (``rate_limited`` / ``budget_exhausted``).
+
+    任何一种都是「没发请求」, 由引擎按冻结处理 (不算失败). 返回值是本次是否是账号停用到期后的探测 (调用方结束时要 ``client.end_probe()``).
+    """
+    gate = getattr(client, "access_gate", None)
+    if client is None or gate is None:
+        guard_login_circuit(client, url)
+        return False
+    detail, probe = gate()
+    if detail is None:
+        return probe
+    if detail == ACCOUNT_SUSPENDED_DETAIL:
+        raise SourceError(FailureReason.ACCOUNT_SUSPENDED, url=url, detail=ACCOUNT_SUSPENDED_DETAIL)
+    if detail == BUDGET_EXHAUSTED_DETAIL:
+        raise SourceError(FailureReason.RATE_LIMITED, url=url, detail=BUDGET_EXHAUSTED_DETAIL)
+    raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
 
 
 def login_seq(client: HttpClient | None) -> int | None:
@@ -74,6 +99,8 @@ class CrawlerProfile:
     # 该站点已知被 Cloudflare 质询挡住: ``use_browser=auto`` 时一开始就走浏览器 / solver, 不先直连试探 (白费一次
     # 403 加请求). 来源配了 cookie 时仍先直连, 导入的 cf_clearance 可能让直连放行. 见 ``HttpClient.for_source``.
     needs_browser: bool = False
+    # 库里已有该站快照且记着详情页地址时, 直接请求详情页 (跳过搜索, 一部片 1 次请求); 404 或番号对不上再退回搜索. 见 ``Crawler._fetch_known``.
+    reuse_known_url: bool = False
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})
@@ -132,18 +159,26 @@ class Crawler(ABC):
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         client = getattr(self, "client", None)
-        guard_login_circuit(client, getattr(self, "base_url", ""))
+        probe = guard_site_access(client, getattr(self, "base_url", ""))
         seq = login_seq(client)
         try:
             return await self._fetch(query, options)
         except SourceError as exc:
             note_login_failure(client, exc, seq)
             raise
+        finally:
+            if probe and client is not None:
+                client.end_probe()
 
     async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         number = query.number
         lang = options.language if options else None
         t0 = time.monotonic()
+
+        known = await self._fetch_known(query, options)
+        if known is not None:
+            self.logger.info("known detail url reused", number=number, url=known.source_url, language=lang)
+            return known
 
         url = await self._search(query, options)
         if not url:
@@ -158,6 +193,32 @@ class Crawler(ABC):
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    async def _fetch_known(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
+        """快照里记着的详情页地址 (``FetchOptions.known_url``) 直接请求, 省掉搜索那一次请求.
+
+        只对声明 ``reuse_known_url`` 的来源、且地址在本站域名下时用; 详情页 404 (下架 / 改版)、或页面里的番号与要找的对不上时返回
+        ``None`` (调用方退回搜索). 其它失败 (登录墙 / 账号停用 / 网络) 照常抛出, 不退回搜索多发一次请求.
+        """
+        known = options.known_url if options else None
+        if not known or not self._profile.reuse_known_url or not known.startswith(self.base_url.rstrip("/") + "/"):
+            return None
+        try:
+            result = await self._scrape(known, options)
+        except SourceError as exc:
+            if exc.reason is FailureReason.NOT_FOUND:
+                self.logger.info("known detail url gone, falling back to search", number=query.number, url=known)
+                return None
+            raise
+        if result is None or select_number_index([result.number], query.number) is None:
+            self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
+            return None
+        return result
+
+    @property
+    def wants_known_url(self) -> bool:
+        """声明了 ``reuse_known_url``: 引擎把库里快照记着的详情页地址放进 ``FetchOptions.known_url``."""
+        return self._profile.reuse_known_url
 
     def routes_by_prefix(self) -> bool:
         """是否按番号前缀路由 (专属站且站点设置没关 ``route_by_number``): 引擎只对这类被跳过的站做兜底放行."""

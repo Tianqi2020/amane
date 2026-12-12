@@ -1560,6 +1560,10 @@ export type CookieImportResponse = {
      * Skipped
      */
     skipped: Array<CookieSkippedResponse>;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -1631,6 +1635,10 @@ export type CookieTestResponse = {
      * Sent Cookies
      */
     sent_cookies?: Array<string>;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -3318,7 +3326,7 @@ export type FacetSortField = 'name' | 'count';
  *
  * summary.json / task report 的 reason 字段.
  */
-export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
+export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'account_suspended' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
 
 /**
  * FeatureTagsConfig
@@ -6158,6 +6166,10 @@ export type LoginCircuitResponse = {
      * Since
      */
     since?: number | null;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -6168,7 +6180,7 @@ export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
 /**
  * LoginUnknownReason
  */
-export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported';
+export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported' | 'suspended';
 
 /**
  * Manufacturer
@@ -9598,6 +9610,10 @@ export type RescueSiteReport = {
      * Queue Seconds
      */
     queue_seconds?: number | null;
+    /**
+     * Triggers
+     */
+    triggers?: Array<string>;
 };
 
 /**
@@ -11479,6 +11495,30 @@ export type SiteConfig = {
      * Rate Limit
      */
     rate_limit?: number | null;
+    /**
+     * Jitter Seconds
+     *
+     * 相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加
+     */
+    jitter_seconds?: number;
+    /**
+     * Hourly Limit
+     *
+     * 该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断
+     */
+    hourly_limit?: number | null;
+    /**
+     * Daily Limit
+     *
+     * 该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断
+     */
+    daily_limit?: number | null;
+    /**
+     * On Demand
+     *
+     * 按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求
+     */
+    on_demand?: boolean;
     /**
      * Max Concurrency
      *
@@ -14637,7 +14677,12 @@ export type RetryLoginCircuitData = {
          */
         site: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Force
+         */
+        force?: boolean;
+    };
     url: '/api/config/sites/{site}/login-circuit/retry';
 };
 

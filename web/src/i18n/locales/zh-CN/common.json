@@ -217,6 +217,10 @@
       "title": "{{site}} 登录已失效",
       "body": "{{site}} 的刮削已暂停（直接跳过，不发请求）。请在设置里重新导入 Cookie，更新该站 Cookie 后自动恢复，也可以点「重试」。"
     },
+    "siteAccountSuspended": {
+      "title": "{{site}} 账号被临时停用",
+      "body": "{{site}} 账号停用到 {{until}}，届时自动恢复；期间该站直接跳过、不发请求。停用期间重新导入 Cookie 无效。"
+    },
     "missingDependency": {
       "title": "缺少可选依赖：{{package}}",
       "body": "设置里用到的浏览器后端需要 {{package}}，但当前环境没装（不带参数的 uv sync 会把 browser extra 删掉）。修复：{{fix}}。在此之前过盾会失败。"

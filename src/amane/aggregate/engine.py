@@ -34,7 +34,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
-from ..net.site_session import CIRCUIT_OPEN_DETAIL
+from ..net.site_session import SKIP_DETAILS
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
@@ -108,7 +108,16 @@ from .rescue import (
     resolved_view,
     triggers,
 )
-from .stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, identity_mark, retry_decision
+from .stale import (
+    IDENTITY_DEMOTED,
+    IDENTITY_DISPUTED,
+    IDENTITY_MARK,
+    PINNED_REASONS,
+    STALE_MARK,
+    identity_mark,
+    is_identity_marked,
+    retry_decision,
+)
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -285,6 +294,7 @@ async def aggregate(
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
     witness: FileWitness | None = None,
+    on_demand_sites: Collection[SourceName] = (),
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -309,6 +319,7 @@ async def aggregate(
         approved_costars=approved_costars,
         check_costar_identity=check_costar_identity,
         witness=witness,
+        on_demand_sites=on_demand_sites,
     )
 
     if not state.fetched:
@@ -326,6 +337,7 @@ async def aggregate(
             stale_fallback_keys=sorted(state.stale_fallback),
             frozen_sites=sorted(state.frozen_sites),
             circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
+            skip_reasons=dict(state.skip_reasons),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -405,6 +417,7 @@ async def aggregate(
         stale_fallback_keys=sorted(state.stale_fallback),
         frozen_sites=sorted(state.frozen_sites),
         circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
+        skip_reasons=dict(state.skip_reasons),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -535,6 +548,10 @@ class ExecutionState:
     stale_fallback: set[SourceKey] = _f(default_factory=set)
     circuit_skipped: set[SourceKey] = _f(default_factory=set)
     """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
+    skip_reasons: dict[str, str] = _f(default_factory=dict)
+    """没发请求的站名 → 原因 (``circuit_open`` / ``account_suspended`` / ``budget_exhausted`` / ``on_demand_not_triggered``), 进 ``AggregateResult.skip_reasons``."""
+    on_demand_sites: frozenset[str] = frozenset()
+    """按需站 (``SiteConfig.on_demand``): 在第三段按触发条件请求, 没触发时快照冻结原样保留."""
     frozen_sites: set[str] = _f(default_factory=set)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
@@ -604,6 +621,7 @@ async def execute_graph(
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
     witness: FileWitness | None = None,
+    on_demand_sites: Collection[SourceName] = (),
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -613,6 +631,7 @@ async def execute_graph(
         suppressed_costars=tuple(suppressed_costars),
         approved_costars=tuple(approved_costars),
         witness=witness,
+        on_demand_sites=frozenset(str(site) for site in on_demand_sites),
     )
     deferred = {str(site) for site in deferred_sites}
     field_total = len(SCALAR_FIELDS)
@@ -691,6 +710,7 @@ async def execute_graph(
         load_actor_identity=load_actor_identity,
         check_costar_identity=check_costar_identity,
     )
+    _freeze_unrequested_on_demand(state, snapshots)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
         state.result,
@@ -1106,6 +1126,7 @@ async def _fetch_phase(
                 stale_fallback=state.stale_fallback,
                 frozen=state.frozen_sites,
                 circuit=state.circuit_skipped,
+                skip_reasons=state.skip_reasons,
             )
             for node in nodes
         )
@@ -1771,6 +1792,31 @@ def _find_snapshot(snapshots: Mapping[str, Any] | None, site: str, lang: Any) ->
     return None
 
 
+def _known_url(snapshot: Any) -> str | None:
+    """库里该站快照记着的详情页地址 (``source_url``): 声明 ``reuse_known_url`` 的来源直接请求它, 省掉搜索那一次请求.
+
+    被判为另一部片 / 身份待审 (``_identity`` 为 excluded / held) 与同号分不清 / 线索对不上 (``_stale`` 的固定原因) 的快照, 地址可能指向别的片, 不用.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None
+    if is_identity_marked(snapshot) and snapshot[IDENTITY_MARK].get("state") in ("excluded", "held"):
+        return None
+    mark = snapshot.get(STALE_MARK)
+    if isinstance(mark, Mapping) and mark.get("reason") in PINNED_REASONS:
+        return None
+    url = snapshot.get("source_url")
+    return url if isinstance(url, str) and url else None
+
+
+def _with_known_url(options: FetchOptions | None, crawler: Any, known_url: str | None) -> FetchOptions | None:
+    """来源声明要用已知详情页地址 (``Crawler.wants_known_url``) 时, 把地址带进 ``options``; 其它来源的 ``options`` 原样."""
+    if not known_url or not getattr(crawler, "wants_known_url", False):
+        return options
+    return (
+        dataclasses.replace(options, known_url=known_url) if options is not None else FetchOptions(known_url=known_url)
+    )
+
+
 async def _fetch_one(
     node: FetchNode,
     query: SearchQuery,
@@ -1782,6 +1828,7 @@ async def _fetch_one(
     stale_fallback: set[SourceKey] | None = None,
     frozen: set[str] | None = None,
     circuit: set[SourceKey] | None = None,
+    skip_reasons: dict[str, str] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
     """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
@@ -1820,6 +1867,7 @@ async def _fetch_one(
         return node, _normalize_source_text(meta)
 
     stored = cached or _find_snapshot(_FROZEN_RAW.get(), site, lang)
+    known_url = _known_url(stored)
     if site in _CACHE_ONLY_SITES.get():
         return _reuse_frozen(stored)
 
@@ -1873,14 +1921,17 @@ async def _fetch_one(
 
     async def _fetch() -> MediaMetadata | None:
         try:
-            found = await crawler.fetch(q, options)
+            found = await crawler.fetch(q, _with_known_url(options, crawler, known_url))
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
-            if exc.detail == CIRCUIT_OPEN_DETAIL:
+            if exc.detail in SKIP_DETAILS:
+                # 熔断 / 账号停用 / 请求预算用完: 都是「没发请求」, 同样冻结 (原因记进 skip_reasons, 第二层逐站结论据此标注).
                 circuit_skipped.append(node.cache_key)
                 if circuit is not None:
                     circuit.add(node.cache_key)
+                if skip_reasons is not None and exc.detail is not None:
+                    skip_reasons[site] = exc.detail
             raise
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
         if found is not None and _contradicts_hint(site, found, query):
@@ -1980,6 +2031,7 @@ async def _guarded_rescue(
         await _adopt_rescue(graph, state, load_rules, queried, rules)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
+    _merge_on_demand_scores(state)
     try:
         await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
     except Exception:
@@ -2011,6 +2063,9 @@ async def _collect_rescue(
     chain = [(node.site, node.cache_key) for node in graph.field_chains[MetadataField.TITLE]]
     skipped = {node.cache_key for node in state.skipped_by_prefix}
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES, skipped)
+    # 按需站 (``SiteConfig.on_demand``) 的触发条件: 与兜底来源相同 (权威来源没结果 / 关键字段有空), 去掉共演缺口, 再加上本次站级身份核对有
+    # disputed / held (需要第三方佐证). 评分单独不触发.
+    on_demand_reasons = [*reasons, *([RescueTrigger.IDENTITY_UNSETTLED] if state.held or state.disputed else [])]
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
     costar_gap = approved_missing = False
     try:
@@ -2024,9 +2079,19 @@ async def _collect_rescue(
         reasons.append(RescueTrigger.COSTAR_GAP)
         state.costar_triggered = True
         state.costar_approved_missing = approved_missing
+    on_demand = state.on_demand_sites
+    if not on_demand_reasons:
+        # 按需站没触发: 不请求, 库里的旧快照冻结原样保留 (``_freeze_unrequested_on_demand``), 报告里写明原因.
+        for name in names:
+            if name in on_demand:
+                state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, ON_DEMAND_NOT_TRIGGERED)
+        names = [name for name in names if name not in on_demand]
     if not reasons:
+        names = [name for name in names if name in on_demand]  # 兜底来源本次不触发; 按需站另有触发条件
+    if not names:
         return
-    current().info("rescue triggered", number=query.number, triggers=[str(r) for r in reasons], sites=list(names))
+    trigger_reasons = [str(r) for r in reasons]
+    current().info("rescue triggered", number=query.number, triggers=trigger_reasons, sites=list(names))
     for name, why in unavailable.items():
         state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, why)
     references = _rescue_references(graph, state)
@@ -2039,9 +2104,11 @@ async def _collect_rescue(
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
-    empty = frozenset({MetadataField.ACTORS}) if only_costar else empty_fields(state.result)
+    base_empty = empty_fields(state.result)
+    empty = frozenset({MetadataField.ACTORS}) if only_costar else base_empty
     if costar_gap or approved_missing:
         empty = empty | {MetadataField.ACTORS}
+    identity_wanted = state.held or state.disputed
     nodes = [FetchNode(site=name, lang=None) for name in names]
     kept = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial)
     for node in nodes:
@@ -2051,6 +2118,7 @@ async def _collect_rescue(
             )
     wanted_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     allowed_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
+    trigger_by_key: dict[SourceKey, list[str]] = {}
     asked: list[FetchNode] = []
     for node in kept:
         if only_costar and node.site in ARCHIVE_RESCUE_SITES:
@@ -2060,8 +2128,10 @@ async def _collect_rescue(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "costar_archive"
             )
             continue
-        wanted = allowed[node.site] & empty
-        if not wanted:
+        # 按需站只看自己的触发条件 (不借共演缺口的光); 只因身份存疑才请求时 (没有要补的字段) 取回结果只用来核对身份、留作佐证.
+        is_on_demand = node.site in on_demand
+        wanted = allowed[node.site] & (base_empty if is_on_demand else empty)
+        if not wanted and not (is_on_demand and identity_wanted):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
@@ -2071,6 +2141,7 @@ async def _collect_rescue(
             continue
         wanted_by_key[node.cache_key] = frozenset(wanted)
         allowed_by_key[node.cache_key] = allowed[node.site]
+        trigger_by_key[node.cache_key] = [str(r) for r in (on_demand_reasons if is_on_demand else reasons)]
         asked.append(node)
     # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
     failures: dict[SourceKey, FailureReason] = {}
@@ -2091,6 +2162,7 @@ async def _collect_rescue(
                     stale_fallback=state.stale_fallback,
                     frozen=state.frozen_sites,
                     circuit=state.circuit_skipped,
+                    skip_reasons=state.skip_reasons,
                 )
             )
     timed_out: list[SourceKey] = []
@@ -2202,11 +2274,58 @@ async def _collect_rescue(
             number=query.number,
             agree=[str(d) for d in verdict.agree],
         )
+    for key, why in trigger_by_key.items():
+        if (report := state.rescue_reports.get(key)) is not None:
+            report.triggers = why  # 这个站这次为什么被请求
     # 在共享主机门前排队的时间 (不计入取回时限) 记进报告, 方便看出是限速排队还是站点本身慢.
     for key, clock in clocks.items():
         report = state.rescue_reports.get(key)
         if report is not None and (queued := round(clock.waited(), 1)) > 0:
             report.queue_seconds = queued
+
+
+ON_DEMAND_NOT_TRIGGERED = "on_demand_not_triggered"
+"""按需站这次没触发 (权威来源有结果、关键字段都不缺、身份核对也没存疑): 没请求, 旧快照冻结原样保留."""
+
+
+def _add_score(state: ExecutionState, key: SourceKey, data: MediaMetadata) -> None:
+    if data.score is None or any(item.site == key for item in state.result.scores):
+        return
+    state.result.scores = [
+        *state.result.scores,
+        SourcedScore(site=key, score=normalize_score(data.score, data.score_max)),
+    ]
+
+
+def _merge_on_demand_scores(state: ExecutionState) -> None:
+    """按需站不在评分字段链上 (链上只有第一、二段的站), 评分要单独并入: 它通过了身份核对的本次结果 (评分人数在快照里, 综合评分按站键取).
+
+    评分不属于「只补空字段」, 所以不看 ``wanted``: 只要这个站这次取回了结果且身份核对通过 (在 ``rescue_candidates`` 里) 就并入.
+    """
+    for cand in state.rescue_candidates:
+        if cand.node.site in state.on_demand_sites:
+            _add_score(state, cand.key, cand.data)
+
+
+def _freeze_unrequested_on_demand(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """本次没请求的按需站: 库里的旧快照冻结 (``frozen_sites``: 不打 ``_stale``、不记失败), 第二层逐站结论记 ``skipped``;
+    旧快照的评分并入评分表 (跟「没发请求的站」同口径参与聚合, 否则综合评分会随触发与否来回变). 被排除 / 身份待审的旧快照不算.
+    """
+    requested = {key.split(":", 1)[0] for key in state.rescue_requested}
+    for site in sorted(state.on_demand_sites - requested):
+        state.frozen_sites.add(site)
+        state.skip_reasons.setdefault(site, ON_DEMAND_NOT_TRIGGERED)
+        state.rescue_reports.setdefault(
+            site, RescueSiteReport(site, site, RescueStatus.SKIPPED, ON_DEMAND_NOT_TRIGGERED)
+        )
+        snap = _find_snapshot(snapshots, site, None) or _find_snapshot(_FROZEN_RAW.get(), site, None)
+        if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+            continue
+        try:
+            data = MediaMetadata(**snap)
+        except TypeError:
+            continue
+        _add_score(state, site, data)
 
 
 def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str | None:

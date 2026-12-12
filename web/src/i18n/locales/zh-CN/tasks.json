@@ -112,6 +112,7 @@
     "geo_restricted": "地域受限",
     "age_verification": "年龄验证拦截",
     "login_required": "需要登录",
+    "account_suspended": "账号已被停用",
     "empty_response": "空响应",
     "no_usable_metadata": "无可用元数据",
     "parse_error": "站点响应解析失败",
@@ -166,12 +167,24 @@
       "fetchTimeout": "兜底来源 {{site}}: 取回超时 (时限不含存档门前排队的时间), 已放弃",
       "queueTimeout": "兜底来源 {{site}}: 在存档门前排队超过上限, 没能发出请求",
       "queued": " (在存档门前排队 {{seconds}} 秒)",
+      "triggers": " [请求原因: {{triggers}}]",
+      "trigger": {
+        "primary_missing": "权威来源本次没有结果",
+        "identity_unsettled": "站级身份核对存疑 / 留待审, 需要第三方佐证",
+        "no_plot": "简介为空",
+        "no_poster": "竖版封面为空",
+        "no_thumb": "缩略图为空",
+        "no_extrafanart": "剧照为空",
+        "no_actors": "没有女优",
+        "costar_gap": "共演缺口"
+      },
       "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "它能补的字段都已有值",
         "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
         "number_routing": "按番号 / 参照信息判定不该查",
-        "no_reference": "前两段完全没有可比的数据, 无从核对身份"
+        "no_reference": "前两段完全没有可比的数据, 无从核对身份",
+        "on_demand_not_triggered": "按需抓取站: 权威来源已有结果、关键字段都不缺、身份核对也不需要第三方佐证"
       }
     },
     "rescueNote": {

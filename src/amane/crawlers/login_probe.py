@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -32,6 +34,19 @@ class LoginUnknownReason(StrEnum):
     NO_MARKER = "no_marker"
     NO_COOKIE = "no_cookie"
     UNSUPPORTED = "unsupported"
+    SUSPENDED = "suspended"
+    """账号停用中 (恢复时间前不请求): 测试登录不发请求, 结论里带恢复时间."""
+
+
+#: 站点把账号临时停用时的说明页 (javdb / javlibrary 共用). 中文两种写法取自 2026-12-12 的真实页面 (「帳號已被臨時停用: 系統檢測到該帳號的瀏覽速度遠超正常用戶, 判定為異常採集行為. 將於 2026-12-13 12:02 (UTC+08:00) 自動恢復.」);
+#: 简体与英文界面的措辞是按站点惯例推断的, 没有见过真实页面.
+SUSPENDED_MARKERS = (
+    "帳號已被臨時停用",
+    "账号已被临时停用",
+    "account has been temporarily suspended",
+    "account is temporarily suspended",
+)
+SUSPENDED_UNTIL_PATTERN = r"(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{1,2}:\d{2}(?::\d{2})?)\s*\(?\s*UTC\s*(?P<tz>[+-]\d{1,2}(?::?\d{2})?)\s*\)?"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,8 +56,68 @@ class LoginProbe:
     path: str
     logged_in_markers: tuple[str, ...]
     logged_out_markers: tuple[str, ...]
+    suspended_markers: tuple[str, ...] = ()
+    """账号被站点临时停用时页面里的标记 (子串, 不区分大小写); 命中就立即熔断该站, 不论页面里有没有登录表单 (见 ``detect_suspension``)."""
+    suspended_until_pattern: str | None = None
+    """恢复时间的正则, 命名组 ``date`` (YYYY-MM-DD)、``time`` (HH:MM, 可带秒)、``tz`` (如 ``+08:00`` / ``+8``; 缺省按 UTC). 没声明或没匹配上按 24 小时算."""
     login_cookie_names: tuple[str, ...] = ()
     """该站表示「已登录」的 cookie 名: 只配了别的 cookie (cf_clearance / over18 / locale ...) 的站不受登录失效熔断管. 空 = 没声明, 排除常见的非登录 cookie 后其余都算."""
+
+
+@dataclass(frozen=True, slots=True)
+class Suspension:
+    marker: str
+    until: float | None
+    """页面写明的恢复时间 (unix 秒); 没写 / 没解析出为 ``None``."""
+
+
+_TZ = re.compile(r"^(?P<sign>[+-])(?P<h>\d{1,2})(?::?(?P<m>\d{2}))?$")
+_AFTER_MARKER = 400
+"""恢复时间优先在标记之后这么多个字符里找 (停用说明一般就一句话), 找不到再看整页."""
+
+
+def _parse_until(match: re.Match[str]) -> float | None:
+    groups = match.groupdict()
+    date, clock = groups.get("date"), groups.get("time")
+    if not date or not clock:
+        return None
+    tz: timezone = UTC
+    raw = (groups.get("tz") or "").strip()
+    if raw:
+        parsed = _TZ.match(raw)
+        if parsed is None:
+            return None
+        offset = timedelta(hours=int(parsed["h"]), minutes=int(parsed["m"] or 0))
+        tz = timezone(-offset if parsed["sign"] == "-" else offset)
+    hour, _, rest = clock.partition(":")
+    try:
+        stamp = datetime.strptime(f"{date} {int(hour):02d}:{rest[:2]}", "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+    except ValueError:
+        return None
+    return stamp.astimezone(UTC).timestamp()
+
+
+def detect_suspension(html: str, probe: LoginProbe) -> Suspension | None:
+    """页面是不是「账号被临时停用」说明页: 命中 ``probe.suspended_markers`` 之一 (不区分大小写), 并按 ``suspended_until_pattern`` 解析恢复时间.
+
+    必须先于登录页判定 (``reject_login_page``): 停用页可能同时带登录链接 / 表单, 当成登录失效会白白去重新导入 cookie.
+    """
+    if not probe.suspended_markers:
+        return None
+    lowered = html.lower()
+    hit: tuple[int, str] | None = None
+    for marker in probe.suspended_markers:
+        index = lowered.find(marker.lower())
+        if index >= 0 and (hit is None or index < hit[0]):
+            hit = (index, marker)
+    if hit is None:
+        return None
+    until: float | None = None
+    if probe.suspended_until_pattern:
+        pattern = re.compile(probe.suspended_until_pattern)
+        found = pattern.search(html, hit[0], hit[0] + _AFTER_MARKER) or pattern.search(html)
+        until = _parse_until(found) if found else None
+    return Suspension(marker=hit[1], until=until)
 
 
 @dataclass(frozen=True, slots=True)

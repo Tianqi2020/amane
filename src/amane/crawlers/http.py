@@ -27,8 +27,8 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
-from ..net.site_session import SessionStore, SiteSession, last_send_seq
-from .login_probe import LoginProbe, LoginState, detect_login_state
+from ..net.site_session import DEFAULT_SUSPEND_SECONDS, SessionStore, SiteSession, last_send_seq
+from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -139,6 +139,40 @@ class HttpClient:
     def login_circuit_open(self) -> bool:
         """配了 cookie 的来源已判定登录失效: 刮削应直接跳过, 不再发请求 (见 ``net.site_session``)."""
         return self._session.circuit_open()
+
+    def access_gate(self) -> tuple[str | None, bool]:
+        """发请求前的总闸 (账号停用 / 登录熔断 / 请求预算): ``(跳过原因的 detail, 是否是到期后的探测)``, 见 ``SiteSession.gate``."""
+        if self._sessions is not None and self._source is not None:
+            return self._sessions.gate(self._source)
+        return self._session.gate(time.time())
+
+    def end_probe(self) -> None:
+        if self._sessions is not None and self._source is not None:
+            self._sessions.end_probe(self._source)
+        else:
+            self._session.end_probe()
+
+    def _check_suspension(self, url: str, html: str) -> None:
+        """页面是账号停用说明页: 立即熔断到页面写的恢复时间并抛 ``ACCOUNT_SUSPENDED`` (先于登录页判定, 停用页可能也带登录入口);
+        是正常页面且本站正处于停用状态 (到期后的探测): 恢复."""
+        probe = self._login_probe
+        if probe is None or not probe.suspended_markers or not self._covers(url):
+            return
+        found = detect_suspension(html, probe)
+        if found is None:
+            if self._sessions is not None and self._source is not None:
+                self._sessions.clear_suspension(self._source)
+            else:
+                self._session.clear_suspension()
+            return
+        if self._sessions is not None and self._source is not None:
+            self._sessions.suspend(self._source, found.until)
+        else:
+            now = time.time()
+            self._session.suspend(
+                found.until if found.until and found.until > now else now + DEFAULT_SUSPEND_SECONDS, now
+            )
+        raise SourceError(FailureReason.ACCOUNT_SUSPENDED, url=url, detail="suspended")
 
     def issue_seq(self) -> int:
         """领一个请求序号 (发出前调用): 重置 / 解除熔断之前发出的请求, 结果到了也不再触发熔断."""
@@ -330,6 +364,7 @@ class HttpClient:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
         last_send_seq.set(None)
         text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
+        self._check_suspension(url, text)  # 先于登录判定: 停用页可能也带登录入口
         # 页面是哪个序号的请求取回来的 (渲染路径没有序号 = None): 重置 / 解除之前发出的请求, 登录判定不认.
         self._note_login_state(url, text, last_send_seq.get())
         return text
