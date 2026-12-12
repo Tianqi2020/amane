@@ -266,7 +266,9 @@ async def write_snapshots(store: SourcesStore, items: Sequence[BackfillItem]) ->
                 where = {"subject_kind": kind, "subject_key": subject, "site_key": site, "detail_url": detail_url}
                 existing = await ao.history_rows(conn, SNAPSHOTS, where)
                 # 去重按「比较用哈希」: 已有行的正文解出来按同一口径算 (只差跟踪参数的 source_url 算同一份)
-                existing_c = {int(r["id"]): raw_archive.comparable_sha256(decode_payload(r["payload"])) for r in existing}
+                existing_c = {
+                    int(r["id"]): raw_archive.comparable_sha256(decode_payload(r["payload"])) for r in existing
+                }
                 seen = {(existing_c[int(r["id"])], r["time_basis"]) for r in existing}
                 known_shas = set(existing_c.values())
                 current = next((r for r in existing if r["superseded_by"] is None), None)
@@ -732,7 +734,9 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                     for row in existing
                 ]
                 # 回填时间先截到秒 (库里的时间都是秒); 时间打平时实时行 / 已有行排后, 作为当前行 (回填行不顶替它)
-                merged.extend((_utc(item.fetched_at).replace(microsecond=0), 0, row_id, True, False) for item, row_id in fresh)
+                merged.extend(
+                    (_utc(item.fetched_at).replace(microsecond=0), 0, row_id, True, False) for item, row_id in fresh
+                )
                 merged.sort(key=lambda m: (m[0], m[1], m[2]))
                 for (_at, _rank, row_id, is_new, superseded), (next_at, _r, next_id, _n, _s) in pairwise(merged):
                     if is_new or (not superseded and next_id in fresh_ids):
