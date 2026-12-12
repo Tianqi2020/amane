@@ -12,7 +12,7 @@ from amane.crawlers.http import CapturedPage
 from amane.db import raw_archive
 from amane.lineage import append_only as ao
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
-from amane.sources.store import SCHEMA_VERSION, is_sources_file
+from amane.sources.store import SCHEMA_VERSION, is_sources_file, normalize_detail_url
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -274,7 +274,7 @@ async def test_migration_1_to_2_normalizes_detail_url_and_replaces_key_index(tmp
     store = SourcesStore(path)
     conn2 = await store.connection()
     async with conn2.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 2
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION
     async with conn2.execute("SELECT detail_url FROM snapshots") as cur:
         assert [r[0] for r in await cur.fetchall()] == [""]
     async with conn2.execute("SELECT name FROM sqlite_master WHERE type IN ('index','table')") as cur:
@@ -282,4 +282,103 @@ async def test_migration_1_to_2_normalizes_detail_url_and_replaces_key_index(tmp
     assert (
         "ix_snapshots_key" not in names and "ix_snapshots_key2" in names and {"purge_log", "purged_snapshots"} <= names
     )
+    await store.close()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, ""),
+        ("", ""),
+        (
+            "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=abc00001/?i3_ref=search&i3_ord=3",
+            "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=abc00001/",
+        ),
+        ("https://x.test/d?id=7&utm_source=a&UTM_medium=b&dmmref=zz&i3_ord=1", "https://x.test/d?id=7"),
+        ("https://x.test/d?b=2&a=1", "https://x.test/d?a=1&b=2"),  # 参数排序固定
+        ("https://x.test/d?a=1&b=2#top", "https://x.test/d?a=1&b=2"),  # 去掉 #fragment
+        ("HTTPS://X.Test/Path?Id=5", "https://x.test/Path?Id=5"),  # 协议与主机转小写, 路径与标识参数的大小写不动
+        ("https://x.test/d?id=1&id=2", "https://x.test/d?id=1&id=2"),  # 重复的标识参数都留着
+        ("https://x.test/d?flag=&id=1", "https://x.test/d?flag=&id=1"),  # 空值参数保留
+        ("AAA-001", "AAA-001"),  # 不是网址的原样返回
+    ],
+)
+def test_normalize_detail_url(raw: str | None, expected: str) -> None:
+    assert normalize_detail_url(raw) == expected
+    assert normalize_detail_url(expected) == expected  # 幂等
+
+
+@pytest.mark.asyncio
+async def test_same_film_with_different_search_position_records_one_seen_not_a_new_row(stores) -> None:
+    """dmm 的详情页网址都带 ``i3_ref`` / ``i3_ord`` (搜索结果里的位置): 同一部片位置不同, 不能当成新条目."""
+    store, _ = stores
+    base = "https://x.test/detail/cid=abc00001/"
+    first = dataclasses.replace(_obs("dmm", title="同一部"), detail_url=f"{base}?i3_ref=search&i3_ord=1")
+    second = dataclasses.replace(_obs("dmm", title="同一部"), detail_url=f"{base}?i3_ref=search&i3_ord=7")
+    await _record(store, [first])
+    await _record(store, [second])
+    snaps = await _all(store, "snapshots")
+    assert [(r["detail_url"], r["superseded_by"]) for r in snaps] == [(base, None)]
+    assert len(await _all(store, "snapshot_seen")) == 1
+    # 内容变了: 取代同一行, 同键仍只有一条当前行 (原来会变成两条当前行)
+    third = dataclasses.replace(
+        _obs("dmm", title="同一部 改"), detail_url=f"{base}?i3_ref=search&i3_ord=9&utm_campaign=x"
+    )
+    await _record(store, [third])
+    snaps = await _all(store, "snapshots")
+    assert [(r["detail_url"], r["superseded_by"] is None) for r in snaps] == [(base, False), (base, True)]
+    # 标识参数不同才是不同条目
+    other = dataclasses.replace(_obs("dmm", title="另一条"), detail_url=f"{base}?id=2&i3_ord=1")
+    await _record(store, [other])
+    assert sorted(r["detail_url"] for r in await _all(store, "snapshots") if r["superseded_by"] is None) == [
+        base,
+        f"{base}?id=2",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_migration_2_to_3_renormalizes_detail_url_and_merges_current_rows(tmp_path: Path) -> None:
+    path = tmp_path / SOURCES_DB_NAME
+    store = SourcesStore(path)
+    await store.connection()
+    await store.close()
+    base = "https://x.test/detail/cid=abc00001/"
+    sha1 = raw_archive.payload_sha256({"number": "AAA-001", "title": "一"})
+    sha2 = raw_archive.payload_sha256({"number": "AAA-001", "title": "二"})
+
+    def row(url: str, sha: str, fetched: str, superseded: tuple[str, int] | None = None) -> tuple:
+        return (sha, url, fetched, superseded[0] if superseded else None, superseded[1] if superseded else None)
+
+    with sqlite3.connect(path) as conn:  # 退回 v2 的样子: 网址带跟踪参数, 同一部片有两条当前行
+        for params in (
+            row(f"{base}?i3_ord=1", sha1, "2026-12-01T00:00:00+00:00"),
+            row(f"{base}?i3_ord=5", sha2, "2026-12-03T00:00:00+00:00"),
+            row(f"{base}?i3_ord=2", sha1, "2026-11-01T00:00:00+00:00", ("2026-11-02T00:00:00+00:00", 1)),
+            row("", sha1, "2026-12-02T00:00:00+00:00"),
+        ):
+            conn.execute(
+                "INSERT INTO snapshots (subject_kind, subject_key, site_key, payload_sha256, payload, detail_url, fetched_at,"
+                " superseded_at, superseded_by, time_basis, created_at, code_version, source) VALUES "
+                "('movie','AAA-001','dmm',?,x'00',?,?,?,?,'observed','2026-12-01T00:00:00+00:00','t','scrape')",
+                params,
+            )
+        conn.execute("PRAGMA user_version = 2")
+    store = SourcesStore(path)
+    conn2 = await store.connection()
+    async with conn2.execute("PRAGMA user_version") as cur:
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 3
+    rows = {r["id"]: r for r in await ao.history_rows(conn2, "snapshots")}
+    assert [rows[i]["detail_url"] for i in (1, 2, 3, 4)] == [base, base, base, ""]
+    # 同键两条当前行: 抓取时间最晚的 (2) 留作当前行, 另一条 (1) 被它取代, superseded_at 不早于自己的 fetched_at
+    assert rows[2]["superseded_by"] is None
+    assert (rows[1]["superseded_by"], rows[1]["superseded_at"]) == (2, "2026-12-03T00:00:00+00:00")
+    assert (rows[3]["superseded_by"], rows[3]["superseded_at"]) == (1, "2026-11-02T00:00:00+00:00")  # 已被取代的不动
+    assert rows[4]["superseded_by"] is None  # 空网址是另一个键
+    for r in rows.values():
+        assert r["superseded_at"] is None or r["superseded_at"] >= r["fetched_at"]
+    await store.close()
+    # 重开不重复迁移
+    store = SourcesStore(path)
+    again = await ao.history_rows(await store.connection(), "snapshots")
+    assert [(r["id"], r["superseded_by"]) for r in again] == [(r["id"], r["superseded_by"]) for r in rows.values()]
     await store.close()

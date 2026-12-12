@@ -28,7 +28,7 @@ from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..lineage import runtime as lineage_runtime
-from ..lineage.store import LineageStore
+from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
@@ -239,12 +239,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     sources_purger = SourcesPurger(
         sources_store,
         raw_page_store,
-        lineage_path=cold.data_dir / "lineage.db",
+        lineage_path=cold.data_dir / LINEAGE_DB_NAME,
         archive_dir=cold.data_dir / ARCHIVE_DIRNAME,
         test_mode_active=_test_mode_active,
     )
     # 第二层 (字段来源、身份判定记录): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
-    lineage_store = LineageStore(cold.data_dir / "lineage.db")
+    lineage_store = LineageStore(cold.data_dir / LINEAGE_DB_NAME)
     lineage_runtime.set_store(lineage_store)
 
     # 会话级 ResultCache; rebuild 只换工厂, 不清除缓存

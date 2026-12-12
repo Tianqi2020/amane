@@ -878,6 +878,8 @@ export const lineageChooseSource = <ThrowOnError extends boolean = false>(option
  * 按 ``sources`` 设置清理第一层历史. ``dry_run`` (默认) 只预览; 真清先打回收包、校验无误才删, 之后可还原.
  *
  * 测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.
+ * 清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.
+ * 真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots``: 后端按同一个分界时刻重算, 对不上 409, 什么都没删.
  */
 export const purgeSources = <ThrowOnError extends boolean = false>(options: Options<PurgeSourcesData, ThrowOnError>): RequestResult<PurgeSourcesResponses, PurgeSourcesErrors, ThrowOnError> => (options.client ?? client).post<PurgeSourcesResponses, PurgeSourcesErrors, ThrowOnError>({
     url: '/api/sources/purge',
@@ -897,6 +899,8 @@ export const listSourcePurges = <ThrowOnError extends boolean = false>(options?:
  * Restore Source Purge
  *
  * 把回收包里的行按原 id 插回、原文放回; 行 id 已存在的跳过并在结果里列出.
+ *
+ * 包不在了 410; 路径不合法 400; 包与记下的哈希对不上 / 读不出来 409; 已还原或已到期 409; 没有这条记录 404.
  */
 export const restoreSourcePurge = <ThrowOnError extends boolean = false>(options: Options<RestoreSourcePurgeData, ThrowOnError>): RequestResult<RestoreSourcePurgeResponses, RestoreSourcePurgeErrors, ThrowOnError> => (options.client ?? client).post<RestoreSourcePurgeResponses, RestoreSourcePurgeErrors, ThrowOnError>({ url: '/api/sources/purges/{purge_id}/restore', ...options });
 
@@ -905,7 +909,8 @@ export const restoreSourcePurge = <ThrowOnError extends boolean = false>(options
  *
  * 提交 ``SOURCES_BACKFILL``: 把现有 ``metadata.raw`` 与第 0 期归档补进来源库 (只读主库, 只写 ``sources.db``).
  *
- * 可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409. 只经此端点入队, 只能由用户触发.
+ * 可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).
+ * 只经此端点入队, 只能由用户触发.
  */
 export const backfillSources = <ThrowOnError extends boolean = false>(options?: Options<BackfillSourcesData, ThrowOnError>): RequestResult<BackfillSourcesResponses, unknown, ThrowOnError> => (options?.client ?? client).post<BackfillSourcesResponses, unknown, ThrowOnError>({ url: '/api/sources/backfill', ...options });
 

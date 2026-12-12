@@ -27,18 +27,12 @@ import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
 
-const STATUS_COLOR = {
+const STATUS_COLOR: Record<PurgePackage["status"], string> = {
   available: "green",
   restored: "blue",
   expired: "gray",
   missing: "red",
-} as const;
-
-type PackageStatus = keyof typeof STATUS_COLOR;
-
-function statusOf(value: string): PackageStatus {
-  return value in STATUS_COLOR ? (value as PackageStatus) : "missing";
-}
+};
 
 interface SourcesPurgeModalProps {
   opened: boolean;
@@ -73,7 +67,9 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
     mutationOptions: purgeSourcesMutation(),
     invalidates: [listSourcePurgesQueryKey(), getDataUsageQueryKey()],
     errorMessage: (err) => {
+      // 409 (预览之后数据或设置变了 / 范围未确认等) 时预览已经作废, 要重新预览
       setError(extractErrorMessage(err, t("sourcesPurge.purgeError")));
+      setPreview(null);
       return null;
     },
     onSuccess: (report) => {
@@ -127,7 +123,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
     preview != null && preview.blocked == null && (preview.snapshots ?? 0) > 0 && !busy;
 
   function packageRow(entry: PurgePackage) {
-    const status = statusOf(entry.status);
+    const status = entry.status;
     return (
       <Table.Tr key={entry.id} data-purge-id={entry.id}>
         <Table.Td>
@@ -228,6 +224,11 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
               <List.Item>
                 {t("sourcesPurge.freeSize", { size: formatFileSize(preview.bytes) })}
               </List.Item>
+              {(preview.orphan_pages ?? 0) > 0 ? (
+                <List.Item>
+                  {t("sourcesPurge.orphanPages", { value: preview.orphan_pages })}
+                </List.Item>
+              ) : null}
               <List.Item>
                 {t("sourcesPurge.keptInUse", {
                   rows: preview.kept_in_use,
@@ -249,7 +250,17 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 color="red"
                 disabled={!canPurge}
                 loading={purgeMutation.isPending}
-                onClick={() => purgeMutation.mutate({ body: { dry_run: false } })}
+                onClick={() =>
+                  // 确认请求带上预览得到的数字, 后端按同一个分界时刻重算, 对不上就拒绝
+                  purgeMutation.mutate({
+                    body: {
+                      dry_run: false,
+                      cutoff: preview.cutoff,
+                      scope: preview.scope,
+                      snapshots: preview.snapshots,
+                    },
+                  })
+                }
               >
                 {t("sourcesPurge.confirm")}
               </Button>
@@ -286,6 +297,13 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 pages: restored.pages,
               })}
             </Text>
+            {(restored.superseded_on_restore?.length ?? 0) > 0 ? (
+              <Text size="xs" c="yellow">
+                {t("sourcesPurge.restoredSuperseded", {
+                  value: restored.superseded_on_restore?.length,
+                })}
+              </Text>
+            ) : null}
             {(restored.skipped ?? 0) > 0 ? (
               <Text size="xs" c="yellow">
                 {t("sourcesPurge.restoredSkipped", {
@@ -298,6 +316,14 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
         ) : null}
 
         <Divider label={t("sourcesPurge.packages")} labelPosition="left" />
+        {(packages.data?.unrecorded_packages?.length ?? 0) > 0 ? (
+          <Alert color="yellow" variant="light" icon={<IconAlertCircle size={18} />}>
+            {t("sourcesPurge.unrecordedPackages", {
+              value: packages.data?.unrecorded_packages?.length,
+              names: packages.data?.unrecorded_packages?.join(", "),
+            })}
+          </Alert>
+        ) : null}
         {packages.isLoading ? (
           <Group justify="center">
             <Loader size="sm" />

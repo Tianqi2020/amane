@@ -14,7 +14,7 @@
 | `embeddings.db` | SQLite | 语义向量 sidecar (删文件即清空) | ❌ 自建表, 见 [data-model.md](data-model.md) |
 | `llm_rulings.db` | SQLite | 旧 NFO 冲突裁决的大模型答复留存 (只追加, 不可清) | ❌ 自建表, 见 [llm.md](llm.md) |
 | `raw-pages.db` | SQLite | 影片详情页原文 (按 sha256 去重, zstd; `sources/pages.py`), `PRAGMA user_version` 自管 | ❌ 数据管理页「受保护」, 导出 / 备份 / 诊断包一律不带 |
-| `sources.db` | SQLite | 第一层来源库: 站点快照观测 `snapshots` / 内容没变的 `snapshot_seen` / 页面应答 `page_fetches` / 失败尝试 `fetch_attempts` / 保留期清理记录 `purge_log`、`purged_snapshots` (只追加, `sources/store.py`, 公共列同 lineage), `PRAGMA user_version` 自管 (v2: 快照逻辑键含 `detail_url`; 清理见 `sources/purge.py`, 回收包 `archive/purged-*.tar.zst`) | ❌ 数据管理页「受保护」, 只提供保留期清理 |
+| `sources.db` | SQLite | 第一层来源库: 站点快照观测 `snapshots` / 内容没变的 `snapshot_seen` / 页面应答 `page_fetches` / 失败尝试 `fetch_attempts` / 保留期清理记录 `purge_log`、`purged_snapshots` (只追加, `sources/store.py`, 公共列同 lineage), `PRAGMA user_version` 自管 (v3: 快照逻辑键含规范化后的 `detail_url` (`store.py::normalize_detail_url`, 实时与回填共用); 清理见 `sources/purge.py`, 回收包 `archive/purged-*.tar.zst`) | ❌ 数据管理页「受保护」, 只提供保留期清理 |
 | r18.dev 镜像 | **PostgreSQL** | 外部只读数据源 (用户自备实例) | ❌ schema 由 r18 dump 决定, 项目不拥有 |
 
 r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Alembic** — 项目对其只读; 兼容性靠导入期探针校验, 不靠迁移, 见 [crawlers.md](crawlers.md).

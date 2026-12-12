@@ -16757,6 +16757,12 @@ export const PurgePackageSchema = {
         },
         status: {
             type: 'string',
+            enum: [
+                'available',
+                'restored',
+                'expired',
+                'missing'
+            ],
             title: 'Status',
             description: 'available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了'
         },
@@ -16999,6 +17005,12 @@ export const PurgeReportSchema = {
             type: 'integer',
             title: 'Pages Leftover',
             description: '行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)',
+            default: 0
+        },
+        orphan_pages: {
+            type: 'integer',
+            title: 'Orphan Pages',
+            description: '``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)',
             default: 0
         }
     },
@@ -17790,6 +17802,14 @@ export const RestoreReportSchema = {
             type: 'object',
             title: 'Skipped Ids',
             description: '跳过的行 id, 每张表最多列 50 个'
+        },
+        superseded_on_restore: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Superseded On Restore',
+            description: '还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)'
         }
     },
     type: 'object',
@@ -21658,8 +21678,9 @@ export const SourcesConfigSchema = {
         },
         purge_scope: {
             $ref: '#/components/schemas/SourcesPurgeScope',
-            description: '清理范围. "superseded_only" (默认) 只清已被取代的旧快照; "all" 当前快照也可清 (等用户确认, 默认不用)',
-            default: 'superseded_only'
+            description: '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)',
+            default: 'superseded_only',
+            'x-hidden': true
         },
         auto_purge: {
             type: 'boolean',
@@ -21688,6 +21709,14 @@ export const SourcesPurgeListResponseSchema = {
             type: 'integer',
             title: 'Trash Retention Days',
             description: '回收包保留天数 (``trash.retention_days``); 0 表示不按时间到期'
+        },
+        unrecorded_packages: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unrecorded Packages',
+            description: '回收包目录里清理记录没有登记的 ``purged-*.tar.zst`` (只列出, 不自动删: 可能是唯一的一份数据)'
         }
     },
     type: 'object',
@@ -21705,6 +21734,42 @@ export const SourcesPurgeRequestSchema = {
             title: 'Dry Run',
             description: '为真只预览 (默认), 不改任何数据、不写回收包; 为假才真清',
             default: true
+        },
+        cutoff: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cutoff',
+            description: '真清必填: 预览返回的 ``cutoff``, 后端按它重算'
+        },
+        scope: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SourcesPurgeScope'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '真清必填: 预览返回的 ``scope``'
+        },
+        snapshots: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshots',
+            description: '真清必填: 预览返回的 ``snapshots``; 重算对不上就 409'
         }
     },
     type: 'object',

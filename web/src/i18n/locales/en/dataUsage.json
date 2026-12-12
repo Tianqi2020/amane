@@ -181,7 +181,7 @@
   "sourcesPurge": {
     "open": "Source history cleanup",
     "title": "Source history cleanup",
-    "intro": "Removes old site snapshots in the source store that were superseded by newer ones and are past the retention period (with their page records and detail-page originals no longer referenced). The current snapshot of each subject and site is never removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on. Retention and scope are set under Sources in Settings. The content is packed into a recovery package first and can be restored in one click while the package is retained.",
+    "intro": "Removes old site snapshots in the source store that were superseded by newer ones and are past the retention period (with their page records and detail-page originals no longer referenced). With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on. Retention and scope are set under Sources in Settings. The content is packed into a recovery package first and can be restored in one click while the package is retained.",
     "preview": "Preview",
     "previewTitle": "Preview for {{months}} months retention, scope: {{scope}}",
     "scope": {
@@ -190,6 +190,7 @@
     },
     "blocked": {
       "test_mode": "Test mode is on, so nothing can be removed now (turn it off and settle the ledger first).",
+      "scope_all_unconfirmed": "The scope \"including current snapshots\" has not been confirmed by the user yet, so nothing can be removed now (set it back to the default in Settings).",
       "other": "Cleanup is not possible right now."
     },
     "counts": "{{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} detail-page originals",
@@ -223,6 +224,9 @@
     "restoredTitle": "Restored",
     "restored": "Put back {{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} originals",
     "restoredSkipped": "{{value}} items were skipped because their ids are already taken: {{detail}}",
+    "restoredSuperseded": "{{value}} snapshots already had a current snapshot for the same key and were restored as superseded older versions",
+    "orphanPages": "{{value}} of the originals are not referenced by any record (leftovers) and are packed along",
+    "unrecordedPackages": "{{value}} packages in the recovery folder are not registered in the cleanup log (listed only, never deleted automatically, please check by hand): {{names}}",
     "previewError": "Preview failed",
     "purgeError": "Cleanup failed; nothing was removed",
     "restoreError": "Restore failed; nothing was put back",
