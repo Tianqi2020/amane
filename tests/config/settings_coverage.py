@@ -97,6 +97,20 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.trailer_offload_video_threshold": (
         "tests/media/test_trailer_retention.py::TestSettings::test_video_threshold",
     ),
+    "scraping.resource_recheck_hours": (
+        "tests/media/test_resource_recheck.py::TestRecheckHours::test_throttle_by_hours",
+        "tests/media/test_resource_recheck.py::TestRecheckHours::test_zero_checks_every_time",
+        f"{_PIPELINE}::test_resource_recheck_hours_reaches_store",
+    ),
+    **{
+        f"scraping.placeholder_min_bytes.{kind}": (
+            "tests/media/test_placeholders_pipeline.py::test_min_bytes_setting_decides_adoption",
+        )
+        for kind in ("cover", "poster", "fanart", "actor", "other")
+    },
+    "scraping.placeholder_min_ratio": (
+        "tests/media/test_placeholders_pipeline.py::test_min_ratio_setting_decides_adoption",
+    ),
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
     "scraping.poster_crop_skip_ratio": (
         f"{_BEHAVIOR_NEW}::test_poster_crop_skip_ratio_decides_whether_candidate_is_used",

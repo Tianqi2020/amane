@@ -35,6 +35,7 @@ from ..db.actor_person import (
 from ..db.models import Actor, ActorFieldReviewKind, TaskType
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..enums import ActorGender, SiteName
+from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
 from ..observability import current, invoke_source
 from ..observability.models import SiteOutcomeKind
@@ -233,8 +234,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
 
         if cfg.download_images and merged.image_urls and self._web_client is not None:
+            policy = size_policy_from_config(self._config.scraping)
             for url in merged.image_urls:
-                await self._resource_store.acquire(url, self._web_client)
+                await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
         await self.report_progress(progress_total - 1, progress_total, "images")
 
         # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,
