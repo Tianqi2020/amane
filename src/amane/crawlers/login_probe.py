@@ -10,9 +10,10 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
+from parsel import Selector
 
 from ..net.errors import FailureReason, SourceError
 
@@ -49,6 +50,9 @@ SUSPENDED_MARKERS = (
 SUSPENDED_UNTIL_PATTERN = r"(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{1,2}:\d{2}(?::\d{2})?)\s*\(?\s*UTC\s*(?P<tz>[+-]\d{1,2}(?::?\d{2})?)\s*\)?"
 
 
+DEFAULT_USER_CONTENT_CLASSES = ("comment", "review", "reply", "description", "plot", "intro", "synopsis")
+
+
 @dataclass(frozen=True, slots=True)
 class LoginProbe:
     """登录探测声明. 标记都是页面 HTML 里的子串."""
@@ -60,9 +64,9 @@ class LoginProbe:
     """账号被站点临时停用时页面里的标记 (子串, 不区分大小写); 命中就立即熔断该站, 不论页面里有没有登录表单 (见 ``detect_suspension``)."""
     suspended_until_pattern: str | None = None
     """恢复时间的正则, 命名组 ``date`` (YYYY-MM-DD)、``time`` (HH:MM, 可带秒)、``tz`` (如 ``+08:00`` / ``+8``; 缺省按 UTC). 只在命中标记之后的一小段里找; 没声明或没匹配上按 24 小时算."""
-    normal_page_markers: tuple[str, ...] = ()
-    """正常内容页的标记 (子串, 不区分大小写: 如详情页的复制按钮、搜索页的结果卡片). 页面里有其中任何一个就说明是正常页面, **不判停用**
-    (评论 / 简介里出现停用字样不能把整站熔断); 空 = 不做这个排除."""
+    user_content_classes: tuple[str, ...] = DEFAULT_USER_CONTENT_CLASSES
+    """用户写的内容容器 (class / id 含其中任一子串, 不区分大小写: 评论、短评、简介): 判停用前整块去掉, 里面出现停用字样 (别人的评论 /
+    影片简介) 不算. 停用提示本身出现在页面其它位置 (独立停用页、搜索页顶部的 flash 区等) 照样判停用, 不管页面里有没有正常内容."""
     login_cookie_names: tuple[str, ...] = ()
     """该站表示「已登录」的 cookie 名: 只配了别的 cookie (cf_clearance / over18 / locale ...) 的站不受登录失效熔断管. 空 = 没声明, 排除常见的非登录 cookie 后其余都算."""
 
@@ -100,6 +104,32 @@ def _parse_until(match: re.Match[str]) -> float | None:
     return stamp.astimezone(UTC).timestamp()
 
 
+def _without_user_content(html: str, classes: tuple[str, ...]) -> str:
+    """去掉用户内容容器后的页面文字 (标签之间补空格); 页面解析不了时原样返回."""
+    if not classes:
+        return html
+    try:
+        root: Any = Selector(text=html).root
+    except Exception:  # 解析器对坏页面的各种异常: 原样用整页文字
+        return html
+    if root is None or not hasattr(root, "iter"):
+        return html
+    for element in list(root.iter()):
+        if not isinstance(element.tag, str) or element.tag in ("html", "body") or element is root:
+            continue
+        label = f"{element.get('class') or ''} {element.get('id') or ''}".lower()
+        if label.strip() and any(item in label for item in classes) and element.getparent() is not None:
+            parent, tail = element.getparent(), element.tail
+            previous = element.getprevious()
+            if tail:  # 容器后面紧跟的文字不属于它: 并回前一个节点的尾部 / 父节点的开头
+                if previous is not None:
+                    previous.tail = (previous.tail or "") + tail
+                else:
+                    parent.text = (parent.text or "") + tail
+            parent.remove(element)
+    return " ".join(root.itertext())
+
+
 def detect_suspension(html: str, probe: LoginProbe) -> Suspension | None:
     """页面是不是「账号被临时停用」说明页: 命中 ``probe.suspended_markers`` 之一 (不区分大小写), 并按 ``suspended_until_pattern`` 解析恢复时间.
 
@@ -107,9 +137,8 @@ def detect_suspension(html: str, probe: LoginProbe) -> Suspension | None:
     """
     if not probe.suspended_markers:
         return None
+    html = _without_user_content(html, probe.user_content_classes)
     lowered = html.lower()
-    if any(marker.lower() in lowered for marker in probe.normal_page_markers):
-        return None  # 页面有正常内容: 停用字样只可能出现在评论 / 简介里
     pattern = re.compile(probe.suspended_until_pattern) if probe.suspended_until_pattern else None
     hit: tuple[int, str, float | None] | None = None
     for marker in probe.suspended_markers:

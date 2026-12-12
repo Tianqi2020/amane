@@ -206,23 +206,30 @@ class Crawler(ABC):
         if not known or not self._profile.reuse_known_url or not known.startswith(self.base_url.rstrip("/") + "/"):
             return None
         known = self._known_detail_url(known)
-        try:
-            with capture_detail():  # 已知地址直接取详情页: 页面同样要截 (第一层快照的原文)
+        with capture_detail() as capture:  # 已知地址直接取详情页: 页面同样要截 (第一层快照的原文)
+            try:
                 result = await self._scrape(known, options)
-        except SourceError as exc:
-            if exc.reason is FailureReason.NOT_FOUND:
-                self.logger.info("known detail url gone, falling back to search", number=query.number, url=known)
+            except SourceError as exc:
+                if exc.reason is FailureReason.NOT_FOUND:
+                    self.logger.info("known detail url gone, falling back to search", number=query.number, url=known)
+                    capture.pages.clear()  # 弃用的旧地址不是这部片的原文
+                    return None
+                raise
+            if result is None or select_number_index([result.number], query.number) is None:
+                self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
+                capture.pages.clear()
                 return None
-            raise
-        if result is None or select_number_index([result.number], query.number) is None:
-            self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
-            return None
-        if not (result.title and result.actors and result.studio):
-            # 关键字段明显变少 (旧地址指向的页面改版 / 变成了简化页): 退回搜索再取一次, 不拿残缺结果当这次的取回.
-            self.logger.info(
-                "known detail url result incomplete, falling back to search", number=query.number, url=known
-            )
-            return None
+            lost = [name for name in (options.known_fields if options else ()) if not getattr(result, name, None)]
+            if lost:
+                # 旧快照有、这次取回的页面没有 (旧地址指向的页面改版 / 变成了简化页): 退回搜索再取一次, 不拿残缺结果当这次的取回.
+                self.logger.info(
+                    "known detail url result lost fields, falling back to search",
+                    number=query.number,
+                    url=known,
+                    fields=lost,
+                )
+                capture.pages.clear()
+                return None
         return result
 
     def _known_detail_url(self, url: str) -> str:

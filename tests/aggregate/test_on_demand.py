@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from amane.aggregate import aggregate
+from amane.aggregate import aggregate, frozen_snapshots
 from amane.aggregate.engine import ON_DEMAND_NOT_TRIGGERED
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import MetadataField
@@ -125,7 +125,7 @@ async def test_authority_without_result_triggers_and_report_says_why() -> None:
     assert db.fetch_calls == [NUMBER]
     assert "primary_missing" in _report(result)["triggers"]
     assert DB in result.rescue_sources and DB not in result.skip_reasons
-    assert DB in result.raw and result.raw[DB]["_rescue"] is True
+    assert DB in result.raw and "_rescue" not in result.raw[DB]  # 按需站是主来源, 快照不打兜底标记 (照常当证据)
     # 采纳了评分 (评分人数留在快照里供综合评分用)
     assert next(s.score for s in result.metadata.scores if s.site == DB) == pytest.approx(9.0)
     assert result.raw[DB]["score_count"] == 120
@@ -229,3 +229,95 @@ async def test_access_skips_inside_the_third_stage_are_frozen_with_their_reason(
         )
         assert result.skip_reasons[DB] == detail and DB in result.circuit_skipped_sites
         assert DB in result.frozen_sites and DB not in result.failed_sites
+
+
+OLD_TAGS, NEW_TAGS = ["旧タグ"], ["新タグ", "新タグ2"]
+
+
+def _old_raw() -> dict[str, Any]:
+    return {
+        DB: _db_film(tags=OLD_TAGS, series="旧シリーズ", extrafanart=[]).model_dump()
+    }  # 旧快照没有剧照: 剧照为空会触发按需站
+
+
+async def _run_refresh(crawlers: dict, *, main: MediaMetadata | None = None) -> Any:
+    """非缓存重刮: 库里的旧快照只经 frozen_snapshots 给到引擎 (前两段按需站只用它, 第三段才请求新数据)."""
+    main = main or _film(thumb_urls=["http://bus/t.jpg"])  # 没简介: 触发按需站
+    with frozen_snapshots(_old_raw()):
+        return await aggregate(
+            SearchQuery(NUMBER),
+            {DMM: MockCrawler(main), BUS: MockCrawler(main), **crawlers},
+            _priority([DMM, BUS, DB]),
+            rescue_sites=frozenset({DB}),
+            rescue_fields=FIELDS,
+            on_demand_sites=frozenset({DB}),
+            costar_supplement=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_old_snapshot_takes_part_in_the_field_chain_before_the_site_is_triggered() -> None:
+    """前两段: 按需站的旧快照在字段链上 (标签 / 系列照常来自它), 但没发请求."""
+    db = MockCrawler(_db_film())
+    result = await _run_refresh({DB: db}, main=_complete())
+    assert db.fetch_calls == []
+    assert result.metadata.tags == OLD_TAGS and result.metadata.series == "旧シリーズ"
+    assert result.metadata.field_sources["tags"] == DB and result.metadata.field_sources["series"] == DB
+
+
+@pytest.mark.asyncio
+async def test_triggered_site_replaces_the_old_snapshot_value_source_and_raw_agree() -> None:
+    """H-1: 触发后取回新数据, 来源是这个站的字段整体换成新值, 库里的值、field_sources、raw 三者一致 (不是旧值署新快照的名)."""
+    db = MockCrawler(_db_film(tags=NEW_TAGS, series="新シリーズ"))
+    result = await _run_refresh({DB: db})
+    assert db.fetch_calls == [NUMBER]
+    meta = result.metadata
+    assert meta.tags == NEW_TAGS and meta.series == "新シリーズ"
+    assert meta.field_sources["tags"] == DB and meta.field_sources["series"] == DB
+    assert result.raw[DB]["tags"] == NEW_TAGS and result.raw[DB]["series"] == "新シリーズ"
+    assert "_rescue" not in result.raw[DB]
+    assert _report(result)["status"] == "accepted" and "tags" in _report(result)["fields"]
+    assert DB in result.rescue_accepted
+
+
+@pytest.mark.asyncio
+async def test_discarded_new_result_removes_the_fields_the_old_snapshot_gave() -> None:
+    """H-1: 取回的新结果身份核对没过 (DISCARDED): 排除这个站, 它给过的字段 (旧快照的标签 / 系列) 重新取, 不再署它的名."""
+    other = _db_film(tags=NEW_TAGS, release="2001-01-01", runtime=30, actors=["別人"], title="全然別の作品")
+    result = await _run_refresh({DB: MockCrawler(other)})
+    assert _report(result)["status"] == "discarded"
+    meta = result.metadata
+    assert DB not in meta.field_sources.values()
+    assert meta.tags == [] and meta.series is None
+    assert result.identity_raw[DB]["_identity"]["state"] == "excluded" and DB not in result.raw
+
+
+@pytest.mark.asyncio
+async def test_failed_request_keeps_the_old_snapshot_and_marks_it_stale_fallback() -> None:
+    """H-1: 请求失败: 旧快照继续参与聚合 (值、来源不变), 记成沿用旧快照 (库里保留并打失败标记), 不进 failed."""
+
+    class _Boom:
+        async def fetch(self, query: Any, options: Any = None) -> Any:
+            raise SourceError(FailureReason.TIMEOUT, detail="boom")
+
+    result = await _run_refresh({DB: _Boom()})
+    meta = result.metadata
+    assert meta.tags == OLD_TAGS and meta.series == "旧シリーズ" and meta.field_sources["tags"] == DB
+    assert DB in result.stale_fallback_sites and DB not in result.failed_sites
+    assert result.raw[DB]["tags"] == OLD_TAGS
+
+
+@pytest.mark.asyncio
+async def test_budget_exhausted_with_old_snapshot_is_skipped_not_requested() -> None:
+    """M-1: 第三段遇到预算用尽且有旧快照: 记 SKIPPED 与原因, 不当请求过 (不进 rescue_sources、没有触发原因、不叠 _rescue), 旧快照照旧参与."""
+
+    class _Budget:
+        async def fetch(self, query: Any, options: Any = None) -> Any:
+            raise SourceError(FailureReason.RATE_LIMITED, detail=BUDGET_EXHAUSTED_DETAIL)
+
+    result = await _run_refresh({DB: _Budget()})
+    report = _report(result)
+    assert report["status"] == "skipped" and report["reason"] == BUDGET_EXHAUSTED_DETAIL and report["triggers"] == []
+    assert DB not in result.rescue_sources and DB in result.frozen_sites and DB in result.circuit_skipped_sites
+    assert result.metadata.tags == OLD_TAGS and result.metadata.field_sources["tags"] == DB
+    assert "_rescue" not in result.raw[DB] and "_identity" not in result.raw[DB]
