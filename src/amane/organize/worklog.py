@@ -195,7 +195,11 @@ def _record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
 
 
 async def record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
-    """测试模式撤回后同步库根的整理工作文件 (Q95); 写失败只记警告, 不让撤回失败."""
+    """测试模式撤回后同步库根的整理工作文件 (Q95); 写失败只记警告, 不让撤回失败.
+
+    有意直接写文件、不经 fsops: 这几行是「还原」本身的历史, 不进测试模式的账, 再点一次撤回也不会把它们撤掉.
+    这是「媒体库写盘一律走 fsops」的特意例外 (只追加库根的工作文件与进度文件, 不碰影片与附属文件).
+    """
     if not moves:
         return False
     try:
