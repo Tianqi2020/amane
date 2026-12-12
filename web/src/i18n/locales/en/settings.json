@@ -184,6 +184,10 @@
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"
       },
+      "cover_ratio_tolerance": {
+        "label": "Cover ratio tolerance",
+        "description": "When a source ranked ahead of DMM supplies a cover or poster, fall back to the next source if its aspect ratio differs from the DMM image of the same kind by more than this fraction (0.03 = 3%). Without a DMM image it is compared with the standard ratio. Images whose size cannot be read are not used"
+      },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
         "description": "Skip cropping when the existing poster's height exceeds this fraction of the cover height"

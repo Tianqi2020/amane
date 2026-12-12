@@ -1050,6 +1050,51 @@ class WebClient:
         finally:
             await self._close(resp)
 
+    async def peek_bytes(
+        self,
+        url: str,
+        limit: int,
+        *,
+        use_proxy: bool = True,
+        egress: EgressPolicy | None = None,
+    ) -> bytes | None:
+        """只取正文开头至多 ``limit`` 字节 (读图片尺寸用): ``Range: bytes=0-{limit-1}`` 的流式 GET, 读够就切断, 不下载整份.
+
+        与 ``download`` 走同一个 ``request`` 入口 (出站检查、代理、按 host 的限速与并发闸门、证书校验都一样), 不重试.
+        上游忽略 ``Range`` 回 200 时照样只读 ``limit`` 字节后切断. 带 ``Content-Encoding`` 的应答不可靠 (长度与位置对不上), 当取不到.
+        网络失败或状态码不是 200 / 206 返回 ``None``.
+        """
+        try:
+            with skip_body_recording():
+                resp = await self.request(
+                    "GET",
+                    url,
+                    headers={"Range": f"bytes=0-{limit - 1}", "Accept-Encoding": "identity"},
+                    use_proxy=use_proxy,
+                    egress=egress,
+                    stream=True,
+                    max_attempts=1,
+                    for_download=True,
+                )
+        except RequestError as e:
+            logger.info("peek failed", url=url, status=e.failure.status if e.failure else None, error=e.message)
+            return None
+        try:
+            if resp.status_code not in (200, 206) or resp.headers.get("Content-Encoding", "identity") != "identity":
+                return None
+            buf = bytearray()
+            try:
+                async for chunk in resp.aiter_content():
+                    buf += chunk
+                    if len(buf) >= limit:
+                        break
+            except CurlError as e:
+                logger.info("peek stream failed", url=url, error=f"{type(e).__name__}: {e}")
+                return None
+            return bytes(buf[:limit])
+        finally:
+            await self._close(resp)
+
     async def download(
         self,
         url: str,

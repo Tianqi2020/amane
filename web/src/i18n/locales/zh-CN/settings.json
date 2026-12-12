@@ -184,6 +184,10 @@
         "label": "校验封面",
         "description": "挑选封面时检查是否为 DVD 封套扫描图, 不是则换其它来源; 都不是时不自动裁切海报"
       },
+      "cover_ratio_tolerance": {
+        "label": "来源封面比例容差",
+        "description": "封面或海报的来源排在 DMM 前面时, 宽高比与 DMM 同种图相差超过此比例 (如 0.03 即 3%) 就改用后面的来源; DMM 没有同种图时与标准比例比。读不到尺寸时不采用"
+      },
       "poster_crop_skip_ratio": {
         "label": "海报裁切跳过阈值比例",
         "description": "已有海报与封面高度之比超过此值则不裁切"
