@@ -79,6 +79,8 @@ class DuplicateResolveResponse(BaseModel):
     (后者的整理由刮削成功后的自动整理接上)."""
     scrape_task_ids: list[int] = []
     """``different_films`` 为两个文件入队的刮削任务; 其余动作为空."""
+    organize_manual: bool = False
+    """该放行后接着整理, 但所在库没开自动整理: 没有排整理, 要整理请用户自己发起 (Q130, 整理只由用户发起)."""
 
 
 class DuplicateMismatchResponse(BaseModel):

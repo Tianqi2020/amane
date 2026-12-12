@@ -45,6 +45,9 @@ class AggregatedMetadata:
     不事后按值反推. 没有逐项记录的列表字段 (标签、导演) 整份来自 ``field_sources`` 里的那个站."""
     item_origins: dict[str, str] = field(default_factory=dict)
     """物化后的本地地址 -> 它的原始网址 (裁切出的海报指回被裁的封面); 第二层记原网址."""
+    poster_fallback: dict[str, str] = field(default_factory=dict)
+    """降级站 (同作品、不同商品) 的海报地址 -> 来源站键: 别的站有封面所以 ``poster_urls`` 留空等物化裁切时, 把降级站的海报留作
+    物化的最后候选 (裁切没成功或关了 ``crop_poster`` 才用, 见 ``materialize_images``). 不在 ``item_sources`` 里, 真用上了才由刮削记入."""
 
 
 @dataclass

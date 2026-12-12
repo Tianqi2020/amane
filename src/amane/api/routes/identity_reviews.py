@@ -4,6 +4,7 @@ from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import ValidationError
 
 from ...db.models import (
     IdentityResolution,
@@ -22,6 +23,7 @@ from ..deps import RepoDep
 from ..models.identity_reviews import (
     IdentityAction,
     IdentityDifference,
+    IdentityDurationGap,
     IdentityResolveRequest,
     IdentityResolveResponse,
     IdentityReviewItem,
@@ -51,8 +53,22 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         file_duration=review.file_duration,
         difference_reasons=list(review.difference_reasons),
         differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
+        duration_gap=_duration_gap(review),
         updated_at=review.updated_at,
     )
+
+
+def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:
+    if review.kind is not IdentityReviewKind.DURATION:
+        return None
+    for item in review.differences:
+        if item.get("context") == "duration_gap":
+            try:
+                return IdentityDurationGap.model_validate(item)
+            except ValidationError:
+                logger.warning("bad duration_gap detail ignored", review_id=review.id)
+                return None
+    return None
 
 
 def _row_item(row: IdentityReviewRow) -> IdentityReviewItem:

@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -144,6 +145,17 @@ from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, build_untouched_context, plan_lock_release
 
 logger = structlog.get_logger()
+
+_KANA_RESIDUE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc]{4,}")
+"""译文里残留的连续假名 (4 个起; 中点「・」不算, 名字按它拆开后多半不到 4 个): 去掉片内人名后还有, 说明有一段没译 (Q129)."""
+
+
+def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
+    """译文去掉这部片的人名 (必需与别名) 后残留的连续假名段."""
+    for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
+        text = compiled_term(name).sub("", text)
+    return _KANA_RESIDUE.findall(text)
+
 
 UNAVAILABLE_STREAK_LOG_EVERY = 50
 """翻译服务连续不可用时的汇总告警间隔 (部数): 第 3 部记一条, 其后每 50 部再记一条, 不逐部刷屏."""
@@ -705,6 +717,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     self._resource_store.data_dir,
                     content_type=content_type,
                     extrafanart_urls=result.metadata.extrafanart_urls,
+                    fallback_poster_urls=list(result.metadata.poster_fallback),
                 )
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
@@ -713,6 +726,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 images_materialized = True
             except Exception:
                 current().warning("image materialization failed, keeping raw urls", number=payload.number)
+
+        if not images_materialized and not poster_out:
+            poster_out = list(result.metadata.poster_fallback)  # 没物化成: 海报留空的话, 降级站的海报是最后的候选
+        self._note_fallback_posters(result.metadata, poster_out)
 
         await self.report_progress(len(SCALAR_FIELDS) + 1, progress_total, "materialize")
 
@@ -1626,6 +1643,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return summary, outcome
 
     @staticmethod
+    def _note_fallback_posters(metadata: AggregatedMetadata, poster_urls: Sequence[str]) -> None:
+        """海报真用上了降级站的地址 (裁切没成功 / 关了裁切 / 没物化成): 第二层照常要来源站, 在这里补记进 ``item_sources``."""
+        for url in poster_urls:
+            source = metadata.poster_fallback.get(url)
+            if source is not None:
+                metadata.item_sources.setdefault("poster_urls", {})[url] = source
+
+    @staticmethod
     def _note_materialized_origins(metadata: AggregatedMetadata, origins: Mapping[str, str]) -> None:
         """物化出的本地地址 (裁切海报) 记下原始网址与它出自的站: 本地地址跟快照里的网址永远对不上, 第二层靠这张对应表认来源."""
         for local, original in origins.items():
@@ -2054,7 +2079,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw = await self._translate_field(
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
             )
+            if raw is not None and _kana_residue(raw, terms):
+                # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 仍有就用重译的并记 warning.
+                current().info("plot translation left Japanese, retrying", number=metadata.number)
+                retry = await self._translate_field(
+                    translator, plot, field_language, MetadataField.PLOT, False, glossary=glossary
+                )
+                raw = retry or raw
+                if left := _kana_residue(raw, terms):
+                    current().warning("plot translation still has Japanese", number=metadata.number, residue=left[:3])
             return raw, False
+        fallback: str | None = None
         for attempt in (1, 2):
             raw = await self._translate_field(
                 translator,
@@ -2068,6 +2103,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return None, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
+                if left := _kana_residue(restored, terms):
+                    if attempt == 1:
+                        # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的.
+                        current().info("plot translation left Japanese, retrying", number=metadata.number)
+                        fallback = restored
+                        continue
+                    current().warning("plot translation still has Japanese", number=metadata.number, residue=left[:3])
                 if unromanized := unromanized_glossary(restored, glossary):
                     current().warning(
                         "plot translation may have transliterated studio / series names",
@@ -2076,6 +2118,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     )
                 return restored, False
             current().info("plot translation altered names", number=metadata.number, attempt=attempt)
+        if fallback is not None:
+            return fallback, False
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
         return None, True
 

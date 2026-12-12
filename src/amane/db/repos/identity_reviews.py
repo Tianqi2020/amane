@@ -7,13 +7,17 @@ from typing import Any, Protocol
 from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
 
+from ...aggregate.stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, current_sources
+from ...enums import SiteName
 from ...parsing import (
     CopyFile,
     CopyGroup,
+    DurationGap,
     DurationMismatch,
     copy_group_key,
     copy_groups,
     duration_judgeable,
+    explain_duration_gap,
     judge_duration_group,
 )
 from ..models import (
@@ -29,6 +33,11 @@ from ..models import (
 from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+
+def _identity_state(snapshot: Any) -> str | None:
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, dict) else None
+    return str(mark["state"]) if isinstance(mark, dict) and mark.get("state") else None
 
 
 def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -329,7 +338,10 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             col(IdentityReview.kind) == IdentityReviewKind.DURATION,
         )
         async with self._session() as session:
-            return {r.media_file_id: (r.metadata_id, r.differences) for r in (await session.exec(stmt)).all()}
+            return {
+                r.media_file_id: (r.metadata_id, [d for d in r.differences if not d.get("context")])
+                for r in (await session.exec(stmt)).all()
+            }
 
     async def _duration_group_of(self, session: Any, media_file_id: int) -> CopyGroup:
         """这个文件所在的「一份副本」; 文件不存在或没绑定影片时为空."""
@@ -434,6 +446,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
             runtime = metadata.runtime if metadata is not None else None
+            site_runtimes = self._site_runtimes(metadata.raw) if metadata is not None else []
             stmt = select(MediaFile).where(col(MediaFile.metadata_id) == metadata_id)
             files = [
                 CopyFile(m.id, m.library_id, m.path, m.duration)
@@ -489,6 +502,9 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                         withdraw(review)
                         result.cleared_files.extend(f.id for f in group)
                     continue
+                gap = explain_duration_gap(
+                    site_runtimes, mismatch.total_seconds, percent=tolerance_percent, minutes=tolerance_minutes
+                )
                 if review is None:
                     review = IdentityReview(
                         media_file_id=primary,
@@ -498,14 +514,18 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                         status=IdentityReviewStatus.PENDING,
                     )
                     result.created += 1
-                elif review.status is IdentityReviewStatus.PENDING:
-                    if self._duration_review_same(review, metadata_id, mismatch):
-                        continue
-                    result.refreshed += 1
-                elif review.resolution is IdentityResolution.CONFIRMED and self._duration_review_same(
-                    review, metadata_id, mismatch
+                elif self._duration_review_same(review, metadata_id, mismatch) and (
+                    review.status is IdentityReviewStatus.PENDING or review.resolution is IdentityResolution.CONFIRMED
                 ):
-                    continue  # 同一部影片、同样的标称与实际: 确认过的不再回到待审
+                    # 同一部影片、同样的标称与实际: 待确认的不刷新、确认过的不回到待审; 只有差距说明变了时就地更新说明
+                    # (状态、请求分组、更新时间都不动: 说明只用于展示).
+                    context = self._duration_gap_context(gap)
+                    if [d for d in review.differences if d.get("context")] != context:
+                        review.differences = [*self._duration_differences(mismatch), *context]
+                        session.add(review)
+                    continue
+                elif review.status is IdentityReviewStatus.PENDING:
+                    result.refreshed += 1
                 else:
                     result.created += 1  # 撤掉过的重新转待审; 确认过但影片或数字变了的也回到待审
                 review.metadata_id = metadata_id
@@ -514,7 +534,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 review.reason = mismatch.reason
                 review.file_duration = mismatch.total_seconds
                 review.difference_reasons = ["duration_mismatch"]
-                review.differences = self._duration_differences(mismatch)
+                review.differences = [*self._duration_differences(mismatch), *self._duration_gap_context(gap)]
                 review.status = IdentityReviewStatus.PENDING
                 review.resolution = None
                 review.updated_at = now
@@ -527,10 +547,40 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
     def _duration_differences(mismatch: DurationMismatch) -> list[dict[str, Any]]:
         return [{"field": "runtime", "nfo": mismatch.runtime_minutes, "online": mismatch.actual_minutes}]
 
+    @staticmethod
+    def _site_runtimes(raw: dict[str, dict[str, Any]]) -> list[int | None]:
+        """各站快照里的标称片长. 只取真正的站: 去掉旧 NFO (用户文件这边的证据, 不是站)、过时的快照与身份核对打了标记的站
+        (``current_sources``), 再去掉降级 (同作品、不同商品, 片长本来就差很远) 与存疑 (片长不可靠) 的站; 放行的站照常算."""
+        runtimes: list[int | None] = []
+        for key, snap in current_sources(raw).items():
+            if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or _identity_state(snap) in (
+                IDENTITY_DEMOTED,
+                IDENTITY_DISPUTED,
+            ):
+                continue
+            value = snap.get("runtime") if isinstance(snap, dict) else None
+            runtimes.append(value if isinstance(value, int) and not isinstance(value, bool) else None)
+        return runtimes
+
+    @staticmethod
+    def _duration_gap_context(gap: DurationGap | None) -> list[dict[str, Any]]:
+        """差距细分说明, 存进 ``differences`` 的「上下文」项 (``context`` 为真: 不进接口的差异列表, 也不参与旧 NFO 差别的比较键;
+        接口从这里取 ``duration_gap``). 只用于展示, 不改变判定."""
+        if gap is None:
+            return []
+        return [{"context": "duration_gap", "kind": gap.kind.value, "minutes": gap.minutes}]
+
     @classmethod
-    def _duration_review_same(cls, review: IdentityReview, metadata_id: int, mismatch: DurationMismatch) -> bool:
+    def _duration_review_same(
+        cls,
+        review: IdentityReview,
+        metadata_id: int,
+        mismatch: DurationMismatch,
+    ) -> bool:
+        """同一部影片、同样的标称与实际 (不看差距细分说明: 它只用于展示, 变了不算判定变了)."""
+        plain = [d for d in review.differences if not d.get("context")]
         return (
             review.metadata_id == metadata_id
             and review.reason == mismatch.reason
-            and review.differences == cls._duration_differences(mismatch)
+            and plain == cls._duration_differences(mismatch)
         )

@@ -38,7 +38,8 @@ __all__ = [
 ]
 
 
-_NAME_PARTS = re.compile(r"[、・･·]")
+_NAME_PARTS = re.compile(r"[、・･·／/]")
+"""复合类别名的分隔符: 顿号、中点 (全半角), 以及斜线 (全半角, Q107)."""
 
 
 class GenreKind(StrEnum):
@@ -266,7 +267,7 @@ class GenreCanonicalizer:
         return code in self._learned
 
     def _add_name_parts(self) -> None:
-        """复合类别名 (``寝取り、寝取られ`` 等) 按「、」「・」拆出的各部分也能命中该类别.
+        """复合类别名 (``寝取り、寝取られ`` 等) 按「、」「・」「／」(``_NAME_PARTS``) 拆出的各部分也能命中该类别.
 
         只拆日文名与两种中文显示名 (不拆 JavLibrary 机翻名). 命中只当建议: 判成待审并带上建议类别, 不自动映射.
         拆出的部分与某类别的完整名同键, 或被不同类别拆出同一个部分 (有歧义) 时都不加, 记进 ``ambiguous_parts``;

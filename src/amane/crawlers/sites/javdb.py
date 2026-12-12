@@ -66,7 +66,13 @@ JAVDB_LOGIN_PROBE = LoginProbe(
 class JavDBCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.JAVDB, base_url="https://javdb.com", login_probe=JAVDB_LOGIN_PROBE)
+        # 图片在 c0.jdbstatic.com 等独立图床上, 它和站点一样拒日本出口: 跟站点代理走 (Q46).
+        return CrawlerProfile(
+            name=SiteName.JAVDB,
+            base_url="https://javdb.com",
+            login_probe=JAVDB_LOGIN_PROBE,
+            asset_domains=frozenset({"jdbstatic.com"}),
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """结果番号取自条目声明的 ``div.video-title/strong``, 与入参同一部才命中.

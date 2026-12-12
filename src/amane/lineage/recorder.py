@@ -34,6 +34,8 @@ NFO = "local_nfo"
 #: 这些状态的站不能给库值供值 (快照留着当证据): 自检据此查「排除的站的东西进了库值」.
 #: 存疑 (``disputed``) 不算禁用: 存疑站照常供值, 只记录并给一键换源 (用户定的口径); 追溯里「存疑」是单独的条件.
 BARRED_STATES = frozenset({"excluded", "held"})
+_DEMOTED_FALLBACK_FIELDS = frozenset({"poster_urls", "thumb_urls", "trailer_urls"})
+"""降级站在这些商品字段上只在别的站都没值时才轮到, 记 ``demoted_fallback``."""
 
 
 def site_state(snapshot: Any) -> str:
@@ -115,6 +117,9 @@ def build_values(
                     row_source = declared
                     if states[declared] in BARRED_STATES:
                         steps.append(f"barred:{states[declared]}")
+                    elif states[declared] == "demoted" and name in _DEMOTED_FALLBACK_FIELDS:
+                        # 演员等作品字段照取值顺序取, 降级站排在前面也不算兜底; 只有商品字段才是最后的兜底.
+                        steps.append("demoted_fallback")  # 降级站 (另一个商品) 只作最后的兜底来源
                 else:
                     supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
                     leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]

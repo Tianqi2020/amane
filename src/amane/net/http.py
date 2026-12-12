@@ -27,7 +27,7 @@ from .errors import FailureKind, FailureReason, RequestError, RequestFailure, cl
 from .recording import get_bound_http_recorder, skip_body_recording
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from curl_cffi.requests.session import HttpMethod
@@ -329,21 +329,41 @@ def _make_limiter(rate: float) -> AsyncLimiter:
 def site_proxy_overrides(
     site_configs: Mapping[str, SiteConfig],
     site_urls: Mapping[str, list[str]],
+    asset_domains: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, str | None]:
     """按 host 汇总站点级代理: 值 ``None`` 表示该 host 直连 (站点关闭了代理).
 
     host 取自来源 profile 的 URL 与配置的 ``base_url``, 与 ``RateLimiters.from_config`` 是同一份集合;
     未出现在结果里的 host 使用全局 ``network.proxy``. 多个站点共享 host 时按遍历顺序最后一次写入生效.
+    ``asset_domains`` 是各站的图床域 (``CrawlerProfile.asset_domains``), 以 ``.域名`` 为键写入, 匹配该域与全部子域.
     """
     overrides: dict[str, str | None] = {}
+    domains = asset_domains or {}
     for site, cfg in site_configs.items():
         if cfg.use_proxy and cfg.proxy is None:
             continue
+        value = cfg.proxy if cfg.use_proxy else None
         for url in (*site_urls.get(str(site), []), cfg.base_url):
             host = httpx.URL(url).host if url else None
             if host:
-                overrides[host] = cfg.proxy if cfg.use_proxy else None
+                overrides[host] = value
+        for domain in domains.get(str(site), ()):
+            overrides[_DOMAIN_KEY_PREFIX + domain.strip(".").lower()] = value
     return overrides
+
+
+_DOMAIN_KEY_PREFIX = "."
+"""``site_proxy_overrides`` 结果里以它开头的键是整域匹配 (含子域), 其余是精确 host."""
+
+
+def _domain_override(overrides: Mapping[str, str | None], host: str) -> tuple[bool, str | None]:
+    """按 ``.域名`` 键找 host 所属图床域的站点代理: 由近到远逐级去掉最左一段, 命中第一个即返回."""
+    labels = host.lower().split(".")
+    for i in range(len(labels) - 1):
+        key = _DOMAIN_KEY_PREFIX + ".".join(labels[i:])
+        if key in overrides:
+            return True, overrides[key]
+    return False, None
 
 
 def _failure_body(resp: Response | None) -> bytes | None:
@@ -423,6 +443,10 @@ class WebClient:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
         if host in self._proxy_overrides:
             return self._proxy_overrides[host]
+        if host:
+            found, proxy = _domain_override(self._proxy_overrides, host)
+            if found:
+                return proxy
         return self._proxy
 
     async def request(
