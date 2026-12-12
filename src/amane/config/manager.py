@@ -294,6 +294,10 @@ class R18Config(SettingsModel):
         )
 
 
+DB_FILENAME = "amane.db"
+"""主库文件名 (``ColdSettings.db_path`` 与按数据目录找主库的代码共用)."""
+
+
 class ColdSettings(BaseSettings):
     """仅从环境变量加载; 运行时不可更改, 须重启才生效."""
 
@@ -396,7 +400,7 @@ class ColdSettings(BaseSettings):
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "amane.db"
+        return self.data_dir / DB_FILENAME
 
 
 _PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
@@ -702,6 +706,16 @@ class PlaceholderMinBytes(SettingsModel):
     other: int = Field(default=0, ge=0, description="其他 (小样图等, 默认不按大小判)")
 
 
+DEFAULT_TITLE_NOISE_PATTERNS: tuple[str, ...] = (
+    r"[【\[]\s*圧倒的4K映像でヌク[!！]?\s*[】\]]",
+    r"[（(]\s*BOD\s*[）)]",
+    r"[【\[]\s*MGSだけのおまけ映像付き(?:\s*[+＋]\s*\d+分)?\s*[】\]]",
+    r"[【\[（(]\s*[A-Za-z0-9\s・]{0,12}(?:独占配信|先行配信|配信限定|限定配信|期間限定配信|期間限定|特典映像付き|特典付き|おまけ映像付き|特典DVD付き)[A-Za-z0-9\s+＋]{0,6}[】\]）)]",
+    r"[【\[]\s*(?:FANZA限定|激熱価格|コスパ最[強强])\s*[】\]]",
+)
+"""标题清洗词表的默认值: 来源站拼进标题的促销 / 配信 / 特典括号标记 (整段括号, 不碰正文)."""
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -748,6 +762,16 @@ class ScrapingConfig(SettingsModel):
 
     poster_ratio: float = Field(default=0.7, ge=0.3, le=1.0)
     """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报)."""
+
+    # (fork) 来源取舍的两个容差
+    cover_ratio_tolerance: float = Field(default=0.03, ge=0.0, le=0.3)
+    """封面的来源排在 DMM 前面时, 它的宽高比与 DMM 封面宽高比允许的相对差 (``|a/b - 1|``), 超出就退回下一个来源.
+    DMM 没有可比的封面时与夹页标准范围比 (``media/cover_check.py``). 读不出尺寸的图不采用. 判定与留痕见 ``media/cover_ratio.py``;
+    只对 ``verify_cover`` 开着且允许裁切海报的类型生效."""
+
+    poster_ratio_tolerance: float = Field(default=0.05, ge=0.0, le=0.3)
+    """来源海报 (不是裁切出来的) 的宽高比相对 DMM 海报的允许差, 用法同 ``cover_ratio_tolerance``; 比封面宽一点, 因为海报尺寸小、取整误差大.
+    DMM 的海报是小图 (高度低于 ``cover_ratio.MIN_REFERENCE_HEIGHT``) 时不作参照, 改与 ``poster_ratio`` 比."""
 
     poster_crop_skip_ratio: float = Field(default=0.9, ge=0.5, le=1.0)
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
@@ -841,6 +865,21 @@ class ScrapingConfig(SettingsModel):
         ),
     )
     """该字段取值时跳过这些站点. 编译时从该字段链上剔除; 不在路由中的站无效."""
+
+    title_noise_patterns: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_TITLE_NOISE_PATTERNS),
+        description="标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动",
+    )
+
+    @field_validator("title_noise_patterns")
+    @classmethod
+    def _valid_title_noise_patterns(cls, v: list[str]) -> list[str]:
+        for pattern in v:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"标题清洗词表里的正则不合法: {pattern!r} ({exc})") from exc
+        return [p for p in v if p.strip()]
 
     field_language: dict[MetadataField, Language] = Field(
         default_factory=lambda: {f: Language.ZH_CN for f in MetadataField if f in LANG_METADATA_FIELD_SET},
@@ -1974,6 +2013,76 @@ class UnmaskConfig(SettingsModel):
     )
 
 
+type FacetNameSourceName = Literal["manual", "en", "ja"]
+"""片商 / 厂牌显示名的取值来源, 取值同 ``db/facet_names.NameSource``: manual 是人手建的 alias 的目标, en / ja 是 r18dev 牌子的英文 / 日文名."""
+
+
+def _default_studio_order() -> list[FacetNameSourceName]:
+    return ["manual", "en", "ja"]
+
+
+def _default_publisher_order() -> list[FacetNameSourceName]:
+    return ["manual", "ja"]
+
+
+def _unique_order(value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
+    if not value:
+        raise ValueError("至少要有一个取值来源")
+    if len(set(value)) != len(value):
+        raise ValueError("取值来源不能重复")
+    return value
+
+
+class FacetNamesExclude(SettingsModel):
+    """按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回)."""
+
+    studio: list[str] = Field(
+        default_factory=list, description="片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+    )
+    publisher: list[str] = Field(
+        default_factory=list, description="厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+    )
+
+    @field_validator("studio", "publisher")
+    @classmethod
+    def _clean(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(name.strip() for name in value if name.strip()))
+
+
+class FacetNamesConfig(SettingsModel):
+    """片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.
+
+    口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;
+    认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.
+    """
+
+    enabled: bool = Field(
+        default=True,
+        description="允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效",
+    )
+    studio_order: list[FacetNameSourceName] = Field(
+        default_factory=_default_studio_order,
+        description="片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的",
+    )
+    publisher_order: list[FacetNameSourceName] = Field(
+        default_factory=_default_publisher_order,
+        description="厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用",
+    )
+    sync_after_r18_import: bool = Field(
+        default=True, description="r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)"
+    )
+
+    exclude: FacetNamesExclude = Field(
+        default_factory=FacetNamesExclude,
+        description="保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)",
+    )
+
+    @field_validator("studio_order", "publisher_order")
+    @classmethod
+    def _check_order(cls, value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
+        return _unique_order(value)
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -2238,6 +2347,7 @@ class HotSettings(SettingsModel):
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
     facet_dedup: FacetDedupConfig = FacetDedupConfig()
+    facet_names: FacetNamesConfig = Field(default_factory=FacetNamesConfig)
     video_info: VideoInfoConfig = VideoInfoConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()

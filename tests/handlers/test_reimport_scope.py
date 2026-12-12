@@ -10,10 +10,11 @@ from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReview
 from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField
 from amane.handlers import ScrapePayload
+from amane.lineage.guard import lineage_write
 from amane.llm.adjudicator import Choice
 from amane.parsing import ContentType
 from tests.handlers.test_legacy_nfo_import import NFO, DatesCrawler, FakeAdjudicator, OnlineCrawler, _handler, _media
-from tests.handlers.test_reimport_reset import _first_import, _payload, _row
+from tests.handlers.test_reimport_reset import _first_import, _payload, _row, legacy_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,6 +49,7 @@ async def test_out_of_scope_locked_row_is_untouched_and_still_unadjudicated(
     media_id = await _first_import(repo, resource_store, tmp_path)
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
+    await repo.set_metadata_locks(meta.id, {F.TITLE})  # 用户在界面上点了锁
     before, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert before[0].review.reason == "" and before[0].review.confidence is None
     handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
@@ -67,7 +69,7 @@ async def test_out_of_scope_locked_row_is_untouched_and_still_unadjudicated(
 async def test_out_of_scope_unlocked_field_behaves_like_plain_rescrape(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """H4: 范围外没锁的字段照普通重刮: 按这一轮判定写值、换审核行, 新冲突照常加导入锁."""
+    """H4: 范围外没锁的字段照普通重刮: 按这一轮判定写值、换审核行 (导入不加锁)."""
     media_id = await _first_import(repo, resource_store, tmp_path)
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
@@ -78,7 +80,7 @@ async def test_out_of_scope_unlocked_field_behaves_like_plain_rescrape(
     await handler.handle(payload)
 
     again = await repo.get_metadata(meta.id)
-    assert again is not None and again.title == "日本語タイトル" and "title" in again.locked_fields
+    assert again is not None and again.title == "日本語タイトル" and "title" not in again.locked_fields
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert [(str(r.review.field), r.review.status) for r in rows] == [("title", NfoReviewStatus.LLM)]
 
@@ -122,7 +124,7 @@ async def test_no_organize_blocks_completed_copy_release(
 
 
 async def _locked_release_case(repo: Repository, resource_store: ResourceStore, tmp_path: Path, **row: object) -> int:
-    """片已经导入过; release 被锁在配信日 (规则取实体日时本该解开)."""
+    """片已经导入过; release 被锁在配信日 (规则取实体日时本该解开). 默认是旧版本导入留下的锁 (无用户记录); ``user=True`` 是手改写入随之加的锁."""
     media_id = await _media(repo, tmp_path)
     nfo = tmp_path / "ABC-123" / "ABC-123.nfo"
     nfo.write_text(
@@ -133,7 +135,15 @@ async def _locked_release_case(repo: Repository, resource_store: ResourceStore, 
     await handler.handle(_payload(media_id, reset=False))
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
-    await repo.update_metadata(meta.id, release="2025-06-17", mode=WriteMode.MANUAL)
+    if row.get("user"):
+        await repo.update_metadata(meta.id, release="2025-06-17", mode=WriteMode.MANUAL)
+    else:
+        async with lineage_write("manual"), repo._session() as session:
+            db_row = await session.get(Metadata, meta.id)
+            assert db_row is not None
+            db_row.release = "2025-06-17"
+            await session.commit()
+        await legacy_lock(repo, meta.id, "release")
     async with repo._session() as session:
         db_row = await session.get(Metadata, meta.id)
         assert db_row is not None
@@ -168,7 +178,11 @@ async def test_scope_blocks_stale_release_unlock(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", [{"source": "manual"}, {"manual_row": True}], ids=["manual_source", "manual_row"])
+@pytest.mark.parametrize(
+    "case",
+    [{"source": "manual"}, {"manual_row": True}, {"user": True}],
+    ids=["manual_source", "manual_row", "user_record"],
+)
 async def test_stale_release_unlock_respects_manual(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, case: dict
 ) -> None:
@@ -194,10 +208,10 @@ async def test_clear_skips_held_fields_and_replace_preserves_rows(repo: Reposito
             _row(F.PLOT, NfoReviewStatus.PENDING, None, nfo_value="c", online_value="d"),
         ],
     )
-    cleared = await repo.clear_stale_field_reviews([meta.id], may_unlock=lambda *_: True, skip_fields=[F.TITLE])
+    cleared = await repo.clear_stale_field_reviews([meta.id], skip_fields=[F.TITLE])
     assert cleared == 1
     got = await repo.get_metadata(meta.id)
-    assert got is not None and got.locked_fields == ["title"]
+    assert got is not None and got.locked_fields == ["title", "plot"]  # 清行不动锁
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert [str(r.review.field) for r in rows] == ["title"]
 

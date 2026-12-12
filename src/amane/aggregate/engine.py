@@ -24,7 +24,7 @@ from typing import Any, Protocol, runtime_checkable
 import structlog
 from structlog.contextvars import bind_contextvars
 
-from ..config.manager import LANG_METADATA_FIELD_SET
+from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
@@ -40,9 +40,9 @@ from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
-from ..utils.language import is_garbled, looks_chinese_not_japanese
+from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name
-from ..utils.text import normalize_long_text, strip_promo_boilerplate
+from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -423,6 +423,7 @@ async def aggregate(
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
         main_sites=list(state.main_sites),
+        field_notes={k: list(v) for k, v in state.field_notes.items()},
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
@@ -530,6 +531,8 @@ class ExecutionState:
     """合并时补入的人 → 给出他的来源."""
     actor_merge_warnings: list[str] = _f(default_factory=list)
     """演员合并遇到分不清的情形时记下的提示."""
+    field_notes: dict[str, list[str]] = _f(default_factory=dict)
+    """字段 → 取值原因 (进 ``AggregateResult.field_notes``): 目前只有日文口径字段只有罗马字候选时记 ``romanized_only:<来源>``."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
     excluded: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
@@ -686,6 +689,7 @@ async def execute_graph(
         if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
+            state.field_notes.clear()
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
         await _load_actor_identity(load_actor_identity, graph, state)
@@ -1330,6 +1334,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             continue
         # 严格判据拒掉的候选里排第一的; 链走完仍无合格候选时用它兜底, 不让字段落空.
         fallback: tuple[str, MediaMetadata] | None = None
+        romanized: tuple[str, ResolvedField] | None = None
         interrupted = False
         chain = graph.field_chains[field]
         if field == MetadataField.RUNTIME:
@@ -1359,10 +1364,29 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue
+            if field in JP_PREFERRED_FIELDS and graph.field_language.get(field) == Language.JP and _romanized(resolved):
+                # 日文口径的字段: 罗马字候选排到所有含日文的候选之后, 链上没有别的写法时才用它.
+                if romanized is None:
+                    romanized = (cache_key, resolved)
+                continue
             _fill_resolved(state.result, field, resolved, cache_key)
             break
+        if field not in state.result.field_sources and romanized is not None and not interrupted:
+            _fill_resolved(state.result, field, romanized[1], romanized[0])
+            state.field_notes.setdefault(str(field), []).append(f"romanized_only:{romanized[0]}")
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
+
+
+JP_PREFERRED_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.DIRECTORS, MetadataField.SERIES})
+"""日文口径 (``field_language`` 为 jp) 时, 罗马字写法排在含日文写法之后的字段. 演员走名单合并, 不在此列;
+片商 / 发行商按「中文 > 英文 > 日文」取, 显示名由片商映射统一, 不在此列."""
+
+
+def _romanized(resolved: ResolvedField) -> bool:
+    values = list(resolved.names) if resolved.names is not None else [resolved.value]
+    texts = [v for v in values if isinstance(v, str) and v.strip()]
+    return bool(texts) and all(is_romanized(t) for t in texts)
 
 
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
@@ -1601,6 +1625,10 @@ def _fill_scalar(
 ) -> None:
     if field == MetadataField.ACTORS:
         result.actors = [item.model_copy() for item in data.actors]
+    elif field == MetadataField.TITLE:
+        # 标题清洗词表只在取值时用: 第一层快照与 ``raw`` 存的是来源原文, 改词表不会让快照变.
+        # 标记可能挡在番号前面: 清完词表再剥一次番号前缀.
+        result.title = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
     else:
         setattr(result, field, getattr(data, field))
     result.field_sources[field] = source_key
@@ -1750,13 +1778,27 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
     state.result.source_urls.update(_without_demoted(source_urls, state))
 
 
+_TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)
+
+
+@contextmanager
+def title_noise_patterns(patterns: Sequence[str]) -> Generator[None]:
+    """这次聚合用的标题清洗词表 (``ScrapingConfig.title_noise_patterns``); 不设置时用默认词表."""
+    token = _TITLE_NOISE.set(tuple(patterns))
+    try:
+        yield
+    finally:
+        _TITLE_NOISE.reset(token)
+
+
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
-    """长文本在进入聚合前收成纯文本并去掉宣传套话 (翻译之前).
+    """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (确定性规则, 第一层快照里的标题也不带); 标题清洗词表不在这里, 见 ``_fill_scalar``.
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
     函数幂等, 与落库钩子重复调用安全.
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
+    meta.title = strip_number_prefix(meta.title, meta.number)
     return meta
 
 
@@ -1973,6 +2015,7 @@ async def _fetch_one(
     circuit_skipped: list[SourceKey] = []
 
     captured: list[CapturedPage] = []
+    searched: list[CapturedPage] = []
     started_at = time.monotonic()
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
@@ -1983,7 +2026,8 @@ async def _fetch_one(
                     outcome=outcome,
                     fetched_at=datetime.now(UTC),
                     reason=reason,
-                    pages=list(captured),
+                    # 没找到时连搜索阶段的请求 (网址、状态码、页面) 一并记, 事后能分清「下架」与「搜索串错了」; 命中时不存搜索页.
+                    pages=[*searched, *captured] if outcome == "miss" else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
                 )
@@ -1996,6 +2040,7 @@ async def _fetch_one(
                     found = await crawler.fetch(q, _with_known_url(options, crawler, known_url, stored))
                 finally:
                     captured.extend(collector.pages)
+                    searched.extend(collector.search.pages)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
@@ -2456,6 +2501,7 @@ async def _reassemble_on_demand(
         if result.field_sources.get(field) in keys:
             setattr(result, field, getattr(fresh, field))
             del result.field_sources[field]
+            state.field_notes.pop(str(field), None)
     for key in keys:
         result.external_ids.pop(key, None)
         result.source_urls.pop(key, None)

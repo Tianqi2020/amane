@@ -14,6 +14,8 @@ import hashlib
 import html
 import re
 import zlib
+from collections.abc import Sequence
+from functools import lru_cache
 
 _LINE_BREAK = re.compile(r"(?i)<br\s*/?>")
 _BLOCK_END = re.compile(r"(?i)</(?:p|div|li|h[1-6]|tr|td|section|article)\s*>")
@@ -189,3 +191,54 @@ def looks_repetitive(value: str | None, *, min_sentence: int = 6, max_repeats: i
         return True
     raw = text.encode()
     return len(raw) >= 400 and len(zlib.compress(raw)) / len(raw) < 0.15
+
+
+_NUMBER_CHUNKS = re.compile(r"[A-Za-z]+|\d+")
+_TITLE_SEP = r"[\s\u3000_\-]*"
+
+
+def strip_number_prefix(title: str | None, number: str) -> str | None:
+    """标题开头是本片番号 (大小写、连字符、空格、0 填充的差异都算) 时剥掉它连同后面的分隔符.
+
+    部分来源 (javlibrary) 的标题自带「番号 + 空格」前缀. 只剥开头一处; 番号后紧跟字母或数字
+    (``CJOD-1490``) 不算本片; 剥完为空时保持原样; 取不出字母与数字两部分的番号不处理. 幂等.
+    """
+    if not title:
+        return title
+    chunks = _NUMBER_CHUNKS.findall(number)
+    if len(chunks) < 2 or not chunks[0].isalpha() or not chunks[-1].isdigit():
+        return title
+    parts = [f"0*{chunk.lstrip('0') or '0'}" if chunk.isdigit() else re.escape(chunk) for chunk in chunks]
+    match = re.match(rf"\s*{_TITLE_SEP.join(parts)}(?![A-Za-z0-9])[\s\u3000_:：\-–—]*", title, re.IGNORECASE)
+    if match is None:
+        return title
+    rest = title[match.end() :]
+    return rest.strip() or title
+
+
+@lru_cache(maxsize=64)
+def _compile_noise(pattern: str) -> re.Pattern[str] | None:
+    if not pattern.strip():
+        return None
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return None
+
+
+def strip_title_noise(title: str | None, patterns: Sequence[str]) -> str | None:
+    """去掉标题里命中 ``patterns`` 的整段促销 / 配信 / 特典标记 (如括号标记). 正则不分大小写; 空串与非法正则忽略.
+
+    只去掉正则命中的部分: 命中处两侧的空白合成一个, 清完为空则保持原样. 幂等.
+    """
+    if not title:
+        return title
+    text = title
+    for pattern in patterns:
+        compiled = _compile_noise(pattern)
+        if compiled is not None:
+            text = compiled.sub("", text)
+    if text == title:
+        return title
+    text = re.sub(r"[ \u3000]{2,}", " ", text).strip()
+    return text or title

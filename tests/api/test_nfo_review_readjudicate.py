@@ -124,7 +124,7 @@ async def test_retry_actor_alias_is_ruled_and_other_fields_still_asked(
     got = await repo.get_metadata(meta.id)
     assert got is not None and got.studio == "プレステージ"
     assert got.field_sources["studio"] == "r18dev"
-    assert "studio" in got.locked_fields
+    assert "studio" not in got.locked_fields  # 重试按判定改值, 不加锁
 
 
 @pytest.mark.asyncio(loop_scope="function")
