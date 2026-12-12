@@ -226,6 +226,23 @@ def _is_same_file(source: Path, dest: Path) -> bool | None:
 
 
 @in_thread
+def _subtitle_already_placed(source: Path, target: Path, mode: MoveMode) -> bool:
+    """「被占用」的字幕目标其实就是这条字幕 (Q98): 硬链接 / 符号链接指向源, 或复制方式下内容逐字节相同.
+
+    复制 / 链接方式的源一直留在源目录, 中断前字幕若已落好, 对账补字幕时会再找到它; 这不是冲突.
+    「移动」方式源与目标同在说明另有一份, 照旧当冲突.
+    """
+    if mode is MoveMode.MOVE:
+        return False
+    try:
+        if source.samefile(target):
+            return True
+        return mode is MoveMode.COPY and filecmp.cmp(source, target, shallow=False)
+    except OSError:
+        return False
+
+
+@in_thread
 def _worklog_has(root: Path, *needles: str) -> bool:
     """工作文件里是否已有同时含这几段文字的一行 (被保留的意图每次启动都会对账, 同一条不重复写)."""
     try:
@@ -315,6 +332,7 @@ async def _carry_over_subtitles(
             )
             if path_key(shifted.video.parent) == path_key(Path(media.path).parent):
                 paths = shifted
+        mode = MoveMode(intent.move_mode) if intent.move_mode else MoveMode.MOVE
         conflicts = await place_subtitles(
             sources,
             video_source=source,
@@ -322,7 +340,7 @@ async def _carry_over_subtitles(
             library=target,
             metadata=metadata,
             file_info=file_info,
-            mode=MoveMode(intent.move_mode) if intent.move_mode else MoveMode.MOVE,
+            mode=mode,
             safe_dirs=safe_dirs,
             link_dir=paths.link.parent if paths.link is not None else None,
             link_name=paths.link.stem if paths.link is not None else None,
@@ -340,6 +358,8 @@ async def _carry_over_subtitles(
         )
         return
     for conflict in conflicts:
+        if await _subtitle_already_placed(conflict.source, conflict.target, mode):
+            continue
         await _note_intent_problem(
             intent,
             safe_dirs,
