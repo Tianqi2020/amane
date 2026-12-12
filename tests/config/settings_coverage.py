@@ -88,6 +88,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_PIPELINE}::test_download_resources_gates_acquire",
         f"{_PIPELINE}::test_download_resources_extrafanart_only_skips_thumb",
     ),
+    "scraping.title_noise_patterns": (
+        "tests/aggregate/test_observations.py::test_title_noise_uses_configured_patterns",
+    ),
     "scraping.crop_poster": (
         f"{_FILE_OPS}::test_placer_cropped_poster_results",
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
@@ -97,7 +100,23 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.trailer_offload_video_threshold": (
         "tests/media/test_trailer_retention.py::TestSettings::test_video_threshold",
     ),
+    "scraping.resource_recheck_hours": (
+        "tests/media/test_resource_recheck.py::TestRecheckHours::test_throttle_by_hours",
+        "tests/media/test_resource_recheck.py::TestRecheckHours::test_zero_checks_every_time",
+        f"{_PIPELINE}::test_resource_recheck_hours_reaches_store",
+    ),
+    **{
+        f"scraping.placeholder_min_bytes.{kind}": (
+            "tests/media/test_placeholders_pipeline.py::test_min_bytes_setting_decides_adoption",
+        )
+        for kind in ("cover", "poster", "fanart", "actor", "other")
+    },
+    "scraping.placeholder_min_ratio": (
+        "tests/media/test_placeholders_pipeline.py::test_min_ratio_setting_decides_adoption",
+    ),
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
+    "scraping.cover_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_cover_tolerance_decides",),
+    "scraping.poster_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_poster_tolerance_decides",),
     "scraping.poster_crop_skip_ratio": (
         f"{_BEHAVIOR_NEW}::test_poster_crop_skip_ratio_decides_whether_candidate_is_used",
     ),
@@ -142,6 +161,19 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
     ),
     "scraping.site_config.*.rate_limit": (f"{_BEHAVIOR_NEW}::test_site_rate_limit_sets_limiter_period",),
+    "scraping.site_config.*.max_concurrency": (
+        "tests/net/test_site_session.py::test_per_site_max_concurrency_limits_in_flight",
+    ),
+    "scraping.site_config.*.jitter_seconds": (
+        "tests/net/test_site_suspension.py::TestJitterLimiter::test_random_gaps_stay_in_range_and_vary",
+    ),
+    "scraping.site_config.*.hourly_limit": (
+        "tests/net/test_site_suspension.py::TestBudget::test_hourly_limit_skips_and_window_rolls",
+    ),
+    "scraping.site_config.*.daily_limit": ("tests/net/test_site_suspension.py::TestBudget::test_daily_limit",),
+    "scraping.site_config.*.on_demand": (
+        "tests/aggregate/test_on_demand.py::test_complete_film_does_not_request_and_freezes_the_old_snapshot",
+    ),
     "scraping.site_config.*.languages": (
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_narrowed_list_without_sitelink",
@@ -161,6 +193,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_ACTOR_SCRAPE}::test_actor_scrape_enqueues_media_server_push",
         f"{_ACTOR_SCRAPE}::test_actor_scrape_skips_push_when_unconfigured",
     ),
+    "media_server.carry_bif": (f"{_FILE_OPS}::test_bif_follows_video",),
     # --- NFO ---
     "nfo.tags.*.element": (f"{_NFO_WRITE}::test_write_nfo_tag_category_by_element",),
     "nfo.write_set": (
@@ -208,6 +241,20 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_stage_name.py::test_name_check_follows_actor_name_check_setting",
     ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_names.enabled": ("tests/handlers/test_facet_names_sync.py::test_enabled_setting_gates_the_task",),
+    "facet_names.studio_order": ("tests/handlers/test_facet_names_sync.py::test_studio_order_changes_display_name",),
+    "facet_names.publisher_order": (
+        "tests/handlers/test_facet_names_sync.py::test_publisher_order_changes_display_name",
+    ),
+    "facet_names.exclude.studio": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.exclude.publisher": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.sync_after_r18_import": (
+        "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
+    ),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
@@ -219,6 +266,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
     "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
+    "network.tls_insecure_hosts": (
+        "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
+        "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
+    ),
     "network.rate_limits": ("tests/net/test_http.py::TestRateLimiters::test_from_config_network_rate_overrides",),
     "network.default_rate_limit": (
         "tests/api/test_rate_limiters.py::test_build_network_stack_propagates_default_rate",
@@ -287,6 +338,15 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "sources.retention_months": ("tests/sources/test_purge.py::test_retention_months_setting_moves_the_cutoff",),
+    "sources.purge_scope": (
+        "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",
+        "tests/sources/test_purge.py::test_current_rows_survive_even_when_ancient",
+    ),
+    "sources.auto_purge": (
+        "tests/sources/test_purge.py::test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled",
+        "tests/sources/test_purge.py::test_janitor_expires_packages_and_runs_auto_purge_from_settings",
+    ),
     # --- 日志 ---
     "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
     "logging.debug_capture": (

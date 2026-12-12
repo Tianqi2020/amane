@@ -6,6 +6,7 @@ from .delete import *
 from .discard import *
 from .discard_movie_nfo import *
 from .facet_dedup import *
+from .facet_names_sync import *
 from .file import *
 from .genre_canon import *
 from .legacy_cleanup import *
@@ -21,6 +22,7 @@ from .scan_invalid import *
 from .scrape import *
 from .semantic import *
 from .series_refresh import *
+from .sources_backfill import *
 from .tag_translate_leftover import *
 from .tag_translation_repair import *
 from .test_mode import *

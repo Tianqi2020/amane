@@ -52,6 +52,8 @@ class _PluginProviderAdapter(FilmSourceProvider):
         self._descriptor = descriptor
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 插件一个 ``fetch`` 里检索与取详情页混在一起, 适配器分不出哪一次是详情页; D1 = a (只存影片详情页, 搜索页不存) 下宁可不截,
+        # 插件来源的观测只有快照与尝试, 没有原文页.
         result = await self._provider.fetch(query, options)
         if result is None or isinstance(result, MediaMetadata):
             return result
@@ -125,6 +127,9 @@ class CrawlerFactory:
             # R18DevCrawler 额外注入只读 DB.
             if cls is R18DevCrawler:
                 instance: Crawler = R18DevCrawler(client=client, config=site_config, db=self._r18_db)
+            elif cls is DmmCrawler:
+                # 检索结果里没有实体版时按 r18 镜像的 dvd_id 对应关系找通販页 (Q105).
+                instance = DmmCrawler(client=client, config=site_config, r18_db=self._r18_db)
             elif cls is LocalNfoCrawler:
                 instance = LocalNfoCrawler(client=client, config=site_config, tag_rules=self._nfo_tag_rules)
             else:

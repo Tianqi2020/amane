@@ -9,11 +9,11 @@
 | 表 | 一行是 | 主要列 |
 |---|---|---|
 | `identity_judgments` | 一部片的一次判定 (刮削 / 窄化 / 用户点选) | 文件时长与容差、文件证据结论 (`witness_*`)、主群 `main_sites`、`settled`、`review_id` |
-| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key` |
-| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced)、`source_key`、`payload_sha256`、`steps`、`locked` |
+| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key`、`edition` (特典版等版次记录, 见 [fork-special-edition.md](fork-special-edition.md)) |
+| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced / file)、`source_key`、`payload_sha256`、`steps`、`locked` |
 | `field_disagreements` | 字段分歧清单 (只记录, 不改值) | `field`、`chosen_source`、`majority`、`values_by_site` |
 
-**写入顺序**: 第一层 (raw 快照) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
+**写入顺序**: 第一层 (来源库 `sources.db`: 刮削真请求到的快照、页面、失败尝试, `SourcesStore.record_observations`; 哈希口径 `raw_archive.payload_sha256` 去掉顶层 `_` 标记键, 第二层引用它; 影片与演员刮削 (`subject_kind = movie / actor`) 都写; 图片下载另记 `resource_fetches`) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
 
 ## 通用只追加底座
 
@@ -29,8 +29,8 @@
 - 切换到正式版的脚本提示 (脚本在 amane 仓库之外).
 - 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
 - 文件出处证据 (用户 12-11 预告: 以后接入视频下载来源 (论坛), 那里一般有视频名称等信息): 作为与旧 NFO 并列的「用户文件这边的证据」接入 `FileWitness` (新视图种类, 如 `download_source`), 参与 `duration_screen` / `compare_views` 的吻合组; 第二层里记成独立的来源类别 (`origin='file_provenance'`, `source_key` 为出处站键), 帖子快照同样按 `payload_sha256` 归第一层. 接口不用改表结构.
-- 文件时长对不上任何站时的细分 (用户 12-11): 都只差几分钟且方向一致 (片头预告 / 特典量级) 时, 「片长不符」待审标出「可能含预告或特典, 差 N 分钟」, 不当成疑似另一部.
-- 降级站海报兜底: 非降级站有封面时海报留空靠物化裁切; 物化 / 裁切失败或关了 `crop_poster` 时海报为空. 应把降级站海报作为物化的最后候选.
+- 文件时长对不上任何站时的细分 (用户 12-11): **已做 (本 PR)**. `parsing.explain_duration_gap`: `sync_duration_review` 写「片长不符」待审时, 取库里当前有效的站快照 (`current_sources`, 再去掉旧 NFO、降级与存疑的站: 旧 NFO 是用户文件这边的证据, 不是站; 降级站是另一个商品, 存疑站片长不可靠) 的标称片长; 每个给了片长的站都「差一点」(超出片长核对容差、没到 `is_far_duration`, 即 `FileDuration.far_from` 的口径) 且方向一致时, 在待审的 `differences` 里追加一项 `context` 条目 `{context: duration_gap, kind: likely_extra | likely_trimmed, minutes}` (`minutes` 取各站差距最小值 (取整后为 0 就不出说明, 界面写「至少 N 分钟」): 是「不论以哪个站为准至少差这么多」的下限, 不被离群站拉扯); 有站已吻合 / 已 FAR / 方向不一致 / 没有站给片长就不加. `context` 条目不进接口的差异列表, 接口另给 `duration_gap`, 前端待审卡片显示「文件比各站标称长 (短) 至少 N 分钟, 可能含预告或特典 (被剪短)」. 阈值全部复用片长核对容差, 没有新配置、没有迁移. 只用于展示: 不改任何判定; 待确认的待审在说明变了时刷新, 人工确认过的不因说明变化退回待审; 只有说明变了时就地更新 `differences`, 不动状态、请求分组与更新时间.
+- 降级站海报兜底: **已做 (本 PR)**. 非降级站有封面时 `poster_urls` 仍留空靠物化裁切, 引擎把降级站的海报记进 `AggregatedMetadata.poster_fallback` (地址 -> 来源站键, 不进 `item_sources`); `materialize_images(fallback_poster_urls=…)` 在海报下载开着、裁切成功就不用, 海报仍为空 (裁切失败 / 关了 `crop_poster` / 类型不裁切) 时把它们当最后候选 (下载失败也保留地址); 整个物化没做成时 `ScrapeHandler` 同样退到它. 没开海报下载时原样给地址、不下载. 真用上的地址由 `_note_fallback_posters` 补记进 `item_sources["poster_urls"]`, 第二层照常记来源站 (不会落成 unsourced), `steps` 记 `demoted_fallback`.
 
 ## 写库守卫与契约测试
 
@@ -47,13 +47,22 @@
 
 - `POST /api/lineage/trace`: 条件可组合 (番号、字段、来源类别、来源站、来源站判定、与文件时长的关系、快照哈希、时间段、商品编号不一致、曾经受影响、锁定值来源有问题); `selfcheck` 为真时做自检.
 - `POST /api/lineage/rescrape`: 对选中的片排刮削任务, `ScrapePayload.fresh_sites` 里的站不复用库里快照、强制重新请求, 其余站照常用缓存; 不落盘、不整理.
+- **补抓某个站没拿到的片**: `GET /api/lineage/site-gaps?site=javdb[&states=failed&states=missing&states=circuit_skipped][&limit=]` 只读, 列出这个站在路由内、这次没拿到新数据的影片 (`lineage/site_gaps.py`). 依据: ① 库里 `Metadata.raw`: 没有该站快照 -> `missing`; 快照带失败类 `_stale` (`login_required` / `cloudflare_challenge` / `timeout` ...) -> `failed` (`reason` 即原因), `not_in_route` / `not_fetched` -> `missing`; 「番号前缀不符」「同号分不清」「线索对不上」「没找到旧 NFO」是确定结论, 不算; ② 第二层当前判定里该站逐站结论为 `failed` 的补进来 (`source=lineage`); ③ 第二层当前判定里逐站结论为 `skipped` 且 `basis` 为 `circuit_open` / `account_suspended` / `budget_exhausted` 的 (上次刮削因站点登录失效熔断、账号停用或请求预算用尽被跳过, 没发请求; 按需站没触发 `on_demand_not_triggered` 也是 `skipped`, 但不算缺口) 单列 `circuit_skipped`, 补抓成功后新判定取代旧的, 状态自然消失. `POST /api/lineage/site-gaps/rescrape` (`{site, states?, numbers?, limit?}`; `states` 默认补 `failed` 与 `circuit_skipped`, `missing` 要显式传 —— 它包含「站里本来就没有这部片」的情况, 全补会白白请求一批永远没有结果的片) 对清单里的片排刮削, 带 `ScrapePayload.only_sites=[site]` 与 `fresh_sites=[site]`, 不落盘、不整理. **现有 `use_cache=["metadata","trans"]` 不是「只补这个站」**: 它复用有效快照, 但失败快照在冷却期内 (`login_required` 等 24 小时) 不再请求, 没有快照的其它站仍会请求; 所以新增 `only_sites`: 只有这些站发请求 (`fresh_sites` 绕过冷却), 其余站只用库里的快照 (`aggregate.cache_only_sites`, 没有快照的不请求也不记失败), 兜底来源不请求. 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的库内快照与 `_stale` 的原因和时间原样保留 (`StalePlan.frozen_sites`; 本次的 `_identity` 等照常叠加), 不记失败, 第二层逐站结论也不记 `failed`. 站点登录失效熔断期间该接口返回 409 (先更新 Cookie 或手动重试). 用法: 先 `site-gaps` 看清单与原因, 登录类失败先修好 Cookie, 再 `site-gaps/rescrape` (大批量用 `limit` 分批, 请求仍受该站限速与并发上限约束).
 - `GET /api/lineage/movie/{metadata_id}`: 影片详情「字段来源」面板.
 - 界面: 「来源追溯」页 (`/lineage`) 与影片详情的「字段来源」面板.
 - 商品编号规则 (`lineage.product`): 从 DMM 一系的来源网址和图片网址里取 cid, 拆成「厂牌前缀数字 + 字母 + 数字 + 后缀」, 数字按整数比, 前缀数字或后缀不同算不同商品.
 
 **来源怎么记** (第 1 轮修补): 引擎取值时逐项记下列表字段每一项来自哪个站 (`AggregatedMetadata.item_sources`: 图片 / 预告逐个地址, 演员逐个人名), 物化 (裁切海报) 产生的本地地址记在 `item_origins` (本地地址 -> 原网址), 第二层直接用, 不事后按值反推; 没有逐项记录的项 (标签翻译后、库里保留的旧值) 才在快照里按值找支持它的站, 先找没被禁用的站, 找不到再找被禁用的站——值万一进了库, 记到那个站名下并标 `barred:<状态>`, `trace(verdicts=["excluded"])` 就查得出来. 降级站的商品图片 / 预告只在别的站都没有值时才兜底 (`_assemble_url_fields`, 段间调用同样传 `demoted`).
 
-**海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不拿降级站 (另一个商品) 的海报兜底; 只有别的站海报和封面都没有时才轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
+**海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不先拿降级站 (另一个商品) 的海报; 裁切没成功或关了 `crop_poster` 时降级站海报是最后候选 (`poster_fallback`); 别的站海报和封面都没有时直接轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
+
+**图片来源取舍** (`media/cover_ratio.py`, 接线在 `media/pipeline.py::materialize_images(ratio_gate=…)`): 排在 DMM 前面的来源, 封面 (`thumb_urls`) 与来源海报 (`poster_urls`, 不裁切才用) 的宽高比要与 DMM 同种图一致才采用. 判定发生在下载候选的过程里 (候选本来就要下载, 下完量尺寸), 只在 `verify_cover` 生效、且该类图开着下载时跑; 没开封面下载、只为裁切海报临时下载封面时不判比例; 海报只在确定不裁切之后判 (会裁切的不判、不读参照图): 从前面挑出的那张起判, 合格就保留, 不合格只往后找 (开着裁切时后面的还要够高), 都找不到才裁切.
+
+- DMM 的认法: 站键是 `dmm`, 或网址在 `dmm_cdn` 的图床上 (存档站与 r18.dev 给出的 DMM 图床地址同样算). 候选自己是 DMM 直接采用.
+- 参照图: 候选表里按序第一张读得出尺寸、高度不低于 `MIN_REFERENCE_HEIGHT` 的 DMM 图 (DMM 的 ps 小图是它自己的裁法, 不作参照); 先量资源库里已有的本地文件, 没有再 `WebClient.peek_bytes` 只读文件头 (Range 请求, 走现有限速 / 闸门 / 证书 / 出站检查, 网络问题重读一次, 终址是占位图当读不到). 候选与参照的相对差在 `cover_ratio_tolerance` (封面) / `poster_ratio_tolerance` (海报) 内才采用; 没有可用参照时封面与夹页标准范围比, 海报与 `poster_ratio` 加海报容差比. 候选自己读不出尺寸不采用; 参照碰上网络问题时无从判断, 候选照原顺序采用.
+- 被拒的候选排在后续回退之后; 合格候选都下不到才轮到被拒的 (开着裁切的海报改从封面裁). 本轮下载失败的地址不再请求; 缓存命中的图仍按 `recheck_hours` 到期才发 HEAD 复核. 本地那份是占位图时不拿来量尺寸.
+- 读文件头记进第一层: `resource_fetches` 一行 `method = PEEK`、`kind = size_probe` (宽高、状态码、终址在 `detail`), 逻辑键 `(url, method)` 里它自成一组, 不取代同网址的 GET / HEAD 行.
+- 留痕 (按最终用上的那张写, 走了裁切或别的来源就不写) 进该字段每一行的 `steps` (`AggregateResult.field_notes`; 字段被锁定时不并入): `ratio_gate:used:<站>:<依据>:<宽x高>:<网址短哈希>` 与被换掉的 `ratio_gate:rejected:<站>:<原因>:<宽x高>:vs:<对照站>:<宽x高>:<网址短哈希>`. 依据: `dmm_ratio_match` / `standard_match` / `is_dmm` / `size_unavailable` / `used_rejected_fallback`; 原因: `ratio_mismatch` / `size_unknown` / `no_dmm_compare_standard_fail` / `dmm_size_unknown_standard_fail` / `dmm_ref_too_small_standard_fail`. 按 `steps LIKE 'ratio_gate:%'` 统计; 没被拒且用的是 DMM 时不写.
 
 **点选不排整理**: 身份待审上的「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
 

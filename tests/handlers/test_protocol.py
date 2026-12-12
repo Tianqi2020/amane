@@ -24,6 +24,9 @@ from amane.handlers.models import (
     DiscardRestoreResult,
     DiscardResult,
     FacetDedupResult,
+    FacetNamesChange,
+    FacetNamesKindOutcome,
+    FacetNamesSyncResult,
     GenreCanonicalizeResult,
     LegacyCleanupResult,
     NfoFieldSyncResult,
@@ -38,6 +41,7 @@ from amane.handlers.models import (
     SemanticBenchmarkResult,
     SemanticIndexResult,
     SeriesRefreshResult,
+    SourcesBackfillResult,
     TagTranslateLeftoverResult,
     TagTranslationRepairResult,
     TestModeUndoResult,
@@ -172,6 +176,14 @@ RESULT_CASES = [
     ),
     pytest.param(NfoFieldSyncResult(patched=3, unchanged=1, not_found=2, reorganize_tasks=1), id="nfo_field_sync"),
     pytest.param(GenreCanonicalizeResult(films_changed=3, mapped=5, attr_dropped=2), id="genre_canonicalize"),
+    pytest.param(
+        FacetNamesSyncResult(
+            studio=FacetNamesKindOutcome(
+                rules_added=2, changes=[FacetNamesChange(old="マックスエー", new="Max A", films=3, action="rename")]
+            )
+        ),
+        id="facet_names_sync",
+    ),
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
     pytest.param(TagTranslateLeftoverResult(candidates=2, translated=1, failed=1), id="tag_translate_leftover"),
@@ -181,6 +193,9 @@ RESULT_CASES = [
     pytest.param(
         VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
         id="video_info_backfill",
+    ),
+    pytest.param(
+        SourcesBackfillResult(metadata_scanned=3, written=5, written_by_basis={"task": 5}), id="sources_backfill"
     ),
     pytest.param(
         SemanticBenchmarkResult(
@@ -260,3 +275,19 @@ def test_every_result_model_has_a_case() -> None:
     covered = {type(case.values[0]).__name__ for case in RESULT_CASES}
 
     assert declared == covered
+
+
+def test_handler_payload_models_do_not_forbid_extra_fields() -> None:
+    from pydantic import BaseModel
+
+    from amane.handlers import models as handler_models
+
+    strict = [
+        name
+        for name, cls in vars(handler_models).items()
+        if isinstance(cls, type)
+        and issubclass(cls, BaseModel)
+        and name.endswith("Payload")
+        and cls.model_config.get("extra") == "forbid"
+    ]
+    assert strict == []

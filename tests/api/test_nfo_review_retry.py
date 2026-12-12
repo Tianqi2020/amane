@@ -21,7 +21,7 @@ from amane.db.models import (
 from amane.db.repo_types import WriteMode
 from amane.enums import ActorGender, MetadataField
 from amane.handlers.conflict_rules import genders_from_raw
-from amane.handlers.legacy_nfo import judge_identity
+from amane.handlers.legacy_nfo import judge_identity, ruling_from_review
 from amane.handlers.review_retry import identity_inputs
 from amane.llm.adjudicator import (
     Adjudication,
@@ -134,8 +134,8 @@ async def seed_fields(
         number, title="中文标题", tags=["巨乳"], runtime=120, plot="人工", field_sources=sources
     )
     assert meta.id is not None
-    # 导入时待审字段与判定过的字段都已加锁.
-    await repo.set_metadata_locks(meta.id, {F.TITLE, F.TAGS, F.RUNTIME})
+    # 旧版本导入留下的锁 (没有用户记录); 用户锁见 test_retry_leaves_user_ui_lock_alone_for_ordered_field.
+    await repo.set_metadata_locks(meta.id, {F.TITLE, F.TAGS, F.RUNTIME}, by_user=False)
     await repo.replace_nfo_reviews(
         meta.id,
         [
@@ -395,6 +395,11 @@ async def test_retry_all_pending_runs_in_background_without_duplicates(
     # 在重试中的条目不重复提交; 同一批里不会再开新请求.
     again = (await client.post("nfo-reviews/retry", json={"all_pending": True})).json()
     assert again["accepted_fields"] == 0 and again["skipped_in_flight"] == 4 and again["background"] is False
+    # 两部片的单元并发进入裁决器; 第二个单元先要读库, 慢机器上 (CI) 可能比上面那次请求晚到, 等它进来再数.
+    for _ in range(200):
+        if len(fake.calls) >= 2:
+            break
+        await asyncio.sleep(0.05)
     assert len(fake.calls) == 2
 
     fake.gate.set()
@@ -825,3 +830,105 @@ async def test_retry_reuses_queued_organize(
     body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})).json()
     assert body["organize_task_ids"] == [queued.id]
     assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_leaves_user_ui_lock_alone_for_ordered_field(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """用户在界面上只点了锁、没改值: 值与来源仍是导入写下的样子, 重试也不改值、不解锁、不动用户记录."""
+    metadata_id, ids = await seed_fields(repo, nfo_sources=True)
+    await repo.set_metadata_locks(metadata_id, {F.TITLE, F.TAGS, F.RUNTIME})  # 界面整体提交: 现有锁连同新锁发回来
+    await repo.set_metadata_locks(metadata_id, {F.TAGS, F.RUNTIME})
+    await repo.set_metadata_locks(metadata_id, {F.TITLE, F.TAGS, F.RUNTIME})  # 先解开再点锁: 标题记为用户锁
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and "title" in meta.user_locked_fields
+    install(app, FakeAdjudicator(), order_fields=[F.TITLE])
+
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})
+
+    assert resp.status_code == 200
+    assert [(i["id"], i["outcome"]) for i in resp.json()["items"]] == [(ids[F.TITLE], "skipped")]
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.title == "中文标题" and meta.field_sources.get("title") == "local_nfo"
+    assert "title" in meta.locked_fields and "title" in meta.user_locked_fields
+    row = await repo.get_nfo_review(ids[F.TITLE])
+    assert row is not None and row.status is P and row.reason == LOCKED_FIELD_NOTE
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_does_not_overwrite_hand_edited_field_outside_order_fields(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """不在 order_fields 里的字段 (演员) 被用户手改过: 大模型选网上的值也不写, 手改值与手动来源原样保留, 记为跳过."""
+    metadata_id, _ = await seed_fields(repo)
+    await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, actors=["手改"])
+    await repo.replace_nfo_reviews(metadata_id, [review(F.ACTORS, P, ["手改", "乙"], ["甲", "丙"])])
+    rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, limit=10)
+    actors_id = next(r.review.id for r in rows if r.review.field is F.ACTORS)
+    fake = FakeAdjudicator({F.ACTORS: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="网上更全")})
+    install(app, fake)
+
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [actors_id]})
+
+    assert resp.status_code == 200
+    assert [i["outcome"] for i in resp.json()["items"]] == ["skipped"]
+    assert fake.calls == []
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.actors == ["手改"]
+    assert meta.field_sources["actors"] == "manual" and "actors" in meta.locked_fields
+
+
+def test_judge_identity_failed_request_is_unavailable_with_reason() -> None:
+    """请求失败 (identity.failed) 记 UNAVAILABLE 并带失败理由; 模型自己判不了仍是 UNDECIDED."""
+    assessment = DifferenceAssessment(reasons=(DifferenceReason.FILE_RUNTIME,))
+    failed = IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="裁决请求失败：超时", failed=True)
+    finding = judge_identity(assessment, [], failed, file_duration=7200.0, min_confidence=0.5)
+    assert finding is not None
+    assert (finding.verdict, finding.reason) == (IdentityVerdict.UNAVAILABLE, "裁决请求失败：超时")
+    undecided = IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="证据不足")
+    finding = judge_identity(assessment, [], undecided, file_duration=7200.0, min_confidence=0.5)
+    assert finding is not None and finding.verdict is IdentityVerdict.UNDECIDED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_field_review_is_unadjudicated_and_retry_redecides(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """请求失败写下的字段审核 (理由是失败类别): 仍算「没经过大模型」, 重试照常重新裁决; 也不当作模型答的「拿不准」沿用."""
+    metadata_id, _ids = await seed_fields(repo, auto_organize=True)
+    await repo.replace_nfo_reviews(
+        metadata_id,
+        [review(F.TITLE, P, "中文标题", "日本語", reason="裁决请求失败：内容审核拦截", evidence={"dmm": "日本語"})],
+    )
+    assert [f.number for f in await repo.list_unadjudicated_files()] == ["ABC-123"]
+    rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, status=P, limit=10)
+    assert len(rows) == 1 and ruling_from_review(rows[0].review) is None
+    review_id = rows[0].review.id
+    assert review_id is not None
+    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站一致")})
+    install(app, fake)
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})
+    assert resp.status_code == 200
+    assert [i["outcome"] for i in resp.json()["items"]] == ["decided"]
+    row = await repo.get_nfo_review(review_id)
+    assert row is not None and row.status is NfoReviewStatus.LLM
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("reason", ["", "裁决请求失败：内容审核拦截"])
+async def test_replace_keep_marks_locked_pending_rows_whatever_the_unadjudicated_reason(
+    repo: Repository, reason: str
+) -> None:
+    """被锁保留的待审行 (理由为空或是失败理由) 都补「已锁定」说明, 之后不再被批量重新裁决选中."""
+    meta = await repo.upsert_metadata("KEEP-001", title="t")
+    assert meta.id is not None
+    library = await repo.create_library(name="k", path="/k")
+    assert library.id is not None
+    await repo.create_media_file(library_id=library.id, path="/k/a.mp4", metadata_id=meta.id)
+    await repo.replace_nfo_reviews(meta.id, [review(F.TITLE, P, "a", "b", reason=reason)])
+    assert [f.number for f in await repo.list_unadjudicated_files()] == ["KEEP-001"]
+    await repo.replace_nfo_reviews(meta.id, [], keep=[F.TITLE])
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    assert [r.review.reason for r in rows] == [LOCKED_FIELD_NOTE]
+    assert await repo.list_unadjudicated_files() == []

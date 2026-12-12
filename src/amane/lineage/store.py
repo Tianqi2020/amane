@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ from ..db import raw_archive
 from . import append_only as ao
 
 logger = structlog.get_logger()
+
+LINEAGE_DB_NAME = "lineage.db"
 
 _ROW_META_COLUMNS = frozenset({"id", *ao.COMMON_COLUMNS})
 JUDGMENTS = "identity_judgments"
@@ -44,8 +47,10 @@ _VERDICT_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "site_key TEXT NOT NULL, payload_sha256 TEXT, snapshot_task_id INTEGER, cached INTEGER, "
     "verdict TEXT NOT NULL, duration_relation TEXT, site_runtime INTEGER, relation_to_witness TEXT, "
-    "conflicts_with TEXT, dimensions TEXT, basis TEXT, strength TEXT, ruling_id INTEGER, product_key TEXT"
+    "conflicts_with TEXT, dimensions TEXT, basis TEXT, strength TEXT, ruling_id INTEGER, product_key TEXT, edition TEXT"
 )
+_APPENDED_COLUMNS: dict[str, dict[str, str]] = {VERDICTS: {"edition": "TEXT"}}
+"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行. ``edition`` 是来源选中的商品版次 (``EditionRef`` 的 JSON; 没换商品为空)."""
 _VALUE_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, item_group TEXT, "
@@ -66,13 +71,46 @@ def value_hash(value: Any) -> str:
 
 
 def payload_sha256(snapshot: Mapping[str, Any]) -> str:
-    """快照内容的哈希: 先去掉 ``_`` 开头的标记键 (``_stale`` / ``_identity`` / ``_rescue`` ...) 再按第一层归档的口径算
-    (``db.raw_archive.payload_sha256``), 与它的 ``_same_content`` 一致: 同一份快照只因多了个标记不会对不上."""
-    return raw_archive.payload_sha256({k: v for k, v in snapshot.items() if not str(k).startswith("_")})
+    """快照内容的哈希, 即第一层归档的口径 (``db.raw_archive.payload_sha256``, 内部已去掉 ``_`` 开头的标记键)."""
+    return raw_archive.payload_sha256(snapshot)
 
 
 def dumps(value: Any) -> str | None:
     return None if value is None else json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _drop_none(row: Mapping[str, Any]) -> dict[str, Any]:
+    """行里显式为空的 ``metadata_id`` 不盖掉判定上的; 其它键原样 (number / variant 以判定为准, 见调用处)."""
+    out = {k: v for k, v in row.items() if not (k == "metadata_id" and v is None)}
+    out.pop("number", None)
+    out.pop("variant", None)
+    return out
+
+
+async def _ensure_appended_columns(conn: aiosqlite.Connection) -> None:
+    for table, columns in _APPENDED_COLUMNS.items():
+        async with conn.execute(f"PRAGMA table_info({ao._ident(table)})") as cur:
+            have = {row[1] for row in await cur.fetchall()}
+        for column, sql_type in columns.items():
+            if column not in have:
+                try:
+                    await conn.execute(f"ALTER TABLE {table} ADD COLUMN {ao._ident(column)} {sql_type}")
+                except sqlite3.OperationalError as exc:
+                    # 另一个连接 (别的进程同时打开同一个库) 刚把这一列加上: 目的已达到.
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
+    await conn.commit()
+
+
+async def _backfill_child_metadata_id(conn: aiosqlite.Connection) -> None:
+    """Q154 存量: 子表 ``metadata_id`` 为空的行按所属判定补上 (只补空值, 不改已有值)."""
+    for table in (VERDICTS, VALUES):
+        await conn.execute(
+            f"UPDATE {table} SET metadata_id = (SELECT j.metadata_id FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id) "
+            f"WHERE metadata_id IS NULL AND EXISTS (SELECT 1 FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id "
+            "AND j.metadata_id IS NOT NULL)"
+        )
+    await conn.commit()
 
 
 class LineageStore:
@@ -119,6 +157,8 @@ class LineageStore:
                         ),
                     )
                     await ao.ensure_table(conn, DISAGREEMENTS, _DISAGREEMENT_COLUMNS)
+                    await _ensure_appended_columns(conn)
+                    await _backfill_child_metadata_id(conn)
                     self._conn = conn
         return self._conn
 
@@ -135,6 +175,8 @@ class LineageStore:
         """一次判定连同逐站结论与字段取值一起写 (一个事务); 同一部片原先当前的判定与字段取值被取代. 返回判定 id."""
         conn = await self.connection()
         number, variant = str(judgment["number"]), str(judgment.get("variant") or "")
+        # 逐站结论与字段取值带上判定的条目 id (Q154: 原先只有判定表有, 两张子表全空).
+        child = {"number": number, "variant": variant, "metadata_id": judgment.get("metadata_id")}
         async with self._lock:
             try:
                 judgment_id = await ao.append_row(
@@ -151,7 +193,7 @@ class LineageStore:
                     await ao.append_row(
                         conn,
                         VERDICTS,
-                        {**row, "judgment_id": judgment_id, "number": number, "variant": variant},
+                        {**child, **_drop_none(row), "judgment_id": judgment_id},
                         source=source,
                         decided_by=decided_by,
                         commit=False,
@@ -159,7 +201,7 @@ class LineageStore:
                 await ao.append_rows(
                     conn,
                     VALUES,
-                    [{**row, "judgment_id": judgment_id, "number": number, "variant": variant} for row in values],
+                    [{**child, **_drop_none(row), "judgment_id": judgment_id} for row in values],
                     key_columns=("number", "variant", "field"),
                     source=source,
                     decided_by=decided_by,
@@ -303,17 +345,6 @@ class LineageStore:
                 await conn.rollback()
                 raise
         return judgment_id
-
-    async def set_metadata_id(self, judgment_id: int, metadata_id: int) -> None:
-        """判定写在条目存在之前时补上条目 id (判定、逐站结论、字段取值三张表)."""
-        conn = await self.connection()
-        async with self._lock:
-            for table, column in ((JUDGMENTS, "id"), (VERDICTS, "judgment_id"), (VALUES, "judgment_id")):
-                await conn.execute(
-                    f"UPDATE {table} SET metadata_id = ? WHERE {column} = ? AND metadata_id IS NULL",
-                    (metadata_id, judgment_id),
-                )
-            await conn.commit()
 
     async def record_disagreements(
         self,

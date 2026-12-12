@@ -11,6 +11,7 @@ from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..r18dev import R18Repository, content_id_candidates, to_metadata
 
@@ -39,6 +40,11 @@ class R18DevCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         if self._db is None:
             self.logger.debug("disabled (no db), skip")
             return None
@@ -49,7 +55,7 @@ class R18DevCrawler(Crawler):
         try:
             async with self._db.session() as session:
                 detail = await R18Repository(session).get_detail(
-                    query.number, query.hint.year if query.hint is not None else None
+                    query.number, query.hint.year if query.hint is not None else None, query.file_duration
                 )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
@@ -71,6 +77,7 @@ class R18DevCrawler(Crawler):
             directors=len(detail.directors),
             categories=len(detail.categories),
             has_trailer=detail.trailer_url is not None,
+            edition=detail.edition.model_dump(mode="json") if detail.edition is not None else None,
         )
         self.logger.info("hit", content_id=detail.video.content_id, title=result.title, duration_s=elapsed)
         return result

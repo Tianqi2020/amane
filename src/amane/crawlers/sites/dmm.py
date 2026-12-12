@@ -9,7 +9,7 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urljoin
 
 from parsel import Selector
@@ -22,7 +22,7 @@ from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..hint import actors_match, hint_conflict, hint_matches, year_gap
-from ..http import RequestError
+from ..http import RequestError, capture_detail
 from ..models import (
     FetchOptions,
     FileDuration,
@@ -34,6 +34,8 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
+from ..r18dev.repository import R18Repository
+from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -49,6 +51,12 @@ from .dmm_api import (
     series_works_payload,
 )
 from .dmm_cdn import image_candidates, poster_candidates
+from .dmm_editions import EditionHooks, resolve_edition
+
+if TYPE_CHECKING:
+    from ...config import SiteConfig
+    from ..http import HttpClient
+    from ..r18dev import R18Database
 
 #: 同号有兄弟条目时, 为找到与 hint 吻合的页面最多抓取的候选页数.
 _HINT_PROBE_LIMIT = 4
@@ -78,6 +86,23 @@ _CATEGORY_PRIORITY: dict[Category, int] = {
     Category.RENTAL: 30,
     Category.OTHER: 0,
 }
+
+
+def _mono_url(cid: str) -> str:
+    """通販 DVD 详情页地址."""
+    return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
+
+
+def _strip_cid_prefix(content_id: str) -> str:
+    """去掉内容标识前的站点前缀, 只留番号段.
+
+    DMM 的内容标识不是整齐的 ``番号 + 零填充``: 数字版常带 ``1`` 前缀 (``1sgki00013``),
+    有的带 ``118`` / ``13``, 月额与素人站带 ``h_086`` 一类. 不剥掉就和检索番号对不上,
+    同番号的旁支 (``1sgki00013c``) 反而因为字典序更大被选中.
+
+    只在前缀后面紧跟字母时剥离, 纯数字标识不受影响.
+    """
+    return re.sub(r"^(?:h_\d+|\d+)(?=[a-z])", "", content_id.lower())
 
 
 def _parse_category(url: str) -> Category:
@@ -251,6 +276,11 @@ def _digital_extrafanart(images: Sequence[_DigitalSampleImage]) -> list[str]:
 class DmmCrawler(Crawler):
     """``base_url`` 只决定检索页 (``/search/``) 与连通性探测的主机; GraphQL 接口与详情页主机取自检索结果与固定地址."""
 
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, r18_db: R18Database | None = None):
+        super().__init__(client, config)
+        # 只读 r18 镜像: 检索结果里没有实体版时, 按 dvd_id 对应关系取通販 cid (Q105); 未配置时只靠推导.
+        self._r18_db = r18_db
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -271,10 +301,10 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _exact_ids(number: str) -> frozenset[str]:
         """检索番号规范化后的 cid 两种形态 (五位零填充与去填充); 与 ``_search_urls`` 同一口径."""
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return frozenset()
-        prefix, digits = match.group(1), match.group(2)
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         return frozenset({f"{prefix}{digits:0>5}", f"{prefix}{digits}"})
@@ -285,10 +315,10 @@ class DmmCrawler(Crawler):
 
         与 ``_exact_ids`` 同一口径拆番号 (去掉 >=5 位数字的前导 ``00``); DMM 当前已不提供的旧页只能靠 cid 形态猜地址.
         """
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return []
-        prefix, digits = match.group(1), match.group(2)
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         # 补零写法 (SSIS-0834) 的真实 cid 是 ssis00834 / ssis834: 先去掉前导零再按各页的位数补.
@@ -374,11 +404,17 @@ class DmmCrawler(Crawler):
                 )
                 partner_result = fetched[-1]
                 primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
+                # 核对实体页后可能改选了另一个配信候选: 版次查询的锚点要跟着换, 否则会按排第一的别片去找特典版.
+                primary = primary_url
                 result = await self._physical_if_digital_differs(
                     query, primary_url, primary_result, partner, partner_result, options, cache
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        if result is not None and query.file_duration is not None:
+            # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
+            primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
+        result = self._align_number(result, query.number)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -408,16 +444,12 @@ class DmmCrawler(Crawler):
             return None
         if file_duration.far_from(primary.runtime) is not True:
             return None
-        derived = partner_url is None
+        derived = False
         if partner_url is None:
-            partner_url = self._physical_url(query.number)
-            if partner_url is None:
+            found = await self._find_mono_page(query.number, file_duration, options, cache)
+            if found is None:
                 return None
-            try:
-                partner = await self._scrape_cached(partner_url, options, cache)
-            except Exception as exc:
-                self.logger.warning("derived mono page failed", url=partner_url, error=str(exc))
-                return None
+            partner_url, partner, derived = found
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
             return None
         if query.hint is not None and (reason := hint_conflict(partner, query.hint)) is not None:
@@ -442,16 +474,50 @@ class DmmCrawler(Crawler):
             return merge_digital_mono(primary, partner).model_copy(update={"runtime": partner.runtime})
         return partner
 
+    async def _find_mono_page(
+        self,
+        number: str,
+        file_duration: FileDuration,
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> tuple[str, MediaMetadata, bool] | None:
+        """检索结果里没有实体版时找通販页: 先按 r18 镜像的 dvd_id 对应关系取 cid (厂牌前缀推不出来的也能找到),
+        都不吻合再按番号推导一个 cid 兜底. 返回第一个片长与文件吻合的 (网址, 页面, 是否推导所得); 都不吻合返回 None (Q105)."""
+        candidates = [(_mono_url(cid), False) for cid in await self._r18_mono_cids(number)]
+        derived_url = self._physical_url(number)
+        if derived_url is not None and all(url != derived_url for url, _ in candidates):
+            candidates.append((derived_url, True))
+        for url, derived in candidates:
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("mono page failed", url=url, derived=derived, error=str(exc))
+                continue
+            if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
+                return url, page, derived
+        return None
+
+    async def _r18_mono_cids(self, number: str) -> list[str]:
+        """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""
+        if self._r18_db is None:
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                return await R18Repository(session).find_mono_content_ids(number)
+        except Exception as exc:
+            self.logger.warning("r18 mono lookup failed", number=number, error=str(exc))
+            return []
+
     @staticmethod
     def _physical_url(number: str) -> str | None:
         """番号 → 通販页 cid 推导 (``1`` + 小写前缀 + 至少 3 位数字, 如 MOON-003 → 1moon003); 番号拆不出前缀与数字时没有."""
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return None
-        prefix, digits = match.groups()
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
-        return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1{prefix}{digits.zfill(3)}/"
+        return _mono_url(f"1{prefix}{digits.zfill(3)}")
 
     def _primary_candidates(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
         """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个;
@@ -497,6 +563,25 @@ class DmmCrawler(Crawler):
                 return url
         return None
 
+    def _edition_hooks(self, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]) -> EditionHooks:
+        def service_of(url: str) -> str | None:
+            category = _parse_category(url)
+            if category in _MERGEABLE_PRIMARY:
+                return "digital"
+            return "mono" if category is Category.MONO else None
+
+        def merge(digital: MediaMetadata, mono: MediaMetadata) -> MediaMetadata | None:
+            return merge_digital_mono(digital, mono) if _same_film(digital, mono) else None
+
+        return EditionHooks(
+            scrape=lambda url: self._scrape_cached(url, options, cache),
+            service_of=service_of,
+            merge=merge,
+            mono_url=_mono_url,
+            r18_db=self._r18_db,
+            logger=self.logger,
+        )
+
     def _pick_primary(
         self,
         candidates: Sequence[str],
@@ -516,9 +601,17 @@ class DmmCrawler(Crawler):
         self, url: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> MediaMetadata | None:
         """``_scrape`` 加本次抓取内的缓存: 成功的结果 (含没有数据) 按网址记下, 异常不记."""
-        if url not in cache:
-            cache[url] = await self._scrape(url, options)
-        return cache[url]
+        key = self._cache_key(url)
+        if key not in cache:
+            with capture_detail():
+                cache[key] = await self._scrape(url, options)
+        return cache[key]
+
+    @staticmethod
+    def _cache_key(url: str) -> str:
+        """缓存键: 柜台 + cid. 搜索结果里的网址带 ``&i3_ref`` 等参数, 自拼的网址没有, 按原网址记会把同一页抓两遍."""
+        cid = DmmCrawler._url_content_id(url)
+        return url if cid is None else f"{_parse_category(url).name}:{cid}"
 
     async def _pick_by_hint(
         self,
@@ -607,14 +700,11 @@ class DmmCrawler(Crawler):
     async def _search_urls(self, query: SearchQuery) -> list[str]:
         """按选择键从高到低排序的全部同号候选详情地址."""
         number = query.number
-        number_lower = number.lower()
-
-        # 拆出前缀与数字.
-        match = re.search(r"([a-z]+)-?(\d+)", number_lower)
-        if not match:
+        # 拆出前缀与数字 (前缀自带的数字算前缀).
+        parts = split_cid_number(number)
+        if parts is None:
             return []
-        prefix = match.group(1)
-        digits = match.group(2)
+        prefix, digits = parts
 
         # 数字 >=5 位且以 00 开头时去掉前导 00 (DMM cid 填充).
         if len(digits) >= 5 and digits.startswith("00"):
@@ -683,12 +773,13 @@ class DmmCrawler(Crawler):
     def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, str]:
         """候选选择键, 值大者优先: 分类优先级 > 番号完全相等 > URL 字典序.
 
-        ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识与之完全相等时,
-        优先于 ``sora00652a`` 一类带后缀变体. 末位键保证同优先级同精确度下仍有确定结果.
+        ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识原样或去掉站点前缀后
+        与之相等时, 优先于 ``sora00652a`` / ``118abp313dod`` 一类带后缀变体. 末位键保证同优先级
+        同精确度下仍有确定结果.
         """
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
-        exact = 1 if content_id is not None and content_id in exact_ids else 0
+        exact = 1 if content_id is not None and {content_id, _strip_cid_prefix(content_id)} & exact_ids else 0
         return (priority, exact, url)
 
     @staticmethod
@@ -1177,6 +1268,22 @@ class DmmCrawler(Crawler):
         return cleaned if cleaned[:1].isalpha() else cid
 
     @staticmethod
+    def _align_number(result: MediaMetadata | None, number: str) -> MediaMetadata | None:
+        """通販 cid 推不出前缀里的数字 (``t2800595`` 无从知道是 T28-595); 候选页已按检索番号的 cid 形态筛过, 拼起来的 cid 与检索番号一致而前缀拆法不同时
+        直接用检索时的番号."""
+        if result is None:
+            return None
+        asked, got = split_cid_number(number), split_cid_number(result.number)
+        if asked is None or got is None:
+            return result
+        # 只有页面番号拼起来是 检索前缀 + 数字 (t28 + 005 与 t + 28005), 且编号相等, 才是同一部片被拆错了前缀; 不去前导零, 别的差异原样保留.
+        joined = got[0] + got[1]
+        rest = joined[len(asked[0]) :]
+        if got[0] == asked[0] or not joined.startswith(asked[0]) or not rest.isdigit() or int(rest) != int(asked[1]):
+            return result
+        return result.model_copy(update={"number": f"{asked[0].upper()}-{asked[1]}"})
+
+    @staticmethod
     def _cid_to_number(cid: str, *, retail: bool) -> str:
         """cid → 番号; 无法判定时返回 cid 大写.
 
@@ -1189,11 +1296,18 @@ class DmmCrawler(Crawler):
         cleaned = re.sub(r"^[a-z]_\d+", "", cleaned)
         cleaned = re.sub(r"(so|sp|tk|hd|hhb|hib)$", "", cleaned)
 
+        if not retail:
+            # 配信: 数字段超过 5 位时前面的数字并进前缀 (t2800595 → T28-595), 编号去补零.
+            parts = split_digital_cid(cleaned)
+            if parts is None:
+                return cid.upper()
+            prefix, digits = parts
+            return f"{prefix.upper()}-{digits.lstrip('0') or '0'}"
         match = re.match(r"(\d*[a-z]+)(0*)(\d+)", cleaned)
         if not match:
             return cid.upper()
         prefix, zeros, digits = match.groups()
-        return f"{prefix.upper()}-{zeros + digits if retail else digits}"
+        return f"{prefix.upper()}-{zeros + digits}"
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:

@@ -299,7 +299,11 @@ function TitleDetailPage() {
     null,
   );
   // 锁写入串行化: 在途点击合并为最后目标, 结算后补发.
-  const queuedLocksRef = useRef<{ id: number; fields: MetadataField[] } | null>(null);
+  const queuedLocksRef = useRef<{
+    id: number;
+    fields: MetadataField[];
+    markUser: MetadataField[];
+  } | null>(null);
   const lockMutation = useMutation({
     ...setMetadataLocksMutation(),
     onSuccess: async (_data, variables) => {
@@ -320,7 +324,10 @@ function TitleDetailPage() {
       queuedLocksRef.current = null;
       if (queued) {
         // 条目已切换时按原条目补发.
-        lockMutation.mutate({ path: { metadata_id: queued.id }, body: { fields: queued.fields } });
+        lockMutation.mutate({
+          path: { metadata_id: queued.id },
+          body: { fields: queued.fields, mark_user: queued.markUser },
+        });
         return;
       }
       setPendingLock(null);
@@ -419,20 +426,28 @@ function TitleDetailPage() {
   const coverUrl = proxyImageUrl(coverSrc);
   const coverFailed = Boolean((thumbSrc || posterSrc) && !coverUrl);
   // 取成局部量, 供播放分支在回调里引用 (属性访问的收窄不进闭包).
-  const trailerUrl = item.trailer_url ?? null;
+  // 本地已下载的预告片优先: 断网或换了出口时线上地址放不了.
+  const trailerUrl = data.trailer_local_url ?? item.trailer_url ?? null;
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));
 
-  function applyLocks(fields: readonly MetadataField[], pending: MetadataField | null = null) {
+  function applyLocks(
+    fields: readonly MetadataField[],
+    pending: MetadataField | null = null,
+    markUser: readonly MetadataField[] = [],
+  ) {
     const target = [...fields];
     setPendingLock(pending);
     setLockTarget({ id, fields: target });
     if (lockMutation.isPending) {
-      queuedLocksRef.current = { id, fields: target };
+      queuedLocksRef.current = { id, fields: target, markUser: [...markUser] };
       return;
     }
-    lockMutation.mutate({ path: { metadata_id: id }, body: { fields: target } });
+    lockMutation.mutate({
+      path: { metadata_id: id },
+      body: { fields: target, mark_user: [...markUser] },
+    });
   }
 
   function toggleLock(field: MetadataField) {
@@ -921,7 +936,15 @@ function TitleDetailPage() {
                 </Button>
               </Menu.Target>
               <Menu.Dropdown>
-                <Menu.Item onClick={() => applyLocks(allLocked ? [] : LOCKABLE_FIELDS)}>
+                <Menu.Item
+                  onClick={() =>
+                    applyLocks(
+                      allLocked ? [] : LOCKABLE_FIELDS,
+                      null,
+                      allLocked ? [] : LOCKABLE_FIELDS,
+                    )
+                  }
+                >
                   {allLocked ? t("lock.clearAll") : t("lock.all")}
                 </Menu.Item>
                 <Menu.Divider />

@@ -17,10 +17,11 @@ from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...parsing.actor_name import drop_ui_labels
 from ...parsing.generated_tags import LABEL_FIELDS, NfoTagRules, clean_imported_tags
-from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, nfo_backup_path
+from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, mirror_source_name, nfo_backup_path
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 
 if TYPE_CHECKING:
@@ -238,13 +239,15 @@ def find_legacy_nfo(video_path: Path, number: str) -> tuple[Path, bytes] | None:
 
     先找与视频同名的 ``.nfo.bak`` / ``.nfo``; 找不到时 (多分集共用一份 NFO 等) 在同目录里找 ``<num>``
     与番号一致的那一份, 备份优先. 同名文件不校验 ``<num>``: 旧 NFO 的番号本身可能写错.
+    带 Amane 标记的 ``movie.nfo`` 副本 (``media/movie_nfo.py``) 是本程序自己的输出, 不当旧 NFO. 普通 NFO 没有作者标记,
+    认不出是不是本程序写的 (未解决: 整理后新目录里只剩本程序写的 NFO 时, 之后的带文件导入会把它当旧 NFO).
     """
     directory = video_path.parent
     same_name = directory / f"{video_path.stem}{NFO_SUFFIX}"
     for candidate in (nfo_backup_path(same_name), same_name):
         if candidate.is_file():
             content = _read_limited(candidate)
-            if content is not None:
+            if content is not None and mirror_source_name(content) is None:
                 return candidate, content
 
     try:
@@ -259,7 +262,7 @@ def find_legacy_nfo(video_path: Path, number: str) -> tuple[Path, bytes] | None:
         if not entry.is_file():
             continue
         content = _read_limited(entry)
-        if content is None:
+        if content is None or mirror_source_name(content) is not None:
             continue
         found = nfo_number(content)
         if found is not None and _normalize_number(found) == wanted:
@@ -284,6 +287,11 @@ class LocalNfoCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         if not query.file_path:
             self.logger.debug("no video path, skip")
             return None

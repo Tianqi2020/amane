@@ -4,7 +4,7 @@
 
 ## 数据所有权
 
-**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突按字段分流: 发行日期与 `nfo_import.order_fields` 里的字段由规则定值 (`Verdict.RULED`, 不问大模型、不加锁, 记一行「规则:」自动裁决), 其中 `order_fields` 的字段按剔除 `local_nfo` 之前的 `content_routes` 顺序比旧 NFO 与网上来源的先后 (`reconcile.OrderRule`); 其余字段交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值 (重刮替换该表时 `MANUAL` 行原样保留); 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖; 例外 (`ScrapeHandler. _release_stale_locks`, 写库前解锁): 标题目标语言为日文、本次标题有假名, 而库里的标题含 U+FFFD / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文 (旧译文; 用户手改的纯汉字日文标题不满足, 保持锁定; `TranslationCache` 打开时清掉含 U+FFFD 的译文), 或旧 NFO 导入的刮削里库里的发行日期等于配信日而网上有不同的实体日. 聚合取标题时 U+FFFD 候选一律跳过, 目标语言为日文时只可能是中文的写法 (`utils/language.py::looks_chinese_not_japanese`) 也跳过, 全链无合格候选才兜底. 旧 NFO 的标签导入前先过 `parsing/generated_tags.py`: 文件属性标记 (按 `nfo.tags` 当前与默认写法, `{value}` 当通配)、「名: 值」伪标签、番号前缀、促销活动名丢弃 (它们由整理按实际文件生成, 不是影片类型), 旧 MDCx 拼坏的 `X·4P` 拆成 X 与 `3P・4P`; 其它站点的标签不受影响, 已入库的由 `NFO_TAG_REPAIR` 按同一口径清理. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
+**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突按字段分流: 发行日期与 `nfo_import.order_fields` 里的字段由规则定值 (`Verdict.RULED`, 不问大模型、不加锁, 记一行「规则:」自动裁决), 其中 `order_fields` 的字段按剔除 `local_nfo` 之前的 `content_routes` 顺序比旧 NFO 与网上来源的先后 (`reconcile.OrderRule`); 其余字段交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值 (重刮替换该表时 `MANUAL` 行原样保留); 旧 NFO 导入不加锁 (旧 NFO 只是排在最后的第一层来源, 裁决是第二层记录, 每次按当前规则重算), 只有用户加的锁才锁住字段; 没读旧 NFO 文件的刮削 (没带文件、没开自动读取、文件读不到) 改用库里存的 `raw["local_nfo"]` 快照走同一套比对 (`ScrapeHandler._import_nfo_snapshot`): 网上没有的字段仍取旧 NFO 的值, 冲突字段已有判定行且两边的值没变的沿用原判定 (`legacy_nfo.memo_from_reviews`, 不再问大模型), 只有新出现的冲突才裁决 (理由为空的待审行与 `MANUAL` 行不沿用: 前者与带文件导入一样重新裁决、没有大模型就照旧待审; 后者解锁后交还给程序按当前规则取值, 用户锁着的字段不进比对; 沿用「多数站的值」要这次还算得出多数站的值), 不问身份、不更新身份待审、不解锁、不清行; 比对在 `result.metadata` 的深拷贝上做, 出错时退回普通刮削、`result` 原样, 只补上网上没有的旧 NFO 独有字段 (`_fill_from_snapshot`); 带 Amane 标记的 `movie.nfo` 副本不当旧 NFO (`find_legacy_nfo`); 普通 NFO 没有作者标记, 整理后新目录里只剩本程序写的 NFO 时仍会被当旧 NFO (未解决); 例外 (`ScrapeHandler._release_stale_locks`, 写库前解锁, 经 `Repository.release_stale_locks` 在写事务里重读再解; 有用户证据的锁不解): 标题目标语言为日文、本次标题有假名, 而库里的标题含 U+FFFD / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文 (旧译文; 用户手改的纯汉字日文标题不满足, 保持锁定; `TranslationCache` 打开时清掉含 U+FFFD 的译文). 聚合取标题时 U+FFFD 候选一律跳过, 目标语言为日文时只可能是中文的写法 (`utils/language.py::looks_chinese_not_japanese`) 也跳过, 全链无合格候选才兜底. 旧 NFO 的标签导入前先过 `parsing/generated_tags.py`: 文件属性标记 (按 `nfo.tags` 当前与默认写法, `{value}` 当通配)、「名: 值」伪标签、番号前缀、促销活动名丢弃 (它们由整理按实际文件生成, 不是影片类型), 旧 MDCx 拼坏的 `X·4P` 拆成 X 与 `3P・4P`; 其它站点的标签不受影响, 已入库的由 `NFO_TAG_REPAIR` 按同一口径清理. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
 
 实体边界:
 
@@ -59,6 +59,8 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 长文本 (`plot` / 演员 `overview`) 存**纯文本**: 上游的 HTML 片段、HTML 实体、异体空白 (NBSP / 全角空格)、XML 非法字符在入库前归一, HTML 换行与段落变成 `\n` 与空行. 归一必须幂等, 只在聚合输出与落库写入两处发生 (见 `utils/text.py`), 因此 `raw` 快照、merge 输入与库内值是同一份规范文本; 消费端 (NFO 写出、前端) 不识别 HTML. 存量行在下次写入时被清理.
 
+`title` 开头的本片番号 (大小写、连字符、空格、0 填充的差异都算) 在同一入口 (`aggregate/engine.py::_normalize_source_text`, `utils/text.py::strip_number_prefix`) 对所有来源统一剥掉, 爬虫不各自处理; 它是确定性规则, 第一层快照里的标题因此也不带番号前缀. 标题里的促销标记按设置 `scraping.title_noise_patterns` (正则词表, 默认覆盖 4K 映像宣传、`（BOD）`、MGS 特典映像与配信 / 特典宣传括号) 整段去掉, 只在取值时做 (`aggregate/engine.py::_fill_scalar`, 词表经 `title_noise_patterns` 带入), 第一层快照与 `raw` 存来源原文, 改词表不让快照变; 清完为空则不动.
+
 ### `field_sources`
 
 `{field_name: site_name}`, 仅记录**单源字段**的来源; 多源字段自带来源结构, 不写入. 只有非空取值才记来源, 因此为空不代表刮削失败 (判据见 [task-system.md](task-system.md)). 手动写入 (`WriteMode.MANUAL`: 编辑接口、助理、人工审核、合并对话框选定的来源值; 合并带的来源名被 `manual` 覆盖) 的字段记 `manual` (`MANUAL_FIELD_SOURCE`), 旧 NFO 导入的锁解开判定据此认出人工改动; 字段解锁后的自动写入改回站点. 用途是调试多源不一致与前端展示来源, 除此之外不参与业务逻辑; 未锁定字段重新刮削后被覆盖, 锁定字段保留原来源 (见「字段锁定」).
@@ -78,6 +80,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 - `AUTO`: 跳过锁定列并保留其既有值与既有 `field_sources`; `raw` 始终更新, 只更新 `raw` 也刷新 `updated_at`, 因此全锁条目仍参与 RESCRAPE 的年龄选择. 写入位置: 影片 `upsert_metadata` (`ScrapeHandler`); 演员 `save_actor` (ACTOR_SCRAPE) 与 `clean_actor_names` 的 `Actor.gender` 填空与别名行写入.
 - `MANUAL`: 无视锁, 并把本次写入的可锁字段并入 `locked_fields`. 写入位置: 两端 REST PATCH / merge / crop 与 Agent 工具.
 - `set_metadata_locks` / `set_actor_locks` 整体替换锁集合; 锁集合本身的变更不刷新 `updated_at`.
+- **用户锁的记录** (`Metadata.user_locked_fields`, 只有影片有): 哪些锁是用户加的. `set_metadata_locks` (REST `PUT /locks`、助理工具; 程序自己调时传 `by_user=False`; 先取写锁) 相对现有锁新增的字段与 `mark_user` 点名的字段 (详情页「全部锁定」, 已锁的也记)、`MANUAL` 写入随之加的锁、详情页选来源时保持锁定的字段并入; 锁被去掉 (含程序解锁) 时一并去掉; 程序按判定改值 (`settle_nfo_review`) 不加锁也不改这一列. 重导与带旧 NFO 的刮削据此解开没有用户证据的锁 (证据: 这一列、`field_sources` 记 `manual`、`MANUAL` 判定行, 口径 `repo_types.user_evidence_fields`, 见 [llm.md](llm.md)); 所有会改值或解锁的程序路径 (刮削写库事务里的二次核对、`_release_stale_locks`、审核页重试 `settle_nfo_review`) 都先看这份证据, 有证据的锁不解开也不改值. 迁移前的锁没有记录, 不回填.
 - 演员 `clear_actor_person` (REST `POST /actors/batch` 的 `clear_person` 动作) 清空档案 + `field_sources` + 锁 + `raw`, 保留 `name` / `gender`: 旧快照留着会在下次刮削被原样写回; 而 `raw` 非空是链式自动刮削的跳过判据, 清空后该演员重新入队, 代价是下次刮削全站重取.
 - 分类治理与实体 rename / delete 不读锁, 也不自动上锁 (用户显式操作); 演员实体 merge 例外: 源锁集并入 target, 而填空并入的未锁字段不额外上锁.
 
@@ -164,6 +167,10 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 - **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的刮削, `images` 为带两种缓存的刮削, `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 刮削每次都重新记录聚合步骤, 因此 `translate` / `images` 的重做在复用来源缓存时, 聚合记录随之更新为当前设置. 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行 (例如翻译已关闭) 时, 重做刮削会删掉该步骤的旧记录, 该片不再算受影响, 也不会一直重做不掉.
 - **接口**: `GET /api/provenance/summary`、`GET /api/provenance/stale` 与 `POST /api/provenance/redo`, 见 [api.md](api.md).
 
+## 第一层来源库的取代链
+
+`sources.db` 的 `snapshots.superseded_by` 指向取代它的新行. 清理 (purge) 把旧行打包移走后, 链上可能出现指向不存在的行的断头指针; 目前 src 里没有代码按 `superseded_by` 去取目标行. 以后做时间线时, 要能跳过不存在的目标行 (取不到就当链在此处结束), 不能把它当错误.
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
@@ -188,6 +195,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |--------|------|
 | `alias` | 源名映射到目标名; **表内保持单跳规范形** (写入时压缩入边, apply 不递归). 演员不使用该规则, 由 `ActorAlias` 行承担 |
 | `block` | 源名永久剔除; 指向该名的 alias 入边一并压成 block |
+
+`FacetRule.origin` (`manual` / `r18dev`, 旧行迁成 `manual`)、`evidence` (JSON, 可空) 与 `source_key` (自动规则来源名的比对键, 带索引, 手动行为空; 刮削时精确规则与实体都没命中的片商 / 发行商写法按它找同键的自动规则) 区分规则来路: 界面与接口建的都是 `manual`; 「同步片商 / 厂牌名」按 r18dev 牌子算出的单跳 alias 是 `r18dev` (只有片商与发行商), 依据记 r18dev 的表与 id、数据包导入时间 (只在表与 id 变化时才更新)、代码版本. 自动规则可整批重算 (只动 `r18dev` 行, `evidence` 里只有表、id、按片统计 (`by_film`, 按片写的规则才有)、争用 (`contested_with`)、孪生 (`twins`, 两个孪生牌子并成一个时记并起来的全部 id)、显示名退位 (`display_fallback`: `wanted` / `used` / `contested_with`) 参与「是否变了」的比较, 所以重跑零变化), 人改了自动规则的去向或把它压成 block 时这一行转成 `manual`; 手动行自动重算一律不动. 显示名映射的算法在 `db/facet_names.py`, 任务见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
 
 `tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
 

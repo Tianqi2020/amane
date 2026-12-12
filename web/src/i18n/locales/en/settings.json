@@ -23,9 +23,69 @@
     "test_mode": "Test mode",
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
+    "facet_names": "Studio / label names",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
-    "trash": "Trash"
+    "trash": "Trash",
+    "sources": "Sources",
+    "r18": "r18.dev database"
+  },
+  "layout": {
+    "groups": {
+      "scrape": "Scraping",
+      "organize": "Organize & output",
+      "library": "Library",
+      "ai": "AI services",
+      "system": "System",
+      "other": "Other"
+    },
+    "pages": {
+      "sources": "Sources & values",
+      "sites": "Sites",
+      "unmask": "Unmasking",
+      "actor_scraping": "Actors",
+      "images": "Images & trailers",
+      "art": "Watermark & upscaling",
+      "nfo_import": "Legacy NFO import",
+      "nfo": "NFO content",
+      "checks": "Pre-organize checks",
+      "library_defaults": "Library templates",
+      "media_server": "Media server",
+      "discard": "Discard",
+      "cleanup": "Legacy files & trash",
+      "facet_dedup": "Duplicate names",
+      "facet_names": "Studio / label names",
+      "library_view": "Library display & search",
+      "llm": "Translation",
+      "ruling": "LLM rulings & dedup",
+      "agent": "Agent",
+      "test_mode": "Test mode",
+      "network": "Network & browser",
+      "tasks": "Tasks & file monitoring",
+      "data": "Sources DB & logs",
+      "r18": "r18.dev database",
+      "other": "Other (ungrouped)"
+    },
+    "blocks": {
+      "sourceOrder": "Source order & values",
+      "sites": "Site settings",
+      "hostRateLimits": "Per-host rate limits",
+      "images": "Images & trailers",
+      "organizeChecks": "Pre-organize checks",
+      "existingImages": "Existing images",
+      "ruling": "LLM rulings & dedup"
+    },
+    "blockNotes": {
+      "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
+      "sites": "Per-site address, proxy, browser, rate limit and login details. Pick a site to view and edit it.",
+      "hostRateLimits": "Per-hostname rate limits; they override the per-site rate limits under Site settings and are rarely needed. The default rate only applies to hosts not configured here or in site settings (e.g. image CDNs).",
+      "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
+      "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
+      "existingImages": "What to do with images already at the library path when organizing.",
+      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled under Scraping → Legacy NFO import."
+    },
+    "advanced": "Advanced",
+    "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
   },
   "sections": {
     "trash": "Deleting files and folders is no longer permanent: they are first renamed into .amane_trash under the library root (listed as Delete batches in the library's Replaced images trash, restorable) and purged for good only after the retention period or capacity set here; every purge is logged. Other batches in that trash are never purged automatically",
@@ -34,7 +94,9 @@
     "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
-    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected"
+    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -87,11 +149,51 @@
       },
       "trailer_offload_video_threshold": {
         "label": "Trailer drop-after-organize video count",
-        "description": "When the library holds more titles than this (counting only titles whose file exists on disk and is not discarded; a multi-part title counts once), the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
+        "description": "When the library holds more titles than this (counting only titles whose file exists on disk and is not marked skip; a multi-part title counts once), the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
+      },
+      "resource_recheck_hours": {
+        "label": "Image recheck interval (hours)",
+        "description": "When re-scraping, an already downloaded cover, poster or still is checked against the remote again (HEAD: size, ETag, Last-Modified) only if the last check is older than this many hours; it is downloaded again only if something changed. 0 checks every time (it does not turn checking off); to turn it off, enter a very large number such as 87600 (10 years). Images never checked before get one HEAD each on the first re-scrape. Trailers are not checked: the same URL is skipped"
+      },
+      "placeholder_min_bytes": {
+        "label": "Suspected placeholder size floor (bytes)",
+        "description": "A downloaded image smaller than the floor of its category is treated as a suspected placeholder (the \"not found\" picture an image host swaps in after a title is taken down is usually far smaller than a real image): it is not adopted on first download, does not replace the old file on re-download, and is added to the \"Suspected placeholders to review\" list for you to confirm as placeholder or normal. 0 means that category is not judged by size. Actor portraits and small samples are small by nature, so they default to 0 and rely on the content hash of known placeholders only. These defaults only reject small images from hosts where they were measured (DMM family, up-timely, mgstage, prestige; based on the size distribution of 1178 censored titles in the dev library, covers almost all from awsimgsrc); small images from other hosts are still adopted and only listed for review (reason \"small image from an uncalibrated host\"), for you to decide",
+        "cover": {
+          "label": "Cover",
+          "description": "Default 20000"
+        },
+        "poster": {
+          "label": "Poster",
+          "description": "Default 6000"
+        },
+        "fanart": {
+          "label": "Still",
+          "description": "Default 8000"
+        },
+        "actor": {
+          "label": "Actor portrait",
+          "description": "Default 0 (not judged by size)"
+        },
+        "other": {
+          "label": "Other",
+          "description": "Default 0 (not judged by size)"
+        }
+      },
+      "placeholder_min_ratio": {
+        "label": "Re-download size ratio for suspected placeholders",
+        "description": "When the same URL is downloaded again and the new file is smaller than this fraction of the old one, it is treated as a suspected placeholder: it does not replace the old file and is added to the \"Suspected placeholders to review\" list. 0 means no ratio check"
       },
       "verify_cover": {
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"
+      },
+      "cover_ratio_tolerance": {
+        "label": "Cover ratio tolerance",
+        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used"
+      },
+      "poster_ratio_tolerance": {
+        "label": "Source poster ratio tolerance",
+        "description": "Fall back to the next source if a (non-cropped) source poster differs from the DMM poster by more than this fraction in aspect ratio. When the DMM poster is too small to serve as a reference, it is compared with the poster crop ratio. Images whose size cannot be read are not used"
       },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
@@ -231,6 +333,10 @@
             }
           }
         }
+      },
+      "title_noise_patterns": {
+        "label": "Title Cleanup Patterns",
+        "description": "Regular expressions, one per line. Promo, delivery or bonus markers that sites append to titles (e.g. 【圧倒的4K映像でヌク！】, (BOD)) are removed as whole segments while scraping; only matched text is removed, and a title that would become empty is left alone"
       },
       "field_blacklist": {
         "label": "Field Exclusions",
@@ -385,7 +491,8 @@
             "jp": "Japanese",
             "en": "English"
           }
-        }
+        },
+        "description": "Which language version to request per field from multi-language sites. When the title is set to Japanese, Chinese-looking titles are not taken as the Japanese original"
       },
       "site_config": {
         "label": "Site Configuration",
@@ -541,6 +648,26 @@
           "rate_limit": {
             "label": "Rate Limit",
             "description": "Max requests per second for this site"
+          },
+          "max_concurrency": {
+            "label": "Max Concurrency",
+            "description": "Max requests in flight at once for this site; 0 = explicitly unlimited, empty = site default (unlimited for most sites, 1 for javdb). Independent of the rate limit (which spaces request starts)"
+          },
+          "jitter_seconds": {
+            "label": "Interval jitter",
+            "description": "Gap between two requests = base interval (1 / rate limit) plus a random 0 to this many seconds, so the cadence is not a fixed beat; 0 = none"
+          },
+          "hourly_limit": {
+            "label": "Requests per hour",
+            "description": "Max requests this site may send in a rolling 60 minutes; 0 or empty = unlimited (empty = site default for javdb / javlibrary). When exceeded the site is skipped for that scrape, not counted as a failure and no circuit trips; counts survive restarts"
+          },
+          "daily_limit": {
+            "label": "Requests per day",
+            "description": "Max requests this site may send in a rolling 24 hours; 0 or empty = unlimited (empty = site default for javdb / javlibrary). When exceeded the site is skipped for that scrape, not counted as a failure and no circuit trips; counts survive restarts"
+          },
+          "on_demand": {
+            "label": "On-demand scraping",
+            "description": "When on, this site is not requested in each film's main flow but in the third stage: only when the authoritative source has no result, plot / portrait cover / thumbnail / stills / non-male actors has an empty one, or the site identity check is disputed or held; a rating alone never triggers it"
           },
           "languages": {
             "label": "Language Priority",
@@ -960,6 +1087,10 @@
       "verify_tls": {
         "label": "Verify certificate",
         "description": "Verify HTTPS certificates; disable for self-signed"
+      },
+      "carry_bif": {
+        "label": "Carry thumbnail tracks",
+        "description": "When organizing, move the progress-bar thumbnails Emby generated (such as video-320-10.bif) along with the video and rename them after it. When off they stay in the source folder and Emby regenerates them by reading the video again"
       }
     },
     "nfo": {
@@ -1060,7 +1191,8 @@
         "description": "API endpoint. Used when the method is API; facet dedup always uses this group of settings"
       },
       "model": {
-        "label": "Model"
+        "label": "Model",
+        "description": "Model used for rulings; used when the ruling method is API, always used for facet dedup"
       },
       "rate_limit": {
         "label": "Requests per second",
@@ -1115,7 +1247,7 @@
     "network": {
       "proxy": {
         "label": "Proxy",
-        "description": "HTTP/SOCKS5 proxy address (e.g. socks5://127.0.0.1:1080)"
+        "description": "HTTP/SOCKS5 proxy address (e.g. socks5://127.0.0.1:1080); individual sites can use their own proxy or none under Scraping → Sites"
       },
       "timeout": {
         "label": "Request Timeout",
@@ -1182,6 +1314,10 @@
       "default_rate_limit": {
         "label": "Default Rate Limit",
         "description": "Only applies to hosts that are not configured in Rate Limits or in a site's settings (such as image CDNs); most sites have their own default limit and are not affected"
+      },
+      "tls_insecure_hosts": {
+        "label": "Skip Certificate Check For Hosts",
+        "description": "Host names whose HTTPS certificate is not verified (subdomains included). Empty by default: every site is verified. Only add a site you trust whose certificate is broken; connections to it are then not protected against interception. Local http:// services are not affected"
       }
     },
     "worker": {
@@ -1229,7 +1365,9 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1260,7 +1398,9 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
+            "facet_names_sync": "Sync studio / label names",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -1295,7 +1435,9 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1328,7 +1470,9 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1359,7 +1503,9 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
+            "facet_names_sync": "Sync studio / label names",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -1459,7 +1605,8 @@
           "WARNING": "Warning",
           "ERROR": "Error",
           "CRITICAL": "Critical"
-        }
+        },
+        "description": "Log verbosity; switch to DEBUG temporarily when troubleshooting"
       },
       "debug_capture": {
         "label": "Debug Capture",
@@ -1489,17 +1636,20 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "API type; choose Chat for OpenAI-compatible services such as local Ollama"
       },
       "base_url": {
         "label": "API Endpoint",
         "description": "OpenAI-compatible API base URL"
       },
       "model": {
-        "label": "Model"
+        "label": "Model",
+        "description": "Model used for translation; must exist on the server (e.g. an Ollama model tag)"
       },
       "rate_limit": {
-        "label": "Max requests per second"
+        "label": "Max requests per second",
+        "description": "Maximum translation requests per second"
       },
       "max_concurrency": {
         "label": "Max concurrent requests",
@@ -1533,7 +1683,8 @@
         }
       },
       "system_prompt": {
-        "label": "System Prompt"
+        "label": "System Prompt",
+        "description": "Instructions sent to the model when translating; empty uses the built-in ones. {target_lang} stands for the target language; field notes and output rules are appended by Amane"
       },
       "field_prompts": {
         "label": "Field Prompts",
@@ -1544,7 +1695,8 @@
           "title": "Title",
           "tags": "Tags",
           "plot": "Plot"
-        }
+        },
+        "description": "Replace the built-in note for a field (title, plot, tags); unlisted or empty fields use the built-in note. {target_lang} stands for the target language"
       },
       "local_service": {
         "label": "Local translation service",
@@ -1589,13 +1741,16 @@
         }
       },
       "api_key": {
-        "label": "API Key"
+        "label": "API Key",
+        "description": "API key for the agent; stored separately from translation and ruling keys"
       },
       "base_url": {
-        "label": "API Endpoint"
+        "label": "API Endpoint",
+        "description": "API endpoint for the agent"
       },
       "model": {
-        "label": "Model"
+        "label": "Model",
+        "description": "Model used by the agent"
       },
       "thinking": {
         "label": "Default Thinking Level",
@@ -1668,12 +1823,14 @@
         "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
       },
       "psql_path": {
-        "label": "psql Path"
+        "label": "psql Path",
+        "description": "psql program used for imports; a bare name is looked up on PATH"
       }
     },
     "watermark": {
       "enabled": {
-        "label": "Enable watermark"
+        "label": "Enable watermark",
+        "description": "Stamp covers and posters with badges for movie attributes (subtitles, uncensored, cracked, leaked, resolution) when organizing; originals are kept, re-organize to remove"
       },
       "scale": {
         "label": "Watermark size",
@@ -1738,7 +1895,8 @@
         }
       },
       "download_images": {
-        "label": "Download Avatars"
+        "label": "Download Avatars",
+        "description": "Download actor photos when scraping actors"
       },
       "auto_scrape": {
         "label": "Auto-scrape",
@@ -1966,6 +2124,50 @@
         }
       }
     },
+    "facet_names": {
+      "enabled": {
+        "label": "Sync studio / label names",
+        "description": "Allow the Sync studio / label names task to change rules and names in the library. When off the task only logs a line; existing automatic rules keep working"
+      },
+      "studio_order": {
+        "label": "Studio name order",
+        "description": "The first one with a value wins: Manual = a name added by hand (Chinese), English = r18dev English name, Japanese = r18dev Japanese name. Default Manual, English, Japanese (studios keep English)",
+        "$": {
+          "options": {
+            "manual": "Manual",
+            "en": "English",
+            "ja": "Japanese"
+          }
+        }
+      },
+      "publisher_order": {
+        "label": "Label name order",
+        "description": "Same as above. Default Manual, Japanese (labels use Japanese; a Japanese name that is already Latin, like MOODYZ DIVA, is kept as is)",
+        "$": {
+          "options": {
+            "manual": "Manual",
+            "en": "English",
+            "ja": "Japanese"
+          }
+        }
+      },
+      "sync_after_r18_import": {
+        "label": "Sync after r18dev import",
+        "description": "Run the studio / label name sync once after a successful r18dev dump import (the master switch above must also be on)"
+      },
+      "exclude": {
+        "label": "Names to keep as they are",
+        "description": "List spellings per kind (one per line): a listed spelling, and any spelling that differs from it only in full/half-width or punctuation, is kept as it is: no automatic rule, never renamed or merged. Existing automatic rules for such spellings are removed at the next sync (names already changed in the library are not changed back). Use it to keep one name as it is",
+        "studio": {
+          "label": "Studios",
+          "description": "Studio spellings to keep"
+        },
+        "publisher": {
+          "label": "Labels (publishers)",
+          "description": "Label spellings to keep"
+        }
+      }
+    },
     "unmask": {
       "enabled": {
         "label": "Restore masked words",
@@ -2095,6 +2297,24 @@
           }
         }
       }
+    },
+    "sources": {
+      "retention_months": {
+        "label": "Retention (months)",
+        "description": "How long superseded old snapshots are kept; only snapshots superseded earlier than this are cleaned"
+      },
+      "purge_scope": {
+        "label": "Cleanup scope",
+        "description": "\"superseded_only\" (default): current snapshots are not removed. \"all\": current snapshots not seen again within the retention period may also be removed (awaiting user confirmation: manual and automatic cleanup both refuse it until then)",
+        "options": {
+          "superseded_only": "Superseded snapshots only",
+          "all": "Including current snapshots"
+        }
+      },
+      "auto_purge": {
+        "label": "Automatic cleanup",
+        "description": "Off by default. When on, runs the same cleanup as the Data page at most once a day (a recovery package is written first)"
+      }
     }
   },
   "testMode": {
@@ -2166,6 +2386,7 @@
     },
     "imported": "Imported {{total}}",
     "skipped": "Skipped (domain mismatch, malformed, or overridden by a same-name cookie): {{items}}",
+    "suspendedNote": "Account suspended until {{until}}; it resumes automatically then. Re-importing cookies does not lift the suspension.",
     "importFailed": "Import failed",
     "testFailed": "Login test failed",
     "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
@@ -2178,6 +2399,7 @@
       "blocked": "Cannot tell: the request was blocked ({{failure}})",
       "network": "Cannot tell: the request failed ({{failure}})",
       "noMarker": "Cannot tell: no login marker found on the page (the site layout may have changed)",
+      "suspended": "Account suspended until {{until}} and resumes automatically then; no request was sent, and re-importing cookies does not help meanwhile",
       "sent": "Cookies sent with this request: {{names}}"
     },
     "imported_one": "siteCookie.imported",

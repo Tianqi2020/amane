@@ -13,11 +13,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import structlog
 
+from amane.aggregate.special_edition import FILE_MEASURED_SOURCE
 from amane.aggregate.stale import IDENTITY_MARK, is_stale
 from amane.build_info import code_version
 
@@ -34,6 +35,29 @@ NFO = "local_nfo"
 #: 这些状态的站不能给库值供值 (快照留着当证据): 自检据此查「排除的站的东西进了库值」.
 #: 存疑 (``disputed``) 不算禁用: 存疑站照常供值, 只记录并给一键换源 (用户定的口径); 追溯里「存疑」是单独的条件.
 BARRED_STATES = frozenset({"excluded", "held"})
+_DEMOTED_FALLBACK_FIELDS = frozenset({"poster_urls", "thumb_urls", "trailer_urls"})
+"""降级站在这些商品字段上只在别的站都没值时才轮到, 记 ``demoted_fallback``."""
+
+
+CIRCUIT_BASIS = "circuit_open"
+"""逐站结论 ``skipped`` 的依据: 站点登录失效熔断期间没发请求."""
+ACCESS_SKIP_BASES = ("circuit_open", "account_suspended", "budget_exhausted")
+"""没发请求是因为站点访问被拦下的几种依据 (登录失效熔断 / 账号被停用 / 请求预算用完): 补抓清单把它们列为 ``circuit_skipped``.
+按需站没触发 (``on_demand_not_triggered``) 也记 ``skipped`` 但不是问题, 不在其内."""
+
+
+_SKIPPABLE_STATES = frozenset({"accepted", "stale"})
+"""被熔断跳过时可以记成 ``skipped`` 的原状态; excluded / held / disputed / demoted / released 是身份结论, 不让 ``skipped`` 盖掉, 保留原结论."""
+
+
+def _basis(basis: Any, skip: str | None, state: str) -> Any:
+    """没发请求的标注: 记成 ``skipped`` 的站 basis 就是跳过原因 (``circuit_open`` / ``account_suspended`` / ``budget_exhausted`` /
+    ``on_demand_not_triggered``); 保留原结论的站在原 basis 后面追加 ``|原因``."""
+    if skip is None:
+        return basis
+    if state in _SKIPPABLE_STATES:
+        return skip
+    return f"{basis}|{skip}" if basis else skip
 
 
 def site_state(snapshot: Any) -> str:
@@ -68,6 +92,8 @@ def _origin_of(field: str, source: str | None, locked: bool) -> str:
         return "manual"
     if source == NFO:
         return "legacy_nfo"
+    if source == FILE_MEASURED_SOURCE:
+        return "file"
     if source:
         return "site"
     return "unsourced"
@@ -81,6 +107,7 @@ def build_values(
     task_id: int | None,
     item_sources: Mapping[str, Mapping[str, str]] | None = None,
     item_origins: Mapping[str, str] | None = None,
+    field_notes: Mapping[str, Sequence[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
@@ -103,7 +130,7 @@ def build_values(
         origin = _origin_of(name, source, name in locked)
         for index, group, item in items:
             row_source = source
-            steps: list[str] = []
+            steps: list[str] = list((field_notes or {}).get(name, ()))
             supporters: list[str] = []
             if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
                 row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
@@ -115,6 +142,9 @@ def build_values(
                     row_source = declared
                     if states[declared] in BARRED_STATES:
                         steps.append(f"barred:{states[declared]}")
+                    elif states[declared] == "demoted" and name in _DEMOTED_FALLBACK_FIELDS:
+                        # 演员等作品字段照取值顺序取, 降级站排在前面也不算兜底; 只有商品字段才是最后的兜底.
+                        steps.append("demoted_fallback")  # 降级站 (另一个商品) 只作最后的兜底来源
                 else:
                     supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
                     leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
@@ -135,9 +165,8 @@ def build_values(
                     steps.append(f"barred:{states[row_source]}")
             elif (
                 origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
-            ):
-                if snapshots[source].get(name) != item:
-                    steps.append("processed")
+            ) and snapshots[source].get(name) != item:
+                steps.append("processed")
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
@@ -179,11 +208,16 @@ def build_verdicts(
     durations: Mapping[str, str],
     failed_sites: list[str],
     task_id: int | None,
+    circuit_skipped: Collection[str] | Mapping[str, str] = (),
     fresh: Collection[str] | None = None,
     prior: Mapping[str, tuple[str | None, int | None]] | None = None,
 ) -> list[dict[str, Any]]:
     """逐站结论. ``fresh``: 这次刮削真正请求到的快照键 (没有给就全当新请求); 其余是复用缓存 / 沿用库里旧快照, 记 ``cached=1``,
     ``snapshot_task_id`` 沿用上一条判定里同一份内容 (哈希相同) 记的任务, 对不上就留空 (不冒认是这次任务取的)."""
+    # 没发请求的站 → 原因 (只给站名集合时一律是登录熔断, 旧调用方式).
+    skips: dict[str, str] = (
+        dict(circuit_skipped) if isinstance(circuit_skipped, Mapping) else dict.fromkeys(circuit_skipped, CIRCUIT_BASIS)
+    )
     detail: dict[str, dict[str, Any]] = {}
     for items in (demoted, disputes, held, excluded):
         for item in items:
@@ -202,17 +236,47 @@ def build_verdicts(
                 "payload_sha256": sha,
                 "snapshot_task_id": (old_task if old_sha == sha else None) if reused else task_id,
                 "cached": 1 if reused else 0,
-                "verdict": "failed" if site in failed_sites and state == "accepted" else state,
+                "verdict": "skipped"
+                if site in skips and state in _SKIPPABLE_STATES
+                else ("failed" if site in failed_sites and state == "accepted" else state),
                 "duration_relation": durations.get(site) or durations.get(key),
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
                 "conflicts_with": dumps(info.get("conflicts_with")),
                 "dimensions": dumps(info.get("dimensions")),
-                "basis": info.get("basis"),
+                "basis": _basis(info.get("basis"), skips.get(site), state),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
+                "edition": dumps(snap.get("edition")) if isinstance(snap, Mapping) else None,
             }
         )
+    # 被熔断跳过、库里又没有快照的站也留一行: 补抓清单要靠它知道「这个站这次是因为登录失效被跳过的」.
+    present = {key.split(":", 1)[0] for key in snapshots}
+    out.extend(
+        {
+            "site_key": site,
+            "payload_sha256": None,
+            "snapshot_task_id": None,
+            "cached": 0,
+            "verdict": "skipped",
+            "duration_relation": None,
+            "site_runtime": None,
+            "conflicts_with": None,
+            "dimensions": None,
+            "basis": skips[site],
+            "strength": None,
+            "product_key": None,
+        }
+        for site in sorted(set(skips) - present)
+    )
     return out
+
+
+def _skips_of(result: Any) -> dict[str, str]:
+    """本次没发请求的站 → 原因: ``AggregateResult.skip_reasons``; 没有它 (旧结果对象) 时 ``circuit_skipped_sites`` 一律按登录熔断."""
+    reasons = getattr(result, "skip_reasons", None)
+    if reasons:
+        return dict(reasons)
+    return dict.fromkeys(getattr(result, "circuit_skipped_sites", ()) or (), CIRCUIT_BASIS)
 
 
 def settings_fingerprint(settings: Any) -> str | None:
@@ -272,6 +336,7 @@ async def record_scrape(
         durations=result.duration_relations,
         failed_sites=result.failed_sites,
         task_id=task_id,
+        circuit_skipped=_skips_of(result),
         fresh=fresh,
         prior=prior,
     )
@@ -282,6 +347,7 @@ async def record_scrape(
         task_id=task_id,
         item_sources=result.metadata.item_sources,
         item_origins=result.metadata.item_origins,
+        field_notes=result.field_notes,
     )
     judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
     # 字段分歧清单 (只记录, 不改值).

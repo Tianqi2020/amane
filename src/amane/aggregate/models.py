@@ -1,7 +1,61 @@
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from ..crawlers.models import FilmActor
+
+if TYPE_CHECKING:
+    from ..crawlers.http import CapturedPage  # 运行时不导入: crawlers.http 经 config.manager 绕回 aggregate, 会成环
+
+
+@dataclass
+class SiteObservation:
+    """第一层观测: 引擎真去请求某个站并拿到结果 (缓存复用的不算). ``payload`` 是规范化后的快照 (与写进 raw 的同一份, 未加标记)."""
+
+    key: str
+    """节点缓存键 (``site`` 或 ``site:lang``)."""
+    payload: dict[str, Any]
+    detail_url: str | None
+    fetched_at: datetime
+    pages: list[CapturedPage] = field(default_factory=list)
+    duration_ms: int | None = None
+
+
+@dataclass
+class FetchAttempt:
+    """第一层观测: 真请求没有产出可用快照 (没找到 / 与线索对不上 / 出错); 只记尝试, 不顶替已有快照."""
+
+    key: str
+    outcome: str
+    """``miss`` / ``clue_mismatch`` / ``error`` (空结果、http_error 由来源库按快照内容与原因再细分)."""
+    fetched_at: datetime
+    reason: str | None = None
+    pages: list[CapturedPage] = field(default_factory=list)
+    duration_ms: int | None = None
+    http_status: int | None = None
+    """来源抛 ``SourceError`` 时它自带的状态码; 没有时来源库取截到的最后一个页面的状态码."""
+
+
+@dataclass
+class ObservationCollector:
+    """任务级的第一层观测收集器: 一次刮削任务里引擎的主聚合、旧 NFO 兜底、窄化重聚合、试判重聚合各自产出的观测与尝试都追加进来.
+
+    同一个观测 / 尝试对象 (兜底结果会沿用主聚合的列表) 只收一次; 任务结束前由处理器一次写进来源库, 不因提前返回或后续步骤出错而丢.
+    """
+
+    observations: list[SiteObservation] = field(default_factory=list)
+    attempts: list[FetchAttempt] = field(default_factory=list)
+    _seen: set[int] = field(default_factory=set, repr=False)
+
+    def absorb(self, result: AggregateResult) -> None:
+        for item in result.observations:
+            if id(item) not in self._seen:
+                self._seen.add(id(item))
+                self.observations.append(item)
+        for attempt in result.attempts:
+            if id(attempt) not in self._seen:
+                self._seen.add(id(attempt))
+                self.attempts.append(attempt)
 
 
 @dataclass
@@ -45,6 +99,9 @@ class AggregatedMetadata:
     不事后按值反推. 没有逐项记录的列表字段 (标签、导演) 整份来自 ``field_sources`` 里的那个站."""
     item_origins: dict[str, str] = field(default_factory=dict)
     """物化后的本地地址 -> 它的原始网址 (裁切出的海报指回被裁的封面); 第二层记原网址."""
+    poster_fallback: dict[str, str] = field(default_factory=dict)
+    """降级站 (同作品、不同商品) 的海报地址 -> 来源站键: 别的站有封面所以 ``poster_urls`` 留空等物化裁切时, 把降级站的海报留作
+    物化的最后候选 (裁切没成功或关了 ``crop_poster`` 才用, 见 ``materialize_images``). 不在 ``item_sources`` 里, 真用上了才由刮削记入."""
 
 
 @dataclass
@@ -65,9 +122,15 @@ class AggregateResult:
     """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
     held_sources: list[dict[str, Any]] = field(default_factory=list)
     """用户文件的证据定不下时与它判为不同片的站 (JSON 可序列化, 同 ``excluded_sources``): 快照留着, 不给字段供值, 记身份待审."""
+    observations: list[SiteObservation] = field(default_factory=list)
+    """第一层观测: 本次真请求成功拿到快照的节点 (含被排除 / held 的站; 缓存复用的不收). 判定归第二层, 这里只管观测."""
+    attempts: list[FetchAttempt] = field(default_factory=list)
+    """第一层观测: 本次真请求没产出可用快照的节点 (没找到 / 与线索对不上 / 出错)."""
     witness: dict[str, Any] | None = None
     """用户文件的证据参与判定的记录 (``identity.WitnessReport.to_dict``): ``decision`` / ``strength`` / ``supporting`` / ``opposing`` / ``note``;
     没有证据或没有对立站时为 None."""
+    field_notes: dict[str, list[str]] = field(default_factory=dict)
+    """字段 → 取值过程的补充说明 (第二层 ``field_values.steps`` 追加这些): 片长改写为文件实测时记依据 (``file_measured:<依据>``, 由刮削处理器填); 日文口径字段只有罗马字候选时记 ``romanized_only:<来源>`` (聚合时填)."""
     witness_filled: dict[str, str] = field(default_factory=dict)
     """用户文件的证据处置后没有站可取值的字段 → 改用的值 (``local_nfo`` 取旧 NFO / ``kept`` 保留库里原值); 由调用方 (刮削处理器) 填."""
     demoted_sources: list[dict[str, Any]] = field(default_factory=list)
@@ -92,6 +155,14 @@ class AggregateResult:
     """重新请求失败、退回使用库里带 ``_stale`` 的旧快照的节点键: 它们进了聚合, 库里保留旧快照并更新 ``_stale``."""
     stale_fallback_keys: list[str] = field(default_factory=list)
     """同 ``stale_fallback_sites`` 但是快照键 (带语言后缀): 第二层按键记哪些快照是复用的旧数据."""
+    frozen_sites: list[str] = field(default_factory=list)
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与标记原样保留, 也不记失败."""
+    circuit_skipped_sites: list[str] = field(default_factory=list)
+    """被熔断 / 账号停用 / 请求预算用完而跳过的站名: 没发请求、不算失败; 第二层逐站结论记 ``skipped``, 补抓清单据此列为 ``circuit_skipped``.
+    具体是哪一种见 ``skip_reasons``."""
+    skip_reasons: dict[str, str] = field(default_factory=dict)
+    """没发请求的站 → 原因 (第二层逐站结论的 basis): ``circuit_open`` / ``account_suspended`` / ``budget_exhausted``, 以及按需站没触发的
+    ``on_demand_not_triggered`` (这一种不在 ``circuit_skipped_sites`` 里: 不是出了问题, 补抓清单也不列)."""
     fallback_sites: list[str] = field(default_factory=list)
     """兜底放行而实际发了请求的站 (站名): 其它来源全无可用结果时对被前缀跳过的专属站补查的那一轮."""
     fallback_hits: list[str] = field(default_factory=list)
