@@ -88,7 +88,10 @@ async def test_without_reset_new_ruling_lands_too(
 
 
 @pytest.mark.asyncio
-async def test_failed_import_touches_nothing(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+async def test_failed_import_clears_no_rows_and_keeps_nfo_values(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """旧 NFO 找不到: 不清行、不解锁; 退回普通刮削, 用库里的旧 NFO 快照 (见 test_nfo_snapshot_scrape), 待审冲突与旧 NFO 独有的简介都不变."""
     media_id = await _first_import(repo, resource_store, tmp_path)
     (tmp_path / "ABC-123" / "ABC-123.nfo").unlink()  # 旧 NFO 找不到: 退回普通刮削
     handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
@@ -98,8 +101,7 @@ async def test_failed_import_touches_nothing(repo: Repository, resource_store: R
     assert result.result is not None and result.result.cleared_field_reviews == 0
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
-    # 旧 NFO 找不到退回普通刮削: 导入不加锁, 标题随网上来源 (没有导入也就没有清行).
-    assert meta.locked_fields == [] and meta.title == "日本語タイトル"
+    assert meta.locked_fields == [] and meta.title == "中文标题" and meta.plot == "旧简介"
     rows, total = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert total == 1 and rows[0].review.status is NfoReviewStatus.PENDING
 

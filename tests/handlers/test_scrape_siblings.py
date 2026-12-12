@@ -186,7 +186,7 @@ async def test_stale_lock_released_on_scraped_sibling_only(repo: Repository, res
     for meta in (main, other):
         assert meta.id is not None
         await repo.upsert_metadata(NUMBER, variant=meta.variant, title=zh_title)
-        await repo.set_metadata_locks(meta.id, [MetadataField.TITLE])
+        await repo.set_metadata_locks(meta.id, [MetadataField.TITLE], by_user=False)
     handler = _handler(repo, resource_store, FilmSite(2009, "二〇〇九年のテスト作品"), title_language=Language.JP)
     result = await handler.handle(_payload(variant="2009"))
     assert result.success, result.error

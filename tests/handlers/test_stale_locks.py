@@ -126,7 +126,7 @@ def _handler(
 async def test_locked_translated_title_is_replaced_by_japanese(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE])
+    await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE], legacy=True)
     media_id = await _media(repo, tmp_path, with_nfo=False)
 
     result = await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(
@@ -137,6 +137,21 @@ async def test_locked_translated_title_is_replaced_by_japanese(
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
     assert meta.title == JA_TITLE
+
+
+@pytest.mark.asyncio
+async def test_user_locked_translated_looking_title_is_never_replaced(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """用户在界面上锁了一个中文标题 (与旧译文长得一样): 没有旧导入的证据, 刮削不解锁、不换值, 用户记录也还在."""
+    meta_id = await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.title == ZH_TITLE
+    assert F.TITLE in meta.locked_fields and "title" in meta.user_locked_fields
 
 
 @pytest.mark.asyncio
@@ -259,7 +274,7 @@ async def test_locked_title_equal_to_cached_translation_is_released(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     """库里的标题恰是翻译缓存里的一条标题译文 (即便是纯汉字): 认作旧译文, 解锁."""
-    await _stored(repo, title="東京の夜景", release="2021-07-13", locked=[F.TITLE])
+    await _stored(repo, title="東京の夜景", release="2021-07-13", locked=[F.TITLE], legacy=True)
     media_id = await _media(repo, tmp_path, with_nfo=False)
     translator = CachedOutputs({"東京の夜景"})
 

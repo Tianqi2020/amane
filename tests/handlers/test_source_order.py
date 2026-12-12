@@ -411,7 +411,7 @@ async def test_upsert_releases_locks_in_the_same_write(repo: Repository) -> None
     """解锁随写值在同一个事务里完成: 写进了新值锁就解开了; 没有 release_locks 时锁照旧挡住写入."""
     meta = await repo.upsert_metadata("ABC-123", title="旧")
     assert meta.id is not None
-    await repo.set_metadata_locks(meta.id, {F.TITLE})
+    await repo.set_metadata_locks(meta.id, {F.TITLE}, by_user=False)  # 旧导入锁 (没有用户记录)
 
     kept = await repo.upsert_metadata("ABC-123", title="新")
     released = await repo.upsert_metadata("ABC-123", title="新", release_locks={F.TITLE: ("旧", None)})
