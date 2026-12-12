@@ -112,10 +112,7 @@ from .stale import (
     IDENTITY_DEMOTED,
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
-    PINNED_REASONS,
-    STALE_MARK,
     identity_mark,
-    is_identity_marked,
     retry_decision,
 )
 
@@ -301,7 +298,12 @@ async def aggregate(
 
     # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值; field_priority 里写了它们的也忽略.
     # 它能补哪些字段由调用方按来源声明、字段黑名单与锁定字段算好后经 ``rescue_fields`` 给出.
-    graph = build_graph(_without_sites(field_priority, rescue_sites), fl, multi_lang_sites=multi_lang_sites)
+    # 按需站 (``on_demand_sites``) 例外: 它留在字段链上, 库里有旧快照时照常参与聚合 (前两段不为它发请求), 第三段才按触发条件请求新数据.
+    graph = build_graph(
+        _without_sites(field_priority, set(rescue_sites) - {str(site) for site in on_demand_sites}),
+        fl,
+        multi_lang_sites=multi_lang_sites,
+    )
     current().debug("fetch graph built", graph=str(graph))
     state = await execute_graph(
         graph,
@@ -694,6 +696,8 @@ async def execute_graph(
         await _report_progress(on_progress, state, fallback_nodes, field_total)
 
     _assemble_aggregate_fields(graph, state)
+    # 按需站前两段只用了旧快照 (记成冻结); 第三段可能请求它, 先解冻, 没请求的由 ``_freeze_unrequested_on_demand`` 重新冻结.
+    state.frozen_sites -= state.on_demand_sites
     await _guarded_rescue(
         graph,
         state,
@@ -1127,6 +1131,7 @@ async def _fetch_phase(
                 frozen=state.frozen_sites,
                 circuit=state.circuit_skipped,
                 skip_reasons=state.skip_reasons,
+                on_demand=state.on_demand_sites,
             )
             for node in nodes
         )
@@ -1134,6 +1139,8 @@ async def _fetch_phase(
     for node, data in results:
         cache_key = node.cache_key
         state.fetched[cache_key] = data
+        if node.site in state.on_demand_sites:
+            continue  # 按需站前两段没发请求 (旧快照已进 fetched 供取值); 要不要请求由第三段定, 请求了才记 queried / failed
         if data is None and node.site in state.frozen_sites:
             if cache_key in state.circuit_skipped:
                 state.sites_queried.append(cache_key)  # 熔断跳过也列进任务摘要, 只是不算失败
@@ -1781,6 +1788,19 @@ def frozen_snapshots(raw: Mapping[str, Any] | None) -> Generator[None]:
         _FROZEN_RAW.reset(token)
 
 
+_FRESH_SITES: ContextVar[frozenset[str]] = ContextVar("fresh_sites", default=frozenset())
+
+
+@contextmanager
+def fresh_sites(sites: Collection[str]) -> Generator[None]:
+    """点名重刮的站 (``ScrapePayload.fresh_sites``): 不借库里旧快照记着的详情页地址, 老老实实搜索 (旧地址可能就是要纠正的错)."""
+    token = _FRESH_SITES.set(frozenset(sites))
+    try:
+        yield
+    finally:
+        _FRESH_SITES.reset(token)
+
+
 def _find_snapshot(snapshots: Mapping[str, Any] | None, site: str, lang: Any) -> Any:
     if not snapshots:
         return None
@@ -1795,14 +1815,12 @@ def _find_snapshot(snapshots: Mapping[str, Any] | None, site: str, lang: Any) ->
 def _known_url(snapshot: Any) -> str | None:
     """库里该站快照记着的详情页地址 (``source_url``): 声明 ``reuse_known_url`` 的来源直接请求它, 省掉搜索那一次请求.
 
-    被判为另一部片 / 身份待审 (``_identity`` 为 excluded / held) 与同号分不清 / 线索对不上 (``_stale`` 的固定原因) 的快照, 地址可能指向别的片, 不用.
+    被判为另一部片 / 身份待审 (``_identity`` 为 excluded / held / disputed / demoted)、与同号分不清 / 线索对不上 (``_stale`` 的固定原因) 的快照,
+    地址可能指向别的片, 不用 (统一按 ``retry_decision`` 的 refetch / skip 判).
     """
     if not isinstance(snapshot, Mapping):
         return None
-    if is_identity_marked(snapshot) and snapshot[IDENTITY_MARK].get("state") in ("excluded", "held"):
-        return None
-    mark = snapshot.get(STALE_MARK)
-    if isinstance(mark, Mapping) and mark.get("reason") in PINNED_REASONS:
+    if retry_decision(snapshot) in ("refetch", "skip"):
         return None
     url = snapshot.get("source_url")
     return url if isinstance(url, str) and url else None
@@ -1829,8 +1847,12 @@ async def _fetch_one(
     frozen: set[str] | None = None,
     circuit: set[SourceKey] | None = None,
     skip_reasons: dict[str, str] | None = None,
+    on_demand: Collection[str] = (),
+    live: bool = False,
 ) -> tuple[FetchNode, MediaMetadata | None]:
-    """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
+    """取一个节点. ``on_demand`` 里的按需站在前两段 (``live=False``) 只用库里的旧快照, 不发请求; 第三段按触发条件请求时 ``live=True``.
+
+    ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
     bind_contextvars(site=site, lang=lang, number=query.number)
 
@@ -1867,9 +1889,12 @@ async def _fetch_one(
         return node, _normalize_source_text(meta)
 
     stored = cached or _find_snapshot(_FROZEN_RAW.get(), site, lang)
-    known_url = _known_url(stored)
+    known_url = None if site in _FRESH_SITES.get() else _known_url(stored)
     if site in _CACHE_ONLY_SITES.get():
         return _reuse_frozen(stored)
+    if site in on_demand and not live:
+        # 按需站前两段不请求 (第三段才按触发条件决定), 有旧快照照常参与字段聚合; 不记缓存命中 (不是这次的取回结果).
+        return _reuse_frozen(stored, record_hit=False)
 
     raw_cached = cached
     # 带 _stale 的旧快照 (aggregate/stale.py::retry_decision): 同号分不清 / 线索对不上的不当缓存、重新请求且失败也不退回;
@@ -2163,6 +2188,7 @@ async def _collect_rescue(
                     frozen=state.frozen_sites,
                     circuit=state.circuit_skipped,
                     skip_reasons=state.skip_reasons,
+                    live=True,
                 )
             )
     timed_out: list[SourceKey] = []
@@ -2224,6 +2250,12 @@ async def _collect_rescue(
             current().warning("rescue source raised", site=node.site, number=query.number, error=repr(error))
         if data is None:
             state.fetched[key] = None
+            if key in state.circuit_skipped:
+                # 熔断 / 账号停用 / 请求预算: 没发请求, 报告记「跳过」和原因 (不是请求失败).
+                state.rescue_reports[key] = RescueSiteReport(
+                    node.site, key, RescueStatus.SKIPPED, state.skip_reasons.get(node.site)
+                )
+                continue
             # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
             missing = failures.get(key) is FailureReason.NOT_FOUND
             if not missing and node.site not in state.frozen_sites:  # 熔断跳过没发请求, 也不算失败
@@ -2304,6 +2336,8 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
     """
     for cand in state.rescue_candidates:
         if cand.node.site in state.on_demand_sites:
+            # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
+            state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
 
 
@@ -2477,7 +2511,8 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
     身份存疑 (``state.disputed``: 身份待审 / 第二段撤销过排除 / 权威站互相冲突) 时, 主群未必可信: 再加上那些存疑的权威站的视图,
     兜底结果与其中任何一个有冲突就会被丢弃 (``judge_rescue`` 取各参照冲突的并集).
     """
-    main = set(state.main_sites)
+    # 按需站前两段只带着它的旧快照: 它不是这次取到的独立来源, 更不能拿旧快照去核对它自己的新结果.
+    main = set(state.main_sites) - state.on_demand_sites
     views = build_views((node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in main)
     doubtful = {
         site

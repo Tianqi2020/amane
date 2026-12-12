@@ -28,6 +28,7 @@ from .engine import (
     compile_priority,
     execute_graph,
     field_source_key,
+    fresh_sites,
     frozen_snapshots,
 )
 from .merge import compute_merge_updates
@@ -60,6 +61,7 @@ __all__ = [
     "execute_graph",
     "field_source_key",
     "first_known_gender",
+    "fresh_sites",
     "frozen_snapshots",
     "merge_actor_metadata",
     "merge_actor_rows_fill_empty",

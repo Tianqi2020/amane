@@ -24,9 +24,9 @@ from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
-from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
+from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .recording import get_bound_http_recorder, skip_body_recording
-from .site_session import last_send_seq, response_set_cookies
+from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -452,6 +452,17 @@ type CookieSource = Mapping[str, str] | Callable[[], Mapping[str, str] | None] |
 """请求带的 cookie: 现成的映射, 或在占到并发名额、真正发出前才取值的函数 (取当时的会话值, 不用调用时就算好的旧值)."""
 
 
+class _SkippedRequest(SourceError):
+    """逐请求闸门不放行 (账号停用 / 请求预算): 请求没发出, 不重试."""
+
+
+def _queue_clock() -> Any:
+    """当前上下文里的排队时间钟 (第三段为每个站设置的), 没有就 ``None``; 延迟导入避免 net 与 crawlers 的包级循环."""
+    from ..crawlers.queue_clock import current_queue_clock
+
+    return current_queue_clock()
+
+
 class WebClient:
     """出站 HTTP 通道. 代理按 host 解析 (站点级覆盖全局), 指纹按 host 选用, 被拦后换下一个."""
 
@@ -502,9 +513,27 @@ class WebClient:
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
         host = httpx.URL(url).host
-        await self._limiters.get(host).acquire()
+        clock = _queue_clock()
+        if clock is not None:
+            clock.begin()  # 等限速许可的时间不计入调用方的总时限 (第三段取回时限)
+        try:
+            await self._limiters.get(host).acquire()
+        finally:
+            if clock is not None:
+                clock.end()
+        self._gate_request(url, host)
         if self._sessions is not None and host:
             self._sessions.record_request(host)  # 浏览器渲染也是一次发往站点的请求, 计入请求预算
+
+    def _gate_request(self, url: str, host: str | None) -> None:
+        """逐请求闸门: 已占到名额、取到许可, 马上要发出时再查一次停用与预算 (排队期间站点可能被停用 / 预算用完); 不放行就不发."""
+        if self._sessions is None or not host:
+            return
+        detail = self._sessions.request_gate(host)
+        if detail is None:
+            return
+        reason = FailureReason.ACCOUNT_SUSPENDED if detail == ACCOUNT_SUSPENDED_DETAIL else FailureReason.RATE_LIMITED
+        raise _SkippedRequest(reason, url=url, detail=detail)
 
     def _proxy_for(self, host: str | None) -> str | None:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
@@ -664,11 +693,17 @@ class WebClient:
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
             session = self._h1_session if http_version is not None else self._session
             should_retry = False
+            clock = _queue_clock()
+            if clock is not None:
+                clock.begin()  # 等并发名额与限速许可的时间不计入调用方的总时限 (第三段取回时限)
             try:
                 async with self._limiters.slot(host):
                     if need_permit:
                         await self._limiters.get(host).acquire()
                         need_permit = False
+                    if clock is not None:
+                        clock.end()
+                    self._gate_request(url, host)
                     # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
                     issued = self._sessions.next_seq() if self._sessions is not None else 0
                     last_send_seq.set(issued)
@@ -715,6 +750,8 @@ class WebClient:
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
 
+            except _SkippedRequest:
+                raise  # 排队期间站点被停用 / 预算用完: 没发请求, 原样交给上层按「跳过」处理 (不重试, 不当失败)
             except CurlError as e:
                 failure = RequestFailure(kind=FailureKind.CURL, message=f"curl error: {e}")
                 should_retry = True
@@ -723,6 +760,9 @@ class WebClient:
                 should_retry = True
             except Exception as e:
                 failure = RequestFailure(kind=FailureKind.UNEXPECTED, message=f"unexpected: {type(e).__name__}: {e}")
+            finally:
+                if clock is not None:
+                    clock.end()
 
             if resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.

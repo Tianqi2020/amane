@@ -59,7 +59,10 @@ class LoginProbe:
     suspended_markers: tuple[str, ...] = ()
     """账号被站点临时停用时页面里的标记 (子串, 不区分大小写); 命中就立即熔断该站, 不论页面里有没有登录表单 (见 ``detect_suspension``)."""
     suspended_until_pattern: str | None = None
-    """恢复时间的正则, 命名组 ``date`` (YYYY-MM-DD)、``time`` (HH:MM, 可带秒)、``tz`` (如 ``+08:00`` / ``+8``; 缺省按 UTC). 没声明或没匹配上按 24 小时算."""
+    """恢复时间的正则, 命名组 ``date`` (YYYY-MM-DD)、``time`` (HH:MM, 可带秒)、``tz`` (如 ``+08:00`` / ``+8``; 缺省按 UTC). 只在命中标记之后的一小段里找; 没声明或没匹配上按 24 小时算."""
+    normal_page_markers: tuple[str, ...] = ()
+    """正常内容页的标记 (子串, 不区分大小写: 如详情页的复制按钮、搜索页的结果卡片). 页面里有其中任何一个就说明是正常页面, **不判停用**
+    (评论 / 简介里出现停用字样不能把整站熔断); 空 = 不做这个排除."""
     login_cookie_names: tuple[str, ...] = ()
     """该站表示「已登录」的 cookie 名: 只配了别的 cookie (cf_clearance / over18 / locale ...) 的站不受登录失效熔断管. 空 = 没声明, 排除常见的非登录 cookie 后其余都算."""
 
@@ -73,7 +76,7 @@ class Suspension:
 
 _TZ = re.compile(r"^(?P<sign>[+-])(?P<h>\d{1,2})(?::?(?P<m>\d{2}))?$")
 _AFTER_MARKER = 400
-"""恢复时间优先在标记之后这么多个字符里找 (停用说明一般就一句话), 找不到再看整页."""
+"""恢复时间只在标记之后这么多个字符里找 (停用说明一般就一句话); 不再兜底搜整页, 免得抓到页面别处的日期."""
 
 
 def _parse_until(match: re.Match[str]) -> float | None:
@@ -105,19 +108,24 @@ def detect_suspension(html: str, probe: LoginProbe) -> Suspension | None:
     if not probe.suspended_markers:
         return None
     lowered = html.lower()
-    hit: tuple[int, str] | None = None
+    if any(marker.lower() in lowered for marker in probe.normal_page_markers):
+        return None  # 页面有正常内容: 停用字样只可能出现在评论 / 简介里
+    pattern = re.compile(probe.suspended_until_pattern) if probe.suspended_until_pattern else None
+    hit: tuple[int, str, float | None] | None = None
     for marker in probe.suspended_markers:
         index = lowered.find(marker.lower())
-        if index >= 0 and (hit is None or index < hit[0]):
-            hit = (index, marker)
+        while index >= 0:
+            found = pattern.search(html, index, index + _AFTER_MARKER) if pattern is not None else None
+            until = _parse_until(found) if found else None
+            # 英文标记 (措辞是推断的, 没有见过真实页面) 必须在附近解析出恢复时间才算数; 中文标记取自真实停用页, 缺恢复时间也算.
+            if until is not None or not marker.isascii():
+                if hit is None or index < hit[0]:
+                    hit = (index, marker, until)
+                break
+            index = lowered.find(marker.lower(), index + 1)
     if hit is None:
         return None
-    until: float | None = None
-    if probe.suspended_until_pattern:
-        pattern = re.compile(probe.suspended_until_pattern)
-        found = pattern.search(html, hit[0], hit[0] + _AFTER_MARKER) or pattern.search(html)
-        until = _parse_until(found) if found else None
-    return Suspension(marker=hit[1], until=until)
+    return Suspension(marker=hit[1], until=hit[2])
 
 
 @dataclass(frozen=True, slots=True)
