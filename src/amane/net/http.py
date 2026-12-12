@@ -26,7 +26,7 @@ from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
 from .recording import get_bound_http_recorder, skip_body_recording
-from .site_session import response_set_cookies
+from .site_session import last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -459,6 +459,10 @@ class WebClient:
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
 
+    def slot(self, url: str) -> AbstractAsyncContextManager[Any]:
+        """该 host 的并发名额 (``SiteConfig.max_concurrency``); 不经 ``request`` 的通道 (浏览器渲染) 用它让并发上限同样生效."""
+        return self._limiters.slot(httpx.URL(url).host)
+
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
         await self._limiters.get(httpx.URL(url).host).acquire()
@@ -615,7 +619,7 @@ class WebClient:
         while True:
             sent += 1
             resp = None
-            issued = self._sessions.next_seq() if self._sessions is not None else 0
+            issued = 0
             impersonate = self._fingerprints.select(key)
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
@@ -626,6 +630,9 @@ class WebClient:
                     if need_permit:
                         await self._limiters.get(host).acquire()
                         need_permit = False
+                    # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
+                    issued = self._sessions.next_seq() if self._sessions is not None else 0
+                    last_send_seq.set(issued)
                     sent_cookies = cast("Mapping[str, str] | None", cookies() if callable(cookies) else cookies)
                     resp = await session.request(
                         method,
@@ -710,6 +717,7 @@ class WebClient:
             )
             await self._close(resp)
             await asyncio.sleep(wait)
+            need_permit = True  # 重发也是同一 host 的一次请求, 下一轮占到名额后重新取限速许可
 
         await self._close(resp)
         # 快速失败的质询是预期内的转交, 不是故障: 上层转浏览器失败时自会报错.

@@ -13,7 +13,9 @@ scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路
 
 from __future__ import annotations
 
+import asyncio
 import time
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -25,7 +27,7 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
-from ..net.site_session import SessionStore, SiteSession
+from ..net.site_session import SessionStore, SiteSession, last_send_seq
 from .login_probe import LoginProbe, LoginState, detect_login_state
 
 if TYPE_CHECKING:
@@ -326,9 +328,10 @@ class HttpClient:
         wait_for: str | None = None,
     ) -> str:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
-        issued = self.issue_seq()
+        last_send_seq.set(None)
         text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
-        self._note_login_state(url, text, issued)
+        # 页面是哪个序号的请求取回来的 (渲染路径没有序号 = None): 重置 / 解除之前发出的请求, 登录判定不认.
+        self._note_login_state(url, text, last_send_seq.get())
         return text
 
     async def _get_html(
@@ -465,19 +468,21 @@ class HttpClient:
         # 未配置后端或获取失败抛 RequestError; 拦截页抛 SourceError.
         if self._browser is None:
             raise RequestError(url, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled"))
-        await self._web.acquire(url)
-        html, failure = await self._browser.get_page(
-            url,
-            scope=self._scope(url),
-            backend=self._browser_backend,
-            cookies=self._merge_cookies(url, cookies),
-            headers=headers,
-            wait_for=wait_for,
-            timeout=timeout if timeout is not None else self._browser_timeout,
-            # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
-            network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-            proxy=self._browser_proxy,
-        )
+        # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
+        async with self._render_slot(url):
+            await self._web.acquire(url)
+            html, failure = await self._browser.get_page(
+                url,
+                scope=self._scope(url),
+                backend=self._browser_backend,
+                cookies=self._merge_cookies(url, cookies),
+                headers=headers,
+                wait_for=wait_for,
+                timeout=timeout if timeout is not None else self._browser_timeout,
+                # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
+                network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
+                proxy=self._browser_proxy,
+            )
         if html is None:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
@@ -513,6 +518,16 @@ class HttpClient:
         except SourceError as exc:
             return ConnectivityOutcome.failed(exc.reason, url=exc.url or url, http_status=exc.http_status)
         return ConnectivityOutcome.ok(url, None)
+
+    def _render_slot(self, url: str) -> AbstractAsyncContextManager[Any]:
+        """渲染占的并发名额; 通道对象没有 ``slot`` (测试替身) 时不占."""
+        slot = getattr(self._web, "slot", None)
+        manager: Any = slot(url) if callable(slot) else None
+        if manager is None or not hasattr(manager, "__aenter__"):
+            if asyncio.iscoroutine(manager):
+                manager.close()
+            return nullcontext()
+        return manager
 
     def _scope(self, url: str) -> str:
         return self._source or urlparse(url).hostname or url

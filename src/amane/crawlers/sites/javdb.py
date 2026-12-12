@@ -57,7 +57,7 @@ def reject_login_page(html: Selector, *, url: str) -> None:
         )
 
 
-#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 未用真实账号验证.
+#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 2026-12-12 开发版日志间接验证: 03:55 到 04:02 约 75 页正常页面没有触发一次未登录警告 (判定先看已登录标记), 真实已登录页面确实带这两个标记.
 JAVDB_LOGIN_PROBE = LoginProbe(
     path="/",
     logged_in_markers=("/users/sign_out", "/users/profile"),

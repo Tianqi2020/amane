@@ -35,7 +35,9 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from .store import LineageStore
 
-GAP_STATES = ("failed", "missing")
+GAP_STATES = ("failed", "missing", "circuit_skipped")
+DEFAULT_RESCRAPE_STATES = ("failed", "circuit_skipped")
+"""补抓默认只补这两类: ``missing`` 含「站里本来就没有这部片」, 要显式传."""
 _DEFINITE = PINNED_REASONS | {REASON_SKIPPED_BY_PREFIX, REASON_NFO_NOT_FOUND}
 """确定的结论 (这个站对这部片没有可取的数据): 不算「没拿到」."""
 _PAGE = 200
@@ -48,7 +50,7 @@ class SiteGap:
     variant: str
     content_type: str
     state: str
-    """``failed`` (请求失败过) / ``missing`` (没有快照或没查)."""
+    """``failed`` (请求失败过) / ``missing`` (没有快照或没查) / ``circuit_skipped`` (上次刮削因站点登录失效熔断被跳过, 没发请求)."""
     reason: str | None
     """快照 ``_stale.reason`` (失败原因); 只靠第二层结论判出时为 ``failed``, 没有快照时为 ``None``."""
     tried_at: str | None
@@ -77,14 +79,14 @@ def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, st
     return worst
 
 
-async def _failed_by_lineage(store: LineageStore | None, site: str) -> set[tuple[str, str]]:
-    """第二层当前判定里该站逐站结论为 ``failed`` 的 (番号, variant)."""
+async def _by_lineage(store: LineageStore | None, site: str, where: str) -> set[tuple[str, str]]:
+    """第二层当前判定里该站逐站结论满足 ``where`` 的 (番号, variant)."""
     if store is None:
         return set()
     conn = await store.connection()
     cursor = await conn.execute(
         f"SELECT DISTINCT v.number, v.variant FROM {VERDICTS} v JOIN {JUDGMENTS} j ON j.id = v.judgment_id "
-        "WHERE v.superseded_at IS NULL AND j.superseded_at IS NULL AND v.verdict = 'failed' "
+        f"WHERE v.superseded_at IS NULL AND j.superseded_at IS NULL AND {where} "
         "AND (v.site_key = ? OR v.site_key LIKE ?)",
         (site, f"{site}:%"),
     )
@@ -101,7 +103,8 @@ async def list_site_gaps(
     limit: int | None = None,
 ) -> list[SiteGap]:
     """``routes``: 内容类型 -> 该类型路由里的站名 (``hot.scraping.content_routes``); 站不在路由里的影片不列."""
-    lineage_failed = await _failed_by_lineage(store, site)
+    lineage_failed = await _by_lineage(store, site, "v.verdict = 'failed'")
+    lineage_circuit = await _by_lineage(store, site, "v.verdict = 'skipped' AND v.basis = 'circuit_open'")
     out: list[SiteGap] = []
     offset = 0
     while True:
@@ -116,6 +119,8 @@ async def list_site_gaps(
             source = "raw"
             if gap is None and (row["number"], row["variant"] or "") in lineage_failed:
                 gap, source = ("failed", "failed", None), "lineage"
+            if (row["number"], row["variant"] or "") in lineage_circuit and (gap is None or gap[0] == "missing"):
+                gap, source = ("circuit_skipped", "circuit_open", None), "lineage"
             if gap is None or gap[0] not in states:
                 continue
             out.append(
@@ -135,4 +140,4 @@ async def list_site_gaps(
     return out
 
 
-__all__ = ["GAP_STATES", "SiteGap", "classify_snapshots", "list_site_gaps"]
+__all__ = ["DEFAULT_RESCRAPE_STATES", "GAP_STATES", "SiteGap", "classify_snapshots", "list_site_gaps"]

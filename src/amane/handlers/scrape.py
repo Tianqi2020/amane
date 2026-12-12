@@ -22,6 +22,7 @@ from ..aggregate import (
     cache_only_sites,
     compile_priority,
     field_source_key,
+    frozen_snapshots,
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
 from ..aggregate.identity import build_views, released_status
@@ -477,7 +478,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 出站: 执行获取图 (execute_graph), 声明依赖的来源在第二段; 按 use_cache 复用 raw 快照.
         # 只补抓指定的站: 其余站只用库里的快照 (见 ``cache_only_sites``).
         only = set(payload.only_sites)
-        with cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()):
+        # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
+        stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
+        with (
+            cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()),
+            frozen_snapshots(stored.raw if stored is not None else None),
+        ):
             result = await aggregate(
                 q,
                 {**crawlers, **rescue_crawlers},

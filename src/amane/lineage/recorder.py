@@ -38,6 +38,10 @@ _DEMOTED_FALLBACK_FIELDS = frozenset({"poster_urls", "thumb_urls", "trailer_urls
 """降级站在这些商品字段上只在别的站都没值时才轮到, 记 ``demoted_fallback``."""
 
 
+CIRCUIT_BASIS = "circuit_open"
+"""逐站结论 ``skipped`` 的依据: 站点登录失效熔断期间没发请求."""
+
+
 def site_state(snapshot: Any) -> str:
     """快照在身份核对里的状态: accepted / excluded / held / disputed / demoted / released / stale."""
     if not isinstance(snapshot, Mapping):
@@ -184,6 +188,7 @@ def build_verdicts(
     durations: Mapping[str, str],
     failed_sites: list[str],
     task_id: int | None,
+    circuit_skipped: Collection[str] = (),
     fresh: Collection[str] | None = None,
     prior: Mapping[str, tuple[str | None, int | None]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -207,16 +212,37 @@ def build_verdicts(
                 "payload_sha256": sha,
                 "snapshot_task_id": (old_task if old_sha == sha else None) if reused else task_id,
                 "cached": 1 if reused else 0,
-                "verdict": "failed" if site in failed_sites and state == "accepted" else state,
+                "verdict": "skipped"
+                if site in circuit_skipped
+                else ("failed" if site in failed_sites and state == "accepted" else state),
                 "duration_relation": durations.get(site) or durations.get(key),
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
                 "conflicts_with": dumps(info.get("conflicts_with")),
                 "dimensions": dumps(info.get("dimensions")),
-                "basis": info.get("basis"),
+                "basis": CIRCUIT_BASIS if site in circuit_skipped else info.get("basis"),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
             }
         )
+    # 被熔断跳过、库里又没有快照的站也留一行: 补抓清单要靠它知道「这个站这次是因为登录失效被跳过的」.
+    present = {key.split(":", 1)[0] for key in snapshots}
+    out.extend(
+        {
+            "site_key": site,
+            "payload_sha256": None,
+            "snapshot_task_id": None,
+            "cached": 0,
+            "verdict": "skipped",
+            "duration_relation": None,
+            "site_runtime": None,
+            "conflicts_with": None,
+            "dimensions": None,
+            "basis": CIRCUIT_BASIS,
+            "strength": None,
+            "product_key": None,
+        }
+        for site in sorted(set(circuit_skipped) - present)
+    )
     return out
 
 
@@ -277,6 +303,7 @@ async def record_scrape(
         durations=result.duration_relations,
         failed_sites=result.failed_sites,
         task_id=task_id,
+        circuit_skipped=set(getattr(result, "circuit_skipped_sites", ()) or ()),
         fresh=fresh,
         prior=prior,
     )

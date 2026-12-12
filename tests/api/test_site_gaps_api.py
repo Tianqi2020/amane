@@ -77,7 +77,7 @@ async def test_rescrape_refused_while_login_circuit_open(client: HttpxClient, ap
                 "site_config": {
                     "javdb": {
                         **runtime.config.hot.scraping.site_config["javdb"].model_dump(mode="json"),
-                        "cookie": {"s": "F"},
+                        "cookie": {"_jdb_session": "F"},
                     }
                 }
             }

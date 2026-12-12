@@ -333,16 +333,14 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
     - 退回旧快照 (``retained_sites``): 同样叠加, ``_stale`` 换成本次的明确标记;
     - 其余没取到的: 有明确标记用明确标记, 否则 (``exempt_sites`` 除外) 补默认原因; 已带标记的只更新 ``at``.
     """
-    untouched = set(plan.untouched_sites)
+    frozen = set(plan.frozen_sites)
+    frozen_keys = {key for key in kept if key.split(":", 1)[0] in frozen}
+    untouched = set(plan.untouched_sites) | frozen_keys
     retained = set(plan.retained_sites)
     exempt = set(plan.exempt_sites)
-    frozen = set(plan.frozen_sites)
     merged: dict[str, Any] = {}
     for key, snap in kept.items():
         site = key.split(":", 1)[0]
-        if site in frozen:
-            merged[key] = snap  # 没发请求: 整份原样, 连 incoming 里的副本也不叠
-            continue
         if key in incoming and key not in untouched and key not in retained:
             continue  # 被本次新快照取代 (下面 update)
         if not isinstance(snap, Mapping):
@@ -351,7 +349,15 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
         explicit = plan.marks.get(site)
         if key in untouched:
             base = {**snap, **(incoming.get(key) or {})}
-            merged[key] = _refreshed(base, plan) if STALE_MARK in snap else base
+            if key in frozen_keys:
+                # 没发请求: 本次身份核对叠上来的内容 (``_identity`` / ``_rescue`` 等) 照常生效, 但 ``_stale`` 连原因与时间都不动.
+                if STALE_MARK in snap:
+                    base[STALE_MARK] = snap[STALE_MARK]
+                else:
+                    base.pop(STALE_MARK, None)
+                merged[key] = base
+            else:
+                merged[key] = _refreshed(base, plan) if STALE_MARK in snap else base
         elif key in retained:
             base = {**snap, **(incoming.get(key) or {})}
             merged[key] = {**base, STALE_MARK: dict(explicit or {"at": plan.at, "reason": "unknown"})}
@@ -368,12 +374,5 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
                 else plan.default_reason
             )
             merged[key] = {**snap, STALE_MARK: {"at": plan.at, "reason": reason}}
-    merged.update(
-        {
-            key: snap
-            for key, snap in incoming.items()
-            if (key not in kept or key not in (untouched | retained))
-            and not (key in kept and key.split(":", 1)[0] in frozen)
-        }
-    )
+    merged.update({key: snap for key, snap in incoming.items() if key not in kept or key not in (untouched | retained)})
     return merged

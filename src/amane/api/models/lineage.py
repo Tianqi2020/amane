@@ -144,12 +144,11 @@ class LineageChooseSourceResponse(BaseModel):
     value: Any
 
 
-GapState = Literal["failed", "missing"]
-_ALL_GAP_STATES: list[GapState] = ["failed", "missing"]
+GapState = Literal["failed", "missing", "circuit_skipped"]
 
 
 def _default_gap_states() -> list[GapState]:
-    return ["failed"]
+    return ["failed", "circuit_skipped"]
 
 
 class SiteGapItem(BaseModel):
@@ -177,7 +176,7 @@ class SiteGapsResponse(BaseModel):
 class SiteGapsRescrapeRequest(BaseModel):
     site: str
     states: list[GapState] = Field(default_factory=_default_gap_states)
-    """默认只补 ``failed``; ``missing`` 要显式传: 它包含「站里本来就没有这部片」的情况, 全补会白白请求一大批永远没有结果的片."""
+    """默认补 ``failed`` 与 ``circuit_skipped`` (登录失效熔断期间被跳过的); ``missing`` 要显式传: 它包含「站里本来就没有这部片」的情况, 全补会白白请求一大批永远没有结果的片."""
     numbers: list[str] = Field(default_factory=list)
     """只补这些番号 (在清单里的才排); 空 = 清单里全部."""
     limit: int | None = Field(default=None, ge=1)

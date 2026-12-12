@@ -4553,7 +4553,8 @@
                   "items": {
                     "enum": [
                       "failed",
-                      "missing"
+                      "missing",
+                      "circuit_skipped"
                     ],
                     "type": "string"
                   }
@@ -32508,7 +32509,8 @@
             "type": "string",
             "enum": [
               "failed",
-              "missing"
+              "missing",
+              "circuit_skipped"
             ],
             "title": "State"
           },
@@ -32567,7 +32569,8 @@
               "type": "string",
               "enum": [
                 "failed",
-                "missing"
+                "missing",
+                "circuit_skipped"
               ]
             },
             "type": "array",

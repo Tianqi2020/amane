@@ -132,6 +132,7 @@ def build_network_stack(
     site_urls: dict[str, list[str]] = {}
     site_asset_domains: dict[str, set[str]] = {}
     referer_hosts: set[str] = set()
+    login_names: dict[str, frozenset[str]] = {}
     site_config = hot.scraping.site_config
 
     def _register_site(site: str, profile: CrawlerProfile) -> None:
@@ -139,6 +140,8 @@ def build_network_stack(
         # 两者都要限速, 因此合并而不是覆盖.
         urls = [*site_urls.get(site, []), *profile.urls, profile.base_url]
         site_urls[site] = list(dict.fromkeys(urls))
+        if profile.login_probe is not None and profile.login_probe.login_cookie_names:
+            login_names[site] = frozenset({*login_names.get(site, ()), *profile.login_probe.login_cookie_names})
         if profile.asset_domains:
             site_asset_domains.setdefault(site, set()).update(profile.asset_domains)
         if not profile.same_origin_referer:
@@ -177,7 +180,9 @@ def build_network_stack(
     if sessions is None:
         sessions = SessionStore()
     sessions.sync(
-        site_config, {site: _session_domains(urls, site_config.get(site)) for site, urls in site_urls.items()}
+        site_config,
+        {site: _session_domains(urls, site_config.get(site)) for site, urls in site_urls.items()},
+        login_names,
     )
     web_client = WebClient(
         proxy=hot.network.proxy,

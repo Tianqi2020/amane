@@ -325,6 +325,7 @@ async def aggregate(
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             stale_fallback_keys=sorted(state.stale_fallback),
             frozen_sites=sorted(state.frozen_sites),
+            circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -403,6 +404,7 @@ async def aggregate(
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         stale_fallback_keys=sorted(state.stale_fallback),
         frozen_sites=sorted(state.frozen_sites),
+        circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -1742,6 +1744,33 @@ def cache_only_sites(sites: Collection[str]) -> Generator[None]:
         _CACHE_ONLY_SITES.reset(token)
 
 
+_FROZEN_RAW: ContextVar[Mapping[str, Any] | None] = ContextVar("frozen_raw", default=None)
+
+
+@contextmanager
+def frozen_snapshots(raw: Mapping[str, Any] | None) -> Generator[None]:
+    """库里的全部快照 (不论本次是否用缓存): 没发请求的站 (只补抓别的站 / 登录熔断跳过) 只从这里取旧快照参与聚合.
+
+    非缓存重刮时 ``db_cache`` 是空的, 熔断跳过的站不靠它就拿不到旧快照, 这次聚合就少了这个站.
+    """
+    token = _FROZEN_RAW.set(raw)
+    try:
+        yield
+    finally:
+        _FROZEN_RAW.reset(token)
+
+
+def _find_snapshot(snapshots: Mapping[str, Any] | None, site: str, lang: Any) -> Any:
+    if not snapshots:
+        return None
+    if lang:
+        return snapshots.get(_cache_key(site, lang))
+    for key in (site, *(f"{site}:{language}" for language in Language)):
+        if key in snapshots:
+            return snapshots[key]
+    return None
+
+
 async def _fetch_one(
     node: FetchNode,
     query: SearchQuery,
@@ -1772,7 +1801,9 @@ async def _fetch_one(
                 cached = db_cache[key_candidate]
                 break
 
-    def _reuse_frozen(snap: Mapping[str, Any] | None) -> tuple[FetchNode, MediaMetadata | None]:
+    def _reuse_frozen(
+        snap: Mapping[str, Any] | None, *, record_hit: bool = True
+    ) -> tuple[FetchNode, MediaMetadata | None]:
         """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
         if frozen is not None:
             frozen.add(site)
@@ -1784,11 +1815,13 @@ async def _fetch_one(
             return node, None
         if _contradicts_hint(site, meta, query):
             return node, None  # 对不上线索的快照不参与聚合, 也不改库里的标记
-        current().note_cache_hit(node.cache_key)
+        if record_hit:
+            current().note_cache_hit(node.cache_key)
         return node, _normalize_source_text(meta)
 
+    stored = cached or _find_snapshot(_FROZEN_RAW.get(), site, lang)
     if site in _CACHE_ONLY_SITES.get():
-        return _reuse_frozen(cached)
+        return _reuse_frozen(stored)
 
     raw_cached = cached
     # 带 _stale 的旧快照 (aggregate/stale.py::retry_decision): 同号分不清 / 线索对不上的不当缓存、重新请求且失败也不退回;
@@ -1860,7 +1893,8 @@ async def _fetch_one(
     if fetched is None:
         if circuit_skipped:
             # 登录熔断跳过 = 没发请求: 不是失败, 库里的快照与标记原样保留 (任务里仍记一条 login_required / circuit_open 供查看).
-            return _reuse_frozen(raw_cached)
+            # 熔断跳过没有「缓存命中」可记 (同一节点的 outcome 只留 FAILED / login_required / circuit_open 一条).
+            return _reuse_frozen(raw_cached or _find_snapshot(_FROZEN_RAW.get(), site, lang), record_hit=False)
         if (
             retry_first
             and node.cache_key not in (clue_mismatch or ())

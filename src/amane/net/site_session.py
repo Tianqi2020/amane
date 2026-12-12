@@ -12,7 +12,7 @@ Set-Cookie 交给 ``SessionStore.observe``, 它按站点域名找到会话并更
 
 持久化去抖: 值没变不写; 两次写盘至少隔 ``min_interval`` 秒, 间隔内的变更挂起, 到点由定时器 (或下一次观察) 合并写一次.
 
-熔断: 只有设置里配了「登录 cookie」(probe 声明的名字, 没声明的站排除 cf_clearance / over18 / locale 等非登录项) 的站才受管.
+熔断: 只有 probe 显式声明了登录 cookie 名、且设置里配了其中之一的站才受管 (没声明的站一律不熔断).
 信号分强弱: 整页登录表单 (``reject_login_page``) 是强信号, 一次就熔断; 页面正文里的登录标记子串是弱信号, 本进程里先见过
 该站「已登录」再见到「未登录」, 或连续 ``WEAK_LIMIT`` 次才熔断. 熔断后 ``Crawler.fetch`` 在发请求前直接跳过 (不算失败, 见 ``aggregate``);
 用户改了该站的 cookie 设置 (``sync`` 重置会话)、导入 / 测试登录成功 (``release_login``) 或手动重试后解除.
@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import itertools
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
@@ -51,8 +52,9 @@ DEFAULT_PERSIST_INTERVAL = 60.0
 WEAK_LIMIT = 3
 """弱信号 (页面里的「未登录」标记) 在本进程没见过「已登录」时, 连续这么多次才熔断."""
 
-NON_LOGIN_COOKIES = frozenset({"cf_clearance", "__cf_bm", "_cfuvid", "over18", "locale", "lang"})
-"""probe 没声明登录 cookie 名时, 这些名字不算登录凭据 (只配了它们的站不受熔断管)."""
+last_send_seq: ContextVar[int | None] = ContextVar("site_session_last_send_seq", default=None)
+"""当前任务里最近一次真正发出的请求的序号 (``WebClient`` 占到并发名额、取完许可、合并完 cookie 后才领): 登录信号带它, 序号不大于
+``login_floor`` (重置 / 解除熔断之前发出的) 的忽略; 抓取开始时清成 ``None``."""
 
 CIRCUIT_OPEN_DETAIL = "circuit_open"
 """熔断期间被跳过的刮削记在 outcome 的 detail 上, 与真正撞到登录墙的 ``login_required`` 区分."""
@@ -143,9 +145,11 @@ class SiteSession:
         """每个名字被取代掉的旧值: 爬虫实例构造时拷贝的旧值要换成当前值 (见 ``HttpClient._merge_cookies``)."""
         self._seq: dict[str, int] = {}
         self.login_names: frozenset[str] = frozenset()
-        """probe 声明的登录 cookie 名; 空 = 没声明 (见 ``NON_LOGIN_COOKIES``)."""
+        """probe 声明的登录 cookie 名; 空 = 没声明, 该站不纳入熔断."""
         self.floor = -1
-        """序号下限: 序号不大于它的请求是重置 / 解除之前发出的, 结果一律不认."""
+        """cookie 更新的序号下限: 序号不大于它的请求是用户重新导入 cookie 之前发出的, 它的 Set-Cookie 不认."""
+        self.login_floor = -1
+        """登录信号的序号下限: 重置 / 解除熔断之前发出的请求, 它的登录判定不认."""
         self.seen_logged_in = False
         self.weak_count = 0
         self.login_lost = False
@@ -188,12 +192,19 @@ class SiteSession:
         return changed
 
     def reset(self, values: Mapping[str, str], expires: Mapping[str, float], floor: int | None = None) -> None:
-        """设置里的 cookie 被用户改过: 以设置为准重来, 熔断一并解除. ``floor`` 之前发出的请求的结果不再认."""
+        """设置里的 cookie 被用户改过: 以设置为准重来, 熔断一并解除. ``floor`` 之前发出的请求的结果不再认.
+
+        ``stale`` 不清空: 值变了的名字把旧值并进去 (旧 worker 里的爬虫实例构造时拷贝了旧值, 请求时要被过滤掉).
+        """
         self.floor = max(self.floor, floor if floor is not None else max(self._seq.values(), default=-1))
+        for name, old in self.values.items():
+            if values.get(name) != old:
+                self.stale.setdefault(name, set()).add(old)
         self.values = dict(values)
+        for name, new in values.items():
+            self.stale.get(name, set()).discard(new)  # 新值不能同时是被取代的旧值
         self.expires = {k: v for k, v in expires.items() if k in self.values}
         self.tracked = bool(self.values)
-        self.stale.clear()
         self._seq.clear()
         self.seen_logged_in = False
         self.release_login(self.floor)
@@ -202,19 +213,15 @@ class SiteSession:
         return self.tracked and self.login_lost
 
     def login_eligible(self) -> bool:
-        """配了登录 cookie 才受熔断管: probe 声明了名字就看有没有其中之一, 没声明就排除 ``NON_LOGIN_COOKIES``."""
-        if not self.tracked:
-            return False
-        if self.login_names:
-            return any(name in self.values for name in self.login_names)
-        return any(name not in NON_LOGIN_COOKIES for name in self.values)
+        """只有 probe 显式声明了登录 cookie 名, 且设置里配了其中之一的站才受熔断管."""
+        return self.tracked and any(name in self.values for name in self.login_names)
 
     def trip_login(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> bool:
         """判定登录失效. 强信号一次就进入熔断; 弱信号要先见过「已登录」, 或连续 ``WEAK_LIMIT`` 次.
 
         返回是否新进入 (已在该状态返回 ``False``). 没配登录 cookie 的站不受影响; ``seq`` 不大于 ``floor`` 的请求 (重置前发出) 忽略.
         """
-        if not self.login_eligible() or self.login_lost or (seq is not None and seq <= self.floor):
+        if not self.login_eligible() or self.login_lost or (seq is not None and seq <= self.login_floor):
             return False
         if not strong:
             self.weak_count += 1
@@ -227,7 +234,7 @@ class SiteSession:
 
     def note_logged_in(self, seq: int | None = None) -> None:
         """页面显示已登录 (本进程里确认过 cookie 有效): 弱信号计数清零."""
-        if seq is not None and seq <= self.floor:
+        if seq is not None and seq <= self.login_floor:
             return
         self.seen_logged_in = True
         self.weak_count = 0
@@ -235,7 +242,7 @@ class SiteSession:
     def release_login(self, floor: int | None = None) -> bool:
         was = self.login_lost
         if floor is not None:
-            self.floor = max(self.floor, floor)
+            self.login_floor = max(self.login_floor, floor)  # 只给登录信号设下限, 不动 cookie 更新的下限
         self.login_lost = False
         self.login_lost_detail = None
         self.login_lost_at = None
@@ -277,7 +284,12 @@ class SessionStore:
     def sessions(self) -> dict[str, SiteSession]:
         return dict(self._sessions)
 
-    def sync(self, site_configs: Mapping[str, SiteConfig], domains: Mapping[str, frozenset[str]]) -> None:
+    def sync(
+        self,
+        site_configs: Mapping[str, SiteConfig],
+        domains: Mapping[str, frozenset[str]],
+        login_names: Mapping[str, frozenset[str]] | None = None,
+    ) -> None:
         """与设置对齐 (启动与每次热重载). 设置里的 cookie 与上次对齐的一致就保留内存里更新的会话, 不一致 (用户改过) 就重置."""
         for site, cfg in site_configs.items():
             site = str(site)
@@ -287,9 +299,13 @@ class SessionStore:
             session = self._sessions.get(site)
             if session is None:
                 self._sessions[site] = SiteSession(site, values, expires, domains=site_domains)
+                if login_names is not None:
+                    self._sessions[site].login_names = login_names.get(site, frozenset())
                 self._known[site] = (dict(values), dict(expires))
                 continue
             session.domains = site_domains
+            if login_names is not None:
+                session.login_names = login_names.get(site, frozenset())
             if self._known.get(site) != (values, expires):
                 was_lost = session.login_lost
                 session.reset(values, expires, self.last_seq)

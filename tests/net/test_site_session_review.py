@@ -29,9 +29,12 @@ LOGGED_IN = '<a href="/users/sign_out">out</a>'
 LOGGED_OUT = '<a href="/login">in</a>'
 
 
+NAMES = {"jd": frozenset({"remember_me_token", "_jdb_session", "sid"})}
+
+
 def _view(cfg: SiteConfig, store: SessionStore | None = None) -> tuple[HttpClient, SessionStore]:
     store = store or SessionStore(persist=None)
-    store.sync({"jd": cfg}, DOMAINS)
+    store.sync({"jd": cfg}, DOMAINS, NAMES)
     web = WebClient(limiters=RateLimiters(default_rate=1000), sessions=store)
     return HttpClient(web=web, sessions=store).for_source("jd", cfg, [HOST], JAVDB_LOGIN_PROBE), store
 
@@ -45,17 +48,31 @@ class TestEligibility:
         assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]
 
     def test_declared_login_cookie_is_required(self) -> None:
-        view, store = _view(SiteConfig(cookie={"cf_clearance": "CF-FAKE", "sid": "S-FAKE"}))
+        view, store = _view(SiteConfig(cookie={"cf_clearance": "CF-FAKE", "other": "S-FAKE"}))
         view.trip_login_circuit("x", strong=True)
-        assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]  # probe 声明了名字, sid 不在其中
+        assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]  # 声明的名字一个都没配
         view2, store2 = _view(SiteConfig(cookie={"cf_clearance": "CF-FAKE", "_jdb_session": "S-FAKE"}))
         view2.trip_login_circuit("x", strong=True)
         assert store2.get("jd").circuit_open() is True  # type: ignore[union-attr]
 
-    def test_undeclared_probe_counts_everything_but_known_non_login(self) -> None:
-        session = SiteSession("s", {"cf_clearance": "A", "tok": "B"})
-        assert session.login_eligible() is True
-        assert SiteSession("s", {"cf_clearance": "A"}).login_eligible() is False
+    def test_site_without_declared_names_is_never_in_the_circuit(self) -> None:
+        """probe 没声明登录 cookie 名的站 (如 javlibrary) 一律不纳入熔断, 配了杂项 cookie 也一样."""
+        assert SiteSession("s", {"timezone": "A", "_ga": "B", "session": "C"}).login_eligible() is False
+
+    def test_javlibrary_with_misc_cookies_survives_many_anonymous_pages(self) -> None:
+        from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_PROBE
+
+        cfg = SiteConfig(cookie={"timezone": "-480", "_ga": "GA-FAKE"})
+        store = SessionStore(persist=None)
+        store.sync({"jl": cfg}, {"jl": frozenset({"jl.example.test"})}, {})  # javlibrary 的 probe 不声明名字
+        web = WebClient(limiters=RateLimiters(default_rate=1000), sessions=store)
+        view = HttpClient(web=web, sessions=store).for_source(
+            "jl", cfg, ["https://jl.example.test"], JAVLIBRARY_LOGIN_PROBE
+        )
+        for _ in range(10):
+            view._note_login_state("https://jl.example.test/cn/", '<a href="login.php">login</a>')
+            view.trip_login_circuit("login_required", strong=True)
+        assert store.get("jl").circuit_open() is False  # type: ignore[union-attr]
 
 
 class TestSignalStrength:
@@ -97,9 +114,9 @@ class TestSignalStrength:
 class TestFloor:
     def test_old_sequence_ignored_after_reset(self) -> None:
         store = SessionStore(persist=None)
-        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS)
+        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS, NAMES)
         old = store.next_seq()
-        store.sync({"jd": SiteConfig(cookie={"sid": "IMPORTED-FAKE"})}, DOMAINS)  # 用户重新导入 -> 重置
+        store.sync({"jd": SiteConfig(cookie={"sid": "IMPORTED-FAKE"})}, DOMAINS, NAMES)  # 用户重新导入 -> 重置
         store.observe(URL, old, ["sid=STALE-FAKE"])
         store.trip_login("jd", "x", seq=old)
         session = store.get("jd")
@@ -112,7 +129,7 @@ class TestFloor:
 
     def test_release_also_sets_floor(self) -> None:
         store = SessionStore(persist=None)
-        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS)
+        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS, NAMES)
         old = store.next_seq()
         store.trip_login("jd", "x")
         assert store.release_login("jd") is True
@@ -227,7 +244,7 @@ class TestWriteBack:
             raise RuntimeError(msg)
 
         store = SessionStore(persist=boom, min_interval=0.0, clock=lambda: 1e9)
-        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS)
+        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS, NAMES)
         with structlog.testing.capture_logs() as logs:
             store.observe(URL, store.next_seq(), ["sid=NEW-FAKE"])
         assert any(entry.get("error") == "RuntimeError" for entry in logs)
@@ -252,7 +269,7 @@ class TestPerHop:
 
     def test_hop_on_foreign_registered_domain_is_dropped(self) -> None:
         store = SessionStore(persist=None)
-        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS)
+        store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS, NAMES)
         store.observe(URL, store.next_seq(), [("https://elsewhere.test/x", "sid=EVIL-FAKE")])
         assert store.get("jd").values == {"sid": "OLD-FAKE"}  # type: ignore[union-attr]
 
@@ -311,3 +328,146 @@ async def test_cookie_is_merged_right_before_sending(monkeypatch: pytest.MonkeyP
     await asyncio.gather(first, second)
     assert session.sent[0] == {"sid": "OLD-FAKE"}
     assert session.sent[1] == {"sid": "NEW-FAKE"}
+
+
+@pytest.mark.asyncio
+async def test_reset_keeps_stale_so_old_crawler_copy_is_filtered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """导入前构造的 ``Crawler.cookies`` (旧 worker 里的实例) 在导入后发请求: 实际发出的是导入后的值."""
+    cfg = SiteConfig(cookie={"sid": "OLD-FAKE", "o": "O-FAKE"})
+    store = SessionStore(persist=None)
+    store.sync({"jd": cfg}, DOMAINS, NAMES)
+    web = WebClient(limiters=RateLimiters(default_rate=1000), sessions=store)
+    session = _Slow(delay=0)
+    stub_web_session(monkeypatch, web, session)
+    view = HttpClient(web=web, sessions=store).for_source("jd", cfg, [HOST])
+    old_copy = {"sid": "OLD-FAKE", "o": "O-FAKE"}  # 来源实例构造时拷贝的旧值
+    store.sync({"jd": SiteConfig(cookie={"sid": "IMPORTED-FAKE", "o": "O-FAKE"})}, DOMAINS, NAMES)  # 用户导入 -> reset
+    await view.get_text(URL, cookies=old_copy)
+    assert session.sent[-1] == {"sid": "IMPORTED-FAKE", "o": "O-FAKE"}
+
+
+class _Seq:
+    """假会话: 第 1 个请求慢; 第 2 个应答带 Set-Cookie."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    async def request(self, method: str, url: str, **_: Any) -> Any:
+        self.n += 1
+        mine = self.n
+        if mine == 1:
+            await asyncio.sleep(0.2)
+        headers = Headers([("set-cookie", "sid=ROLLED-FAKE")] if mine == 2 else [])
+        return SimpleNamespace(status_code=200, headers=headers, history=[], text="<html></html>", url=url)
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_request_queued_before_import_sends_after_it_and_its_set_cookie_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """序号在占到名额后才领: 导入前就在排队的请求, 导入后发出时序号比下限大, 应答里的 Set-Cookie 被接受."""
+    cfg = SiteConfig(cookie={"sid": "OLD-FAKE"}, rate_limit=100, max_concurrency=1)
+    limiters = RateLimiters.from_config({}, {"jd": cfg}, {"jd": [HOST]}, default_rate=1000)
+    store = SessionStore(persist=None)
+    store.sync({"jd": cfg}, DOMAINS, NAMES)
+    web = WebClient(limiters=limiters, sessions=store)
+    stub_web_session(monkeypatch, web, _Seq())
+    view = HttpClient(web=web, sessions=store).for_source("jd", cfg, [HOST])
+    first = asyncio.create_task(view.get_text(f"{HOST}/1"))
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(view.get_text(f"{HOST}/2"))  # 排队
+    await asyncio.sleep(0.05)
+    store.sync({"jd": SiteConfig(cookie={"sid": "IMPORTED-FAKE"})}, DOMAINS, NAMES)  # 导入 -> 下限
+    await asyncio.gather(first, second)
+    assert store.get("jd").values == {"sid": "ROLLED-FAKE"}  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_manual_release_does_not_floor_cookie_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``release_login`` 只给登录信号设下限: 解除之前发出的请求, 它的 Set-Cookie 仍被接受."""
+    store = SessionStore(persist=None)
+    store.sync({"jd": SiteConfig(cookie={"sid": "OLD-FAKE"})}, DOMAINS, NAMES)
+    before = store.next_seq()
+    store.trip_login("jd", "x")
+    store.release_login("jd")
+    store.observe(URL, before, ["sid=ROLLED-FAKE"])
+    assert store.get("jd").values == {"sid": "ROLLED-FAKE"}  # type: ignore[union-attr]
+    store.trip_login("jd", "x", seq=before)
+    assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]  # 登录信号仍受下限约束
+
+
+class _Flaky:
+    """假会话: 第 1 次 429, 之后 200; 记录每次开始的时刻."""
+
+    def __init__(self) -> None:
+        self.starts: list[float] = []
+
+    async def request(self, method: str, url: str, **_: Any) -> Any:
+        self.starts.append(asyncio.get_running_loop().time())
+        status = 429 if len(self.starts) == 1 else 200
+
+        async def aclose() -> None:
+            return None
+
+        return SimpleNamespace(
+            status_code=status,
+            headers=Headers(),
+            history=[],
+            text="<html></html>",
+            url=url,
+            quit_now=None,
+            aclose=aclose,
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_retry_after_429_waits_for_a_fresh_rate_permit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import amane.net.http as http_module
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(http_module.asyncio, "sleep", no_sleep)  # 跳过退避等待, 只看限速许可
+    cfg = SiteConfig(rate_limit=5)  # 每 0.2 秒一次
+    limiters = RateLimiters.from_config({}, {"jd": cfg}, {"jd": [HOST]}, default_rate=1000)
+    web = WebClient(limiters=limiters, sessions=SessionStore(persist=None))
+    session = _Flaky()
+    stub_web_session(monkeypatch, web, session)
+    await web.get_text(f"{HOST}/x")
+    assert len(session.starts) == 2
+    assert session.starts[1] - session.starts[0] >= 0.18
+
+
+@pytest.mark.asyncio
+async def test_browser_render_respects_max_concurrency() -> None:
+    from amane.enums import BrowserMode
+
+    cfg = SiteConfig(rate_limit=100, max_concurrency=1, use_browser=BrowserMode.ALWAYS)
+    limiters = RateLimiters.from_config({}, {"jd": cfg}, {"jd": [HOST]}, default_rate=1000)
+    web = WebClient(limiters=limiters, sessions=SessionStore(persist=None))
+
+    class _Browser:
+        def __init__(self) -> None:
+            self.in_flight = 0
+            self.peak = 0
+
+        def has_usable_backend(self, backend: Any = None) -> bool:
+            return True
+
+        async def get_page(self, url: str, **_: Any) -> tuple[str, None]:
+            self.in_flight += 1
+            self.peak = max(self.peak, self.in_flight)
+            await asyncio.sleep(0.05)
+            self.in_flight -= 1
+            return "<html>ok</html>", None
+
+    browser = _Browser()
+    view = HttpClient(web=web, browser=browser).for_source("jd", cfg, [HOST])  # type: ignore[arg-type]
+    await asyncio.gather(*(view.get_html(f"{HOST}/{i}") for i in range(4)))
+    assert browser.peak == 1
