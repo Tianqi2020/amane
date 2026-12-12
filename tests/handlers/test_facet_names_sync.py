@@ -47,6 +47,10 @@ class _Session:
 
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _Rows:
         sql = str(stmt)
+        if "count(DISTINCT" in sql:  # 泛称判定: 一个牌子在 derived_video 里有几个「对方」牌子
+            return _Rows(self._r18.partner_count(sql, params or {}))
+        if "upper(dvd_id) FROM derived_video" in sql:  # 孪生判定: 牌子下的 dvd_id
+            return _Rows(self._r18.dvd_ids(sql, params or {}))
         if "derived_video" in sql:
             return _Rows(self._r18.find_videos(params or {}))
         table = "derived_maker" if "derived_maker" in sql else "derived_label"
@@ -67,6 +71,18 @@ class FakeR18:
         self.videos = list(videos)
         self.video_queries: list[str] = []
         self.fail_videos = False
+
+    def partner_count(self, sql: str, params: dict[str, Any]) -> list[tuple[int]]:
+        column, partner = ("maker_id", "label_id") if "count(DISTINCT label_id)" in sql else ("label_id", "maker_id")
+        ids = set(params["ids"])
+        return [(len({r.get(partner) for r in self.videos if r.get(column) in ids and r.get(partner) is not None}),)]
+
+    def dvd_ids(self, sql: str, params: dict[str, Any]) -> list[tuple[int, str]]:
+        column = "maker_id" if "SELECT maker_id" in sql else "label_id"
+        ids = set(params["ids"])
+        return [
+            (int(r[column]), str(r["dvd_id"]).upper()) for r in self.videos if r.get(column) in ids and r.get("dvd_id")
+        ]
 
     def find_videos(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         if self.fail_videos:

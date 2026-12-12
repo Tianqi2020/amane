@@ -186,7 +186,7 @@ function UnmappedTab({ kind }: { kind: NameKind }) {
                         noBrand: item.by_film.no_brand,
                       })}
                       {item.by_film.brands.map((brand) => (
-                        <span key={brand.name}>
+                        <span key={brand.ids.join(",")}>
                           {" · "}
                           {t("facetNames.byFilmBrand", {
                             name: brand.name,
