@@ -8,6 +8,7 @@ from sqlmodel import SQLModel
 
 # 导入全部 table 模型以填充 metadata (含分类索引 / 用户注解表)
 import amane.db.models  # noqa: F401
+from amane.config.source_guard import ensure_outside_source_checkout
 from amane.db.sqlite_migrate import enable_sqlite_transactional_ddl
 
 config = context.config
@@ -19,6 +20,8 @@ if config.config_file_name is not None:
 def _database_url() -> str:
     """CLI 模式的库路径: 与生产同源, 取 ``AMANE_DATA_DIR`` (默认 ``./data``)."""
     data_dir = Path(os.environ.get("AMANE_DATA_DIR", "data"))
+    # 源码仓库里不建库 (Q126): 在仓库目录里跑 alembic 又没设 AMANE_DATA_DIR 时直接报错, 不留空库文件.
+    ensure_outside_source_checkout(data_dir)
     # 生产路径建库前会先建目录 (upgrade_sqlite_database), CLI 同样需要.
     data_dir.mkdir(parents=True, exist_ok=True)
     return f"sqlite:///{data_dir / 'amane.db'}"
