@@ -392,7 +392,8 @@
       "translationFailed": "Translation failed {{value}}",
       "split": "Split from glued tags {{value}}",
       "blocked": "Blocked by rules {{value}}",
-      "preview": "Preview (nothing written)"
+      "preview": "Preview (nothing written)",
+      "backup": "Backup: {{value}}"
     },
     "facetNamesSync": {
       "preview": "Preview (nothing written)",
@@ -898,6 +899,10 @@
       "force": {
         "label": "Force overwrite",
         "description": "Overwrite existing images and person fields on the media server"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "Required when no actor IDs are given and overwrite is on: confirms pushing all actors"
       }
     },
     "poster_upscale": {
@@ -960,6 +965,10 @@
       "tags": {
         "label": "Tags",
         "description": "Only films carrying these tags; empty means the whole library"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     },
     "video_info_backfill": {
@@ -990,12 +999,20 @@
       "revert_task_id": {
         "label": "Task id to revert",
         "description": "If set, reverts the sync of that task id (a real run only): films go back to their old values, rules are restored, and the brands involved get a revert marker; combine with dry run to preview"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     },
     "tag_translate_leftover": {
       "dry_run": {
         "label": "Dry run",
         "description": "Only translate and list; do not write the table, change the library or back up"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     },
     "actor_overview_translate": {
@@ -1022,6 +1039,18 @@
       "push_after": {
         "label": "Push afterwards",
         "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"
+      }
+    },
+    "nfo_tag_repair": {
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "This task has no preview and always covers the whole library: required to run"
+      }
+    },
+    "tag_translation_repair": {
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "This task has no preview and always covers the whole library: required to run"
       }
     }
   },

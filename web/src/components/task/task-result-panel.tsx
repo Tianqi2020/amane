@@ -1030,6 +1030,11 @@ export function GenreCanonicalizeCounts({
             {t(`result.genreCanonicalize.${key}`, { value: value ?? 0 })}
           </Badge>
         ))}
+      {result.backup && (
+        <Text size="xs" c="dimmed">
+          {t("result.genreCanonicalize.backup", { value: result.backup })}
+        </Text>
+      )}
       {result.miss_rate != null && (
         <Badge variant="light" color="orange">
           {t("result.genreCanonicalize.missRate", {
