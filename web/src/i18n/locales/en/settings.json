@@ -93,6 +93,34 @@
         "label": "Image recheck interval (hours)",
         "description": "When re-scraping, an already downloaded cover, poster or still is checked against the remote again (HEAD: size, ETag, Last-Modified) only if the last check is older than this many hours; it is downloaded again only if something changed. 0 checks every time. Trailers are not checked: the same URL is skipped"
       },
+      "placeholder_min_bytes": {
+        "label": "Suspected placeholder size floor (bytes)",
+        "description": "A downloaded image smaller than the floor of its category is treated as a suspected placeholder (the \"not found\" picture an image host swaps in after a title is taken down is usually far smaller than a real image): it is not adopted on first download, does not replace the old file on re-download, and is added to the \"Suspected placeholders to review\" list for you to confirm as placeholder or normal. 0 means that category is not judged by size. Actor portraits and small samples are small by nature, so they default to 0 and rely on the content hash of known placeholders only",
+        "cover": {
+          "label": "Cover",
+          "description": "Default 20000"
+        },
+        "poster": {
+          "label": "Poster",
+          "description": "Default 6000"
+        },
+        "fanart": {
+          "label": "Still",
+          "description": "Default 8000"
+        },
+        "actor": {
+          "label": "Actor portrait",
+          "description": "Default 0 (not judged by size)"
+        },
+        "other": {
+          "label": "Other",
+          "description": "Default 0 (not judged by size)"
+        }
+      },
+      "placeholder_min_ratio": {
+        "label": "Re-download size ratio for suspected placeholders",
+        "description": "When the same URL is downloaded again and the new file is smaller than this fraction of the old one, it is treated as a suspected placeholder: it does not replace the old file and is added to the \"Suspected placeholders to review\" list. 0 means no ratio check"
+      },
       "verify_cover": {
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"

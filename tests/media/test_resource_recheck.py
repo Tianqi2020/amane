@@ -30,7 +30,10 @@ def _png(color: str = "red") -> bytes:
 
 
 class _Client:
-    """伪 WebClient: download 写固定内容并回报 RemoteInfo; head_info 回预设值 (None 表示失败)."""
+    """伪 WebClient: download 写固定内容并回报 RemoteInfo; head_info 回预设值 (None 表示失败).
+
+    ``fail_status``: 非空时 download 失败并把这些状态码交给 ``status_out`` (``[]`` 即无状态码的失败, 如网络错);
+    ``redirect_to``: 下载终址 (交给 ``reject_final_url`` 判占位图)."""
 
     def __init__(self, content: bytes, *, etag: str | None = "e1", last_modified: str | None = "lm1") -> None:
         self.content = content
@@ -40,9 +43,19 @@ class _Client:
         self.heads: list[str] = []
         self.head: RemoteInfo | None = RemoteInfo(len(content), etag, last_modified, None)
         self.head_error = False
+        self.fail_status: list[int] | None = None
+        self.redirect_to: str | None = None
 
     async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
         self.downloads.append(url)
+        reject = kwargs.get("reject_final_url")
+        if self.redirect_to is not None and callable(reject) and reject(self.redirect_to):
+            return False
+        if self.fail_status is not None:
+            status_out = kwargs.get("status_out")
+            if isinstance(status_out, list):
+                status_out.extend(self.fail_status)
+            return False
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(self.content)
         info_out = kwargs.get("info_out")
@@ -313,3 +326,241 @@ class TestRecheckHours:
         await _age_check(resource_store, IMG, 999)
         await resource_store.acquire(IMG, _wc(client))
         assert client.heads == []
+
+
+class TestReviewFixes:
+    """Opus 审核第 1 轮 (M1 M2 S1~S7 N1~N6) 的回归用例."""
+
+    @pytest.mark.asyncio
+    async def test_changed_but_download_fails_is_throttled(self, resource_store: ResourceStore) -> None:
+        """M1(b): 远端「变了」而重下失败: 保留旧文件, 写 checked_at / changed_unfetched / pending, 24 小时内不再 HEAD + GET."""
+        client = _Client(_png())
+        path = await resource_store.acquire(IMG, _wc(client))
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()) + 9, "e1", "lm1", None)
+        client.fail_status = []
+        assert await resource_store.acquire(IMG, _wc(client), recheck_hours=24) == path
+        remote = (await _row(resource_store, IMG)).meta["remote"]
+        assert remote["check"] == "changed_unfetched"
+        assert remote["pending"]["length"]["now"] == len(_png()) + 9
+        for _ in range(2):
+            assert await resource_store.acquire(IMG, _wc(client), recheck_hours=24) == path
+        assert len(client.heads) == 1
+        assert len(client.downloads) == 2  # 首次 + 那一次失败的重下
+
+    @pytest.mark.asyncio
+    async def test_changed_but_not_an_image_is_throttled(self, resource_store: ResourceStore) -> None:
+        client = _Client(_png())
+        path = await resource_store.acquire(IMG, _wc(client), image_only=True)
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()) + 9, "e1", "lm1", None)
+        client.content = b"<html>not an image</html>"
+        assert await resource_store.acquire(IMG, _wc(client), recheck_hours=24, image_only=True) == path
+        assert path is not None
+        assert path.read_bytes() == _png()
+        assert (await _row(resource_store, IMG)).meta["remote"]["check"] == "changed_unfetched"
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=24, image_only=True)
+        assert len(client.heads) == 1
+
+    @pytest.mark.asyncio
+    async def test_remote_changed_failure_returns_old_file_but_size_mismatch_failure_returns_none(
+        self, resource_store: ResourceStore
+    ) -> None:
+        client = _Client(_png())
+        path = await resource_store.acquire(IMG, _wc(client))
+        assert path is not None
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()) + 9, "e1", "lm1", None)
+        client.fail_status = [500]
+        assert await resource_store.acquire(IMG, _wc(client), recheck_hours=24) == path
+        path.write_bytes(b"cut")  # 本地损坏, 重下又失败: 不能把损坏的文件当命中
+        assert await resource_store.acquire(IMG, _wc(client)) is None
+
+    @pytest.mark.asyncio
+    async def test_weak_etag_and_last_modified_instants_compare_equal(self, resource_store: ResourceStore) -> None:
+        """S1: ``W/"x"`` 与 ``"x"`` 相同; 同一时刻的不同写法相同."""
+        client = _Client(_png(), etag='"x"', last_modified="Wed, 21 Oct 2015 07:28:00 GMT")
+        path = await resource_store.acquire(IMG, _wc(client))
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()), 'W/"x"', "Wed, 21 Oct 2015 07:28:00 +0000", None)
+        assert await resource_store.acquire(IMG, _wc(client), recheck_hours=24) == path
+        assert len(client.downloads) == 1
+        assert (await _row(resource_store, IMG)).meta["remote"]["check"] == CHECK_SAME
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()), '"x"', "Wed, 21 Oct 2015 07:29:00 GMT", None)  # 真的不同
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=24)
+        assert len(client.downloads) == 2
+
+    @pytest.mark.asyncio
+    async def test_unchanged_content_after_remote_changed_merges_head_values(
+        self, resource_store: ResourceStore
+    ) -> None:
+        """S2: HEAD 说变了而重下的哈希没变: history 记 content_unchanged, HEAD 的值并进 remote, 下个周期不再重下."""
+        client = _Client(_png())
+        await resource_store.acquire(IMG, _wc(client))
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()) + 100, "e1", "lm1", None)  # HEAD 的长度与 GET 对不上 (同一份内容)
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=24)
+        row = await _row(resource_store, IMG)
+        assert row.meta["history"][-1]["content_unchanged"] is True
+        assert row.meta["remote"]["length"] == len(_png()) + 100
+        await _age_check(resource_store, IMG, 48)
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=24)
+        assert len(client.downloads) == 2  # 没有第三次
+        assert (await _row(resource_store, IMG)).meta["remote"]["check"] == CHECK_SAME
+
+    @pytest.mark.asyncio
+    async def test_probe_exception_is_logged_with_traceback(self, resource_store: ResourceStore) -> None:
+        """S3: 核对抛的任何异常按「无法核对」处理, 但留下带堆栈的警告 (不静默吞掉)."""
+        import structlog.testing
+
+        client = _Client(_png())
+        await resource_store.acquire(IMG, _wc(client))
+        await _age_check(resource_store, IMG, 48)
+        client.head_error = True
+        with structlog.testing.capture_logs() as logs:
+            await resource_store.acquire(IMG, _wc(client), recheck_hours=24)
+        probe = [e for e in logs if e["event"] == "resource head probe error"]
+        assert probe
+        assert probe[0]["log_level"] == "warning"
+        assert probe[0]["exc_info"] is True
+
+    @pytest.mark.asyncio
+    async def test_redownload_goes_through_replace_with_retry(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """S4: 改名到已存在的目标走 ``_replace_with_retry`` (Windows 上有人在读会 PermissionError)."""
+        from amane.media import resource_store as rs_mod
+
+        calls: list[Path] = []
+        real = rs_mod._replace_with_retry
+
+        async def spy(src: Path, dst: Path) -> None:
+            calls.append(dst)
+            await real(src, dst)
+
+        monkeypatch.setattr(rs_mod, "_replace_with_retry", spy)
+        client = _Client(_png())
+        path = await resource_store.acquire(IMG, _wc(client))
+        assert path is not None
+        path.write_bytes(b"cut")
+        await resource_store.acquire(IMG, _wc(client))
+        assert calls == [path, path]
+
+    @pytest.mark.asyncio
+    async def test_remote_changed_marks_cropped_dependents_stale_and_they_are_remade(
+        self, resource_store: ResourceStore
+    ) -> None:
+        """S6: 封面重下 (内容变了) 后, 以它为源的裁切海报标待重裁, 下次 ``acquire_derived`` 重做而不是返回旧成品."""
+        client = _Client(_png())
+        await resource_store.acquire(IMG, _wc(client))
+        made: list[str] = []
+
+        def producer(color: str):
+            async def run(dest: Path) -> bool:
+                made.append(color)
+                dest.write_bytes(_png(color))
+                return True
+
+            return run
+
+        first = await resource_store.acquire_derived(IMG, "crop", "0.7", producer("red"))
+        assert first is not None
+        assert (await resource_store.acquire_derived(IMG, "crop", "0.7", producer("red"))) is not None
+        assert made == ["red"]  # 命中
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png("blue")) + 1, "e2", "lm1", None)
+        client.content = _png("blue")
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=24)
+        assert (await _row(resource_store, first.url)).meta.get("sr_recrop") is True
+        again = await resource_store.acquire_derived(IMG, "crop", "0.7", producer("blue"))
+        assert again is not None
+        assert made == ["red", "blue"]
+        assert "sr_recrop" not in (await _row(resource_store, first.url)).meta
+
+    @pytest.mark.asyncio
+    async def test_unchanged_content_does_not_mark_dependents(self, resource_store: ResourceStore) -> None:
+        client = _Client(_png())
+        await resource_store.acquire(IMG, _wc(client))
+
+        async def run(dest: Path) -> bool:
+            dest.write_bytes(_png("red"))
+            return True
+
+        derived = await resource_store.acquire_derived(IMG, "crop", "0.7", run)
+        assert derived is not None
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(len(_png()) + 100, "e1", "lm1", None)
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=24)
+        assert "sr_recrop" not in (await _row(resource_store, derived.url)).meta
+
+    @pytest.mark.asyncio
+    async def test_head_success_without_comparable_headers_is_unverifiable(self, resource_store: ResourceStore) -> None:
+        client = _Client(_png(), etag=None, last_modified=None)
+        path = await resource_store.acquire(IMG, _wc(client))
+        await _age_check(resource_store, IMG, 48)
+        client.head = RemoteInfo(None, None, None, None, 200)
+        assert await resource_store.acquire(IMG, _wc(client), recheck_hours=24) == path
+        assert (await _row(resource_store, IMG)).meta["remote"]["check"] == CHECK_UNVERIFIABLE
+
+    @pytest.mark.asyncio
+    async def test_legacy_marker_row_meta_is_byte_for_byte_unchanged(self, resource_store: ResourceStore) -> None:
+        client = _Client(_png())
+        path = await resource_store.acquire(IMG, _wc(client))
+        assert path is not None
+        assert await resource_store.patch_meta(IMG, set_={"sr": {"scale": 2}})
+        path.write_bytes(b"upscaled")
+        before = (await _row(resource_store, IMG)).meta
+        client.head = RemoteInfo(999, "z", "z", None)
+        await resource_store.acquire(IMG, _wc(client), recheck_hours=0)
+        assert (await _row(resource_store, IMG)).meta == before
+
+    @pytest.mark.asyncio
+    async def test_size_none_does_not_count_as_mismatch(self, resource_store: ResourceStore) -> None:
+        """N1: 记录没有 size 时不判损坏."""
+        client = _Client(_png())
+        await resource_store.acquire(IMG, _wc(client))
+        async with resource_store._write_session() as session:
+            row = (await session.exec(select(Resource).where(Resource.url == IMG))).one()
+            row.size = None
+            session.add(row)
+            await session.commit()
+        await resource_store.acquire(IMG, _wc(client))
+        assert len(client.downloads) == 1
+
+    @pytest.mark.asyncio
+    async def test_placed_kept_when_redownload_content_equals_placed_copy(self, resource_store: ResourceStore) -> None:
+        """N5: 预告片本地损坏重下, 内容与落盘那份相同: ``placed`` 保留, 之后仍按到期清理处理."""
+        client = _Client(b"video-bytes")
+        path = await resource_store.acquire(VID, _wc(client), kind="video")
+        assert path is not None
+        assert await resource_store.mark_placed(VID, "/lib/a-trailer.mp4")
+        path.write_bytes(b"cut")
+        assert await resource_store.acquire(VID, _wc(client), kind="video") is not None
+        row = await _row(resource_store, VID)
+        assert row.meta["placed"][0]["path"].endswith("a-trailer.mp4")
+        assert row.meta["history"][-1]["placed"]
+        # 内容不同则不保留 (库里那份不是现在这份)
+        path.write_bytes(b"cut")
+        client.content = b"other-video-bytes"
+        await resource_store.acquire(VID, _wc(client), kind="video")
+        assert "placed" not in (await _row(resource_store, VID)).meta
+
+    @pytest.mark.asyncio
+    async def test_known_offloaded_false_when_file_still_exists(self, resource_store: ResourceStore) -> None:
+        client = _Client(b"video-bytes")
+        await resource_store.acquire(VID, _wc(client), kind="video")
+        assert await resource_store.patch_meta(VID, set_={"local": {"state": "offloaded", "at": "x"}})
+        assert not await resource_store.known_offloaded(VID, kind="video")  # 状态说清了但盘上还在
+
+    @pytest.mark.asyncio
+    async def test_image_with_offloaded_state_redownloads_normally(self, resource_store: ResourceStore) -> None:
+        client = _Client(_png())
+        path = await resource_store.acquire(IMG, _wc(client))
+        assert path is not None
+        row = await _row(resource_store, IMG)
+        async with resource_store._write_session() as session:
+            await resource_store._offload_locked(session, row, "age")
+        assert not await resource_store.known_offloaded(IMG)  # 图片不当「已知本机无文件」
+        assert await resource_store.acquire(IMG, _wc(client)) is not None
+        assert len(client.downloads) == 2

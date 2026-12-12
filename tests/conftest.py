@@ -253,3 +253,14 @@ def _lineage_guard_strict() -> Iterator[None]:
         with open(report, "a", encoding="utf-8") as fh:
             fh.writelines(f"{where}\t{count}\n" for where, count in guard.VIOLATIONS.items())
     guard.set_strict(False)
+
+
+@pytest.fixture(autouse=True)
+def _no_size_judgement(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """刮削管线测试大量用几像素的假图: 默认不按大小判疑似占位图 (``pipeline`` 按设置构造的大小判据换成 ``None``).
+    大小规则本身的测试在 ``tests/media/test_placeholders*.py`` 与 ``tests/api/test_placeholders.py``, 不套这条."""
+    if Path(str(request.node.fspath)).name.startswith("test_placeholders"):
+        return
+    from amane.media import pipeline
+
+    monkeypatch.setattr(pipeline, "size_policy_from_config", lambda _scraping: None)
