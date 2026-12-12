@@ -247,6 +247,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
     "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
+    "network.tls_insecure_hosts": (
+        "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
+        "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
+    ),
     "network.rate_limits": ("tests/net/test_http.py::TestRateLimiters::test_from_config_network_rate_overrides",),
     "network.default_rate_limit": (
         "tests/api/test_rate_limiters.py::test_build_network_stack_propagates_default_rate",

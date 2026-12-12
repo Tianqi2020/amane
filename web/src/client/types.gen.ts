@@ -4615,6 +4615,10 @@ export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passe
  */
 export type IdentityResolveRequest = {
     action: IdentityAction;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
@@ -7849,6 +7853,10 @@ export type NetworkConfig = {
      * Default Rate Limit
      */
     default_rate_limit?: number;
+    /**
+     * Tls Insecure Hosts
+     */
+    tls_insecure_hosts?: Array<string>;
 };
 
 /**
