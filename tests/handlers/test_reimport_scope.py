@@ -206,3 +206,49 @@ async def test_clear_skips_held_fields_and_replace_preserves_rows(repo: Reposito
     )
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert [(r.review.nfo_value, r.review.reason) for r in rows] == [("a", "")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_organize", [True, False])
+async def test_no_organize_blocks_organize_for_withdrawn_duration_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, no_organize: bool
+) -> None:
+    """同片另一份副本挂着片长待审, 这次刮削把待审撤掉了: no_organize 为真不为它补排整理 (假为对照)."""
+    from amane.config import VideoInfoConfig
+    from amane.db.models import MediaFileStatus
+    from amane.handlers.duration_review import check_durations
+
+    lib = await repo.create_library(name="auto", path=str(tmp_path), auto_organize=True)
+    assert lib.id is not None
+    folder = tmp_path / "ABC-123"
+    folder.mkdir()
+    (folder / "ABC-123.nfo").write_text(NFO, encoding="utf-8")
+    meta = await repo.upsert_metadata("ABC-123", runtime=100)
+    assert meta.id is not None
+    ids = []
+    for name, minutes in (("ABC-123.mp4", 100), ("ABC-123-C.mp4", 120)):  # 第二份是中字副本, 单独判
+        (folder / name).write_bytes(b"")
+        media = await repo.create_media_file(
+            lib.id, path=str(folder / name), duration=minutes * MIN, metadata_id=meta.id, status=MediaFileStatus.SCRAPED
+        )
+        assert media.id is not None
+        ids.append(media.id)
+    assert (await check_durations(repo, VideoInfoConfig())).created == 1  # 中字副本 120 对 100: 待审
+    assert not await repo.list_tasks(task_types=(TaskType.ORGANIZE,), limit=10)
+
+    # 重刮把标称片长改成 120: 中字副本相符, 待审撤掉; 刮到的这份 (100 分) 改成不符.
+    payload = ScrapePayload(
+        number="ABC-123",
+        content_type=ContentType.CENSORED,
+        media_file_id=ids[0],
+        legacy_nfo=True,
+        no_organize=no_organize,
+    )
+    result = await _handler(repo, resource_store, OnlineCrawler(), None).handle(payload)
+
+    assert result.success is True
+    organize = await repo.list_tasks(task_types=(TaskType.ORGANIZE,), limit=10)
+    if no_organize:
+        assert organize == []
+    else:
+        assert [t.payload["media_file_ids"] for t in organize] == [[ids[1]]]
