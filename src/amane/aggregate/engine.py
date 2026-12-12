@@ -40,7 +40,7 @@ from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
-from ..utils.language import is_garbled, looks_chinese_not_japanese
+from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name
 from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
 from .actor_merge import (
@@ -423,6 +423,7 @@ async def aggregate(
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
         main_sites=list(state.main_sites),
+        field_notes={k: list(v) for k, v in state.field_notes.items()},
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
@@ -530,6 +531,8 @@ class ExecutionState:
     """合并时补入的人 → 给出他的来源."""
     actor_merge_warnings: list[str] = _f(default_factory=list)
     """演员合并遇到分不清的情形时记下的提示."""
+    field_notes: dict[str, list[str]] = _f(default_factory=dict)
+    """字段 → 取值原因 (进 ``AggregateResult.field_notes``): 目前只有日文口径字段只有罗马字候选时记 ``romanized_only:<来源>``."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
     excluded: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
@@ -686,6 +689,7 @@ async def execute_graph(
         if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
+            state.field_notes.clear()
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
         await _load_actor_identity(load_actor_identity, graph, state)
@@ -1330,6 +1334,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             continue
         # 严格判据拒掉的候选里排第一的; 链走完仍无合格候选时用它兜底, 不让字段落空.
         fallback: tuple[str, MediaMetadata] | None = None
+        romanized: tuple[str, ResolvedField] | None = None
         interrupted = False
         chain = graph.field_chains[field]
         if field == MetadataField.RUNTIME:
@@ -1359,10 +1364,29 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue
+            if field in JP_PREFERRED_FIELDS and graph.field_language.get(field) == Language.JP and _romanized(resolved):
+                # 日文口径的字段: 罗马字候选排到所有含日文的候选之后, 链上没有别的写法时才用它.
+                if romanized is None:
+                    romanized = (cache_key, resolved)
+                continue
             _fill_resolved(state.result, field, resolved, cache_key)
             break
+        if field not in state.result.field_sources and romanized is not None and not interrupted:
+            _fill_resolved(state.result, field, romanized[1], romanized[0])
+            state.field_notes.setdefault(str(field), []).append(f"romanized_only:{romanized[0]}")
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
+
+
+JP_PREFERRED_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.DIRECTORS, MetadataField.SERIES})
+"""日文口径 (``field_language`` 为 jp) 时, 罗马字写法排在含日文写法之后的字段. 演员走名单合并, 不在此列;
+片商 / 发行商按「中文 > 英文 > 日文」取, 显示名由片商映射统一, 不在此列."""
+
+
+def _romanized(resolved: ResolvedField) -> bool:
+    values = list(resolved.names) if resolved.names is not None else [resolved.value]
+    texts = [v for v in values if isinstance(v, str) and v.strip()]
+    return bool(texts) and all(is_romanized(t) for t in texts)
 
 
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
@@ -2477,6 +2501,7 @@ async def _reassemble_on_demand(
         if result.field_sources.get(field) in keys:
             setattr(result, field, getattr(fresh, field))
             del result.field_sources[field]
+            state.field_notes.pop(str(field), None)
     for key in keys:
         result.external_ids.pop(key, None)
         result.source_urls.pop(key, None)
