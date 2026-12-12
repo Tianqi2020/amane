@@ -294,3 +294,42 @@ async def test_existing_plot_is_kept_only_when_its_source_is_not_barred(
     got = await _handler(repo, resource_store)._existing_plot("PLT-001", "", barred=barred)
 
     assert (got == "旧的中文简介") is kept
+
+
+# --- 译文残留一段没译的日文 (Q129) ---
+
+
+@pytest.mark.asyncio
+async def test_plot_with_untranslated_segment_retries_without_cache(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """译文里去掉人名后还有 4 个以上连续假名 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次."""
+    translator = Replay(["【成人式マジックはあります】⟦T1⟧与⟦T2⟧共演。", "【成人礼魔法】⟦T1⟧与⟦T2⟧共演。"])
+
+    meta, failed, _ = await _run(repo, resource_store, translator)
+
+    assert [use_cache for _, use_cache in translator.calls] == [True, False]
+    assert meta.plot == "【成人礼魔法】木下ひまり与春陽モカ共演。" and failed == []
+
+
+@pytest.mark.asyncio
+async def test_plot_untranslated_segment_retry_altering_names_keeps_first(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译把人名改坏了: 用第一次的译文 (只残留一段日文), 不当翻译失败、不退回原文."""
+    translator = Replay(["【成人式マジックはあります】⟦T1⟧与⟦T2⟧共演。", "【成人礼魔法】木下阳葵与春阳茉香共演。"])
+
+    meta, failed, _ = await _run(repo, resource_store, translator)
+
+    assert meta.plot == "【成人式マジックはあります】木下ひまり与春陽モカ共演。" and failed == []
+    assert len(translator.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_plot_kana_names_do_not_trigger_retry(repo: Repository, resource_store: ResourceStore) -> None:
+    """译文里的假名只是演员名: 不重译."""
+    translator = Replay(["⟦T1⟧与⟦T2⟧共演。Madonna作品。"])
+
+    await _run(repo, resource_store, translator)
+
+    assert len(translator.calls) == 1
