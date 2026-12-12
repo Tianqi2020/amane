@@ -26,6 +26,7 @@ from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
+from .placeholders import router as placeholders_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
 from .provenance import router as provenance_router
@@ -59,6 +60,7 @@ router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
+router.include_router(placeholders_router)
 router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)

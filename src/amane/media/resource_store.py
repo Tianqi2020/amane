@@ -13,6 +13,7 @@ import shutil
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,6 +32,16 @@ from ..net.egress import EgressPolicy
 from ..net.http import RemoteInfo, _replace_with_retry
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
+from .placeholders import (
+    PlaceholderLedger,
+    ResourceKind,
+    SizePolicy,
+    extrafanart_kind,
+    is_placeholder_sha256,
+    is_source_gone,
+    placeholder_sizes,
+)
+from .placeholders import is_placeholder_url as _is_placeholder_url
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
@@ -74,15 +85,27 @@ META_HISTORY = "history"
 """``meta["history"]``: 重新下载前旧内容的哈希、大小、时间、远端信息与重下原因 (旧到新追加, 不覆盖)."""
 META_REMOTE = "remote"
 """``meta["remote"]``: 最近一次对远端的所知 ``{"length", "etag", "last_modified", "final_url", "checked_at", "check"}``;
-``check``: ``downloaded`` (下载时记下) / ``same`` (HEAD 核对一致) / ``unverifiable`` (HEAD 失败或没有可比的头, 现有文件原样保留)."""
+``check``: ``downloaded`` (下载时记下) / ``same`` (HEAD 核对一致) / ``unverifiable`` (HEAD 失败或没有可比的头, 现有文件原样保留) /
+``source_gone`` (上游已下架或改派占位图, 现有文件原样保留, ``detail`` 记状态码 / 终址) /
+``changed_unfetched`` (HEAD 说远端变了但重下没成: 下载失败、不是图片、拿到占位图或疑似占位图, 现有文件仍在用, ``pending`` 记哪项不同).
+带 ``detail`` / ``pending`` 的核对结果之后被 ``same`` / ``unverifiable`` 覆盖时这两项一并清掉."""
 CHECK_DOWNLOADED = "downloaded"
 CHECK_SAME = "same"
 CHECK_UNVERIFIABLE = "unverifiable"
+CHECK_SOURCE_GONE = "source_gone"
+CHECK_CHANGED_UNFETCHED = "changed_unfetched"
+META_PLACEHOLDER = "placeholder"
+"""``meta["placeholder"]``: 这一行存的内容是已知占位图 ``{"sha256", "detected_at", "checked_at"}``. 行与文件都保留 (只追加),
+但 ``resolve`` / ``acquire`` 当它不存在 (候选链继续往下找); ``checked_at`` 是上次重试下载的时间, 按重刮核对间隔节流.
+下载到正常图换掉它时这一项随旧值进 history 并移除."""
+PLACEHOLDER_RETRY_HOURS = 24
+"""调用方没给 ``recheck_hours`` 时, 占位行隔多久再试一次下载."""
+REASON_PLACEHOLDER_REPLACED = "placeholder_replaced"
 REASON_LOCAL_SIZE_MISMATCH = "local_size_mismatch"
 REASON_REMOTE_CHANGED = "remote_changed"
 REASON_LOCAL_MISSING = "local_missing"
 REASON_LOCAL_OFFLOADED = "local_offloaded"
-VIDEO_KIND = "video"
+VIDEO_KIND: ResourceKind = "video"
 LOCAL_PRESENT = "present"
 LOCAL_MISSING = "missing"
 LOCAL_OFFLOADED = "offloaded"
@@ -105,10 +128,6 @@ class RestoreFailure:
 
 
 EXTRAFANART_CONCURRENCY = 4
-
-# 上游把已下架资源重定向到 200 的占位图 (DMM 的 now_printing, up-timely 的 noimage) 时不能算获取成功:
-# 否则该 URL 会被判为可用并前置, 前端最终显示占位图本身.
-_PLACEHOLDER_PATH_MARKERS: tuple[str, ...] = ("/now_printing/", "/noimage.")
 
 
 def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
@@ -147,11 +166,6 @@ def _has_provenance(record: Resource) -> bool:
         or meta.get(META_SR_LEGACY)
         or state in (LOCAL_OFFLOADED, LOCAL_MISSING)
     )
-
-
-def _is_placeholder_url(url: str) -> bool:
-    path = urlsplit(url).path.lower()
-    return any(marker in path for marker in _PLACEHOLDER_PATH_MARKERS)
 
 
 def internal_url_hash(url: str) -> str | None:
@@ -236,6 +250,7 @@ class ResourceStore:
         self._guards: dict[str, _LockEntry] = {}
         self._guards_lock = asyncio.Lock()
         base_dir.mkdir(parents=True, exist_ok=True)
+        self._ledger = PlaceholderLedger(base_dir.parent)
 
     def _session(self) -> AsyncSession:
         return new_session(self._engine)
@@ -283,25 +298,52 @@ class ResourceStore:
     def data_dir(self) -> Path:
         return self._base_dir.parent
 
+    @property
+    def ledger(self) -> PlaceholderLedger:
+        """疑似占位待审清单与用户裁决 (数据目录下, 见 ``placeholders`` 模块)."""
+        return self._ledger
+
+    def _row_is_placeholder(self, record: Resource) -> bool:
+        """行里存的内容是已知占位图 (内置表, 或用户确认过的哈希)."""
+        return is_placeholder_sha256(record.content_hash, self._ledger.confirmed_placeholder())
+
+    async def _mark_placeholder_locked(self, record: Resource) -> None:
+        """给占位行打 ``meta["placeholder"]`` (只追加: 不删行、不删文件); 已打过不再写."""
+        if isinstance((record.meta or {}).get(META_PLACEHOLDER), dict):
+            return
+        logger.warning("resource row holds a known placeholder image", url=record.url, sha256=record.content_hash)
+        now = datetime.now(UTC).isoformat()
+        await self._patch_meta_locked(
+            record.url, {META_PLACEHOLDER: {"sha256": record.content_hash, "detected_at": now}}, ()
+        )
+
     async def resolve(self, url: str) -> Path | None:
         record = await self.get_by_url(url)
         if record is None:
             return None
-        full_path = self.full_path(record)
-        if full_path.exists():
-            return full_path
+        if not self._row_is_placeholder(record):
+            full_path = self.full_path(record)
+            if full_path.exists():
+                return full_path
         async with self._serialized(url):
             return await self._resolve_locked(url)
 
     async def _resolve_locked(self, url: str) -> Path | None:
+        """记录在且文件在才命中. 占位图的行 (内容哈希命中占位表) 当作没有这张图: 打上标记, 返回 ``None``."""
         record = await self.get_by_url(url)
         if record is None:
             return None
+        if self._row_is_placeholder(record):
+            await self._mark_placeholder_locked(record)
+            return None
+        return await self._existing_path_locked(record)
+
+    async def _existing_path_locked(self, record: Resource) -> Path | None:
         full_path = self.full_path(record)
         if full_path.exists():
             return full_path
         # 文件不在不等于记录没用: URL 与哈希、下载时间留着, 之后按 URL 重下并更新同一行 (见 ``_acquire_locked``).
-        logger.warning("resource file missing, record kept", url=url, path=str(full_path))
+        logger.warning("resource file missing, record kept", url=record.url, path=str(full_path))
         await self._note_local_state(record, LOCAL_MISSING)
         return None
 
@@ -324,14 +366,22 @@ class ResourceStore:
         max_bytes: int | None = None,
         image_only: bool = False,
         recheck_hours: float | None = None,
-        kind: str | None = None,
+        kind: ResourceKind | None = None,
+        size_policy: SizePolicy | None = None,
     ) -> Path | None:
         """``egress`` / ``max_bytes`` 原样交给下载通道: URL 来自第三方数据时由调用方给出策略.
         ``image_only`` 只约束本次下载: 内容不是图片时丢弃下载结果, 不写入记录; 缓存命中照常返回.
 
         缓存命中还要过本地完整性: 盘上大小与记录不符判为损坏, 按 URL 重下 (旧值进 ``history``).
         ``recheck_hours`` 给定 (重刮流程传入) 时, 图片距上次核对远端超过这么多小时再发一次 HEAD 比对, 有变化才重下;
-        ``None`` 不核对远端. ``kind="video"`` 声明这是视频 (记录的 mime 同样可判): 视频不发 HEAD."""
+        ``None`` 不核对远端. ``kind="video"`` 声明这是视频 (记录的 mime 同样可判): 视频不发 HEAD, 也不按大小判占位.
+
+        占位图 (见 ``placeholders``): 下载的内容哈希命中占位表, 或重定向终址命中占位标记, 一律不采用 (首次不写记录, 重下不替换);
+        已存的行内容哈希命中占位表时当作没有这张图 (返回 ``None``, 行与文件保留并打 ``meta["placeholder"]``).
+        ``size_policy`` 给定时 (调用方从设置构造, 见 ``size_policy_from_config``): ``kind`` 为图片类别
+        (cover / poster / fanart / actor / other) 的新文件小于该类别的下限、或重下时小于旧文件的比例阈值, 判为疑似占位:
+        同样不采用, 并记进待审清单 (``ledger``), 等用户裁决. 不给则不按大小判 (只认哈希与终址).
+        """
         # 内部 URL 是对既有 Resource 的引用: 直接解析本地文件, 不下载也不写记录.
         internal = internal_url_hash(url)
         if internal is not None:
@@ -349,6 +399,7 @@ class ResourceStore:
                 image_only=image_only,
                 recheck_hours=recheck_hours,
                 kind=kind,
+                size_policy=size_policy,
             )
 
     async def _acquire_locked(
@@ -360,20 +411,45 @@ class ResourceStore:
         max_bytes: int | None,
         image_only: bool,
         recheck_hours: float | None = None,
-        kind: str | None = None,
+        kind: ResourceKind | None = None,
+        size_policy: SizePolicy | None = None,
     ) -> Path | None:
         # 缓存命中: 记录 + 文件存在, 再过本地大小与 (图片) 远端核对. 不看哈希: 超分是就地覆盖, 哈希每次都会变.
-        cached = await self._resolve_locked(url)
+        # 唯一看哈希的是占位图: 命中占位表的行当作没有 (按核对间隔重试下载, 上游换成正常图才替换).
+        record = await self.get_by_url(url)
+        cached: Path | None = None
+        placeholder_row = False
+        if record is not None:
+            if self._row_is_placeholder(record):
+                await self._mark_placeholder_locked(record)
+                placeholder_row = True
+                record = await self.get_by_url(url) or record
+                if not self._placeholder_retry_due(record, recheck_hours):
+                    return None
+            else:
+                cached = await self._existing_path_locked(record)
         reason: str | None = None
         detail: dict[str, object] | None = None
-        if cached:
+        if cached is not None and record is not None:
             reason, detail = await self._check_cached(
-                url, cached, client, egress=egress, recheck_hours=recheck_hours, kind=kind
+                url, cached, record, client, egress=egress, recheck_hours=recheck_hours, kind=kind
             )
             if reason is None:
                 return cached
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
+
+        async def rejected(check: str, info: dict[str, object]) -> Path | None:
+            """这次下载不采用: 现有文件与记录原样保留, 记下核对时间, 同一网址按核对间隔节流 (不每次重下)."""
+            await self._note_rejected(
+                url,
+                placeholder_row=placeholder_row,
+                remote_changed=reason == REASON_REMOTE_CHANGED,
+                check=check,
+                info=info,
+                pending=detail,
+            )
+            return fallback
 
         dest = self._compute_path(url)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -386,6 +462,7 @@ class ResourceStore:
         tmp = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
         # 上游改派占位图时下载通道在应答头到达后即放弃, 不读正文: 终址取自这次 GET, 不另发 HEAD 探测.
         placeholder: list[str] = []
+        statuses: list[int] = []
         info_out: list[RemoteInfo] = []
 
         def reject_placeholder(final_url: str) -> bool:
@@ -401,20 +478,50 @@ class ResourceStore:
                 egress=egress,
                 max_bytes=max_bytes,
                 reject_final_url=reject_placeholder,
+                status_out=statuses,
                 info_out=info_out,
             ):
                 if placeholder:
                     logger.warning("resource is upstream placeholder", url=url, final_url=placeholder[0])
-                else:
-                    logger.warning("resource download failed", url=url, host=urlsplit(url).hostname)
-                return fallback
+                    return await rejected(CHECK_SOURCE_GONE, {"final_url": placeholder[0]})
+                logger.warning("resource download failed", url=url, host=urlsplit(url).hostname)
+                gone = next((c for c in statuses if is_source_gone(url, c, None)), None)
+                if gone is not None:
+                    return await rejected(CHECK_SOURCE_GONE, {"status": gone})
+                return await rejected(
+                    CHECK_CHANGED_UNFETCHED, {"download": "failed", "status": statuses[-1] if statuses else None}
+                )
             mime = detect_media_type(tmp)
             if image_only and not is_image_mime(mime):
                 logger.warning("resource is not an image", url=url, mime=mime)
-                return fallback
+                return await rejected(CHECK_CHANGED_UNFETCHED, {"mime": mime})
             remote = self._remote_meta(info_out[0], CHECK_DOWNLOADED) if info_out else None
             new_hash = self._hash_file(tmp)
             new_size = tmp.stat().st_size
+            # 哈希是占位图的主判据: 占位图可能出现在任意网址 (含原网址直接回 200 的 printing.jpg).
+            if is_placeholder_sha256(new_hash, self._ledger.confirmed_placeholder()):
+                logger.warning("resource content is a known placeholder image", url=url, sha256=new_hash)
+                return await rejected(CHECK_SOURCE_GONE, {"placeholder_sha256": new_hash})
+            # 大小兜底: 只对图片; 视频 (预告片) 不按大小判.
+            if is_image_mime(mime) and kind != VIDEO_KIND:
+                old_size = (
+                    record.size
+                    if record is not None and not placeholder_row and not self.has_legacy_marker(record)
+                    else None
+                )
+                suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
+                if suspect is not None and new_hash not in self._ledger.confirmed_normal():
+                    logger.warning(
+                        "resource looks like a placeholder (small), not adopted",
+                        url=url,
+                        kind=kind,
+                        size=new_size,
+                        old_size=old_size,
+                        why=suspect,
+                    )
+                    self._ledger.add_suspect(url, kind, new_size, new_hash, suspect, old_size)
+                    return await rejected(CHECK_CHANGED_UNFETCHED, {"suspect": suspect, "size": new_size})
+            unchanged = False
             async with self._write_session() as session:
                 # 同 URL 已有记录 (文件丢了 / 被主动清掉) 时更新原行并把旧内容记进 history, 不插新行 (url 唯一).
                 row = (await session.exec(select(Resource).where(Resource.url == url))).first()
@@ -428,7 +535,21 @@ class ResourceStore:
                         meta={META_REMOTE: remote} if remote else {},
                     )
                 else:
-                    row.meta = self._meta_after_redownload(row, new_hash, reason=reason, detail=detail, remote=remote)
+                    unchanged = row.content_hash == new_hash
+                    if unchanged and remote and reason == REASON_REMOTE_CHANGED and detail:
+                        # 内容没变而 HEAD 与库里所知不同 (HEAD 的长度 / 校验值与 GET 对不上): 把 HEAD 看到的并进 remote,
+                        # 下个周期的 HEAD 才会与之一致, 不然每个周期都重下一次.
+                        for key, change in detail.items():
+                            if isinstance(change, dict) and "now" in change:
+                                remote[key] = change["now"]
+                    row.meta = self._meta_after_redownload(
+                        row,
+                        new_hash,
+                        reason=REASON_PLACEHOLDER_REPLACED if placeholder_row else reason,
+                        detail=detail,
+                        remote=remote,
+                        content_unchanged=unchanged,
+                    )
                     row.file_path = self._relative_path(dest)
                     row.content_hash = new_hash
                     row.size = new_size
@@ -436,11 +557,57 @@ class ResourceStore:
                     row.downloaded_at = datetime.now(UTC)
                 session.add(row)
                 await session.flush()
-                tmp.replace(dest)
+                await _replace_with_retry(tmp, dest)
                 await session.commit()
+            if reason == REASON_REMOTE_CHANGED and not unchanged:
+                await self._mark_dependents_stale(url)
             return dest
         finally:
             tmp.unlink(missing_ok=True)
+
+    async def _mark_dependents_stale(self, src_url: str) -> None:
+        """封面等原图被重下 (内容变了): 以它为源裁出的海报还是旧图裁的, 标「待重裁」(``acquire_derived`` 见标记即重做)."""
+        for dep in await self.derived_dependents(src_url):
+            await self.patch_meta(dep.url, set_={META_RECROP: True})
+
+    @staticmethod
+    def _placeholder_retry_due(record: Resource, recheck_hours: float | None) -> bool:
+        ph = (record.meta or {}).get(META_PLACEHOLDER)
+        checked = ph.get("checked_at") if isinstance(ph, dict) else None
+        if not checked:
+            return True
+        return ResourceStore._recheck_due(
+            {"checked_at": checked}, PLACEHOLDER_RETRY_HOURS if recheck_hours is None else recheck_hours
+        )
+
+    async def _note_rejected(
+        self,
+        url: str,
+        *,
+        placeholder_row: bool,
+        remote_changed: bool,
+        check: str,
+        info: dict[str, object],
+        pending: dict[str, object] | None,
+    ) -> None:
+        """下载结果不采用时记下时间: 占位行记重试时间; 远端变了而没换成的, 记进 ``remote`` (``checked_at`` / ``check`` / ``detail`` /
+        ``pending``). 首次下载没有行, 无处可记 (疑似占位另有待审清单)."""
+        now = datetime.now(UTC).isoformat()
+        record = await self.get_by_url(url)
+        if record is None:
+            return
+        meta = record.meta or {}
+        if placeholder_row:
+            ph = meta.get(META_PLACEHOLDER)
+            await self._patch_meta_locked(
+                url, {META_PLACEHOLDER: {**(ph if isinstance(ph, dict) else {}), "checked_at": now}}, ()
+            )
+        elif remote_changed:
+            remote = meta.get(META_REMOTE)
+            merged = {**(remote if isinstance(remote, dict) else {}), "checked_at": now, "check": check, "detail": info}
+            if pending:
+                merged["pending"] = pending
+            await self._patch_meta_locked(url, {META_REMOTE: merged}, ())
 
     @staticmethod
     def _remote_meta(info: RemoteInfo, check: str, *, now: datetime | None = None) -> dict:
@@ -454,12 +621,13 @@ class ResourceStore:
         }
 
     @staticmethod
-    def _is_video(record: Resource, kind: str | None) -> bool:
+    def _is_video(record: Resource, kind: ResourceKind | None) -> bool:
         return kind == VIDEO_KIND or (record.mime_type or "").startswith("video/")
 
-    async def known_offloaded(self, url: str, *, kind: str | None = None) -> bool:
+    async def known_offloaded(self, url: str, *, kind: ResourceKind | None = None) -> bool:
         """视频 (``kind="video"`` 或记录的 mime 为 ``video/*``) 的本机文件是被主动清掉的 (``local.state == offloaded``)
-        且盘上确实没有: 网址相同就不必再下 (整理要放预告片时才重下, 见 ``acquire``). 意外丢失 (``missing``) 与没有记录都不算."""
+        且盘上确实没有: 网址相同就不必再下 (整理要放预告片时才重下, 见 ``acquire``). 意外丢失 (``missing``) 与没有记录都不算.
+        预告片的远端失效 (404 等) 永远不会让已有记录被删或改状态: 这里和 ``acquire`` 都不因远端应答动记录."""
         record = await self.get_by_url(url)
         if record is None or not self._is_video(record, kind):
             return False
@@ -468,28 +636,44 @@ class ResourceStore:
             return False
         return not self.full_path(record).exists()
 
+    async def _note_remote_check(self, url: str, check: str, *, now: datetime | None = None, **extra: object) -> None:
+        """在 ``meta["remote"]`` 上记一次核对 (保留其余项): 时间、结果, 以及 ``extra`` 里的细节 (值为 ``None`` 的项清掉)."""
+        record = await self.get_by_url(url)
+        if record is None:
+            return
+        remote = (record.meta or {}).get(META_REMOTE)
+        merged = {
+            k: v for k, v in (remote if isinstance(remote, dict) else {}).items() if k not in {"detail", "pending"}
+        }
+        merged.update({"checked_at": (now or datetime.now(UTC)).isoformat(), "check": check})
+        merged.update({k: v for k, v in extra.items() if v is not None})
+        await self._patch_meta_locked(url, {META_REMOTE: merged}, ())
+
     async def _check_cached(
         self,
         url: str,
         path: Path,
+        record: Resource,
         client: WebClient,
         *,
         egress: EgressPolicy | None,
         recheck_hours: float | None,
-        kind: str | None,
+        kind: ResourceKind | None,
     ) -> tuple[str | None, dict[str, object] | None]:
         """缓存命中后的完整性判定: ``(None, None)`` 照用现有文件, 否则 ``(重下原因, 细节)``.
 
         带早先就地覆盖旧标记的行不碰 (留给 restore 路径, 否则两边各下一次). 只用 ``has_legacy_marker``: 它不读盘.
+        远端核对 (HEAD) 的几种结果: 一致 → ``same``; 取不到 / 没有可比的头 / 非「已下架」的错误码 → ``unverifiable``;
+        已下架 (404 / 410, 或 S3 风格主机的 403 xml) 或终址是占位图 → ``source_gone``; 以上三种都保留现有文件、写核对时间;
+        只有长度 / ETag / Last-Modified 实际不同才重下.
         """
-        record = await self.get_by_url(url)
-        if record is None or self.has_legacy_marker(record):
+        if self.has_legacy_marker(record):
             return None, None
         try:
             actual = path.stat().st_size
         except OSError:
             return None, None
-        if actual != record.size:
+        if record.size is not None and actual != record.size:
             logger.warning(
                 "resource local size mismatch, downloading again", url=url, on_disk=actual, recorded=record.size
             )
@@ -501,8 +685,28 @@ class ResourceStore:
         if not self._recheck_due(remote, recheck_hours):
             return None, None
         info = await self._probe(url, client, egress)
+        if info is not None:
+            if is_source_gone(url, info.status, info.content_type) or (
+                info.final_url and _is_placeholder_url(info.final_url)
+            ):
+                logger.info(
+                    "resource gone upstream, keeping local file", url=url, status=info.status, final=info.final_url
+                )
+                await self._note_remote_check(
+                    url,
+                    CHECK_SOURCE_GONE,
+                    detail={"status": info.status, "content_type": info.content_type, "final_url": info.final_url},
+                )
+                return None, None
+            if info.status is not None and info.status >= 400:
+                await self._note_remote_check(url, CHECK_UNVERIFIABLE, detail={"status": info.status})
+                return None, None
         changed = self._remote_diff(record, remote, info) if info is not None else None
         if changed:
+            if info is not None and info.length in placeholder_sizes(url):
+                # HEAD 拿不到内容: 长度恰等于该主机某张已知占位图的大小, 宁可不换.
+                await self._note_remote_check(url, CHECK_SOURCE_GONE, detail={"length": info.length})
+                return None, None
             logger.info("resource changed upstream, downloading again", url=url, changed=sorted(changed))
             return REASON_REMOTE_CHANGED, changed
         compared = info is not None and bool(
@@ -511,8 +715,8 @@ class ResourceStore:
             or (info.last_modified and remote.get("last_modified"))
         )
         check = CHECK_SAME if compared else CHECK_UNVERIFIABLE
-        now = datetime.now(UTC)
-        merged = {**remote, "checked_at": now.isoformat(), "check": check}
+        merged = {k: v for k, v in remote.items() if k not in {"detail", "pending"}}
+        merged.update({"checked_at": datetime.now(UTC).isoformat(), "check": check})
         if compared and info is not None:
             # 旧行没有的项趁这次补上, 下次就能比对.
             for key, value in (("length", info.length), ("etag", info.etag), ("last_modified", info.last_modified)):
@@ -538,9 +742,22 @@ class ResourceStore:
     async def _probe(url: str, client: WebClient, egress: EgressPolicy | None) -> RemoteInfo | None:
         try:
             return await client.head_info(url, egress=egress)
-        except Exception as e:  # 核对只是锦上添花: 任何失败都按「无法核对」处理, 不能让它拖垮取图
-            logger.info("resource head probe error", url=url, error=f"{type(e).__name__}: {e}")
+        except Exception as e:  # 核对只是锦上添花: 任何失败都按「无法核对」处理, 不能让它拖垮取图; 但要留痕, 不静默吞掉
+            logger.warning("resource head probe error", url=url, error=f"{type(e).__name__}: {e}", exc_info=True)
             return None
+
+    @staticmethod
+    def _same_etag(a: str, b: str) -> bool:
+        """弱比较: 去掉 ``W/`` 前缀 (有的上游对 HEAD 与 GET 回的强弱不同) 再比."""
+        return a.removeprefix("W/").strip() == b.removeprefix("W/").strip()
+
+    @staticmethod
+    def _same_last_modified(a: str, b: str) -> bool:
+        """按时刻比 (同一时刻的不同写法算相同); 解析失败退回比字符串."""
+        try:
+            return parsedate_to_datetime(a) == parsedate_to_datetime(b)
+        except TypeError, ValueError:
+            return a == b
 
     @staticmethod
     def _remote_diff(record: Resource, remote: dict, info: RemoteInfo) -> dict[str, object]:
@@ -551,10 +768,14 @@ class ResourceStore:
             known = known if isinstance(known, int) else record.size  # 旧行没有 remote: 与落盘大小比
             if info.length != known:
                 changed["length"] = {"was": known, "now": info.length}
-        for key, now in (("etag", info.etag), ("last_modified", info.last_modified)):
-            was = remote.get(key)
-            if now and was and now != was:
-                changed[key] = {"was": was, "now": now}
+        if info.etag and remote.get("etag") and not ResourceStore._same_etag(info.etag, remote["etag"]):
+            changed["etag"] = {"was": remote["etag"], "now": info.etag}
+        if (
+            info.last_modified
+            and remote.get("last_modified")
+            and not ResourceStore._same_last_modified(info.last_modified, remote["last_modified"])
+        ):
+            changed["last_modified"] = {"was": remote["last_modified"], "now": info.last_modified}
         return changed
 
     @staticmethod
@@ -565,13 +786,16 @@ class ResourceStore:
         reason: str | None = None,
         detail: dict[str, object] | None = None,
         remote: dict | None = None,
+        content_unchanged: bool = False,
     ) -> dict:
         """重新下载后的 ``meta``: 旧哈希 / 大小 / 下载时间 / 远端信息 / 落盘记录与重下原因追加进 ``history``,
         超分标记等只对旧字节有意义的键去掉 (``sr_legacy`` 不在其中: 它标着盘上遗留的旧超分文件, 去掉会让它被当孤儿清掉),
         ``local`` 改回 present. 例外: 新下的字节与成品记的原图哈希 (``src_sha256``) 相同时, 成品仍是由这份原图做出的,
-        ``sr`` 保留 (成品文件还在 ``sr_dir``, 不必重做超分).
+        ``sr`` 保留 (成品文件还在 ``sr_dir``, 不必重做超分). 新字节与某条带落盘记录的旧内容相同时 (预告片本地损坏重下),
+        库里那份还是这份内容, ``placed`` 保留, 之后仍按到期清理处理.
 
-        ``reason`` 缺省时按旧的本机状态写 ``local_offloaded`` / ``local_missing``."""
+        ``reason`` 缺省时按旧的本机状态写 ``local_offloaded`` / ``local_missing``. ``content_unchanged``: 重下后哈希与旧的相同,
+        history 条目记 ``content_unchanged: true`` (HEAD 说变了而内容没变)."""
         old = dict(row.meta or {})
         history = [h for h in old.get(META_HISTORY, []) if isinstance(h, dict)]
         downloaded = row.downloaded_at
@@ -590,22 +814,39 @@ class ResourceStore:
         }
         if detail:
             entry["detail"] = detail
+        if content_unchanged:
+            entry["content_unchanged"] = True
         if old.get(META_REMOTE):
             entry["remote"] = old[META_REMOTE]
         if old.get(META_PLACED):
             entry["placed"] = old[META_PLACED]
+        if old.get(META_PLACEHOLDER):
+            entry["placeholder"] = old[META_PLACEHOLDER]
         history.append(entry)
         meta = {
             k: v
             for k, v in old.items()
             if k
-            not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_PLACED, META_HISTORY, META_LOCAL, META_REMOTE}
+            not in {
+                "sr",
+                META_RESTORE_FAIL,
+                META_PLACE_PENDING,
+                META_PLACED,
+                META_HISTORY,
+                META_LOCAL,
+                META_REMOTE,
+                META_PLACEHOLDER,
+            }
         }
         sr = old.get("sr")
         if isinstance(sr, dict) and isinstance(sr.get("file"), dict) and sr.get("src_sha256") == new_hash:
             meta["sr"] = sr
         if remote:
             meta[META_REMOTE] = remote
+        for past in reversed(history):
+            if past.get("placed") and past.get("content_hash") == new_hash:
+                meta[META_PLACED] = past["placed"]
+                break
         meta[META_HISTORY] = history
         meta[META_LOCAL] = {"state": LOCAL_PRESENT, "at": datetime.now(UTC).isoformat()}
         return meta
@@ -675,7 +916,12 @@ class ResourceStore:
         dest = self._compute_path(locator, ext=ext)
         async with self._serialized(locator):
             existing = await self.get_by_url(locator)
-            if existing is not None and self._matches_record(self.full_path(existing), existing):
+            # 源图被重下 (内容变了) 时记了「待重裁」: 不能再把旧图裁的成品当命中.
+            if (
+                existing is not None
+                and not (existing.meta or {}).get(META_RECROP)
+                and self._matches_record(self.full_path(existing), existing)
+            ):
                 return existing
 
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1006,6 +1252,8 @@ class ResourceStore:
             mime = detect_media_type(part)
             if not is_image_mime(mime):
                 return RestoreFailure("下载到的不是图片", permanent=True)
+            if is_placeholder_sha256(self._hash_file(part), self._ledger.confirmed_placeholder()):
+                return RestoreFailure("上游已把该图换成占位图", permanent=True)
             got = probe_size(part)
             if expected is not None and not self._size_matches(got, expected):
                 return RestoreFailure(f"尺寸与原图不符 (下载 {got}, 应为 {expected})", permanent=True)
@@ -1093,14 +1341,21 @@ class ResourceStore:
                 with suppress(OSError):
                     tmp.unlink(missing_ok=True)
 
-    async def acquire_first(self, urls: list[str], client: WebClient) -> AcquireResult:
+    async def acquire_first(
+        self,
+        urls: list[str],
+        client: WebClient,
+        *,
+        kind: ResourceKind | None = None,
+        size_policy: SizePolicy | None = None,
+    ) -> AcquireResult:
         if not urls:
             return AcquireResult(success=False, failed=[])
 
         # 逐 URL 尝试, 成功即停.
         failed: list[str] = []
         for url in urls:
-            path = await self.acquire(url, client)
+            path = await self.acquire(url, client, kind=kind, size_policy=size_policy)
             if path:
                 return AcquireResult(success=True, path=path, used_url=url, failed=failed)
             failed.append(url)
@@ -1116,13 +1371,14 @@ class ResourceStore:
         client: WebClient,
         *,
         recheck_hours: float | None = None,
+        size_policy: SizePolicy | None = None,
     ) -> list[Path]:
         for site in priority:
             if site not in urls_by_site:
                 continue
             gate = asyncio.Semaphore(EXTRAFANART_CONCURRENCY)
             results = await asyncio.gather(
-                *[self._gated_acquire(gate, u, client, recheck_hours) for u in urls_by_site[site]]
+                *[self._gated_acquire(gate, u, client, recheck_hours, size_policy) for u in urls_by_site[site]]
             )
             paths = [p for p in results if p is not None]
             if paths:
@@ -1130,10 +1386,17 @@ class ResourceStore:
         return []
 
     async def _gated_acquire(
-        self, gate: asyncio.Semaphore, url: str, client: WebClient, recheck_hours: float | None = None
+        self,
+        gate: asyncio.Semaphore,
+        url: str,
+        client: WebClient,
+        recheck_hours: float | None = None,
+        size_policy: SizePolicy | None = None,
     ) -> Path | None:
         async with gate:
-            return await self.acquire(url, client, recheck_hours=recheck_hours)
+            return await self.acquire(
+                url, client, recheck_hours=recheck_hours, kind=extrafanart_kind(url), size_policy=size_policy
+            )
 
     async def mark_placed(self, url: str, path: Path | str, *, test_mode: bool = False) -> bool:
         """记下这条资源已落盘到库里的 ``path`` (按路径去重, 保留最早的落盘时间); 无此行返回假.

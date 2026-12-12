@@ -31,6 +31,9 @@ class FakeClient:
         self.orientations = orientations or {}
         self.downloaded: list[str] = []
 
+    async def head_info(self, url: str, **kwargs):
+        return None  # 不支持核对: 记 unverifiable
+
     async def download(self, url: str, dest: Path, **kwargs) -> bool:
         self.downloaded.append(url)
         if url in self.fail:
