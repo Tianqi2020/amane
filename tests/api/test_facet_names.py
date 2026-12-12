@@ -6,6 +6,7 @@ import pytest
 
 from amane.crawlers.r18dev import R18Database
 from amane.db.models import FacetKind, TaskType
+from tests.handlers import test_facet_names_by_film as by_film
 from tests.handlers.test_facet_names_sync import LABELS, MAKERS, FakeR18
 
 if TYPE_CHECKING:
@@ -44,10 +45,12 @@ async def test_unmapped_list_reports_name_count_and_reason(client: AsyncClient, 
     body = (await client.get("facets/studio/unmapped")).json()
 
     assert body["available"] is True and body["total"] == 2
-    assert body["items"] == [
-        {"name": "ダブり", "count": 2, "reason": "multiple"},
-        {"name": "どこにもない", "count": 1, "reason": "none"},
+    assert [(i["name"], i["count"], i["reason"]) for i in body["items"]] == [
+        ("ダブり", 2, "not_in_r18"),
+        ("どこにもない", 1, "not_in_r18"),
     ]
+    # 这些片 r18dev 都没有: 按片统计里认到 0 部.
+    assert body["items"][0]["by_film"] == {"films": 2, "resolved": 0, "not_in_r18": 2, "no_brand": 0, "brands": []}
 
 
 async def test_rule_list_shows_origin(client: AsyncClient, repo: Repository) -> None:
@@ -59,3 +62,35 @@ async def test_rule_list_shows_origin(client: AsyncClient, repo: Repository) -> 
 
     assert [(r["source_name"], r["origin"], r["evidence"]) for r in rules] == [("Alpha", "manual", None)]
     assert TaskType.FACET_NAMES_SYNC.value == "facet_names_sync"
+
+
+async def test_unmapped_list_reports_by_film_reasons_and_stats(
+    client: AsyncClient, app: FastAPI, repo: Repository
+) -> None:
+    """未映射接口返回新原因 (not_in_r18 / no_brand_in_r18 / split) 与按片统计; 按片认得的名字不再列出."""
+    videos = [
+        by_film.video("WANZ-001", maker=1),  # 全指向一个牌子: 认得, 不列
+        by_film.video("KMP-001", maker=3),
+        by_film.video("REAL-924", maker=4),
+        by_film.video("MYS-001", maker=None),
+    ]
+    app.state.runtime.r18_db = cast("R18Database", FakeR18(by_film.MAKERS, by_film.LABELS, videos))
+    await by_film._film(repo, "WANZ-001", "WANZ")
+    await by_film._film(repo, "KMP-001", "K.M.P")
+    await by_film._film(repo, "REAL-924", "K.M.P")
+    await by_film._film(repo, "KMP-099", "K.M.P")  # r18dev 没有这部: 片级改完后仍剩
+    await by_film._film(repo, "MYS-001", "ミステリー社")
+    await by_film._film(repo, "GHO-001", "幽霊社")
+
+    body = (await client.get("facets/studio/unmapped")).json()
+
+    items = {i["name"]: i for i in body["items"]}
+    assert set(items) == {"K.M.P", "ミステリー社", "幽霊社"} and body["total"] == 3
+    assert items["ミステリー社"]["reason"] == "no_brand_in_r18" and items["幽霊社"]["reason"] == "not_in_r18"
+    kmp = items["K.M.P"]
+    # 片指向两个牌子, 同步会按片各自改, 剩下认不到的一部列为 split.
+    assert kmp["reason"] == "split" and kmp["by_film"]["resolved"] == 2 and kmp["by_film"]["films"] == 3
+    assert sorted((b["name"], b["films"], b["usable"]) for b in kmp["by_film"]["brands"]) == [
+        ("K M Produce", 1, True),
+        ("Real Works", 1, True),
+    ]

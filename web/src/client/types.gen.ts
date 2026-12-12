@@ -3191,6 +3191,62 @@ export type FacetNameSourcesItem = {
 };
 
 /**
+ * FacetNamesByFilmConflict
+ *
+ * 已有的按片规则, 来源名又出现在库里、却有片指向别的牌子: 规则保留不删, 这些片没动, 请人看.
+ */
+export type FacetNamesByFilmConflict = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Others
+     */
+    others: Array<string>;
+    /**
+     * Films
+     */
+    films: number;
+};
+
+/**
+ * FacetNamesByFilmRule
+ *
+ * 这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子.
+ */
+export type FacetNamesByFilmRule = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Resolved
+     */
+    resolved: number;
+    /**
+     * Not In R18
+     */
+    not_in_r18: number;
+    /**
+     * No Brand
+     */
+    no_brand: number;
+};
+
+/**
  * FacetNamesChange
  *
  * 库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体.
@@ -3274,6 +3330,26 @@ export type FacetNamesExclude = {
 };
 
 /**
+ * FacetNamesFilmChange
+ *
+ * 片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则).
+ */
+export type FacetNamesFilmChange = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+};
+
+/**
  * FacetNamesKindOutcome
  *
  * 片商或厂牌一类的结果.
@@ -3327,6 +3403,42 @@ export type FacetNamesKindOutcome = {
      * Unmapped Manual Conflict
      */
     unmapped_manual_conflict?: number;
+    /**
+     * Unmapped Not In R18
+     */
+    unmapped_not_in_r18?: number;
+    /**
+     * Unmapped No Brand In R18
+     */
+    unmapped_no_brand_in_r18?: number;
+    /**
+     * Unmapped Split
+     */
+    unmapped_split?: number;
+    /**
+     * By Film Rules
+     */
+    by_film_rules?: number;
+    /**
+     * By Film Rule Items
+     */
+    by_film_rule_items?: Array<FacetNamesByFilmRule>;
+    /**
+     * Film Changes
+     */
+    film_changes?: number;
+    /**
+     * Film Change Items
+     */
+    film_change_items?: Array<FacetNamesFilmChange>;
+    /**
+     * By Film Conflicts
+     */
+    by_film_conflicts?: Array<FacetNamesByFilmConflict>;
+    /**
+     * By Film Conflicts Total
+     */
+    by_film_conflicts_total?: number;
     /**
      * Changes
      */
@@ -14310,6 +14422,74 @@ export type UndoReportItem = {
 };
 
 /**
+ * UnmappedByFilm
+ *
+ * 这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计.
+ */
+export type UnmappedByFilm = {
+    /**
+     * Films
+     *
+     * 库里带这个名字的片数
+     */
+    films: number;
+    /**
+     * Resolved
+     *
+     * 认到牌子的片数
+     */
+    resolved: number;
+    /**
+     * Not In R18
+     *
+     * r18dev 没有的片数
+     */
+    not_in_r18: number;
+    /**
+     * No Brand
+     *
+     * r18dev 有片但没有牌子编号的片数
+     */
+    no_brand: number;
+    /**
+     * Brands
+     *
+     * 认到的牌子, 每个牌子几部片
+     */
+    brands: Array<UnmappedByFilmBrand>;
+};
+
+/**
+ * UnmappedByFilmBrand
+ */
+export type UnmappedByFilmBrand = {
+    /**
+     * Name
+     *
+     * 牌子的显示名; 牌子被跳过时是它的第一个名字
+     */
+    name: string;
+    /**
+     * Ids
+     *
+     * r18dev 里的行 id (同一牌子的几行都列出)
+     */
+    ids: Array<number>;
+    /**
+     * Films
+     *
+     * 这个名字下指向这个牌子的片数
+     */
+    films: number;
+    /**
+     * Usable
+     *
+     * 牌子没被跳过 (有唯一显示名); 为假的牌子不写规则、不改片
+     */
+    usable: boolean;
+};
+
+/**
  * UnmappedFacetName
  */
 export type UnmappedFacetName = {
@@ -14326,9 +14506,13 @@ export type UnmappedFacetName = {
     /**
      * Reason
      *
-     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片
      */
-    reason: 'none' | 'multiple' | 'manual_conflict';
+    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'split';
+    /**
+     * 按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空
+     */
+    by_film?: UnmappedByFilm | null;
 };
 
 /**

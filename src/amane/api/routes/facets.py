@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
-from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_names
+from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -21,6 +21,8 @@ from ..models import (
     FacetRuleBatchResponse,
     FacetRuleListResponse,
     FacetRuleResponse,
+    UnmappedByFilm,
+    UnmappedByFilmBrand,
     UnmappedFacetName,
     UnmappedFacetResponse,
     UserTagResponse,
@@ -68,8 +70,9 @@ async def list_facets(
 
 @router.get("/{kind}/unmapped")
 async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeDep) -> UnmappedFacetResponse:
-    """库里在用的片商 / 发行商名字中, r18dev 没有对应或对应不唯一的 (影片多的在前); 只读, 不改库.
+    """库里在用的片商 / 发行商名字中, r18dev 没有对应、对应不唯一或按片反查也认不回的 (影片多的在前); 只读, 不改库.
 
+    名字比对认不出来的名字会再逐片按番号查 r18dev 的牌子 (按片认得的不列出), 每个名字附上按片统计.
     r18dev 没配置时 ``available`` 为假, 清单为空.
     """
     if kind not in NAME_KINDS:
@@ -78,10 +81,29 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
     if db is None:
         return UnmappedFacetResponse(available=False, items=[], total=0)
     names = runtime.config.hot.facet_names
-    rows = await unmapped_names(repo, db, kind, orders(names)[kind], excludes(names)[kind])
+    rows = await unmapped_report(repo, db, kind, orders(names)[kind], excludes(names)[kind])
     return UnmappedFacetResponse(
         available=True,
-        items=[UnmappedFacetName(name=n, count=c, reason=r.value) for n, c, r in rows],
+        items=[
+            UnmappedFacetName(
+                name=item.name,
+                count=item.count,
+                reason=item.reason.value,
+                by_film=None
+                if item.by_film is None
+                else UnmappedByFilm(
+                    films=item.by_film.films,
+                    resolved=item.by_film.resolved,
+                    not_in_r18=item.by_film.not_in_r18,
+                    no_brand=item.by_film.no_brand,
+                    brands=[
+                        UnmappedByFilmBrand(name=b.name, ids=list(b.ids), films=b.films, usable=b.usable)
+                        for b in item.by_film.brands
+                    ],
+                ),
+            )
+            for item in rows
+        ],
         total=len(rows),
     )
 

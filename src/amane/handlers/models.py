@@ -926,6 +926,38 @@ class FacetNamesRemovedTarget(BaseModel):
     films: int
 
 
+class FacetNamesByFilmRule(BaseModel):
+    """这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子."""
+
+    name: str
+    target: str
+    films: int
+    """库里带这个名字的总片数."""
+    resolved: int
+    """其中在 r18dev 里认到牌子的片数."""
+    not_in_r18: int
+    no_brand: int
+
+
+class FacetNamesFilmChange(BaseModel):
+    """片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则)."""
+
+    number: str
+    old: str
+    new: str
+
+
+class FacetNamesByFilmConflict(BaseModel):
+    """已有的按片规则, 来源名又出现在库里、却有片指向别的牌子: 规则保留不删, 这些片没动, 请人看."""
+
+    name: str
+    target: str
+    """规则现在指向的显示名."""
+    others: list[str]
+    """那些片指向的别的牌子 (显示名)."""
+    films: int
+
+
 class FacetNamesManualBrand(BaseModel):
     """显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对)."""
 
@@ -950,12 +982,28 @@ class FacetNamesKindOutcome(BaseModel):
     entities_renamed: int = 0
     entities_merged: int = 0
     films_changed: int = 0
+    """库里改了名字的影片数 (实体改名 / 并入的 + 片级改动的)."""
     unmapped: int = 0
     """库里在用、但 r18dev 里没有对应或对应不唯一的名字数 (清单见 ``GET /facets/{kind}/unmapped``)."""
     unmapped_multiple: int = 0
     """其中对应不唯一 (多个牌子) 的名字数."""
     unmapped_manual_conflict: int = 0
     """其中显示名来自手动规则、却属于别的牌子 (不新写规则、不并入, 交人定) 的名字数."""
+    unmapped_not_in_r18: int = 0
+    """其中按片反查也没结论: 库里带这个名字的片 r18dev 都没有."""
+    unmapped_no_brand_in_r18: int = 0
+    """其中 r18dev 有这些片, 却没有牌子编号 (maker_id / label_id 为空)."""
+    unmapped_split: int = 0
+    """其中片指向多个牌子, 认到牌子的片已按片改了, 仍剩认不到的片."""
+    by_film_rules: int = 0
+    """这次按片新写 (或改) 的名字级规则数 (名字下的片全指向同一个牌子; 已有的原样保留不计)."""
+    by_film_rule_items: list[FacetNamesByFilmRule] = Field(default_factory=list)
+    film_changes: int = 0
+    """片级改动数: 名字下的片指向两个及以上牌子, 每部认到牌子的片改成自己牌子的显示名 (也计入 ``films_changed``)."""
+    film_change_items: list[FacetNamesFilmChange] = Field(default_factory=list)
+    by_film_conflicts: list[FacetNamesByFilmConflict] = Field(default_factory=list)
+    """已有按片规则的来源名又出现、且有片指向别的牌子的名字 (规则保留、片不动, 只列前若干个)."""
+    by_film_conflicts_total: int = 0
     changes: list[FacetNamesChange] = Field(default_factory=list)
     truncated: bool = False
     rejected: int = 0

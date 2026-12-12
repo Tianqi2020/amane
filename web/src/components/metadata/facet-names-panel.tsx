@@ -79,6 +79,8 @@ function SyncTab() {
         removed: sum((p) => p.rules_removed),
         renamed: sum((p) => p.entities_renamed),
         merged: sum((p) => p.entities_merged),
+        byFilm: sum((p) => p.by_film_rules),
+        filmChanges: sum((p) => p.film_changes),
         films: sum((p) => p.films_changed),
       }),
       confirmLabel: t("facetNames.run"),
@@ -173,7 +175,29 @@ function UnmappedTab({ kind }: { kind: NameKind }) {
               <Table.Tr key={item.name}>
                 <Table.Td>{item.name}</Table.Td>
                 <Table.Td>{item.count}</Table.Td>
-                <Table.Td>{t(`facetNames.reasons.${item.reason}`)}</Table.Td>
+                <Table.Td>
+                  <Text size="sm">{t(`facetNames.reasons.${item.reason}`)}</Text>
+                  {item.by_film && (
+                    <Text size="xs" c="dimmed">
+                      {t("facetNames.byFilm", {
+                        films: item.by_film.films,
+                        resolved: item.by_film.resolved,
+                        notInR18: item.by_film.not_in_r18,
+                        noBrand: item.by_film.no_brand,
+                      })}
+                      {item.by_film.brands.map((brand) => (
+                        <span key={brand.name}>
+                          {" · "}
+                          {t("facetNames.byFilmBrand", {
+                            name: brand.name,
+                            films: brand.films,
+                            skipped: brand.usable ? "" : t("facetNames.byFilmSkipped"),
+                          })}
+                        </span>
+                      ))}
+                    </Text>
+                  )}
+                </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
