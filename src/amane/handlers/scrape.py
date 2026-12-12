@@ -115,7 +115,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
-from ..utils.text import looks_repetitive, strip_promo_boilerplate
+from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
@@ -1131,6 +1131,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             lambda field, text: acceptable_text(field, text, field_language, strict=True),
             fields=fields,
             nfo_fallback=order is not None,
+            clean_title=lambda title: strip_title_noise(title, hot.scraping.title_noise_patterns),
         )
         for swap in swaps:
             if outcome is not None:
