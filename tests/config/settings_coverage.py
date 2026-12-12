@@ -227,6 +227,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "facet_names.publisher_order": (
         "tests/handlers/test_facet_names_sync.py::test_publisher_order_changes_display_name",
     ),
+    "facet_names.exclude.studio": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.exclude.publisher": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
     "facet_names.sync_after_r18_import": (
         "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
     ),

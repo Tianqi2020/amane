@@ -2042,6 +2042,18 @@
       "sync_after_r18_import": {
         "label": "Sync after r18dev import",
         "description": "Run the studio / label name sync once after a successful r18dev dump import (the master switch above must also be on)"
+      },
+      "exclude": {
+        "label": "Names to keep as they are",
+        "description": "List the original spellings per kind (one per line): these get no automatic rule and are never renamed or merged. An existing automatic rule whose source name is listed here is removed at the next sync (names already changed in the library are not changed back). Use it to keep one name as it is",
+        "studio": {
+          "label": "Studios",
+          "description": "Studio spellings to keep"
+        },
+        "publisher": {
+          "label": "Labels (publishers)",
+          "description": "Label spellings to keep"
+        }
       }
     },
     "unmask": {

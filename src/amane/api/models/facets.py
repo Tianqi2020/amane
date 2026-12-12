@@ -134,8 +134,11 @@ class FacetRuleListResponse(BaseModel):
 class UnmappedFacetName(BaseModel):
     name: str
     count: int = Field(description="影片数")
-    reason: Literal["none", "multiple"] = Field(
-        description="none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一"
+    reason: Literal["none", "multiple", "manual_conflict"] = Field(
+        description=(
+            "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
+            "manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定"
+        )
     )
 
 
