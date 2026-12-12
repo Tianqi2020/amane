@@ -294,7 +294,15 @@ async def delete_genre_mapping(
     if not removed:
         raise HTTPException(status_code=404, detail="这个写法没有人工判定")
     await repo.seed_genre_mappings(load_seed())
-    logger.info("manual genre mapping deleted", source_name=source, removed=[row.source_name for row in removed])
+    # 删前的值全记进日志: 测试模式下映射写入不进还原账本, 光看日志也能恢复.
+    logger.info(
+        "manual genre mapping deleted",
+        source_name=source,
+        removed=[
+            {"source_name": row.source_name, "action": str(row.action), "code": row.code, "keep_name": row.keep_name}
+            for row in removed
+        ],
+    )
     current = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
     return GenreMappingDeleteResponse(
         removed=[
