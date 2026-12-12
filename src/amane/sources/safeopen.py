@@ -71,6 +71,9 @@ def _uri_of(resolved: PurePath, mode: str) -> str:
         text = str(resolved)
     if text.startswith("\\\\") and not text.startswith("\\\\?\\"):
         return f"file://{quote(PureWindowsPath(text).as_posix(), safe='/:')}?mode={mode}"
+    if isinstance(resolved, PureWindowsPath) and resolved.drive:
+        # 不用 ``as_uri()``: 在非 Windows 上 ``Path(PureWindowsPath)`` 是相对路径会抛错, ``PurePath.as_uri`` 在 3.14 已弃用.
+        return f"file:///{quote(resolved.as_posix(), safe='/:')}?mode={mode}"
     return f"{Path(resolved).as_uri()}?mode={mode}"
 
 
