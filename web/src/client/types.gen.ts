@@ -1431,6 +1431,30 @@ export type CompletenessStatsResponse = {
 };
 
 /**
+ * ConfirmedHash
+ */
+export type ConfirmedHash = {
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Size
+     *
+     * 确认时疑似项的字节数 (HEAD 只拿到长度时判断用)
+     */
+    size?: number | null;
+};
+
+/**
  * ConnectivityCheckRequest
  *
  * 缺省或空 ``source_ids`` = 探测当前配置真正会请求的全部来源.
@@ -2567,6 +2591,10 @@ export type DuplicateResolveResponse = {
      * Scrape Task Ids
      */
     scrape_task_ids?: Array<number>;
+    /**
+     * Organize Manual
+     */
+    organize_manual?: boolean;
 };
 
 /**
@@ -2644,6 +2672,11 @@ export type DuplicateReviewStatus = 'pending' | 'resolved';
  * 影片版本: 同一版本的文件才可能互为重复. 有码与类型未知都是普通版; 中文字幕不区分版本.
  */
 export type DuplicateVersion = 'normal' | 'uncensored' | 'cracked' | 'leaked';
+
+/**
+ * DurationGapKind
+ */
+export type DurationGapKind = 'likely_extra' | 'likely_trimmed';
 
 /**
  * EmbeddingKind
@@ -4252,6 +4285,19 @@ export type IdentityDifference = {
 };
 
 /**
+ * IdentityDurationGap
+ *
+ * 片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短.
+ */
+export type IdentityDurationGap = {
+    kind: DurationGapKind;
+    /**
+     * Minutes
+     */
+    minutes: number;
+};
+
+/**
  * IdentityResolution
  */
 export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
@@ -4330,6 +4376,7 @@ export type IdentityReviewItem = {
      * Differences
      */
     differences: Array<IdentityDifference>;
+    duration_gap?: IdentityDurationGap | null;
     /**
      * Updated At
      */
@@ -8262,6 +8309,10 @@ export type OrganizeResult = {
      * Legacy Cleanup Problems
      */
     legacy_cleanup_problems?: number;
+    /**
+     * Cancelled After Finish
+     */
+    cancelled_after_finish?: boolean;
 };
 
 /**
@@ -8467,6 +8518,191 @@ export type PathTemplateSchemaResponse = {
      * Subtitle Extensions Default
      */
     subtitle_extensions_default: Array<string>;
+};
+
+/**
+ * PlaceholderMinBytes
+ *
+ * 各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
+ * 海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.
+ * 默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 1178 部有码, 封面几乎都来自 awsimgsrc);
+ * 其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」).
+ */
+export type PlaceholderMinBytes = {
+    /**
+     * Cover
+     *
+     * 封面
+     */
+    cover?: number;
+    /**
+     * Poster
+     *
+     * 海报
+     */
+    poster?: number;
+    /**
+     * Fanart
+     *
+     * 剧照
+     */
+    fanart?: number;
+    /**
+     * Actor
+     *
+     * 演员头像 (正常头像本来就小, 默认不按大小判)
+     */
+    actor?: number;
+    /**
+     * Other
+     *
+     * 其他 (小样图等, 默认不按大小判)
+     */
+    other?: number;
+};
+
+/**
+ * PlaceholderReview
+ */
+export type PlaceholderReview = {
+    /**
+     * Suspects
+     */
+    suspects: Array<SuspectedPlaceholder>;
+    /**
+     * Confirmed Placeholder
+     */
+    confirmed_placeholder: Array<ConfirmedHash>;
+    /**
+     * Confirmed Normal
+     */
+    confirmed_normal: Array<ConfirmedHash>;
+};
+
+/**
+ * PlaceholderScanHit
+ */
+export type PlaceholderScanHit = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Why
+     *
+     * known_placeholder (哈希命中占位表) / min_bytes (小于所属类别的下限, 疑似) / shared_hash (同一哈希用在不同番号 / 演员名下, 线索)
+     */
+    why: string;
+    /**
+     * Kind
+     */
+    kind?: string | null;
+    /**
+     * Size
+     */
+    size?: number | null;
+    /**
+     * Sha256
+     */
+    sha256?: string | null;
+    /**
+     * Usages
+     */
+    usages: Array<PlaceholderUsage>;
+    /**
+     * Marked
+     */
+    marked?: boolean;
+};
+
+/**
+ * PlaceholderScanRequest
+ */
+export type PlaceholderScanRequest = {
+    /**
+     * Mark
+     *
+     * 为真才打标记 / 记进待审清单; 默认只出清单
+     */
+    mark?: boolean;
+};
+
+/**
+ * PlaceholderScanResponse
+ */
+export type PlaceholderScanResponse = {
+    /**
+     * Scanned
+     */
+    scanned: number;
+    /**
+     * Placeholders
+     */
+    placeholders: Array<PlaceholderScanHit>;
+    /**
+     * Suspects
+     */
+    suspects: Array<PlaceholderScanHit>;
+    /**
+     * Shared Hash
+     *
+     * 同一哈希出现在不同番号 / 演员名下的行 (占位图的典型特征, 待审线索)
+     */
+    shared_hash: Array<PlaceholderScanHit>;
+    /**
+     * Truncated
+     *
+     * 清单超过 500 条时只返回前 500 条
+     */
+    truncated: boolean;
+};
+
+/**
+ * PlaceholderUsage
+ */
+export type PlaceholderUsage = {
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Actor
+     */
+    actor?: string | null;
+};
+
+/**
+ * PlaceholderVerdictRequest
+ */
+export type PlaceholderVerdictRequest = {
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Verdict
+     *
+     * placeholder: 之后按占位图处理 (不采用、已存的行当作没有); normal: 白名单, 之后不再算疑似
+     */
+    verdict: 'placeholder' | 'normal';
+};
+
+/**
+ * PlaceholderVerdictResponse
+ */
+export type PlaceholderVerdictResponse = {
+    /**
+     * Removed Suspects
+     */
+    removed_suspects: number;
 };
 
 /**
@@ -10335,6 +10571,19 @@ export type ScrapingConfig = {
      */
     trailer_offload_video_threshold?: number;
     /**
+     * Resource Recheck Hours
+     *
+     * 重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)
+     */
+    resource_recheck_hours?: number;
+    placeholder_min_bytes?: PlaceholderMinBytes;
+    /**
+     * Placeholder Min Ratio
+     *
+     * 同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判
+     */
+    placeholder_min_ratio?: number;
+    /**
      * Verify Cover
      */
     verify_cover?: boolean;
@@ -11001,6 +11250,10 @@ export type SeriesFolderResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Organize Manual
+     */
+    organize_manual?: boolean;
 };
 
 /**
@@ -11922,6 +12175,44 @@ export type StaleProvenanceResponse = {
  * 3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.
  */
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
+
+/**
+ * SuspectedPlaceholder
+ */
+export type SuspectedPlaceholder = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Kind
+     *
+     * 图片类别: cover / poster / fanart / actor / other
+     */
+    kind?: string | null;
+    /**
+     * Size
+     */
+    size: number;
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Seen At
+     */
+    seen_at: string;
+    /**
+     * Reason
+     *
+     * min_bytes (小于类别下限, 未采用) / ratio (重下时远小于旧文件, 未替换) / uncalibrated_small (未校准主机的小图, 已照常采用, 请裁决) / shared_hash (同一哈希出现在不同番号 / 演员名下, 线索)
+     */
+    reason: string;
+    /**
+     * Old Size
+     */
+    old_size?: number | null;
+};
 
 /**
  * TagRestoreItem
@@ -15002,6 +15293,75 @@ export type CleanupOrphansResponses = {
 };
 
 export type CleanupOrphansResponse = CleanupOrphansResponses[keyof CleanupOrphansResponses];
+
+export type GetPlaceholderReviewData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders';
+};
+
+export type GetPlaceholderReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderReview;
+};
+
+export type GetPlaceholderReviewResponse = GetPlaceholderReviewResponses[keyof GetPlaceholderReviewResponses];
+
+export type SetPlaceholderVerdictData = {
+    body: PlaceholderVerdictRequest;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders/verdict';
+};
+
+export type SetPlaceholderVerdictErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetPlaceholderVerdictError = SetPlaceholderVerdictErrors[keyof SetPlaceholderVerdictErrors];
+
+export type SetPlaceholderVerdictResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderVerdictResponse;
+};
+
+export type SetPlaceholderVerdictResponse = SetPlaceholderVerdictResponses[keyof SetPlaceholderVerdictResponses];
+
+export type ScanPlaceholdersData = {
+    /**
+     * Req
+     */
+    body?: PlaceholderScanRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders/scan';
+};
+
+export type ScanPlaceholdersErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ScanPlaceholdersError = ScanPlaceholdersErrors[keyof ScanPlaceholdersErrors];
+
+export type ScanPlaceholdersResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderScanResponse;
+};
+
+export type ScanPlaceholdersResponse = ScanPlaceholdersResponses[keyof ScanPlaceholdersResponses];
 
 export type ListMediaData = {
     body?: never;

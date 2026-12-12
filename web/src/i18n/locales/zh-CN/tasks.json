@@ -221,7 +221,8 @@
       },
       "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志",
       "legacyCleaned": "清除旧文件 {{count}} 个",
-      "legacyProblems": "旧文件清除未做完 {{count}} 部"
+      "legacyProblems": "旧文件清除未做完 {{count}} 部",
+      "cancelledAfterFinish": "取消到达时已全部整理完, 按完成记"
     },
     "detailTruncated": "已截断",
     "staleFallback": "沿用旧快照",

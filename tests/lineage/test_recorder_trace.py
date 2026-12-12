@@ -288,3 +288,42 @@ async def test_reused_sites_are_matched_by_snapshot_key_with_language_suffix(sto
     )
     by_site = {v["site_key"]: v for v in await store.rows("identity_site_verdicts", {"number": "ABC-001"})}
     assert (by_site["siteA:ja"]["cached"], by_site["siteB:zh_cn"]["cached"]) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_child_rows_carry_metadata_id(store: LineageStore) -> None:
+    """Q154: 逐站结论与字段取值带上判定的条目 id."""
+    jid = await store.record_judgment(
+        {"metadata_id": 7, "number": "ABC-001", "variant": ""},
+        [{"site_key": "siteA", "verdict": "accepted"}],
+        [{"field": "title", "value": '"t"', "value_hash": "h", "origin": "site", "source_key": "siteA"}],
+        source="scrape",
+    )
+    conn = await store.connection()
+    for table in ("identity_site_verdicts", "field_values"):
+        rows = await (await conn.execute(f"SELECT metadata_id FROM {table} WHERE judgment_id = ?", (jid,))).fetchall()
+        assert rows and all(r[0] == 7 for r in rows), table
+
+
+@pytest.mark.asyncio
+async def test_child_metadata_id_backfilled_on_open(tmp_path: Path) -> None:
+    """Q154 存量: 旧版写下的子表空 metadata_id 在打开时按判定补上, 已有值不动."""
+    path = tmp_path / "lineage.db"
+    s = LineageStore(path)
+    jid = await s.record_judgment(
+        {"metadata_id": 9, "number": "ABC-002", "variant": ""},
+        [{"site_key": "siteA", "verdict": "accepted"}],
+        [{"field": "title", "value": '"t"', "value_hash": "h", "origin": "site", "source_key": "siteA"}],
+        source="scrape",
+    )
+    conn = await s.connection()
+    await conn.execute("UPDATE identity_site_verdicts SET metadata_id = NULL")
+    await conn.execute("UPDATE field_values SET metadata_id = NULL")
+    await conn.commit()
+    await s.close()
+    s2 = LineageStore(path)
+    conn2 = await s2.connection()
+    for table in ("identity_site_verdicts", "field_values"):
+        rows = await (await conn2.execute(f"SELECT metadata_id FROM {table} WHERE judgment_id = ?", (jid,))).fetchall()
+        assert rows and all(r[0] == 9 for r in rows), table
+    await s2.close()

@@ -31,6 +31,9 @@ class FakeClient:
         self.orientations = orientations or {}
         self.downloaded: list[str] = []
 
+    async def head_info(self, url: str, **kwargs):
+        return None  # 不支持核对: 记 unverifiable
+
     async def download(self, url: str, dest: Path, **kwargs) -> bool:
         self.downloaded.append(url)
         if url in self.fail:
@@ -853,3 +856,170 @@ async def test_poster_from_samples_when_cover_rejected(
     else:
         assert out.poster_urls[0] == expect_poster, desc
     assert "https://s/jp-2.jpg" not in client.downloaded, desc  # 只看各站首张
+
+
+_FALLBACK = ["https://demoted/p.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_not_used_when_crop_succeeds(resource_store: ResourceStore, tmp_path: Path):
+    """裁切成功: 海报是裁出的内部地址, 降级站 (另一个商品) 的海报连下载都不试."""
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert len(out.poster_urls) == 1 and out.poster_urls[0].startswith(pipeline_mod.RESOURCE_URL_PREFIX)
+    assert "https://demoted/p.jpg" not in client.downloaded
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_is_last_resort_when_crop_fails(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """裁切失败 (没产出文件): 用降级站的海报作最后的候选."""
+    monkeypatch.setattr(pipeline_mod, "crop_poster", lambda *args, **kwargs: False)
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+    assert "https://demoted/p.jpg" in client.downloaded
+    assert out.origins == {}
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_is_last_resort_when_crop_poster_is_off(resource_store: ResourceStore, tmp_path: Path):
+    cfg = HotSettings(scraping=ScrapingConfig(crop_poster=False))
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_never_replaces_a_real_poster_and_stays_in_order_when_dead(
+    resource_store: ResourceStore, tmp_path: Path
+):
+    """来源有海报时不碰降级站; 降级站的海报下载失败也保留地址 (供来源恢复后重试)."""
+    cfg = HotSettings(scraping=ScrapingConfig(crop_poster=False))
+    client = FakeClient({"https://s/p.jpg": (300, 420)}, fail={"https://demoted/p.jpg"})
+    with_poster = await materialize_images(
+        ["https://s/p.jpg"],
+        [],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert with_poster.poster_urls == ["https://s/p.jpg"]
+    assert "https://demoted/p.jpg" not in client.downloaded
+    dead = await materialize_images(
+        [],
+        [],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert dead.poster_urls == _FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_given_as_is_when_poster_download_is_off(resource_store: ResourceStore, tmp_path: Path):
+    """没开海报下载: 海报为空又有降级站的海报时, 原样给地址, 不下载 (与没物化成的路径一致)."""
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb]))
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+    assert "https://demoted/p.jpg" not in client.downloaded
+
+
+@pytest.mark.asyncio
+async def test_resource_recheck_hours_reaches_store(resource_store: ResourceStore, tmp_path: Path):
+    """``scraping.resource_recheck_hours`` 原样交给 store.acquire (0 即每次都核对)."""
+    seen: list[float | None] = []
+    real = resource_store.acquire
+
+    async def spy(url: str, client: object, **kwargs: object):
+        seen.append(cast("float | None", kwargs.get("recheck_hours")))
+        return await real(url, client, **kwargs)  # type: ignore[arg-type]
+
+    resource_store.acquire = spy  # type: ignore[method-assign]
+    client = FakeClient({"https://s/t.jpg": (800, 538)})
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.thumb], resource_recheck_hours=7, verify_cover=False
+        )
+    )
+    await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+    )
+    assert seen == [7]
+
+
+@pytest.mark.asyncio
+async def test_trailer_known_offloaded_stops_candidate_chain(resource_store: ResourceStore, tmp_path: Path):
+    """预告片已被主动清掉本机文件: 不重下, 也不去下一个候选网址; 网址原样保留, 已知的排前."""
+    client = FakeClient({})
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=[DownloadableResource.trailer]))
+    urls = ["https://s/t1.mp4", "https://s/t2.mp4"]
+    assert await resource_store.acquire(urls[0], cast("WebClient", client), kind="video") is not None
+    row = await resource_store.get_by_url(urls[0])
+    assert row is not None
+    async with resource_store._write_session() as session:
+        assert await resource_store._offload_locked(session, row, "age") is not None
+    client.downloaded.clear()
+    out = await materialize_images(
+        [], [], urls, resource_store, cast("WebClient", client), cfg, tmp_path, content_type=ContentType.CENSORED
+    )
+    assert client.downloaded == []
+    assert out.trailer_urls == urls
+    assert await resource_store.get_by_url(urls[1]) is None

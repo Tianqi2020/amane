@@ -128,6 +128,7 @@ def build_network_stack(
     (solver 经它出站). 不传则按当前配置构造.
     """
     site_urls: dict[str, list[str]] = {}
+    site_asset_domains: dict[str, set[str]] = {}
     referer_hosts: set[str] = set()
     site_config = hot.scraping.site_config
 
@@ -136,6 +137,8 @@ def build_network_stack(
         # 两者都要限速, 因此合并而不是覆盖.
         urls = [*site_urls.get(site, []), *profile.urls, profile.base_url]
         site_urls[site] = list(dict.fromkeys(urls))
+        if profile.asset_domains:
+            site_asset_domains.setdefault(site, set()).update(profile.asset_domains)
         if not profile.same_origin_referer:
             return
         # 用户配置的镜像域同样纳入, 否则图片仍按裸请求发出.
@@ -170,7 +173,7 @@ def build_network_stack(
     )
     web_client = WebClient(
         proxy=hot.network.proxy,
-        proxy_overrides=site_proxy_overrides(hot.scraping.site_config, site_urls),
+        proxy_overrides=site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains),
         timeout=hot.network.timeout,
         max_retries=hot.network.max_retries,
         max_clients=hot.network.max_clients,

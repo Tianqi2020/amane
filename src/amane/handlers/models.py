@@ -399,6 +399,8 @@ class OrganizeResult(BaseModel):
     """「整理成功后自动清除」挪进回收目录的旧文件数 (设置默认关闭)."""
     legacy_cleanup_problems: int = 0
     """自动清除没做完的影片数 (跳过 / 失败 / 出错); 原因见工作记录与任务日志, 不影响整理结果."""
+    cancelled_after_finish: bool = False
+    """用户取消时最后一个文件已经挪走并提交: 整理按完成记, 只是这部片的旧文件清除等收尾没做 (Q100)."""
 
 
 # --- SCAN INVALID ---
@@ -763,7 +765,7 @@ class PosterUpscalePayload(BaseModel):
 class PosterUpscaleResult(BaseModel):
     type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
     enabled: bool = True
-    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    """``sr.enabled`` 关闭时为假: 只做旧资源修复 (取回被就地覆盖的原图, 与超分开关无关), 不超分."""
     candidates: int = 0
     """待超分的海报资源数 (去重后)."""
     upscaled: int = 0
