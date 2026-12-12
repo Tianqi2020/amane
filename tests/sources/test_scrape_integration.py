@@ -358,7 +358,8 @@ async def test_miss_keeps_search_pages_but_hit_does_not(
     data: dict[str, MediaMetadata | None] = {site: with_extras(yonaka(), site) for site in (DMM, BUS, DB)}
     data[MISSING] = None
     factory = _Factory({})
-    factory.crawlers = {site: _SearchPageCrawler(site, meta) for site, meta in data.items()}
+    crawlers: dict[str, _PageCrawler] = {site: _SearchPageCrawler(site, meta) for site, meta in data.items()}
+    factory.crawlers = crawlers
     handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=_config())
     media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
     result = await handler.handle(
