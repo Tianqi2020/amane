@@ -6,6 +6,7 @@
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from .file_info import parse_file_info
@@ -13,10 +14,14 @@ from .file_info import parse_file_info
 __all__ = [
     "CopyFile",
     "CopyGroup",
+    "DurationGap",
+    "DurationGapKind",
     "DurationMismatch",
     "copy_group_key",
     "copy_groups",
     "duration_judgeable",
+    "explain_duration_gap",
+    "is_far_duration",
     "judge_duration_group",
 ]
 
@@ -154,3 +159,57 @@ def judge_duration_group(
     return DurationMismatch(
         runtime_minutes=runtime_minutes, total_seconds=seconds, precise=percent == 0 and minutes == 0
     )
+
+
+def is_far_duration(runtime_minutes: int, seconds: float, *, percent: float, minutes: float) -> bool:
+    """文件时长与标称片长差得很远: 差距大于 ``max(标称 × 30%, 30 分, 2 × 片长核对容差)`` (取三者里最严的).
+
+    ``FileDuration.far_from`` 与片长不符的细分说明 (``explain_duration_gap``) 共用这一口径; 调用方保证标称 > 0、时长 > 0.
+    """
+    expected = runtime_minutes * 60.0
+    tolerance = max(expected * percent / 100, minutes * 60.0)
+    return abs(seconds - expected) > max(expected * 0.3, 30 * 60.0, 2 * tolerance)
+
+
+class DurationGapKind(StrEnum):
+    LIKELY_EXTRA = "likely_extra"
+    """文件比各站标称都长: 可能含预告或特典."""
+    LIKELY_TRIMMED = "likely_trimmed"
+    """文件比各站标称都短: 可能被剪短."""
+
+
+@dataclass(frozen=True)
+class DurationGap:
+    """文件时长对不上任何站、但每个站都只差一点且方向一致时的细分说明 (只用于展示, 不改变任何判定)."""
+
+    kind: DurationGapKind
+    minutes: int
+    """各站差距里最小的一个 (取整分钟): 至少这么多, 再小解释不了任何一个站."""
+
+
+def explain_duration_gap(
+    site_runtimes: Sequence[int | None], total_seconds: float, *, percent: float, minutes: float
+) -> DurationGap | None:
+    """文件总时长与各站标称片长的差距细分; 不满足条件返回 None.
+
+    条件: 至少一个站给了片长 (大于 0); 所有给了片长的站都「差一点」(超出容差、没到 ``is_far_duration``;
+    落在容差内的站说明不是对不上, 也不加说明); 且方向一致 (都是文件更长或都是文件更短). 阈值全部来自片长核对容差, 没有新数字.
+    差多少分钟取各站差距的最小值: 它是「无论以哪个站为准至少差这么多」的下限, 不受个别偏离大的站拉扯 (中位数会被站数奇偶与离群值影响).
+    """
+    valid = [r for r in site_runtimes if r is not None and r > 0]
+    if not valid or total_seconds <= 0:
+        return None
+    signs: set[int] = set()
+    gaps: list[float] = []
+    for runtime in valid:
+        delta = total_seconds - runtime * 60.0
+        if judge_duration_group(runtime, [total_seconds], percent=percent, minutes=minutes) is None:
+            return None  # 有站吻合: 不是「谁都对不上」
+        if is_far_duration(runtime, total_seconds, percent=percent, minutes=minutes):
+            return None
+        signs.add(1 if delta > 0 else -1)
+        gaps.append(abs(delta) / 60.0)
+    if len(signs) != 1:
+        return None
+    kind = DurationGapKind.LIKELY_EXTRA if signs == {1} else DurationGapKind.LIKELY_TRIMMED
+    return DurationGap(kind=kind, minutes=round(min(gaps)))
