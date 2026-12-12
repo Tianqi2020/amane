@@ -1,7 +1,8 @@
-"""旧 NFO 导入: 把规则比对与大模型裁决落到聚合结果上, 并产出判定记录与需锁定的字段.
+"""旧 NFO 导入: 把规则比对与大模型裁决落到聚合结果上, 并产出判定记录.
 
-取值来自 NFO 的字段 (网上缺值、裁决选 NFO / 合并、待人工审核暂用 NFO) 与大模型裁决过的字段都加锁:
-否则下一次普通刮削会用网上值覆盖, 判定白做. 人工审核经 ``update_metadata(MANUAL)`` 写入, 不受锁影响.
+旧 NFO 只是排在最后的第一层来源; 导入不加锁, 大模型 / 规则的裁决是第二层记录 (``NfoFieldReview``), 每次按当前规则重算:
+网上没有值的字段取 NFO, 冲突字段按来源顺序规则或大模型定值. 只有用户加的锁才锁住字段 (人工审核经 ``update_metadata(MANUAL)`` 写入并加锁).
+没读旧 NFO 文件的普通刮削用库里存的 NFO 快照走同一套流程, 已有判定行的冲突沿用原判定 (``memo_from_reviews``).
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -19,7 +20,15 @@ from ..aggregate.reconcile import (
     norm_text,
 )
 from ..crawlers.models import FilmActor
-from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from ..db.models import (
+    LOCKED_FIELD_NOTE,
+    RULE_REASON_PREFIX,
+    IdentityVerdict,
+    Metadata,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
+)
 from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
@@ -48,10 +57,59 @@ class JudgeMemo:
     """字段 → (旧 NFO 值, 网上值, 大模型的裁决): 两边的值都没变才复用."""
 
 
+_CHOICE_BACK: dict[NfoReviewChoice, Choice] = {
+    NfoReviewChoice.NFO: Choice.NFO,
+    NfoReviewChoice.ONLINE: Choice.ONLINE,
+    NfoReviewChoice.UNION: Choice.UNION,
+    NfoReviewChoice.CUSTOM: Choice.MAJORITY,
+}
+
+
+def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
+    """判定行还原成当时的裁决, 供同样的两边值再来时沿用; 其余返回 ``None`` (当新冲突, 按当前规则重算).
+
+    - 大模型 / 兜底规则的行: 选择照旧, 把握度照旧 (规则行没有把握度, 还原成 ``rule``).
+    - 待审行: 大模型真答了「拿不准」的还原成「无法判断」, 仍待人工; 理由为空的 (没有大模型、请求失败) 和只盖了
+      「字段被手改」说明的 (锁着时补的, 解锁后已不成立) 不沿用: 带文件导入遇到它也是重新裁决 (没有大模型就照旧待审,
+      不套兜底规则), 两条路径才一致.
+    - 规则层定值的行 (每次重算) 不沿用. 人工行也不沿用: 用户锁着的字段不进比对 (值就是人工选的), 解锁后的字段交还给程序,
+      按当前规则取值; 人工行只作历史留着.
+    """
+    if (
+        review.reason.startswith(RULE_REASON_PREFIX)
+        and review.status is NfoReviewStatus.LLM
+        and review.confidence is None
+    ):
+        return None
+    if review.status is NfoReviewStatus.MANUAL:
+        return None
+    if review.status is NfoReviewStatus.PENDING:
+        if not review.reason or review.reason == LOCKED_FIELD_NOTE:
+            return None
+        return Ruling(choice=Choice.UNDECIDED, confidence=review.confidence or 0, reason=review.reason)
+    if review.choice is None:
+        return None
+    return Ruling(
+        choice=_CHOICE_BACK[review.choice],
+        confidence=review.confidence if review.confidence is not None else 1.0,
+        reason=review.reason,
+        rule=review.confidence is None,
+    )
+
+
+def memo_from_reviews(reviews: Iterable[NfoFieldReview]) -> JudgeMemo:
+    """库里已有的判定行 → 比对答复备忘: 两边的值都没变的冲突沿用原判定, 不再问大模型 (身份不问)."""
+    memo = JudgeMemo()
+    for review in reviews:
+        ruling = ruling_from_review(review)
+        if ruling is not None and review.nfo_value is not None and review.online_value is not None:
+            memo.rulings[review.field] = (review.nfo_value, review.online_value, ruling)
+    return memo
+
+
 @dataclass
 class ImportOutcome:
     reviews: list[NfoFieldReview] = field(default_factory=list)
-    locked: set[MetadataField] = field(default_factory=set)
     identity: IdentityFinding | None = None
     """差别很大且没能确认是同一部片时有值; 其余为 None."""
     identity_confirmed: bool = False
@@ -62,6 +120,15 @@ class ImportOutcome:
     @property
     def pending(self) -> int:
         return sum(1 for r in self.reviews if r.status is NfoReviewStatus.PENDING)
+
+
+@dataclass
+class SnapshotImport:
+    """没读旧 NFO 文件的刮削用库里的快照做的导入: ``outcome`` 为 ``None`` 表示比对没成, 只补上了旧 NFO 独有的字段 (没有判定可写)."""
+
+    outcome: ImportOutcome | None
+    old_rows: dict[MetadataField, NfoFieldReview] = field(default_factory=dict)
+    """比对前库里原有的判定行 (按字段)."""
 
 
 def union_values(online: list[str], nfo: list[str]) -> list[str]:
@@ -193,14 +260,13 @@ def _same_value(name: MetadataField, current: object, expected: object, ctx: Unt
 
 
 def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedContext | None = None) -> bool:
-    """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过): 此时该字段的锁来自导入, 重新导入前可以解开.
+    """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过); 重试大模型判定时据此跳过用户动过的字段 (锁的去留不看它, 见 ``user_locked``).
 
     手动写入会在 ``field_sources`` 里记 ``MANUAL_FIELD_SOURCE``, 见到一律为假. 标题 / 简介的当前值是翻译缓存里的译文
     (``ctx.translated``) 时为真: 译文是程序写下的, 判定行存的却是翻译前的值. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
     (``_same_value``, 认导入自己做的标签收敛与打码还原):
-    来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (导入沿用旧 NFO 加锁后, 判定改选别的值也写不进锁住的字段;
-    旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
-    选网上的值要求值等于 ``online_value``; 取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
+    来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
+    选网上的值要求值等于 ``online_value``; 取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过.
     """
     field = str(review.field)
     sources = meta.field_sources or {}
@@ -238,6 +304,13 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
             return False
 
 
+def fill_from_nfo(meta: AggregatedMetadata, c: FieldComparison) -> None:
+    """网上没有值、只有旧 NFO 有值的字段: 取旧 NFO 的值, 来源记旧 NFO. 不需要裁决, 比对失败时也靠它补上这类字段."""
+    assert c.verdict is Verdict.NFO_ONLY and c.nfo is not None
+    set_field(meta, c.field, c.nfo)
+    meta.field_sources[str(c.field)] = NFO_SOURCE
+
+
 def apply_import(
     meta: AggregatedMetadata,
     comparisons: Sequence[FieldComparison],
@@ -252,10 +325,7 @@ def apply_import(
             case Verdict.EMPTY | Verdict.AGREE | Verdict.ONLINE_ONLY:
                 continue
             case Verdict.NFO_ONLY:
-                assert c.nfo is not None
-                set_field(meta, c.field, c.nfo)
-                meta.field_sources[str(c.field)] = NFO_SOURCE
-                outcome.locked.add(c.field)
+                fill_from_nfo(meta, c)
             case Verdict.RULED:
                 assert c.nfo is not None and c.decided is not None
                 set_field(meta, c.field, c.decided)
@@ -301,7 +371,6 @@ def apply_import(
                         meta.field_sources[str(c.field)] = site
                 elif choice is not NfoReviewChoice.ONLINE:
                     meta.field_sources[str(c.field)] = NFO_SOURCE
-                outcome.locked.add(c.field)
                 outcome.reviews.append(
                     NfoFieldReview(
                         metadata_id=0,
