@@ -520,6 +520,58 @@ async def test_backup_failure_refuses_without_touching_the_library(
     assert await _tags_of(repo, "AAA-001") == before
 
 
+async def _counts(repo: Repository) -> tuple[int, int]:
+    async with repo._session() as session:
+        return len((await session.exec(select(MetadataTag))).all()), len(
+            (await session.exec(select(GenreMapping))).all()
+        )
+
+
+def _backed_handler(repo: Repository, state_dir: Path) -> GenreCanonicalizeHandler:
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    return GenreCanonicalizeHandler(repo, hot, translator=None, state_dir=state_dir)
+
+
+async def test_scoped_real_run_takes_no_backup(repo: Repository, tmp_path: Path) -> None:
+    await _seed(repo, FILMS)
+    outcome = await _backed_handler(repo, tmp_path).handle(GenreCanonicalizePayload(use_llm=False, tags=["羞辱"]))
+    assert outcome.success and outcome.result is not None and outcome.result.backup is None
+    assert not (tmp_path / "backups").exists()
+
+
+@pytest.mark.parametrize("mode", ["raises", "missing_db"])
+async def test_backup_error_or_missing_db_fails_without_touching_rows(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from amane.handlers import genre_canon
+
+    await _seed(repo, FILMS)
+    before = await _counts(repo)
+    state_dir = tmp_path
+    if mode == "raises":
+
+        def boom(*_a: object, **_k: object) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(genre_canon, "backup_sqlite_database", boom)
+    else:
+        state_dir = tmp_path / "no-db-here"
+        state_dir.mkdir()
+    outcome = await _backed_handler(repo, state_dir).handle(GenreCanonicalizePayload(use_llm=False))
+    assert not outcome.success
+    assert await _counts(repo) == before
+
+
+async def test_repeated_real_runs_keep_only_five_backups(repo: Repository, tmp_path: Path) -> None:
+    await _seed(repo, FILMS)
+    handler = _backed_handler(repo, tmp_path)
+    for _ in range(6):
+        outcome = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+        assert outcome.success
+    assert len(list((tmp_path / "backups" / "genre-canonicalize").glob("*.bak"))) == 5
+
+
 async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repository) -> None:
     """库里排队 / 重试 / 恢复的任务载荷可能带已废弃的字段; 读回来不能报错 (只有提交入口拒绝未知字段)."""
     await _seed(repo, FILMS)
