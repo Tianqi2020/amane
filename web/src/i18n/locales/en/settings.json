@@ -2131,10 +2131,11 @@
       },
       "studio_order": {
         "label": "Studio name order",
-        "description": "The first one with a value wins: Manual = a name added by hand (Chinese), English = r18dev English name, Japanese = r18dev Japanese name. Default Manual, English, Japanese (studios keep English)",
+        "description": "The first one with a value wins: Manual = a name added by hand (Chinese), DMM spelling = the most common spelling in the DMM snapshots of the films of this brand (once settled it changes only when another spelling gets over 2/3 and at least 3 films), English = r18dev English name, Japanese = r18dev Japanese name. Default Manual, English, Japanese (studios keep English)",
         "$": {
           "options": {
             "manual": "Manual",
+            "dmm": "DMM spelling",
             "en": "English",
             "ja": "Japanese"
           }
@@ -2142,10 +2143,11 @@
       },
       "publisher_order": {
         "label": "Label name order",
-        "description": "Same as above. Default Manual, Japanese (labels use Japanese; a Japanese name that is already Latin, like MOODYZ DIVA, is kept as is)",
+        "description": "Same as above. Default Manual, DMM spelling, Japanese (labels use the DMM spelling as it is, e.g. SODSTAR; a brand with no DMM snapshot in the library uses the r18dev Japanese name)",
         "$": {
           "options": {
             "manual": "Manual",
+            "dmm": "DMM spelling",
             "en": "English",
             "ja": "Japanese"
           }
