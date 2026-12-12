@@ -97,6 +97,19 @@ async def test_values_are_recorded_per_item_with_their_sources(store: LineageSto
 
 
 @pytest.mark.asyncio
+async def test_field_notes_become_the_first_steps_of_the_value_row(store: LineageStore) -> None:
+    """片长改写成文件实测时, 依据 (``file_measured:<依据>``) 记进该字段的 steps; 没有备注的字段不受影响."""
+    raw = _raw()
+    meta = _meta(raw)
+    sources = {**_result().field_sources, "runtime": "file_measured"}
+    rows = build_values(meta, sources, raw, task_id=None, field_notes={"runtime": ["file_measured:filename_marker"]})
+    runtime = next(r for r in rows if r["field"] == "runtime")
+    assert runtime["origin"] == "file" and "file_measured:filename_marker" in (runtime["steps"] or "")
+    title = next(r for r in rows if r["field"] == "title")
+    assert "file_measured" not in (title["steps"] or "")
+
+
+@pytest.mark.asyncio
 async def test_excluded_site_never_supplies_an_item(store: LineageStore) -> None:
     """图片只在被排除的站里有 (泄漏): 值必须记到那个站名下并标 barred, 追溯 (按被排除的站查) 才找得出来; 不能改记成别的站."""
     raw = _raw()
