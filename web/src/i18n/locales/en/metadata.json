@@ -661,6 +661,7 @@
       "manual_conflict": "Manual display name clashes with another brand; needs a decision",
       "not_in_r18": "None of these films is in r18dev",
       "no_brand_in_r18": "r18dev has the films but no brand id",
+      "contested_in_library": "The brand's display name is shared with another r18dev brand that is also in the library; cannot tell them apart",
       "split": "Films point to several brands; the resolved ones are changed per film, some are left"
     },
     "byFilm": "By film: {{films}} total, {{resolved}} resolved to a brand, {{notInR18}} not in r18dev, {{noBrand}} without a brand id",

@@ -3212,6 +3212,10 @@ export type FacetNamesByFilmConflict = {
      * Films
      */
     films: number;
+    /**
+     * Contested
+     */
+    contested?: boolean;
 };
 
 /**
@@ -3411,6 +3415,10 @@ export type FacetNamesKindOutcome = {
      * Unmapped No Brand In R18
      */
     unmapped_no_brand_in_r18?: number;
+    /**
+     * Unmapped Contested In Library
+     */
+    unmapped_contested_in_library?: number;
     /**
      * Unmapped Split
      */
@@ -14484,7 +14492,7 @@ export type UnmappedByFilmBrand = {
     /**
      * Usable
      *
-     * 牌子没被跳过 (有唯一显示名); 为假的牌子不写规则、不改片
+     * 牌子可用 (有唯一显示名, 或只因显示名被占而被跳过但争用的牌子不在库里); 为假的牌子不写规则、不改片
      */
     usable: boolean;
 };
@@ -14506,9 +14514,9 @@ export type UnmappedFacetName = {
     /**
      * Reason
      *
-     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; contested_in_library: 片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有, 不猜; split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片
      */
-    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'split';
+    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split';
     /**
      * 按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空
      */

@@ -615,6 +615,7 @@
       "manual_conflict": "手动显示名与别的牌子冲突, 待人定",
       "not_in_r18": "这些片 r18dev 都没有",
       "no_brand_in_r18": "r18dev 有片但没有牌子编号",
+      "contested_in_library": "牌子的显示名和另一个 r18dev 牌子相同, 且那个牌子在库里也有, 分不清",
       "split": "片指向多个牌子, 认到的片按片改, 仍剩认不到的"
     },
     "byFilm": "按片: 共 {{films}} 部, 认到牌子 {{resolved}} 部, r18dev 没有 {{notInR18}} 部, 没牌子编号 {{noBrand}} 部",
