@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -28,8 +29,9 @@ from pydantic_ai.models import Model
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
-from ..enums import MetadataField
+from ..enums import FAILURE_REASON_PREFIX, MetadataField
 from .claude_cli import ClaudeCliClient, build_cli_client
+from .failures import TranslationFailureKind, classify_exception
 from .model import build_model
 from .rulings import CallSignature, RulingRecord, RulingStore, current_scope, current_task_id, redact_url
 
@@ -59,7 +61,20 @@ class Ruling(BaseModel):
     rule: bool = False
     """按固定规则定的 (拒答保留 NFO 简介、演员别名一致、演员兜底规则): 不看把握度, 落库时不记把握度."""
     failed: bool = False
-    """该字段所在的一组请求失败或答复无法解析 (只在 ``choice`` 为 undecided 时): 手动重试不动记录, 刮削路径当作无法判断."""
+    """该字段所在的一组请求失败或答复无法解析 (只在 ``choice`` 为 undecided 时): 手动重试不动记录, 刮削路径当作无法判断.
+    ``reason`` 此时以 ``FAILURE_REASON_PREFIX`` 开头, 写明失败类别."""
+
+
+_last_failure: ContextVar[str] = ContextVar("adjudicator_last_failure", default="")
+
+
+def failure_reason() -> str:
+    """最近一次请求的失败理由 (同一任务内); 请求成功但答复解析不了时写「答复无法解析」."""
+    return FAILURE_REASON_PREFIX + (_last_failure.get() or "答复无法解析")
+
+
+def is_failure_reason(reason: str) -> bool:
+    return reason.startswith(FAILURE_REASON_PREFIX)
 
 
 UNDECIDED = Ruling(choice=Choice.UNDECIDED, confidence=0, reason="")
@@ -110,9 +125,15 @@ class IdentityRuling(BaseModel):
     same_film: SameFilm
     confidence: float = Field(ge=0, le=1)
     reason: str = ""
+    failed: bool = False
+    """请求失败或答复无法解析 (``same_film`` 为 undecided, ``reason`` 写失败类别): 身份审核记为 ``UNAVAILABLE``, 不是「模型判不了」."""
 
 
 UNDECIDED_IDENTITY = IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="")
+
+
+def failed_identity() -> IdentityRuling:
+    return IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason=failure_reason(), failed=True)
 
 
 @dataclass(frozen=True)
@@ -336,7 +357,8 @@ def _refused(rulings: Mapping[MetadataField, Ruling]) -> bool:
 
 def _failed(group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
     """请求失败或答复无法解析的一组: 判无法判断并标 ``failed``, 重试路径据此不动记录."""
-    return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, failed=True) for c in group}
+    reason = failure_reason()
+    return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, reason=reason, failed=True) for c in group}
 
 
 def _group_rulings(text: str | None, group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
@@ -384,6 +406,8 @@ class LlmAnswer:
     text: str | None
     model: str | None = None
     """实际作答的模型 (Claude CLI 从结果的 modelUsage 读); 读不到为 None."""
+    failure: str = ""
+    """没拿到正文时的失败类别 (短词, 不含原始报错)."""
 
 
 def _field_names(group: Sequence[FieldComparison]) -> list[str]:
@@ -422,6 +446,12 @@ class _BaseAdjudicator:
         """发一次请求; 子类能读出实际作答的模型时覆盖它."""
         return LlmAnswer(await self._ask(number, system, user))
 
+    async def _ask_plain(self, number: str, system: str, user: str) -> str | None:
+        answer = await self._ask_answer(number, system, user)
+        if answer.text is None:
+            _last_failure.set(answer.failure)
+        return answer.text
+
     async def _ask_kept(
         self,
         number: str,
@@ -434,8 +464,9 @@ class _BaseAdjudicator:
     ) -> str | None:
         """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``accept`` 认可的答复追加留存."""
         store, signature = self._store, self._signature
+        _last_failure.set("")
         if store is None or signature is None:
-            return (await self._ask_answer(number, system, user)).text
+            return await self._ask_plain(number, system, user)
         scope = current_scope()
         key = signature.key(system, user)
         if scope is None or not scope.force:
@@ -449,6 +480,8 @@ class _BaseAdjudicator:
                 return kept.response
         answer = await self._ask_answer(number, system, user)
         text = answer.text
+        if text is None:
+            _last_failure.set(answer.failure)
         if text is None or not text.strip() or not accept(text):
             return text
         record = RulingRecord(
@@ -586,8 +619,20 @@ class _BaseAdjudicator:
         # 刮削路径: 字段裁决与身份判断各算各的, 一边漏答不拖累另一边.
         rulings, identity = await self._identity_answer(number, conflicts, question)
         return Adjudication(
-            rulings=rulings if rulings is not None else _failed(conflicts), identity=identity or UNDECIDED_IDENTITY
+            rulings=rulings if rulings is not None else _failed(conflicts), identity=identity or failed_identity()
         )
+
+
+def _api_failure(exc: BaseException) -> str:
+    """接口异常归成短类别 (不带原始报错, 可能含凭据)."""
+    kind, status = classify_exception(exc)
+    if kind is TranslationFailureKind.TIMEOUT:
+        return "超时"
+    if kind is TranslationFailureKind.UNREACHABLE:
+        return "连不上接口"
+    if status is not None:
+        return "内容审核拦截" if status == 400 and "safeguard" in str(exc).lower() else f"接口返回 {status}"
+    return "接口异常"
 
 
 class LLMAdjudicator(_BaseAdjudicator):
@@ -597,6 +642,9 @@ class LLMAdjudicator(_BaseAdjudicator):
         self._limiter = AsyncLimiter(1, 1 / rate_limit)
 
     async def _ask(self, number: str, system: str, user: str) -> str | None:
+        return (await self._ask_answer(number, system, user)).text
+
+    async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system), UserPromptPart(content=user)])
         ]
@@ -605,8 +653,8 @@ class LLMAdjudicator(_BaseAdjudicator):
                 response = await model_request(self._model, messages)
             except Exception as e:
                 logger.warning("adjudicator request failed", number=number, error=str(e))
-                return None
-        return response.text or None
+                return LlmAnswer(None, failure=_api_failure(e))
+        return LlmAnswer(response.text or None, failure="" if response.text else "空结果")
 
 
 class ClaudeCliAdjudicator(_BaseAdjudicator):
@@ -620,7 +668,7 @@ class ClaudeCliAdjudicator(_BaseAdjudicator):
 
     async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
         answer = await self._client.ask_answer(number, system, user)
-        return LlmAnswer(answer.text, answer.model)
+        return LlmAnswer(answer.text, answer.model, answer.failure)
 
 
 def call_signature(config: NfoImportConfig) -> CallSignature:
