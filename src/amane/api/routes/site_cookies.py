@@ -83,6 +83,9 @@ async def import_site_cookies(
         }
     }
     await save_config_patch(patch, config, runtime, repo)
+    # 导入的值与原来完全相同时配置没变化, 重建不会重置会话: 导入 = 用户重新给了 cookie, 一律解除熔断.
+    if runtime.sessions is not None:
+        runtime.sessions.release_login(site)
     logger.info(
         "site cookies imported",
         site=site,
@@ -116,6 +119,8 @@ async def test_site_login(site: str, config: ConfigDep, runtime: RuntimeDep) -> 
         return CookieTestResponse(state=LoginState.UNKNOWN, reason=LoginUnknownReason.NO_COOKIE)
     result = await check_login(crawler.client, probe, crawler.base_url, crawler.cookies, crawler.headers)
     logger.info("site login tested", site=site, state=result.state, marker=result.marker, reason=result.reason)
+    if result.state is LoginState.LOGGED_IN and runtime.sessions is not None:
+        runtime.sessions.release_login(site)  # 测试确认已登录: 解除熔断
     return CookieTestResponse(
         state=result.state,
         reason=result.reason,
@@ -130,7 +135,9 @@ def _circuit(runtime: RuntimeDep, site: str) -> LoginCircuitResponse:
     session = runtime.sessions.get(site) if runtime.sessions is not None else None
     if session is None or not session.circuit_open():
         return LoginCircuitResponse(site=site, open=False)
-    return LoginCircuitResponse(site=site, open=True, detail=session.login_lost_detail, since=session.login_lost_at)
+    # 只返回固定的原因类别: 插件来源给的 detail 文本不受控, 可能带着请求里的值.
+    detail = "logged_out" if (session.login_lost_detail or "").startswith("logged_out:") else "login_required"
+    return LoginCircuitResponse(site=site, open=True, detail=detail, since=session.login_lost_at)
 
 
 @router.get("/{site}/login-circuit", response_model=LoginCircuitResponse)

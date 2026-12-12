@@ -1037,6 +1037,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 reused_sites={
                     *(o.site for o in current().site_outcomes() if o.outcome is SiteOutcomeKind.CACHE_HIT),
                     *result.stale_fallback_keys,
+                    *(key for key in meta.raw if key.split(":", 1)[0] in result.frozen_sites),
                 },
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
@@ -1176,6 +1177,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.clue_mismatch_sites = [*failed.clue_mismatch_sites, *fallback.clue_mismatch_sites]
         fallback.skipped_by_prefix = [*failed.skipped_by_prefix, *fallback.skipped_by_prefix]
         fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
+        fallback.frozen_sites = sorted({*failed.frozen_sites, *fallback.frozen_sites})
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
         return fallback
 
@@ -1467,6 +1469,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             at=stamp.isoformat(),
             marks=marks,
             retained_sites=set(result.stale_fallback_sites),
+            frozen_sites=set(result.frozen_sites),
             exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
             routed_sites=None if ambiguous else {str(site).split(":", 1)[0] for site in (*route, *rescue)},

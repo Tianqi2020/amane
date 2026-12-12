@@ -148,6 +148,10 @@ GapState = Literal["failed", "missing"]
 _ALL_GAP_STATES: list[GapState] = ["failed", "missing"]
 
 
+def _default_gap_states() -> list[GapState]:
+    return ["failed"]
+
+
 class SiteGapItem(BaseModel):
     metadata_id: int
     number: str
@@ -172,7 +176,8 @@ class SiteGapsResponse(BaseModel):
 
 class SiteGapsRescrapeRequest(BaseModel):
     site: str
-    states: list[GapState] = Field(default_factory=lambda: list(_ALL_GAP_STATES))
+    states: list[GapState] = Field(default_factory=_default_gap_states)
+    """默认只补 ``failed``; ``missing`` 要显式传: 它包含「站里本来就没有这部片」的情况, 全补会白白请求一大批永远没有结果的片."""
     numbers: list[str] = Field(default_factory=list)
     """只补这些番号 (在清单里的才排); 空 = 清单里全部."""
     limit: int | None = Field(default=None, ge=1)

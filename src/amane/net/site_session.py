@@ -12,8 +12,12 @@ Set-Cookie 交给 ``SessionStore.observe``, 它按站点域名找到会话并更
 
 持久化去抖: 值没变不写; 两次写盘至少隔 ``min_interval`` 秒, 间隔内的变更挂起, 到点由定时器 (或下一次观察) 合并写一次.
 
-熔断: 配了 cookie 的站点一旦判定登录失效, 会话进入 ``login_lost``, 刮削在发请求前直接跳过 (``Crawler.fetch``);
-用户改了该站的 cookie 设置 (``sync`` 重置会话) 或手动重试 (``SiteSession.release_login``) 后解除.
+熔断: 只有设置里配了「登录 cookie」(probe 声明的名字, 没声明的站排除 cf_clearance / over18 / locale 等非登录项) 的站才受管.
+信号分强弱: 整页登录表单 (``reject_login_page``) 是强信号, 一次就熔断; 页面正文里的登录标记子串是弱信号, 本进程里先见过
+该站「已登录」再见到「未登录」, 或连续 ``WEAK_LIMIT`` 次才熔断. 熔断后 ``Crawler.fetch`` 在发请求前直接跳过 (不算失败, 见 ``aggregate``);
+用户改了该站的 cookie 设置 (``sync`` 重置会话)、导入 / 测试登录成功 (``release_login``) 或手动重试后解除.
+
+重置 / 解除时记下序号下限 ``floor``: 之前发出的请求晚到, 既不能覆盖新 cookie, 也不能重新触发熔断.
 """
 
 from __future__ import annotations
@@ -36,10 +40,19 @@ if TYPE_CHECKING:
 
     from ..config import SiteConfig
 
+    type _Cookies = tuple[dict[str, str], dict[str, float]]
+    type PersistFn = Callable[[str, dict[str, str], dict[str, float], _Cookies | None], _Cookies | None]
+
 logger = structlog.get_logger()
 
 DEFAULT_PERSIST_INTERVAL = 60.0
 """两次把会话 cookie 写回设置之间的最小间隔 (秒)."""
+
+WEAK_LIMIT = 3
+"""弱信号 (页面里的「未登录」标记) 在本进程没见过「已登录」时, 连续这么多次才熔断."""
+
+NON_LOGIN_COOKIES = frozenset({"cf_clearance", "__cf_bm", "_cfuvid", "over18", "locale", "lang"})
+"""probe 没声明登录 cookie 名时, 这些名字不算登录凭据 (只配了它们的站不受熔断管)."""
 
 CIRCUIT_OPEN_DETAIL = "circuit_open"
 """熔断期间被跳过的刮削记在 outcome 的 detail 上, 与真正撞到登录墙的 ``login_required`` 区分."""
@@ -90,9 +103,9 @@ def parse_set_cookie(header: str, now: float) -> SetCookie | None:
     return SetCookie(name=name, value=value, expires=None if delete else expires, delete=delete, domain=domain)
 
 
-def response_set_cookies(resp: Any) -> list[str]:
-    """应答 (含重定向途中各跳) 的全部 ``Set-Cookie`` 头原文."""
-    out: list[str] = []
+def response_set_cookies(resp: Any) -> list[tuple[str, str]]:
+    """应答 (含重定向途中各跳) 的 ``Set-Cookie`` 头原文, 每条带它所属那一跳的 URL (逐跳按各自的主机归属)."""
+    out: list[tuple[str, str]] = []
     history = list(getattr(resp, "history", None) or ())
     for item in (*history, resp):
         headers = getattr(item, "headers", None)
@@ -100,8 +113,13 @@ def response_set_cookies(resp: Any) -> list[str]:
             continue
         get_list = getattr(headers, "get_list", None)
         values = get_list("set-cookie") if get_list is not None else [headers.get("set-cookie")]
-        out.extend(v for v in values if v)
+        hop = str(getattr(item, "url", "") or "")
+        out.extend((hop, v) for v in values if v)
     return out
+
+
+class SettingsChanged(Exception):
+    """写回前发现设置里该站的 cookie 与上次对齐的不一致 (用户改过): 放弃这次写回, 由 ``SessionStore.sync`` 处理."""
 
 
 class SiteSession:
@@ -124,6 +142,12 @@ class SiteSession:
         self.stale: dict[str, set[str]] = {}
         """每个名字被取代掉的旧值: 爬虫实例构造时拷贝的旧值要换成当前值 (见 ``HttpClient._merge_cookies``)."""
         self._seq: dict[str, int] = {}
+        self.login_names: frozenset[str] = frozenset()
+        """probe 声明的登录 cookie 名; 空 = 没声明 (见 ``NON_LOGIN_COOKIES``)."""
+        self.floor = -1
+        """序号下限: 序号不大于它的请求是重置 / 解除之前发出的, 结果一律不认."""
+        self.seen_logged_in = False
+        self.weak_count = 0
         self.login_lost = False
         self.login_lost_detail: str | None = None
         self.login_lost_at: float | None = None
@@ -135,10 +159,12 @@ class SiteSession:
     def apply(self, cookies: Iterable[SetCookie], seq: int) -> bool:
         """按序号合并服务器下发的 cookie; 返回值是否有变化. 域属性指向站点之外的项忽略."""
         changed = False
+        if seq <= self.floor:
+            return False
         for item in cookies:
             if item.domain is not None and registered_domain(item.domain) not in self.domains:
                 continue
-            if seq <= self._seq.get(item.name, 0):
+            if seq <= self.floor or seq <= self._seq.get(item.name, 0):
                 continue  # 比已接受的更旧: 旧请求的应答晚到, 不反向覆盖
             self._seq[item.name] = seq
             if item.delete:
@@ -161,32 +187,59 @@ class SiteSession:
             changed = True
         return changed
 
-    def reset(self, values: Mapping[str, str], expires: Mapping[str, float]) -> None:
-        """设置里的 cookie 被用户改过: 以设置为准重来, 熔断一并解除."""
+    def reset(self, values: Mapping[str, str], expires: Mapping[str, float], floor: int | None = None) -> None:
+        """设置里的 cookie 被用户改过: 以设置为准重来, 熔断一并解除. ``floor`` 之前发出的请求的结果不再认."""
+        self.floor = max(self.floor, floor if floor is not None else max(self._seq.values(), default=-1))
         self.values = dict(values)
         self.expires = {k: v for k, v in expires.items() if k in self.values}
         self.tracked = bool(self.values)
         self.stale.clear()
         self._seq.clear()
-        self.release_login()
+        self.seen_logged_in = False
+        self.release_login(self.floor)
 
     def circuit_open(self) -> bool:
         return self.tracked and self.login_lost
 
-    def trip_login(self, detail: str | None = None) -> bool:
-        """进入登录失效状态; 返回是否新进入 (已在该状态返回 ``False``). 没配 cookie 的站不受影响."""
-        if not self.tracked or self.login_lost:
+    def login_eligible(self) -> bool:
+        """配了登录 cookie 才受熔断管: probe 声明了名字就看有没有其中之一, 没声明就排除 ``NON_LOGIN_COOKIES``."""
+        if not self.tracked:
             return False
+        if self.login_names:
+            return any(name in self.values for name in self.login_names)
+        return any(name not in NON_LOGIN_COOKIES for name in self.values)
+
+    def trip_login(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> bool:
+        """判定登录失效. 强信号一次就进入熔断; 弱信号要先见过「已登录」, 或连续 ``WEAK_LIMIT`` 次.
+
+        返回是否新进入 (已在该状态返回 ``False``). 没配登录 cookie 的站不受影响; ``seq`` 不大于 ``floor`` 的请求 (重置前发出) 忽略.
+        """
+        if not self.login_eligible() or self.login_lost or (seq is not None and seq <= self.floor):
+            return False
+        if not strong:
+            self.weak_count += 1
+            if not self.seen_logged_in and self.weak_count < WEAK_LIMIT:
+                return False
         self.login_lost = True
         self.login_lost_detail = detail
         self.login_lost_at = time.time()
         return True
 
-    def release_login(self) -> bool:
+    def note_logged_in(self, seq: int | None = None) -> None:
+        """页面显示已登录 (本进程里确认过 cookie 有效): 弱信号计数清零."""
+        if seq is not None and seq <= self.floor:
+            return
+        self.seen_logged_in = True
+        self.weak_count = 0
+
+    def release_login(self, floor: int | None = None) -> bool:
         was = self.login_lost
+        if floor is not None:
+            self.floor = max(self.floor, floor)
         self.login_lost = False
         self.login_lost_detail = None
         self.login_lost_at = None
+        self.weak_count = 0
         return was
 
 
@@ -195,7 +248,7 @@ class SessionStore:
 
     def __init__(
         self,
-        persist: Callable[[str, dict[str, str], dict[str, float]], None] | None = None,
+        persist: PersistFn | None = None,
         *,
         min_interval: float = DEFAULT_PERSIST_INTERVAL,
         clock: Callable[[], float] = time.monotonic,
@@ -206,15 +259,17 @@ class SessionStore:
         self._clock = clock
         self.on_login_state = on_login_state
         self._sessions: dict[str, SiteSession] = {}
-        self._known: dict[str, tuple[dict[str, str], dict[str, float]]] = {}
+        self._known: dict[str, _Cookies] = {}
         """每站最近一次与设置对齐的内容 (同步时读到的, 或我们写回的): 设置与它不同就是用户改了."""
         self._dirty: set[str] = set()
         self._last_flush: dict[str, float] = {}
         self._timer: asyncio.TimerHandle | None = None
         self._counter = itertools.count(1)
+        self.last_seq = 0
 
     def next_seq(self) -> int:
-        return next(self._counter)
+        self.last_seq = next(self._counter)
+        return self.last_seq
 
     def get(self, site: str) -> SiteSession | None:
         return self._sessions.get(site)
@@ -237,22 +292,28 @@ class SessionStore:
             session.domains = site_domains
             if self._known.get(site) != (values, expires):
                 was_lost = session.login_lost
-                session.reset(values, expires)
+                session.reset(values, expires, self.last_seq)
                 self._known[site] = (dict(values), dict(expires))
                 self._dirty.discard(site)
                 if was_lost:
                     logger.info("site cookie changed, login circuit released", site=site)
                     self._notify(site, lost=False)
 
-    def trip_login(self, site: str, detail: str | None = None) -> None:
+    def trip_login(self, site: str, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
         session = self._sessions.get(site)
-        if session is not None and session.trip_login(detail):
+        if session is not None and session.trip_login(detail, strong=strong, seq=seq):
             logger.warning("site login lost, scraping paused until cookie updated or retried", site=site, detail=detail)
             self._notify(site, lost=True)
 
-    def release_login(self, site: str) -> bool:
+    def note_logged_in(self, site: str, seq: int | None = None) -> None:
         session = self._sessions.get(site)
-        if session is None or not session.release_login():
+        if session is not None:
+            session.note_logged_in(seq)
+
+    def release_login(self, site: str) -> bool:
+        """解除熔断 (手动重试 / 导入 cookie / 测试登录成功): 此刻之前发出的请求的结果不再认, 值没变也能解除."""
+        session = self._sessions.get(site)
+        if session is None or not session.release_login(self.last_seq):
             return False
         logger.info("site login circuit released manually", site=site)
         self._notify(site, lost=False)
@@ -267,19 +328,18 @@ class SessionStore:
 
     # -- Set-Cookie 回写 -------------------------------------------------
 
-    def observe(self, url: str, seq: int, set_cookie_headers: Iterable[str]) -> None:
-        """``WebClient`` 收到应答后调用; ``seq`` 是该请求发出时领的序号."""
-        host = (urlparse(url).hostname or "").lower()
-        if not host:
-            return
+    def observe(self, url: str, seq: int, set_cookie_headers: Iterable[str | tuple[str, str]]) -> None:
+        """``WebClient`` 收到应答后调用; ``seq`` 是该请求发出时领的序号. 头可以是 ``(那一跳的 URL, 原文)``, 逐跳按各自的主机归属."""
         now = time.time()
-        parsed = [c for h in set_cookie_headers if (c := parse_set_cookie(h, now)) is not None]
-        if not parsed:
-            return
-        owners = [s for s in self._sessions.values() if s.tracked and s.covers(host)]
-        if not owners:
-            return
-        for item in parsed:
+        for entry in set_cookie_headers:
+            hop_url, header = entry if isinstance(entry, tuple) else (url, entry)
+            host = (urlparse(hop_url or url).hostname or "").lower()
+            if not host:
+                continue
+            item = parse_set_cookie(header, now)
+            if item is None:
+                continue
+            owners = [s for s in self._sessions.values() if s.tracked and s.covers(host)]
             # 多个站共用一个注册域时, 只给已经有这个名字的站; 只有一个站覆盖时全收.
             targets = [s for s in owners if item.name in s.values] or (owners if len(owners) == 1 else [])
             for session in targets:
@@ -324,14 +384,21 @@ class SessionStore:
         if session is None or self._persist is None:
             return
         snapshot = (dict(session.values), dict(session.expires))
-        if self._known.get(site) == snapshot:
+        known = self._known.get(site)
+        if known == snapshot:
             return  # 与设置里的一致: 不重复写
         self._last_flush[site] = self._clock()
         try:
-            self._persist(site, *snapshot)
-        except Exception:
-            logger.warning("persisting site session cookies failed", site=site, exc_info=True)
+            stored = self._persist(site, *snapshot, known)
+        except SettingsChanged:
+            # 设置里的 cookie 已经不是我们上次对齐的内容 (用户刚改过): 不覆盖, 交给下一次 sync 重置会话.
+            logger.info("site cookie settings changed meanwhile, session write-back skipped", site=site)
+            return
+        except Exception as exc:
+            # 只记异常类型: 异常文本可能带着请求或配置里的值.
+            logger.warning("persisting site session cookies failed", site=site, error=type(exc).__name__)
             self._dirty.add(site)
             return
-        self._known[site] = snapshot
+        # 以写完后设置里实际存的值为准 (如 ``_drop_stale_cookie_expires`` 可能删掉了过期时间), 否则之后会被误判成用户改过.
+        self._known[site] = (dict(stored[0]), dict(stored[1])) if stored is not None else snapshot
         logger.info("site session cookies persisted", site=site, names=sorted(snapshot[0]))

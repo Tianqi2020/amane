@@ -67,9 +67,11 @@ async def test_post_html_forwards_form(client, mock_web):
     assert await client.post_html("https://example.com/search", data={"sn": "SERO-025"}) == (
         "<html><body>Normal Page</body></html>"
     )
-    mock_web.post_text.assert_awaited_once_with(
-        "https://example.com/search", data={"sn": "SERO-025"}, headers=None, cookies=None, encoding="utf-8"
-    )
+    mock_web.post_text.assert_awaited_once()
+    kwargs = mock_web.post_text.await_args.kwargs
+    assert mock_web.post_text.await_args.args == ("https://example.com/search",)
+    assert (kwargs["data"], kwargs["headers"], kwargs["encoding"]) == ({"sn": "SERO-025"}, None, "utf-8")
+    assert kwargs["cookies"]() is None  # 发送前才合并的 cookie 来源; 没有默认 cookie 也没有调用方 cookie
 
 
 @pytest.mark.asyncio

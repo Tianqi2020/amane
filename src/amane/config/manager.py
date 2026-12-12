@@ -578,9 +578,9 @@ class SiteConfig(SettingsModel):
 
     max_concurrency: int | None = Field(
         default=None,
-        ge=1,
+        ge=0,
         le=64,
-        description="该站点同时在途的请求上限; 留空不限. 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数",
+        description="该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数",
     )
 
     languages: list[str] = Field(
@@ -976,7 +976,32 @@ def _fill_site_defaults(key: Any, value: Any) -> Any:
     if not isinstance(value, dict) or site not in {str(s) for s in _SITE_DEFAULTS_FILL_MISSING}:
         return value
     defaults = _SITE_CONFIG_DEFAULTS.get(SiteName(site), {})
-    return {**defaults, **value}
+    # 显式写 None 与缺键同义 (TOML 存不了 None): 都按站点默认; 想要「不限」并发写 0, 想要别的限速填具体数.
+    return {**defaults, **{k: v for k, v in value.items() if not (k in defaults and v is None)}}
+
+
+def _apply_site_default_omission(hot: HotSettings, data: dict[str, Any]) -> None:
+    """写盘前: ``_SITE_DEFAULTS_FILL_MISSING`` 站点的站点默认键按「站点默认值」判断是否省略.
+
+    ``exclude_defaults`` 是按类默认值省略的 (rate_limit 2.0 会被省掉), 而这些站点读回时缺键补的是站点默认值 (javdb 0.2),
+    用户明确填的 2.0 就会变成 0.2. 这里改成: 等于站点默认才省略, 不等就明写 (包括恰好等于类默认值的 2.0).
+    """
+    sites = hot.scraping.site_config
+    for site_name in _SITE_DEFAULTS_FILL_MISSING:
+        site = str(site_name)
+        cfg = sites.get(site)
+        if cfg is None:
+            continue
+        defaults = _SITE_CONFIG_DEFAULTS.get(site_name, {})
+        for key, default in defaults.items():
+            value = getattr(cfg, key)
+            if value == default:
+                existing = ((data.get("scraping") or {}).get("site_config") or {}).get(site)
+                if isinstance(existing, dict):
+                    existing.pop(key, None)
+            elif value is not None:
+                scraping: dict[str, Any] = data.setdefault("scraping", {})
+                scraping.setdefault("site_config", {}).setdefault(site, {})[key] = value
 
 
 def _complete_frozen_dict(provided: Any, defaults: dict[str, Any]) -> Any:
@@ -2397,6 +2422,7 @@ class ConfigManager:
         config_path.parent.mkdir(parents=True, exist_ok=True)
 
         data = hot.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        _apply_site_default_omission(hot, data)
         self._write_toml(config_path, data)
 
     @staticmethod

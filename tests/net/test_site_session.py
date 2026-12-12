@@ -33,7 +33,9 @@ def _store(**kw: Any) -> tuple[SessionStore, list[tuple[str, dict[str, str], dic
     writes: list[tuple[str, dict[str, str], dict[str, float]]] = []
     now = [1000.0]
     kw.setdefault("min_interval", 60.0)
-    store = SessionStore(persist=lambda s, c, e: writes.append((s, dict(c), dict(e))), clock=lambda: now[0], **kw)
+    store = SessionStore(
+        persist=lambda s, c, e, _known: writes.append((s, dict(c), dict(e))), clock=lambda: now[0], **kw
+    )
     return store, writes, now
 
 
@@ -268,9 +270,9 @@ async def test_concurrent_old_response_does_not_overwrite(monkeypatch: pytest.Mo
 
 
 def test_response_set_cookies_includes_redirect_hops() -> None:
-    hop = SimpleNamespace(headers=Headers([("set-cookie", "a=1")]))
-    final = SimpleNamespace(headers=Headers([("set-cookie", "b=2")]), history=[hop])
-    assert response_set_cookies(final) == ["a=1", "b=2"]
+    hop = SimpleNamespace(headers=Headers([("set-cookie", "a=1")]), url="https://a.test/")
+    final = SimpleNamespace(headers=Headers([("set-cookie", "b=2")]), history=[hop], url="https://b.test/")
+    assert [h for _, h in response_set_cookies(final)] == ["a=1", "b=2"]
 
 
 @pytest.mark.asyncio
@@ -297,7 +299,7 @@ async def test_crawler_skips_requests_when_circuit_open(monkeypatch: pytest.Monk
 
     login_wall = '<form class="auth-view"><input type="password"></form>'
     store, _, _ = _store()
-    cfg = SiteConfig(cookie={"sid": OLD}, base_url=HOST)
+    cfg = SiteConfig(cookie={"_jdb_session": OLD}, base_url=HOST)
     session = _Session()
 
     async def request(method: str, url: str, **kw: Any) -> Any:
@@ -319,7 +321,8 @@ async def test_crawler_skips_requests_when_circuit_open(monkeypatch: pytest.Monk
     assert len(session.sent) == sent_before  # 熔断后不再发请求
     # 更新 cookie 设置 (重新同步) 后解除
     store.sync(
-        {"jd": SiteConfig(cookie={"sid": "IMPORTED-FAKE"}, base_url=HOST)}, {"jd": frozenset({"jd.example.test"})}
+        {"jd": SiteConfig(cookie={"_jdb_session": "IMPORTED-FAKE"}, base_url=HOST)},
+        {"jd": frozenset({"jd.example.test"})},
     )
     with pytest.raises(SourceError) as again:
         await crawler.fetch(query)

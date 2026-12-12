@@ -108,6 +108,8 @@ class HttpClient:
         self._sessions = sessions
         # 当前有效的 cookie 与登录熔断状态: 配了会话仓库的站点与仓库共享 (服务器下发的新值回写在这里), 否则只是构造时的一份快照.
         self._session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
+        if login_probe is not None and login_probe.login_cookie_names:
+            self._session.login_names = frozenset(login_probe.login_cookie_names)
         self._warned_expired: set[str] = set()
         self._login_probe = login_probe
         self._warned_logged_out = False
@@ -136,12 +138,23 @@ class HttpClient:
         """配了 cookie 的来源已判定登录失效: 刮削应直接跳过, 不再发请求 (见 ``net.site_session``)."""
         return self._session.circuit_open()
 
-    def trip_login_circuit(self, detail: str | None = None) -> None:
-        """判定登录失效: 进入熔断并通知界面; 没配 cookie 的来源不受影响."""
+    def issue_seq(self) -> int:
+        """领一个请求序号 (发出前调用): 重置 / 解除熔断之前发出的请求, 结果到了也不再触发熔断."""
+        return self._sessions.next_seq() if self._sessions is not None else 0
+
+    def trip_login_circuit(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
+        """判定登录失效: 进入熔断并通知界面; 没配登录 cookie 的来源不受影响. 弱信号的规则见 ``SiteSession.trip_login``."""
         if self._sessions is not None and self._source is not None:
-            self._sessions.trip_login(self._source, detail)
+            self._sessions.trip_login(self._source, detail, strong=strong, seq=seq)
         else:
-            self._session.trip_login(detail)
+            self._session.trip_login(detail, strong=strong, seq=seq)
+
+    def note_logged_in(self, seq: int | None = None) -> None:
+        """页面显示已登录 (本进程里确认过 cookie 有效)."""
+        if self._sessions is not None and self._source is not None:
+            self._sessions.note_logged_in(self._source, seq)
+        else:
+            self._session.note_logged_in(seq)
 
     @property
     def web_client(self) -> WebClient:
@@ -229,18 +242,25 @@ class HttpClient:
         given = {k: v for k, v in given.items() if v not in stale.get(k, ())}
         return {**defaults, **given} or None
 
+    def _cookie_source(self, url: str, cookies: Mapping[str, str] | None) -> Callable[[], dict[str, str] | None]:
+        """直连请求的 cookie: 占到并发名额、真正发出前才合并, 取当时的会话值 (排队期间服务器可能又下发了新值)."""
+        return lambda: self._merge_cookies(url, cookies)
+
     def cookie_names(self, url: str, cookies: Mapping[str, str] | None = None) -> list[str]:
         """请求 ``url`` 时实际会带上的 cookie 名 (已剔除过期项, 只有名字)."""
         return sorted(self._merge_cookies(url, cookies) or {})
 
-    def _note_login_state(self, url: str, html: str) -> None:
-        """配了 cookie 的来源, 页面上却只见未登录标记时警告一次 (cookie 失效或被站点拒绝)."""
+    def _note_login_state(self, url: str, html: str, seq: int | None = None) -> None:
+        """配了 cookie 的来源: 页面显示已登录就记下; 只见未登录标记时警告一次, 并按弱信号计入熔断 (见 ``SiteSession.trip_login``)."""
         probe = self._login_probe
         if probe is None or not self._default_cookies or not self._covers(url):
             return
         state, marker = detect_login_state(html, probe)
+        if state is LoginState.LOGGED_IN:
+            self.note_logged_in(seq)
+            return
         if state is LoginState.LOGGED_OUT:
-            self.trip_login_circuit(f"logged_out:{marker}")
+            self.trip_login_circuit(f"logged_out:{marker}", strong=False, seq=seq)
             if self._warned_logged_out:
                 return
             self._warned_logged_out = True
@@ -279,7 +299,7 @@ class HttpClient:
             method,
             url,
             headers=headers,
-            cookies=self._merge_cookies(url, cookies),
+            cookies=self._cookie_source(url, cookies),
             allow_redirects=allow_redirects,
             max_attempts=max_attempts,
         )
@@ -293,7 +313,7 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         return await self._web.get_text(
-            url, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+            url, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
 
     async def get_html(
@@ -306,8 +326,9 @@ class HttpClient:
         wait_for: str | None = None,
     ) -> str:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
+        issued = self.issue_seq()
         text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
-        self._note_login_state(url, text)
+        self._note_login_state(url, text, issued)
         return text
 
     async def _get_html(
@@ -357,7 +378,7 @@ class HttpClient:
             text = await self._web.get_text(
                 url,
                 headers=headers,
-                cookies=self._merge_cookies(url, cookies),
+                cookies=self._cookie_source(url, cookies),
                 encoding=encoding,
                 challenge_fails_fast=fast,
             )
@@ -386,7 +407,7 @@ class HttpClient:
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
         text = await self._web.post_text(
-            url, data=data, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+            url, data=data, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
         reason = classify_block(text)
         if reason is not None:
@@ -402,9 +423,9 @@ class HttpClient:
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
         if fail_fast_statuses is None:
-            return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+            return await self._web.get_json(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_json(
-            url, headers=headers, cookies=self._merge_cookies(url, cookies), fail_fast_statuses=fail_fast_statuses
+            url, headers=headers, cookies=self._cookie_source(url, cookies), fail_fast_statuses=fail_fast_statuses
         )
 
     async def get_bytes(
@@ -416,9 +437,9 @@ class HttpClient:
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
         if fail_fast_statuses is None:
-            return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+            return await self._web.get_bytes(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_bytes(
-            url, headers=headers, cookies=self._merge_cookies(url, cookies), fail_fast_statuses=fail_fast_statuses
+            url, headers=headers, cookies=self._cookie_source(url, cookies), fail_fast_statuses=fail_fast_statuses
         )
 
     async def post_json(
@@ -429,7 +450,7 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.post_json(url, json=json, headers=headers, cookies=self._merge_cookies(url, cookies))
+        return await self._web.post_json(url, json=json, headers=headers, cookies=self._cookie_source(url, cookies))
 
     async def _render(
         self,
