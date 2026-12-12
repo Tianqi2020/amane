@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from PIL import Image
 
-from amane.config import HotSettings, NfoConfig, ScrapingConfig, WatermarkConfig
+from amane.config import HotSettings, MediaServerConfig, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import DownloadableResource
 from amane.handlers.file import LibraryImagePlacer, PlaceResult, _write_into_library, execute_file_operations
@@ -1333,3 +1333,78 @@ async def test_organize_image_downloads_carry_subject_and_site(resource_store: R
     finally:
         sources_runtime.set_store(None)
         await store.close()
+
+
+_BIF_NAMES = ("old-name-320-10.bif", "OLD-NAME-640-5.BIF", "old-name2-320-10.bif", "old-name.bif", "other-320-10.bif")
+"""前两个属于 old-name.mp4; 其余是另一部片 / 不是缩略图轨的写法, 不能被带走."""
+
+
+@pytest.mark.parametrize(
+    ("carry", "mode", "occupied", "carried", "left"),
+    [
+        # 关闭: 一个都不动.
+        (False, MoveMode.MOVE, False, (), _BIF_NAMES),
+        # 移动: 属于它的两个按新名落到视频旁, 宽度与间隔段原样保留, 源目录不再有.
+        (
+            True,
+            MoveMode.MOVE,
+            False,
+            ("MIDV-123-320-10.bif", "MIDV-123-640-5.BIF"),
+            ("old-name2-320-10.bif", "old-name.bif", "other-320-10.bif"),
+        ),
+        # 复制: 新位置有一份, 源目录原样.
+        (True, MoveMode.COPY, False, ("MIDV-123-320-10.bif", "MIDV-123-640-5.BIF"), _BIF_NAMES),
+        # 目标已被占用: 不覆盖, 源文件留在原处, 整理仍算成功.
+        (
+            True,
+            MoveMode.MOVE,
+            True,
+            ("MIDV-123-640-5.BIF",),
+            ("old-name-320-10.bif", "old-name2-320-10.bif", "old-name.bif", "other-320-10.bif"),
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bif_follows_video(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    carry: bool,
+    mode: MoveMode,
+    occupied: bool,
+    carried: tuple[str, ...],
+    left: tuple[str, ...],
+) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    src = src_dir / "old-name.mp4"
+    src.write_bytes(b"movie")
+    for name in _BIF_NAMES:
+        (src_dir / name).write_bytes(name.encode())
+    paths = _paths(tmp_path / "out")
+    if occupied:
+        paths.video.parent.mkdir(parents=True)
+        (paths.video.parent / "MIDV-123-320-10.bif").write_bytes(b"emby made it again")
+
+    result = await execute_file_operations(
+        media_file=MediaFile(path=str(src), library_id=1),
+        metadata=Metadata(number="MIDV-123", title="T"),
+        paths=paths,
+        move_mode=mode,
+        resource_store=resource_store,
+        file_info=parse_file_info(src),
+        web_client=cast("WebClient", FakeClient()),
+        config=HotSettings(media_server=MediaServerConfig(carry_bif=carry)),
+        download_images=False,
+        write_nfo=False,
+    )
+
+    assert result.outcome is PlaceOutcome.PLACED
+    out_bifs = {p.name for p in paths.video.parent.iterdir() if p.suffix.lower() == ".bif"}
+    expected_out = set(carried) | ({"MIDV-123-320-10.bif"} if occupied else set())
+    assert out_bifs == expected_out
+    assert {p.name for p in src_dir.iterdir() if p.suffix.lower() == ".bif"} == set(left)
+    origin = {"MIDV-123-320-10.bif": "old-name-320-10.bif", "MIDV-123-640-5.BIF": "OLD-NAME-640-5.BIF"}
+    for name in carried:
+        assert (paths.video.parent / name).read_bytes() == origin[name].encode()
+    if occupied:
+        assert (paths.video.parent / "MIDV-123-320-10.bif").read_bytes() == b"emby made it again"
