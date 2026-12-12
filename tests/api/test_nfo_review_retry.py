@@ -904,10 +904,12 @@ async def test_failed_field_review_is_unadjudicated_and_retry_redecides(
     assert [f.number for f in await repo.list_unadjudicated_files()] == ["ABC-123"]
     rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, status=P, limit=10)
     assert len(rows) == 1 and ruling_from_review(rows[0].review) is None
+    review_id = rows[0].review.id
+    assert review_id is not None
     fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站一致")})
     install(app, fake)
-    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [rows[0].review.id]})
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})
     assert resp.status_code == 200
     assert [i["outcome"] for i in resp.json()["items"]] == ["decided"]
-    row = await repo.get_nfo_review(rows[0].review.id)
+    row = await repo.get_nfo_review(review_id)
     assert row is not None and row.status is NfoReviewStatus.LLM
