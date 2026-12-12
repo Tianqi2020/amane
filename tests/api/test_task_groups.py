@@ -103,7 +103,7 @@ class TestEntryPoints:
         monkeypatch.setattr(repo, "list_untranslated_plot_files", untranslated)
         dry = (await client.post("tasks/retranslate", json={"dry_run": True})).json()
         assert dry["matched"] == 2 and (await repo.list_task_groups())[1] == 0  # 预览不建组
-        body = (await client.post("tasks/retranslate", json={})).json()
+        body = (await client.post("tasks/retranslate", json={"confirm_all": True})).json()
         assert body["submitted"] == 2
         groups = {(await _group_of(repo, i)).id for i in body["task_ids"]}
         assert len(groups) == 1
