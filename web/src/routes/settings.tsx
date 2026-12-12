@@ -8,9 +8,6 @@ import {
   Group,
   Loader,
   Modal,
-  NavLink,
-  Paper,
-  Select,
   Stack,
   Text,
   Title,
@@ -30,16 +27,9 @@ import {
   type AffectedFocus,
   useStageLabels,
 } from "@/components/provenance/affected-films-card";
-import {
-  isDict,
-  isHidden,
-  type JSONSchemaObject,
-  resolveSchema,
-} from "@/components/schema-form/schema";
-import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
-import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
-import { TestModeCard } from "@/components/test-mode/test-mode-card";
-import { SchemaForm } from "@/components/schema-form/schema-form";
+import { isDict, type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
+import { findSettingsPage, resolveSettingsLayout } from "@/components/settings-layout/resolve";
+import { SettingsNav, SettingsPageBody } from "@/components/settings-layout/settings-layout-view";
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
@@ -209,15 +199,12 @@ function SettingsPage() {
     void submit(key, patch, []);
   };
 
-  const sectionKeys = useMemo(() => {
-    if (!resolvedSchema?.properties) return [];
-    return Object.entries(resolvedSchema.properties)
-      .filter(([, value]) => typeof value !== "boolean" && !isHidden(value))
-      .map(([key]) => key);
-  }, [resolvedSchema]);
-
-  const currentSection =
-    (section && sectionKeys.includes(section) ? section : sectionKeys[0]) ?? null;
+  // 分组与页由 settings-layout 登记表决定 (fork); `?section=` 可以是页 id, 也可以是旧的 section 名.
+  const layout = useMemo(
+    () => (resolvedSchema ? resolveSettingsLayout(resolvedSchema) : []),
+    [resolvedSchema],
+  );
+  const currentPage = findSettingsPage(layout, section);
 
   const loading = schemaLoading || valuesLoading;
   const error = schemaError ?? valuesError;
@@ -273,75 +260,24 @@ function SettingsPage() {
         </Alert>
       )}
 
-      {!loading && !error && resolvedSchema && values && currentSection && (
+      {!loading && !error && resolvedSchema && values && currentPage && (
         <Group align="flex-start" gap="lg" wrap={narrow ? "wrap" : "nowrap"}>
-          {narrow ? (
-            // 窄屏侧栏与表单无法并排: 220px 固定导航会把字段压到几十像素宽.
-            <Select
-              w="100%"
-              allowDeselect={false}
-              value={currentSection}
-              onChange={(key) => {
-                if (key) void navigate({ search: { section: key } });
-              }}
-              data={sectionKeys.map((key) => ({
-                value: key,
-                // Schema 顶层分组名运行时才知, 动态表单例外.
-                label: t(`tabs.${key}` as never, { defaultValue: key }),
-              }))}
-            />
-          ) : (
-            <Paper withBorder p="xs" w={220} style={{ position: "sticky", top: 12, flexShrink: 0 }}>
-              <Stack gap={4}>
-                {sectionKeys.map((key) => (
-                  <NavLink
-                    key={key}
-                    // Schema 顶层分组名运行时才知, 动态表单例外.
-                    label={t(`tabs.${key}` as never, { defaultValue: key })}
-                    active={currentSection === key}
-                    onClick={() => void navigate({ search: { section: key } })}
-                    variant="filled"
-                    style={{ borderRadius: "var(--mantine-radius-md)" }}
-                  />
-                ))}
-              </Stack>
-            </Paper>
-          )}
-
+          <SettingsNav
+            groups={layout}
+            current={currentPage.id}
+            narrow={narrow}
+            onSelect={(id) => void navigate({ search: { section: id } })}
+          />
           <Box style={{ flex: 1, minWidth: 0 }}>
-            {sectionKeys.map((key) => {
-              if (key !== currentSection) return null;
-              const sectionSchema = resolvedSchema.properties?.[key];
-              if (!sectionSchema || typeof sectionSchema === "boolean") return null;
+            <SettingsPageBody
+              key={currentPage.id}
+              page={currentPage}
               // Schema 顶层 key 运行时才知; 桥接到按 section 切分的表单 values.
-              const sectionValues = (values as Record<string, Record<string, unknown>>)[key] ?? {};
-              return (
-                <Paper key={key} withBorder p="md">
-                  <Text fw={600} mb="md">
-                    {/* Schema 顶层分组名运行时才知, 动态表单例外. */}
-                    {t(`tabs.${key}` as never, { defaultValue: key })}
-                  </Text>
-                  {t(`sections.${key}` as never, { defaultValue: "" }) ? (
-                    <Text size="sm" c="dimmed" mb="md">
-                      {t(`sections.${key}` as never)}
-                    </Text>
-                  ) : null}
-                  {key === "test_mode" ? <TestModeCard /> : null}
-                  {key === "llm" ? <LlmServiceCard /> : null}
-                  {key === "discard" ? <DiscardMovieNfoCard /> : null}
-                  <SchemaForm
-                    schema={sectionSchema}
-                    prefix={key}
-                    values={sectionValues}
-                    i18nPrefix="settings:fields"
-                    actionsPlacement="affix"
-                    onSave={(patch) => save(key, patch)}
-                    saving={saveMutation.isPending}
-                    serverErrors={serverErrors}
-                  />
-                </Paper>
-              );
-            })}
+              values={values as Record<string, Record<string, unknown>>}
+              onSave={save}
+              saving={saveMutation.isPending}
+              serverErrors={serverErrors}
+            />
           </Box>
         </Group>
       )}
