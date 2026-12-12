@@ -5,7 +5,7 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import build_graph, execute_graph
-from amane.aggregate.engine import _normalize_source_text, aggregate
+from amane.aggregate.engine import _normalize_source_text, aggregate, title_noise_patterns
 from amane.crawlers.http import capture_detail
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchHint, SearchQuery
 from amane.net.errors import FailureReason, SourceError
@@ -278,3 +278,27 @@ def test_source_text_normalization_strips_number_prefix_from_title(
     """任何站的标题开头是本片番号都在聚合入口剥掉, 不只 javlibrary."""
     meta = MediaMetadata(number=number, title=title)
     assert _normalize_source_text(meta).title == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("RBD-582 美人教師【圧倒的4K映像でヌク！】", "美人教師"),
+        ("【特典付き】RBD-582 美人教師（BOD）", "美人教師"),
+        ("美人教師【MGSだけのおまけ映像付き+10分】", "美人教師"),
+        ("【前編】美人教師", "【前編】美人教師"),
+        ("【圧倒的4K映像でヌク！】", "【圧倒的4K映像でヌク！】"),
+    ],
+)
+def test_source_text_normalization_strips_title_noise_with_default_patterns(title: str, expected: str) -> None:
+    assert _normalize_source_text(MediaMetadata(number="RBD-582", title=title)).title == expected
+
+
+def test_source_text_normalization_uses_configured_patterns() -> None:
+    meta = MediaMetadata(number="RBD-582", title="美人教師【自分用】（BOD）")
+    with title_noise_patterns([r"【自分用】"]):
+        assert _normalize_source_text(meta).title == "美人教師（BOD）"
+    with title_noise_patterns([]):
+        assert (
+            _normalize_source_text(MediaMetadata(number="RBD-582", title="美人教師（BOD）")).title == "美人教師（BOD）"
+        )

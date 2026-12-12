@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from structlog.testing import capture_logs
 
-from amane.config import ConfigManager, HotSettings, LLMConfig, NetworkConfig, WatcherConfig
+from amane.config import ConfigManager, HotSettings, LLMConfig, NetworkConfig, ScrapingConfig, WatcherConfig
 from amane.config.manager import ApplyTiming
 from amane.enums import MetadataField
 from amane.library.scan import LibraryFileKind, LibraryScan
@@ -264,3 +264,14 @@ class TestSchemaExtensions:
                     walk(v)
 
         walk(self.schema())
+
+
+class TestTitleNoisePatterns:
+    def test_default_is_filled_and_blank_entries_dropped(self):
+        assert ScrapingConfig().title_noise_patterns
+        assert ScrapingConfig(title_noise_patterns=["", "  ", r"【x】"]).title_noise_patterns == [r"【x】"]
+
+    @pytest.mark.parametrize("pattern", ["(", "[a-", "*abc", r"(?P<n"])
+    def test_rejects_invalid_regex(self, pattern: str):
+        with pytest.raises(ValidationError, match="正则不合法"):
+            ScrapingConfig(title_noise_patterns=[pattern])
