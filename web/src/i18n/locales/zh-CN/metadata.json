@@ -622,7 +622,8 @@
     },
     "byFilm": "按片: 共 {{films}} 部, 认到牌子 {{resolved}} 部, r18dev 没有 {{notInR18}} 部, 没牌子编号 {{noBrand}} 部",
     "byFilmBrand": "{{name}} {{films}} 部{{skipped}}",
-    "byFilmSkipped": " (牌子不处理)"
+    "byFilmSkipped": " (牌子不处理)",
+    "nameBrands": "这个名字在 r18dev 里对应 {{brands}} 个牌子"
   },
   "tagTranslation": {
     "open": "标签译名表",

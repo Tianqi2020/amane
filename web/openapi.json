@@ -37285,6 +37285,11 @@
             "type": "array",
             "title": "Brands",
             "description": "认到的牌子, 每个牌子几部片"
+          },
+          "name_brands": {
+            "type": "integer",
+            "title": "Name Brands",
+            "description": "名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字"
           }
         },
         "type": "object",
@@ -37293,7 +37298,8 @@
           "resolved",
           "not_in_r18",
           "no_brand",
-          "brands"
+          "brands",
+          "name_brands"
         ],
         "title": "UnmappedByFilm",
         "description": "这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计."

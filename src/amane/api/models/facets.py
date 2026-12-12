@@ -148,6 +148,7 @@ class UnmappedByFilm(BaseModel):
     not_in_r18: int = Field(description="r18dev 没有的片数")
     no_brand: int = Field(description="r18dev 有片但没有牌子编号的片数")
     brands: list[UnmappedByFilmBrand] = Field(description="认到的牌子, 每个牌子几部片")
+    name_brands: int = Field(description="名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字")
 
 
 class UnmappedFacetName(BaseModel):

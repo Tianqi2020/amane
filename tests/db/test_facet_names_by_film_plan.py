@@ -115,8 +115,9 @@ def test_contesting_brands_both_in_the_library_are_not_guessed() -> None:
 
 def test_name_owned_by_brands_only_acts_when_films_point_to_its_owners() -> None:
     # 「ダブり」是 3 / 4 号牌子的名字 (对应多个); 片指向 4 号 → 认; 指向 1 号 (不是它的牌子) → 不猜.
+    # 比对键属于两个牌子的名字不写名字级规则 (第 4 轮 M1), 只逐片改成片指向的牌子.
     ok, _ = _run({"ダブり": [(_film(1), _id(4)), (_film(2), _id(4))]})
-    assert ok.rules["ダブり"].target == "Twin B"
+    assert ok.rules == {} and [(c.metadata_id, c.new) for c in ok.film_changes] == [(1, "Twin B"), (2, "Twin B")]
     foreign, reasons = _run({"ダブり": [(_film(1), _id(1))]})
     assert foreign.rules == {} and foreign.film_changes == []
     assert foreign.unmapped_reasons(reasons) == {"ダブり": UnmappedReason.OWNER_MISMATCH}
@@ -262,8 +263,11 @@ def test_m2_orphan_entity_of_the_contester_counts_as_in_the_library() -> None:
 
 def test_m2_name_whose_films_all_point_to_the_brand_itself_does_not_count() -> None:
     films = {"ミルA": _two(50, 1), "Milu": [(_film(3), _id(50))]}
-    out, _ = _m2(films, {"ミルA": 2, "Milu": 1})
-    assert out.rules["ミルA"].target == "Milu"
+    out, reasons = _m2(films, {"ミルA": 2, "Milu": 1})
+    # 两个名字的比对键都属于两个牌子: 不写名字级规则, 只逐片改成 50 号的显示名 Milu (不被争用方挡住).
+    assert out.rules == {}
+    assert [(c.metadata_id, c.old, c.new) for c in out.film_changes] == [(1, "ミルA", "Milu"), (2, "ミルA", "Milu")]
+    assert out.unmapped_reasons(reasons) == {}
 
 
 # --- 名字级规则的门槛 (M3 / S2) 与泛称闸 ---
@@ -307,13 +311,14 @@ def test_retained_by_film_rule_whose_source_is_a_manual_target_is_dropped() -> N
     assert out.rules == {}  # 手动规则 foo → 旧エー 不再往别处指
 
 
-def test_by_film_rule_whose_target_is_the_source_of_another_rule_is_dropped() -> None:
+def test_retained_rule_whose_source_is_a_display_name_is_dropped_so_no_chain_forms() -> None:
     existing = {
         "Alpha": ("Beta", {"table": "derived_maker", "ids": [2], "by_film": {"films": 2}}),
         "旧エー": ("Alpha", {"table": "derived_maker", "ids": [1], "by_film": {"films": 2}}),
     }
     out, _ = _run({}, {}, existing=existing)
-    assert set(out.rules) == {"Alpha"}  # 旧エー → Alpha → Beta 是两跳
+    # 「Alpha → Beta」的来源名是 1 号牌子的显示名 (旧エー → Alpha → Beta 会形成两跳), 不保留.
+    assert {n: r.target for n, r in out.rules.items()} == {"旧エー": "Alpha"}
 
 
 # --- 已有按片规则再按原始快照核对 ---
@@ -331,6 +336,7 @@ def test_rule_is_checked_against_raw_snapshots_and_the_films_are_fixed() -> None
         ]
     }
     out, _ = _run({}, {}, existing=existing, raw_films=raw)
+    # 第 4 轮 S2: raw 已证明来源名两家共用 -> 不保留名字级规则, 只逐片改.
     [conflict] = out.conflicts
     assert (conflict.name, conflict.target, conflict.others, conflict.films, conflict.samples) == (
         "旧エー",
@@ -340,7 +346,7 @@ def test_rule_is_checked_against_raw_snapshots_and_the_films_are_fixed() -> None
         ("F-9",),
     )
     assert out.film_changes == [FilmChange(9, "F-9", "Alpha", "Beta", (2,))]
-    assert out.rules["旧エー"].target == "Alpha"  # 规则保留
+    assert out.rules == {}  # S2: 规则不保留
 
 
 # --- M1 (纯函数): 启用的争用牌子的显示名 ---
@@ -361,7 +367,9 @@ def test_activated_display_name_with_films_of_the_contester_is_a_conflict() -> N
         1,
         ("アパッチ（北）",),
     )
-    assert out.unmapped_reasons(reasons) == {"Apache": UnmappedReason.CONTESTED_IN_LIBRARY}
+    # 第 4 轮 S1: 对方牌子有可用的、不同的显示名 -> 它的片逐片改成它自己的显示名 (冲突照列), 不再留给人补.
+    assert [(c.metadata_id, c.old, c.new) for c in out.film_changes] == [(2, "Apache", "アパッチ（北）")]
+    assert out.unmapped_reasons(reasons) == {}
     ok = plan_by_film(plan, reasons, {"Apache": _two(10)}, existing=existing, present={"Apache": 2})
     assert ok.conflicts == [] and ok.unmapped_reasons(reasons) == {}
 
@@ -374,3 +382,79 @@ def test_evidence_identity_includes_twins_and_display_fallback() -> None:
     ).changed == ("x",)
     same = {**a, "display_fallback": {"wanted": "en", "used": "ja", "contested_with": [3]}, "imported_at": "t"}
     assert diff_rules({"x": ("T", same)}, {"x": ("T", {**same, "imported_at": "u"})}).total == 0
+
+
+# --- 第 4 轮 ---
+
+
+def test_m1_name_shared_by_two_brands_never_gets_a_name_rule() -> None:
+    rows = [R18Row(1, "A社", "Shared"), R18Row(2, "B社", "SHARED"), R18Row(3, "C社", "Other")]
+    plan = plan_names(FacetKind.STUDIO, rows, ORDER, {})
+    reasons = classify_library_names(plan, {"Shared": 2}, {})
+    films = {"Shared": _two(1)}
+    out = plan_by_film(plan, reasons, films, present={"Shared": 2})
+    assert out.rules == {}
+    assert [(c.metadata_id, c.old, c.new) for c in out.film_changes] == [(1, "Shared", "A社"), (2, "Shared", "A社")]
+    assert out.unmapped_reasons(reasons) == {}
+
+
+def test_s1_films_of_the_other_brand_in_an_activated_display_name_move_to_its_own_display_name() -> None:
+    existing = {
+        "旧": ("Apache", {"table": "derived_maker", "ids": [10], "contested_with": [11], "by_film": {"films": 2}})
+    }
+    plan = plan_names(FacetKind.STUDIO, CONTEST_ROWS, ORDER, {})
+    films = {"Apache": [(_film(1), _id(10)), (_film(2), _id(11))]}
+    reasons = classify_library_names(plan, {"Apache": 2}, {})
+    out = plan_by_film(plan, reasons, films, existing=existing, present={"Apache": 2})
+    assert [(c.metadata_id, c.old, c.new) for c in out.film_changes] == [(2, "Apache", "アパッチ（北）")]
+    assert len(out.conflicts) == 1
+    assert out.unmapped_reasons(reasons) == {}
+
+
+def test_s3_retained_rule_is_dropped_when_the_source_name_now_belongs_to_another_brand() -> None:
+    """S3 (P7): 以前写过「Neo → Alpha」, 新数据包里出现牌子 ネオ / Neo -> 来源名现在归别的牌子, 不保留 (否则形成两跳并走新牌子的片)."""
+    rows = [*ROWS, R18Row(9, "ネオ", "Neo")]
+    plan = plan_names(FacetKind.STUDIO, rows, ORDER, {})
+    existing = {"Neo": ("Alpha", {"table": "derived_maker", "ids": [1], "by_film": {"films": 2}})}
+    out = plan_by_film(plan, {}, {}, existing=existing, present={})
+    assert out.rules == {}
+
+
+def test_s3_retained_rule_is_dropped_when_its_source_is_a_display_name_or_a_rule_target() -> None:
+    rows = [*ROWS, R18Row(9, "ネオ", "Neo")]
+    plan = plan_names(FacetKind.STUDIO, rows, ORDER, {})
+    assert plan.display_of(plan.brand_index(9) or 0) == "Neo"
+    existing = {"ネオ": ("Alpha", {"table": "derived_maker", "ids": [1], "by_film": {"films": 2}})}
+    out = plan_by_film(plan, {}, {}, existing=existing, present={})
+    assert out.rules == {}
+
+
+def test_s2_raw_snapshots_pointing_elsewhere_stop_the_name_rule() -> None:
+    raw = {"旧エー": [RawFilm(_film(9), "旧エー", _id(2))]}
+    out, _ = _run({"旧エー": _two(1)}, raw_films=raw)
+    assert out.rules == {}
+    assert [(c.old, c.new) for c in out.film_changes] == [("旧エー", "Alpha")] * 2
+
+
+def test_small_2_excluded_source_does_not_keep_the_contested_brand_activated() -> None:
+    rows = [
+        R18Row(60, "ミナミ共有", "Own Name"),
+        R18Row(61, "ミナミ共有", "Other"),
+    ]  # 厂牌只用日文名: 60 号被 61 号占着, 英文名没人占
+    existing = {
+        "旧共有": (
+            "ミナミ共有",
+            {"table": "derived_label", "ids": [60], "contested_with": [61], "by_film": {"films": 2}},
+        )
+    }
+    plan = plan_names(FacetKind.PUBLISHER, rows, [NameSource.MANUAL, NameSource.JA], {})
+    reasons = classify_library_names(plan, {}, {})
+    kept = plan_by_film(plan, reasons, {}, existing=existing, present={})
+    assert "旧共有" in kept.rules and set(kept.extra_rules) == {"Own Name"}  # 没排除: 牌子启用, 补写英文名的规则
+    out = plan_by_film(plan, reasons, {}, existing=existing, present={}, exclude=["旧共有"])
+    assert out.rules == {} and out.extra_rules == {}  # 排除名单里的来源名不再维持启用: 一次同步就收敛
+
+
+def test_small_3_stats_keep_how_many_brands_own_the_name() -> None:
+    out, _ = _run({"ダブり": [(_film(1), NOT_IN)]})
+    assert out.stats["ダブり"].name_brands == 2
