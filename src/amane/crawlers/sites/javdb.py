@@ -62,7 +62,7 @@ JAVDB_LOGIN_PROBE = LoginProbe(
     path="/",
     logged_in_markers=("/users/sign_out", "/users/profile"),
     logged_out_markers=("/login",),
-    login_cookie_names=("remember_me_token", "_jdb_session"),
+    login_cookie_names=("remember_me_token",),
 )
 
 
