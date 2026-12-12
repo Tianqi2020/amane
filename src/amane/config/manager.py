@@ -629,7 +629,9 @@ PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
 
 class PlaceholderMinBytes(SettingsModel):
     """各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
-    海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判."""
+    海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.
+    默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 1178 部有码, 封面几乎都来自 awsimgsrc);
+    其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」)."""
 
     cover: int = Field(default=20000, ge=0, description="封面")
     poster: int = Field(default=6000, ge=0, description="海报")

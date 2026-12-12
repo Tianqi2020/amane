@@ -19,6 +19,8 @@ from amane.media.placeholders import (
 from amane.net.http import RemoteInfo
 from tests.media.test_resource_recheck import IMG, VID, _age_check, _Client, _png, _row, _wc
 
+pytestmark = pytest.mark.placeholder_size
+
 DMM_IMG = "https://pics.dmm.co.jp/mono/movie/adult/abc123/abc123pl.jpg"
 
 
@@ -49,10 +51,11 @@ class TestTable:
             "efea457c7fc0fae1eb0ec93f4f719189e38b0679cac47c11b829740d9b5675d8",
             "bab44c4ce93636bf4b39e7cf93b2695587c912a8ef25c913d6da257cece2200b",
             "ecb1841dd147c6b7e0b092ea390a17ebee3ab0965f5e88a610965769214f5a75",
+            "373c167c1e71cf0740cfad63dcec89641dd33ca69fe19a31e4ba6449759f35b8",  # DMM 「NOW PRINTING」海报版 (3424 B)
             "a700fd11beb1e27949f7e4ef67e0e06b232c672fae5c4bd2c65f45db17bfe0f9",
         ):
             assert sha in shas
-        assert placeholder_sizes(DMM_IMG) == {2732, 3154, 19378}
+        assert placeholder_sizes(DMM_IMG) == {2732, 3154, 3424, 19378}
         assert placeholder_sizes("https://cdn.up-timely.com/x.jpg") == {4903}
         assert placeholder_sizes("https://elsewhere.example/x.jpg") == frozenset()
 

@@ -172,7 +172,7 @@
   },
   "placeholders": {
     "title": "Suspected placeholders to review",
-    "hint": "A downloaded image smaller than the size floor of its category (adjustable in settings), or far smaller than the old file on re-download, was not adopted (not stored on first download, does not replace on re-download). Confirm as placeholder: treated as a placeholder from then on; confirm as normal: no longer suspected.",
+    "hint": "A downloaded image smaller than the size floor of its category (adjustable in settings), or far smaller than the old file on re-download, was not adopted (not stored on first download, does not replace on re-download); small images from uncalibrated hosts and images shared by different titles are only leads, the image stays in use. Confirm as placeholder: treated as a placeholder from then on; confirm as normal: no longer suspected.",
     "empty": "Nothing to review",
     "loadError": "Failed to load the review list",
     "url": "URL",
@@ -181,7 +181,16 @@
     "reason": "Reason",
     "reasons": {
       "min_bytes": "Below category floor",
-      "ratio": "Far smaller than the old file"
+      "ratio": "Far smaller than the old file",
+      "uncalibrated_small": "Small image from an uncalibrated host",
+      "shared_hash": "Same image used under different titles / actors"
+    },
+    "kinds": {
+      "cover": "Cover",
+      "poster": "Poster",
+      "fanart": "Still",
+      "actor": "Actor portrait",
+      "other": "Other"
     },
     "confirmPlaceholder": "Placeholder",
     "confirmNormal": "Normal image"
