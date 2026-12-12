@@ -1526,6 +1526,8 @@ class FacetDedupSource(StrEnum):
     """演员刮削 / 存量核对时, sougouwiki 页面标题里同一人的其它艺名与最新艺名."""
     MANUAL = "manual"
     """用户的手动操作留下的记录 (目前只有改演员展示名)."""
+    UNMASK = "unmask"
+    """打码写法 (●○ 等) 与库里完整写法通配一致 (``facet_dedup.mask_candidates``)."""
 
 
 class FacetDedupReview(SQLModel, table=True):

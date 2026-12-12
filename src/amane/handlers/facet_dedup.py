@@ -5,15 +5,28 @@
 开了标签翻译且目标是中文时, 标签组的标准名取已是目标字形的写法, 都不是就取转换后的写法; VR 固定写法优先于它.
 每合并一组就提交 NFO 同步任务, 不在这里直接动文件; 导演的名字不在 NFO 同步范围内 (``NFO_SYNC_KINDS``), 合并导演只改库, NFO 里的旧名等下次重写 NFO 时更新.
 写法变体 (平假名 / 片假名 / 罗马字 / 外部读音对得上, 见 ``utils/name_variants.py``) 成组的候选一律进审核, 不自动合并, 演员也一样.
+打码写法 (来源站把敏感字打成 ●○ 等, 见 ``aggregate/unmask.py``) 与库里完整写法通配一致的 (等长、没打码的字逐字相同):
+词表能把打码唯一还原成库里那个唯一的完整写法时自动合并, 标准名取完整写法; 能对上几个完整写法、词表还原的不是它、或词表定不了但打码夹在字中间的进审核;
+打码在开头结尾或挨着空白的 (多是「24人の○○」这类占位) 与只有 × * 的 (多是分隔符) 不提. 演员不做这一步; 关闭 ``unmask.enabled`` 时也不做.
 演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import structlog
 
+from ..aggregate.unmask import (
+    MASK_CHARS,
+    Lexicon,
+    UnmaskOptions,
+    UnmaskStatus,
+    load_lexicon,
+    mask_runs,
+    unmask_text,
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
@@ -25,7 +38,7 @@ from ..net.errors import FailureReason, SourceError
 from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
-from ..utils.name_key import has_han_or_kana
+from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.name_variants import (
     Reading,
     ReadingSource,
@@ -45,7 +58,7 @@ from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
-__all__ = ["FacetDedupHandler", "rule_candidates"]
+__all__ = ["FacetDedupHandler", "MaskMatch", "mask_candidates", "rule_candidates"]
 
 _BATCH = 300
 _MIN_AFFIX = 3
@@ -118,6 +131,86 @@ def rule_candidates(entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]
     return sorted(found, key=sorted)
 
 
+_SEPARATOR_MASKS = frozenset("×*")
+"""只由这两个字组成的打码段多半是分隔符或品牌写法 (「美脚×競泳水着」), 词表认不出时不当打码提."""
+
+
+@dataclass(frozen=True)
+class MaskMatch:
+    """一个打码写法与库里通配一致的完整写法. ``auto`` 为真: 词表唯一还原成的就是那唯一的完整写法, 可以自动合并."""
+
+    masked: frozenset[str]
+    """比对键相同的打码写法 (实体名)."""
+    full: frozenset[str]
+    """通配一致的完整写法 (实体名, 可能来自几个比对键)."""
+    auto: bool
+    reason: str
+
+
+def _wildcard_equal(masked: str, full: str) -> bool:
+    """等长, 打码位上是任意非空白字, 其余逐字相同. 两边都是比对键 (``match_key``)."""
+    return len(masked) == len(full) and all(
+        (m in MASK_CHARS and not f.isspace()) or m == f for m, f in zip(masked, full, strict=True)
+    )
+
+
+def _inner_masks(name: str) -> bool:
+    """每段打码两侧都紧挨着字 (不在开头结尾、不挨空白或标点), 且不只是 × * 分隔符."""
+    runs = mask_runs(name)
+    return bool(runs) and all(
+        s > 0
+        and e < len(name)
+        and name[s - 1].isalnum()
+        and name[e].isalnum()
+        and not set(name[s:e]) <= _SEPARATOR_MASKS
+        for s, e in runs
+    )
+
+
+def mask_candidates(
+    entities: Sequence[FacetDedupEntity], options: UnmaskOptions, lexicon: Lexicon | None = None
+) -> list[MaskMatch]:
+    """打码写法与库里完整写法通配一致的组. 规则见模块说明; r18dev 全库系列名实测 (12-11) 见 ``docs/dev/task-system.md``."""
+    lex = lexicon or load_lexicon()
+    by_key: dict[str, list[FacetDedupEntity]] = {}
+    for entity in entities:
+        if entity.match_key:
+            by_key.setdefault(entity.match_key, []).append(entity)
+    full_by_len: dict[int, list[str]] = {}
+    for key in by_key:
+        if not any(ch in MASK_CHARS for ch in key):
+            full_by_len.setdefault(len(key), []).append(key)
+    found: list[MaskMatch] = []
+    for key in sorted(by_key):
+        if not any(ch in MASK_CHARS for ch in key):
+            continue
+        fulls = sorted(f for f in full_by_len.get(len(key), []) if _wildcard_equal(key, f))
+        if not fulls:
+            continue
+        name = max(by_key[key], key=lambda e: (e.count, -e.id)).name
+        restored, spans = unmask_text(name, {}, options, lex)
+        lexicon_key = match_key(restored) if spans and all(s.status is UnmaskStatus.APPLIED for s in spans) else None
+        masked = frozenset(e.name for e in by_key[key])
+        if lexicon_key is not None and fulls == [lexicon_key]:
+            full = frozenset(e.name for e in by_key[lexicon_key])
+            found.append(MaskMatch(masked, full, True, f"打码写法按词表还原为「{restored}」, 与已有写法一致"))
+            continue
+        if lexicon_key in fulls:
+            reason = f"打码处按词表是「{restored}」, 但能对上的完整写法不止一个, 需要人工确认"
+        elif _inner_masks(name):
+            reason = (
+                f"打码处按词表是「{restored}」, 与已有的完整写法不同, 需要人工确认"
+                if lexicon_key is not None
+                else "打码写法与已有的完整写法对得上 (没打码的字都相同), 需要人工确认"
+            )
+        else:
+            continue
+        full = frozenset(e.name for f in fulls for e in by_key[f])
+        if len(masked) + len(full) <= _MAX_CANDIDATE:
+            found.append(MaskMatch(masked, full, False, reason))
+    return found
+
+
 class _Run:
     """一次查重的累计: 结果计数、待审草稿与要同步 NFO 的改名."""
 
@@ -173,6 +266,10 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             held = {name for draft, _counts in run.pending for name in draft.names}
             remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             self._genre_codes = await self._load_genre_codes(payload.kind, remaining)
+            if self._hot.unmask.enabled:
+                await self._merge_masked(run, remaining, declined)
+                held = {name for draft, _counts in run.pending for name in draft.names}
+                remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
             await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
             run.result.pending = len(run.pending)
@@ -387,6 +484,37 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         sync = nfo_sync_payload(change.renames, change.metadata_ids)
         if sync is not None:
             await self._repo.create_task(TaskType.NFO_FIELD_SYNC, sync, priority=-1)
+
+    async def _merge_masked(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """打码写法并入库里的完整写法 (规则见模块说明): 词表能唯一还原成它的自动合并, 其余进审核."""
+        options = UnmaskOptions(
+            lexicon_auto=self._hot.unmask.lexicon_auto,
+            maker_masks=self._hot.unmask.maker_masks,
+            minor_words=self._hot.unmask.minor_words,
+        )
+        by_name = {entity.name: entity for entity in entities}
+        for match in mask_candidates(entities, options):
+            names = sorted(match.masked | match.full)
+            if self._declined(names, declined) or self._distinct_genres(names):
+                run.result.skipped += 1
+                continue
+            full = self._ranked(run.kind, [by_name[name] for name in match.full])
+            masked = self._ranked(run.kind, [by_name[name] for name in match.masked])
+            members = [*full, *masked]
+            canonical = self._canonical(run.kind, full)
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[e.name for e in members],
+                suggested_canonical=canonical,
+                reason=match.reason,
+                source=FacetDedupSource.UNMASK,
+            )
+            if match.auto and self._config.auto_merge and not self._overlaps_declined(names, declined):
+                await self._auto_merge(run, draft, canonical)
+            else:
+                run.pending.append((draft, {e.name: e.count for e in members}))
 
     async def _merge_similar(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
