@@ -8,7 +8,7 @@ import pytest
 
 from amane.crawlers.models import MediaMetadata
 from amane.crawlers.sites.local_nfo import find_legacy_nfo
-from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.models import LOCKED_FIELD_NOTE, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
 from amane.llm.adjudicator import Choice
@@ -343,3 +343,101 @@ async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     assert row.status is status
     if adjudicator is not None:
         assert "演员只有 javdb 一个来源" in row.reason
+
+
+# --- 第 3 轮审核: 必修 1 (盖了「字段被手改」的待审行, 解锁后不当大模型答过的沿用), 建议 1 (退路自身出错), N4 ---
+
+
+async def _lock_then_unlock(
+    repo: Repository, resource_store: ResourceStore, crawler: object, field: MetadataField
+) -> int:
+    """用户锁住待审字段 -> 普通刮削给待审行盖上「字段被手改」-> 用户解锁. 返回条目 id."""
+    meta = await _meta(repo)
+    await repo.set_metadata_locks(_id(meta), {field})
+    assert field in (await _meta(repo)).user_locked_fields
+    await _handler(repo, resource_store, crawler, None).handle(_plain())
+    rows, _ = await repo.list_nfo_reviews(metadata_id=_id(meta))
+    row = next(r.review for r in rows if r.review.field is field)
+    assert row.status is NfoReviewStatus.PENDING and row.reason == LOCKED_FIELD_NOTE
+    await repo.set_metadata_locks(_id(meta), set())
+    return _id(meta)
+
+
+@pytest.mark.asyncio
+async def test_unlocked_title_with_locked_note_is_rejudged_on_both_paths(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """Q11: 盖了「字段被手改」的标题待审行在用户解锁后是新冲突: 普通刮削与带文件导入都问大模型, 取值一致、交替不变."""
+    media_id = await _first_import(repo, resource_store, tmp_path)
+    meta_id = await _lock_then_unlock(repo, resource_store, OnlineCrawler(), F.TITLE)
+    adjudicator = FakeAdjudicator(Choice.ONLINE)
+    handler = _handler(repo, resource_store, OnlineCrawler(), adjudicator)
+
+    titles = []
+    for step in ("plain", "plain", "file", "plain"):
+        await handler.handle(_payload(media_id, reset=False) if step == "file" else _plain())
+        titles.append((await _meta(repo)).title)
+
+    assert titles == ["日本語タイトル"] * 4
+    assert adjudicator.calls and adjudicator.calls[0] == [F.TITLE]
+    row = await _title_row(repo, meta_id)
+    assert row.reason != LOCKED_FIELD_NOTE
+
+
+@pytest.mark.asyncio
+async def test_unlocked_actors_with_locked_note_stay_consistent_without_llm(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """Q13: 没有大模型时, 盖了「字段被手改」的演员待审行在解锁后: 普通刮削不套兜底规则, 与带文件导入一致, 交替不变."""
+    media_id = await _actors_case(repo, tmp_path)
+    handler = _handler(repo, resource_store, OneActorCrawler(), None)
+    await handler.handle(_payload(media_id, reset=False))
+    meta_id = await _lock_then_unlock(repo, resource_store, OneActorCrawler(), F.ACTORS)
+
+    seen = []
+    for step in ("plain", "file", "plain", "file"):
+        await handler.handle(_payload(media_id, reset=False) if step == "file" else _plain())
+        row = await _actor_row(repo, meta_id)
+        seen.append(((await _meta(repo)).actors, row.status, row.reason))
+
+    assert len(set(map(str, seen))) == 1
+    assert seen[0] == (["演员甲", "演员乙"], NfoReviewStatus.PENDING, "")
+
+
+@pytest.mark.asyncio
+async def test_plain_scrape_reasks_llm_for_empty_reason_pending_row(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """N4: 没有大模型时留下的理由为空的待审行, 接上大模型后普通刮削会重新问, 答复写进判定行."""
+    await _first_import(repo, resource_store, tmp_path)
+    adjudicator = FakeAdjudicator(Choice.ONLINE)
+
+    await _handler(repo, resource_store, OnlineCrawler(), adjudicator).handle(_plain())
+
+    meta = await _meta(repo)
+    assert adjudicator.calls == [[F.TITLE]]
+    assert meta.title == "日本語タイトル"
+    row = await _title_row(repo, _id(meta))
+    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
+
+
+@pytest.mark.asyncio
+async def test_snapshot_fallback_error_falls_back_to_plain_scrape(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q1: 比对出错、退路补值也出错时, 不让整次刮削失败: 退回普通刮削, 库里的值照常写入, 快照仍留在 raw."""
+    await _first_import(repo, resource_store, tmp_path)
+
+    async def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("judge failed")
+
+    def fill_boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("fill failed")
+
+    monkeypatch.setattr(ScrapeHandler, "_judge_against_nfo", boom)
+    monkeypatch.setattr(ScrapeHandler, "_fill_from_snapshot", fill_boom)
+    await _handler(repo, resource_store, OnlineCrawler(), None).handle(_plain())
+
+    meta = await _meta(repo)
+    assert meta.title == "日本語タイトル"
+    assert meta.raw["local_nfo"]["title"] == "中文标题"
