@@ -132,6 +132,8 @@ def test_archive_row_conversion_recomputes_hash_inputs_and_skips_incomplete_rows
     )
     assert item.fetched_at == datetime(2026, 11, 1, tzinfo=UTC) and item.detail_url == "https://x.test/d/1"
     assert "overwritten" in (item.note or "")
+    # 小问题: 归档行里的任务号只当记录, 不填 task_id (现在的任务表不一定认), 原值写进 note
+    assert item.task_id is None and "任务号 9" in (item.note or "")
     actor = item_from_archive_row({**row, "kind": "actor", "subject": "某演员"})
     assert actor is not None and (actor.subject_kind, actor.actor_id, actor.metadata_id) == ("actor", 4, None)
     assert item_from_archive_row({**row, "subject": None}) is None
@@ -881,9 +883,7 @@ async def test_backfill_dedups_snapshots_that_differ_only_in_tracking_params(sto
     await store.record_observations(
         subject_kind="movie",
         subject_key="AAA-001",
-        observations=[
-            SiteObservation(key="dmm", payload=live, detail_url=live["source_url"], fetched_at=_hours(5))
-        ],
+        observations=[SiteObservation(key="dmm", payload=live, detail_url=live["source_url"], fetched_at=_hours(5))],
     )
     old_payload = {**live, "source_url": "https://dmm.test/d/?id=abc&i3_ref=search&i3_ord=3"}
     items = [
@@ -901,3 +901,95 @@ async def test_backfill_dedups_snapshots_that_differ_only_in_tracking_params(sto
     assert result.total_written == 0 and result.duplicates == 1
     rows = await ao.history_rows(await store.connection(), "snapshots")
     assert len(rows) == 1 and rows[0]["payload_sha256"] == raw_archive.payload_sha256(live)
+
+
+def test_history_entry_without_downloaded_at_is_import_inferred_even_inside_a_task_window() -> None:
+    """小问题: 历史条目没记下载时间、时刻是推断的: 即使落在某个任务窗口里也记 import_inferred, 不填任务号."""
+    windows = backfill.TaskWindowIndex([_w(7, _hours(0), _hours(23))])
+    items = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="v2",
+        size=2,
+        mime_type="image/jpeg",
+        meta={"history": [{"content_hash": "v1", "size": 1, "replaced_at": "2026-12-01T12:00:00+00:00"}]},
+        downloaded_at=_hours(10),
+        windows=windows,
+    )
+    old, current = items
+    assert (old.time_basis, old.task_id) == (TIME_BASIS_IMPORT_INFERRED, None)
+    assert backfill.NO_DOWNLOAD_TIME_NOTE in (old.note or "")
+    assert (current.time_basis, current.task_id) == ("task", 7)
+
+
+def test_url_subjects_register_only_wanted_urls_and_expose_a_unique_owner() -> None:
+    """建议 7 + 小问题: 只登记 resources 里有的网址; 只有一个对象引用时给出对象与 (唯一的) 站点."""
+    urls = backfill.UrlSubjects({"https://s/a.jpg", "https://s/shared.jpg"})
+    urls.add_snapshots(
+        "movie", 5, {"dmm": {"thumb_urls": ["https://s/a.jpg", "https://s/never-downloaded.jpg"]}}, key="AAA-001"
+    )
+    urls.add_snapshots("movie", 5, {"dmm": {"thumb_urls": ["https://s/shared.jpg"]}}, key="AAA-001")
+    urls.add_snapshots("actor", 7, {"gfriends": {"image_urls": ["https://s/shared.jpg"]}}, key="7")
+    assert len(urls) == 2 and urls.of("https://s/never-downloaded.jpg") == frozenset()
+    owner = urls.unique("https://s/a.jpg")
+    assert owner is not None
+    who, site = owner
+    assert (who.kind, who.id, who.key, site) == ("movie", 5, "AAA-001", "dmm")
+    assert urls.unique("https://s/shared.jpg") is None  # 两个对象引用: 不猜
+    items = backfill.resource_items(
+        url="https://s/a.jpg",
+        content_hash="h",
+        size=1,
+        mime_type="image/jpeg",
+        meta=None,
+        downloaded_at=_hours(1),
+        windows=backfill.TaskWindowIndex(),
+        owner=owner,
+    )
+    assert (
+        items[0].subject_kind,
+        items[0].subject_key,
+        items[0].metadata_id,
+        items[0].actor_id,
+        items[0].site_key,
+    ) == (
+        "movie",
+        "AAA-001",
+        5,
+        None,
+        "dmm",
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_reading_archive_is_not_masked_by_close_value_error(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """小问题: 取消时读归档的线程还没返回, 关生成器会抛 ValueError; 它不能盖掉取消异常."""
+    import asyncio
+
+    data = tmp_path / "data"
+    (data / "archive").mkdir(parents=True)
+    entered, release = threading.Event(), threading.Event()
+
+    def blocking(directory: Path) -> Iterator[Any]:
+        entered.set()
+        release.wait(10)
+        return
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(handler_module, "read_archive_rows", blocking)
+    store = SourcesStore(data / SOURCES_DB_NAME)
+    sources_runtime.set_store(store)
+    try:
+        task = asyncio.create_task(SourcesBackfillHandler(repo, data_dir=data).handle(SourcesBackfillPayload()))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+    finally:
+        sources_runtime.set_store(None)
+        await store.close()

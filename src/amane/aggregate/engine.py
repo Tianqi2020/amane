@@ -1864,7 +1864,8 @@ async def _fetch_one(
             SiteObservation(
                 key=node.cache_key,
                 payload=normalized.model_dump(),
-                detail_url=normalized.source_url or (captured[-1].final_url or captured[-1].url if captured else None),  # 取详情页那一份 (最后一份)
+                detail_url=normalized.source_url
+                or (captured[-1].final_url or captured[-1].url if captured else None),  # 取详情页那一份 (最后一份)
                 fetched_at=datetime.now(UTC),
                 pages=list(captured),
                 duration_ms=round((time.monotonic() - started_at) * 1000),

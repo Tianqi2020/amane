@@ -432,6 +432,10 @@ def test_same_content_compares_source_url_in_normalized_form(archive_dir: Path) 
     assert payload_sha256(old) != payload_sha256(new)  # 哈希口径没动
     assert old["source_url"].endswith("i3_ord=3")  # 正文没动
     raw_archive.archive_raw_changes(
-        kind="metadata", subject_id=1, subject="ARC-URL", old={"dmm": old, "javdb": {"title": "j"}}, new={"dmm": new, "javdb": {"title": "j2"}}
+        kind="metadata",
+        subject_id=1,
+        subject="ARC-URL",
+        old={"dmm": old, "javdb": {"title": "j"}},
+        new={"dmm": new, "javdb": {"title": "j2"}},
     )
     assert {r["site"] for r in _snapshots(archive_dir)} == {"javdb"}  # dmm 只差跟踪参数: 不归档

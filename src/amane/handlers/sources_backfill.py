@@ -96,7 +96,18 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             if not page:
                 return
             for actor in page:
-                urls.add_snapshots("actor", actor.id, actor.raw)
+                urls.add_snapshots("actor", actor.id, actor.raw, key=str(actor.id))
+            after = page[-1].id
+
+    async def _resource_urls(self) -> set[str]:
+        """``resources`` 表里的全部网址 (只读一遍, 给 ``UrlSubjects`` 当「要登记哪些网址」用, 快照里别的网址不占内存)."""
+        wanted: set[str] = set()
+        after = 0
+        while True:
+            page = await self._repo.list_backfill_resources(after, _PAGE)
+            if not page:
+                return wanted
+            wanted.update(row.url for row in page)
             after = page[-1].id
 
     async def _backfill_resources(self, store: SourcesStore, result: SourcesBackfillResult, urls: UrlSubjects) -> None:
@@ -124,6 +135,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         downloaded_at=row.downloaded_at,
                         windows=windows,
                         subjects=urls.of(row.url),
+                        owner=urls.unique(row.url),
                     )
                 )
             result.resource_rows_seen += len(batch)
@@ -157,7 +169,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             result.backup = str(backup) if backup is not None else None
 
         index = await self._scrape_index(result)
-        url_subjects = UrlSubjects()
+        url_subjects = UrlSubjects(await self._resource_urls())
         total = await self._repo.count_metadata_rows()
         await self.report_progress(0, total, "metadata")
         after = 0
@@ -169,7 +181,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             items: list[BackfillItem] = []
             for row in page:
                 records = index.get(row.id, [])
-                url_subjects.add_snapshots("movie", row.id, row.raw)
+                url_subjects.add_snapshots("movie", row.id, row.raw, key=row.number)
                 for site_key, snapshot in row.raw.items():
                     if not isinstance(snapshot, dict):
                         continue
@@ -217,7 +229,11 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         batch.append(item)
                     totals.add(await write_snapshots(store, batch))
             finally:
-                lines.close()
+                try:
+                    lines.close()
+                except ValueError:
+                    # 生成器还在另一个线程里跑 (取消时放进线程的读取还没返回): 关不掉就算了, 不能盖掉正在传播的取消异常
+                    logger.warning("sources backfill: archive reader still busy while closing")
             result.archive_files = len(files)
 
         await self._backfill_resources(store, result, url_subjects)
