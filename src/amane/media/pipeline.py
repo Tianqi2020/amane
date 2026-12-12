@@ -195,7 +195,7 @@ async def _judged_poster(
     - ``thumb_height`` 给定表示开着裁切、没找到合格的就会从封面裁: 后面的候选还要与 ``_tall_poster_candidate`` 同一口径够高
       (高度 / 封面高度 >= ``skip_ratio``), 都找不到时返回 ``(None, None)`` 让调用方裁切; 不给 (不能裁切) 时都不合格就用第一张被拒的;
     - ``front_ratio`` 给定时只收竖版正面图 (封面不是封套扫描图的路径);
-    - ``failed`` 是本轮已下载失败的地址, 不再请求.
+    - ``failed`` 是本轮已下载失败的地址, 不再请求 (只是保险: 按 acquire 的缓存与失败记忆, 重复请求本来就不多发, 这里再挡一道).
     """
     failed = failed if failed is not None else set()
     rejected: tuple[str, tuple[int, int] | None] | None = None
@@ -430,6 +430,7 @@ async def materialize_images(
     result_poster_urls = list(poster_urls)
     cand_size: tuple[int, int] | None = None
     poster_failed: set[str] = set()
+    crop_fallback_winner: str | None = None  # 来源海报都不合格改走裁切、裁切又失败时放回首位的那张
     sizes_measured = False
     if DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
@@ -497,6 +498,7 @@ async def materialize_images(
         if judged_url is not None:
             poster_winner, cand_size = judged_url, judged_size
         elif crop_possible:
+            crop_fallback_winner = poster_winner
             poster_winner, cand_size = None, None  # 来源海报都不合格: 改从封面裁切
 
     if DownloadableResource.poster in kinds:
@@ -517,7 +519,9 @@ async def materialize_images(
                 result_poster_urls = [_internal_url(store, crop_res.url)]
                 origins[result_poster_urls[0]] = thumb_src or ""
             else:
-                result_poster_urls = _winner_first(poster_urls, poster_winner, poster_trace.rejected_urls)
+                result_poster_urls = _winner_first(
+                    poster_urls, poster_winner or crop_fallback_winner, poster_trace.rejected_urls
+                )
         else:
             result_poster_urls = _winner_first(poster_urls, poster_winner, poster_trace.rejected_urls)
         if not result_poster_urls and fallback_poster_urls:
