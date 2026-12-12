@@ -417,3 +417,12 @@ async def test_same_film_with_different_search_rank_only_records_seen(tmp_path: 
     assert len(await ao.history_rows(conn, "snapshot_seen")) == 1
     assert first["dmm"] == payload_sha256(observation(3).payload)  # 第二层按 raw 现算的哈希
     await store.close()
+
+
+def test_is_empty_snapshot_ignores_number_and_source_url() -> None:
+    """小问题: 只有番号与详情网址 (没有任何内容字段) 的结果不算快照."""
+    from amane.sources.store import is_empty_snapshot
+
+    assert is_empty_snapshot({"number": "AAA-001", "source_url": "https://x/1", "title": None, "actors": []})
+    assert is_empty_snapshot({"number": "AAA-001", "_stale": True})
+    assert not is_empty_snapshot({"number": "AAA-001", "source_url": "https://x/1", "title": "t"})

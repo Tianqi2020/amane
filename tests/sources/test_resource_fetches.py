@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from PIL import Image
+from sqlmodel import select
 
 from amane.db.models import Resource
 from amane.lineage import append_only as ao
@@ -349,6 +350,24 @@ async def test_restore_original_success_and_failures_are_recorded(
     assert last["outcome"] == "size_mismatch" and last["prior_sha256"] == record.content_hash
 
 
+@pytest.mark.asyncio
+async def test_restore_failure_rows_carry_the_kind_of_the_resource(
+    resource_store: ResourceStore, sources: SourcesStore
+) -> None:
+    """小问题: 取回原图失败 / 成功的记录也带 ``kind`` (视频记 video), 与别处的下载记录同一口径."""
+    url = "https://s/legacy-video.jpg"
+    record = await _legacy_row(resource_store, url, _png())
+    async with resource_store._session() as session:
+        row = (await session.exec(select(Resource).where(Resource.url == url))).one()
+        row.mime_type = "video/mp4"
+        session.add(row)
+        await session.commit()
+    gone = _Client(_png())
+    gone.fail_status = [404]
+    assert (await resource_store.restore_original(record, _wc(gone))) is not None
+    assert (await rows(sources, url))[-1]["kind"] == "video"
+
+
 # ---------------------------------------------------------------- 站键与对象 / 旁路 / derived
 
 
@@ -477,3 +496,36 @@ async def test_migration_4_to_5_rebuilds_chains_per_method(tmp_path: Path) -> No
     await again._migrate_4_to_5(await again.connection())
     assert before == [tuple(r.items()) for r in await ao.history_rows(await again.connection(), RESOURCE_FETCHES)]
     await again.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_scrapes_do_not_mix_resource_context_or_captured_pages() -> None:
+    """小问题: 两个刮削任务并发时, 各自的 resource_context 与详情页截取互不串 (ContextVar 按任务隔离)."""
+    import asyncio
+
+    from amane.crawlers.http import capture_detail, collect_details
+    from amane.sources.resource_context import current_context
+
+    gate = asyncio.Event()
+
+    async def task(name: str) -> tuple[str | None, list[str]]:
+        with resource_context(subject_kind="movie", subject_key=name), collect_details() as collector:
+            with capture_detail() as capture:
+                capture(
+                    method="GET",
+                    url=f"https://{name}.test/d",
+                    final_url=None,
+                    http_status=200,
+                    content_type="text/html",
+                    body=b"<html></html>",
+                    rendered=False,
+                )
+            await gate.wait()  # 两个任务都停在这里, 交错后才继续
+            ctx = current_context()
+            return (ctx.subject_key if ctx else None), [page.url for page in collector.pages]
+
+    first, second = asyncio.create_task(task("AAA-001")), asyncio.create_task(task("BBB-002"))
+    await asyncio.sleep(0.05)
+    gate.set()
+    assert await first == ("AAA-001", ["https://AAA-001.test/d"])
+    assert await second == ("BBB-002", ["https://BBB-002.test/d"])
