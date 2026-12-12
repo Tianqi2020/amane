@@ -35,7 +35,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
-from ..work_number import split_cid_number
+from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -408,6 +408,7 @@ class DmmCrawler(Crawler):
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        result = self._align_number(result, query.number)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -1235,6 +1236,17 @@ class DmmCrawler(Crawler):
         return cleaned if cleaned[:1].isalpha() else cid
 
     @staticmethod
+    def _align_number(result: MediaMetadata | None, number: str) -> MediaMetadata | None:
+        """通販 cid 推不出前缀里的数字 (``t2800595`` 无从知道是 T28-595); 候选页已按检索番号的 cid 形态筛过, 前缀对不上时
+        直接用检索时的番号."""
+        if result is None:
+            return None
+        asked, got = split_cid_number(number), split_cid_number(result.number)
+        if asked is None or got is None or asked[0] == got[0]:
+            return result
+        return result.model_copy(update={"number": f"{asked[0].upper()}-{asked[1].lstrip('0').zfill(3)}"})
+
+    @staticmethod
     def _cid_to_number(cid: str, *, retail: bool) -> str:
         """cid → 番号; 无法判定时返回 cid 大写.
 
@@ -1247,11 +1259,18 @@ class DmmCrawler(Crawler):
         cleaned = re.sub(r"^[a-z]_\d+", "", cleaned)
         cleaned = re.sub(r"(so|sp|tk|hd|hhb|hib)$", "", cleaned)
 
+        if not retail:
+            # 配信: 数字段超过 5 位时前面的数字并进前缀 (t2800595 → T28-595), 编号去补零.
+            parts = split_digital_cid(cleaned)
+            if parts is None:
+                return cid.upper()
+            prefix, digits = parts
+            return f"{prefix.upper()}-{digits.lstrip('0') or '0'}"
         match = re.match(r"(\d*[a-z]+)(0*)(\d+)", cleaned)
         if not match:
             return cid.upper()
         prefix, zeros, digits = match.groups()
-        return f"{prefix.upper()}-{zeros + digits if retail else digits}"
+        return f"{prefix.upper()}-{zeros + digits}"
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:

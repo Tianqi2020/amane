@@ -27,6 +27,19 @@ def split_cid_number(number: str) -> tuple[str, str] | None:
     return match.group(1), match.group(2)
 
 
+_DIGITAL_CID = re.compile(r"^(\d*[a-z][a-z\d]*?)(\d{1,5})[a-z]*$")
+
+
+def split_digital_cid(cid: str) -> tuple[str, str] | None:
+    """配信 cid (``ssis00497`` / ``t2800595`` / ``13dsvr01968``) → (小写前缀, 数字段); 拆不出返回 ``None``.
+
+    配信 cid 的编号是 5 位补零, 数字段超过 5 位时最后 5 位是编号, 前面的数字并进前缀 (``t2800595`` → ``t28`` 与 ``00595``).
+    数字段补零原样返回, 由调用方按需去零. 不处理 ``h_1324`` 一类前缀与 so / sp 等后缀.
+    """
+    match = _DIGITAL_CID.match(cid.strip().lower())
+    return (match.group(1), match.group(2)) if match else None
+
+
 def canonical_number(raw: str) -> str:
     """cid / dvd_id / 任意写法 → 规范番号 ``字母-数字`` (数字去前导零后补足 3 位).
 
