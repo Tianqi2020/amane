@@ -299,7 +299,11 @@ function TitleDetailPage() {
     null,
   );
   // 锁写入串行化: 在途点击合并为最后目标, 结算后补发.
-  const queuedLocksRef = useRef<{ id: number; fields: MetadataField[] } | null>(null);
+  const queuedLocksRef = useRef<{
+    id: number;
+    fields: MetadataField[];
+    markUser: MetadataField[];
+  } | null>(null);
   const lockMutation = useMutation({
     ...setMetadataLocksMutation(),
     onSuccess: async (_data, variables) => {
@@ -320,7 +324,10 @@ function TitleDetailPage() {
       queuedLocksRef.current = null;
       if (queued) {
         // 条目已切换时按原条目补发.
-        lockMutation.mutate({ path: { metadata_id: queued.id }, body: { fields: queued.fields } });
+        lockMutation.mutate({
+          path: { metadata_id: queued.id },
+          body: { fields: queued.fields, mark_user: queued.markUser },
+        });
         return;
       }
       setPendingLock(null);
@@ -425,15 +432,22 @@ function TitleDetailPage() {
   const runtime = formatRuntime(item.runtime);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));
 
-  function applyLocks(fields: readonly MetadataField[], pending: MetadataField | null = null) {
+  function applyLocks(
+    fields: readonly MetadataField[],
+    pending: MetadataField | null = null,
+    markUser: readonly MetadataField[] = [],
+  ) {
     const target = [...fields];
     setPendingLock(pending);
     setLockTarget({ id, fields: target });
     if (lockMutation.isPending) {
-      queuedLocksRef.current = { id, fields: target };
+      queuedLocksRef.current = { id, fields: target, markUser: [...markUser] };
       return;
     }
-    lockMutation.mutate({ path: { metadata_id: id }, body: { fields: target } });
+    lockMutation.mutate({
+      path: { metadata_id: id },
+      body: { fields: target, mark_user: [...markUser] },
+    });
   }
 
   function toggleLock(field: MetadataField) {
@@ -922,7 +936,15 @@ function TitleDetailPage() {
                 </Button>
               </Menu.Target>
               <Menu.Dropdown>
-                <Menu.Item onClick={() => applyLocks(allLocked ? [] : LOCKABLE_FIELDS)}>
+                <Menu.Item
+                  onClick={() =>
+                    applyLocks(
+                      allLocked ? [] : LOCKABLE_FIELDS,
+                      null,
+                      allLocked ? [] : LOCKABLE_FIELDS,
+                    )
+                  }
+                >
                   {allLocked ? t("lock.clearAll") : t("lock.all")}
                 </Menu.Item>
                 <Menu.Divider />

@@ -219,3 +219,169 @@ async def test_lock_records_follow_user_actions(repo: Repository) -> None:
     assert got is not None and set(got.user_locked_fields) == {"plot", "studio"}
     got = await repo.choose_field_source(meta.id, F.STUDIO, "dmm", "片商", payload_sha256=None, keep_locked=False)
     assert got is not None and "studio" not in got.locked_fields and got.user_locked_fields == ["plot"]
+
+
+@pytest.mark.asyncio
+async def test_rescue_fill_follows_released_locks_so_second_reimport_changes_nothing(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """重导要解开的旧导入锁, 取数阶段 (兜底站补字段) 就按解开后的算: 第一次重导就补上, 第二次重导零变化."""
+    from amane.config import HotSettings, NfoImportConfig
+    from amane.handlers import ScrapeHandler
+    from tests.handlers.test_scrape_rescue import NUMBER, TITLE, _Crawler, _film, _gone_dmm
+
+    video = tmp_path / NUMBER / f"{NUMBER}.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / f"{NUMBER}.nfo").write_text(
+        f"<movie><num>{NUMBER}</num><title>{TITLE}</title></movie>", encoding="utf-8"
+    )
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    meta = await repo.upsert_metadata(NUMBER, title=TITLE, plot="旧值")
+    assert meta.id is not None
+    await legacy_lock(repo, meta.id, "plot")
+    factory = _gone_dmm(_Crawler(_film()))
+    factory.crawlers["wayback_dmm"] = _Crawler(_film(plot="存档里的あらすじ"))
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[])),
+        adjudicator=None,
+    )
+    payload = _payload(media.id, reset=True).model_copy(update={"number": NUMBER})
+
+    await handler.handle(payload)
+    first = await repo.get_metadata(meta.id)
+    await handler.handle(payload)
+    second = await repo.get_metadata(meta.id)
+
+    assert first is not None and second is not None
+    assert first.plot == "存档里的あらすじ" and first.locked_fields == []
+    for name in ("plot", "locked_fields", "user_locked_fields", "field_sources", "actors", "title"):
+        assert getattr(second, name) == getattr(first, name), name
+
+
+@pytest.mark.asyncio
+async def test_reimport_leaves_poster_and_score_locks_alone(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """旧导入从来不会加图片 / 评分的锁: 升级前用户在界面点的这几把锁 (没有记录) 重导也不解 (解锁范围是 RECONCILE_FIELDS)."""
+    media_id = await _first_import(repo, resource_store, tmp_path)
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    await legacy_lock(repo, meta.id, "poster_urls", "score", "title", sources={"title": "local_nfo"})
+
+    await _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE)).handle(
+        _payload(media_id, reset=True)
+    )
+
+    after = await repo.get_metadata(meta.id)
+    assert after is not None
+    assert after.locked_fields == ["poster_urls", "score"]  # 标题 (范围内) 照解
+    assert after.title == "日本語タイトル"
+
+
+@pytest.mark.asyncio
+async def test_relocked_field_is_not_released_by_stale_plan(repo: Repository) -> None:
+    """规划解锁之后、写库之前, 用户把锁解开再锁上 (值与来源都没变): 写库事务认出用户记录, 不解锁、不改值."""
+    from amane.handlers.untouched_context import plan_lock_release
+
+    meta = await repo.upsert_metadata("PLN-001", title="原标题")
+    assert meta.id is not None
+    await legacy_lock(repo, meta.id, "title")
+    row = await repo.get_metadata(meta.id)
+    assert row is not None
+    released, _ = plan_lock_release(row, [], {F.TITLE})
+    assert set(released) == {F.TITLE}
+
+    await repo.set_metadata_locks(meta.id, set())
+    await repo.set_metadata_locks(meta.id, {F.TITLE})  # 用户重新锁上
+    await repo.upsert_metadata("PLN-001", title="新标题", release_locks=released)
+
+    after = await repo.get_metadata(meta.id)
+    assert after is not None
+    assert after.title == "原标题" and after.locked_fields == ["title"] and after.user_locked_fields == ["title"]
+
+
+@pytest.mark.asyncio
+async def test_set_metadata_locks_takes_the_write_lock(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """先读现有锁再改: 读写同在持有写锁的事务里."""
+    import amane.db.repos.metadata as module
+
+    calls: list[int] = []
+    original = module.acquire_write_lock
+
+    async def spy(session):
+        calls.append(1)
+        return await original(session)
+
+    monkeypatch.setattr(module, "acquire_write_lock", spy)
+    meta = await repo.upsert_metadata("LCK-001", title="t")
+    assert meta.id is not None
+    calls.clear()
+
+    await repo.set_metadata_locks(meta.id, {F.TITLE})
+
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_mark_user_turns_legacy_lock_into_user_lock(repo: Repository) -> None:
+    """「全部锁定」: mark_user 点名的字段不论原来是否已锁都记为用户锁 (旧导入锁因此转成用户锁); 没点名的已锁字段记录不变."""
+    meta = await repo.upsert_metadata("MRK-001", title="t", plot="p")
+    assert meta.id is not None
+    await legacy_lock(repo, meta.id, "title", "plot")
+
+    got = await repo.set_metadata_locks(meta.id, {F.TITLE, F.PLOT, F.STUDIO}, mark_user=[F.TITLE, F.STUDIO])
+
+    assert got is not None
+    assert set(got.locked_fields) == {"title", "plot", "studio"}
+    assert set(got.user_locked_fields) == {"title", "studio"}  # plot 仍是没有用户证据的旧锁
+
+
+@pytest.mark.asyncio
+async def test_reimport_releases_legacy_title_lock_left_beside_a_rule_row(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """规则定值行 (「规则:」) 旁边的旧导入锁 (标题, 不是发行日期): 没有用户证据, 重导解开并写入当前判定的值."""
+    media_id = await _first_import(repo, resource_store, tmp_path)
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    rule_row = NfoFieldReview(
+        metadata_id=0,
+        field=F.TITLE,
+        status=NfoReviewStatus.LLM,
+        choice=NfoReviewChoice.NFO,
+        nfo_value="中文标题",
+        online_value="日本語タイトル",
+        reason=f"{RULE_REASON_PREFIX} 按来源顺序",
+    )
+    await repo.replace_nfo_reviews(meta.id, [rule_row])
+    await legacy_lock(repo, meta.id, "title", sources={"title": "local_nfo"})
+
+    await _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE)).handle(
+        _payload(media_id, reset=True)
+    )
+
+    after = await repo.get_metadata(meta.id)
+    assert after is not None and after.title == "日本語タイトル" and after.locked_fields == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_scrape_without_reset_releases_legacy_title_lock(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """带旧 NFO 的普通重刮 (不「重新开始」) 同样解开没有用户证据的锁, 用别的字段 (标题) 验证, 不借发行日期的老例外."""
+    media_id = await _first_import(repo, resource_store, tmp_path)
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    await legacy_lock(repo, meta.id, "title", sources={"title": "local_nfo"})
+
+    await _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE)).handle(
+        _payload(media_id, reset=False)
+    )
+
+    after = await repo.get_metadata(meta.id)
+    assert after is not None and after.title == "日本語タイトル" and after.locked_fields == []

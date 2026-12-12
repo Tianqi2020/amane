@@ -6642,7 +6642,7 @@ export type MetadataBatchScrapeRequest = {
     /**
      * Reimport Reset
      *
-     * 旧 NFO 导入成功后清上一轮字段审核并给导入锁解锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用
+     * 旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用
      */
     reimport_reset?: boolean;
     /**
@@ -7175,6 +7175,12 @@ export type MetadataLocksRequest = {
      * 锁定的字段集合; 空集解除全部锁定
      */
     fields?: Array<MetadataField>;
+    /**
+     * Mark User
+     *
+     * 明确要锁住的字段 (「全部锁定」): 不论原来是否已锁都记为用户加的锁, 旧版本导入留下的锁也转成用户锁
+     */
+    mark_user?: Array<MetadataField>;
 };
 
 /**
