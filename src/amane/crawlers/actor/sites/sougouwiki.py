@@ -4,8 +4,9 @@
 改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
 末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行).
 
-最新艺名: 标题里的候选艺名在最新 10 条作品的标题与出演者行里出现次数最多者, 打平取页面名. 该站只提供名字,
-不抢其它站的档案字段, 注册在演员来源的最后.
+最新艺名: 跳转之后的页面名 (改名时站点把旧名页改成跳转页、指向新名页). 不按作品标题 / 出演者里的出现次数挑名字:
+该站以素人系作品为主, 企划单体常用「あん」「葵」一类单名, 短名又会在标题文字里随处命中, 按次数挑会把正式艺名换成企划名 (Q152).
+该站只提供名字, 不抢其它站的档案字段, 注册在演员来源的最后.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
-from ...parsing import fold_name, is_same_name
+from ...parsing import is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
@@ -99,30 +100,6 @@ def page_url(base_url: str, name: str) -> str | None:
         except UnicodeEncodeError:
             return None
     return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
-
-
-def pick_current_name(names: list[str], page_name: str, works: list[SougouWork]) -> str:
-    """最新 10 条作品 (按日期倒序) 的标题与出演者里出现次数最多的艺名; 打平取页面名."""
-    latest = sorted(works, key=lambda work: work.date, reverse=True)[:_LATEST_WORKS]
-    haystack = "\n".join(fold_name(f"{work.title}／{'／'.join(work.cast)}") for work in latest)
-    candidates = list(names)
-    if not any(is_same_name(name, page_name) for name in candidates):
-        candidates.append(page_name)
-    # 从长到短计次, 计过的片段先去掉: 短名 (「彩伽」) 不吃长名 (「河北彩伽」) 的次数.
-    counts: dict[str, int] = {}
-    for name in sorted(candidates, key=lambda n: len(fold_name(n)), reverse=True):
-        folded = fold_name(name)
-        counts[name] = haystack.count(folded) if folded else 0
-        if folded:
-            haystack = haystack.replace(folded, "\n")
-    best = max(counts.values(), default=0)
-    if best == 0:
-        return page_name
-    tied = [name for name in candidates if counts[name] == best]
-    for name in tied:
-        if is_same_name(name, page_name):
-            return name
-    return tied[0]
 
 
 def _body_lines(html: Selector) -> list[list[str]]:
@@ -226,7 +203,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             name=page_name,
             aliases=page.names,
             source_url=url,
-            current_name=pick_current_name(page.names, page_name, page.works),
+            current_name=page_name,
             film_numbers=film_numbers_of(page.works),
             films_complete=complete,
             films_oldest=oldest,
