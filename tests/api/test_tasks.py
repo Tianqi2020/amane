@@ -202,7 +202,7 @@ class TestSubmitTask:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_nfo_tag_repair(self, client: AsyncClient, stop_worker: None):
-        response = await client.post("tasks", json={"type": "nfo_tag_repair"})
+        response = await client.post("tasks", json={"type": "nfo_tag_repair", "confirm_all": True})
 
         assert response.status_code == 202
         body = response.json()
@@ -217,6 +217,92 @@ class TestSubmitTask:
         body = response.json()
         assert body["type"] == "genre_canonicalize"
         assert body["payload"] == {"dry_run": True, "use_llm": True, "tags": ["羞辱"]}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_wrapped_payload_is_rejected_not_defaulted(self, client: AsyncClient, stop_worker: None):
+        """参数错包一层 payload: 未知键 422, 不能落成默认值 (真跑全库)."""
+        response = await client.post(
+            "tasks",
+            json={"type": "genre_canonicalize", "payload": {"dry_run": True, "use_llm": False, "tags": ["羞辱"]}},
+        )
+
+        assert response.status_code == 422
+        assert any(e["type"] == "extra_forbidden" for e in response.json()["detail"])
+        assert (await client.get("tasks")).json()["total"] == 0
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("task_type", ["refresh", "cleanup", "semantic_benchmark", "facet_dedup", "series_refresh"])
+    async def test_unknown_field_is_rejected_for_any_type(self, client: AsyncClient, stop_worker: None, task_type: str):
+        body: dict[str, object] = {"type": task_type, "no_such_field": 1}
+        if task_type == "refresh":
+            body["library_id"] = 1
+        if task_type == "facet_dedup":
+            body["kind"] = "tag"
+        response = await client.post("tasks", json=body)
+        assert response.status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"type": "genre_canonicalize"},
+            {"type": "genre_canonicalize", "dry_run": False, "use_llm": False},
+            {"type": "facet_names_sync"},
+            {"type": "tag_translate_leftover"},
+            {"type": "tag_translation_repair"},
+            {"type": "nfo_tag_repair"},
+        ],
+    )
+    async def test_whole_library_real_run_requires_confirm_all(
+        self, client: AsyncClient, stop_worker: None, body: dict[str, object]
+    ):
+        response = await client.post("tasks", json=body)
+
+        assert response.status_code == 422
+        assert "confirm_all" in json.dumps(response.json(), ensure_ascii=False)
+        assert (await client.get("tasks")).json()["total"] == 0
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"type": "genre_canonicalize", "dry_run": True},
+            {"type": "facet_names_sync", "dry_run": True},
+            {"type": "tag_translate_leftover", "dry_run": True},
+            {"type": "genre_canonicalize", "tags": ["羞辱"], "use_llm": False},
+        ],
+    )
+    async def test_dry_run_or_scoped_run_needs_no_confirm(
+        self, client: AsyncClient, stop_worker: None, body: dict[str, object]
+    ):
+        response = await client.post("tasks", json=body)
+
+        assert response.status_code == 202
+        assert "confirm_all" not in response.json()["payload"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"type": "genre_canonicalize", "confirm_all": True},
+            {"type": "facet_names_sync", "confirm_all": True},
+            {"type": "tag_translate_leftover", "confirm_all": True},
+            {"type": "tag_translation_repair", "confirm_all": True},
+        ],
+    )
+    async def test_confirmed_whole_library_run_is_submitted(
+        self, client: AsyncClient, stop_worker: None, body: dict[str, object]
+    ):
+        response = await client.post("tasks", json=body)
+
+        assert response.status_code == 202
+        assert response.json()["type"] == body["type"]
+        assert "confirm_all" not in response.json()["payload"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_submit_applies_the_same_checks(self, client: AsyncClient, stop_worker: None):
+        response = await client.post("tasks/batch/submit", json={"submissions": [{"type": "genre_canonicalize"}]})
+        assert response.status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_semantic_benchmark(self, client: AsyncClient, stop_worker: None):

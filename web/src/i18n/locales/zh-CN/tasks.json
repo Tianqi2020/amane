@@ -874,6 +874,10 @@
       "tags": {
         "label": "标签",
         "description": "只处理挂有这些标签的影片; 留空表示全库"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
       }
     },
     "video_info_backfill": {
@@ -900,12 +904,20 @@
       "dry_run": {
         "label": "只试跑",
         "description": "只算出会新增 / 改 / 删的规则与会改名 / 合并的库内名字, 不写库"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
       }
     },
     "tag_translate_leftover": {
       "dry_run": {
         "label": "只试跑",
         "description": "只翻译并列出清单, 不写译名表、不改库、不备份"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
       }
     },
     "actor_overview_translate": {
@@ -932,6 +944,18 @@
       "push_after": {
         "label": "翻译后推送",
         "description": "处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用)"
+      }
+    },
+    "nfo_tag_repair": {
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
+      }
+    },
+    "tag_translation_repair": {
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
       }
     }
   },

@@ -5,12 +5,36 @@ from pydantic import BaseModel, Field, model_validator
 
 from ...db import RoutineType, Schedule
 from ...utils.model import create_partial_model
-from .tasks import RoutineSubmission
+from .tasks import (
+    CleanupSubmission,
+    PosterUpscaleSubmission,
+    R18ImportSubmission,
+    RescrapeSubmission,
+    RoutineSubmission,
+    SemanticIndexSubmission,
+    SeriesRefreshSubmission,
+    UpscaleSubmission,
+)
 
 _CRON_DESCRIPTION = (
     "5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. "
     "应用停机期间错过的那一次会在启动后补跑一次."
 )
+
+
+ROUTINE_SUBMISSION_FIELDS: dict[RoutineType, frozenset[str]] = {
+    RoutineType(t): frozenset(cls.model_fields)
+    for t, cls in {
+        "cleanup": CleanupSubmission,
+        "upscale": UpscaleSubmission,
+        "r18_import": R18ImportSubmission,
+        "rescrape": RescrapeSubmission,
+        "semantic_index": SemanticIndexSubmission,
+        "series_refresh": SeriesRefreshSubmission,
+        "poster_upscale": PosterUpscaleSubmission,
+    }.items()
+}
+"""按计划类型列出提交模型认的字段, 读库里存的旧载荷时据此丢掉未知键."""
 
 
 class ScheduleCreateRequest(BaseModel):
@@ -69,7 +93,10 @@ class ScheduleResponse(BaseModel):
             return data
         if payload is not None and not isinstance(payload, dict):
             return data
-        return {**data, "payload": {**(payload or {}), "type": RoutineType(task_type)}}
+        # 库里存的旧载荷可能带已废弃的字段; 提交入口拒绝未知字段, 读出来时不能因此失败.
+        known = ROUTINE_SUBMISSION_FIELDS.get(RoutineType(task_type), frozenset())
+        kept = {k: v for k, v in (payload or {}).items() if k in known or not known}
+        return {**data, "payload": {**kept, "type": RoutineType(task_type)}}
 
 
 class ScheduleListResponse(BaseModel):

@@ -1009,6 +1009,7 @@ def build_handlers(
             hot,
             translator=translator,
             hot_source=hot_source,
+            state_dir=state_dir,
             # 每次任务按当时的设置现建判定器 (改设置立即生效), 用完关闭它的连接.
             judge_factory=lambda current: build_genre_judge(
                 current.nfo_import, proxy=current.network.proxy, cli_client=cli_client

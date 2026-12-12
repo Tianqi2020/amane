@@ -3729,6 +3729,12 @@ export type FacetNamesSyncSubmission = {
      */
     dry_run?: boolean;
     /**
+     * Confirm All
+     *
+     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'facet_names_sync';
@@ -4478,6 +4484,10 @@ export type GenreCanonicalizeResult = {
      */
     dry_run?: boolean;
     /**
+     * Backup
+     */
+    backup?: string | null;
+    /**
      * Tags Before
      */
     tags_before?: number;
@@ -4585,6 +4595,12 @@ export type GenreCanonicalizeSubmission = {
      * 只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库
      */
     tags?: Array<string> | null;
+    /**
+     * Confirm All
+     *
+     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
@@ -8856,6 +8872,12 @@ export type NfoTagRepairResult = {
  * NfoTagRepairSubmission
  */
 export type NfoTagRepairSubmission = {
+    /**
+     * Confirm All
+     *
+     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
@@ -13255,6 +13277,12 @@ export type TagTranslateLeftoverSubmission = {
      */
     dry_run?: boolean;
     /**
+     * Confirm All
+     *
+     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'tag_translate_leftover';
@@ -13367,6 +13395,12 @@ export type TagTranslationRepairResult = {
  * TagTranslationRepairSubmission
  */
 export type TagTranslationRepairSubmission = {
+    /**
+     * Confirm All
+     *
+     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
