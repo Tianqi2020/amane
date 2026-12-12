@@ -8,6 +8,7 @@ from datetime import date
 
 import pytest
 
+from amane.crawlers.models import FileDuration
 from amane.crawlers.r18dev.mapper import _generate_gallery, to_metadata
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
 from amane.crawlers.r18dev.repository import (
