@@ -839,6 +839,50 @@ class TestPromptEchoAndMismatch:
         assert result is not None and "温泉旅馆" in result
 
     @pytest.mark.asyncio
+    async def test_retry_request_differs_from_first(self) -> None:
+        """重问必须是另一个请求 (提示词与温度都不同), 回显后第二次拿到译文就采用."""
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        good = "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3
+        answers = iter([system, good])
+        seen: list[tuple[str, str, float | None]] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            sys_prompt, user = _prompts(messages)
+            settings = info.model_settings
+            seen.append((sys_prompt, user, settings.get("temperature") if settings else None))
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        with collect_failures() as rec:
+            result = await _translator(FunctionModel(respond)).translate(
+                self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT
+            )
+        assert result == good
+        (sys1, user1, temp1), (sys2, user2, temp2) = seen
+        assert sys1 == system and user1 == self.PLOT_SRC and temp1 is None
+        assert sys2 != sys1 and user2 != user1 and self.PLOT_SRC in user2
+        assert "完整通顺地翻译全部内容" not in sys2  # 字段说明已去掉
+        assert temp2 == translator_module.RETRY_TEMPERATURE
+        assert rec.failures == []
+
+    @pytest.mark.asyncio
+    async def test_retry_keeps_placeholder_and_glossary_notes(self) -> None:
+        system, user = translator_module.build_retry_prompts(Language.ZH_CN, "こんにちは", ["NOTE-A", "NOTE-B"])
+        assert system.endswith("NOTE-A NOTE-B") and "こんにちは" in user
+
+    @pytest.mark.asyncio
+    async def test_both_invalid_records_failure_with_retry_strategy(self, tmp_path) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, calls = _recording_model(system)
+        cache = TranslationCache(tmp_path / "t.db")
+        with collect_failures() as rec:
+            result = await _translator(model, cache).translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT)
+        assert result is None
+        assert len(calls) == 2 and calls[0] != calls[1]
+        assert [(f.kind, f.retry) for f in rec.failures] == [
+            (TranslationFailureKind.INVALID_OUTPUT, translator_module.RETRY_STRATEGY)
+        ]
+
+    @pytest.mark.asyncio
     async def test_normal_translation_passes(self) -> None:
         model, calls = _recording_model("人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3)
         assert await _translator(model).translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) is not None

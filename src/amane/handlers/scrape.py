@@ -185,19 +185,21 @@ UNAVAILABLE_STREAK_FIRST = 3
 
 def summarize_translation_failures(failed: Sequence[str], events: Iterable[FailureEvent]) -> list[TranslationFailure]:
     """把收集到的失败事件按 (字段, 原因, 状态码) 合并计数, 只留 ``failed`` 里的字段; 没有事件的字段记为原因未知."""
-    counts: dict[tuple[str, TranslationFailureKind, int | None], int] = {}
+    counts: dict[tuple[str, TranslationFailureKind, int | None, str | None], int] = {}
     for event in events:
-        key = (str(event.field), event.kind, event.status_code)
+        key = (str(event.field), event.kind, event.status_code, event.retry)
         if key[0] in failed:
             counts[key] = counts.get(key, 0) + 1
     seen = {key[0] for key in counts}
     for name in failed:
         if name not in seen:
-            counts[(name, TranslationFailureKind.OTHER, None)] = 1
+            counts[(name, TranslationFailureKind.OTHER, None, None)] = 1
     order = {name: i for i, name in enumerate(failed)}
     return [
-        TranslationFailure(field=name, kind=kind, status_code=status, count=n)
-        for (name, kind, status), n in sorted(counts.items(), key=lambda kv: (order[kv[0][0]], kv[0][1]))
+        TranslationFailure(field=name, kind=kind, status_code=status, retry=retry, count=n)
+        for (name, kind, status, retry), n in sorted(
+            counts.items(), key=lambda kv: (order[kv[0][0]], kv[0][1], kv[0][3] or "")
+        )
     ]
 
 
