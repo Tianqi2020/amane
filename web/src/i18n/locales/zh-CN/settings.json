@@ -323,6 +323,10 @@
           }
         }
       },
+      "title_noise_patterns": {
+        "label": "标题清洗词表",
+        "description": "正则, 每行一条. 来源站拼进标题的促销、配信、特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在刮削时整段去掉, 只去命中的部分; 清完为空的标题不动"
+      },
       "field_blacklist": {
         "label": "字段排除",
         "description": "指定字段不采用的站点",
