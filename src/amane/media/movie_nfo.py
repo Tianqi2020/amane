@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 import structlog
 from pydantic import BaseModel, Field
@@ -26,7 +26,7 @@ from ..library import fsops
 from ..library.journal import get_journal
 from ..library.rules import is_skipped_media
 from ..library.trash import TrashBatch, move_to_trash
-from ..parsing.nfo_files import NFO_SUFFIX
+from ..parsing.nfo_files import MIRROR_MARK_RE, NFO_SUFFIX, mirror_source_name
 from ..utils.path import path_key
 from ..utils.threads import in_thread
 
@@ -34,8 +34,7 @@ logger = structlog.get_logger()
 
 MOVIE_NFO_NAME = "movie.nfo"
 _UTF8_BOM = b"\xef\xbb\xbf"
-_MARK_RE = re.compile(r'<!-- amane-movie-nfo source="([^"]*)" -->')
-_MARK_LINE_RE = re.compile(_MARK_RE.pattern + r"[ \t]*(?:\r?\n)?")
+_MARK_LINE_RE = re.compile(MIRROR_MARK_RE.pattern + r"[ \t]*(?:\r?\n)?")
 _XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>[ \t]*(?:\r?\n)?")
 FOREIGN_REASON = (
     "已有不是 Amane 写的 movie.nfo, 不覆盖也不收编. Emby 会读这份 movie.nfo, 看不到 Amane 的元数据和「弃置」标签; "
@@ -84,12 +83,6 @@ def is_movie_nfo_name(name: str) -> bool:
 def _mark(source_name: str) -> str:
     # 注释里不能有连续两个减号; 来源名百分号编码并把 "-" 也转掉.
     return f'<!-- amane-movie-nfo source="{quote(source_name, safe="").replace("-", "%2D")}" -->'
-
-
-def mirror_source_name(data: bytes) -> str | None:
-    """``movie.nfo`` 的内容里记的来源 NFO 文件名; 不是 Amane 写的副本时为 None."""
-    match = _MARK_RE.search(data[:2048].decode("utf-8", errors="ignore"))
-    return unquote(match.group(1)) if match else None
 
 
 def render_mirror(source_data: bytes, source_name: str) -> bytes | None:

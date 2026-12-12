@@ -58,10 +58,13 @@ _CHOICE_BACK: dict[NfoReviewChoice, Choice] = {
 
 
 def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
-    """判定行还原成当时的裁决, 供同样的两边值再来时沿用; 规则层定值的行 (每次重算) 与没有可用选择的人工行返回 ``None``.
+    """判定行还原成当时的裁决, 供同样的两边值再来时沿用; 其余返回 ``None`` (当新冲突, 按当前规则重算).
 
-    - 大模型 / 兜底规则的行: 选择照旧, 把握度照旧 (规则行没有把握度, 还原成 ``rule``); 待审行还原成「无法判断」, 仍待人工.
-    - 人工行: 用户选的是 NFO / 网上 / 并集的, 按原选择 (不再问大模型); 自己填值的 (``CUSTOM``) 不还原.
+    - 大模型 / 兜底规则的行: 选择照旧, 把握度照旧 (规则行没有把握度, 还原成 ``rule``).
+    - 待审行: 理由非空的 (大模型答了「拿不准」) 还原成「无法判断」, 仍待人工; 理由为空的 (没有大模型、请求失败) 不沿用:
+      带文件导入遇到它也是重新裁决 (没有大模型就照旧待审, 不套兜底规则), 两条路径才一致.
+    - 规则层定值的行 (每次重算) 不沿用. 人工行也不沿用: 用户锁着的字段不进比对 (值就是人工选的), 解锁后的字段交还给程序,
+      按当前规则取值; 人工行只作历史留着.
     """
     if (
         review.reason.startswith(RULE_REASON_PREFIX)
@@ -69,14 +72,14 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
         and review.confidence is None
     ):
         return None
+    if review.status is NfoReviewStatus.MANUAL:
+        return None
     if review.status is NfoReviewStatus.PENDING:
+        if not review.reason:
+            return None
         return Ruling(choice=Choice.UNDECIDED, confidence=review.confidence or 0, reason=review.reason)
     if review.choice is None:
         return None
-    if review.status is NfoReviewStatus.MANUAL:
-        if review.choice is NfoReviewChoice.CUSTOM:
-            return None
-        return Ruling(choice=_CHOICE_BACK[review.choice], confidence=1.0, reason=review.reason, rule=True)
     return Ruling(
         choice=_CHOICE_BACK[review.choice],
         confidence=review.confidence if review.confidence is not None else 1.0,
@@ -108,6 +111,15 @@ class ImportOutcome:
     @property
     def pending(self) -> int:
         return sum(1 for r in self.reviews if r.status is NfoReviewStatus.PENDING)
+
+
+@dataclass
+class SnapshotImport:
+    """没读旧 NFO 文件的刮削用库里的快照做的导入: ``outcome`` 为 ``None`` 表示比对没成, 只补上了旧 NFO 独有的字段 (没有判定可写)."""
+
+    outcome: ImportOutcome | None
+    old_rows: dict[MetadataField, NfoFieldReview] = field(default_factory=dict)
+    """比对前库里原有的判定行 (按字段)."""
 
 
 def union_values(online: list[str], nfo: list[str]) -> list[str]:
@@ -283,6 +295,13 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
             return False
 
 
+def fill_from_nfo(meta: AggregatedMetadata, c: FieldComparison) -> None:
+    """网上没有值、只有旧 NFO 有值的字段: 取旧 NFO 的值, 来源记旧 NFO. 不需要裁决, 比对失败时也靠它补上这类字段."""
+    assert c.verdict is Verdict.NFO_ONLY and c.nfo is not None
+    set_field(meta, c.field, c.nfo)
+    meta.field_sources[str(c.field)] = NFO_SOURCE
+
+
 def apply_import(
     meta: AggregatedMetadata,
     comparisons: Sequence[FieldComparison],
@@ -297,9 +316,7 @@ def apply_import(
             case Verdict.EMPTY | Verdict.AGREE | Verdict.ONLINE_ONLY:
                 continue
             case Verdict.NFO_ONLY:
-                assert c.nfo is not None
-                set_field(meta, c.field, c.nfo)
-                meta.field_sources[str(c.field)] = NFO_SOURCE
+                fill_from_nfo(meta, c)
             case Verdict.RULED:
                 assert c.nfo is not None and c.decided is not None
                 set_field(meta, c.field, c.decided)
