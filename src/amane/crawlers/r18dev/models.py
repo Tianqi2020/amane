@@ -8,6 +8,7 @@ import datetime
 from pydantic import BaseModel
 
 from ...enums import Language
+from ..editions import EditionRef
 
 
 class R18Person(BaseModel):
@@ -83,3 +84,5 @@ class R18VideoDetail(BaseModel):
     directors: list[R18Person] = []
     categories: list[R18Named] = []
     trailer_url: str | None = None
+    # 主行是按文件片长换到的商品 (特典版 / 分割版 / 另一个普通商品) 时给出; 没换为 None.
+    edition: EditionRef | None = None
