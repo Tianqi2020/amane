@@ -21,6 +21,7 @@ from amane.crawlers.editions import (
     pick_by_duration,
     special_marker,
     special_title,
+    tight_runtime,
 )
 from amane.crawlers.models import FileDuration, MediaMetadata
 from amane.crawlers.r18dev.edition_rows import (
@@ -239,7 +240,7 @@ class TestPickByDuration:
             pytest.param(
                 [_p("x00006", 60)], [_p("x00006v", 100, "v"), _p("x00006ex", 100, "ex")], 100, None, id="ambiguous"
             ),
-            # 最接近的赢.
+            # 只有 ex 贴合 (v 差 4 分 > 3 分的窗口, ex 差 0): 选 ex. 是「唯一贴合」, 不是「最接近」.
             pytest.param(
                 [_p("x00007", 60)],
                 [_p("x00007v", 100, "v"), _p("x00007ex", 104, "ex")],
@@ -262,6 +263,22 @@ class TestPickByDuration:
                 ("cawb00078", EditionKind.SPECIAL),
                 id="other-number",
             ),
+            # 普通 120 / 特典 125 的文件 123.7: 特典版单独贴合, 但两版只差 5 分 (<= 2 x 窗口 3.75), 分不开 -> 回落: 普通版在容差内, 选普通版 (不换).
+            pytest.param(
+                [_p("x00020", 120)],
+                [_p("x00020v", 125, "v")],
+                123.7,
+                ("x00020", EditionKind.STANDARD),
+                id="indistinguishable-falls-back-to-standard",
+            ),
+            # 两版刚好能分开 (差 > 2 x 窗口): 特典版贴合就选特典版. 130 与 120 差 10 分 > 2 x max(3, 3.9) = 7.8.
+            pytest.param(
+                [_p("x00021", 120)],
+                [_p("x00021v", 130, "v")],
+                129,
+                ("x00021v", EditionKind.SPECIAL),
+                id="distinguishable-picks-the-special",
+            ),
             # 普通版没有片长 / 没有任何吻合.
             pytest.param([_p("x00008", None)], [], 100, None, id="no-runtime"),
             pytest.param([], [], 100, None, id="empty"),
@@ -276,6 +293,24 @@ class TestPickByDuration:
     ) -> None:
         pick = pick_by_duration(standards, editions, _file(minutes))
         assert (None if pick is None else (pick.product.product_id, pick.kind)) == expected
+
+    @pytest.mark.parametrize(
+        ("runtime", "file_seconds", "expected"),
+        [
+            (100, 100 * 60 + 180, True),  # 差 3:00 恰好在 max(3 分, 3%) = 3 分 内
+            (100, 100 * 60 + 181, False),  # 差 3:01 超出
+            (100, 100 * 60 - 180, True),
+            (100, 100 * 60 - 181, False),
+            (200, 200 * 60 + 360, True),  # 3% x 200 = 6 分: 差 6:00 在窗口内
+            (200, 200 * 60 + 361, False),
+            (None, 6000, False),  # 没有标称片长 / 非正数: 不贴合
+            (0, 0, False),
+            (-5, 60, False),
+        ],
+    )
+    def test_tight_runtime_boundaries(self, runtime: float | None, file_seconds: float, expected: bool) -> None:
+        fd = FileDuration(file_seconds, tolerance_percent=10.0, tolerance_minutes=5.0)
+        assert tight_runtime(runtime, fd) is expected
 
     def test_edition_ref_prefers_given_dvd_id(self) -> None:
         pick = pick_by_duration(_SDDE_STANDARDS, _SDDE_SPECIALS, _file(164))

@@ -43,9 +43,6 @@ class FileVersion:
     source: VersionSource
     special_edition: bool = False
     """NFO 带「特典版」标签: 内容与同号普通版不同 (多出的特典影像). 只看 NFO, 不影响 ``version`` (流出 / 破解 / 无码的优先级与水印照旧)."""
-    amane_nfo: bool = False
-    """视频旁的 NFO 是 Amane 重写过的 (旁边留有被它备份的旧 NFO ``.nfo.bak``): 没有「特典版」标签就说明刮削当时选的是普通版.
-    别的工具写的 NFO 没有标签不说明什么 (旧 NFO 可能本来就是特典版的内容)."""
 
 
 def _same_physical_file(left: Path, right: Path) -> bool:
@@ -103,17 +100,14 @@ def _nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path]:
     return paths
 
 
-def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[DuplicateVersion | None, bool, bool]:
-    """视频旁 NFO 与 ``.nfo.bak`` 里标出的 (版本, 是否特典版, NFO 是否 Amane 重写过): 版本取 流出 > 破解 > 无码, 没有命中为 None;
-    有备份文件说明现在的 NFO 是 Amane 替换旧 NFO 写的. 任何读取 / 解析失败都不抛."""
+def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[DuplicateVersion | None, bool]:
+    """视频旁 NFO 与 ``.nfo.bak`` 里标出的 (版本, 是否特典版): 版本取 流出 > 破解 > 无码, 没有命中为 None; 任何读取 / 解析失败都不抛."""
     try:
-        candidates = _nfo_candidates(video, trailer_pattern)
-        marks = [_nfo_marks_of(path) for path in candidates]
+        marks = [_nfo_marks_of(path) for path in _nfo_candidates(video, trailer_pattern)]
     except OSError:
-        return None, False, False
+        return None, False
     found = [v for v, _ in marks if v is not None]
-    rewritten = any(is_nfo_backup(path) for path in candidates)
-    return max(found, key=_PRIORITY.__getitem__, default=None), any(special for _, special in marks), rewritten
+    return max(found, key=_PRIORITY.__getitem__, default=None), any(special for _, special in marks)
 
 
 def nfo_version(video: Path, trailer_pattern: str | None = None) -> DuplicateVersion | None:
@@ -224,22 +218,34 @@ def file_version(media: MediaFile, content_type: ContentType | None, trailer_pat
 
     读 NFO 是磁盘 I/O, 调用方应在线程里跑.
     """
-    version, special, rewritten = nfo_marks(Path(media.path), trailer_pattern)
+    version, special = nfo_marks(Path(media.path), trailer_pattern)
     if version is not None:
-        return FileVersion(version, VersionSource.NFO, special, rewritten)
+        return FileVersion(version, VersionSource.NFO, special)
     if media.mosaic is not None:
-        return FileVersion(DuplicateVersion(media.mosaic.value), VersionSource.FILENAME, special, rewritten)
+        return FileVersion(DuplicateVersion(media.mosaic.value), VersionSource.FILENAME, special)
     if content_type is ContentType.UNCENSORED:
-        return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE, special, rewritten)
-    return FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE, special, rewritten)
+        return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE, special)
+    return FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE, special)
 
 
-def _different_editions(left: FileVersion, right: FileVersion) -> bool:
-    """两边都能确定内容版次不同: 一边带特典版标签, 另一边是 Amane 重写的 NFO 且没有这个标签."""
-    if left.special_edition == right.special_edition:
+_EDITION_GAP_MINUTES = 3.0
+_EDITION_GAP_RATIO = 0.03
+
+
+def _different_editions(
+    left: MediaFile, right: MediaFile, left_version: FileVersion, right_version: FileVersion
+) -> bool:
+    """两份文件是不同的内容版次: 一边 NFO 带「特典版」标签, 且两份文件的实测时长之差超过 ``max(3 分, 3%)`` (较短的一份算 3%).
+
+    NFO 没有标签不说明什么 (别的工具写的 NFO 可能本来就是特典版的内容), 所以用文件自己的事实: 特典版比同号普通版多出特典影像.
+    任一份时长缺失或差在窗口内时判断不了, 返回 ``False``, 交回原规则 (两份都是特典版、时长相同的仍算重复).
+    """
+    if left_version.special_edition == right_version.special_edition:
         return False
-    plain = right if left.special_edition else left
-    return plain.amane_nfo
+    if not left.duration or not right.duration:
+        return False
+    shorter = min(left.duration, right.duration)
+    return abs(left.duration - right.duration) > max(_EDITION_GAP_MINUTES * 60.0, shorter * _EDITION_GAP_RATIO)
 
 
 def are_duplicates(
@@ -252,8 +258,8 @@ def are_duplicates(
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
     - 绑定同一个条目.
-    - 一边的 NFO 带「特典版」标签, 另一边的 NFO 是 Amane 重写的 (有备份) 且没有这个标签: 两边都确定是不同的内容版次, 不算重复.
-      只有一边能确定 (另一边是别的工具写的旧 NFO 或没有 NFO) 时判断不了, 照下面的规则走.
+    - 一边的 NFO 带「特典版」标签、另一边没有, 且两份文件的实测时长之差超过 ``max(3 分, 3%)``: 是不同的内容版次, 不算重复.
+      时长缺失或差在窗口内时判断不了, 照下面的规则走.
     - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本); 版本不同时, 内容明显不同
       (``compare_content(...).looks_different``) 也算, 交给人工二次确认.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
@@ -274,7 +280,7 @@ def are_duplicates(
     if left_version is None:
         left_version = file_version(left, content_type, patterns.get(left.library_id))
     right_version = file_version(right, content_type, patterns.get(right.library_id))
-    if _different_editions(left_version, right_version):
+    if _different_editions(left, right, left_version, right_version):
         return False
     if left_version.version is right_version.version:
         return True

@@ -41,6 +41,8 @@ __all__ = [
     "special_title",
     "strip_markers",
     "tight",
+    "tight_runtime",
+    "url_cid",
 ]
 
 
@@ -190,6 +192,15 @@ def parse_cid(content_id: str) -> CidParts | None:
     return CidParts(match["store"] or "", match["body"], match["digits"].lstrip("0") or "0", match["suffix"])
 
 
+_URL_CID = re.compile(r"(?:cid|id|content)=([^/&?]+)")
+
+
+def url_cid(url: str) -> str | None:
+    """详情页地址 (或旧 NFO 里的来源地址) 里的商品编号 (小写); 取 cid / id / content 查询参数."""
+    match = _URL_CID.search(url)
+    return match.group(1).lower() if match else None
+
+
 def is_edition_of(content_id: str, bases: Sequence[str]) -> bool:
     """``content_id`` 与 ``bases`` 里某个 cid 同店铺前缀、同字母前缀、同数字 (只差补零与后缀); 索引键去 0 会撞号, 这里按原样核对."""
     parts = parse_cid(content_id)
@@ -243,11 +254,32 @@ def _reference(product: EditionProduct, standards: Sequence[EditionProduct]) -> 
     return min(usable, key=lambda s: (s.service != product.service, abs((s.runtime or 0) - runtime), s.product_id))
 
 
-def tight(product: EditionProduct, file_duration: FileDuration) -> bool:
-    """文件实测片长与商品标称片长贴合: 差不超过 ``max(3 分, 3%)``. 比用户设的容差 (默认 10% 与 5 分取大) 紧, 专用于在普通版与特典版之间分辨."""
-    if product.runtime is None or product.runtime <= 0:
+def tight_runtime(runtime: int | float | None, file_duration: FileDuration) -> bool:
+    """文件实测片长与标称片长 (分钟) 贴合: 差不超过 ``max(3 分, 3%)``. 比用户设的容差 (默认 10% 与 5 分取大) 紧, 专用于在普通版与特典版之间分辨;
+    也是「要不要去找别的版次」的门槛: 文件与选定商品不贴合就找, 即使它仍在用户容差内 (SDDE-733 的 163.6 分文件对配信普通版 149 分)."""
+    if runtime is None or runtime <= 0:
         return False
-    return _gap(product, file_duration) <= max(_TOLERANCE_MINUTES, product.runtime * _TOLERANCE_RATIO) * 60.0
+    return abs(runtime * 60.0 - file_duration.seconds) <= tight_window(runtime) * 60.0
+
+
+def tight_window(runtime: int | float) -> float:
+    """贴合窗口 (分钟): ``max(3, 3% * runtime)``."""
+    return max(_TOLERANCE_MINUTES, runtime * _TOLERANCE_RATIO)
+
+
+def tight(product: EditionProduct, file_duration: FileDuration) -> bool:
+    return tight_runtime(product.runtime, file_duration)
+
+
+def _distinguishable(product: EditionProduct, standards: Sequence[EditionProduct]) -> bool:
+    """商品片长与所有普通版片长之差都大于 2 倍贴合窗口: 两个版本从片长上能分开. 否则贴合只是巧合 (普通 120 / 特典 125 的文件 123.7 分)."""
+    for standard in standards:
+        if standard.runtime is None or standard.runtime <= 0 or product.runtime is None:
+            continue
+        window = tight_window(max(standard.runtime, product.runtime))
+        if abs(product.runtime - standard.runtime) <= 2 * window:
+            return False
+    return True
 
 
 def classify(product: EditionProduct, standards: Sequence[EditionProduct]) -> EditionKind:
@@ -313,6 +345,7 @@ def pick_by_duration(
 
     1. 有普通版贴合: 选它 (配信优先, 其次最接近).
     2. 否则内容不同的版次 (特典版 / 分割版) 里贴合的: 恰好一个版次 (同一版次的配信与实体算一个) 才选它; 多个不同版次同时贴合不换.
+       贴合还要求该版次与所有普通版的片长之差大于 2 倍贴合窗口 (两版能分开); 分不开的不算贴合, 走第 3 条.
     3. 都不贴合时回落到用户的容差: 普通版吻合选普通版; 否则内容不同的版次里吻合的, 同样要求恰好一个版次; 否则不换.
     """
     different = [
@@ -323,7 +356,7 @@ def pick_by_duration(
     close = [s for s in standards if tight(s, file_duration)]
     if close:
         return _best_standard(close, file_duration)
-    close_different = [(p, k) for p, k in different if tight(p, file_duration)]
+    close_different = [(p, k) for p, k in different if tight(p, file_duration) and _distinguishable(p, standards)]
     if close_different:
         return _single_edition(close_different, file_duration)
     within = [s for s in standards if file_duration.matches(s.runtime) is True]
