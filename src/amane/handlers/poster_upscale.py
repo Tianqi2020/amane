@@ -348,7 +348,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             if result.legacy_total == 0:
                 return TaskResult(success=False, result=result, error=SR_DISABLED_MESSAGE)
             finished = self._finish(result)
-            return TaskResult(success=finished.success, result=result, error=SR_DISABLED_MESSAGE)
+            if finished.success:
+                self._note(result, f"已取回 {result.repaired} 张原图; 超分未开启, 本次不超分")
+                return finished
+            return TaskResult(success=False, result=result, error=SR_DISABLED_MESSAGE)
         if reason is not None:
             result.stop_reason = reason
             return self._finish(result)
