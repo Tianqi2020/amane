@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Paper, Stack, Table, Text, Title } from "@mantine/core";
+import { Anchor, Badge, Button, Group, Paper, Stack, Table, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -20,6 +20,8 @@ export function PlaceholderReviewCard() {
   });
 
   const suspects = data?.suspects ?? [];
+  // 只让被点的那一行转圈 (按哈希认: 同哈希的几行一起裁决, 一起转).
+  const pendingHash = verdict.isPending ? verdict.variables?.body.sha256 : undefined;
 
   return (
     <Paper withBorder p="md" data-testid="placeholder-review">
@@ -56,8 +58,18 @@ export function PlaceholderReviewCard() {
             <Table.Tbody>
               {suspects.map((s) => (
                 <Table.Tr key={s.url}>
-                  <Table.Td style={{ wordBreak: "break-all" }}>{s.url}</Table.Td>
-                  <Table.Td>{s.kind ?? "-"}</Table.Td>
+                  <Table.Td style={{ wordBreak: "break-all" }}>
+                    {/^https?:\/\//i.test(s.url) ? (
+                      <Anchor href={s.url} target="_blank" rel="noreferrer noopener" size="sm">
+                        {s.url}
+                      </Anchor>
+                    ) : (
+                      s.url
+                    )}
+                  </Table.Td>
+                  <Table.Td>
+                    {s.kind ? t(`placeholders.kinds.${s.kind}`, { defaultValue: s.kind }) : "-"}
+                  </Table.Td>
                   <Table.Td>
                     {formatFileSize(s.size)}
                     {s.old_size != null ? ` / ${formatFileSize(s.old_size)}` : ""}
@@ -71,7 +83,7 @@ export function PlaceholderReviewCard() {
                         size="compact-xs"
                         color="red"
                         variant="light"
-                        loading={verdict.isPending}
+                        loading={pendingHash === s.sha256}
                         onClick={() =>
                           verdict.mutate({ body: { sha256: s.sha256, verdict: "placeholder" } })
                         }
@@ -81,7 +93,7 @@ export function PlaceholderReviewCard() {
                       <Button
                         size="compact-xs"
                         variant="light"
-                        loading={verdict.isPending}
+                        loading={pendingHash === s.sha256}
                         onClick={() =>
                           verdict.mutate({ body: { sha256: s.sha256, verdict: "normal" } })
                         }

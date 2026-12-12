@@ -33,6 +33,7 @@ from ..net.http import RemoteInfo, _replace_with_retry
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
+    REASON_UNCALIBRATED,
     PlaceholderLedger,
     ResourceKind,
     SizePolicy,
@@ -40,6 +41,7 @@ from .placeholders import (
     is_placeholder_sha256,
     is_source_gone,
     placeholder_sizes,
+    size_calibrated,
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
 
@@ -436,6 +438,16 @@ class ResourceStore:
             )
             if reason is None:
                 return cached
+        # 本地文件丢了 / 损坏而要重下: 上次重下拿到占位图或 404 的, 按核对间隔节流, 不是每次取图都去撞一遍上游.
+        local_problem = (
+            record is not None
+            and not placeholder_row
+            and not self._is_video(record, kind)  # 预告片的记录不因远端应答而改 (见 ``known_offloaded``)
+            and (cached is None or reason == REASON_LOCAL_SIZE_MISMATCH)
+        )
+        if local_problem and record is not None and self._rejected_recently(record, recheck_hours):
+            logger.info("resource re-download throttled after upstream rejection", url=url)
+            return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
 
@@ -445,6 +457,7 @@ class ResourceStore:
                 url,
                 placeholder_row=placeholder_row,
                 remote_changed=reason == REASON_REMOTE_CHANGED,
+                local_problem=local_problem,
                 check=check,
                 info=info,
                 pending=detail,
@@ -503,6 +516,7 @@ class ResourceStore:
                 logger.warning("resource content is a known placeholder image", url=url, sha256=new_hash)
                 return await rejected(CHECK_SOURCE_GONE, {"placeholder_sha256": new_hash})
             # 大小兜底: 只对图片; 视频 (预告片) 不按大小判.
+            uncalibrated: dict[str, object] | None = None
             if is_image_mime(mime) and kind != VIDEO_KIND:
                 old_size = (
                     record.size
@@ -510,6 +524,18 @@ class ResourceStore:
                     else None
                 )
                 suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
+                if suspect == "min_bytes" and not size_calibrated(url):
+                    # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
+                    suspect = (
+                        size_policy.suspect_reason(kind, new_size, old_size, check_floor=False) if size_policy else None
+                    )
+                    if suspect is None and new_hash not in self._ledger.confirmed_normal():
+                        uncalibrated = {"kind": kind, "size": new_size}
+                if size_policy is None and self._ledger.is_suspect(url, new_hash):
+                    # 没带大小判据的入口 (图片代理、``resolve_source`` 等) 遇到清单里同网址同哈希、还没判为正常的疑似项, 同样不采用.
+                    # (带了判据的以判据为准: 用户把下限调低后, 同一张图就该能被采用.)
+                    logger.warning("resource is a listed suspect placeholder, not adopted", url=url, sha256=new_hash)
+                    return await rejected(CHECK_CHANGED_UNFETCHED, {"suspect": "listed", "size": new_size})
                 if suspect is not None and new_hash not in self._ledger.confirmed_normal():
                     logger.warning(
                         "resource looks like a placeholder (small), not adopted",
@@ -519,7 +545,7 @@ class ResourceStore:
                         old_size=old_size,
                         why=suspect,
                     )
-                    self._ledger.add_suspect(url, kind, new_size, new_hash, suspect, old_size)
+                    self._note_suspect(url, kind, new_size, new_hash, suspect, old_size)
                     return await rejected(CHECK_CHANGED_UNFETCHED, {"suspect": suspect, "size": new_size})
             unchanged = False
             async with self._write_session() as session:
@@ -559,11 +585,43 @@ class ResourceStore:
                 await session.flush()
                 await _replace_with_retry(tmp, dest)
                 await session.commit()
+            if uncalibrated is not None:
+                logger.warning("small image from uncalibrated host adopted, listed for review", url=url, **uncalibrated)
+                self._note_suspect(url, kind, new_size, new_hash, REASON_UNCALIBRATED, None)
+            else:
+                self._forget_suspect(url)  # 同一网址后来被正常采用: 清单里的旧疑似项作废
             if reason == REASON_REMOTE_CHANGED and not unchanged:
                 await self._mark_dependents_stale(url)
             return dest
         finally:
             tmp.unlink(missing_ok=True)
+
+    def _note_suspect(
+        self, url: str, kind: str | None, size: int, sha256: str, reason: str, old_size: int | None = None
+    ) -> None:
+        """记进待审清单. 清单写不进去 (文件被占用 / 坏了又没能保留) 只告警: 不能影响「这次采不采用」的结论."""
+        try:
+            self._ledger.add_suspect(url, kind, size, sha256, reason, old_size)
+        except OSError as e:
+            logger.warning("cannot record suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
+
+    def _forget_suspect(self, url: str) -> None:
+        try:
+            self._ledger.discard_suspect(url)
+        except OSError as e:
+            logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
+
+    @staticmethod
+    def _rejected_recently(record: Resource, recheck_hours: float | None) -> bool:
+        """上次重下被拒 (上游已下架 / 占位图 / 疑似占位) 的时间还在核对间隔内. ``recheck_hours`` 缺省按 ``PLACEHOLDER_RETRY_HOURS``, 0 不节流."""
+        remote = (record.meta or {}).get(META_REMOTE)
+        if not isinstance(remote, dict) or remote.get("check") not in {CHECK_SOURCE_GONE, CHECK_CHANGED_UNFETCHED}:
+            return False
+        if not remote.get("checked_at"):
+            return False
+        return not ResourceStore._recheck_due(
+            remote, PLACEHOLDER_RETRY_HOURS if recheck_hours is None else recheck_hours
+        )
 
     async def _mark_dependents_stale(self, src_url: str) -> None:
         """封面等原图被重下 (内容变了): 以它为源裁出的海报还是旧图裁的, 标「待重裁」(``acquire_derived`` 见标记即重做)."""
@@ -586,6 +644,7 @@ class ResourceStore:
         *,
         placeholder_row: bool,
         remote_changed: bool,
+        local_problem: bool = False,
         check: str,
         info: dict[str, object],
         pending: dict[str, object] | None,
@@ -602,7 +661,8 @@ class ResourceStore:
             await self._patch_meta_locked(
                 url, {META_PLACEHOLDER: {**(ph if isinstance(ph, dict) else {}), "checked_at": now}}, ()
             )
-        elif remote_changed:
+        elif remote_changed or (local_problem and (check == CHECK_SOURCE_GONE or "suspect" in info)):
+            # 本地文件丢了 / 损坏后重下, 拿到占位图 / 404 / 疑似占位图: 同样记时间, 下次按核对间隔再试 (见 ``_rejected_recently``).
             remote = meta.get(META_REMOTE)
             merged = {**(remote if isinstance(remote, dict) else {}), "checked_at": now, "check": check, "detail": info}
             if pending:
@@ -703,7 +763,9 @@ class ResourceStore:
                 return None, None
         changed = self._remote_diff(record, remote, info) if info is not None else None
         if changed:
-            if info is not None and info.length in placeholder_sizes(url):
+            if info is not None and info.length in (
+                placeholder_sizes(url) | self._ledger.confirmed_placeholder_sizes()
+            ):
                 # HEAD 拿不到内容: 长度恰等于该主机某张已知占位图的大小, 宁可不换.
                 await self._note_remote_check(url, CHECK_SOURCE_GONE, detail={"length": info.length})
                 return None, None
@@ -755,9 +817,14 @@ class ResourceStore:
     def _same_last_modified(a: str, b: str) -> bool:
         """按时刻比 (同一时刻的不同写法算相同); 解析失败退回比字符串."""
         try:
-            return parsedate_to_datetime(a) == parsedate_to_datetime(b)
+            return ResourceStore._utc(parsedate_to_datetime(a)) == ResourceStore._utc(parsedate_to_datetime(b))
         except TypeError, ValueError:
             return a == b
+
+    @staticmethod
+    def _utc(moment: datetime) -> datetime:
+        """不带时区的时刻 (``-0000`` 或没写时区) 按 UTC 比, 免得与带时区的比较抛 ``TypeError`` 而退回比字符串."""
+        return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
 
     @staticmethod
     def _remote_diff(record: Resource, remote: dict, info: RemoteInfo) -> dict[str, object]:
@@ -937,11 +1004,14 @@ class ResourceStore:
                 record.size = tmp.stat().st_size
                 record.mime_type = detect_media_type(tmp)
                 record.content_hash = self._hash_file(tmp)
+                legacy = (existing.meta or {}).get(META_SR_LEGACY) if existing is not None else None
                 record.meta = {"op": op, "src": src_url, "args": args}
+                if legacy:  # 另存的旧就地超分结果跟着记录走, 重裁不能把它丢了 (丢了文件就成孤儿被清掉)
+                    record.meta[META_SR_LEGACY] = legacy
                 async with self._write_session() as session:
                     session.add(record)
                     await session.flush()
-                    tmp.replace(dest)
+                    await _replace_with_retry(tmp, dest)
                     await session.commit()
                 return record
             finally:

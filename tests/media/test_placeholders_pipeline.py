@@ -14,6 +14,8 @@ from amane.net.http import WebClient
 from amane.parsing import ContentType
 from tests.media.test_pipeline import FakeClient
 
+pytestmark = pytest.mark.placeholder_size
+
 
 class _Spy:
     def __init__(self, store: ResourceStore) -> None:
@@ -209,3 +211,120 @@ async def test_min_ratio_setting_decides_adoption(resource_store: ResourceStore)
         )
         sizes[ratio] = (await _row(resource_store, "https://s/a.jpg")).size or 0
     assert sizes == {0.8: 10000, 0.5: 6000}
+
+
+# ---- 默认判据 + 真实大小的端到端 (复审第 2 轮 #5): 封面约 150 KB、海报约 12 KB、DMM 小样图 -1.jpg 约 5 KB ----
+
+
+def _sized(size: tuple[int, int], total: int) -> bytes:
+    """合法 PNG 后补零到 ``total`` 字节."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, "blue").save(buf, format="PNG")
+    data = buf.getvalue()
+    assert total >= len(data)
+    return data + b"\0" * (total - len(data))
+
+
+class _BytesClient:
+    def __init__(self, payloads: dict[str, bytes]) -> None:
+        self.payloads = payloads
+
+    async def head_info(self, url: str, **_kwargs: object) -> None:
+        return None
+
+    async def download(self, url: str, dest: Path, **_kwargs: object) -> bool:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(self.payloads[url])
+        return True
+
+
+E2E_COVER = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc00001/abc00001pl.jpg"
+E2E_POSTER = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001ps.jpg"
+E2E_SAMPLE = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001-1.jpg"  # DMM 小样图 (类别 other), 正常就 3~6 KB
+E2E_JP1 = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp-1.jpg"
+
+
+@pytest.mark.asyncio
+async def test_default_policy_real_sizes_normal_cover_and_poster_adopted(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    cfg = HotSettings(
+        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb, DownloadableResource.poster])
+    )
+    client = _BytesClient({E2E_COVER: _sized((800, 538), 150_000), E2E_POSTER: _sized((300, 420), 12_000)})
+    out = await materialize_images(
+        [E2E_POSTER],
+        [E2E_COVER],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+    )
+    assert out.thumb_urls == [E2E_COVER]
+    assert resource_store.ledger.snapshot()["suspects"] == {}
+    for url, size in ((E2E_COVER, 150_000), (E2E_POSTER, 12_000)):
+        row = await resource_store.get_by_url(url)
+        assert row is not None and row.size == size
+
+
+@pytest.mark.asyncio
+async def test_default_policy_real_sizes_irregular_cover_branch_adopts_small_sample(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """封面不规范 (16:9, 不是封套扫描图) 的分支: 借剧照首张 (DMM ``-1.jpg`` 约 5 KB) 当海报. 它按剧照类别 (other, 不按大小判),
+    不会被海报的 6000 字节下限误拒."""
+    cfg = HotSettings(
+        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb, DownloadableResource.poster])
+    )
+    client = _BytesClient(
+        {
+            E2E_COVER: _sized((1280, 720), 150_000),
+            E2E_SAMPLE: _sized((300, 420), 5_000),
+            E2E_POSTER: _sized((300, 420), 12_000),
+        }
+    )
+    out = await materialize_images(
+        [E2E_POSTER],
+        [E2E_COVER],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        extrafanart_urls={"dmm": [E2E_SAMPLE, E2E_JP1]},
+    )
+    assert out.thumb_urls == [E2E_COVER]
+    sample = await resource_store.get_by_url(E2E_SAMPLE)
+    assert sample is not None and sample.size == 5_000
+    assert resource_store.ledger.snapshot()["suspects"] == {}
+
+
+@pytest.mark.asyncio
+async def test_default_policy_real_sizes_tiny_cover_and_poster_on_dmm_rejected(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """真实大小下的反例: 3 KB 的封面、2 KB 的海报在 DMM 上被拒并记进待审清单."""
+    cfg = HotSettings(
+        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb, DownloadableResource.poster])
+    )
+    client = _BytesClient({E2E_COVER: _sized((800, 538), 3_000), E2E_POSTER: _sized((300, 420), 2_000)})
+    await materialize_images(
+        [E2E_POSTER],
+        [E2E_COVER],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+    )
+    assert await resource_store.get_by_url(E2E_COVER) is None
+    assert await resource_store.get_by_url(E2E_POSTER) is None
+    assert set(resource_store.ledger.snapshot()["suspects"]) == {E2E_COVER, E2E_POSTER}
