@@ -28,6 +28,7 @@ from ...plugins.models import SourceTrait
 from ..actor.sites.minnano import MinnanoActorCrawler
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
+from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_text
 from ..work_number import canonical_number
@@ -241,6 +242,11 @@ class MinnanoFilmCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         budget = _Budget(MAX_REQUESTS)
         actress = MinnanoActorCrawler(self.client, self.config)
         for name in self._names(query):

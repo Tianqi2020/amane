@@ -46,6 +46,7 @@ from ..scheduler.feeds import FeedService
 from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
+from ..sources import RAW_PAGES_DB_NAME, RawPageStore
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -131,6 +132,8 @@ class AppSession:
             await self.runtime.translation_cache.close()
         if self.runtime.ruling_store is not None:
             await self.runtime.ruling_store.close()
+        if self.runtime.raw_page_store is not None:
+            await self.runtime.raw_page_store.close()
         if self.runtime.semantic is not None:
             self.runtime.semantic.close()
         embeddings = self.runtime.embeddings
@@ -209,6 +212,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     translation_coalescer = TranslationCoalescer()
     # 大模型裁决答复的留存: 独立 SQLite, 不经 Alembic, 数据管理页归「其他数据」不可清. 惰性建连.
     ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
+    # 详情页原文库 (第一层): 独立 SQLite, 不经 Alembic, 数据管理页归「受保护」, 导出与备份不带. 惰性建连.
+    raw_page_store = RawPageStore(cold.data_dir / RAW_PAGES_DB_NAME)
 
     # 会话级 ResultCache; rebuild 只换工厂, 不清除缓存
     agent_service = AgentService(
@@ -382,6 +387,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
         ruling_store=ruling_store,
+        raw_page_store=raw_page_store,
         hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
