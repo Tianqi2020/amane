@@ -59,6 +59,7 @@ class ActorOverviewTranslationResponse(BaseModel):
         " (如 names_altered), 仍显示旧译文",
     )
     error_status_code: int | None = None
+    error_retry: str | None = Field(default=None, description="失败前重问所用的策略 (换提示词、调温度); 没重问过为空")
     attempts: int = 0
 
 
