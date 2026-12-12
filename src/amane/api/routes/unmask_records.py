@@ -1,0 +1,208 @@
+"""打码 (和谐) 还原的依据与人工审定: 列出当前还原记录, 逐处填字 / 保留打码 / 某类不补, 判定写进第二层后重刮生效."""
+
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+
+from ...aggregate.reconcile import base_site
+from ...aggregate.unmask import SourceGrade, UnmaskSpan, is_plain_fill, original_sha256
+from ...aggregate.unmask_tags import TagRestoreItem
+from ...db.models import UnmaskDecision, UnmaskRecord
+from ...db.repos import UnmaskDecisionInput, UnmaskRecordRow
+from ...db.repos.unmask import source_payload_sha256
+from ...enums import MetadataField, UnmaskDecisionAction
+from ...handlers.models import CacheKind, ScrapePayload
+from ...parsing import ContentType
+from ..deps import ConfigDep, RepoDep
+from ..models.unmask_records import (
+    UnmaskDecisionView,
+    UnmaskRecordItem,
+    UnmaskRecordListResponse,
+    UnmaskResolveRequest,
+    UnmaskResolveResponse,
+    UnmaskTagSourceCount,
+    UnmaskTagSourcesResponse,
+)
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/unmask-records", tags=["unmask-records"])
+
+_NFO_SOURCE = "local_nfo"
+
+
+def _item(record: UnmaskRecord, number: str, title: str | None, decisions: list[UnmaskDecision]) -> UnmaskRecordItem:
+    assert record.id is not None
+    is_tags = record.field is MetadataField.TAGS
+    sha = "" if is_tags else original_sha256(record.original)
+    return UnmaskRecordItem(
+        id=record.id,
+        metadata_id=record.metadata_id,
+        number=number,
+        title=title,
+        field=record.field,
+        original=record.original,
+        restored=record.restored,
+        pending=record.pending,
+        spans=[] if is_tags else [UnmaskSpan.model_validate(span) for span in record.spans],
+        tag_items=[TagRestoreItem.model_validate(span) for span in record.spans] if is_tags else [],
+        decisions=[
+            UnmaskDecisionView(
+                start=d.start,
+                masked=d.masked,
+                action=d.action,
+                fill=d.fill,
+                decided_by=d.decided_by,
+                note=d.note,
+                created_at=d.created_at,
+            )
+            for d in decisions
+            if d.field is record.field and d.original_sha256 == sha
+        ],
+        created_at=record.created_at,
+    )
+
+
+async def _items(repo: RepoDep, rows: list[UnmaskRecordRow]) -> list[UnmaskRecordItem]:
+    by_meta: dict[int, list[UnmaskDecision]] = {}
+    for metadata_id in dict.fromkeys(row.record.metadata_id for row in rows):
+        by_meta[metadata_id] = await repo.list_unmask_decisions(metadata_id)
+    return [_item(row.record, row.number, row.title, by_meta[row.record.metadata_id]) for row in rows]
+
+
+@router.get("")
+async def list_unmask_records(
+    repo: RepoDep,
+    pending_only: bool = False,
+    field: MetadataField | None = None,
+    metadata_id: int | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> UnmaskRecordListResponse:
+    rows, total = await repo.page_unmask_records(
+        pending_only=pending_only, field=field, metadata_id=metadata_id, offset=offset, limit=limit
+    )
+    return UnmaskRecordListResponse(items=await _items(repo, rows), total=total)
+
+
+@router.get("/tag-sources")
+async def unmask_tag_sources(repo: RepoDep, config: ConfigDep) -> UnmaskTagSourcesResponse:
+    """补回的类别里只有一个收录站给的 (``archive_single``), 按那个来源统计部数与类别数; 用来决定要不要按来源撤回."""
+    titles: dict[str, set[int]] = {}
+    categories: dict[str, int] = {}
+    offset = 0
+    while True:
+        rows, total = await repo.page_unmask_records(field=MetadataField.TAGS, offset=offset, limit=200)
+        for row in rows:
+            for span in row.record.spans:
+                item = TagRestoreItem.model_validate(span)
+                if item.grade is not SourceGrade.ARCHIVE_SINGLE or item.manual:
+                    continue
+                for source in {base_site(key) for key in item.sources}:
+                    titles.setdefault(source, set()).add(row.record.metadata_id)
+                    categories[source] = categories.get(source, 0) + 1
+        offset += len(rows)
+        if not rows or offset >= total:
+            break
+    excluded = {str(site) for site in config.hot.unmask.tag_exclude_sources}
+    return UnmaskTagSourcesResponse(
+        items=[
+            UnmaskTagSourceCount(
+                source=source, titles=len(ids), categories=categories[source], excluded=source in excluded
+            )
+            for source, ids in sorted(titles.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ]
+    )
+
+
+@router.post("/{record_id}/resolve")
+async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo: RepoDep) -> UnmaskResolveResponse:
+    """写人工判定 (第二层, 只追加) 并按需给这部片排一次刮削 (复用站点快照与译文缓存), 库值由刮削按判定重新生成.
+
+    只能对当前有效的记录判定; 每条判定要对上记录里的一处打码 (起点与打码字) 或一个类别代码.
+    填的字要与打码字等长、不含打码字. 标签只能「这类不补」或撤销人工判定.
+    """
+    record = await repo.get_unmask_record(record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="还原记录不存在")
+    if record.superseded_at is not None:
+        raise HTTPException(status_code=409, detail="这条记录已被重刮取代, 请刷新后对当前记录判定")
+    metadata = await repo.get_metadata(record.metadata_id)
+    if metadata is None or metadata.id is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    is_tags = record.field is MetadataField.TAGS
+    if is_tags:
+        codes = {TagRestoreItem.model_validate(span).code for span in record.spans}
+        targets: dict[tuple[int, str], int] = {(-1, code): 0 for code in codes}
+    else:
+        targets = {}
+        for span in record.spans:
+            parsed = UnmaskSpan.model_validate(span)
+            targets[(parsed.start, parsed.masked)] = len(parsed.masked)
+    source = metadata.field_sources.get(str(record.field))
+    snapshot = metadata.raw.get(source) if isinstance(source, str) else None
+    payload_sha = source_payload_sha256(snapshot) if isinstance(snapshot, dict) else None
+    items: list[UnmaskDecisionInput] = []
+    for decision in req.decisions:
+        key = (decision.start, decision.masked)
+        if key not in targets:
+            raise HTTPException(status_code=422, detail=f"记录里没有这一处: {decision.start} {decision.masked}")
+        if is_tags and decision.action not in (None, UnmaskDecisionAction.SKIP_CATEGORY):
+            raise HTTPException(status_code=422, detail="标签只能选「这类不补」或撤销人工判定")
+        if not is_tags and decision.action is UnmaskDecisionAction.SKIP_CATEGORY:
+            raise HTTPException(status_code=422, detail="「这类不补」只用于标签")
+        if decision.action is UnmaskDecisionAction.FILL:
+            assert decision.fill is not None
+            if len(decision.fill) != targets[key] or not is_plain_fill(decision.fill):
+                raise HTTPException(status_code=422, detail="填的字要与打码字等长, 且不能含打码字")
+        items.append(
+            UnmaskDecisionInput(
+                field=record.field,
+                original_sha256="" if is_tags else original_sha256(record.original),
+                start=decision.start,
+                masked=decision.masked,
+                action=decision.action,
+                fill=decision.fill,
+                source=source if isinstance(source, str) else None,
+                source_payload_sha256=payload_sha,
+                note=decision.note,
+            )
+        )
+    written, revoked = await repo.record_unmask_decisions(metadata.id, items)
+    changed = len(written) + revoked
+    after = await repo.list_unmask_decisions(metadata.id)
+    task_id: int | None = None
+    if req.rescrape and changed:
+        task_id = await _rescrape(
+            repo, metadata.id, metadata.number, metadata.content_type, metadata.variant, metadata.raw
+        )
+    logger.info(
+        "unmask decisions recorded",
+        record_id=record_id,
+        metadata_id=metadata.id,
+        field=str(record.field),
+        written=changed,
+        rescrape_task_id=task_id,
+    )
+    return UnmaskResolveResponse(
+        written=changed, rescrape_task_id=task_id, item=_item(record, metadata.number, metadata.title, after)
+    )
+
+
+async def _rescrape(
+    repo: RepoDep, metadata_id: int, number: str, content_type: ContentType, variant: str, raw: dict
+) -> int | None:
+    """复用站点快照与译文缓存重刮这部. 来自旧 NFO 导入的片带着文件重走导入 (复用留存的裁决), 免得按番号重刮丢掉 NFO 定下的值."""
+    files = [m for m in await repo.get_media_by_metadata_id(metadata_id) if m.id is not None]
+    legacy = bool(files) and _NFO_SOURCE in raw
+    payload = ScrapePayload(
+        number=number,
+        content_type=content_type,
+        media_file_id=files[0].id if files else None,
+        use_cache={CacheKind.metadata, CacheKind.trans},
+        legacy_nfo=legacy,
+        variant="" if files else variant,
+    )
+    [(task, _)] = await repo.submit_scrape_tasks([payload])
+    return task.id
