@@ -198,6 +198,29 @@ class TestLedgerCorruption:
         ledger.add_suspect("https://s/x.jpg", "cover", 500, "c" * 64, "min_bytes")
         data = json.loads(path.read_text(encoding="utf-8"))
         assert "a" * 64 in data["confirmed_placeholder"]  # 裁决还在
+
+    def test_transient_stat_error_then_unchanged_file_allows_writes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """stat 偶然失败一次后文件没变 (走缓存命中): 拒写状态要解除, 不能一直 503 到重启."""
+        path = tmp_path / PlaceholderLedger.FILENAME
+        path.write_text(json.dumps(GOOD), encoding="utf-8")
+        ledger = _ledger(tmp_path)
+        assert ledger.confirmed_placeholder() == frozenset({"a" * 64})
+        real = Path.stat
+
+        def flaky(self: Path, *a: object, **k: object):
+            if self.name == PlaceholderLedger.FILENAME:
+                raise PermissionError("in use")
+            return real(self, *a, **k)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Path, "stat", flaky)
+        with pytest.raises(LedgerUnwritable):
+            ledger.add_suspect("https://s/x.jpg", "cover", 500, "c" * 64, "min_bytes")
+        monkeypatch.undo()
+        ledger.add_suspect("https://s/x.jpg", "cover", 500, "c" * 64, "min_bytes")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert "https://s/x.jpg" in data["suspects"] and "a" * 64 in data["confirmed_placeholder"]
         assert "https://s/x.jpg" in data["suspects"]
 
     def test_bad_entries_inside_valid_file_do_not_break_writes(self, tmp_path: Path) -> None:
