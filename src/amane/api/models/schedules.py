@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, get_args
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...db import RoutineType, Schedule
 from ...utils.model import create_partial_model
@@ -49,6 +49,8 @@ ScheduleUpdateFields = create_partial_model(
 class ScheduleUpdateRequest(ScheduleUpdateFields):
     """PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;
     修改 task_type 须删除后重建."""
+
+    model_config = ConfigDict(extra="forbid")
 
     submission: RoutineSubmission | None = Field(default=None, description="新的任务参数; type 须与原任务类型一致")
 
