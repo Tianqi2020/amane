@@ -1,7 +1,7 @@
-"""facet_rule_changes (同步每次写自动规则的前后值) 与 facet_name_reverts (撤回过某次同步的「撤销过」标记).
+"""facet_rule_changes (同步每次写自动规则的前后值)、facet_name_reverts (撤回过某次同步的「撤销过」标记) 与 facet_film_rules (逐片改名的结论, 重刮时套用).
 
 撤回一次「同步片商 / 厂牌名」要把那次新增 / 修改 / 删除的自动规则恢复原状, 规则的前值要有地方找; 撤回之后同步要跳过涉及的牌子, 标记放数据库里.
-降级只删这两张表 (规则与库里的名字都不动).
+降级只删这三张表 (规则与库里的名字都不动).
 
 Revision ID: b3e8d2a47c15
 Revises: 5d2b8f4a6c19
@@ -49,8 +49,24 @@ def upgrade() -> None:
     )
     op.create_index("ix_facet_name_reverts_kind", "facet_name_reverts", ["kind"])
     op.create_index("ix_facet_name_reverts_task_id", "facet_name_reverts", ["task_id"])
+    op.create_table(
+        "facet_film_rules",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("kind", _KIND, nullable=False),
+        sa.Column("metadata_id", sa.Integer(), nullable=False),
+        sa.Column("source_name", sa.String(), nullable=False),
+        sa.Column("target_name", sa.String(), nullable=False),
+        sa.Column("task_id", sa.Integer(), nullable=True),
+        sa.Column("previous_target", sa.String(), nullable=True),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
+        sa.UniqueConstraint("kind", "metadata_id", "source_name", name="uq_facet_film_rules_key"),
+    )
+    op.create_index("ix_facet_film_rules_kind", "facet_film_rules", ["kind"])
+    op.create_index("ix_facet_film_rules_metadata_id", "facet_film_rules", ["metadata_id"])
+    op.create_index("ix_facet_film_rules_task_id", "facet_film_rules", ["task_id"])
 
 
 def downgrade() -> None:
+    op.drop_table("facet_film_rules")
     op.drop_table("facet_name_reverts")
     op.drop_table("facet_rule_changes")

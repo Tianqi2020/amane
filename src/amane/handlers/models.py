@@ -1056,6 +1056,18 @@ class FacetNamesRawGuarded(BaseModel):
     """这次已按片改成各自牌子显示名的片数 (被旧规则并错的片改回去)."""
 
 
+class FacetNamesSideEvidence(BaseModel):
+    """旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对."""
+
+    name: str
+    target: str
+    site: str
+    """写出不一致的站 (``Metadata.raw`` 的键)."""
+    films: int
+    samples: list[str] = Field(default_factory=list)
+    """样例番号."""
+
+
 class FacetNamesRevertedSkip(BaseModel):
     """同步被撤回过的牌子: 不动规则、不改名, 清掉「撤销过」标记后才重新处理."""
 
@@ -1092,6 +1104,11 @@ class FacetNamesKindOutcome(BaseModel):
     raw_guarded: list[FacetNamesRawGuarded] = Field(default_factory=list)
     """名字级规则被原始快照否掉、改成逐片处理的名字 (只列前若干个)."""
     raw_guarded_total: int = 0
+    side_evidence: list[FacetNamesSideEvidence] = Field(default_factory=list)
+    """旁证不一致 (只列前若干个): 非取值站的快照把规则的来源名写成了别的牌子, 不挡规则."""
+    side_evidence_total: int = 0
+    film_rules: int = 0
+    """这次新记 (或改写) 的逐片结论数: 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
     reverted_skip: list[FacetNamesRevertedSkip] = Field(default_factory=list)
     """同步被撤回过、这次跳过的牌子 (只列前若干个)."""
     reverted_skip_total: int = 0
@@ -1186,7 +1203,11 @@ class FacetNamesRevertKind(BaseModel):
     rules_untouched: list[str] = Field(default_factory=list)
     """规则现在已不是那次写下的状态 (之后又变过): 不动."""
     rules_recorded: bool = True
-    """为假: 那次同步没有留下规则前后值记录 (旧版本跑的), 只能把任务运行期间新建的自动规则删掉, 修改与删除的无法恢复."""
+    """为假: 那次同步没有留下规则前后值记录 (旧版本跑的): 只改回片的名字, 规则没有恢复 (不删也不改)."""
+    film_rules_removed: int = 0
+    """那次同步记下的逐片结论: 删掉的条数."""
+    film_rules_restored: int = 0
+    """那次同步改写过的逐片结论: 改回原目标的条数."""
     marked_names: int = 0
     """记进「撤销过」标记的名字数 (比对键)."""
 
@@ -1198,7 +1219,7 @@ class FacetNamesRevertOutcome(BaseModel):
     studio: FacetNamesRevertKind = Field(default_factory=FacetNamesRevertKind)
     publisher: FacetNamesRevertKind = Field(default_factory=FacetNamesRevertKind)
     revert_ids: list[int] = Field(default_factory=list)
-    """写下的「撤销过」标记的编号 (清掉用 ``DELETE /facets/names/reverts/{id}``); 预演为空."""
+    """写下的「撤销过」标记的编号 (清掉用 ``DELETE /facets/names-reverts/{id}``); 预演为空."""
     notes: list[str] = Field(default_factory=list)
 
 

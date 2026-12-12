@@ -5964,6 +5964,23 @@ export const FacetNamesKindOutcomeSchema = {
             title: 'Raw Guarded Total',
             default: 0
         },
+        side_evidence: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesSideEvidence'
+            },
+            type: 'array',
+            title: 'Side Evidence'
+        },
+        side_evidence_total: {
+            type: 'integer',
+            title: 'Side Evidence Total',
+            default: 0
+        },
+        film_rules: {
+            type: 'integer',
+            title: 'Film Rules',
+            default: 0
+        },
         reverted_skip: {
             items: {
                 $ref: '#/components/schemas/FacetNamesRevertedSkip'
@@ -6421,6 +6438,16 @@ export const FacetNamesRevertKindSchema = {
             title: 'Rules Recorded',
             default: true
         },
+        film_rules_removed: {
+            type: 'integer',
+            title: 'Film Rules Removed',
+            default: 0
+        },
+        film_rules_restored: {
+            type: 'integer',
+            title: 'Film Rules Restored',
+            default: 0
+        },
         marked_names: {
             type: 'integer',
             title: 'Marked Names',
@@ -6490,6 +6517,43 @@ export const FacetNamesRevertedSkipSchema = {
     ],
     title: 'FacetNamesRevertedSkip',
     description: '同步被撤回过的牌子: 不动规则、不改名, 清掉「撤销过」标记后才重新处理.'
+} as const;
+
+export const FacetNamesSideEvidenceSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        samples: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Samples'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'site',
+        'films'
+    ],
+    title: 'FacetNamesSideEvidence',
+    description: '旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.'
 } as const;
 
 export const FacetNamesSyncResultSchema = {
