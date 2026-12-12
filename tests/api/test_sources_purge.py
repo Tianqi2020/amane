@@ -48,7 +48,13 @@ async def _seed(runtime: AppRuntime, *, with_lineage: bool = True) -> None:
 
 def _confirm(preview: dict[str, Any]) -> dict[str, Any]:
     """确认请求: 带上预览得到的 cutoff / scope / snapshots."""
-    return {"dry_run": False, "cutoff": preview["cutoff"], "scope": preview["scope"], "snapshots": preview["snapshots"]}
+    return {
+        "dry_run": False,
+        "cutoff": preview["cutoff"],
+        "scope": preview["scope"],
+        "snapshots": preview["snapshots"],
+        "resource_fetches": preview["resource_fetches"],
+    }
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -88,7 +94,9 @@ async def test_unreadable_lineage_is_503_and_nothing_is_deleted(client: AsyncCli
     await _seed(runtime, with_lineage=False)  # lineage.db 从没建过
     for payload in (
         {"dry_run": True},
-        _confirm({"cutoff": "2026-06-01T00:00:00+00:00", "scope": "superseded_only", "snapshots": 1}),
+        _confirm(
+            {"cutoff": "2026-06-01T00:00:00+00:00", "scope": "superseded_only", "snapshots": 1, "resource_fetches": 0}
+        ),
     ):
         resp = await client.post("sources/purge", json=payload)
         assert resp.status_code == 503
@@ -153,8 +161,13 @@ async def test_real_purge_needs_the_preview_numbers_and_stale_ones_are_409(clien
     missing = await client.post("sources/purge", json={"dry_run": False})
     assert missing.status_code == 422
     assert (await client.post("sources/purge", json={"dry_run": False, "cutoff": preview["cutoff"]})).status_code == 422
+    only_snapshots = {k: v for k, v in _confirm(preview).items() if k != "resource_fetches"}
+    assert (
+        await client.post("sources/purge", json=only_snapshots)
+    ).status_code == 422  # 缺 resource_fetches, 与缺 snapshots 同样处理
     for stale in (
         {**_confirm(preview), "snapshots": preview["snapshots"] + 1},
+        {**_confirm(preview), "resource_fetches": preview["resource_fetches"] + 1},
         {**_confirm(preview), "scope": "all"},
         {**_confirm(preview), "cutoff": "2999-01-01T00:00:00+00:00"},
     ):

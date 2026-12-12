@@ -886,16 +886,23 @@ async def test_scope_all_is_hidden_and_refused_for_automatic_purges(env: Env) ->
 async def test_confirm_request_uses_the_previewed_cutoff_and_rejects_stale_expectations(env: Env) -> None:
     await seed(env)
     preview = await purge(env, dry_run=True)
-    expect = PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots)
+    expect = PurgeExpectation(
+        cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots, resource_fetches=0
+    )
     before = await env.dump()
 
     cases = {
-        "快照数对不上": PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=2),
-        "范围对不上": PurgeExpectation(cutoff=preview.cutoff, scope=SourcesPurgeScope.ALL, snapshots=1),
-        "分界时刻更晚": PurgeExpectation(
-            cutoff=(NOW + timedelta(days=1)).isoformat(), scope=preview.scope, snapshots=1
+        "下载记录数对不上": PurgeExpectation(
+            cutoff=preview.cutoff, scope=preview.scope, snapshots=1, resource_fetches=3
         ),
-        "分界时刻坏了": PurgeExpectation(cutoff="not a time", scope=preview.scope, snapshots=1),
+        "快照数对不上": PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=2, resource_fetches=0),
+        "范围对不上": PurgeExpectation(
+            cutoff=preview.cutoff, scope=SourcesPurgeScope.ALL, snapshots=1, resource_fetches=0
+        ),
+        "分界时刻更晚": PurgeExpectation(
+            cutoff=(NOW + timedelta(days=1)).isoformat(), scope=preview.scope, snapshots=1, resource_fetches=0
+        ),
+        "分界时刻坏了": PurgeExpectation(cutoff="not a time", scope=preview.scope, snapshots=1, resource_fetches=0),
     }
     for label, wrong in cases.items():
         with pytest.raises(PurgeMismatch):
@@ -920,7 +927,10 @@ async def test_confirm_request_fails_when_data_changed_after_the_preview(env: En
     await conn.commit()
     with pytest.raises(PurgeMismatch, match="预览之后数据变了"):
         await purge(
-            env, expect=PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots)
+            env,
+            expect=PurgeExpectation(
+                cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots, resource_fetches=0
+            ),
         )
     assert await count(env, "purge_log") == 0 and not _packages(env)
 
@@ -1246,3 +1256,28 @@ async def test_package_without_resource_fetches_still_scans(env: Env, tmp_path: 
     _rewrite_package(package, old, {"manifest.json": json.dumps(manifest).encode()})
     summary = purge_module._scan_package(old)
     assert summary.row_ids["resource_fetches"] == [] and len(summary.row_ids["snapshots"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_head_row_does_not_replace_the_get_row_and_purge_keeps_both_current_rows(env: Env) -> None:
+    """GET 行带内容哈希, 一直是那个网址内容的当前记录; HEAD 核对另成一条链. 清理只清被取代且过期的旧行, 两条当前行都不动."""
+    url = "https://s/h.jpg"
+    await env.store.record_resource_fetch(url=url, outcome="ok", sha256="g1")
+    await env.store.record_resource_fetch(url=url, outcome="redownloaded", sha256="g2")  # 取代第一条 GET
+    await env.store.record_resource_fetch(url=url, outcome="unchanged", method="HEAD", size=5)
+    await env.store.record_resource_fetch(url=url, outcome="unchanged", method="HEAD", size=5)  # 取代第一条 HEAD
+    conn = await env.store.connection()
+    cur = {(r["method"], r["outcome"]) for r in await ao.current_rows(conn, "resource_fetches", {"url": url})}
+    assert cur == {("GET", "redownloaded"), ("HEAD", "unchanged")}
+    await conn.execute("UPDATE resource_fetches SET superseded_at = ? WHERE superseded_at IS NOT NULL", [OLD])
+    await conn.commit()
+
+    report = await purge(env, dry_run=True)
+    assert report.resource_fetches == 2  # 旧 GET 一条 + 旧 HEAD 一条
+    report = await purge(env)
+    assert report.resource_fetches == 2
+    left = await ao.history_rows(conn, "resource_fetches")
+    assert sorted((r["method"], r["outcome"], r["superseded_by"] is None) for r in left) == [
+        ("GET", "redownloaded", True),
+        ("HEAD", "unchanged", True),
+    ]

@@ -22201,6 +22201,19 @@ export const SourcesPurgeRequestSchema = {
             ],
             description: '真清必填: 预览返回的 ``scope``'
         },
+        resource_fetches: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Resource Fetches',
+            description: '真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409'
+        },
         snapshots: {
             anyOf: [
                 {
