@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal
 
 import structlog
 from PIL import Image, ImageOps
@@ -68,8 +68,9 @@ def _read_orientation(img: Image.Image) -> int:
     return value if isinstance(value, int) and 1 <= value <= 8 else 1
 
 
-def probe_oriented_size(path: Path) -> tuple[int, int] | None:
-    """EXIF 转正后的像素尺寸. 损坏 / 非图像返回 None."""
+# (fork) 参数加了文件对象, 来源取舍只读文件头时用; 传路径的原行为不变
+def probe_oriented_size(path: Path | IO[bytes]) -> tuple[int, int] | None:
+    """EXIF 转正后的像素尺寸. 损坏 / 非图像返回 None. 只读文件头, 给文件对象时可以是被截断的前一段字节 (见 ``cover_ratio``)."""
     try:
         with Image.open(path) as img:
             orientation = _read_orientation(img)
