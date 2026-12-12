@@ -28,6 +28,7 @@ from ...plugins.models import SourceTrait
 from ..actor.sites.minnano import MinnanoActorCrawler
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
+from ..http import capture_detail, discard_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_text
 from ..work_number import canonical_number
@@ -241,6 +242,7 @@ class MinnanoFilmCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 只截作品详情页 (``_by_actress`` 里取 work_url 那一次); 女优检索页与女优页不存 (D1 = a).
         budget = _Budget(MAX_REQUESTS)
         actress = MinnanoActorCrawler(self.client, self.config)
         for name in self._names(query):
@@ -302,12 +304,15 @@ class MinnanoFilmCrawler(Crawler):
                 continue
             work_url = urljoin(url, listed.href)
             if budget.left:
-                work_text = await self._get(work_url, budget)
+                with capture_detail() as capture:
+                    work_text = await self._get(work_url, budget)
                 parsed = parse_work_page(work_text, work_url) if work_text is not None else None
                 if parsed is not None:
                     if canonical_number(parsed.number) != canonical_number(number):
+                        discard_captured(capture.pages)
                         continue
                     return parsed
+                discard_captured(capture.pages)
             # 作品页取不到 / 额度用完: 用女优页上的列表信息 (已由外链品番核对过).
             return MediaMetadata(
                 number=number.upper(),

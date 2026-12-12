@@ -22,7 +22,7 @@ from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..hint import actors_match, hint_conflict, hint_matches, year_gap
-from ..http import RequestError
+from ..http import RequestError, capture_detail
 from ..models import (
     FetchOptions,
     FileDuration,
@@ -563,7 +563,8 @@ class DmmCrawler(Crawler):
     ) -> MediaMetadata | None:
         """``_scrape`` 加本次抓取内的缓存: 成功的结果 (含没有数据) 按网址记下, 异常不记."""
         if url not in cache:
-            cache[url] = await self._scrape(url, options)
+            with capture_detail():
+                cache[url] = await self._scrape(url, options)
         return cache[url]
 
     async def _pick_by_hint(

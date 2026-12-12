@@ -25,7 +25,8 @@
     "facet_dedup": "重名查重",
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
-    "trash": "回收站"
+    "trash": "回收站",
+    "sources": "来源库"
   },
   "sections": {
     "trash": "删除文件与目录不再永久: 先同卷改名挪进媒体库根目录下的 .amane_trash (媒体库页面的「旧图片回收站」里按「删除」批次列出, 可还原), 到这里设的期限或容量才永久清理, 每次清理都写记录. 旧图片回收站里的其它批次不自动清理",
@@ -34,7 +35,8 @@
     "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
-    "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出"
+    "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
+    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 清理只在「数据管理」页手动触发 (打开自动清理后每天最多一次); 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -87,7 +89,7 @@
       },
       "trailer_offload_video_threshold": {
         "label": "预告片落盘即清的影片数",
-        "description": "库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数, 下次清理时直接删 (记录与下载网址保留)"
+        "description": "库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数, 下次清理时直接删 (记录与下载网址保留)"
       },
       "resource_recheck_hours": {
         "label": "图片重刮核对间隔 (小时)",
@@ -1281,6 +1283,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
@@ -1312,6 +1315,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
@@ -1347,6 +1351,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
@@ -1380,6 +1385,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
@@ -1411,6 +1417,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
@@ -2146,6 +2153,24 @@
             "heyzo": "heyzo"
           }
         }
+      }
+    },
+    "sources": {
+      "retention_months": {
+        "label": "保留月数",
+        "description": "被新版本取代的旧快照保留的月数, 取代时间早于它才会被清理"
+      },
+      "purge_scope": {
+        "label": "清理范围",
+        "description": "「只清已被取代的旧快照」(默认): 当前快照不清. 「含当前快照」: 超过保留期没再观测到的当前快照也可清 —— 待用户确认, 确认前手动清理与自动清理都会拒绝",
+        "options": {
+          "superseded_only": "只清已被取代的旧快照",
+          "all": "含当前快照"
+        }
+      },
+      "auto_purge": {
+        "label": "自动清理",
+        "description": "默认关闭. 开启后每天最多自动执行一次与「数据管理」页相同的清理 (先打回收包)"
       }
     }
   },

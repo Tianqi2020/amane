@@ -12,7 +12,7 @@ from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
-from ..enums import DownloadableResource
+from ..enums import DownloadableResource, MetadataField
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
@@ -121,12 +121,16 @@ class ScrapePayload(BaseModel):
     """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
     兜底来源也不请求. 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
-    """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关."""
+    """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关.
+    开启后既不链自动整理, 也不补排: 片长待审被这次刮削撤掉、或多段副本凑齐时都不为其余文件 / 分段排整理, 这些文件停在「已刮削未整理」, 等用户手动整理."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
-    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
-    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
     """「重新开始」重提的刮削带上: 旧 NFO 导入成功之后、写库之前, 清掉该片上一轮的字段审核 (待审 / 大模型判定的) 并给来自导入的锁解锁, 让新一轮判定写得进去.
     旧 NFO 找不到或解析失败 (退回普通刮削) 时什么也不动. 默认关, 旧载荷照常加载."""
+    reimport_fields: list[MetadataField] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """只在 ``reimport_reset`` 为真时生效: 清行与解锁只限这些字段, 范围外的字段上锁、审核行都原样保留 (也不走规则定值的解锁).
+    空 = 全部字段 (``reimport_reset`` 原有行为); 空时不序列化, 旧载荷照常加载."""
+    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
+    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -644,6 +648,52 @@ class DiscardMovieNfoResult(BaseModel):
     """已有不是 Amane 写的 movie.nfo 而没补写的文件夹数: Emby 会读它, 看不到 Amane 的元数据与「弃置」标签."""
     items: list[DiscardMovieNfoItem] = Field(default_factory=list)
     truncated: bool = False
+
+
+# --- SOURCES BACKFILL ---
+
+
+class SourcesBackfillPayload(BaseModel):
+    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行."""
+
+
+class SourcesBackfillResult(BaseModel):
+    type: Literal[TaskType.SOURCES_BACKFILL] = TaskType.SOURCES_BACKFILL
+    metadata_scanned: int = 0
+    """读过的影片数."""
+    snapshots_seen: int = 0
+    """这些影片的 ``raw`` 里站点快照总数."""
+    snapshots_empty: int = 0
+    """除番号外没有任何字段而没写的快照数."""
+    written: int = 0
+    """本次新写入 ``snapshots`` 的行数 (含归档导入)."""
+    written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的行数, 按时间依据 (``task`` / ``import_inferred`` / ``archive``)."""
+    duplicates: int = 0
+    """已有同样的行 (上次回填写过, 或与实时观测内容相同) 而没写的数."""
+    archive_files: int = 0
+    archive_rows: int = 0
+    """读到的归档行数."""
+    archive_skipped: int = 0
+    """缺对象 / 站键 / 载荷 / 归档时间而跳过的归档行数."""
+    scrape_tasks: int = 0
+    """读到的 DONE 的 SCRAPE 任务记录数 (用来补抓取时间)."""
+    totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``snapshots`` 里各时间依据的总行数."""
+    resources_scanned: int = 0
+    """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
+    resource_rows_seen: int = 0
+    """这些行补出的下载记录总数 (当前版本、``history`` 旧版本、``sr_legacy``)."""
+    resource_written: int = 0
+    """本次新写入 ``resource_fetches`` 的行数."""
+    resource_written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的下载记录, 按时间依据 (``task`` / ``import_inferred``)."""
+    resource_duplicates: int = 0
+    """已有同样的下载记录 (上次回填写过) 而没写的数."""
+    resource_totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``resource_fetches`` 里各时间依据的总行数."""
+    backup: str | None = None
+    """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
 
 
 # --- CLEANUP ---
