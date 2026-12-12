@@ -1,9 +1,11 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ..crawlers.http import CapturedPage
 from ..crawlers.models import FilmActor
+
+if TYPE_CHECKING:
+    from ..crawlers.http import CapturedPage  # 运行时不导入: crawlers.http 经 config.manager 绕回 aggregate, 会成环
 
 
 @dataclass
