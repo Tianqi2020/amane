@@ -83,6 +83,20 @@ class ResourceSites:
         return cls(sites, dict(item_origins or {}))
 
 
+def sites_from_raw(raw: Mapping[str, Any] | None) -> ResourceSites:
+    """从库里存的各站快照 (``Metadata.raw``: 站键 -> 快照) 得出 ``{网址: 站键}``: 整理时没有刮削结果里的 ``item_sources``, 退而用这个.
+
+    同一网址几个站都引用时取先出现的 (与 ``ResourceSites.build`` 的 ``setdefault`` 同一口径); 看不出站的网址不登记."""
+    from .backfill import snapshot_resource_urls  # 延迟导入: backfill 依赖 store
+
+    sites: dict[str, str] = {}
+    for site_key, snapshot in (raw or {}).items():
+        if isinstance(snapshot, Mapping):
+            for url in snapshot_resource_urls(snapshot):
+                sites.setdefault(url, str(site_key))
+    return ResourceSites(sites)
+
+
 @dataclass(frozen=True)
 class ResourceContext:
     subject_kind: str | None = None
