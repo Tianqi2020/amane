@@ -395,6 +395,11 @@ async def test_retry_all_pending_runs_in_background_without_duplicates(
     # 在重试中的条目不重复提交; 同一批里不会再开新请求.
     again = (await client.post("nfo-reviews/retry", json={"all_pending": True})).json()
     assert again["accepted_fields"] == 0 and again["skipped_in_flight"] == 4 and again["background"] is False
+    # 两部片的单元并发进入裁决器; 第二个单元先要读库, 慢机器上 (CI) 可能比上面那次请求晚到, 等它进来再数.
+    for _ in range(200):
+        if len(fake.calls) >= 2:
+            break
+        await asyncio.sleep(0.05)
     assert len(fake.calls) == 2
 
     fake.gate.set()

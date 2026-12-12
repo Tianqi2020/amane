@@ -70,6 +70,8 @@ CrawlerFactory (缓存实例)
 
 `Crawler.check_connectivity` / `ActorCrawler.check_connectivity` 是「网络检测」页的逐来源探测点, 缺省 GET `base_url` 并带上已合并的 cookies 与 headers, 与刮削同用一条 HTTP 通道 (代理 / 指纹 / 限速 / 同源 Referer), 判定复用 `net/errors.py` 的拦截分类. **入口不是 `base_url`、或失效域名仍回 200 跳转壳的来源必须覆盖它**: 前者否则误报不可达 (入口 404 / 是 API 端点), 后者否则误报可达; 缺凭据的来源返回 `SKIPPED` 并给出 `SkipReason`. 探测是单次尝试 (重试只会把同一个结论拖长), 编排与端点见 [api.md](api.md) 的 `/network/check`.
 
+**详情页截取**: `crawlers/http.py::capture_detail` 在详情阶段按 ContextVar 记下文本类应答 (不含请求头与 Cookie), `Crawler.fetch` 包住 `_scrape`, 搜索阶段不记; 调用方用 `collect_details` 在 `fetch` 外取页面. 重写 `fetch` 的爬虫必须自己调 `capture_detail` (`tests/crawlers/test_page_capture.py` 合同测试). 页面存入 `sources/pages.py::RawPageStore`.
+
 **站点 Cookie**: `site_config.<站>.cookie` 经 `HttpClient.for_source` 并入该站所有请求 (直连、渲染、solver 请求体与复用 clearance 的直连同一份合并结果, 只发往站点域名). `cookie_expires` (隐藏字段, 键随 `cookie` 裁剪; 某项的值被改而补丁没带新的过期时间时, `config/manager.py::_drop_stale_cookie_expires` 同步删掉该项记录) 记导入时的过期时间, `HttpClient._merge_cookies` 每次发请求前剔除已过期项, 来源实例自己的副本 (`Crawler.cookies`) 同样处理; 不靠设置重建. 导入解析在 `net/cookie_import.py` (纯函数, 不含值的错误与跳过报告; cookie 的 domain 须是站点主机或不短于注册域的父域, 公共后缀不收; 同名重复时更具体的域生效, 被覆盖的那份报 `overridden`), 接口在 `api/routes/site_cookies.py`, 写入走 `config.py::save_config_patch`. 站点在 `CrawlerProfile.login_probe` 声明探测页与已登录 / 未登录标记, 「测试登录」与刮削中的未登录警告 (`HttpClient._note_login_state`) 共用 `crawlers/login_probe.py`; 标记依据公开页面结构, 未经真实账号验证, 改标记须有新证据.
 
 ## 番号入参

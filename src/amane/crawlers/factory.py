@@ -52,6 +52,8 @@ class _PluginProviderAdapter(FilmSourceProvider):
         self._descriptor = descriptor
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 插件一个 ``fetch`` 里检索与取详情页混在一起, 适配器分不出哪一次是详情页; D1 = a (只存影片详情页, 搜索页不存) 下宁可不截,
+        # 插件来源的观测只有快照与尝试, 没有原文页.
         result = await self._provider.fetch(query, options)
         if result is None or isinstance(result, MediaMetadata):
             return result

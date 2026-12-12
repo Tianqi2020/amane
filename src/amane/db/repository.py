@@ -43,6 +43,7 @@ class Repository(
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,
+    repos.SourcesBackfillRepoMixin,
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,

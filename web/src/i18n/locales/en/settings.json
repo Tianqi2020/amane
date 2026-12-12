@@ -25,7 +25,8 @@
     "facet_dedup": "Duplicate names",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
-    "trash": "Trash"
+    "trash": "Trash",
+    "sources": "Sources"
   },
   "sections": {
     "trash": "Deleting files and folders is no longer permanent: they are first renamed into .amane_trash under the library root (listed as Delete batches in the library's Replaced images trash, restorable) and purged for good only after the retention period or capacity set here; every purge is logged. Other batches in that trash are never purged automatically",
@@ -34,7 +35,8 @@
     "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
-    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected"
+    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -87,7 +89,7 @@
       },
       "trailer_offload_video_threshold": {
         "label": "Trailer drop-after-organize video count",
-        "description": "When the library holds more titles than this (counting only titles whose file exists on disk and is not discarded; a multi-part title counts once), the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
+        "description": "When the library holds more titles than this (counting only titles whose file exists on disk and is not marked skip; a multi-part title counts once), the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
       },
       "resource_recheck_hours": {
         "label": "Image recheck interval (hours)",
@@ -1261,6 +1263,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1292,6 +1295,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
@@ -1327,6 +1331,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1360,6 +1365,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1391,6 +1397,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
@@ -2126,6 +2133,24 @@
             "heyzo": "heyzo"
           }
         }
+      }
+    },
+    "sources": {
+      "retention_months": {
+        "label": "Retention (months)",
+        "description": "How long superseded old snapshots are kept; only snapshots superseded earlier than this are cleaned"
+      },
+      "purge_scope": {
+        "label": "Cleanup scope",
+        "description": "\"superseded_only\" (default): current snapshots are not removed. \"all\": current snapshots not seen again within the retention period may also be removed (awaiting user confirmation: manual and automatic cleanup both refuse it until then)",
+        "options": {
+          "superseded_only": "Superseded snapshots only",
+          "all": "Including current snapshots"
+        }
+      },
+      "auto_purge": {
+        "label": "Automatic cleanup",
+        "description": "Off by default. When on, runs the same cleanup as the Data page at most once a day (a recovery package is written first)"
       }
     }
   },

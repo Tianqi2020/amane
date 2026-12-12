@@ -27,6 +27,7 @@ from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome
 from ...net.errors import FailureReason, RequestError, SourceError, parse_detail
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
 
 _DETAIL_PATH = "/dyn/phpauto/movie_details/movie_id"
@@ -95,6 +96,11 @@ class D2PassCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 只有一次请求: 基类的 _search → _scrape 会对同一份 JSON 取两次.
         url = self._detail_url(query.number)
         if url is None:

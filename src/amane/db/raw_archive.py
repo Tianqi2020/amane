@@ -20,6 +20,8 @@ from typing import Any
 
 import structlog
 
+from ..net.urls import normalize_detail_url
+
 logger = structlog.get_logger()
 
 ARCHIVE_DIRNAME = "archive"
@@ -60,8 +62,37 @@ def _safe_encode(text: str) -> bytes:
     return text.encode("utf-8", errors="backslashreplace")
 
 
+def canonical_bytes(value: object) -> bytes:
+    """规范 JSON 的字节 (``payload_sha256`` 就是对它 (去标记后) 取哈希); 来源库的 ``snapshots.payload`` 压缩的也是它."""
+    return _safe_encode(canonical_json(value))
+
+
+def strip_marks(value: object) -> object:
+    """Mapping 去掉顶层 ``_`` 开头的标记键 (``_stale`` / ``_identity`` / ``_rescue`` ...), 其余原样返回."""
+    if isinstance(value, Mapping):
+        return {k: v for k, v in value.items() if not str(k).startswith("_")}
+    return value
+
+
+def comparable_payload(value: object) -> object:
+    """**只用于比较** (不改正文、不改哈希): 去掉标记键, 并把 ``source_url`` 换成规范化后的网址 (去跟踪参数, 见 ``normalize_detail_url``).
+
+    规范化上线前写进库的快照, ``source_url`` 还带 ``i3_ord`` 之类的跟踪参数; 上线后第一次重刮, 新快照的网址已规范化, 内容其实没变,
+    不能因此判成 ``overwritten`` 再归档一遍, 回填去重也按这个口径比."""
+    stripped = strip_marks(value)
+    if isinstance(stripped, Mapping) and isinstance(stripped.get("source_url"), str):
+        return {**stripped, "source_url": normalize_detail_url(stripped["source_url"])}
+    return stripped
+
+
+def comparable_sha256(value: object) -> str:
+    """``comparable_payload`` 的内容哈希: 只给去重 / 比对用, 落库的 ``payload_sha256`` 仍是 ``payload_sha256`` (不改口径)."""
+    return hashlib.sha256(canonical_bytes(comparable_payload(value))).hexdigest()
+
+
 def payload_sha256(value: object) -> str:
-    return hashlib.sha256(_safe_encode(canonical_json(value))).hexdigest()
+    """内容哈希; 值是 Mapping 时先去掉顶层 ``_`` 开头的标记键, 同一份快照只因多了个标记不会算出不同的哈希 (第一层、第二层共用此口径)."""
+    return hashlib.sha256(canonical_bytes(strip_marks(value))).hexdigest()
 
 
 def _current_task_id() -> int | None:
@@ -169,19 +200,15 @@ _STALE_MARK = "_stale"
 """同 ``amane.aggregate.stale.STALE_MARK`` (不在此 import, 免得 db 层引入 aggregate 包); 测试守着两者一致."""
 _IDENTITY_MARK = "_identity"
 """同 ``amane.aggregate.stale.IDENTITY_MARK``: 身份核对给被排除 / 搁置的站快照打的标记, 快照本身保留在 raw 里."""
-_MARK_KEYS = frozenset({_STALE_MARK, _IDENTITY_MARK})
 
 
 def _same_content(new: Any, old: Any) -> bool:
-    """新旧快照内容相同: 只差 ``_stale`` (沿用旧快照、每次任务都刷新 ``at``) 或 ``_identity`` (身份核对标记) 不算改动,
-    旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍)."""
+    """新旧快照内容相同: 只差顶层 ``_`` 开头的标记键 (``_stale``: 沿用旧快照、每次任务都刷新 ``at``; ``_identity``: 身份核对标记 ...)
+    不算改动, 旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍). ``source_url`` 比较时用规范化后的值
+    (只差跟踪参数的不算改动, 见 ``comparable_payload``)."""
     if new == old:
         return True
-    if isinstance(new, Mapping) and isinstance(old, Mapping):
-        return {k: v for k, v in new.items() if k not in _MARK_KEYS} == {
-            k: v for k, v in old.items() if k not in _MARK_KEYS
-        }
-    return False
+    return isinstance(new, Mapping) and isinstance(old, Mapping) and comparable_payload(new) == comparable_payload(old)
 
 
 def archive_raw_changes(

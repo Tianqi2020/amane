@@ -10,7 +10,7 @@ from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
-from .http import HttpClient
+from .http import HttpClient, capture_detail
 from .login_probe import LoginProbe
 
 if TYPE_CHECKING:
@@ -121,7 +121,9 @@ class Crawler(ABC):
             return None
         self.logger.info("search hit", number=number, url=url, language=lang)
 
-        result = await self._scrape(url, options)
+        # 只截详情阶段; 页面并入调用方在外层开的 ``collect_details()`` (没有外层则丢弃), 不挂在 crawler 实例上 (实例并发共用).
+        with capture_detail():
+            result = await self._scrape(url, options)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=number, url=url, duration_s=elapsed)

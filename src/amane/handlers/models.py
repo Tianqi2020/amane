@@ -645,6 +645,52 @@ class DiscardMovieNfoResult(BaseModel):
     truncated: bool = False
 
 
+# --- SOURCES BACKFILL ---
+
+
+class SourcesBackfillPayload(BaseModel):
+    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行."""
+
+
+class SourcesBackfillResult(BaseModel):
+    type: Literal[TaskType.SOURCES_BACKFILL] = TaskType.SOURCES_BACKFILL
+    metadata_scanned: int = 0
+    """读过的影片数."""
+    snapshots_seen: int = 0
+    """这些影片的 ``raw`` 里站点快照总数."""
+    snapshots_empty: int = 0
+    """除番号外没有任何字段而没写的快照数."""
+    written: int = 0
+    """本次新写入 ``snapshots`` 的行数 (含归档导入)."""
+    written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的行数, 按时间依据 (``task`` / ``import_inferred`` / ``archive``)."""
+    duplicates: int = 0
+    """已有同样的行 (上次回填写过, 或与实时观测内容相同) 而没写的数."""
+    archive_files: int = 0
+    archive_rows: int = 0
+    """读到的归档行数."""
+    archive_skipped: int = 0
+    """缺对象 / 站键 / 载荷 / 归档时间而跳过的归档行数."""
+    scrape_tasks: int = 0
+    """读到的 DONE 的 SCRAPE 任务记录数 (用来补抓取时间)."""
+    totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``snapshots`` 里各时间依据的总行数."""
+    resources_scanned: int = 0
+    """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
+    resource_rows_seen: int = 0
+    """这些行补出的下载记录总数 (当前版本、``history`` 旧版本、``sr_legacy``)."""
+    resource_written: int = 0
+    """本次新写入 ``resource_fetches`` 的行数."""
+    resource_written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的下载记录, 按时间依据 (``task`` / ``import_inferred``)."""
+    resource_duplicates: int = 0
+    """已有同样的下载记录 (上次回填写过) 而没写的数."""
+    resource_totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``resource_fetches`` 里各时间依据的总行数."""
+    backup: str | None = None
+    """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
+
+
 # --- CLEANUP ---
 
 

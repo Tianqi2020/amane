@@ -532,6 +532,49 @@ class TestFilmCount:
         assert await count_existing_films(repo, stop_after=1) >= 2  # 超过门槛即可提前返回
 
 
+class TestFilmCountWithoutStat:
+    """给出 ``stop_after`` 时按库里状态先数上界: 不超过门槛就不碰文件系统 (媒体库在 SMB 上时不逐个 stat)."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_under_threshold_makes_no_disk_check(
+        self, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import amane.media.trailer_retention as mod
+
+        meta = await repo.upsert_metadata(number="CNT-101")
+        assert meta.id is not None
+        await repo.create_media_file(
+            library_id=1, path=str(tmp_path / "a-cd1.mp4"), number="CNT-101", metadata_id=meta.id
+        )
+        await repo.create_media_file(
+            library_id=1, path=str(tmp_path / "a-cd2.mp4"), number="CNT-101", metadata_id=meta.id
+        )
+        await repo.create_media_file(library_id=1, path=str(tmp_path / "b.mp4"), number="CNT-102")
+        skipped = await repo.create_media_file(library_id=1, path=str(tmp_path / "c.mp4"), number="CNT-103")
+        assert skipped.id is not None
+        await repo.update_media_file(skipped.id, status=MediaFileStatus.SKIP)
+
+        def boom(_path: str) -> object:
+            raise AssertionError("不应逐个 stat")
+
+        monkeypatch.setattr(mod, "existing_disk_path", boom)
+        # 分段按影片计一次、SKIP 不计: 上界 2, 门槛 5 以内, 不碰盘.
+        assert await count_existing_films(repo, stop_after=5) == 2
+        assert await count_existing_films(repo, stop_after=2) == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_over_threshold_falls_back_to_exact_disk_check(self, repo: Repository, tmp_path: Path) -> None:
+        present = tmp_path / "here.mp4"
+        present.write_bytes(b"v")
+        await repo.create_media_file(library_id=1, path=str(present), number="CNT-201")
+        # 行还在、盘上已没有 (等 CLEANUP 删行): 上界会多算, 但精确值不算它.
+        await repo.create_media_file(library_id=1, path=str(tmp_path / "gone1.mp4"), number="CNT-202")
+        await repo.create_media_file(library_id=1, path=str(tmp_path / "gone2.mp4"), number="CNT-203")
+        # 上界 3 > 门槛 1: 改按盘上核对, 精确值 1 不超过门槛 1.
+        assert await count_existing_films(repo, stop_after=1) == 1
+        assert await count_existing_films(repo) == 1
+
+
 class TestPurgeUnreferenced:
     @pytest.mark.asyncio
     async def test_placed_row_keeps_record_and_drops_only_local_file(
@@ -853,6 +896,8 @@ class TestShutdownOrdering:
         runtime.web_client.close = AsyncMock()
         runtime.translation_cache = None
         runtime.ruling_store = None
+        runtime.raw_page_store = None
+        runtime.sources_store = None
         runtime.lineage_store = None
         runtime.semantic = None
         runtime.embeddings = None

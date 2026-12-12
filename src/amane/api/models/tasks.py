@@ -48,6 +48,7 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    SourcesBackfillResult,
     TagTranslateLeftoverPayload,
     TagTranslateLeftoverResult,
     TagTranslationRepairPayload,
@@ -92,6 +93,7 @@ TaskResultPayload = Annotated[
     | DiscardResult
     | DiscardRestoreResult
     | DiscardMovieNfoResult
+    | SourcesBackfillResult
     | FacetDedupResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
