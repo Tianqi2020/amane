@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Mapping, Sequence
 from compression import zstd
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 
@@ -28,6 +29,9 @@ SCHEMA_VERSION = 1
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _RAW_PAGES_FILES = frozenset(RAW_PAGES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
+
+_IN_CHUNK = 500
+"""IN 列表每批的绑定数 (SQLite 单条语句的变量数有上限)."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS pages (
@@ -99,6 +103,81 @@ class RawPageStore:
         if row is None:
             return None
         return await asyncio.to_thread(zstd.decompress, bytes(row[0]))
+
+    async def stored_rows(self, shas: Sequence[str]) -> list[dict[str, Any]]:
+        """按哈希取库里存着的行 (压缩态原样, 不解压): ``sha256`` / ``body_zst`` / ``size`` / ``content_type`` / ``first_seen_at``. 清理打包与统计用."""
+        conn = await self._ensure()
+        out: list[dict[str, Any]] = []
+        for start in range(0, len(shas), _IN_CHUNK):
+            chunk = list(shas[start : start + _IN_CHUNK])
+            marks = ",".join("?" * len(chunk))
+            async with conn.execute(
+                f"SELECT sha256, body_zst, size, content_type, first_seen_at FROM pages WHERE sha256 IN ({marks})",
+                chunk,
+            ) as cur:
+                out.extend(
+                    {
+                        "sha256": r[0],
+                        "body_zst": bytes(r[1]),
+                        "size": r[2],
+                        "content_type": r[3],
+                        "first_seen_at": r[4],
+                    }
+                    for r in await cur.fetchall()
+                )
+        return out
+
+    async def stored_sizes(self, shas: Sequence[str]) -> dict[str, int]:
+        """这些哈希在库里占的字节数 (压缩后); 库里没有的不在结果里. 清理预览用."""
+        conn = await self._ensure()
+        out: dict[str, int] = {}
+        for start in range(0, len(shas), _IN_CHUNK):
+            chunk = list(shas[start : start + _IN_CHUNK])
+            marks = ",".join("?" * len(chunk))
+            async with conn.execute(
+                f"SELECT sha256, LENGTH(body_zst) FROM pages WHERE sha256 IN ({marks})", chunk
+            ) as cur:
+                out.update({r[0]: int(r[1]) for r in await cur.fetchall()})
+        return out
+
+    async def delete(self, shas: Sequence[str]) -> int:
+        """删掉这些哈希的原文, 返回实际删掉的条数. 只给来源库保留期清理用 (清理前已打进回收包); 其余路径不删原文."""
+        if not shas:
+            return 0
+        conn = await self._ensure()
+        deleted = 0
+        async with self._lock:
+            try:
+                for start in range(0, len(shas), _IN_CHUNK):
+                    chunk = list(shas[start : start + _IN_CHUNK])
+                    cur = await conn.execute(f"DELETE FROM pages WHERE sha256 IN ({','.join('?' * len(chunk))})", chunk)
+                    deleted += cur.rowcount
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return deleted
+
+    async def restore_rows(self, rows: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
+        """把 ``stored_rows`` 取出的行放回 (已有同哈希的不覆盖); 返回 ``(放回条数, 已有而跳过条数)``."""
+        if not rows:
+            return 0, 0
+        conn = await self._ensure()
+        inserted = 0
+        async with self._lock:
+            try:
+                for row in rows:
+                    cur = await conn.execute(
+                        "INSERT OR IGNORE INTO pages (sha256, body_zst, size, content_type, first_seen_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (row["sha256"], row["body_zst"], row["size"], row.get("content_type"), row["first_seen_at"]),
+                    )
+                    inserted += cur.rowcount
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return inserted, len(rows) - inserted
 
     async def close(self) -> None:
         if self._conn is not None:

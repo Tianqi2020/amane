@@ -4,7 +4,8 @@
 表都用 ``lineage.append_only`` 建 (公共列: ``id`` / ``created_at`` / ``superseded_at`` / ``superseded_by`` / ``code_version`` /
 ``source`` / ``decided_by`` / ``note``):
 
-- ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key)``, 同键新内容追加并取代旧行; ``payload`` 是 zstd 压缩的规范 JSON
+- ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
+  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. ``payload`` 是 zstd 压缩的规范 JSON
   (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
 - ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」.
 - ``page_fetches``: 详情阶段截到的每个页面应答 (网址、状态码、类型...); 原文按 ``page_sha256`` 放在 ``raw-pages.db``.
@@ -12,7 +13,10 @@
 
 写入顺序: 第一层 -> 第二层 -> 主库. ``record_observations`` 一部片的全部观测在一个事务里写完; 写失败只记 error, 不抛 (不挡刮削).
 表结构版本用 ``PRAGMA user_version`` 自管; 会话级单连接, 首次用到才建文件.
-本期不含 resource_fetches / purge_log / purged_snapshots.
+- ``purge_log`` / ``purged_snapshots``: 保留期清理的记录 (清理本身见 ``sources.purge``, 是唯一的删除路径).
+
+表结构版本 (``PRAGMA user_version``): 1 = B1 初版; 2 = 快照逻辑键加入 ``detail_url`` (旧行的空 ``detail_url`` 改成空串, 重建键索引),
+并新增清理记录两张表. 本期不含 resource_fetches.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SOURCES_DB_NAME = "sources.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -49,8 +53,13 @@ SNAPSHOTS = "snapshots"
 SNAPSHOT_SEEN = "snapshot_seen"
 PAGE_FETCHES = "page_fetches"
 FETCH_ATTEMPTS = "fetch_attempts"
+PURGE_LOG = "purge_log"
+PURGED_SNAPSHOTS = "purged_snapshots"
 
 TIME_BASIS_OBSERVED = "observed"
+TIME_BASIS_TASK = "task"
+TIME_BASIS_IMPORT_INFERRED = "import_inferred"
+TIME_BASIS_ARCHIVE = "archive"
 
 _SNAPSHOT_COLUMNS = (
     "subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, metadata_id INTEGER, actor_id INTEGER, "
@@ -68,6 +77,16 @@ _ATTEMPT_COLUMNS = (
     "subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, metadata_id INTEGER, actor_id INTEGER, "
     "site_key TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, http_status INTEGER, fetched_at TEXT NOT NULL, "
     "task_id INTEGER, page_shas TEXT, duration_ms INTEGER"
+)
+_PURGE_LOG_COLUMNS = (
+    "action TEXT NOT NULL, ref_id INTEGER, cutoff TEXT, retention_months INTEGER, scope TEXT, "
+    "snapshots INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, page_fetches INTEGER NOT NULL DEFAULT 0, "
+    "pages INTEGER NOT NULL DEFAULT 0, resource_fetches INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, "
+    "skipped INTEGER NOT NULL DEFAULT 0, archive_path TEXT, archive_sha256 TEXT"
+)
+_PURGED_COLUMNS = (
+    "payload_sha256 TEXT NOT NULL, site_key TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, "
+    "detail_url TEXT, fetched_at TEXT, purged_at TEXT NOT NULL, purge_id INTEGER NOT NULL"
 )
 
 
@@ -87,7 +106,7 @@ def _iso(moment: datetime) -> str:
     )
 
 
-def _encode_payload(payload: Mapping[str, Any]) -> tuple[str, bytes]:
+def encode_payload(payload: Mapping[str, Any]) -> tuple[str, bytes]:
     stripped = raw_archive.strip_marks(payload)
     return raw_archive.payload_sha256(stripped), zstd.compress(raw_archive.canonical_bytes(stripped))
 
@@ -118,6 +137,11 @@ class SourcesStore:
     def path(self) -> str:
         return self._db_path
 
+    @property
+    def write_lock(self) -> asyncio.Lock:
+        """写入锁: ``record_observations`` 与保留期清理 / 还原 / 回填各自持它完成一整次写, 互不交错 (不可重入, 取锁前先 ``connection()``)."""
+        return self._lock
+
     async def connection(self) -> aiosqlite.Connection:
         if self._conn is None:
             async with self._lock:
@@ -131,6 +155,8 @@ class SourcesStore:
                         if version > SCHEMA_VERSION:
                             raise RuntimeError(f"{SOURCES_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
                         await self._create_tables(conn)
+                        if 0 < version < 2:
+                            await self._migrate_1_to_2(conn)
                         if version < SCHEMA_VERSION:
                             await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                             await conn.commit()
@@ -147,7 +173,7 @@ class SourcesStore:
             SNAPSHOTS,
             _SNAPSHOT_COLUMNS,
             indexes=(
-                f"CREATE INDEX IF NOT EXISTS ix_{SNAPSHOTS}_key ON {SNAPSHOTS}(subject_kind, subject_key, site_key)",
+                f"CREATE INDEX IF NOT EXISTS ix_{SNAPSHOTS}_key2 ON {SNAPSHOTS}(subject_kind, subject_key, site_key, detail_url)",
                 f"CREATE INDEX IF NOT EXISTS ix_{SNAPSHOTS}_payload ON {SNAPSHOTS}(payload_sha256)",
                 f"CREATE INDEX IF NOT EXISTS ix_{SNAPSHOTS}_metadata ON {SNAPSHOTS}(metadata_id)",
             ),
@@ -175,6 +201,28 @@ class SourcesStore:
                 f"CREATE INDEX IF NOT EXISTS ix_{FETCH_ATTEMPTS}_key ON {FETCH_ATTEMPTS}(subject_kind, subject_key, site_key)",
             ),
         )
+        await ao.ensure_table(
+            conn,
+            PURGE_LOG,
+            _PURGE_LOG_COLUMNS,
+            indexes=(f"CREATE INDEX IF NOT EXISTS ix_{PURGE_LOG}_ref ON {PURGE_LOG}(ref_id)",),
+        )
+        await ao.ensure_table(
+            conn,
+            PURGED_SNAPSHOTS,
+            _PURGED_COLUMNS,
+            indexes=(
+                f"CREATE INDEX IF NOT EXISTS ix_{PURGED_SNAPSHOTS}_sha ON {PURGED_SNAPSHOTS}(payload_sha256)",
+                f"CREATE INDEX IF NOT EXISTS ix_{PURGED_SNAPSHOTS}_purge ON {PURGED_SNAPSHOTS}(purge_id)",
+            ),
+        )
+
+    @staticmethod
+    async def _migrate_1_to_2(conn: aiosqlite.Connection) -> None:
+        """v1 -> v2: 键里加入 ``detail_url`` (空值统一成空串, 与新行一致), 旧的三列键索引换掉. 不改旧行的取代关系."""
+        await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
+        await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
 
     async def _store_pages(self, pages: Sequence[CapturedPage]) -> list[str | None]:
         """页面原文放进原文库, 返回各页的 sha256 (超限没截下正文的为 None)."""
@@ -247,9 +295,7 @@ class SourcesStore:
         empties: list[SiteObservation] = []
         for obs in observations:
             (empties if is_empty_snapshot(obs.payload) else usable).append(obs)
-        encoded = await asyncio.to_thread(lambda: [_encode_payload(o.payload) for o in usable])
-        page_shas = {id(o): await self._store_pages(o.pages) for o in (*usable, *empties)}
-        attempt_shas = {id(a): await self._store_pages(a.pages) for a in attempts}
+        encoded = await asyncio.to_thread(lambda: [encode_payload(o.payload) for o in usable])
         conn = await self.connection()
         hashes: dict[str, str] = {}
         base = {"subject_kind": subject_kind, "subject_key": subject_key}
@@ -315,10 +361,14 @@ class SourcesStore:
             await write_pages(pages, shas, attempt_id=attempt_id)
 
         async with self._lock:
+            # 原文放进原文库也在锁内: 保留期清理持同一把锁删孤儿原文, 不会在「刚存好、行还没写」的空档里把它删掉.
+            page_shas = {id(o): await self._store_pages(o.pages) for o in (*usable, *empties)}
+            attempt_shas = {id(a): await self._store_pages(a.pages) for a in attempts}
             try:
                 for obs, (sha, blob) in zip(usable, encoded, strict=True):
                     shas = page_shas[id(obs)]
-                    key = {**base, "site_key": obs.key}
+                    detail_url = obs.detail_url or ""
+                    key = {**base, "site_key": obs.key, "detail_url": detail_url}
                     current = await ao.current_rows(conn, SNAPSHOTS, key)
                     present = [s for s in shas if s]
                     if current and current[0]["payload_sha256"] == sha:
@@ -345,7 +395,6 @@ class SourcesStore:
                                 **ids,
                                 "payload_sha256": sha,
                                 "payload": blob,
-                                "detail_url": obs.detail_url,
                                 "fetched_at": _iso(obs.fetched_at),
                                 "time_basis": TIME_BASIS_OBSERVED,
                                 "task_id": task_id,

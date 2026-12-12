@@ -71,7 +71,8 @@ async def test_creates_tables_and_version(tmp_path: Path) -> None:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)")}
     assert {"snapshots", "snapshot_seen", "page_fetches", "fetch_attempts"} <= tables
-    assert not tables & {"resource_fetches", "purge_log", "purged_snapshots"}
+    assert {"purge_log", "purged_snapshots"} <= tables
+    assert "resource_fetches" not in tables
     assert set(ao.COMMON_COLUMNS) <= cols and {"payload_sha256", "payload", "time_basis", "page_shas"} <= cols
 
 
@@ -212,3 +213,73 @@ async def test_one_transaction_rolls_back_everything(stores, monkeypatch: pytest
 
 def test_is_sources_file() -> None:
     assert is_sources_file("sources.db") and is_sources_file("SOURCES.DB-wal") and not is_sources_file("raw-pages.db")
+
+
+@pytest.mark.asyncio
+async def test_sibling_entries_do_not_supersede_each_other(stores) -> None:
+    """同号兄弟条目 (同站、不同详情页) 的快照键不同, 各自是当前行."""
+    store, _ = stores
+    a = dataclasses.replace(_obs("dmm", title="版本甲"), detail_url="https://x.test/d/a")
+    b = dataclasses.replace(_obs("dmm", title="版本乙"), detail_url="https://x.test/d/b")
+    await _record(store, [a])
+    await _record(store, [b])
+    snaps = await _all(store, "snapshots")
+    assert [(r["detail_url"], r["superseded_by"]) for r in snaps] == [
+        ("https://x.test/d/a", None),
+        ("https://x.test/d/b", None),
+    ]
+    # 同一详情页内容变了才取代自己那一行
+    await _record(store, [dataclasses.replace(a, payload={**a.payload, "title": "版本甲 改"})])
+    snaps = await _all(store, "snapshots")
+    assert [(r["detail_url"], r["superseded_by"] is None) for r in snaps] == [
+        ("https://x.test/d/a", False),
+        ("https://x.test/d/b", True),
+        ("https://x.test/d/a", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_empty_detail_url_takes_part_as_empty_string(stores) -> None:
+    store, _ = stores
+    none_url = dataclasses.replace(_obs("dmm", title="甲"), detail_url=None)
+    await _record(store, [none_url])
+    await _record(store, [dataclasses.replace(none_url, payload={**none_url.payload, "title": "乙"}, detail_url="")])
+    snaps = await _all(store, "snapshots")
+    assert [(r["detail_url"], r["superseded_by"] is None) for r in snaps] == [("", False), ("", True)]
+    await _record(
+        store, [dataclasses.replace(none_url, payload={**none_url.payload, "title": "乙"})]
+    )  # 同内容: 只写 seen
+    assert len(await _all(store, "snapshots")) == 2 and len(await _all(store, "snapshot_seen")) == 1
+
+
+@pytest.mark.asyncio
+async def test_migration_1_to_2_normalizes_detail_url_and_replaces_key_index(tmp_path: Path) -> None:
+    path = tmp_path / SOURCES_DB_NAME
+    store = SourcesStore(path)
+    await store.connection()
+    await store.close()
+    sha = raw_archive.payload_sha256({"number": "AAA-001", "title": "旧"})
+    with sqlite3.connect(path) as conn:  # 退回 v1 的样子: 旧三列键索引、空 detail_url 为 NULL
+        conn.execute("DROP INDEX IF EXISTS ix_snapshots_key2")
+        conn.execute("CREATE INDEX ix_snapshots_key ON snapshots(subject_kind, subject_key, site_key)")
+        conn.execute("DROP TABLE purge_log")
+        conn.execute("DROP TABLE purged_snapshots")
+        conn.execute(
+            "INSERT INTO snapshots (subject_kind, subject_key, site_key, payload_sha256, payload, detail_url, fetched_at,"
+            " time_basis, created_at, code_version, source) VALUES ('movie','AAA-001','dmm',?,x'00',NULL,'2026-12-01T00:00:00+00:00',"
+            "'observed','2026-12-01T00:00:00+00:00','t','scrape')",
+            (sha,),
+        )
+        conn.execute("PRAGMA user_version = 1")
+    store = SourcesStore(path)
+    conn2 = await store.connection()
+    async with conn2.execute("PRAGMA user_version") as cur:
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 2
+    async with conn2.execute("SELECT detail_url FROM snapshots") as cur:
+        assert [r[0] for r in await cur.fetchall()] == [""]
+    async with conn2.execute("SELECT name FROM sqlite_master WHERE type IN ('index','table')") as cur:
+        names = {r[0] for r in await cur.fetchall()}
+    assert (
+        "ix_snapshots_key" not in names and "ix_snapshots_key2" in names and {"purge_log", "purged_snapshots"} <= names
+    )
+    await store.close()
