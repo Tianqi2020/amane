@@ -360,9 +360,11 @@ def _refused(rulings: Mapping[MetadataField, Ruling]) -> bool:
     return any(r.choice is Choice.UNDECIDED and is_refusal(r.reason) for r in rulings.values())
 
 
-def _failed(group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
-    """请求失败或答复无法解析的一组: 判无法判断并标 ``failed``, 重试路径据此不动记录."""
-    reason = failure_reason()
+def _failed(group: Sequence[FieldComparison], category: str = "") -> dict[MetadataField, Ruling]:
+    """请求失败或答复无法解析的一组: 判无法判断并标 ``failed``, 重试路径据此不动记录.
+
+    ``category`` 给出时理由写它 (该组自己的失败类别, 如被拦截后不再单独问的简介); 否则取最近一次请求的失败类别."""
+    reason = FAILURE_REASON_PREFIX + category if category else failure_reason()
     return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, reason=reason, failed=True) for c in group}
 
 
@@ -618,7 +620,7 @@ class _BaseAdjudicator:
         if rest_rulings is None and plot_rulings is None:
             return None, identity, failure
         merged = {**(rest_rulings if rest_rulings is not None else _failed(rest))}
-        merged.update(plot_rulings if plot_rulings is not None else _failed(plot))
+        merged.update(plot_rulings if plot_rulings is not None else _failed(plot, BLOCKED_CATEGORY if blocked else ""))
         return merged, identity, failure
 
     async def try_adjudicate_identity(
