@@ -7,6 +7,26 @@ _STORE_PREFIX = re.compile(r"^[a-z]_\d+")
 _NUMBER_PARTS = re.compile(r"^\d*([a-z]+)[-_ ]?(\d+)(?:so|sp|tk|hd)?$")
 
 
+#: 带分隔符的番号: 前缀可含数字 (``T28-595`` 的 ``T28``), 开头的纯数字门店段 (``1SDDE`` 的 ``1``) 不计入.
+_SEPARATED = re.compile(r"^\d*([a-z][a-z\d_]*)[-_ ](\d+)")
+#: 没有分隔符时只能从数字起点切: 前缀只取字母 (``MIDE824``).
+_UNSEPARATED = re.compile(r"([a-z]+)(\d+)")
+
+
+def split_cid_number(number: str) -> tuple[str, str] | None:
+    """番号 → (小写前缀, 数字段原样); 拆不出返回 ``None``.
+
+    有分隔符时前缀是分隔符前的整段, 数字也算前缀的一部分 (``T28-595`` → ``t28`` 与 ``595``,
+    DMM 的 cid 是 ``t2800595``); 开头的纯数字门店码丢掉 (``1SDDE-123`` → ``sdde``). 没有分隔符时数字起点
+    前的字母是前缀 (``MIDE824``). DMM / r18dev 生成 cid 与检索串都走这里, 不要各自写正则.
+    """
+    text = number.strip().lower()
+    match = _SEPARATED.match(text) or _UNSEPARATED.search(text)
+    if match is None:
+        return None
+    return match.group(1), match.group(2)
+
+
 def canonical_number(raw: str) -> str:
     """cid / dvd_id / 任意写法 → 规范番号 ``字母-数字`` (数字去前导零后补足 3 位).
 

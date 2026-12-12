@@ -5,23 +5,20 @@
 
 import datetime
 import difflib
-import re
 import unicodedata
 from collections.abc import Sequence
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..work_number import split_cid_number
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
 
 _TITLE_SIMILARITY = 0.5
 
 
 def _normalize(number: str) -> tuple[str, str] | None:
-    m = re.search(r"([a-zA-Z]+)-?(\d+)", number)
-    if not m:
-        return None
-    return m.group(1).lower(), m.group(2)
+    return split_cid_number(number)
 
 
 def content_id_candidates(number: str) -> list[str]:
