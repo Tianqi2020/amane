@@ -275,3 +275,19 @@ def test_every_result_model_has_a_case() -> None:
     covered = {type(case.values[0]).__name__ for case in RESULT_CASES}
 
     assert declared == covered
+
+
+def test_handler_payload_models_do_not_forbid_extra_fields() -> None:
+    from pydantic import BaseModel
+
+    from amane.handlers import models as handler_models
+
+    strict = [
+        name
+        for name, cls in vars(handler_models).items()
+        if isinstance(cls, type)
+        and issubclass(cls, BaseModel)
+        and name.endswith("Payload")
+        and cls.model_config.get("extra") == "forbid"
+    ]
+    assert strict == []
