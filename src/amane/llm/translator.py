@@ -70,10 +70,10 @@ _DEFAULT_SYSTEM_PROMPT = f"你是专业的影视元数据翻译. 将用户提供
 _OUTPUT_CONSTRAINT = "只输出译文本身, 不要解释、不要引号、不要附加任何内容."
 
 RETRY_TEMPERATURE = 0.7
-"""重问的采样温度. 首次请求不设, 用服务端默认值; 重问明确调高, 让输出分布与首次不同."""
+"""(fork) 重问的采样温度. 首次请求不设, 用服务端默认值; 重问明确调高, 让输出分布与首次不同."""
 
 RETRY_STRATEGY = f"minimal_prompt+temperature={RETRY_TEMPERATURE}"
-"""重问所用策略的标识, 写进日志与失败记录 (``TranslationFailure.retry``)."""
+"""(fork) 重问所用策略的标识, 写进日志与失败记录 (``TranslationFailure.retry``)."""
 
 _SAKURA_SYSTEM_ZH_CN = (
     "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，"
@@ -336,7 +336,7 @@ class LLMTranslator:
         retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
         if invalid is not None:
             retry_tag = RETRY_STRATEGY
-            # 提示词回显或长度悬殊: 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
+            # (fork) 译文无效 (提示词回显、长度悬殊、说明性前后缀): 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
             # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
             retry_system, retry_user = build_retry_prompts(
