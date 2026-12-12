@@ -89,6 +89,7 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.verify_cover",
         "scraping.poster_ratio",
         "scraping.cover_ratio_tolerance",
+        "scraping.poster_ratio_tolerance",
         "scraping.poster_crop_skip_ratio",
         "scraping.jpeg_quality",
         "watermark",

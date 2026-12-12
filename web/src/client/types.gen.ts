@@ -10711,6 +10711,10 @@ export type ScrapingConfig = {
      */
     cover_ratio_tolerance?: number;
     /**
+     * Poster Ratio Tolerance
+     */
+    poster_ratio_tolerance?: number;
+    /**
      * Poster Crop Skip Ratio
      */
     poster_crop_skip_ratio?: number;
