@@ -1434,3 +1434,107 @@ async def test_page_cache_is_keyed_by_counter_and_cid_not_by_the_raw_url() -> No
     await crawler._scrape_cached("https://video.dmm.co.jp/av/content/?id=abcd00010&i3_ref=search", None, cache)
     await crawler._scrape_cached("https://video.dmm.co.jp/av/content/?id=abcd00010", None, cache)
     assert len(scraped) == 1
+
+
+# --- 第 3 轮: 选定页本身是特典版、用户容差内但不贴合; 收紧请求; 镜像查询的异常 ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mirror_products", [None, [EditionProduct(product_id="start00331", service="digital", runtime=120)]]
+)
+async def test_selected_special_page_inside_tolerance_keeps_its_edition_record(
+    monkeypatch: pytest.MonkeyPatch, mirror_products: list[EditionProduct] | None
+) -> None:
+    """搜索结果只有特典版页 (170 分), 文件 164 分: 在用户容差内但不贴合, 又找不到别的版次时, 版次记录 (标签的依据) 不能丢."""
+    client = _edition_client((_DIGITAL_V_URL,), v_minutes=170)
+    _mirror(monkeypatch, mirror_products)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(164)))
+    assert meta is not None and meta.runtime == 170
+    assert meta.edition is not None and meta.edition.kind == EditionKind.SPECIAL
+    assert meta.edition.product_id == "start00331v"
+
+
+@pytest.mark.asyncio
+async def test_mirror_path_switches_inside_user_tolerance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """搜索结果只有普通版 (120 分): 文件 129 分在容差内但不贴合, 镜像里有 130 分的特典版 (与普通版差 10 分): 换到特典版页面."""
+    client = _edition_client((_DIGITAL_URL,), v_minutes=130)
+    products = [
+        EditionProduct(product_id="start00331", service="digital", runtime=120),
+        EditionProduct(product_id="start00331v", suffix="v", service="digital", runtime=130, title="【特典版】"),
+    ]
+    asked = _mirror(monkeypatch, products)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(129)))
+    assert asked == [("START-331", "start00331")]
+    assert meta is not None and (meta.runtime, meta.title) == (130, "特典版")
+    assert meta.edition is not None and meta.edition.kind == EditionKind.SPECIAL
+
+
+@pytest.mark.asyncio
+async def test_mirror_without_a_special_does_not_send_extra_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _edition_client((_DIGITAL_URL,), v_minutes=130)
+    _mirror(monkeypatch, [EditionProduct(product_id="start00331", service="digital", runtime=120)])
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(129)))
+    assert meta is not None and meta.edition is None
+    assert _requested_ids(client) == ["start00331"]
+
+
+_EX_URL = "https://video.dmm.co.jp/av/content/?id=start00331ex"
+_TK_URL = "https://video.dmm.co.jp/av/content/?id=start00331tk"
+_A_URL = "https://video.dmm.co.jp/av/content/?id=start00331a"
+
+
+@pytest.mark.asyncio
+async def test_search_siblings_are_fetched_only_when_the_mirror_says_they_differ(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """镜像可用: 搜索结果里的同号后缀页只抓镜像判为特典版 / 分割版的和镜像里没有的; 镜像说内容相同 (包装版) 的不抓."""
+    client = _edition_client((_DIGITAL_URL, _EX_URL, _DIGITAL_V_URL, _TK_URL), v_minutes=130)
+    products = [
+        EditionProduct(product_id="start00331", service="digital", runtime=120),
+        EditionProduct(product_id="start00331ex", suffix="ex", service="digital", runtime=121, title="包装"),
+        EditionProduct(product_id="start00331v", suffix="v", service="digital", runtime=130, title="【特典版】"),
+    ]
+    _mirror(monkeypatch, products)
+    await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(129)))
+    ids = _requested_ids(client)
+    assert "start00331v" in ids and "start00331tk" in ids  # tk 镜像里没有: 抓
+    assert "start00331ex" not in ids  # 镜像: 与普通版片长相同的包装版
+
+
+@pytest.mark.asyncio
+async def test_search_siblings_without_the_mirror_are_limited_to_known_suffixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """镜像不可用: 只抓后缀为 v / ex / sp 或单个字母 (分割版) 的; ``tk`` 这类别的后缀不抓."""
+    client = _edition_client((_DIGITAL_URL, _TK_URL, _A_URL, _DIGITAL_V_URL), v_minutes=130)
+    _mirror(monkeypatch, None)
+    await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(129)))
+    ids = _requested_ids(client)
+    assert "start00331v" in ids and "start00331a" in ids
+    assert "start00331tk" not in ids
+
+
+@pytest.mark.asyncio
+async def test_mirror_query_swallows_only_database_style_errors() -> None:
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.exc import OperationalError
+
+    from amane.crawlers.r18dev import R18Database
+
+    def database(error: Exception) -> MagicMock:
+        @asynccontextmanager
+        async def broken_session():
+            raise error
+            yield
+
+        db = MagicMock(spec=R18Database)
+        db.session.side_effect = broken_session
+        return db
+
+    logger = MagicMock()
+    for error in (OperationalError("s", {}, Exception("timeout")), OSError("down"), TimeoutError()):
+        assert await dmm_editions._mirror_products(database(error), "START-331", None, logger) is None
+    with pytest.raises(ValueError, match="bug"):
+        await dmm_editions._mirror_products(database(ValueError("bug")), "START-331", None, logger)

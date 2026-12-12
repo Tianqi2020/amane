@@ -233,19 +233,28 @@ _EDITION_GAP_RATIO = 0.03
 
 
 def _different_editions(
-    left: MediaFile, right: MediaFile, left_version: FileVersion, right_version: FileVersion
+    left: MediaFile,
+    right: MediaFile,
+    left_version: FileVersion,
+    right_version: FileVersion,
+    *,
+    both_whole_or_same_part: bool,
 ) -> bool:
-    """两份文件是不同的内容版次: 一边 NFO 带「特典版」标签, 且两份文件的实测时长之差超过 ``max(3 分, 3%)`` (较短的一份算 3%).
+    """两份文件是不同的内容版次: 一边 NFO 带「特典版」标签, 且带标签的那份比另一份长出 ``max(3 分, 3%)`` (较短的一份算 3%).
 
     NFO 没有标签不说明什么 (别的工具写的 NFO 可能本来就是特典版的内容), 所以用文件自己的事实: 特典版比同号普通版多出特典影像.
-    任一份时长缺失或差在窗口内时判断不了, 返回 ``False``, 交回原规则 (两份都是特典版、时长相同的仍算重复).
+    只在两份都不分段 (或分段号相同) 时比时长: 整片对 CD1 的时长差来自分段, 不是版次, 照原规则算重复.
+    任一份时长缺失、差在窗口内、或带标签的那份反而更短时判断不了, 返回 ``False``, 交回原规则 (两份都是特典版的仍算重复).
+    查重发生在写 NFO 之前, 所以实际只在「库里已有的文件带标签」这个方向生效.
     """
-    if left_version.special_edition == right_version.special_edition:
+    if left_version.special_edition == right_version.special_edition or not both_whole_or_same_part:
         return False
     if not left.duration or not right.duration:
         return False
-    shorter = min(left.duration, right.duration)
-    return abs(left.duration - right.duration) > max(_EDITION_GAP_MINUTES * 60.0, shorter * _EDITION_GAP_RATIO)
+    special, plain = (left, right) if left_version.special_edition else (right, left)
+    assert special.duration is not None and plain.duration is not None
+    gap = special.duration - plain.duration
+    return gap > max(_EDITION_GAP_MINUTES * 60.0, plain.duration * _EDITION_GAP_RATIO)
 
 
 def are_duplicates(
@@ -258,8 +267,8 @@ def are_duplicates(
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
     - 绑定同一个条目.
-    - 一边的 NFO 带「特典版」标签、另一边没有, 且两份文件的实测时长之差超过 ``max(3 分, 3%)``: 是不同的内容版次, 不算重复.
-      时长缺失或差在窗口内时判断不了, 照下面的规则走.
+    - 一边的 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 ``max(3 分, 3%)``:
+      是不同的内容版次, 不算重复. 时长缺失、差在窗口内、带标签的更短、整片对分段时判断不了, 照下面的规则走.
     - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本); 版本不同时, 内容明显不同
       (``compare_content(...).looks_different``) 也算, 交给人工二次确认.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
@@ -280,7 +289,7 @@ def are_duplicates(
     if left_version is None:
         left_version = file_version(left, content_type, patterns.get(left.library_id))
     right_version = file_version(right, content_type, patterns.get(right.library_id))
-    if _different_editions(left, right, left_version, right_version):
+    if _different_editions(left, right, left_version, right_version, both_whole_or_same_part=left_cd == right_cd):
         return False
     if left_version.version is right_version.version:
         return True
