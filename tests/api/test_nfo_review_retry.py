@@ -134,7 +134,7 @@ async def seed_fields(
         number, title="中文标题", tags=["巨乳"], runtime=120, plot="人工", field_sources=sources
     )
     assert meta.id is not None
-    # 旧版本导入留下的锁 (没有用户记录); 用户锁见 test_retry_leaves_user_locks_alone.
+    # 旧版本导入留下的锁 (没有用户记录); 用户锁见 test_retry_leaves_user_ui_lock_alone_for_ordered_field.
     await repo.set_metadata_locks(meta.id, {F.TITLE, F.TAGS, F.RUNTIME}, by_user=False)
     await repo.replace_nfo_reviews(
         meta.id,

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import NfoReviewChoice, NfoReviewStatus
+from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.enums import MetadataField
 from amane.handlers import ScrapePayload
 from amane.llm.adjudicator import Choice
@@ -92,22 +92,53 @@ async def test_plain_scrape_keeps_llm_choice_of_nfo_without_asking_again(
 async def test_plain_scrape_keeps_pending_conflict_value_stable(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """待人工的冲突: 值暂用旧 NFO 的, 普通刮削不让它变成网上的值, 也不去问大模型; 判定行仍待审、还是同一行."""
+    """待人工的冲突 (没有大模型): 值暂用旧 NFO 的, 普通刮削不让它变成网上的值; 判定行仍待审、还是同一行."""
     await _first_import(repo, resource_store, tmp_path)
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
     before = await _title_row(repo, meta.id)
     assert before.status is NfoReviewStatus.PENDING
-    asked = FakeAdjudicator(Choice.ONLINE)
 
     for _ in range(2):
-        await _handler(repo, resource_store, OnlineCrawler(), asked).handle(_plain())
+        await _handler(repo, resource_store, OnlineCrawler(), None).handle(_plain())
         again = await repo.get_metadata(meta.id)
         assert again is not None and again.title == "中文标题"
         row = await _title_row(repo, meta.id)
         assert row.id == before.id and row.status is NfoReviewStatus.PENDING
 
+
+@pytest.mark.asyncio
+async def test_plain_scrape_does_not_reask_pending_row_the_llm_could_not_decide(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """大模型答了「拿不准」(理由非空) 的待审行: 两边值没变就沿用, 不再问大模型; 理由为空的待审行 (没有大模型 / 请求失败) 会重新裁决."""
+    media_id = await _media(repo, tmp_path)
+    await _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.UNDECIDED)).handle(
+        _payload(media_id, reset=False)
+    )
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=F.TITLE,
+                status=NfoReviewStatus.PENDING,
+                nfo_value="中文标题",
+                online_value="日本語タイトル",
+                evidence={"javdb": "日本語タイトル"},
+                reason="拿不准",
+            )
+        ],
+    )
+    asked = FakeAdjudicator(Choice.ONLINE)
+
+    await _handler(repo, resource_store, OnlineCrawler(), asked).handle(_plain())
+
     assert asked.calls == []
+    after = await repo.get_metadata(meta.id)
+    assert after is not None and after.title == "中文标题"
 
 
 @pytest.mark.asyncio
@@ -156,9 +187,7 @@ async def test_failed_reimport_falls_back_to_snapshot_and_marks_it_stale(
     media_id = await _first_import(repo, resource_store, tmp_path)
     (tmp_path / "ABC-123" / "ABC-123.nfo").unlink()
 
-    result = await _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE)).handle(
-        _payload(media_id, reset=True)
-    )
+    result = await _handler(repo, resource_store, OnlineCrawler(), None).handle(_payload(media_id, reset=True))
 
     assert result.result is not None and result.result.cleared_field_reviews == 0
     meta = await repo.get_metadata_by_number("ABC-123")

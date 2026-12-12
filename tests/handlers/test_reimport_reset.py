@@ -94,7 +94,7 @@ async def test_failed_import_clears_no_rows_and_keeps_nfo_values(
     """旧 NFO 找不到: 不清行、不解锁; 退回普通刮削, 用库里的旧 NFO 快照 (见 test_nfo_snapshot_scrape), 待审冲突与旧 NFO 独有的简介都不变."""
     media_id = await _first_import(repo, resource_store, tmp_path)
     (tmp_path / "ABC-123" / "ABC-123.nfo").unlink()  # 旧 NFO 找不到: 退回普通刮削
-    handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
+    handler = _handler(repo, resource_store, OnlineCrawler(), None)
 
     result = await handler.handle(_payload(media_id, reset=True))
 
