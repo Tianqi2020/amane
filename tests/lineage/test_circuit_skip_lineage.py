@@ -127,3 +127,36 @@ def test_frozen_site_keeps_stale_but_takes_this_runs_identity_marks() -> None:
     assert merged["javdb"][STALE_MARK] == old_stale
     assert merged["javdb"][IDENTITY_MARK]["state"] == "excluded"
     assert merged["dmm"] == {"title": "d2"}
+
+
+def test_skipped_does_not_cover_identity_verdicts() -> None:
+    """被熔断跳过的站: 原状态是 accepted / stale 记 ``skipped``; excluded / held / disputed / demoted / released 保留原结论, basis 追加 ``circuit_open``."""
+    from amane.lineage.recorder import build_verdicts
+
+    snaps = {
+        "accepted": {"title": "a"},
+        "stale": {STALE_MARK: {"reason": "timeout"}},
+        "excluded": {"title": "e", IDENTITY_MARK: {"state": "excluded"}},
+        "held": {"title": "h", IDENTITY_MARK: {"state": "held"}},
+        "disputed": {"title": "d", IDENTITY_MARK: {"state": "disputed"}},
+        "demoted": {"title": "m", IDENTITY_MARK: {"state": "demoted"}},
+        "released": {"title": "r", IDENTITY_MARK: {"state": "released"}},
+    }
+    rows = build_verdicts(
+        snaps,
+        excluded=[{"site": "excluded", "basis": "duration"}],
+        held=[],
+        disputes=[],
+        demoted=[],
+        durations={},
+        failed_sites=[],
+        task_id=1,
+        circuit_skipped=set(snaps),
+    )
+    by = {r["site_key"]: r for r in rows}
+    assert by["accepted"]["verdict"] == "skipped" and by["accepted"]["basis"] == "circuit_open"
+    assert by["stale"]["verdict"] == "skipped"
+    for name in ("excluded", "held", "disputed", "demoted", "released"):
+        assert by[name]["verdict"] == name
+        assert by[name]["basis"].endswith("circuit_open")
+    assert by["excluded"]["basis"] == "duration|circuit_open"

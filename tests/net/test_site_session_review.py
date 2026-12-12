@@ -51,7 +51,7 @@ class TestEligibility:
         view, store = _view(SiteConfig(cookie={"cf_clearance": "CF-FAKE", "other": "S-FAKE"}))
         view.trip_login_circuit("x", strong=True)
         assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]  # 声明的名字一个都没配
-        view2, store2 = _view(SiteConfig(cookie={"cf_clearance": "CF-FAKE", "_jdb_session": "S-FAKE"}))
+        view2, store2 = _view(SiteConfig(cookie={"cf_clearance": "CF-FAKE", "remember_me_token": "S-FAKE"}))
         view2.trip_login_circuit("x", strong=True)
         assert store2.get("jd").circuit_open() is True  # type: ignore[union-attr]
 
@@ -77,12 +77,12 @@ class TestEligibility:
 
 class TestSignalStrength:
     def test_strong_signal_trips_at_once(self) -> None:
-        view, store = _view(SiteConfig(cookie={"_jdb_session": "S-FAKE"}))
+        view, store = _view(SiteConfig(cookie={"remember_me_token": "S-FAKE"}))
         view.trip_login_circuit("scraping.site_config.javdb.cookie", strong=True)
         assert store.get("jd").circuit_open() is True  # type: ignore[union-attr]
 
     def test_weak_signal_needs_prior_logged_in_or_three_in_a_row(self) -> None:
-        view, store = _view(SiteConfig(cookie={"_jdb_session": "S-FAKE"}))
+        view, store = _view(SiteConfig(cookie={"remember_me_token": "S-FAKE"}))
         session = store.get("jd")
         assert session is not None
         view._note_login_state(URL, LOGGED_OUT)
@@ -93,7 +93,7 @@ class TestSignalStrength:
         assert session.circuit_open() is True  # 见过已登录之后一次就够
 
     def test_three_consecutive_logged_out_trip_without_prior_login(self) -> None:
-        view, store = _view(SiteConfig(cookie={"_jdb_session": "S-FAKE"}))
+        view, store = _view(SiteConfig(cookie={"remember_me_token": "S-FAKE"}))
         for _ in range(2):
             view._note_login_state(URL, LOGGED_OUT)
         assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]
@@ -101,7 +101,7 @@ class TestSignalStrength:
         assert store.get("jd").circuit_open() is True  # type: ignore[union-attr]
 
     def test_logged_in_page_resets_the_weak_counter(self) -> None:
-        view, store = _view(SiteConfig(cookie={"_jdb_session": "S-FAKE"}))
+        view, store = _view(SiteConfig(cookie={"remember_me_token": "S-FAKE"}))
         session = store.get("jd")
         assert session is not None
         session.seen_logged_in = False
@@ -146,7 +146,7 @@ async def test_crawler_started_before_reset_does_not_retrip(monkeypatch: pytest.
     from amane.crawlers.sites.javdb import JavDBCrawler
 
     login_wall = '<form class="auth-view"><input type="password"></form>'
-    cfg = SiteConfig(cookie={"_jdb_session": "OLD-FAKE"}, base_url=HOST)
+    cfg = SiteConfig(cookie={"remember_me_token": "OLD-FAKE"}, base_url=HOST)
     store = SessionStore(persist=None)
     store.sync({"jd": cfg}, DOMAINS)
     web = WebClient(limiters=RateLimiters(default_rate=1000), sessions=store)
@@ -164,7 +164,7 @@ async def test_crawler_started_before_reset_does_not_retrip(monkeypatch: pytest.
     crawler = JavDBCrawler(HttpClient(web=web, sessions=store).for_source("jd", cfg, [HOST], JAVDB_LOGIN_PROBE), cfg)
     task = asyncio.create_task(crawler.fetch(SearchQuery(number="ABC-123")))
     await asyncio.sleep(0.05)
-    store.sync({"jd": SiteConfig(cookie={"_jdb_session": "IMPORTED-FAKE"}, base_url=HOST)}, DOMAINS)
+    store.sync({"jd": SiteConfig(cookie={"remember_me_token": "IMPORTED-FAKE"}, base_url=HOST)}, DOMAINS)
     reply.set()
     with pytest.raises(SourceError):  # 登录墙
         await task
