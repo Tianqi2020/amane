@@ -50,7 +50,7 @@ from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
-from .alerts import AlertBoard, broadcast_changes, login_state_listener
+from .alerts import AlertBoard, broadcast_changes, login_state_listener, refresh_dependency_alerts
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
 from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
@@ -204,6 +204,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     alerts = AlertBoard()
     broadcast_changes(alerts, event_bus)
     sessions = SessionStore(persist=make_cookie_persister(config), on_login_state=login_state_listener(alerts))
+    # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
+    refresh_dependency_alerts(hot, alerts)
     stack = build_network_stack(
         hot,
         r18_db=r18_db,

@@ -12,17 +12,25 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
+import structlog
+
 from ..events import Event, EventType
+from ..net.backends import BROWSER_EXTRA_FIX, missing_browser_packages
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ..config import HotSettings
     from ..events import EventBus
+
+logger = structlog.get_logger()
 
 AlertSeverity = Literal["warning", "error"]
 
 CODE_SITE_LOGIN_LOST = "site_login_lost"
 """站点登录失效 (已熔断): ``params = {"site": 站点名}``."""
+CODE_MISSING_DEPENDENCY = "missing_dependency"
+"""设置里用到的浏览器后端缺可选依赖: ``params = {"package": 包名, "fix": 修复命令}``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +72,28 @@ class AlertBoard:
     def _changed(self) -> None:
         if self.on_change is not None:
             self.on_change()
+
+
+def refresh_dependency_alerts(hot: HotSettings, board: AlertBoard) -> list[str]:
+    """检查设置里要用的浏览器引擎包是否都装了; 缺的打 warning 日志并登记告警, 补上的清掉. 返回缺失的包名. 不阻止启动."""
+    missing = missing_browser_packages(hot)
+    for package in missing:
+        if board.raise_alert(
+            f"{CODE_MISSING_DEPENDENCY}:{package}",
+            CODE_MISSING_DEPENDENCY,
+            "warning",
+            package=package,
+            fix=BROWSER_EXTRA_FIX,
+        ):
+            logger.warning(
+                "optional dependency missing for configured browser backend",
+                package=package,
+                fix=BROWSER_EXTRA_FIX,
+            )
+    for key in [a.key for a in board.items() if a.code == CODE_MISSING_DEPENDENCY]:
+        if key.split(":", 1)[1] not in missing:
+            board.clear(key)
+    return missing
 
 
 def broadcast_changes(board: AlertBoard, bus: EventBus) -> None:
