@@ -1,0 +1,138 @@
+"""「某个站这次没拿到新数据」的影片清单: 补抓该站用.
+
+两个依据合并 (同一部片同一个站只出一条):
+
+1. 库里 ``Metadata.raw`` 的快照状态 (刮削时给没取到的站写的 ``_stale`` 标记, 见 ``aggregate/stale.py``):
+   - 该站在这部片的路由里, 却没有任何快照 -> ``missing``;
+   - 快照带失败类 ``_stale`` (登录失效、质询、超时等, 原因见 ``reason``) 或「没查 / 路由外」(``not_in_route`` / ``not_fetched``) -> ``failed`` / ``missing``;
+   - 「跳过 (番号前缀不符)」「同号分不清」「线索对不上」「没找到旧 NFO」是确定的结论, 不算没取到.
+2. 第二层最近一次判定里该站的逐站结论 (``identity_site_verdicts.verdict == 'failed'``, 即快照本身没标记 stale 但这次刮削记为失败).
+
+清单只读, 不改任何数据; 实际补抓用 ``ScrapePayload.only_sites``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from ..aggregate.reconcile import base_site
+from ..aggregate.stale import (
+    PINNED_REASONS,
+    REASON_NFO_NOT_FOUND,
+    REASON_NOT_FETCHED,
+    REASON_NOT_IN_ROUTE,
+    REASON_SKIPPED_BY_PREFIX,
+    STALE_MARK,
+    is_failure_reason,
+    stale_reason,
+)
+from .store import JUDGMENTS, VERDICTS
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping, Sequence
+
+    from ..db.repository import Repository
+    from .store import LineageStore
+
+GAP_STATES = ("failed", "missing")
+_DEFINITE = PINNED_REASONS | {REASON_SKIPPED_BY_PREFIX, REASON_NFO_NOT_FOUND}
+"""确定的结论 (这个站对这部片没有可取的数据): 不算「没拿到」."""
+_PAGE = 200
+
+
+@dataclass(frozen=True, slots=True)
+class SiteGap:
+    metadata_id: int
+    number: str
+    variant: str
+    content_type: str
+    state: str
+    """``failed`` (请求失败过) / ``missing`` (没有快照或没查)."""
+    reason: str | None
+    """快照 ``_stale.reason`` (失败原因); 只靠第二层结论判出时为 ``failed``, 没有快照时为 ``None``."""
+    tried_at: str | None
+    source: str
+    """``raw`` (库里的快照状态) / ``lineage`` (第二层逐站结论)."""
+
+
+def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, str | None, str | None] | None:
+    """这部片里 ``site`` 的快照状态: ``(state, reason, tried_at)``; 已取到数据或结论确定返回 ``None``; 没有任何快照返回 ``("missing", None, None)``."""
+    mine = {k: v for k, v in snapshots.items() if base_site(k) == site}
+    if not mine:
+        return ("missing", None, None)
+    worst: tuple[str, str | None, str | None] | None = None
+    for snap in mine.values():
+        reason = stale_reason(snap)
+        if reason is None:
+            return None  # 有一份正常快照 (多语言站任一语言取到即可)
+        if reason in _DEFINITE:
+            return None
+        mark = snap.get(STALE_MARK) if isinstance(snap, dict) else None
+        tried = str(mark.get("tried_at")) if isinstance(mark, dict) and mark.get("tried_at") else None
+        if is_failure_reason(reason):
+            worst = ("failed", reason, tried)
+        elif worst is None and reason in {REASON_NOT_IN_ROUTE, REASON_NOT_FETCHED}:
+            worst = ("missing", reason, tried)
+    return worst
+
+
+async def _failed_by_lineage(store: LineageStore | None, site: str) -> set[tuple[str, str]]:
+    """第二层当前判定里该站逐站结论为 ``failed`` 的 (番号, variant)."""
+    if store is None:
+        return set()
+    conn = await store.connection()
+    cursor = await conn.execute(
+        f"SELECT DISTINCT v.number, v.variant FROM {VERDICTS} v JOIN {JUDGMENTS} j ON j.id = v.judgment_id "
+        "WHERE v.superseded_at IS NULL AND j.superseded_at IS NULL AND v.verdict = 'failed' "
+        "AND (v.site_key = ? OR v.site_key LIKE ?)",
+        (site, f"{site}:%"),
+    )
+    return {(row[0], row[1] or "") for row in await cursor.fetchall()}
+
+
+async def list_site_gaps(
+    repo: Repository,
+    store: LineageStore | None,
+    site: str,
+    *,
+    routes: Mapping[str, Collection[str]],
+    states: Sequence[str] = GAP_STATES,
+    limit: int | None = None,
+) -> list[SiteGap]:
+    """``routes``: 内容类型 -> 该类型路由里的站名 (``hot.scraping.content_routes``); 站不在路由里的影片不列."""
+    lineage_failed = await _failed_by_lineage(store, site)
+    out: list[SiteGap] = []
+    offset = 0
+    while True:
+        page = await repo.list_metadata_raw(offset=offset, limit=_PAGE)
+        if not page:
+            break
+        offset += _PAGE
+        for row in page:
+            if site not in {str(s) for s in routes.get(str(row["content_type"]), ())}:
+                continue
+            gap = classify_snapshots(row["raw"], site)
+            source = "raw"
+            if gap is None and (row["number"], row["variant"] or "") in lineage_failed:
+                gap, source = ("failed", "failed", None), "lineage"
+            if gap is None or gap[0] not in states:
+                continue
+            out.append(
+                SiteGap(
+                    metadata_id=row["id"],
+                    number=row["number"],
+                    variant=row["variant"] or "",
+                    content_type=str(row["content_type"]),
+                    state=gap[0],
+                    reason=gap[1],
+                    tried_at=gap[2],
+                    source=source,
+                )
+            )
+            if limit is not None and len(out) >= limit:
+                return out
+    return out
+
+
+__all__ = ["GAP_STATES", "SiteGap", "classify_snapshots", "list_site_gaps"]
