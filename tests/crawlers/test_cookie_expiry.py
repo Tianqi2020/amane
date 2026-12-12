@@ -39,7 +39,7 @@ class _Web:
         return None
 
     async def get_text(self, url: str, *, cookies: dict[str, str] | None = None, **_: Any) -> str:
-        self.calls.append((url, dict(cookies) if cookies else None))
+        self.calls.append((url, dict((cookies() if callable(cookies) else cookies) or {}) or None))
         if self.fail_first:
             self.fail_first = False
             raise RequestError(
@@ -48,7 +48,7 @@ class _Web:
         return self.text
 
     async def request(self, method: str, url: str, *, cookies: dict[str, str] | None = None, **_: Any) -> Any:
-        self.calls.append((url, dict(cookies) if cookies else None))
+        self.calls.append((url, dict((cookies() if callable(cookies) else cookies) or {}) or None))
         return SimpleNamespace(headers=Headers(), status_code=200, text=self.text, content=b"", url=url)
 
 
