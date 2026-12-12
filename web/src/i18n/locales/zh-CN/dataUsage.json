@@ -109,6 +109,14 @@
       "name": "快照归档与改动记录",
       "note": "被覆盖或移除前的各站原始资料, 以及字段改动的改前改后记录 (按月的 jsonl 文件). 之后迁移要用. 不可清除."
     },
+    "raw_pages": {
+      "name": "详情页原文库",
+      "note": "各站详情页的原始网页 (zstd 压缩, 按内容去重, 文件 raw-pages.db). 可能含登录账号信息, 只留本机, 导出与备份不带. 不可清除."
+    },
+    "sources": {
+      "name": "来源库",
+      "note": "各站详情页解析出的快照观测、页面应答记录与失败尝试 (文件 sources.db, 只追加). 与详情页原文库配合使用. 不可清除."
+    },
     "translation_cache": {
       "name": "译文缓存",
       "note": "翻译过的文本. 清除后同样的文本要重新翻译, 会再次消耗大模型额度, 换了模型也可能复现不出同样的译文."
@@ -169,6 +177,60 @@
       "name": "测试模式撤销区",
       "note": "测试模式暂存的原文件, 撤回要用它. 不可在此清除, 请到设置的测试模式一节处理."
     }
+  },
+  "sourcesPurge": {
+    "open": "第一层历史清理",
+    "title": "第一层历史清理",
+    "intro": "清理来源库里已被新版本取代、且超过保留期的旧站点快照 (含它们的页面记录与不再被引用的详情页原文), 以及已被取代、超过保留期的图片 / 预告下载记录. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 还在引用的快照不清; 测试模式开着时不清; 从回收包还原出来的行在一个保留期内不会再被清 (避免刚还原又被清走). 保留期与范围在设置的「来源库」一节. 清理先把内容打成回收包, 在回收站保留期内可以一键还原.",
+    "preview": "预览",
+    "previewTitle": "按保留 {{months}} 个月、范围「{{scope}}」预览",
+    "scope": {
+      "superseded_only": "只清已被取代的旧快照",
+      "all": "含当前快照"
+    },
+    "blocked": {
+      "test_mode": "测试模式开着, 现在不能清理 (关掉测试模式并确认账本已处理后再试).",
+      "scope_all_unconfirmed": "清理范围「含当前快照」还没等到用户确认, 现在不能清理 (请在设置里改回默认范围).",
+      "other": "现在不能清理."
+    },
+    "counts": "快照 {{snapshots}} 份, 重复观测记录 {{seen}} 条, 页面记录 {{pageFetches}} 条, 详情页原文 {{pages}} 份, 下载记录 {{resourceFetches}} 条",
+    "freeSize": "预计释放 {{size}}",
+    "keptInUse": "因第二层还在引用而保留: {{rows}} 份快照 ({{hashes}} 种内容)",
+    "nothing": "没有可清理的内容",
+    "recoverable": "确认后先写回收包再删除; 可以在下方列表里还原.",
+    "confirm": "确认清理",
+    "doneTitle": "已清理",
+    "done": "已清理 {{counts}}, 释放 {{size}}; 回收包 {{file}}",
+    "pagesLeftover": "有 {{value}} 份原文没删成, 留在原文库里 (回收包里也有一份), 不影响数据",
+    "packages": "回收包",
+    "noPackages": "还没有回收包",
+    "retention": "回收包保留 {{days}} 天, 到期自动删除 (设置里的「回收站」一节)",
+    "retentionNever": "回收包不按时间到期",
+    "columns": {
+      "time": "清理时间",
+      "content": "内容",
+      "status": "状态"
+    },
+    "packageSize": "包 {{size}}",
+    "status": {
+      "available": "可还原",
+      "restored": "已还原",
+      "expired": "已到期删除",
+      "missing": "包文件缺失"
+    },
+    "expiresAt": "到期 {{time}}",
+    "restoredAt": "还原于 {{time}}",
+    "restore": "还原",
+    "restoredTitle": "已还原",
+    "restored": "已放回快照 {{snapshots}} 份, 重复观测记录 {{seen}} 条, 页面记录 {{pageFetches}} 条, 原文 {{pages}} 份, 下载记录 {{resourceFetches}} 条",
+    "restoredSkipped": "有 {{value}} 项因原位置已被占用而跳过: {{detail}}",
+    "restoredSuperseded": "有 {{value}} 份快照同键已有当前快照, 还原成了被取代的旧版本",
+    "orphanPages": "其中 {{value}} 份原文没有任何记录引用 (遗留), 一并打包",
+    "unrecordedPackages": "回收包目录里有 {{value}} 个清理记录没有登记的包 (只列出, 不会自动删除, 请人工确认): {{names}}",
+    "previewError": "预览失败",
+    "purgeError": "清理失败, 没有删除任何数据",
+    "restoreError": "还原失败, 没有放回任何数据",
+    "listError": "读取回收包列表失败"
   },
   "placeholders": {
     "title": "疑似占位图待审",

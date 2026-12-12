@@ -662,7 +662,7 @@ class ScrapingConfig(SettingsModel):
     trailer_offload_video_threshold: int = Field(
         default=10000,
         ge=0,
-        description="库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
+        description="库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
     )
 
     resource_recheck_hours: int = Field(
@@ -1296,6 +1296,40 @@ class TrashConfig(SettingsModel):
         ge=0,
         le=1_000_000,
         description="每个媒体库的回收目录里删除内容的容量上限 (GB), 超过时从最旧的开始永久清理. 0 表示不按容量清理",
+    )
+
+
+class SourcesPurgeScope(StrEnum):
+    SUPERSEDED_ONLY = "superseded_only"
+    """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
+    ALL = "all"
+    """当前快照也可以清 (超过保留期没再观测到的); **待用户确认**: 确认前接口与自动清理遇到它一律拒绝 (409 / 跳过)."""
+
+
+class SourcesConfig(SettingsModel):
+    """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
+
+    清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
+    """
+
+    retention_months: int = Field(
+        default=6,
+        ge=1,
+        le=120,
+        description="被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理",
+    )
+    purge_scope: SourcesPurgeScope = Field(
+        default=SourcesPurgeScope.SUPERSEDED_ONLY,
+        description=(
+            '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: '
+            "确认前手动清理与自动清理遇到它一律拒绝)"
+        ),
+        json_schema_extra={"x-hidden": True},
+    )
+    auto_purge: bool = Field(
+        default=False,
+        description="自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭",
     )
 
 
@@ -2106,6 +2140,7 @@ class HotSettings(SettingsModel):
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     trash: TrashConfig = Field(default_factory=TrashConfig)
+    sources: SourcesConfig = Field(default_factory=SourcesConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

@@ -21,6 +21,7 @@ from amane.library.rules import UNDO_DIRNAME
 from amane.media import apply_cover_watermarks
 from amane.media.watermarks import user_watermark_dir
 from amane.parsing import ContentType, Mosaic, VideoSize, shows_uncensored
+from amane.sources.resource_context import current_context
 from tests.api.conftest import make_app
 from tests.helpers import tree_snapshot
 
@@ -258,6 +259,29 @@ async def test_only_poster_and_thumb_change(
     # 旧图原样进了回收批次, 不在库内旧图上叠加水印.
     trashed = {p.name: p.read_bytes() for p in (case.library_root / TRASH_DIRNAME).rglob("*.jpg")}
     assert trashed == {"thumb.jpg": OLD, "poster.jpg": OLD}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_source_images_are_fetched_inside_a_resource_context(
+    client: AsyncClient, make_case: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, seed_library: Repository
+) -> None:
+    """第 2 轮建议 6: 更新角标补取源图 (``acquire_first_local``) 也带 resource_context (对象 / metadata_id / 站键), 下载记录才有归属."""
+    case = await make_case("ABC-123-C.mp4", poster_urls=[POSTER_URL])
+    seen: list[tuple[list[str], Any]] = []
+    real = file_marks.acquire_first_local
+
+    async def spy(urls: list[str], *args: Any, **kwargs: Any) -> Any:
+        seen.append((urls, current_context()))
+        return await real(urls, *args, **kwargs)
+
+    monkeypatch.setattr(file_marks, "acquire_first_local", spy)
+    await _run(client, case.media_id)
+    assert {tuple(urls) for urls, _ in seen} == {(POSTER_URL,), (THUMB_URL,)}
+    media = await seed_library.get_media_file(case.media_id)
+    assert media is not None and media.metadata_id is not None
+    for _, ctx in seen:
+        assert ctx is not None and ctx.subject_kind == "movie" and ctx.subject_key == "ABC-123"
+        assert ctx.metadata_id == media.metadata_id
 
 
 # ---------------------------------------------------------------- 角标随相位增减

@@ -9,14 +9,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.crawlers.http import HttpClient
+from amane.crawlers.http import HttpClient, collect_details
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.nagae import NagaeCrawler, page_number
-from amane.enums import ActorGender
+from amane.enums import ActorGender, BrowserMode
+from amane.net.http import RateLimiters, WebClient
 
 FIXTURES = Path(__file__).parent / "fixtures" / "nagae"
 BASE = "https://www.nagae-style.com"
@@ -236,3 +238,28 @@ async def test_unparsable_sale_date_falls_back_to_rental_then_digital_date() -> 
     assert result is not None
     assert result.release_physical == "2021-07-12"
     assert result.release == "2021-07-12"
+
+
+@pytest.mark.asyncio
+async def test_only_the_detail_page_is_captured_not_the_search_page() -> None:
+    """D1 = a: 只存影片详情页. 检索页 (``/?s=``) 的原文不记, 详情页记一份."""
+
+    pages = _hit_pages()
+
+    async def request(method: str, url: str, **kwargs: object) -> SimpleNamespace:
+        body = next(b for needle, b in pages.items() if needle in url).encode()
+        return SimpleNamespace(
+            content=body,
+            text=body.decode(),
+            status_code=200,
+            url=url,
+            encoding="utf-8",
+            headers={"Content-Type": "text/html; charset=utf-8"},
+        )
+
+    web = WebClient(limiters=RateLimiters(default_rate=100))
+    web.request = AsyncMock(side_effect=request)  # type: ignore[method-assign]
+    crawler = NagaeCrawler(HttpClient(web=web, browser_mode=BrowserMode.OFF))
+    with collect_details() as collector:
+        assert await crawler.fetch(SearchQuery(number="NSFS-001")) is not None
+    assert [page.url for page in collector.pages] == [WORK]
