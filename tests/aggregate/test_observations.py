@@ -9,6 +9,7 @@ from amane.aggregate.engine import _normalize_source_text, aggregate, title_nois
 from amane.crawlers.http import capture_detail
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchHint, SearchQuery
 from amane.net.errors import FailureReason, SourceError
+from amane.utils.text import strip_number_prefix
 from tests.aggregate.test_engine import DB, DMM, K1, K2, MockCrawler, _full_metadata, compile_priority
 
 
@@ -280,25 +281,35 @@ def test_source_text_normalization_strips_number_prefix_from_title(
     assert _normalize_source_text(meta).title == expected
 
 
+async def _title_of(title: str) -> tuple[str | None, str | None]:
+    """聚合一部片, 返回 (取值后的标题, 第一层快照里的标题)."""
+    meta = _full_metadata(number="RBD-582", title=title)
+    fp = compile_priority([DB], {}, {})
+    result = await aggregate(SearchQuery("RBD-582"), {K1: PageCrawler(meta)}, field_priority=fp)
+    return result.metadata.title, result.observations[0].payload["title"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("title", "expected"),
     [
-        ("RBD-582 美人教師【圧倒的4K映像でヌク！】", "美人教師"),
+        ("美人教師【圧倒的4K映像でヌク！】", "美人教師"),
         ("【特典付き】RBD-582 美人教師（BOD）", "美人教師"),
         ("美人教師【MGSだけのおまけ映像付き+10分】", "美人教師"),
         ("【前編】美人教師", "【前編】美人教師"),
         ("【圧倒的4K映像でヌク！】", "【圧倒的4K映像でヌク！】"),
     ],
 )
-def test_source_text_normalization_strips_title_noise_with_default_patterns(title: str, expected: str) -> None:
-    assert _normalize_source_text(MediaMetadata(number="RBD-582", title=title)).title == expected
+async def test_title_noise_is_stripped_at_value_taking_not_in_snapshot(title: str, expected: str) -> None:
+    """词表清洗只作用于取值: 第一层快照里的标题保持来源原文 (只去番号前缀), 改词表不会让快照变."""
+    value, snapshot = await _title_of(title)
+    assert value == expected
+    assert snapshot == strip_number_prefix(title, "RBD-582")
 
 
-def test_source_text_normalization_uses_configured_patterns() -> None:
-    meta = MediaMetadata(number="RBD-582", title="美人教師【自分用】（BOD）")
+@pytest.mark.asyncio
+async def test_title_noise_uses_configured_patterns() -> None:
     with title_noise_patterns([r"【自分用】"]):
-        assert _normalize_source_text(meta).title == "美人教師（BOD）"
+        assert (await _title_of("美人教師【自分用】（BOD）"))[0] == "美人教師（BOD）"
     with title_noise_patterns([]):
-        assert (
-            _normalize_source_text(MediaMetadata(number="RBD-582", title="美人教師（BOD）")).title == "美人教師（BOD）"
-        )
+        assert (await _title_of("美人教師（BOD）"))[0] == "美人教師（BOD）"

@@ -1599,6 +1599,10 @@ def _fill_scalar(
 ) -> None:
     if field == MetadataField.ACTORS:
         result.actors = [item.model_copy() for item in data.actors]
+    elif field == MetadataField.TITLE:
+        # 标题清洗词表只在取值时用: 第一层快照与 ``raw`` 存的是来源原文, 改词表不会让快照变.
+        # 标记可能挡在番号前面: 清完词表再剥一次番号前缀.
+        result.title = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
     else:
         setattr(result, field, getattr(data, field))
     result.field_sources[field] = source_key
@@ -1762,16 +1766,13 @@ def title_noise_patterns(patterns: Sequence[str]) -> Generator[None]:
 
 
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
-    """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (翻译之前).
+    """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (确定性规则, 第一层快照里的标题也不带); 标题清洗词表不在这里, 见 ``_fill_scalar``.
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
     函数幂等, 与落库钩子重复调用安全.
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
-    # 标题: 开头的本片番号与促销 / 配信标记 (词表见 ``ScrapingConfig.title_noise_patterns``) 同在这一处去掉, 先后各剥一次番号 (标记可能挡在番号前).
-    title = strip_number_prefix(meta.title, meta.number)
-    title = strip_title_noise(title, _TITLE_NOISE.get())
-    meta.title = strip_number_prefix(title, meta.number)
+    meta.title = strip_number_prefix(meta.title, meta.number)
     return meta
 
 
