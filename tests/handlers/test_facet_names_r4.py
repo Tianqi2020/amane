@@ -12,6 +12,7 @@ from amane.crawlers.r18dev import R18Database
 from amane.db.facet_names import UnmappedReason
 from amane.db.models import FacetKind
 from amane.handlers.facet_names_sync import unmapped_report
+from amane.handlers.models import FacetNamesKindOutcome
 from amane.utils.name_key import match_key
 from tests.handlers.test_facet_names_by_film import (
     CONTEST_LABELS,
@@ -371,10 +372,15 @@ async def test_r5_s1_rule_kept_against_a_raw_conflict_keeps_the_contested_brand_
     assert await _rules(repo, FacetKind.PUBLISHER) == rules
 
 
-async def test_r7_rule_removed_for_another_reason_takes_the_contested_brands_activation_with_it(
+def _changes(part: FacetNamesKindOutcome) -> tuple[int, int, int, int]:
+    return (part.rules_added, part.rules_removed, part.rules_changed, part.film_changes)
+
+
+async def test_r7_contested_brand_whose_display_name_is_in_use_stays_activated_when_its_rule_is_removed_for_another_reason(
     repo: Repository, tmp_path: Path
 ) -> None:
-    """规则因别的原因 (来源名在新数据包里成了别的牌子的名字) 删掉 -> 争用牌子的启用也跟着没有, 补写的规则同一次同步里就删."""
+    """启用争用牌子的规则因别的原因 (来源名在新数据包里成了别的牌子的名字) 删掉, 但这个牌子的片正用着它的显示名 (争用方不在库里):
+    牌子照样启用, 补写的规则 (Own Name) 一直保留 -- 不先删、下一次再写回. 第 2 次同步之后零变化."""
     for number in ("PUB-001", "PUB-002"):
         await _film(repo, number, None, "旧共有")
     r18 = FakeR18(MAKERS, CONTEST_LABELS, [video("PUB-001", label=31), video("PUB-002", label=31)])
@@ -384,11 +390,44 @@ async def test_r7_rule_removed_for_another_reason_takes_the_contested_brands_act
     assert "旧共有" in first_rules and "Own Name" in first_rules
     r18.tables["derived_label"] = [*CONTEST_LABELS, (33, "旧共有", None)]  # 新数据包: 33 号牌子叫「旧共有」
 
-    await _run(handler)
+    second = await _run(handler)
 
     rules = await _rules(repo, FacetKind.PUBLISHER)
     assert rules.get("旧共有", (None,))[0] != "ミナミ共有"  # 不留指向别的牌子的名字级规则
+    assert rules["Own Name"][0] == "ミナミ共有"  # 牌子的片用着显示名: 启用不变, 补写的规则保留
+    assert _changes(second.publisher) == (0, 1, 0, 0)  # 只删了「旧共有」一条
+    for _ in range(3):
+        again = await _run(handler)
+        assert _changes(again.publisher) == (0, 0, 0, 0)
+        assert await _rules(repo, FacetKind.PUBLISHER) == rules
+    assert await _names(repo, FacetKind.PUBLISHER) == {"ミナミ共有": 2}
+
+
+async def test_r7_rule_removed_for_another_reason_takes_the_activation_with_it_when_the_contester_is_in_the_library(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """同上, 但争用方 (32 号) 的片也在库里, 牌子不能靠显示名启用: 启用跟着规则一起没有, 补写的规则同一次同步里就删, 之后零变化."""
+    for number in ("PUB-001", "PUB-002"):
+        await _film(repo, number, None, "旧共有")
+    r18 = FakeR18(
+        MAKERS, CONTEST_LABELS, [video("PUB-001", label=31), video("PUB-002", label=31), video("PUB-009", label=32)]
+    )
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    assert "Own Name" in await _rules(repo, FacetKind.PUBLISHER)
+    await _film(repo, "PUB-009", None, "Other Name")  # 争用方的片进了库
+    r18.tables["derived_label"] = [*CONTEST_LABELS, (33, "旧共有", None)]
+
+    second = await _run(handler)
+
+    rules = await _rules(repo, FacetKind.PUBLISHER)
+    assert rules.get("旧共有", (None,))[0] != "ミナミ共有"
     assert "Own Name" not in rules  # 补写的规则同一次同步里删
+    assert second.publisher.rules_removed == 2
+    for _ in range(2):
+        again = await _run(handler)
+        assert _changes(again.publisher) == (0, 0, 0, 0)
+        assert await _rules(repo, FacetKind.PUBLISHER) == rules
 
 
 # --- 小问题 3: 对应多个牌子的名字, 片都不在 r18dev 时保留「几个牌子」 ---
