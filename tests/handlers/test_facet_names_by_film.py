@@ -276,7 +276,7 @@ async def test_unresolvable_names_are_listed_with_the_new_reasons_and_nothing_ch
 
 
 async def test_skipped_brand_is_neither_written_nor_changed(repo: Repository, tmp_path: Path) -> None:
-    """需求: 牌子被跳过 (显示名撞了 / dropped / 冲突) → 不写、不改, 原因保持原来的."""
+    """需求: 牌子被跳过 → 不写、不改. 显示名撞了、争用的两个牌子都在库里: 原因 contested_in_library (手动冲突等原因的跳过见纯函数测试)."""
     await _film(repo, "DUP-001", "Dup Alias")
     await _film(repo, "DUP-002", "Dup Alias")
     r18 = FakeR18(MAKERS, LABELS, [video("DUP-001", maker=7), video("DUP-002", maker=8)])
@@ -285,16 +285,17 @@ async def test_skipped_brand_is_neither_written_nor_changed(repo: Repository, tm
     assert await _names(repo, FacetKind.STUDIO) == {"Dup Alias": 2}
     assert result.studio.unmapped == 1 and result.studio.film_changes == 0
     report = await unmapped_report(repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER)
-    assert [(i.name, i.reason) for i in report] == [("Dup Alias", UnmappedReason.NONE)]
+    assert [(i.name, i.reason) for i in report] == [("Dup Alias", UnmappedReason.CONTESTED_IN_LIBRARY)]
     assert report[0].by_film is not None and [b.usable for b in report[0].by_film.brands] == [False, False]
 
 
 async def test_one_skipped_brand_among_usable_ones_leaves_only_its_films(repo: Repository, tmp_path: Path) -> None:
     await _film(repo, "WANZ-001", "混ぜ")
     await _film(repo, "DUP-001", "混ぜ")
-    r18 = FakeR18(MAKERS, LABELS, [video("WANZ-001", maker=1), video("DUP-001", maker=7)])
+    await _film(repo, "DUP-002", "別の名前")  # 争用的 8 号牌子也在库里: 7 号不可用
+    r18 = FakeR18(MAKERS, LABELS, [video("WANZ-001", maker=1), video("DUP-001", maker=7), video("DUP-002", maker=8)])
     result = await _run(_handler(repo, r18, tmp_path))
-    assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 1, "混ぜ": 1}
+    assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 1, "混ぜ": 1, "別の名前": 1}
     assert result.studio.unmapped_split == 1
 
 
@@ -481,3 +482,120 @@ async def test_publisher_resolves_by_label_id_and_label_without_id_is_no_brand(
     assert (await _rules(repo, FacetKind.PUBLISHER))["ミナミ旧"] == ("ミナミ", "r18dev")
     assert result.publisher.by_film_rules == 1
     assert result.publisher.unmapped_no_brand_in_r18 == 1
+
+
+# --- 争用只看库里在的牌子 ---
+
+CONTEST_MAKERS = [
+    (10, "アパッチ", "Apache"),
+    (11, "アパッチ（北）", "Apache\n"),  # r18dev 的名字带换行: 比对与显示名都按 strip 后处理; 与 10 号争用同一个英文名
+    (12, "ロイヤル", "Royal"),
+    (13, "ROYAL", None),  # 日文名 ROYAL 的比对键与 12 号的英文名相同
+    (20, "ホシ", "Star X"),
+    (21, "ホシ（北）", "Star X"),
+]
+
+
+async def test_contested_brand_is_usable_when_the_other_brand_is_not_in_the_library(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """争用牌子在库里都不存在 → 按片认回、写规则 (依据带 contested_with); 争用牌子没被占的日文名也一并写; 重跑零变化."""
+    await _film(repo, "APCH-001", "アパッチ")
+    await _film(repo, "APCH-002", "旧アパッチ")
+    r18 = FakeR18(CONTEST_MAKERS, LABELS, [video("APCH-001", maker=10), video("APCH-002", maker=10)])
+    handler = _handler(repo, r18, tmp_path)
+
+    first = await _run(handler)
+
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert rules["旧アパッチ"] == ("Apache", "r18dev") and rules["アパッチ"] == ("Apache", "r18dev")
+    evidence = await _evidence(repo, FacetKind.STUDIO, "旧アパッチ")
+    assert evidence["contested_with"] == [11] and evidence["ids"] == [10] and "\n" not in (rules["旧アパッチ"][0] or "")
+    assert (await _evidence(repo, FacetKind.STUDIO, "アパッチ"))["contested_with"] == [11]
+    assert await _names(repo, FacetKind.STUDIO) == {"Apache": 2}
+    assert first.studio.unmapped == 0
+
+    second = await _run(handler)  # 显示名「Apache」本身也是争用的名字, 不能被当成未映射
+    _quiet(second)
+    assert second.studio.unmapped == 0
+
+
+async def test_contested_names_without_any_film_get_rules_of_their_own_when_the_brand_is_used(
+    repo: Repository, tmp_path: Path
+) -> None:
+    await _film(repo, "APCH-002", "旧アパッチ")
+    r18 = FakeR18(CONTEST_MAKERS, LABELS, [video("APCH-002", maker=10)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO))["アパッチ"] == ("Apache", "r18dev")  # 库里没有这个名字, 也先写好
+    _quiet(await _run(handler))  # 用到牌子的片已改名, 重跑规则仍在 (靠依据里的 contested_with)
+    assert (await _rules(repo, FacetKind.STUDIO))["アパッチ"] == ("Apache", "r18dev")
+
+
+async def test_both_contesting_brands_in_the_library_are_not_guessed(repo: Repository, tmp_path: Path) -> None:
+    """争用牌子也在库里 → contested_in_library, 不写不改, 附各牌子和片数."""
+    await _film(repo, "ROY-001", "ロイヤル")
+    await _film(repo, "ROY-002", "ROYAL")
+    r18 = FakeR18(CONTEST_MAKERS, LABELS, [video("ROY-001", maker=12), video("ROY-002", maker=13)])
+    result = await _run(_handler(repo, r18, tmp_path))
+    assert not {"ロイヤル", "ROYAL"} & set(await _rules(repo, FacetKind.STUDIO))
+    assert await _names(repo, FacetKind.STUDIO) == {"ロイヤル": 1, "ROYAL": 1}
+    assert result.studio.unmapped == 2 and result.studio.unmapped_contested_in_library == 2
+    report = await unmapped_report(repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER)
+    assert {i.name: i.reason for i in report} == {
+        "ロイヤル": UnmappedReason.CONTESTED_IN_LIBRARY,
+        "ROYAL": UnmappedReason.CONTESTED_IN_LIBRARY,
+    }
+    stats = report[0].by_film
+    assert stats is not None and [(b.films, b.usable) for b in stats.brands] == [(1, False)]
+
+
+async def test_films_pointing_to_the_same_brand_resolve_a_contested_pair(repo: Repository, tmp_path: Path) -> None:
+    """按 pick_rows 选行后争用的两个牌子其实只有一个被指向 → 按「争用牌子不在库里」处理."""
+    await _film(repo, "ROY-001", "ロイヤル")
+    await _film(repo, "ROY-002", "ROYAL")
+    r18 = FakeR18(CONTEST_MAKERS, LABELS, [video("ROY-001", maker=12), video("ROY-002", maker=12)])
+    await _run(_handler(repo, r18, tmp_path))
+    assert await _names(repo, FacetKind.STUDIO) == {"Royal": 2}
+    assert (await _evidence(repo, FacetKind.STUDIO, "ROYAL"))["contested_with"] == [13]
+
+
+async def test_contesting_brand_showing_up_later_keeps_the_rule_and_lists_a_conflict(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """已写规则后争用牌子的片刮进来 → 规则保留、列进 by_film_conflicts (原因争用), 那部片不动."""
+    await _film(repo, "APCH-001", "旧アパッチ")
+    r18 = FakeR18(CONTEST_MAKERS, LABELS, [video("APCH-001", maker=10), video("APCH-009", maker=11)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    await _film(repo, "APCH-009", "x")
+    await _set_raw(repo, "APCH-009", "studio", "旧アパッチ")
+
+    result = await _run(handler)
+
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert rules["旧アパッチ"] == ("Apache", "r18dev") and rules["アパッチ"] == ("Apache", "r18dev")
+    assert result.studio.rules_removed == 0 and result.studio.entities_renamed + result.studio.entities_merged == 0
+    [conflict] = result.studio.by_film_conflicts
+    assert (conflict.name, conflict.target, conflict.contested) == ("旧アパッチ", "Apache", True)
+    assert await _names(repo, FacetKind.STUDIO) == {"Apache": 1, "旧アパッチ": 1}
+
+
+async def test_brands_skipped_for_manual_reasons_are_not_helped_by_the_contest_rule(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """手动规则 (alias / block) 让显示名不可用的牌子, 与争用无关, 照旧不写不改; 排除名单里的名字也不做."""
+    async with repo._write_session() as session:
+        from amane.db.models import FacetRuleAction
+
+        session.add(FacetRule(kind=FacetKind.STUDIO, source_name="Star X", action=FacetRuleAction.BLOCK))
+        await session.commit()
+    await _film(repo, "STAR-001", "旧ホシ")
+    await _film(repo, "APCH-001", "除外アパッチ")
+    r18 = FakeR18(CONTEST_MAKERS, LABELS, [video("STAR-001", maker=20), video("APCH-001", maker=10)])
+    hot = HotSettings.model_validate({"facet_names": {"exclude": {"studio": ["除外アパッチ"]}}})
+    result = await _run(_handler(repo, r18, tmp_path, hot=hot))
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert "旧ホシ" not in rules and "ホシ" not in rules and "除外アパッチ" not in rules
+    assert await _names(repo, FacetKind.STUDIO) == {"旧ホシ": 1, "除外アパッチ": 1}
+    assert result.studio.film_changes == 0 and result.studio.by_film_rules == 0

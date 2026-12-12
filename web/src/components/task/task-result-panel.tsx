@@ -310,6 +310,7 @@ export function FacetNamesSyncCounts({
                   notInR18: part.unmapped_not_in_r18 ?? 0,
                   noBrand: part.unmapped_no_brand_in_r18 ?? 0,
                   split: part.unmapped_split ?? 0,
+                  contested: part.unmapped_contested_in_library ?? 0,
                 })}
               </Badge>
               {(part.by_film_rules ?? 0) > 0 && (
@@ -398,6 +399,9 @@ export function FacetNamesSyncCounts({
                       target: conflict.target,
                       films: conflict.films,
                       others: conflict.others.join(" / "),
+                      contested: conflict.contested
+                        ? t("result.facetNamesSync.byFilmConflictContested")
+                        : "",
                     })}
                   </Text>
                 ))}

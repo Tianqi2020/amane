@@ -51,6 +51,8 @@ class UnmappedReason(StrEnum):
     """按片反查: 库里带这个名字的片 r18dev 都没有."""
     NO_BRAND_IN_R18 = "no_brand_in_r18"
     """按片反查: r18dev 有这些片, 但没有一部带牌子编号 (maker_id / label_id 为空)."""
+    CONTESTED_IN_LIBRARY = "contested_in_library"
+    """按片反查: 片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有 (有只属于它的名字, 或有片指向它): 不猜."""
     SPLIT = "split"
     """按片反查: 片指向多个牌子, 认到牌子的片已按片改了, 但仍剩认不到的片 (r18dev 没有、没牌子编号或牌子被跳过)."""
 
@@ -126,6 +128,10 @@ class NamePlan:
     """r18dev 行 id → 牌子序号."""
     _shown: dict[int, str] = field(default_factory=dict, repr=False)
     """没被跳过的牌子序号 → 显示名."""
+    _contested: dict[int, tuple[str, frozenset[int]]] = field(default_factory=dict, repr=False)
+    """只因显示名的比对键还属于别的牌子而整个不处理的牌子序号 → (显示名, 争用的牌子序号). 手动规则冲突、没有显示名的不在内."""
+    _contested_keys: set[str] = field(default_factory=set, repr=False)
+    _manual_names: set[str] = field(default_factory=set, repr=False)
 
     def brand_index(self, row_id: int) -> int | None:
         return self._index_of_id.get(row_id)
@@ -136,6 +142,10 @@ class NamePlan:
     def display_of(self, index: int) -> str | None:
         """牌子的显示名; 牌子被跳过 (没有唯一显示名、冲突等) 返回 ``None``."""
         return self._shown.get(index)
+
+    def contested_of(self, index: int) -> tuple[str, frozenset[int]] | None:
+        """只因争用被跳过的牌子: (显示名, 争用的牌子序号); 其余牌子返回 ``None``."""
+        return self._contested.get(index)
 
     def owners_of(self, name: str) -> set[int]:
         """比对键与这个名字相同的牌子序号."""
@@ -224,6 +234,7 @@ def plan_names(
     """
     brands = build_brands(rows)
     plan = NamePlan(kind=kind, brands=len(brands), rows_read=len(rows), _brands=brands)
+    plan._manual_names = set(manual)
     plan._index_of_id = {row_id: index for index, brand in enumerate(brands) for row_id in brand.ids}
     plan._manual_targets = {r.target_name for r in manual.values() if r.target_name}
     excluded_keys = {match_key(n) for n in exclude}
@@ -231,6 +242,7 @@ def plan_names(
         for name in brand.names():
             plan._owners.setdefault(match_key(name), set()).add(index)
     contested_keys = {k for k, owners in plan._owners.items() if len(owners) > 1}
+    plan._contested_keys = contested_keys
     shown_of: dict[int, str] = {}
 
     for index, brand in enumerate(brands):
@@ -260,6 +272,8 @@ def plan_names(
         if display in manual or (not from_manual and match_key(display) in contested_keys):
             plan.skipped_brands += 1
             plan._dropped.add(index)
+            if display not in manual:
+                plan._contested[index] = (display, frozenset(owners_of_display - {index}))
             if display in manual:
                 plan._conflicts.add(index)
                 # 显示名自己有手动规则: 不新写规则, 已有的自动规则行 (界面改名时压缩到人定名字上的) 原样保留.
@@ -327,16 +341,18 @@ class RuleDiff:
         return len(self.added) + len(self.changed) + len(self.removed)
 
 
-def evidence_identity(evidence: Mapping[str, object] | None) -> tuple[object, object, object]:
+def evidence_identity(evidence: Mapping[str, object] | None) -> tuple[object, ...]:
     """依据里决定规则是否算「变了」的部分 (表、id、按片统计); 导入时间与代码版本每次都不同, 不参与比较, 否则重跑永远有变化."""
     if not evidence:
-        return (None, None, None)
+        return (None, None, None, None)
     ids = evidence.get("ids")
     by_film = evidence.get("by_film")
+    contested = evidence.get("contested_with")
     return (
         evidence.get("table"),
         tuple(ids) if isinstance(ids, list | tuple) else (),
         dict(by_film) if isinstance(by_film, Mapping) else None,
+        tuple(contested) if isinstance(contested, list | tuple) else None,
     )
 
 
@@ -408,9 +424,11 @@ class ByFilmRule:
     target: str
     ids: tuple[int, ...]
     counts: dict[str, int]
-    """依据里的 ``by_film``: 总片数、认到的片数、r18dev 没有的、没牌子编号的."""
+    """依据里的 ``by_film``: 总片数、认到的片数、r18dev 没有的、没牌子编号的; 没有按片依据的规则 (争用牌子里没被占的名字) 为空."""
     retained: bool = False
     """来源名已不在库里 (已改名), 靠以前的按片规则保留; 统计是以前的."""
+    contested_with: tuple[int, ...] = ()
+    """牌子只因显示名被这些 r18dev 行占着而被跳过, 因它们在库里都不存在才可用."""
 
     def by_film(self) -> dict[str, int]:
         return dict(self.counts)
@@ -437,12 +455,16 @@ class ByFilmConflict:
     others: tuple[str, ...]
     """那些片指向的别的牌子 (显示名)."""
     films: int
+    contested: bool = False
+    """那些牌子正是规则的牌子的争用对象 (争用牌子出现在库里了)."""
 
 
 @dataclass
 class ByFilmPlan:
     rules: dict[str, ByFilmRule] = field(default_factory=dict)
     """要写 (或保留) 的名字级规则."""
+    extra_rules: dict[str, ByFilmRule] = field(default_factory=dict)
+    """用到了争用牌子时, 牌子里没被争用的名字也写的规则 (没有按片依据, 库里有没有这个名字都写)."""
     film_changes: list[FilmChange] = field(default_factory=list)
     conflicts: list[ByFilmConflict] = field(default_factory=list)
     stats: dict[str, ByFilmStats] = field(default_factory=dict)
@@ -456,9 +478,8 @@ class ByFilmPlan:
         """按名字比对的未映射原因里, 去掉按片处理完的, 换上按片的新原因."""
         return {name: self._override.get(name, reason) for name, reason in reasons.items() if name not in self._handled}
 
-
-def _display_or_first(plan: NamePlan, index: int) -> str:
-    return plan.display_of(index) or plan.brand_of(index).names()[0]
+    def all_rules(self) -> dict[str, ByFilmRule]:
+        return {**self.extra_rules, **self.rules}
 
 
 def plan_by_film(
@@ -474,22 +495,52 @@ def plan_by_film(
 
     只处理原因是 none / multiple 且不在排除名单 (按比对键) 里的名字 (手动规则的名字名字比对就认得, 不在 ``reasons`` 里):
 
-    - 认到牌子的片全指向同一个没被跳过的牌子 → 名字级规则 (名字所属的牌子不空时, 片指向的牌子必须在其中, 否则不猜);
-    - 指向两个及以上牌子 → 不写规则, 每部认到没被跳过的牌子的片各改成自己牌子的显示名; 仍剩片的名字原因记 ``split``;
+    - 认到牌子的片全指向同一个可用的牌子 → 名字级规则 (名字所属的牌子不空时, 片指向的牌子必须在其中, 否则不猜);
+    - 指向两个及以上牌子 → 不写规则, 每部认到可用牌子的片各改成自己牌子的显示名; 仍剩片的名字原因记 ``split``;
     - 一部都认不到 → ``not_in_r18`` (r18dev 都没有) 或 ``no_brand_in_r18`` (有片但没牌子编号);
     - 只指向被跳过的牌子、或片指向的牌子不是名字的拥有者 → 不写、不改, 原因不变.
 
-    ``existing`` 是库里已有的按片规则 (来源名 → (目标, 依据)): 来源名在库里 (``present``) 时重新核对, 片都还指向规则的牌子 (或认不到)
-    照旧, 有片指向别的牌子则规则保留、那些片不动、列进 ``conflicts``; 来源名不在库里 (已改名) 时只要依据里的 id 还在同一个没被跳过的
-    牌子就保留, 目标按当前显示名重算.
+    「可用」: 牌子没被跳过; 或牌子只因显示名被别的 r18dev 牌子占着 (争用) 而被跳过, 且争用的牌子在库里都不存在
+    (库里没有只属于它的名字, 按片反查也没有片指向它) -- 这样的牌子也可用, 规则依据记 ``contested_with``, 牌子里没被争用的名字一并写规则.
+    争用的牌子在库里也有时不猜, 原因 ``contested_in_library``.
+
+    ``existing`` 是库里已有的自动规则 (来源名 → (目标, 依据)): 其中带 ``by_film`` 的, 来源名在库里 (``present``) 时重新核对, 片都还指向规则的牌子
+    (或认不到) 照旧, 有片指向别的牌子则规则保留、那些片不动、列进 ``conflicts``; 来源名不在库里 (已改名) 时只要依据里的 id 还在同一个牌子就保留,
+    目标按当前显示名重算. 依据带 ``contested_with`` 的规则, 牌子之后因争用牌子出现在库里而不可用时同样保留 (不删), 只列冲突.
     """
     existing = existing or {}
     excluded = {match_key(n) for n in exclude}
     out = ByFilmPlan()
+
+    def rule_index_of(evidence: Mapping[str, object] | None) -> int | None:
+        ids = (evidence or {}).get("ids")
+        return plan.brand_for_ids(ids) if isinstance(ids, list | tuple) else None
+
+    def rule_display(index: int, evidence: Mapping[str, object] | None) -> str | None:
+        """已有规则的牌子现在的显示名 (依据带 contested_with 的允许用争用牌子的显示名, 不看争用牌子在不在库里)."""
+        shown = plan.display_of(index)
+        contested = plan.contested_of(index)
+        if shown is None and contested is not None and (evidence or {}).get("contested_with"):
+            return contested[0]
+        return shown
+
+    # 争用牌子的启用: 以前写过带 contested_with 的规则的牌子一直启用 (规则不因争用牌子后来出现而变来变去).
+    activated: set[int] = set()
+    for _target, evidence in existing.values():
+        index = rule_index_of(evidence)
+        if index is not None and plan.contested_of(index) is not None and (evidence or {}).get("contested_with"):
+            activated.add(index)
+
+    # 第一遍: 每个候选名字的片指向哪些牌子.
+    analysed: dict[str, tuple[Sequence[tuple[FilmRef, FilmBrandId]], dict[int, list[FilmRef]], int, int]] = {}
+    pointed: set[int] = set()
     for name in sorted(films):
-        reason = reasons.get(name)
         entries = films[name]
-        if reason not in (UnmappedReason.NONE, UnmappedReason.MULTIPLE) or match_key(name) in excluded or not entries:
+        if (
+            reasons.get(name) not in (UnmappedReason.NONE, UnmappedReason.MULTIPLE)
+            or match_key(name) in excluded
+            or not entries
+        ):
             continue
         by_brand: dict[int, list[FilmRef]] = defaultdict(list)
         not_in = no_brand = 0
@@ -501,6 +552,38 @@ def plan_by_film(
                 no_brand += 1
             else:
                 by_brand[index].append(ref)
+        analysed[name] = (entries, by_brand, not_in, no_brand)
+        pointed.update(by_brand)
+    # 库里在的牌子: 有片指向它, 或库里有比对键只属于它的名字.
+    occupied = set(pointed)
+    for name in present:
+        owners = plan.owners_of(name)
+        if len(owners) == 1:
+            occupied.update(owners)
+
+    def blocked(index: int) -> bool:
+        contested = plan.contested_of(index)
+        return contested is not None and bool(contested[1] & occupied)
+
+    def display_for(index: int) -> str | None:
+        shown = plan.display_of(index)
+        if shown is not None:
+            return shown
+        contested = plan.contested_of(index)
+        return contested[0] if contested is not None and not blocked(index) else None
+
+    def contested_with(index: int) -> tuple[int, ...]:
+        contested = plan.contested_of(index)
+        if contested is None or plan.display_of(index) is not None:
+            return ()
+        return tuple(sorted(i for other in contested[1] for i in plan.brand_of(other).ids))
+
+    def brand_name(index: int) -> str:
+        contested = plan.contested_of(index)
+        return plan.display_of(index) or (contested[0] if contested else plan.brand_of(index).names()[0])
+
+    activated_displays = {c[0] for i in activated if (c := plan.contested_of(i)) is not None}
+    for name, (entries, by_brand, not_in, no_brand) in analysed.items():
         resolved = sum(len(v) for v in by_brand.values())
         out.stats[name] = ByFilmStats(
             films=len(entries),
@@ -509,34 +592,47 @@ def plan_by_film(
             no_brand=no_brand,
             brands=tuple(
                 FilmBrandStat(
-                    name=_display_or_first(plan, i),
+                    name=brand_name(i),
                     ids=plan.brand_of(i).ids,
                     films=len(by_brand[i]),
-                    usable=plan.display_of(i) is not None,
+                    usable=display_for(i) is not None,
                 )
                 for i in sorted(by_brand)
             ),
         )
+        if name in activated_displays:
+            out._handled.add(name)  # 启用的争用牌子的显示名本身: 已经是统一后的名字
+            continue
         counts = {"films": len(entries), "resolved": resolved, "not_in_r18": not_in, "no_brand": no_brand}
 
         rule_row = existing.get(name)
-        rule_index = None
-        if rule_row is not None and rule_row[1]:
-            ids = rule_row[1].get("ids")
-            rule_index = plan.brand_for_ids(ids) if isinstance(ids, list | tuple) else None
-        if rule_row is not None and rule_index is not None and plan.display_of(rule_index) is not None:
+        rule_index = rule_index_of(rule_row[1]) if rule_row is not None else None
+        rule_shown = (
+            rule_display(rule_index, rule_row[1])
+            if rule_row is not None
+            and rule_index is not None
+            and isinstance((rule_row[1] or {}).get("by_film"), Mapping)
+            else None
+        )
+        if rule_row is not None and rule_index is not None and rule_shown is not None:
             others = sorted(set(by_brand) - {rule_index})
             if others:
+                contesters = plan.contested_of(rule_index)
                 out.conflicts.append(
                     ByFilmConflict(
                         name=name,
-                        target=rule_row[0] or plan.display_of(rule_index) or "",
-                        others=tuple(_display_or_first(plan, i) for i in others),
+                        target=rule_row[0] or rule_shown,
+                        others=tuple(brand_name(i) for i in others),
                         films=sum(len(by_brand[i]) for i in others),
+                        contested=contesters is not None and any(i in contesters[1] for i in others),
                     )
                 )
                 continue
-            out.rules[name] = ByFilmRule(name, plan.display_of(rule_index) or "", plan.brand_of(rule_index).ids, counts)
+            if plan.display_of(rule_index) is None:
+                activated.add(rule_index)
+            out.rules[name] = ByFilmRule(
+                name, rule_shown, plan.brand_of(rule_index).ids, counts, contested_with=contested_with(rule_index)
+            )
             out._handled.add(name)
             continue
 
@@ -546,22 +642,34 @@ def plan_by_film(
         owners = plan.owners_of(name)
         if owners and not set(by_brand) <= owners:
             continue  # 片指向的牌子不是这个名字的拥有者: 不猜
-        usable = [i for i in sorted(by_brand) if plan.display_of(i) is not None]
+        usable = [i for i in sorted(by_brand) if display_for(i) is not None]
         if len(by_brand) == 1:
             if usable:
                 (index,) = usable
-                out.rules[name] = ByFilmRule(name, plan.display_of(index) or "", plan.brand_of(index).ids, counts)
+                display = display_for(index) or ""
+                if plan.display_of(index) is None:
+                    activated.add(index)
+                if name != display:
+                    out.rules[name] = ByFilmRule(
+                        name, display, plan.brand_of(index).ids, counts, contested_with=contested_with(index)
+                    )
                 out._handled.add(name)
+            elif any(blocked(i) for i in by_brand):
+                out._override[name] = UnmappedReason.CONTESTED_IN_LIBRARY
             continue
         changed = 0
         for index in usable:
-            display = plan.display_of(index) or ""
+            display = display_for(index) or ""
+            if plan.display_of(index) is None:
+                activated.add(index)
             for ref in by_brand[index]:
                 out.film_changes.append(
                     FilmChange(ref.metadata_id, ref.number, name, display, plan.brand_of(index).ids)
                 )
                 changed += 1
         if not changed:
+            if any(blocked(i) for i in by_brand):
+                out._override[name] = UnmappedReason.CONTESTED_IN_LIBRARY
             continue
         if changed == len(entries):
             out._handled.add(name)
@@ -571,21 +679,46 @@ def plan_by_film(
     # 来源名已不在库里 (已改名) 的按片规则: 牌子还在、显示名算得出就保留.
     for name, (_target, evidence) in sorted(existing.items()):
         by_film = (evidence or {}).get("by_film")
-        ids = (evidence or {}).get("ids")
+        index = rule_index_of(evidence)
         if (
             name in out.rules
             or name in plan.rules
             or name in present
             or match_key(name) in excluded
             or not isinstance(by_film, Mapping)
-            or not isinstance(ids, list | tuple)
+            or index is None
         ):
             continue
-        index = plan.brand_for_ids(ids)
-        display = plan.display_of(index) if index is not None else None
-        if index is None or display is None:
+        display = rule_display(index, evidence)
+        if display is None:
             continue
+        if plan.display_of(index) is None:
+            activated.add(index)
         out.rules[name] = ByFilmRule(
-            name, display, plan.brand_of(index).ids, {str(k): int(v) for k, v in by_film.items()}, retained=True
+            name,
+            display,
+            plan.brand_of(index).ids,
+            {str(k): int(v) for k, v in by_film.items()},
+            retained=True,
+            contested_with=contested_with(index),
         )
+
+    # 用到了的争用牌子: 牌子里没被争用的名字也写规则 (库里有没有都写, 与普通牌子一样).
+    for index in sorted(activated):
+        contested = plan.contested_of(index)
+        if contested is None or plan.display_of(index) is not None:
+            continue
+        brand = plan.brand_of(index)
+        for name in brand.names():
+            key = match_key(name)
+            if (
+                name == contested[0]
+                or key in plan._contested_keys
+                or key in excluded
+                or name in plan._manual_names
+                or name in out.rules
+                or name in plan.rules
+            ):
+                continue
+            out.extra_rules[name] = ByFilmRule(name, contested[0], brand.ids, {}, contested_with=contested_with(index))
     return out

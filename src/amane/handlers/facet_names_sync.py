@@ -193,7 +193,7 @@ class KindAnalysis:
         """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
         return {
             **{name: rule.target for name, rule in self.plan.rules.items()},
-            **{name: rule.target for name, rule in self.by_film.rules.items()},
+            **{name: rule.target for name, rule in self.by_film.all_rules().items()},
         }
 
     def unmapped(self) -> dict[str, UnmappedReason]:
@@ -215,11 +215,7 @@ async def analyze_kind(
     manual = await repo.list_manual_rules(kind)
     reasons = classify_library_names(plan, in_use, manual)
     auto = await repo.list_auto_rules(kind)
-    existing_by_film = {
-        name: (target, evidence)
-        for name, (target, evidence) in auto.items()
-        if isinstance((evidence or {}).get("by_film"), dict) and name not in manual
-    }
+    existing_auto = {name: value for name, value in auto.items() if name not in manual}
     excluded = {match_key(n) for n in exclude}
     names = [
         name
@@ -228,7 +224,7 @@ async def analyze_kind(
     ]
     films_of = await repo.films_by_scalar_names(kind, names)
     films = {name: [(ref, await lookup.brand_id(kind, ref)) for ref in refs] for name, refs in sorted(films_of.items())}
-    by_film = plan_by_film(plan, reasons, films, exclude=exclude, existing=existing_by_film, present=in_use)
+    by_film = plan_by_film(plan, reasons, films, exclude=exclude, existing=existing_auto, present=in_use)
     return KindAnalysis(plan=plan, in_use=in_use, reasons=reasons, by_film=by_film, existing=auto)
 
 
@@ -321,9 +317,12 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             existing = analysis.existing
             wanted = _desired(analysis.plan, stamp=stamp, version=version)
             # 按片写的名字级规则: 依据多一项 by_film.
-            for name, by_film_rule in analysis.by_film.rules.items():
+            for name, by_film_rule in analysis.by_film.all_rules().items():
                 evidence = _evidence(kind, by_film_rule.ids, stamp=stamp, version=version)
-                evidence["by_film"] = by_film_rule.by_film()
+                if by_film_rule.counts:
+                    evidence["by_film"] = by_film_rule.by_film()
+                if by_film_rule.contested_with:
+                    evidence["contested_with"] = list(by_film_rule.contested_with)
                 wanted[name] = (by_film_rule.target, evidence)
             # 显示名来自手动规则却属于别的牌子的牌子, 以及已有按片规则遇到指向别的牌子的片: 不新写规则, 已有的自动规则行原样保留.
             keep = [*analysis.plan.preserve, *(c.name for c in analysis.by_film.conflicts)]
@@ -477,14 +476,16 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 no_brand=rule.counts.get("no_brand", 0),
             )
             for name, rule in sorted(by_film.rules.items())
-            if name in written
+            if name in written and rule.counts
         ]
         manual_brands = [
             FacetNamesManualBrand(names=list(b.names), display=b.display, conflict=b.conflict)
             for b in plan.manual_brands
         ]
         conflicts = [
-            FacetNamesByFilmConflict(name=c.name, target=c.target, others=list(c.others), films=c.films)
+            FacetNamesByFilmConflict(
+                name=c.name, target=c.target, others=list(c.others), films=c.films, contested=c.contested
+            )
             for c in by_film.conflicts
         ]
         return FacetNamesKindOutcome(
@@ -502,6 +503,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             unmapped_manual_conflict=sum(1 for r in reasons.values() if r is UnmappedReason.MANUAL_CONFLICT),
             unmapped_not_in_r18=sum(1 for r in reasons.values() if r is UnmappedReason.NOT_IN_R18),
             unmapped_no_brand_in_r18=sum(1 for r in reasons.values() if r is UnmappedReason.NO_BRAND_IN_R18),
+            unmapped_contested_in_library=sum(1 for r in reasons.values() if r is UnmappedReason.CONTESTED_IN_LIBRARY),
             unmapped_split=sum(1 for r in reasons.values() if r is UnmappedReason.SPLIT),
             by_film_rules=len(rule_items),
             by_film_rule_items=rule_items[:FACET_NAMES_SAMPLE_LIMIT],
