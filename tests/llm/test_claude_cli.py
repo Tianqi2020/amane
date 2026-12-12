@@ -441,9 +441,7 @@ PLOT_CONFLICTS = [*CONFLICTS, compare_field(F.PLOT, "旧简介", "新简介", {"
 @pytest.mark.asyncio(loop_scope="function")
 async def test_blocked_identity_retries_without_plot_and_notes_it(fake_run: Any, tmp_path: Any) -> None:
     """身份请求被内容审核拦截: 去掉简介重问一次, 身份结论的理由记一笔; 简介不再单独问."""
-    fake = fake_run(
-        _done(_stdout(BLOCKED, is_error=True)), _done(_stdout(BLOCKED, is_error=True)), _done(_stdout(ANSWER))
-    )
+    fake = fake_run(_done(_stdout(BLOCKED, is_error=True)), _done(_stdout(ANSWER)))
     adjudicator = ClaudeCliAdjudicator(_client(tmp_path))
     result = await adjudicator.adjudicate_identity("ABC-1", PLOT_CONFLICTS, IdentityQuestion(120, PLOT_CONFLICTS))
     assert result.identity.same_film is SameFilm.YES and not result.identity.failed
@@ -468,12 +466,28 @@ async def test_other_failure_does_not_retry_without_plot(fake_run: Any, tmp_path
 @pytest.mark.asyncio(loop_scope="function")
 async def test_identity_failure_category_is_not_overwritten_by_later_requests(fake_run: Any, tmp_path: Any) -> None:
     """重问也失败时, 身份结论的失败类别是身份请求自己的 (超时), 不被后面的请求覆盖."""
-    fake_run(
-        _done(_stdout(BLOCKED, is_error=True)),
-        _done(_stdout(BLOCKED, is_error=True)),
-        subprocess.TimeoutExpired("claude", 1),
-    )
+    fake_run(_done(_stdout(BLOCKED, is_error=True)), subprocess.TimeoutExpired("claude", 1))
     result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
         "ABC-1", PLOT_CONFLICTS, IdentityQuestion(120, PLOT_CONFLICTS)
     )
     assert result.identity.failed and result.identity.reason == "裁决请求失败：超时"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_blocked_request_is_not_retried_by_the_cli(fake_run: Any, tmp_path: Any) -> None:
+    """内容审核拦截: 重试必定还会被拦, 子进程只调用一次 (其他失败仍重试一次)."""
+    fake = fake_run(_done(_stdout(BLOCKED, is_error=True)))
+    answer = await _client(tmp_path).ask_answer("A-1", "s", "u")
+    assert answer.text is None and answer.failure == "内容审核拦截"
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unparsable_identity_then_timed_out_group_keeps_parse_reason(fake_run: Any, tmp_path: Any) -> None:
+    """身份请求答复解析不了, 接着拆组的字段请求超时: 身份理由仍是「答复无法解析」, 不被字段请求的超时覆盖."""
+    fake_run(_done(_stdout("not json")), subprocess.TimeoutExpired("claude", 1))
+    result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
+        "ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS)
+    )
+    assert result.identity.failed and result.identity.reason == "裁决请求失败：答复无法解析"
+    assert result.rulings[F.TITLE].failed
