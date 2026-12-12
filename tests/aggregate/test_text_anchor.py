@@ -122,3 +122,55 @@ async def test_anchor_title_not_japanese_falls_to_next_source() -> None:
         field_language={TITLE: Language.JP},
     )
     assert result.metadata.title == "日本語のタイトル"
+
+
+async def _run_chain(sources: list[tuple[SiteName, MediaMetadata | None]], **kwargs: object):
+    chains = compile_priority([site for site, _ in sources], {})
+    return await aggregate(
+        SearchQuery("ABC-123"),
+        {str(site): _Crawler(data) for site, data in sources},
+        chains,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+DIRECTORS, SERIES = MetadataField.DIRECTORS, MetadataField.SERIES
+JP = {DIRECTORS: Language.JP, SERIES: Language.JP, STUDIO: Language.JP}
+LIB = SiteName.JAVLIBRARY
+
+
+@pytest.mark.asyncio
+async def test_romanized_director_yields_to_later_japanese_source() -> None:
+    """日文口径: 前面来源给罗马字、后面来源给含日文的写法时取后者."""
+    result = await _run_chain(
+        [(DMM, _meta()), (LIB, _meta(directors=["SamoAri"])), (BUS, _meta(directors=["さもあり"]))],
+        field_language=JP,
+    )
+    assert result.metadata.directors == ["さもあり"]
+    assert result.field_sources["directors"] == str(BUS)
+
+
+@pytest.mark.asyncio
+async def test_romanized_only_candidate_is_used_with_note() -> None:
+    result = await _run_chain([(DMM, _meta()), (LIB, _meta(directors=["SamoAri"]))], field_language=JP)
+    assert result.metadata.directors == ["SamoAri"]
+    assert result.field_sources["directors"] == str(LIB)
+    assert result.field_notes["directors"] == [f"romanized_only:{LIB}"]
+
+
+@pytest.mark.asyncio
+async def test_latin_studio_kept_when_no_japanese_alternative() -> None:
+    """本身就是英文名的片商: 没有别的来源给含日文的写法时照常取第一个."""
+    result = await _run_chain([(DMM, _meta(studio="MOODYZ")), (BUS, _meta(studio="MOODYZ"))], field_language=JP)
+    assert result.metadata.studio == "MOODYZ"
+    assert result.field_sources["studio"] == str(DMM)
+
+
+@pytest.mark.asyncio
+async def test_romanized_preference_only_for_japanese_language_fields() -> None:
+    result = await _run_chain(
+        [(LIB, _meta(directors=["SamoAri"])), (BUS, _meta(directors=["さもあり"]))],
+        field_language={DIRECTORS: Language.ZH_CN},
+    )
+    assert result.metadata.directors == ["SamoAri"]
+    assert DIRECTORS not in result.field_notes or not result.field_notes["directors"]

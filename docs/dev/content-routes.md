@@ -111,3 +111,4 @@
 ## 覆盖缺口
 
 **javdb 国产**: 国产路由以 iqqtv 为第一源, javdb 只当搜得到就用的兜底. **javdb 欧美**: 欧美不是主库存, 编号形态与 JAV 番号不同, 地域拦截时无法核列表; 欧美默认第一源为 theporndb, 未接入的 AVHEAT 优先级仍低于它.
+- **日文口径字段不取罗马字**: `field_language` 为 jp 的导演 / 系列 / 片商 / 发行商 (`aggregate/engine.py::JP_PREFERRED_FIELDS`), 沿字段链取值时纯拉丁字母的候选 (`utils/language.py::is_romanized`) 排到所有含日文的候选之后; 链上没有含日文的写法时才用它, 并在 `field_notes` 记 `romanized_only:<来源>`. 判据是同一字段有没有别的来源给含日文的写法, 不是候选自己是不是拉丁字母. 演员走名单合并, 不在此列.
