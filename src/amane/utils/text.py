@@ -14,6 +14,8 @@ import hashlib
 import html
 import re
 import zlib
+from collections.abc import Sequence
+from functools import lru_cache
 
 _LINE_BREAK = re.compile(r"(?i)<br\s*/?>")
 _BLOCK_END = re.compile(r"(?i)</(?:p|div|li|h[1-6]|tr|td|section|article)\s*>")
@@ -212,3 +214,31 @@ def strip_number_prefix(title: str | None, number: str) -> str | None:
         return title
     rest = title[match.end() :]
     return rest.strip() or title
+
+
+@lru_cache(maxsize=64)
+def _compile_noise(pattern: str) -> re.Pattern[str] | None:
+    if not pattern.strip():
+        return None
+    try:
+        return re.compile(pattern)
+    except re.error:
+        return None
+
+
+def strip_title_noise(title: str | None, patterns: Sequence[str]) -> str | None:
+    """去掉标题里命中 ``patterns`` 的整段促销 / 配信 / 特典标记 (如括号标记). 正则不分大小写; 空串与非法正则忽略.
+
+    只去掉正则命中的部分: 命中处两侧的空白合成一个, 清完为空则保持原样. 幂等.
+    """
+    if not title:
+        return title
+    text = title
+    for pattern in patterns:
+        compiled = _compile_noise(pattern)
+        if compiled is not None:
+            text = compiled.sub("", text)
+    if text == title:
+        return title
+    text = re.sub(r"[ \u3000]{2,}", " ", text).strip()
+    return text or title

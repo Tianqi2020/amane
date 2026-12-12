@@ -72,6 +72,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "r18.psql_path",
         "r18.read_user",
         "scraping.site_config.*.extra_number_prefixes[]",
+        "scraping.title_noise_patterns[]",
         "watcher.media_extensions[]",
     }
 )

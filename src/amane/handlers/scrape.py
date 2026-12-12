@@ -24,6 +24,7 @@ from ..aggregate import (
     field_source_key,
     fresh_sites,
     frozen_snapshots,
+    title_noise_patterns,
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
@@ -564,6 +565,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()),
             frozen_snapshots(stored.raw if stored is not None else None),
             fresh_sites([str(name) for name in payload.fresh_sites]),
+            title_noise_patterns(start_hot.scraping.title_noise_patterns),
         ):
             result = await aggregate(
                 q,

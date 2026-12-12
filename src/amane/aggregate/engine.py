@@ -24,7 +24,7 @@ from typing import Any, Protocol, runtime_checkable
 import structlog
 from structlog.contextvars import bind_contextvars
 
-from ..config.manager import LANG_METADATA_FIELD_SET
+from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
@@ -42,7 +42,7 @@ from ..observability import SiteOutcomeKind, current, get_recorder, invoke_sourc
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name
-from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate
+from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -1748,6 +1748,19 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
     state.result.source_urls.update(_without_demoted(source_urls, state))
 
 
+_TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)
+
+
+@contextmanager
+def title_noise_patterns(patterns: Sequence[str]) -> Generator[None]:
+    """这次聚合用的标题清洗词表 (``ScrapingConfig.title_noise_patterns``); 不设置时用默认词表."""
+    token = _TITLE_NOISE.set(tuple(patterns))
+    try:
+        yield
+    finally:
+        _TITLE_NOISE.reset(token)
+
+
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (翻译之前).
 
@@ -1755,7 +1768,10 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     函数幂等, 与落库钩子重复调用安全.
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
-    meta.title = strip_number_prefix(meta.title, meta.number)
+    # 标题: 开头的本片番号与促销 / 配信标记 (词表见 ``ScrapingConfig.title_noise_patterns``) 同在这一处去掉, 先后各剥一次番号 (标记可能挡在番号前).
+    title = strip_number_prefix(meta.title, meta.number)
+    title = strip_title_noise(title, _TITLE_NOISE.get())
+    meta.title = strip_number_prefix(title, meta.number)
     return meta
 
 

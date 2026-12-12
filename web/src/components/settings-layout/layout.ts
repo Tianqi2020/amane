@@ -84,8 +84,9 @@ export const SETTINGS_LAYOUT = [
               "field_priority",
               "field_blacklist",
               "field_language",
+              "title_noise_patterns",
             ],
-            advanced: ["field_language"],
+            advanced: ["field_language", "title_noise_patterns"],
           },
           {
             section: "rating",

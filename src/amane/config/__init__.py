@@ -1,4 +1,5 @@
 from .manager import (
+    DEFAULT_TITLE_NOISE_PATTERNS,
     SAFE_DIRS_ALLOW_ALL,
     ActorScrapingConfig,
     AgentConfig,
@@ -35,6 +36,7 @@ from .manager import (
 )
 
 __all__ = [
+    "DEFAULT_TITLE_NOISE_PATTERNS",
     "SAFE_DIRS_ALLOW_ALL",
     "ActorScrapingConfig",
     "AgentConfig",
