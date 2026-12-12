@@ -297,6 +297,7 @@ class TaskType(StrEnum):
     LEGACY_CLEANUP = "legacy_cleanup"
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
     SOURCES_BACKFILL = "sources_backfill"
+    FACET_NAMES_SYNC = "facet_names_sync"
 
 
 class GenreMappingAction(StrEnum):

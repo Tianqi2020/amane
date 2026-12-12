@@ -83,6 +83,7 @@
     "test_mode_undo": "撤回测试模式",
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
+    "facet_names_sync": "同步片商 / 厂牌名",
     "nfo_field_sync": "同步 NFO 名称",
     "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
@@ -316,6 +317,25 @@
       "blocked": "治理规则屏蔽 {{value}}",
       "preview": "预览 (未写库)"
     },
+    "facetNamesSync": {
+      "preview": "预览 (未写库)",
+      "skipped": {
+        "disabled": "设置里已关闭, 没有做事",
+        "r18_unavailable": "r18dev 没有配置, 没有做事"
+      },
+      "studio": "片商",
+      "publisher": "厂牌",
+      "brands": "牌子 {{value}}",
+      "rules": "规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}}",
+      "renamed": "改名 {{value}}",
+      "merged": "并入 {{value}}",
+      "films": "影片 {{value}}",
+      "unmapped": "未映射 {{value}} (其中对应不唯一 {{multiple}})",
+      "skippedBrands": "整个不处理的牌子 {{value}}",
+      "rename": "改名",
+      "merge": "并入",
+      "more": "只列出前 {{value}} 条"
+    },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
       "rulesDeleted": "删除别名规则 {{value}}",
@@ -469,6 +489,7 @@
       "test_mode_undo": "撤回测试模式",
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
+      "facet_names_sync": "同步片商 / 厂牌名",
       "nfo_field_sync": "同步 NFO 名称",
       "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",
@@ -835,6 +856,12 @@
           "tag": "标签",
           "director": "导演"
         }
+      }
+    },
+    "facet_names_sync": {
+      "dry_run": {
+        "label": "只试跑",
+        "description": "只算出会新增 / 改 / 删的规则与会改名 / 合并的库内名字, 不写库"
       }
     },
     "tag_translate_leftover": {

@@ -5362,6 +5362,15 @@ export const FacetNameFilmItemSchema = {
     title: 'FacetNameFilmItem'
 } as const;
 
+export const FacetNameSourceNameSchema = {
+    type: 'string',
+    enum: [
+        'manual',
+        'en',
+        'ja'
+    ]
+} as const;
+
 export const FacetNameSourcesItemSchema = {
     properties: {
         total: {
@@ -5398,6 +5407,212 @@ export const FacetNameSourcesItemSchema = {
         'films'
     ],
     title: 'FacetNameSourcesItem'
+} as const;
+
+export const FacetNamesChangeSchema = {
+    properties: {
+        old: {
+            type: 'string',
+            title: 'Old'
+        },
+        new: {
+            type: 'string',
+            title: 'New'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        action: {
+            type: 'string',
+            enum: [
+                'rename',
+                'merge'
+            ],
+            title: 'Action'
+        }
+    },
+    type: 'object',
+    required: [
+        'old',
+        'new',
+        'films',
+        'action'
+    ],
+    title: 'FacetNamesChange',
+    description: '库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体.'
+} as const;
+
+export const FacetNamesConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效',
+            default: true
+        },
+        studio_order: {
+            items: {
+                $ref: '#/components/schemas/FacetNameSourceName'
+            },
+            type: 'array',
+            title: 'Studio Order',
+            description: '片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的'
+        },
+        publisher_order: {
+            items: {
+                $ref: '#/components/schemas/FacetNameSourceName'
+            },
+            type: 'array',
+            title: 'Publisher Order',
+            description: '厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用'
+        },
+        sync_after_r18_import: {
+            type: 'boolean',
+            title: 'Sync After R18 Import',
+            description: 'r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)',
+            default: true
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'FacetNamesConfig',
+    description: '片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.\n\n口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;\n认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.'
+} as const;
+
+export const FacetNamesKindOutcomeSchema = {
+    properties: {
+        brands: {
+            type: 'integer',
+            title: 'Brands',
+            default: 0
+        },
+        skipped_brands: {
+            type: 'integer',
+            title: 'Skipped Brands',
+            default: 0
+        },
+        rules_wanted: {
+            type: 'integer',
+            title: 'Rules Wanted',
+            default: 0
+        },
+        rules_added: {
+            type: 'integer',
+            title: 'Rules Added',
+            default: 0
+        },
+        rules_changed: {
+            type: 'integer',
+            title: 'Rules Changed',
+            default: 0
+        },
+        rules_removed: {
+            type: 'integer',
+            title: 'Rules Removed',
+            default: 0
+        },
+        entities_renamed: {
+            type: 'integer',
+            title: 'Entities Renamed',
+            default: 0
+        },
+        entities_merged: {
+            type: 'integer',
+            title: 'Entities Merged',
+            default: 0
+        },
+        films_changed: {
+            type: 'integer',
+            title: 'Films Changed',
+            default: 0
+        },
+        unmapped: {
+            type: 'integer',
+            title: 'Unmapped',
+            default: 0
+        },
+        unmapped_multiple: {
+            type: 'integer',
+            title: 'Unmapped Multiple',
+            default: 0
+        },
+        changes: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesChange'
+            },
+            type: 'array',
+            title: 'Changes'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'FacetNamesKindOutcome',
+    description: '片商或厂牌一类的结果.'
+} as const;
+
+export const FacetNamesSyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'facet_names_sync',
+            title: 'Type',
+            default: 'facet_names_sync'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'disabled',
+                        'r18_unavailable'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        },
+        studio: {
+            $ref: '#/components/schemas/FacetNamesKindOutcome'
+        },
+        publisher: {
+            $ref: '#/components/schemas/FacetNamesKindOutcome'
+        }
+    },
+    type: 'object',
+    title: 'FacetNamesSyncResult'
+} as const;
+
+export const FacetNamesSyncSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'facet_names_sync',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'FacetNamesSyncSubmission'
 } as const;
 
 export const FacetRenameRequestSchema = {
@@ -5539,6 +5754,25 @@ export const FacetRuleResponseSchema = {
                 }
             ],
             title: 'Target Name'
+        },
+        origin: {
+            type: 'string',
+            title: 'Origin',
+            description: 'manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的',
+            default: 'manual'
+        },
+        evidence: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Evidence',
+            description: '自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)'
         },
         created_at: {
             anyOf: [
@@ -8266,6 +8500,9 @@ export const HotSettingsSchema = {
                     'actor'
                 ]
             }
+        },
+        facet_names: {
+            $ref: '#/components/schemas/FacetNamesConfig'
         },
         video_info: {
             $ref: '#/components/schemas/VideoInfoConfig',
@@ -23228,6 +23465,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/FacetNamesSyncSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/NfoTagRepairSubmission'
                     },
                     {
@@ -23252,6 +23492,7 @@ export const TaskBatchSubmitRequestSchema = {
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
+                        facet_names_sync: '#/components/schemas/FacetNamesSyncSubmission',
                         genre_canonicalize: '#/components/schemas/GenreCanonicalizeSubmission',
                         legacy_cleanup: '#/components/schemas/LegacyCleanupSubmission',
                         nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
@@ -24320,6 +24561,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
+                            $ref: '#/components/schemas/FacetNamesSyncResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
@@ -24350,6 +24594,7 @@ export const TaskResponseSchema = {
                             discard_movie_nfo: '#/components/schemas/DiscardMovieNfoResult',
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
+                            facet_names_sync: '#/components/schemas/FacetNamesSyncResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
@@ -24554,7 +24799,8 @@ export const TaskTypeSchema = {
         'actor_overview_translate',
         'legacy_cleanup',
         'discard_movie_nfo',
-        'sources_backfill'
+        'sources_backfill',
+        'facet_names_sync'
     ],
     title: 'TaskType'
 } as const;
@@ -25416,6 +25662,65 @@ export const UndoReportItemSchema = {
         'reason'
     ],
     title: 'UndoReportItem'
+} as const;
+
+export const UnmappedFacetNameSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count',
+            description: '影片数'
+        },
+        reason: {
+            type: 'string',
+            enum: [
+                'none',
+                'multiple'
+            ],
+            title: 'Reason',
+            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'count',
+        'reason'
+    ],
+    title: 'UnmappedFacetName'
+} as const;
+
+export const UnmappedFacetResponseSchema = {
+    properties: {
+        available: {
+            type: 'boolean',
+            title: 'Available',
+            description: 'r18dev 已配置且可读; 否则清单为空'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnmappedFacetName'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'available',
+        'items',
+        'total'
+    ],
+    title: 'UnmappedFacetResponse',
+    description: '库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表).'
 } as const;
 
 export const UnmaskConfigSchema = {
