@@ -33,6 +33,7 @@ from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.queue_clock import QueueClock, bind_queue_clock
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import (
+    PRIMARY_NAME_SITES,
     ResolvedField,
     RuleEntry,
     RulesByKind,
@@ -1328,13 +1329,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     分类字段先按治理规则收敛再判空: 被剔除的取值不算命中, 继续下一个站;
     多值字段整份剔除后为空时同样回退, 部分保留照常采用.
     """
-    applicable = rules or {}
+    all_rules = rules or {}
     fetched = state.usable
     # 名字级自动规则 (同步片商 / 厂牌名写的) 套用前核对牌子: r18dev 这次读到的行说这部片属于别的牌子时不套用 (保留原名).
     r18_ids = r18_ids_from_snapshots(
         {key: data.model_dump() for key, data in fetched.items() if data is not None and key.startswith("r18dev")}
     )
-    applicable, _dropped = drop_foreign_brand_rules(applicable, r18_ids)
+    checked_rules, _dropped = drop_foreign_brand_rules(all_rules, r18_ids)
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             if field == MetadataField.ACTORS:
@@ -1368,6 +1369,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
                 continue
+            # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
+            applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue

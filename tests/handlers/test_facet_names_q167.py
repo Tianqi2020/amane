@@ -158,22 +158,21 @@ async def test_name_level_rule_is_not_written_when_a_raw_snapshot_says_another_b
     result = await _run(handler)
 
     rules = await _rules(repo, FacetKind.PUBLISHER)
-    assert "SHIGEKI" not in rules
-    # SGKI-010 的值取自旧 NFO (field_sources 是 local_nfo), 它写着 SHIGEKI 而 r18dev 说属于職業女子: 规则不写; 名字本身属于縛激、片却指向别家 -> 不猜不改.
-    assert await _names(repo, FacetKind.PUBLISHER) == {"SHIGEKI": 2}
-    assert result.publisher.unmapped_owner_mismatch == 1
+    # 规则保留 (别家的片由刮削核对挡在规则外); 这个名字下的片逐片处理, 别家的片改成它自己牌子的显示名.
+    assert rules["SHIGEKI"][0] == "縛激"
+    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 1, "職業女子": 1}
     assert [(g.name, g.target, g.others) for g in result.publisher.raw_guarded] == [("SHIGEKI", "縛激", ["職業女子"])]
     assert result.publisher.raw_guarded_total == 1
-    # 以后刮到厂牌写 SHIGEKI 的片不会被并进縛激.
+    # 以后刮到的自家片 (厂牌写 SHIGEKI) 照规则落在縛激.
     created = await repo.upsert_metadata("SGKI-020", publisher="SHIGEKI", release="2020-06-01")
-    assert created.publisher == "SHIGEKI"
-    # 重跑零变化 (结果仍列出, 规则不会又写出来).
+    assert created.publisher == "縛激"
+    # 重跑零变化: 规则还在.
     again = await _run(handler)
-    assert "SHIGEKI" not in await _rules(repo, FacetKind.PUBLISHER)
-    assert again.publisher.rules_added == 0 and again.publisher.raw_guarded_total == 1
+    assert (await _rules(repo, FacetKind.PUBLISHER))["SHIGEKI"][0] == "縛激"
+    assert again.publisher.rules_added == 0 and again.publisher.rules_removed == 0
 
 
-async def test_existing_name_level_rule_is_deleted_and_the_other_brands_film_is_moved_back(
+async def test_existing_name_level_rule_is_kept_and_the_other_brands_film_is_moved_back(
     repo: Repository, tmp_path: Path
 ) -> None:
     """已经按名字写过 SHIGEKI→縛激 (旧版): 现在核对出这条规则不能用, 规则删掉, 被它并进縛激的職業女子的片改回自己牌子的名字."""
@@ -209,7 +208,7 @@ async def test_existing_name_level_rule_is_deleted_and_the_other_brands_film_is_
 
     result = await _run(_handler(repo, r18, tmp_path))
 
-    assert "SHIGEKI" not in await _rules(repo, FacetKind.PUBLISHER)
+    assert (await _rules(repo, FacetKind.PUBLISHER))["SHIGEKI"][0] == "縛激"  # 规则保留 (第 6 轮: 守卫不再删规则)
     assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 1, "職業女子": 1}
     assert result.publisher.raw_guarded_total == 1 and result.publisher.raw_guarded[0].moved == 1
 

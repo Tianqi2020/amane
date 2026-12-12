@@ -102,7 +102,9 @@ async def test_m1_raw_check_finds_other_spellings_of_the_source_name_by_match_ke
         1,
         ["NPJ-009"],
     )
-    assert "TAMEIKE" not in await _rules(repo, FacetKind.STUDIO)  # S2: 来源名已被证明两家共用, 不留名字级规则
+    assert "TAMEIKE" in await _rules(
+        repo, FacetKind.STUDIO
+    )  # 第 6 轮: 规则保留 (别家的片逐片改回、刮削核对牌子挡在规则外)
     _quiet(await _run(handler))
 
 
@@ -123,11 +125,11 @@ async def test_s2_name_proven_shared_by_the_raw_snapshots_is_not_merged_again_by
 
     second = await _run(handler)
 
-    assert "WANZ" not in await _rules(repo, FacetKind.STUDIO)
+    assert "WANZ" in await _rules(repo, FacetKind.STUDIO)  # 规则保留
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 3, "NANPA JAPAN": 1}
     assert second.studio.film_changes == 1 and len(second.studio.by_film_conflicts) == 1
     [removed] = second.studio.by_film_conflicts
-    assert removed.rule_removed and removed.moved == 1  # r5 S2: 规则已删、1 部已改回, 接口要说清
+    assert not removed.rule_removed and removed.moved == 1  # 规则保留、1 部已改回自己牌子的名字, 接口要说清
 
     await repo.upsert_metadata(
         "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "local_nfo"}, release="2020-06-01"
@@ -161,7 +163,9 @@ async def test_s2_name_rule_is_not_written_when_raw_snapshots_of_other_films_poi
 
     first = await _run(handler)
 
-    assert "WANZ" not in await _rules(repo, FacetKind.STUDIO)
+    assert "WANZ" not in await _rules(
+        repo, FacetKind.STUDIO
+    )  # 库里这个名字下本来就有两家的片 (第一次写规则前): 只逐片改, 不写规则
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 2, "NANPA JAPAN": 1}
     assert first.studio.by_film_rules == 0 and first.studio.film_changes == 3
     _quiet(await _run(handler))
@@ -357,9 +361,13 @@ async def test_r5_s1_rule_removed_in_this_sync_no_longer_keeps_the_contested_bra
     second = await _run(handler)
 
     rules = await _rules(repo, FacetKind.PUBLISHER)
-    assert "旧共有" not in rules and "Own Name" not in rules
-    assert second.publisher.by_film_conflicts and all(c.rule_removed for c in second.publisher.by_film_conflicts)
-    _quiet(await _run(handler))
+    assert "旧共有" in rules  # 规则保留, 别家的片逐片改回
+    assert second.publisher.by_film_conflicts
+    assert not any(c.rule_removed for c in second.publisher.by_film_conflicts if c.name == "旧共有")  # 规则保留
+    third = await _run(handler)  # 冲突清单每次都列 (交人看), 但库与规则不再有变化
+    part = third.publisher
+    assert part.rules_added == part.rules_changed == part.rules_removed == 0 and part.film_changes == 0
+    assert await _rules(repo, FacetKind.PUBLISHER) == rules
 
 
 # --- 小问题 3: 对应多个牌子的名字, 片都不在 r18dev 时保留「几个牌子」 ---
