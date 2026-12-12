@@ -2385,7 +2385,11 @@ def _append_rescue_stills(result: AggregatedMetadata, cands: Sequence[RescueCand
     if not any(result.extrafanart_urls.values()):
         return
     for cand in cands:
-        if MetadataField.EXTRAFANART in cand.allowed and cand.data.extrafanart and cand.key not in result.extrafanart_urls:
+        if (
+            MetadataField.EXTRAFANART in cand.allowed
+            and cand.data.extrafanart
+            and cand.key not in result.extrafanart_urls
+        ):
             result.extrafanart_urls[cand.key] = list(dict.fromkeys(cand.data.extrafanart))
 
 
