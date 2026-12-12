@@ -229,7 +229,9 @@ async def test_search_trace_is_bounded_and_skips_non_text() -> None:
         for i in range(MAX_SEARCH_PAGES + 3):
             await client.get_html(f"https://example.com/s{i}")
     assert len(collector.search.pages) == MAX_SEARCH_PAGES
-    assert collector.search.pages[0].url == "https://example.com/s0"
+    assert [p.url for p in collector.search.pages] == [
+        f"https://example.com/s{i}" for i in range(3, MAX_SEARCH_PAGES + 3)
+    ]  # 留最后几份
     binary = HttpClient(web=_web(_Resp(b"PNG", content_type="image/png")), browser_mode=BrowserMode.OFF)
     with collect_details() as collector:
         await binary.get_text("https://example.com/x.png")
