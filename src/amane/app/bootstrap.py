@@ -27,6 +27,8 @@ from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
+from ..lineage import runtime as lineage_runtime
+from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
@@ -131,6 +133,10 @@ class AppSession:
             await self.runtime.translation_cache.close()
         if self.runtime.ruling_store is not None:
             await self.runtime.ruling_store.close()
+        if self.runtime.lineage_store is not None:
+            if lineage_runtime.get_store() is self.runtime.lineage_store:
+                lineage_runtime.set_store(None)
+            await self.runtime.lineage_store.close()
         if self.runtime.semantic is not None:
             self.runtime.semantic.close()
         embeddings = self.runtime.embeddings
@@ -209,6 +215,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     translation_coalescer = TranslationCoalescer()
     # 大模型裁决答复的留存: 独立 SQLite, 不经 Alembic, 数据管理页归「其他数据」不可清. 惰性建连.
     ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
+    # 第二层 (字段来源、身份判定记录): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
+    lineage_store = LineageStore(cold.data_dir / "lineage.db")
+    lineage_runtime.set_store(lineage_store)
 
     # 会话级 ResultCache; rebuild 只换工厂, 不清除缓存
     agent_service = AgentService(
@@ -382,6 +391,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
         ruling_store=ruling_store,
+        lineage_store=lineage_store,
         hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
