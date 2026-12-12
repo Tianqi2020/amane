@@ -8598,6 +8598,18 @@ export const IdentityResolveRequestSchema = {
     properties: {
         action: {
             $ref: '#/components/schemas/IdentityAction'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
         }
     },
     type: 'object',
