@@ -977,7 +977,7 @@ class FacetNamesSyncResult(BaseModel):
     skipped: Literal["disabled", "r18_unavailable"] | None = None
     """没做事的原因: 设置里关了 (``facet_names.enabled``) / r18dev 没配置或读不了."""
     refused: list[str] = Field(default_factory=list)
-    """拒绝删除自动规则的原因 (r18dev 读到 0 行, 或要删的规则太多); 有值时一条规则也没动, 真跑任务失败."""
+    """拒绝执行的原因 (r18dev 读到 0 行、要删的规则太多, 或真跑前的数据库备份失败); 有值时一条规则也没动, 真跑任务失败."""
     studio: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
     publisher: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
 
