@@ -877,6 +877,8 @@ class RawFilm:
     ref: FilmRef
     current: str
     found: FilmBrandId
+    spelling: str = ""
+    """快照里的原写法 (取值站写的来源名, 同键不同写法也各自保留); 没记录为空."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -956,7 +958,7 @@ class ByFilmConflict:
     samples: tuple[str, ...] = ()
     """样例番号."""
     keep_rule: bool = True
-    """已有的规则原样保留 (来自库里的名字核对); 为假: 没有规则可保留 (启用的争用牌子的显示名), 或原始快照证明来源名两家共用、规则删掉, 只逐片改."""
+    """已有的规则原样保留 (来自库里的名字核对, 或只因原始快照里别家的片没法按名字并入); 为假: 没有规则可保留 (启用的争用牌子的显示名), 或规则因别的原因 (来源名两家共用、归了别的牌子等) 删掉, 只逐片改."""
     moved: int = 0
     """这条冲突里已按片改成它自己牌子的显示名的片数 (``films`` 里其余的没动)."""
 
@@ -1025,11 +1027,12 @@ def plan_by_film(
     别家的片落在这个显示名里而别家有可用的、不同的显示名时逐片改成别家自己的显示名.
 
     名字级规则只在证据一致时才写 (或保留): 名字的比对键属于两个及以上牌子 (含退位后被让出的写法) 不写, 只逐片改; ``raw_films`` (原始快照里这个字段出现过
-    这个来源名 -- 按比对键 -- 的片) 里有片指向别的牌子也不写 (已有的规则同样删掉, 只逐片改), 原始快照是持久的, 结论稳定, 重刮不会再被规则并回去.
+    这个来源名 -- 按比对键 -- 的片) 里有片指向别的牌子也不整体改名 / 并入: 规则保留 (只写给片指向的牌子就是名字拥有者的名字, 别家的片绝不写成
+    指向别家的规则), 别家的片逐片改成自己牌子的显示名. 已有的规则只有在原始快照是唯一拦截原因时才保留 (``raw_kept``), 别的原因照常删.
     保留下来的规则 (来源名已不在库里) 每次都核对来源名现在归谁: 被别的牌子占用、或来源名成了某个显示名 / 规则目标 (会形成两跳) 就不保留.
 
     ``guarded``: 名字比对写的名字级规则被原始快照否掉的名字 (``guard_rules_by_raw``) → 它原来的牌子序号: 这些名字已有的规则 (来源名在
-    ``existing`` 里) 删掉后, 被它改过名的别家的片同样按原始快照改回自己牌子的显示名.
+    ``existing`` 里) 原样保留 (``raw_kept``; 规则目标只会是这个牌子), 别家的片按原始快照逐片改回自己牌子的显示名.
     """
     existing = existing or {}
     excluded = {match_key(n) for n in exclude}
@@ -1326,7 +1329,9 @@ def plan_by_film(
             (index,) = usable
             display = display_for(index) or ""
             # 片指向的牌子不是这个名字的拥有者 (含守卫挡下的名字: 拥有者就是 guarded[name]): 别家的片只逐片改, 绝不写指向别家的名字级规则.
-            foreign = (bool(owners) and index not in owners) or (guarded is not None and guarded.get(name, index) != index)
+            foreign = (bool(owners) and index not in owners) or (
+                guarded is not None and guarded.get(name, index) != index
+            )
             if name == display:
                 if plan.display_of(index) is None:
                     activated.add(index)
@@ -1454,6 +1459,17 @@ def plan_by_film(
         for index in sorted(away):
             display = display_for(index)
             if display is None:
+                # 别家的牌子没有显示名 (被跳过、争用): 片停在规则目标上, 改回它取值站快照里的原写法 (不退回套规则目标), 冲突清单照列.
+                for raw in away[index]:
+                    original = raw.spelling or name
+                    if original != raw.current and raw.ref.metadata_id not in changed_ids:
+                        changed_ids.add(raw.ref.metadata_id)
+                        moved_raw += 1
+                        out.film_changes.append(
+                            FilmChange(
+                                raw.ref.metadata_id, raw.ref.number, raw.current, original, plan.brand_of(index).ids
+                            )
+                        )
                 continue
             if plan.display_of(index) is None:
                 activated.add(index)
@@ -1515,8 +1531,8 @@ class RawGuarded:
 
 def guard_rules_by_raw(plan: NamePlan, raw_films: Mapping[str, Sequence[RawFilm]]) -> list[RawGuarded]:
     """名字级规则 (名字比对直接写出的, ``plan.rules``) 也核对原始快照: 库里各站快照 (含旧 NFO ``local_nfo``) 里这个字段出现过来源名
-    (按比对键, 同键不同写法也算) 的片, 按番号在 r18dev 里认牌子, 只要有片属于别的牌子就不写这条规则 (从 ``plan.rules`` 删掉),
-    改成按片处理 (``plan_by_film``: 名字归类为对应不唯一、已有规则删掉并把被并错的片改回). 返回被挡下的规则 (按来源名排序).
+    (按比对键, 同键不同写法也算) 的片, 按番号在 r18dev 里认牌子, 只要有片属于别的牌子就不让它整体改名 / 并入 (从 ``plan.rules`` 删掉, 由调用方原样保留成规则),
+    改成按片处理 (``plan_by_film``: 名字归类为对应不唯一, 规则本身保留, 别家的片逐片改成自己牌子的显示名). 返回被挡下的规则 (按来源名排序).
 
     例: 厂牌「縛激」的英文名 SHIGEKI 写成了规则, 可 SGKI-010 的旧 NFO 里厂牌写的就是 SHIGEKI、r18dev 里它属于「職業女子」.
     """
