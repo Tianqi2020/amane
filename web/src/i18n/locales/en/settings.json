@@ -574,6 +574,10 @@
             "label": "Rate Limit",
             "description": "Max requests per second for this site"
           },
+          "max_concurrency": {
+            "label": "Max Concurrency",
+            "description": "Max requests in flight at once for this site; empty = unlimited. Independent of the rate limit (which spaces request starts)"
+          },
           "languages": {
             "label": "Language Priority",
             "description": "First entry with body text wins",

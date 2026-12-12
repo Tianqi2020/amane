@@ -574,6 +574,10 @@
             "label": "速率限制",
             "description": "该站点每秒请求上限"
           },
+          "max_concurrency": {
+            "label": "最大并发",
+            "description": "该站点同时在途的请求上限，留空不限。与速率限制独立（速率限制管相邻请求开始的间隔）"
+          },
           "languages": {
             "label": "语言优先级",
             "description": "按顺序取第一个有正文的词条",
