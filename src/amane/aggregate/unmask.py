@@ -329,10 +329,15 @@ def _is_word_char(ch: str) -> bool:
     return bool(ch) and _WORD_CHAR.match(ch) is not None
 
 
-def _is_arithmetic(left: str, right: str) -> bool:
-    """打码紧挨数字且另一侧不是日文字: 算式或编号 (「3×4」「A×3」), 不是被盖住的字; 另一侧是日文字时 (「痴●2022」) 不算."""
+def _is_arithmetic(left: str, right: str, mask: str = "") -> bool:
+    """打码紧挨数字: 算式或编号 (「3×4」「本番×3」「3×ギャル」), 不是被盖住的字.
+
+    只由 ×、* 这类分隔用打码组成的一律算; 其余打码 (●○■) 在另一侧是日文字时 (「痴●2022」) 才不算.
+    """
     if not (left.isdigit() or right.isdigit()):
         return False
+    if mask and set(mask) <= _SEPARATOR_MASKS:
+        return True
     other = right if left.isdigit() else left
     return not (_is_word_char(other) and not _LATIN.match(other)) or (left.isdigit() and right.isdigit())
 
@@ -350,7 +355,7 @@ def mask_runs(text: str) -> list[tuple[int, int]]:
             j += 1
         left = text[i - 1] if i > 0 else ""
         right = text[j] if j < len(text) else ""
-        if (_is_word_char(left) or _is_word_char(right)) and not _is_arithmetic(left, right):
+        if (_is_word_char(left) or _is_word_char(right)) and not _is_arithmetic(left, right, text[i:j]):
             runs.append((i, j))
         i = j
     return runs
