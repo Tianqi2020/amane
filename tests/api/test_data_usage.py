@@ -26,6 +26,7 @@ from amane.library.journal import get_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.media import ResourceStore
 from amane.net.http import WebClient
+from amane.sources import runtime as sources_runtime
 from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
@@ -79,8 +80,12 @@ def _write(path: Path, size: int) -> Path:
 
 
 @pytest_asyncio.fixture
-async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: None) -> World:
+async def world(
+    app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> World:
     runtime: AppRuntime = app.state.runtime
+    # 下面把 sources.db / raw-pages.db 写成固定大小的假文件: 取图时第一层的旁路记录不能去打开它们 (打开会改写旁路文件)
+    monkeypatch.setattr(sources_runtime, "_store", None)
     data_dir = tmp_path / "data"
     log_dir = tmp_path / "logs"
 

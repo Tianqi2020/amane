@@ -112,7 +112,7 @@ async def test_v3_database_is_upgraded_in_place(tmp_path: Path) -> None:
     store = SourcesStore(path)
     conn2 = await store.connection()
     async with conn2.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 4
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 5
     assert await rows(store) == []
     assert await store.record_resource_fetch(url=IMG, outcome="ok") is not None
     async with conn2.execute("SELECT COUNT(*) FROM purge_log") as cur:
@@ -258,7 +258,10 @@ async def test_head_unchanged_is_recorded_as_head_method(resource_store: Resourc
     head = await rows(sources, IMG, method="HEAD")
     assert [r["outcome"] for r in head] == [HEAD_UNCHANGED]
     assert head[0]["size"] == len(_png()) and head[0]["sha256"] is None
-    assert (await rows(sources, IMG))[-1]["superseded_by"] is None  # 当前行是最新这条
+    allrows = await rows(sources, IMG)
+    get_rows = [r for r in allrows if r["method"] == "GET"]
+    assert len(get_rows) == 1 and get_rows[0]["superseded_by"] is None  # HEAD 核对不顶替 GET 行: GET 仍是内容的当前记录
+    assert head[0]["superseded_by"] is None  # HEAD 自己的最新一条也是当前行
 
 
 @pytest.mark.asyncio
@@ -416,3 +419,61 @@ async def test_acquire_derived_does_not_write_a_row(resource_store: ResourceStor
 
     assert await resource_store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer) is not None
     assert await rows(sources) == []
+
+
+@pytest.mark.asyncio
+async def test_current_rows_are_per_url_and_method(sources: SourcesStore) -> None:
+    for outcome, method in (("ok", "GET"), ("unchanged", "HEAD"), ("redownloaded", "GET"), ("changed", "HEAD")):
+        await sources.record_resource_fetch(
+            url=IMG, outcome=outcome, method=method, sha256=None if method == "HEAD" else "h"
+        )
+    found = await rows(sources, IMG)
+    current = {(r["method"], r["outcome"]) for r in found if r["superseded_by"] is None}
+    assert current == {("GET", "redownloaded"), ("HEAD", "changed")}
+    by_outcome = {r["outcome"]: r for r in found}
+    assert by_outcome["ok"]["superseded_by"] == by_outcome["redownloaded"]["id"]
+    assert by_outcome["unchanged"]["superseded_by"] == by_outcome["changed"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_migration_4_to_5_rebuilds_chains_per_method(tmp_path: Path) -> None:
+    path = tmp_path / SOURCES_DB_NAME
+    store = SourcesStore(path)
+    await store.connection()
+    await store.close()
+    cols = (
+        "(url, method, outcome, fetched_at, superseded_at, superseded_by, time_basis, created_at, code_version, source)"
+    )
+
+    def ins(
+        conn: sqlite3.Connection, url: str, method: str, outcome: str, at: str, sup: tuple[str, int] | None
+    ) -> None:
+        conn.execute(
+            f"INSERT INTO resource_fetches {cols} VALUES (?,?,?,?,?,?,'observed','2026-12-01T00:00:00+00:00','t','resource')",
+            (url, method, outcome, at, sup[0] if sup else None, sup[1] if sup else None),
+        )
+
+    with sqlite3.connect(path) as conn:  # v4 的样子: 每个网址一条链, HEAD 顶掉了 GET
+        ins(conn, "https://s/a.jpg", "GET", "ok", "2026-12-01T00:00:00+00:00", ("2026-12-02T00:00:00+00:00", 2))
+        ins(conn, "https://s/a.jpg", "HEAD", "unchanged", "2026-12-02T00:00:00+00:00", ("2026-12-03T00:00:00+00:00", 3))
+        ins(conn, "https://s/a.jpg", "GET", "redownloaded", "2026-12-03T00:00:00+00:00", None)
+        ins(conn, "https://s/b.jpg", "GET", "ok", "2026-12-01T00:00:00+00:00", ("2026-12-05T00:00:00+00:00", 5))
+        ins(conn, "https://s/b.jpg", "HEAD", "unchanged", "2026-12-05T00:00:00+00:00", None)
+        conn.execute("PRAGMA user_version = 4")
+    store = SourcesStore(path)
+    conn2 = await store.connection()
+    async with conn2.execute("PRAGMA user_version") as cur:
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 5
+    got = {r["id"]: r for r in await ao.history_rows(conn2, RESOURCE_FETCHES)}
+    assert (
+        got[1]["superseded_by"] == 3 and got[1]["superseded_at"] == "2026-12-03T00:00:00+00:00"
+    )  # GET 被下一条 GET 取代
+    assert got[3]["superseded_by"] is None and got[3]["superseded_at"] is None
+    assert got[2]["superseded_by"] is None  # HEAD 单独成链, 是当前行
+    assert got[4]["superseded_by"] is None and got[5]["superseded_by"] is None  # b.jpg: 两条都是当前行
+    await store.close()
+    again = SourcesStore(path)  # 重复执行不再改动
+    before = [tuple(r.items()) for r in await ao.history_rows(await again.connection(), RESOURCE_FETCHES)]
+    await again._migrate_4_to_5(await again.connection())
+    assert before == [tuple(r.items()) for r in await ao.history_rows(await again.connection(), RESOURCE_FETCHES)]
+    await again.close()

@@ -4540,7 +4540,7 @@
           "sources"
         ],
         "summary": "Purge Sources",
-        "description": "按 ``sources`` 设置清理第一层历史. ``dry_run`` (默认) 只预览; 真清先打回收包、校验无误才删, 之后可还原.\n\n测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.\n清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.\n真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots``: 后端按同一个分界时刻重算, 对不上 409, 什么都没删.",
+        "description": "按 ``sources`` 设置清理第一层历史. ``dry_run`` (默认) 只预览; 真清先打回收包、校验无误才删, 之后可还原.\n\n测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.\n清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.\n真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches``: 后端按同一个分界时刻重算, 对不上 409, 什么都没删.",
         "operationId": "purge_sources",
         "requestBody": {
           "content": {
@@ -33262,6 +33262,19 @@
               }
             ],
             "description": "真清必填: 预览返回的 ``scope``"
+          },
+          "resource_fetches": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Fetches",
+            "description": "真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409"
           },
           "snapshots": {
             "anyOf": [

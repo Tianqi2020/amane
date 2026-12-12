@@ -367,7 +367,7 @@ async def test_migration_2_to_3_renormalizes_detail_url_and_merges_current_rows(
     store = SourcesStore(path)
     conn2 = await store.connection()
     async with conn2.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 4
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 5
     rows = {r["id"]: r for r in await ao.history_rows(conn2, "snapshots")}
     assert [rows[i]["detail_url"] for i in (1, 2, 3, 4)] == [base, base, base, ""]
     # 同键两条当前行: 抓取时间最晚的 (2) 留作当前行, 另一条 (1) 被它取代, superseded_at 不早于自己的 fetched_at

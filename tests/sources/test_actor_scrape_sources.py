@@ -227,3 +227,32 @@ async def test_actor_avatar_download_is_recorded_with_actor_and_site(
         actor_id,
         "gfriends",
     )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_source_url_is_normalized_like_movies(
+    repo: Repository, hot: HotSettings, sources: SourcesStore
+) -> None:
+    """详情网址去掉 i3_ord 之类的无关参数: 第一层快照、detail_url 与 Actor.raw 里是同一个规范形式, 内容不变哈希不变."""
+    actor_id = await _actor(repo, "Norm")
+    dirty = "https://MINNANO.test/Norm?id=7&i3_ord=3&utm_source=x#frag"
+    clean = "https://minnano.test/Norm?id=7"
+    meta = ActorMetadata(name="Norm", birthday="2001-02-03", source_url=dirty)
+    crawlers = _crawlers(minnano=_PageActorCrawler("minnano", meta), gfriends=_PageActorCrawler("gfriends", None))
+    handler = ActorScrapeHandler(repo, crawlers, AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    (snap,) = await ao.history_rows(conn, "snapshots")
+    assert snap["detail_url"] == clean and decode_payload(snap["payload"])["source_url"] == clean
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw["minnano"]["source_url"] == clean
+
+    crawlers2 = _crawlers(
+        minnano=_PageActorCrawler(
+            "minnano", meta.model_copy(update={"source_url": dirty.replace("i3_ord=3", "i3_ord=9")})
+        ),
+        gfriends=_PageActorCrawler("gfriends", None),
+    )
+    handler2 = ActorScrapeHandler(repo, crawlers2, AsyncMock(), hot, web_client=None)
+    assert (await handler2.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    assert len(await ao.history_rows(conn, "snapshots")) == 1 and len(await ao.history_rows(conn, "snapshot_seen")) == 1

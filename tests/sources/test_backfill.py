@@ -697,7 +697,8 @@ async def test_write_resource_fetches_slots_old_rows_before_a_live_observation(s
     await backfill.write_resource_fetches(store, [_ritem(_hours(1)), _ritem(_hours(3), "redownloaded", "v2")])
     rows = sorted(await _rrows(store), key=lambda r: r["fetched_at"])
     assert [r["outcome"] for r in rows] == ["ok", "redownloaded", "unchanged"]
-    assert [r["superseded_by"] is None for r in rows] == [False, False, True]  # 实时观测仍是当前行
+    # 链按 (网址, 方法): 回填的两条 GET 自成一链 (最新的 GET 是当前行), 实时的 HEAD 核对是另一条链的当前行, 不顶替任何 GET
+    assert [r["superseded_by"] is None for r in rows] == [False, True, True]
     for r in rows:
         if r["superseded_at"] is not None:
             assert datetime.fromisoformat(r["superseded_at"]) >= datetime.fromisoformat(r["fetched_at"])

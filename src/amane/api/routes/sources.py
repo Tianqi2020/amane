@@ -60,7 +60,7 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
 
     测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.
     清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.
-    真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots``: 后端按同一个分界时刻重算, 对不上 409, 什么都没删.
+    真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches``: 后端按同一个分界时刻重算, 对不上 409, 什么都没删.
     """
     settings = config.hot.sources
     purger = _purger(runtime)
@@ -74,11 +74,21 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
             return report
         if scope_blocked(settings.purge_scope) == BLOCKED_SCOPE_ALL:
             raise PurgeRefused("清理范围 all 还没等到用户确认, 不执行真清 (请改回 superseded_only)")
-        assert body.cutoff is not None and body.scope is not None and body.snapshots is not None
+        assert (
+            body.cutoff is not None
+            and body.scope is not None
+            and body.snapshots is not None
+            and body.resource_fetches is not None
+        )
         return await purger.purge(
             retention_months=settings.retention_months,
             scope=settings.purge_scope,
-            expect=PurgeExpectation(cutoff=body.cutoff, scope=body.scope, snapshots=body.snapshots),
+            expect=PurgeExpectation(
+                cutoff=body.cutoff,
+                scope=body.scope,
+                snapshots=body.snapshots,
+                resource_fetches=body.resource_fetches,
+            ),
         )
     except PurgeError as exc:
         logger.warning("sources purge refused", dry_run=body.dry_run, reason=str(exc))

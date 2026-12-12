@@ -12032,6 +12032,12 @@ export type SourcesPurgeRequest = {
      */
     scope?: SourcesPurgeScope | null;
     /**
+     * Resource Fetches
+     *
+     * 真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409
+     */
+    resource_fetches?: number | null;
+    /**
      * Snapshots
      *
      * 真清必填: 预览返回的 ``snapshots``; 重算对不上就 409

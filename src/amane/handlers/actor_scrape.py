@@ -40,6 +40,7 @@ from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..enums import ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
+from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
@@ -575,6 +576,10 @@ async def _fetch_site(
         if not attempted:
             _attempt("miss")
         return _fall_back() or (None, False)
+    if fetched.source_url:
+        # 与影片同口径 (aggregate/engine.py::_fetch_one): 详情网址去掉搜索名次之类的无关参数, 同一页内容不变时哈希才稳定;
+        # 在写第一层与写 Actor.raw 之前改, 两处看到同一份
+        fetched.source_url = normalize_detail_url(fetched.source_url)
     if observations is not None:
         observations.append(
             SiteObservation(
