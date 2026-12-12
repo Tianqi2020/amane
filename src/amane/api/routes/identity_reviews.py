@@ -98,20 +98,7 @@ async def _after_click(
     """用户点了「是网上那部」「是旧 NFO 那部」「撤销」之后: 把选择记进第二层 (``decided_by=user``, 用户的选择以那条记录为准),
     再排一次缓存重刮 (只刮削: 不落盘、不整理, 只用库里已有的快照与翻译缓存, 不联网重新取) 让新的判定立刻生效.
     第二层写失败只记 error, 不挡点击; 返回排出的重刮任务 id."""
-    store = lineage_runtime.get_store()
-    if store is not None:
-        try:
-            await store.record_user_decision(
-                metadata.number,
-                metadata.variant or "",
-                metadata_id=metadata.id,
-                decision=decision,
-                released_sites=released,
-                review_id=review.id,
-                note=note,
-            )
-        except Exception:
-            logger.error("lineage user decision record failed", review_id=review.id, exc_info=True)
+    await _record_decision(review, metadata, decision, released=released, note=note)
     if review.kind is not IdentityReviewKind.NFO:
         return []
     payload = ScrapePayload(
@@ -126,6 +113,26 @@ async def _after_click(
     return [task.id] if task.id is not None else []
 
 
+async def _record_decision(
+    review: IdentityReview, metadata: Metadata, decision: str, *, released: list[str], note: str
+) -> None:
+    """把用户在身份待审上的选择 (连同说明) 记进第二层 (``decided_by=user``); 写失败只记 error, 不挡点击."""
+    store = lineage_runtime.get_store()
+    if store is not None:
+        try:
+            await store.record_user_decision(
+                metadata.number,
+                metadata.variant or "",
+                metadata_id=metadata.id,
+                decision=decision,
+                released_sites=released,
+                review_id=review.id,
+                note=note,
+            )
+        except Exception:
+            logger.error("lineage user decision record failed", review_id=review.id, exc_info=True)
+
+
 @router.post("/{review_id}/resolve")
 async def resolve_identity_review(
     review_id: int, req: IdentityResolveRequest, repo: RepoDep
@@ -137,8 +144,10 @@ async def resolve_identity_review(
     - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
     - ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).
 
-    旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的
+    「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):
+    旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的
     全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.
+    每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by=user``.
     确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
 
     「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
@@ -203,15 +212,23 @@ async def resolve_identity_review(
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
     if req.action in (IdentityAction.NFO, IdentityAction.ONLINE):
-        await _after_click(repo, review, metadata, str(req.action), released=released, note=f"用户选了 {req.action}")
+        await _after_click(
+            repo, review, metadata, str(req.action), released=released, note=req.note or f"用户选了 {req.action}"
+        )
+    else:
+        # 「只放行整理」不改判定、不重刮, 只把谁定的、怎么说的记进第二层.
+        await _record_decision(
+            review, metadata, str(req.action), released=[], note=req.note or f"用户选了 {req.action}"
+        )
     task_ids: list[int] = []
     library = await repo.get_library(media.library_id)
-    if review.kind is IdentityReviewKind.DURATION:
+    auto_organize = library is not None and library.auto_organize
+    if review.kind is IdentityReviewKind.DURATION and auto_organize:
         # 片长不符是一份副本的问题: 整理这份副本里还没整理的全部文件 (门卡仍在: 同时有待确认的旧 NFO 审核的文件照样被拦).
         task_ids = await enqueue_organize_for_files(
             repo, await repo.duration_group_files(media.id), group_id=review.group_id
         )  # 放行后的整理回到拦下它的那一组
-    elif req.action is IdentityAction.SAME and library is not None and library.auto_organize:
+    elif review.kind is not IdentityReviewKind.DURATION and req.action is IdentityAction.SAME and auto_organize:
         for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
             group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
@@ -222,5 +239,5 @@ async def resolve_identity_review(
     return IdentityResolveResponse(
         review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path),
         organize_task_ids=task_ids,
-        organize_ready=req.action in (IdentityAction.NFO, IdentityAction.ONLINE),
+        organize_ready=req.action in (IdentityAction.NFO, IdentityAction.ONLINE) or not task_ids,
     )

@@ -4342,6 +4342,10 @@ export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passe
  */
 export type IdentityResolveRequest = {
     action: IdentityAction;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
