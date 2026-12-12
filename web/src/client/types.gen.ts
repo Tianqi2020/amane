@@ -493,6 +493,12 @@ export type ActorPushSubmission = {
      */
     force?: boolean;
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'actor_push';
@@ -3729,6 +3735,12 @@ export type FacetNamesSyncSubmission = {
      */
     dry_run?: boolean;
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'facet_names_sync';
@@ -4478,6 +4490,10 @@ export type GenreCanonicalizeResult = {
      */
     dry_run?: boolean;
     /**
+     * Backup
+     */
+    backup?: string | null;
+    /**
      * Tags Before
      */
     tags_before?: number;
@@ -4585,6 +4601,12 @@ export type GenreCanonicalizeSubmission = {
      * 只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库
      */
     tags?: Array<string> | null;
+    /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
@@ -8857,6 +8879,12 @@ export type NfoTagRepairResult = {
  */
 export type NfoTagRepairSubmission = {
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'nfo_tag_repair';
@@ -10562,6 +10590,12 @@ export type RetranslateRequest = {
      * 只统计并列出番号, 不建任务
      */
     dry_run?: boolean;
+    /**
+     * Confirm All
+     *
+     * 不指定库 (全部库) 的真跑必须为真; 预演不需要
+     */
+    confirm_all?: boolean;
 };
 
 /**
@@ -13255,6 +13289,12 @@ export type TagTranslateLeftoverSubmission = {
      */
     dry_run?: boolean;
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'tag_translate_leftover';
@@ -13367,6 +13407,12 @@ export type TagTranslationRepairResult = {
  * TagTranslationRepairSubmission
  */
 export type TagTranslationRepairSubmission = {
+    /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
     /**
      * Type
      */
