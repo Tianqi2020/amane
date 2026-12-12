@@ -15,12 +15,14 @@ from tests.aggregate.test_engine import DB, DMM, K1, K2, MockCrawler, _full_meta
 class PageCrawler(MockCrawler):
     """像真爬虫那样在详情阶段截到一个页面."""
 
+    final_url = "https://x.test/detail/1?x"
+
     async def fetch(self, query, options=None):
         with capture_detail() as cap:
             cap(
                 method="GET",
                 url="https://x.test/detail/1",
-                final_url="https://x.test/detail/1?x",
+                final_url=self.final_url,
                 http_status=200,
                 content_type="text/html",
                 body=b"<html>ok</html>",
@@ -60,6 +62,18 @@ async def test_detail_url_falls_back_to_captured_page() -> None:
     meta = _full_metadata(number="X", source_url=None)
     state = await execute_graph(_graph(DB), {K1: PageCrawler(meta)}, SearchQuery("X"))
     assert state.observations[0].detail_url == "https://x.test/detail/1?x"
+
+
+class _TokenPageCrawler(PageCrawler):
+    final_url = "https://u:pw@x.test/detail/1?x=1&token=SECRET#access_token=T"
+
+
+@pytest.mark.asyncio
+async def test_detail_url_fallback_to_the_captured_page_is_redacted() -> None:
+    """第 2 轮建议 3: 没有 source_url、退回用详情页 final_url 当快照键时, 先打码 (userinfo / token / fragment)."""
+    meta = _full_metadata(number="X", source_url=None)
+    state = await execute_graph(_graph(DB), {K1: _TokenPageCrawler(meta)}, SearchQuery("X"))
+    assert state.observations[0].detail_url == "https://***@x.test/detail/1?x=1&token=***#access_token=***"
 
 
 @pytest.mark.asyncio

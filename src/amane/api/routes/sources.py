@@ -18,6 +18,7 @@ from ...sources.purge import (
     SourcesPurger,
     scope_blocked,
 )
+from ...sources.safeopen import DatabaseUnavailable
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.sources import (
     PurgeReport,
@@ -37,6 +38,12 @@ def _purger(runtime: RuntimeDep) -> SourcesPurger:
     if purger is None:
         raise HTTPException(status_code=503, detail="sources purger unavailable")
     return purger
+
+
+def _unavailable(exc: DatabaseUnavailable) -> HTTPException:
+    """来源库 / 原文库打不开 (坏库、冷却中) 是服务暂时不可用: 503, 不是 500."""
+    logger.warning("sources db unavailable", reason=str(exc))
+    return HTTPException(status_code=503, detail=str(exc))
 
 
 def _http(exc: PurgeError) -> HTTPException:
@@ -98,17 +105,22 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
     except PurgeError as exc:
         logger.warning("sources purge refused", dry_run=body.dry_run, reason=str(exc))
         raise _http(exc) from exc
+    except DatabaseUnavailable as exc:
+        raise _unavailable(exc) from exc
 
 
 @router.get("/purges")
 async def list_source_purges(runtime: RuntimeDep, config: ConfigDep) -> SourcesPurgeListResponse:
     days = config.hot.trash.retention_days
     purger = _purger(runtime)
-    return SourcesPurgeListResponse(
-        purges=await purger.list_purges(trash_retention_days=days),
-        trash_retention_days=days,
-        unrecorded_packages=await purger.list_unrecorded_packages(),
-    )
+    try:
+        return SourcesPurgeListResponse(
+            purges=await purger.list_purges(trash_retention_days=days),
+            trash_retention_days=days,
+            unrecorded_packages=await purger.list_unrecorded_packages(),
+        )
+    except DatabaseUnavailable as exc:
+        raise _unavailable(exc) from exc
 
 
 @router.post("/purges/{purge_id}/restore")
@@ -122,6 +134,8 @@ async def restore_source_purge(purge_id: int, runtime: RuntimeDep) -> RestoreRep
     except PurgeError as exc:
         logger.warning("sources purge restore refused", purge_id=purge_id, reason=str(exc))
         raise _http(exc) from exc
+    except DatabaseUnavailable as exc:
+        raise _unavailable(exc) from exc
 
 
 @router.post("/backfill", status_code=202)

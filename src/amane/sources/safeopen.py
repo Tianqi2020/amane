@@ -14,7 +14,8 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
+from urllib.parse import quote
 
 import aiosqlite
 import structlog
@@ -58,7 +59,19 @@ def precheck(path: Path | str, name: str) -> bool:
 
 
 def _uri(path: Path, mode: str) -> str:
-    return f"{path.resolve().as_uri()}?mode={mode}"
+    return _uri_of(path.resolve(), mode)
+
+
+def _uri_of(resolved: PurePath, mode: str) -> str:
+    """SQLite URI. UNC 路径 (``\\\\server\\share\\x.db``) 不能用 ``as_uri()`` 的 ``file://server/share/...`` (SQLite 只认空的或 localhost 的
+    authority, 会报 invalid uri authority), 要写成空 authority 加 ``//server/share/...``, 即 ``file:////server/share/x.db``."""
+    text = str(resolved)
+    if text.startswith("\\\\?\\UNC\\"):
+        resolved = PureWindowsPath("\\\\" + text[8:])
+        text = str(resolved)
+    if text.startswith("\\\\") and not text.startswith("\\\\?\\"):
+        return f"file://{quote(PureWindowsPath(text).as_posix(), safe='/:')}?mode={mode}"
+    return f"{Path(resolved).as_uri()}?mode={mode}"
 
 
 async def open_guarded(path: Path | str, name: str, known_tables: frozenset[str]) -> aiosqlite.Connection:

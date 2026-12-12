@@ -9,8 +9,11 @@
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
   它没有页面, ``source_url`` 是原网址, 不规范化). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
-- ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」.
-- ``page_fetches``: 详情阶段截到的每个页面应答 (网址、状态码、类型...); 原文按 ``page_sha256`` 放在 ``raw-pages.db``.
+- ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」. **seen 行可能没有正文**: 内容没变时只记页面元信息
+  (``page_fetches`` 的网址、状态码、大小、正文哈希), 正文不再存; 但当前行及其全部 seen 行都没存过正文 (回填出来的行、原文库当时不可用) 时,
+  这次照样存一份并把正文哈希记进这条 seen.
+- ``page_fetches``: 详情阶段截到的每个页面应答 (网址、状态码、类型...); 原文按 ``page_sha256`` 放在 ``raw-pages.db`` (原文库不可用时
+  只记元信息, 哈希为空). **网址入库前打码** (``redact_url``): userinfo、查询串与 fragment 里名字像密钥的参数值换成 ``***``, 其余字节原样.
 - ``fetch_attempts``: 真请求没产出可用快照 (没找到 / 空结果 / 与线索对不上 / 出错): 只记尝试, **不顶替**已有快照.
 
 写入顺序: 第一层 -> 第二层 -> 主库. ``record_observations`` 一部片的全部观测在一个事务里写完; 写失败只记 error, 不抛 (不挡刮削).
@@ -32,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections import deque
 from collections.abc import Mapping, Sequence
 from compression import zstd
@@ -40,7 +42,6 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote
 
 import aiosqlite
 import structlog
@@ -48,7 +49,7 @@ import structlog
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.errors import FailureReason
-from ..net.urls import normalize_detail_url
+from ..net.urls import normalize_detail_url, redact_stored_url
 from .pages import sha256_hex
 from .safeopen import DatabaseUnavailable, OpenBackoff, open_guarded
 
@@ -64,6 +65,8 @@ logger = structlog.get_logger()
 SOURCES_DB_NAME = "sources.db"
 PENDING_RESOURCE_FETCHES_MAX = 5000
 """下载记录补写队列的上限 (内存里最多排这么多行); 超过丢新来的并记 error."""
+RESOURCE_FETCH_BATCH = 200
+"""补写队列每次拿写入锁最多写的行数 (一个事务), 写完放锁."""
 SCHEMA_VERSION = 6
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
@@ -151,20 +154,9 @@ def decode_payload(blob: bytes) -> dict[str, Any]:
     return json.loads(zstd.decompress(bytes(blob)).decode("utf-8"))
 
 
-_SENSITIVE_PARAM = re.compile(r"token|session|sid|key|sig|auth|password", re.IGNORECASE)
-
-
 def redact_url(url: str) -> str:
-    """入库前把网址查询串里像凭据的参数值换成 ``***`` (参数名含 token / session / sid / key / sig / auth / password); 其余原样."""
-    base, sep, query = url.partition("?")
-    if not sep:
-        return url
-    query, hash_sep, fragment = query.partition("#")
-    pieces = []
-    for piece in query.split("&"):
-        name, eq, _value = piece.partition("=")
-        pieces.append(f"{name}=***" if eq and _SENSITIVE_PARAM.search(unquote(name)) else piece)
-    return f"{base}?{'&'.join(pieces)}{hash_sep}{fragment}"
+    """入库前网址打码 (``net.urls.redact_stored_url``): userinfo、查询串与 fragment 里名字像密钥的参数值换成 ``***``, 其余字节原样."""
+    return redact_stored_url(url)
 
 
 def _json_list(values: Sequence[str]) -> str | None:
@@ -464,21 +456,38 @@ class SourcesStore:
             logger.error("sources resource fetch record failed", url=url, outcome=outcome, exc_info=True)
             return None
 
-    @staticmethod
-    async def _append_resource_fetch(conn: aiosqlite.Connection, row: Mapping[str, Any]) -> int:
-        """持着写入锁写一行并提交 (失败回滚后抛)."""
-        values = row["values"]
+    async def latest_resource_kind(self, url: str) -> str | None:
+        """这个网址最近一条 GET 观测的 ``kind`` (没有、库不可用、出错都返回 ``None``): 取回原图等后来的观测沿用它."""
         try:
-            row_id = await ao.append_row(
-                conn,
-                RESOURCE_FETCHES,
-                values,
-                key={"url": values["url"], "method": values["method"]},
-                source=row["source"],
-                decided_by=row["decided_by"],
-                note=row["note"],
-                commit=False,
-            )
+            conn = await self.connection()
+            rows = await ao.current_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"}, limit=1)
+        except DatabaseUnavailable:
+            return None
+        except Exception:
+            logger.error("sources resource kind lookup failed", url=url, exc_info=True)
+            return None
+        return (rows[0]["kind"] or None) if rows else None
+
+    @staticmethod
+    async def _append_resource_row(conn: aiosqlite.Connection, row: Mapping[str, Any]) -> int:
+        """持着写入锁追加一行, 不提交 (调用方提交 / 回滚)."""
+        values = row["values"]
+        return await ao.append_row(
+            conn,
+            RESOURCE_FETCHES,
+            values,
+            key={"url": values["url"], "method": values["method"]},
+            source=row["source"],
+            decided_by=row["decided_by"],
+            note=row["note"],
+            commit=False,
+        )
+
+    @classmethod
+    async def _append_resource_fetch(cls, conn: aiosqlite.Connection, row: Mapping[str, Any]) -> int:
+        """持着写入锁写一行并提交 (失败回滚后抛)."""
+        try:
+            row_id = await cls._append_resource_row(conn, row)
             await conn.commit()
         except BaseException:
             await conn.rollback()
@@ -500,30 +509,47 @@ class SourcesStore:
             self._drain_task = asyncio.get_running_loop().create_task(self._drain_resource_fetches())
 
     async def _drain_resource_fetches(self) -> None:
-        """后台补写队列: 等写入锁空闲, 按入队顺序逐行写 (每行各自提交, 一行失败不连累其余), 写完再报丢了几条."""
+        """后台补写队列: 每次拿锁只写一批 (``RESOURCE_FETCH_BATCH`` 行一个事务), 批与批之间放锁让别的写入 (清理 / 回填 / 新观测) 插进来.
+
+        一批整体失败时回滚, 改成逐行各自提交 (一行坏不连累其余). 库打不开时清队列前先记 error, 写明丢了几条.
+        """
         try:
             while self._pending:
                 conn = await self.connection()
                 async with self._lock:
-                    while self._pending:
-                        row = self._pending.popleft()
-                        try:
-                            await self._append_resource_fetch(conn, row)
-                        except Exception:
-                            logger.error(
-                                "sources resource fetch record failed",
-                                url=row["values"]["url"],
-                                outcome=row["values"]["outcome"],
-                                exc_info=True,
-                            )
-        except DatabaseUnavailable:
+                    batch = [self._pending.popleft() for _ in range(min(RESOURCE_FETCH_BATCH, len(self._pending)))]
+                    await self._write_resource_batch(conn, batch)
+                await asyncio.sleep(0)  # 放锁后让等着的写入先拿到
+        except DatabaseUnavailable as exc:
+            lost = len(self._pending)
             self._pending.clear()
+            logger.error("sources db unavailable: queued resource fetch records dropped", dropped=lost, error=str(exc))
         except Exception:
             logger.error("sources resource fetch queue drain failed", pending=len(self._pending), exc_info=True)
         finally:
             if self._dropped:
                 logger.error("sources resource fetch queue overflowed: records dropped", dropped=self._dropped)
                 self._dropped = 0
+
+    async def _write_resource_batch(self, conn: aiosqlite.Connection, batch: Sequence[Mapping[str, Any]]) -> None:
+        """持着写入锁写一批: 先一个事务; 失败回滚后逐行各自提交, 坏行只记 error."""
+        try:
+            for row in batch:
+                await self._append_resource_row(conn, row)
+            await conn.commit()
+            return
+        except Exception:
+            await conn.rollback()
+        for row in batch:
+            try:
+                await self._append_resource_fetch(conn, row)
+            except Exception:
+                logger.error(
+                    "sources resource fetch record failed",
+                    url=row["values"]["url"],
+                    outcome=row["values"]["outcome"],
+                    exc_info=True,
+                )
 
     async def flush(self) -> None:
         """等排队的下载记录补写完 (关闭前、测试里用)."""
@@ -542,7 +568,12 @@ class SourcesStore:
         """
         usable = [p for p in pages if not p.truncated and p.body]
         if keep_body and self._pages is not None and usable:
-            stored = iter(await self._pages.put_many([(p.body, p.content_type) for p in usable]))
+            try:
+                stored = iter(await self._pages.put_many([(p.body, p.content_type) for p in usable]))
+            except DatabaseUnavailable as exc:
+                # 原文库打不开 (坏库 / 冷却中): 降级. 页面只记元信息, 正文哈希记空 (库里没有这份正文), 快照照写, 并记一条 error
+                logger.error("raw pages store unavailable: snapshots written without page bodies", error=str(exc))
+                return [None] * len(pages), [None] * len(pages)
             shas = [next(stored) if (not p.truncated and p.body) else None for p in pages]
             return shas, list(shas)
         hashes = await asyncio.to_thread(
@@ -773,22 +804,43 @@ class SourcesStore:
         encoded: Sequence[tuple[str, bytes]],
         base: Mapping[str, str],
     ) -> set[int]:
-        """这一批里内容没变的观测 (``id(obs)``): 哈希与同键当前行 (或这一批里排在前面的同键观测) 相同, 写进去的只会是 ``snapshot_seen``."""
-        latest: dict[tuple[str, str], str] = {}
+        """这一批里「内容没变、且原文库里已经有这份内容的正文」的观测 (``id(obs)``): 写进去的只会是 ``snapshot_seen``, 不再存正文.
+
+        哈希与同键当前行 (或这一批里排在前面的同键观测) 相同才算内容没变; 但当前行及其所有 ``snapshot_seen`` 行都没存过正文
+        (例如回填出来的行、或原文库当时不可用) 时, 这次照样存一份并把正文哈希记进这条 seen, 否则以后内容一直不变就永远存不下原文.
+        """
+        latest: dict[tuple[str, str], tuple[str, bool]] = {}
         out: set[int] = set()
         for obs, (sha, _blob) in zip(usable, encoded, strict=True):
             key = (obs.key, normalize_detail_url(obs.detail_url))
             if key not in latest:
                 rows = await ao.current_rows(conn, SNAPSHOTS, {**base, "site_key": key[0], "detail_url": key[1]})
-                latest[key] = rows[0]["payload_sha256"] if rows else ""
-            if latest[key] == sha:
+                latest[key] = (
+                    (rows[0]["payload_sha256"], await self._has_stored_body(conn, rows[0])) if rows else ("", False)
+                )
+            prev_sha, has_body = latest[key]
+            carries_body = any(not p.truncated and p.body for p in obs.pages)
+            if prev_sha == sha and has_body:
                 out.add(id(obs))
-            latest[key] = sha
+            latest[key] = (sha, (has_body if prev_sha == sha else False) or carries_body)
         return out
 
+    @staticmethod
+    async def _has_stored_body(conn: aiosqlite.Connection, snapshot: Mapping[str, Any]) -> bool:
+        """这条快照本身或它的任一 ``snapshot_seen`` 行记着存进原文库的正文哈希."""
+        if snapshot["page_shas"]:
+            return True
+        async with conn.execute(
+            f"SELECT 1 FROM {SNAPSHOT_SEEN} WHERE snapshot_id = ? AND page_shas IS NOT NULL AND page_shas <> '' LIMIT 1",
+            [snapshot["id"]],
+        ) as cur:
+            return await cur.fetchone() is not None
+
     async def close(self) -> None:
-        with suppress(Exception):
-            await self.flush()
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+        try:
+            with suppress(Exception):
+                await self.flush()
+        finally:  # 被取消时也要关掉连接
+            if self._conn is not None:
+                conn, self._conn = self._conn, None
+                await asyncio.shield(conn.close())

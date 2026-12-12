@@ -379,11 +379,19 @@ def item_from_archive_row(row: Mapping[str, Any]) -> BackfillItem | None:
     except KeyError, ValueError:
         return None
     subject_id = row.get("subject_id")
-    subject_id = subject_id if isinstance(subject_id, int) else None
+    subject_id = subject_id if isinstance(subject_id, int) and not isinstance(subject_id, bool) else None
     reason = row.get("reason")
+    # 演员的对象键用 actor_id (字符串), 与实时写入一致, 改名 / 合并后取代链不断; 取不到 id 才退回展示名并写 note
+    key_note = None
+    subject_key = subject
+    if kind == "actor":
+        if subject_id is not None:
+            subject_key = str(subject_id)
+        else:
+            key_note = "归档行无 actor_id, 对象键退回展示名"
     return BackfillItem(
         subject_kind=kind,
-        subject_key=subject,
+        subject_key=subject_key,
         site_key=site,
         payload=payload,
         fetched_at=archived_at if archived_at.tzinfo else archived_at.replace(tzinfo=UTC),
@@ -397,6 +405,7 @@ def item_from_archive_row(row: Mapping[str, Any]) -> BackfillItem | None:
             for part in (
                 f"第 0 期归档: {reason}" if reason else "第 0 期归档",
                 f"归档行任务号 {row['task_id']}" if isinstance(row.get("task_id"), int) else None,
+                key_note,
             )
             if part
         ),

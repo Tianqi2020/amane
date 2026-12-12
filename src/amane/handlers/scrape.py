@@ -499,80 +499,81 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         collector = ObservationCollector()
         collector.absorb(result)
 
-        if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
-            # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
-            result = await self._fallback_local_nfo(q, result, field_language)
-            collector.absorb(result)
+        try:
+            if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
+                # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
+                result = await self._fallback_local_nfo(q, result, field_language, collector)
 
-        # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
-        rec.update_summary(sites_queried=list(result.sites_queried))
+            # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
+            rec.update_summary(sites_queried=list(result.sites_queried))
 
-        legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
-        legacy_failure: str | None = None
-        if read_legacy_nfo and file is not None:
+            legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
+            legacy_failure: str | None = None
+            if read_legacy_nfo and file is not None:
 
-            async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
-                """只用 ``sites`` 里的站点重新聚合 (快照优先取自缓存, 缓存里没有的站点仍可能联网)."""
-                kept = {name: crawler for name, crawler in crawlers.items() if name in sites}
-                narrowed = await aggregate(
-                    q,
-                    kept,
-                    field_priority,
-                    field_language,
-                    {key: value for key, value in raw.items() if base_site(key) in sites},
-                    multi_lang_sites=self._multi_language_sources,
-                    deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
-                    load_rules=self._load_rules,
-                )
-                collector.absorb(narrowed)
-                return narrowed
+                async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+                    """只用 ``sites`` 里的站点重新聚合 (快照优先取自缓存, 缓存里没有的站点仍可能联网)."""
+                    kept = {name: crawler for name, crawler in crawlers.items() if name in sites}
+                    narrowed = await aggregate(
+                        q,
+                        kept,
+                        field_priority,
+                        field_language,
+                        {key: value for key, value in raw.items() if base_site(key) in sites},
+                        multi_lang_sites=self._multi_language_sources,
+                        deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
+                        load_rules=self._load_rules,
+                    )
+                    collector.absorb(narrowed)
+                    return narrowed
 
-            assert file.id is not None
-            # 证据定不下 (对立站 held) 时, 旧 NFO 导入的「是不是这部」判定是第二个证据: 先在不带证据的重聚合 (全部站) 上跑一遍,
-            # 只有对立组就是重聚合的主群、大模型明确答「是同一部」且把握够才解除 held (见 ``_try_release_held``);
-            # 否则保持 held, 带着这次的身份结论再导入一次 (不再问身份).
-            held_released = False
-            trial_imported: tuple[LegacyNfoSummary, ImportOutcome] | str | None = None
-            if result.held_sources:
-                held_released, trial_imported = await self._try_release_held(
-                    payload.number,
-                    file.path,
-                    result,
-                    copy_seconds,
-                    start_hot.nfo_import.min_confidence,
-                    order,
-                    narrow,
-                    unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
-                )
-            # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
-            imported: tuple[LegacyNfoSummary, ImportOutcome] | str
-            if held_released and isinstance(trial_imported, tuple):
-                imported = trial_imported
-            else:
-                # 保持 held: 在扣掉 held 站的结果上导入字段; 试判问过的身份不再问 (沿用它的结论), 字段裁决能复用的复用.
-                imported = await self._import_legacy_nfo(
-                    payload.number,
-                    file.path,
-                    result,
-                    copy_seconds,
-                    min_confidence=start_hot.nfo_import.min_confidence,
-                    order=order,
-                    narrow=narrow,
-                    unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
-                    memo=trial_imported[1].memo if isinstance(trial_imported, tuple) else None,
-                )
-                if not isinstance(imported, str) and result.held_sources:
-                    # 仍 held (没走窄化): 站级的 witness_conflict 待审照出, 旧 NFO 这边也标「身份搁置」.
-                    imported = (imported[0].model_copy(update={"identity_held": True}), imported[1])
-            if isinstance(imported, str):
-                # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
-                legacy_failure = imported if payload.legacy_nfo else None
-            else:
-                legacy = imported
-
-        # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
-        # 在进入第二层 lineage_write 的范围之前, 不进它的事务; 顺序仍是第一层 -> 第二层 -> 主库.
-        source_hashes = await self._record_sources(collector, payload, variant)
+                assert file.id is not None
+                # 证据定不下 (对立站 held) 时, 旧 NFO 导入的「是不是这部」判定是第二个证据: 先在不带证据的重聚合 (全部站) 上跑一遍,
+                # 只有对立组就是重聚合的主群、大模型明确答「是同一部」且把握够才解除 held (见 ``_try_release_held``);
+                # 否则保持 held, 带着这次的身份结论再导入一次 (不再问身份).
+                held_released = False
+                trial_imported: tuple[LegacyNfoSummary, ImportOutcome] | str | None = None
+                if result.held_sources:
+                    held_released, trial_imported = await self._try_release_held(
+                        payload.number,
+                        file.path,
+                        result,
+                        copy_seconds,
+                        start_hot.nfo_import.min_confidence,
+                        order,
+                        narrow,
+                        unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
+                    )
+                # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
+                imported: tuple[LegacyNfoSummary, ImportOutcome] | str
+                if held_released and isinstance(trial_imported, tuple):
+                    imported = trial_imported
+                else:
+                    # 保持 held: 在扣掉 held 站的结果上导入字段; 试判问过的身份不再问 (沿用它的结论), 字段裁决能复用的复用.
+                    imported = await self._import_legacy_nfo(
+                        payload.number,
+                        file.path,
+                        result,
+                        copy_seconds,
+                        min_confidence=start_hot.nfo_import.min_confidence,
+                        order=order,
+                        narrow=narrow,
+                        unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
+                        memo=trial_imported[1].memo if isinstance(trial_imported, tuple) else None,
+                    )
+                    if not isinstance(imported, str) and result.held_sources:
+                        # 仍 held (没走窄化): 站级的 witness_conflict 待审照出, 旧 NFO 这边也标「身份搁置」.
+                        imported = (imported[0].model_copy(update={"identity_held": True}), imported[1])
+                if isinstance(imported, str):
+                    # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
+                    legacy_failure = imported if payload.legacy_nfo else None
+                else:
+                    legacy = imported
+        finally:
+            # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
+            # 兜底 / 旧 NFO 导入 / 试判途中出异常或被取消时, 已收集的观测与尝试也照写 (shield: 取消时写入不被打断).
+            # 在进入第二层 lineage_write 的范围之前, 不进它的事务; 顺序仍是第一层 -> 第二层 -> 主库.
+            source_hashes = await asyncio.shield(self._record_sources(collector, payload, variant))
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
@@ -1211,7 +1212,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return None if hint.is_empty else hint
 
     async def _fallback_local_nfo(
-        self, query: SearchQuery, failed: AggregateResult, field_language: FieldLanguage
+        self,
+        query: SearchQuery,
+        failed: AggregateResult,
+        field_language: FieldLanguage,
+        collector: ObservationCollector | None = None,
     ) -> AggregateResult:
         """全部站点都没有结果时, 以旧 NFO (local_nfo 站) 单站聚合; 没有该来源或无法读取 NFO 时原样返回."""
         crawlers = await self._factory.get_crawlers([SiteName.LOCAL_NFO])
@@ -1227,6 +1232,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             multi_lang_sites=self._multi_language_sources,
             load_rules=self._load_rules,
         )
+        if collector is not None:
+            collector.absorb(fallback)  # 兜底没取到数据直接返回时, 这次兜底的尝试 (local_nfo 的 miss / 出错) 也要记
         if not fallback.raw:
             return failed
         fallback.failed_sites = [*failed.failed_sites, *fallback.failed_sites]

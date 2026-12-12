@@ -34,7 +34,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
-from ..net.urls import normalize_detail_url
+from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
@@ -1865,7 +1865,9 @@ async def _fetch_one(
                 key=node.cache_key,
                 payload=normalized.model_dump(),
                 detail_url=normalized.source_url
-                or (captured[-1].final_url or captured[-1].url if captured else None),  # 取详情页那一份 (最后一份)
+                or (  # 退回用详情页那一份 (最后一份) 的网址: 它没经过引擎规范化, 先打码再当快照键
+                    redact_stored_url(captured[-1].final_url or captured[-1].url) if captured else None
+                ),
                 fetched_at=datetime.now(UTC),
                 pages=list(captured),
                 duration_ms=round((time.monotonic() - started_at) * 1000),

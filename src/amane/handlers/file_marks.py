@@ -21,6 +21,7 @@ from ..media import ResourceStore
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_file_marks
 from ..media.placeholders import size_policy_from_config
 from ..net.http import WebClient
+from ..observability.recorder import get_task_id
 from ..organize import ResolvedPaths, normalize_link_template, resolve_companion_paths
 from ..parsing import (
     ContentType,
@@ -31,6 +32,7 @@ from ..parsing import (
     nominal_frame_rate,
     parse_file_info,
 )
+from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.threads import existing_disk_path, in_thread, path_exists
 from ._common import (
     effective_format3d,
@@ -184,16 +186,24 @@ async def _update_images(
     thumb_urls, poster_urls = metadata.thumb_urls, metadata.poster_urls
     poster_local = None
     policy = size_policy_from_config(config.scraping)  # 与刮削同一套判据: 疑似占位图不取
-    if paths.poster in existing and poster_urls:
-        poster_local = await acquire_first_local(
-            poster_urls, resource_store, web_client, kind="poster", size_policy=policy
+    # 第一层: 这里补取源图同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
+    with resource_context(
+        subject_kind="movie",
+        subject_key=metadata.number,
+        metadata_id=metadata.id,
+        task_id=get_task_id(),
+        sites=sites_from_raw(metadata.raw),
+    ):
+        if paths.poster in existing and poster_urls:
+            poster_local = await acquire_first_local(
+                poster_urls, resource_store, web_client, kind="poster", size_policy=policy
+            )
+        needs_thumb = paths.thumb in existing or (paths.poster in existing and poster_local is None)
+        thumb_local = (
+            await acquire_first_local(thumb_urls, resource_store, web_client, kind="cover", size_policy=policy)
+            if needs_thumb and thumb_urls
+            else None
         )
-    needs_thumb = paths.thumb in existing or (paths.poster in existing and poster_local is None)
-    thumb_local = (
-        await acquire_first_local(thumb_urls, resource_store, web_client, kind="cover", size_policy=policy)
-        if needs_thumb and thumb_urls
-        else None
-    )
 
     reports = await _place_marked_covers(
         paths,

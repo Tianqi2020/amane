@@ -824,8 +824,13 @@ class SourcesPurger:
             await asyncio.to_thread(
                 add, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8")
             )
+        except OSError as exc:  # 写成员 (磁盘满 / 包被占用 ...) 失败: 中止, 什么都没删 (接口 503)
+            raise PurgeAborted(f"回收包写入失败, 没有删任何数据: {exc}") from exc
         finally:
-            await asyncio.to_thread(tar.close)
+            try:
+                await asyncio.to_thread(tar.close)
+            except OSError as exc:  # 收尾写盘失败同样中止
+                raise PurgeAborted(f"回收包收尾写盘失败, 没有删任何数据: {exc}") from exc
         try:
             return await asyncio.to_thread(_file_sha256, part)
         except OSError as exc:
@@ -1097,7 +1102,10 @@ class SourcesPurger:
                 pending.clear()
 
         while True:
-            item = await asyncio.to_thread(_next_item, stream)
+            try:
+                item = await asyncio.to_thread(_next_item, stream)
+            except OSError as exc:  # 读包途中读不出来: 包坏了, 事务整体回滚, 什么都没还原 (接口 409)
+                raise PurgePackageCorrupt(f"回收包读不出来, 没有还原任何东西: {exc}") from exc
             if item is None:
                 break
             if item.page is not None:

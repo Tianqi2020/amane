@@ -11,6 +11,7 @@ from amane.config.manager import SourcesPurgeScope
 from amane.db.models import TaskType
 from amane.lineage import append_only as ao
 from amane.lineage.store import LINEAGE_DB_NAME, VALUES
+from amane.sources.safeopen import DatabaseUnavailable
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -111,6 +112,22 @@ async def test_unreadable_lineage_is_503_and_nothing_is_deleted(client: AsyncCli
         assert resp.status_code == 503
     conn = await runtime.sources_store.connection()  # pyright: ignore[reportOptionalMemberAccess]
     assert len(await ao.history_rows(conn, "snapshots")) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unavailable_sources_db_is_503_on_every_purge_route(client: AsyncClient, monkeypatch) -> None:
+    """清理审核第 3 轮建议 2: 来源库 / 原文库打不开 (``DatabaseUnavailable``) 映射成 503, 不是 500."""
+    runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
+    await _seed(runtime)
+
+    async def unavailable(*_a: Any, **_k: Any) -> None:
+        raise DatabaseUnavailable("sources.db 打开失败 (冷却 10 分钟内不再重试)")
+
+    monkeypatch.setattr(runtime.sources_store, "connection", unavailable)
+    assert (await client.post("sources/purge", json={})).status_code == 503
+    assert (await client.get("sources/purges")).status_code == 503
+    resp = await client.post("sources/purges/1/restore")
+    assert resp.status_code == 503 and "冷却" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
