@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -702,6 +702,39 @@ async def test_write_resource_fetches_slots_old_rows_before_a_live_observation(s
     for r in rows:
         if r["superseded_at"] is not None:
             assert datetime.fromisoformat(r["superseded_at"]) >= datetime.fromisoformat(r["fetched_at"])
+
+
+@pytest.mark.asyncio
+async def test_n2_backfill_skips_a_download_the_live_row_already_recorded(store: SourcesStore) -> None:
+    """N2: 同网址已有实时 GET 行, 哈希相同且回填时间不晚于它 (或差 1 秒内): 跳过, 不顶替实时行, 重跑也不新增."""
+    url = "https://s/a.jpg"
+    live_at = _hours(10).replace(microsecond=0)
+    live_id = await store.record_resource_fetch(url=url, outcome="ok", sha256="h", fetched_at=live_at)
+    items = [
+        _ritem(live_at - timedelta(hours=2), "ok", "h"),  # 比实时行早, 同哈希
+        _ritem(live_at + timedelta(milliseconds=900), "ok", "h"),  # 晚不到 1 秒, 同哈希
+        _ritem(live_at.replace(microsecond=0), "redownloaded", "h"),  # 同一秒
+    ]
+    result = await backfill.write_resource_fetches(store, items)
+    assert result.total_written == 0 and result.duplicates == 3
+    rows = await _rrows(store, url)
+    assert [(r["id"], r["superseded_by"]) for r in rows] == [(live_id, None)]
+    assert (await backfill.write_resource_fetches(store, items)).total_written == 0
+
+
+@pytest.mark.asyncio
+async def test_n2_tie_with_different_hash_keeps_the_live_row_current(store: SourcesStore) -> None:
+    """哈希不同 (真有别的版本) 且时间截到秒后与实时行打平: 回填行排前、被实时行取代, 实时行仍是当前行."""
+    url = "https://s/b.jpg"
+    live_at = _hours(10).replace(microsecond=0)
+    live_id = await store.record_resource_fetch(url=url, outcome="redownloaded", sha256="live", fetched_at=live_at)
+    old = _ritem(live_at.replace(microsecond=999000), "ok", "older", url=url)  # 截到秒后与实时行同一秒
+    result = await backfill.write_resource_fetches(store, [old])
+    assert result.total_written == 1
+    rows = {r["sha256"]: r for r in await _rrows(store, url)}
+    assert rows["live"]["id"] == live_id and rows["live"]["superseded_by"] is None
+    assert rows["older"]["superseded_by"] == live_id
+    assert datetime.fromisoformat(rows["older"]["superseded_at"]) >= datetime.fromisoformat(rows["older"]["fetched_at"])
 
 
 @pytest.mark.asyncio(loop_scope="function")
