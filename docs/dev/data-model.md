@@ -59,6 +59,8 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 长文本 (`plot` / 演员 `overview`) 存**纯文本**: 上游的 HTML 片段、HTML 实体、异体空白 (NBSP / 全角空格)、XML 非法字符在入库前归一, HTML 换行与段落变成 `\n` 与空行. 归一必须幂等, 只在聚合输出与落库写入两处发生 (见 `utils/text.py`), 因此 `raw` 快照、merge 输入与库内值是同一份规范文本; 消费端 (NFO 写出、前端) 不识别 HTML. 存量行在下次写入时被清理.
 
+`title` 开头的本片番号 (大小写、连字符、空格、0 填充的差异都算) 在同一入口 (`aggregate/engine.py::_normalize_source_text`, `utils/text.py::strip_number_prefix`) 对所有来源统一剥掉, 爬虫不各自处理.
+
 ### `field_sources`
 
 `{field_name: site_name}`, 仅记录**单源字段**的来源; 多源字段自带来源结构, 不写入. 只有非空取值才记来源, 因此为空不代表刮削失败 (判据见 [task-system.md](task-system.md)). 手动写入 (`WriteMode.MANUAL`: 编辑接口、助理、人工审核、合并对话框选定的来源值; 合并带的来源名被 `manual` 覆盖) 的字段记 `manual` (`MANUAL_FIELD_SOURCE`), 旧 NFO 导入的锁解开判定据此认出人工改动; 字段解锁后的自动写入改回站点. 用途是调试多源不一致与前端展示来源, 除此之外不参与业务逻辑; 未锁定字段重新刮削后被覆盖, 锁定字段保留原来源 (见「字段锁定」).

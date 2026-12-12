@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from amane.utils.text import normalize_long_text, strip_promo_boilerplate
+from amane.utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate
 
 CASES: list[tuple[str | None, str | None]] = [
     (None, None),
@@ -252,3 +252,38 @@ def test_looks_repetitive() -> None:
     assert looks_repetitive("她走进了房间并坐了下来。" * 4)
     assert not looks_repetitive("她走进了房间。然后坐了下来。最后离开了。")
     assert not looks_repetitive(None) and not looks_repetitive("")
+
+
+TITLE_CASES: list[tuple[str | None, str, str | None]] = [
+    ("CJOD-149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("cjod-149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("CJOD149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("CJOD 149　美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("CJOD-0149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("SSIS-001 タイトル", "SSIS-001", "タイトル"),
+    ("SSIS-1 タイトル", "SSIS-001", "タイトル"),
+    ("RBD-582: 標題", "RBD-582", "標題"),
+    ("RBD-582 - 標題", "RBD-582", "標題"),
+    ("T28-595 びしょ濡れ", "T28-595", "びしょ濡れ"),
+    ("t28595 びしょ濡れ", "T28-595", "びしょ濡れ"),
+    # 不剥: 开头不是本片番号
+    ("美人教師の誘惑 CJOD-149", "CJOD-149", "美人教師の誘惑 CJOD-149"),
+    ("CJOD-1490 別の番号", "CJOD-149", "CJOD-1490 別の番号"),
+    ("CJOD-14 別の番号", "CJOD-149", "CJOD-14 別の番号"),
+    ("XCJOD-149 別の番号", "CJOD-149", "XCJOD-149 別の番号"),
+    ("MIDE-443 タイトル", "CJOD-149", "MIDE-443 タイトル"),
+    # 只剩番号时不清空
+    ("CJOD-149", "CJOD-149", "CJOD-149"),
+    ("CJOD-149 ", "CJOD-149", "CJOD-149 "),
+    # 空与取不出番号结构
+    (None, "CJOD-149", None),
+    ("", "CJOD-149", ""),
+    ("タイトル", "", "タイトル"),
+    ("12345 タイトル", "12345", "12345 タイトル"),
+]
+
+
+@pytest.mark.parametrize(("title", "number", "expected"), TITLE_CASES)
+def test_strip_number_prefix(title: str | None, number: str, expected: str | None) -> None:
+    assert strip_number_prefix(title, number) == expected
+    assert strip_number_prefix(expected, number) == expected  # 幂等
