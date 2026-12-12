@@ -163,3 +163,11 @@ async def note_resource_fetch(url: str, outcome: str, **fields: Any) -> None:
         await store.record_resource_fetch(url=url, outcome=outcome, **values)
     except Exception:
         logger.error("resource fetch note failed", url=url, outcome=outcome, exc_info=True)
+
+
+async def inherited_kind(url: str) -> str | None:
+    """这个网址最近一条 GET 观测的 ``kind``: 取回原图 (不再知道当初是海报还是预告) 的记录沿用它; 没有记录、没启用来源库为 ``None``."""
+    store = runtime.get_store()
+    if store is None or not url or url.startswith("derived:"):
+        return None
+    return await store.latest_resource_kind(url)

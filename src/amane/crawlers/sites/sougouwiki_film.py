@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
-from typing import override
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, override
 
 from parsel import Selector
 
@@ -29,10 +29,13 @@ from ...plugins.models import SourceTrait
 from ..actor.sites.sougouwiki import _ENCODING, SougouWork, page_url, parse_page
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
-from ..http import capture_detail
+from ..http import capture_detail, discard_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_name
 from ..work_number import canonical_number
+
+if TYPE_CHECKING:
+    from ..http import CapturedPage
 
 HOST = SEESAAWIKI_HOST
 MIN_INTERVAL = SEESAAWIKI_INTERVAL
@@ -256,6 +259,8 @@ def _actor_page_metadata(number: str, url: str, work: SougouWork, actor: str) ->
 class _Budget:
     total: int
     used: int = 0
+    pages_by_url: dict[str, list[CapturedPage]] = field(default_factory=dict)
+    """这次查询里每个网址截到的页面 (本次调用的局部状态, 实例不留); 命中后只保留命中的那一页, 其余撤掉."""
 
     @property
     def left(self) -> bool:
@@ -298,6 +303,10 @@ class SougouWikiFilmCrawler(Crawler):
         else:
             labels = [x for x in ((reference.publisher, reference.studio) if reference else ()) if x]
             found = await self._by_label(query.number, list(dict.fromkeys(labels)), budget)
+        # 只留最后命中的那一页 (演员页 / 号段子页): 走过的跳转页、对不上的演员页、厂牌总览页不算这部片的原文, 没命中则一页都不留
+        keep = budget.pages_by_url.get(found.source_url or "", []) if found is not None else []
+        kept = {id(page) for page in keep}
+        discard_captured([p for pages in budget.pages_by_url.values() for p in pages if id(p) not in kept])
         if found is None:
             raise SourceError(FailureReason.NOT_FOUND, detail=query.number)
         return found
@@ -314,12 +323,16 @@ class SougouWikiFilmCrawler(Crawler):
         """取一页 (EUC-JP); 404 返回 ``None``. 每次扣一次请求额度."""
         budget.spend()
         try:
-            return await paced(
-                self.client,
-                HOST,
-                MIN_INTERVAL,
-                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
-            )
+            with capture_detail() as capture:  # 内层: 记下这一页, 并入外层; 命中与否由 ``_fetch_detail`` 最后裁定
+                try:
+                    return await paced(
+                        self.client,
+                        HOST,
+                        MIN_INTERVAL,
+                        lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+                    )
+                finally:
+                    budget.pages_by_url.setdefault(url, []).extend(capture.pages)
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

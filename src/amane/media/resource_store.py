@@ -1402,6 +1402,9 @@ class ResourceStore:
                 return True
             return False
 
+        # 记录的 kind 沿用这个网址最近一条 GET 观测的 (取回原图时已不知道当初是海报还是预告); 没有就按记录判视频
+        observed_kind = await rc.inherited_kind(url) or (VIDEO_KIND if self._is_video(record, None) else None)
+
         async def failed(
             failure: RestoreFailure,
             outcome: str,
@@ -1416,7 +1419,7 @@ class ResourceStore:
             await rc.note_resource_fetch(
                 url,
                 outcome,
-                kind=VIDEO_KIND if self._is_video(record, None) else None,
+                kind=observed_kind,
                 http_status=status,
                 content_type=content_type,
                 size=size,
@@ -1510,7 +1513,7 @@ class ResourceStore:
             await rc.note_resource_fetch(
                 url,
                 rc.OUTCOME_RESTORED,
-                kind=VIDEO_KIND if self._is_video(record, None) else None,
+                kind=observed_kind,
                 http_status=got_status,
                 content_type=got_type,
                 size=got_size,
