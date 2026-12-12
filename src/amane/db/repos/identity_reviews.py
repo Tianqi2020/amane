@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
 
-from ...aggregate.stale import IDENTITY_MARK, current_sources
+from ...aggregate.stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, current_sources
 from ...enums import SiteName
 from ...parsing import (
     CopyFile,
@@ -550,10 +550,13 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
     @staticmethod
     def _site_runtimes(raw: dict[str, dict[str, Any]]) -> list[int | None]:
         """各站快照里的标称片长. 只取真正的站: 去掉旧 NFO (用户文件这边的证据, 不是站)、过时的快照与身份核对打了标记的站
-        (``current_sources``), 再去掉降级 (同作品、不同商品, 片长本来就差很远) 与存疑的站; 放行的站照常算."""
+        (``current_sources``), 再去掉降级 (同作品、不同商品, 片长本来就差很远) 与存疑 (片长不可靠) 的站; 放行的站照常算."""
         runtimes: list[int | None] = []
         for key, snap in current_sources(raw).items():
-            if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or _identity_state(snap) in ("demoted", "disputed"):
+            if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or _identity_state(snap) in (
+                IDENTITY_DEMOTED,
+                IDENTITY_DISPUTED,
+            ):
                 continue
             value = snap.get("runtime") if isinstance(snap, dict) else None
             runtimes.append(value if isinstance(value, int) and not isinstance(value, bool) else None)
