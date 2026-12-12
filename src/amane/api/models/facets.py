@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -116,9 +117,73 @@ class FacetRuleResponse(BaseModel):
     source_name: str
     action: str
     target_name: str | None = None
+    origin: str = Field(
+        default="manual", description="manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的"
+    )
+    evidence: dict[str, object] | None = Field(
+        default=None, description="自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)"
+    )
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
 
 class FacetRuleListResponse(BaseModel):
     items: list[FacetRuleResponse]
+
+
+class UnmappedByFilmBrand(BaseModel):
+    name: str = Field(description="牌子的显示名; 牌子被跳过时是它的第一个名字")
+    ids: list[int] = Field(description="r18dev 里的行 id (同一牌子的几行都列出)")
+    films: int = Field(description="这个名字下指向这个牌子的片数")
+    usable: bool = Field(
+        description="牌子可用 (有唯一显示名, 或只因显示名被占而被跳过但争用的牌子不在库里); 为假的牌子不写规则、不改片"
+    )
+
+
+class UnmappedByFilm(BaseModel):
+    """这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计."""
+
+    films: int = Field(description="库里带这个名字的片数")
+    resolved: int = Field(description="认到牌子的片数")
+    not_in_r18: int = Field(description="r18dev 没有的片数")
+    no_brand: int = Field(description="r18dev 有片但没有牌子编号的片数")
+    brands: list[UnmappedByFilmBrand] = Field(description="认到的牌子, 每个牌子几部片")
+    name_brands: int = Field(description="名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字")
+
+
+class UnmappedFacetName(BaseModel):
+    name: str
+    count: int = Field(description="影片数")
+    reason: Literal[
+        "none",
+        "multiple",
+        "manual_conflict",
+        "not_in_r18",
+        "no_brand_in_r18",
+        "contested_in_library",
+        "split",
+        "by_film_conflict",
+        "owner_mismatch",
+    ] = Field(
+        description=(
+            "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
+            "manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; "
+            "not_in_r18: 按片反查, 这些片 r18dev 都没有; "
+            "no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); "
+            "contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; "
+            "split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; "
+            "by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; "
+            "owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改"
+        )
+    )
+    by_film: UnmappedByFilm | None = Field(
+        default=None, description="按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空"
+    )
+
+
+class UnmappedFacetResponse(BaseModel):
+    """库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表)."""
+
+    available: bool = Field(description="r18dev 已配置且可读; 否则清单为空")
+    items: list[UnmappedFacetName]
+    total: int

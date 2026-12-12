@@ -51,6 +51,7 @@ from .dmm_api import (
     series_works_payload,
 )
 from .dmm_cdn import image_candidates, poster_candidates
+from .dmm_editions import EditionHooks, resolve_edition
 
 if TYPE_CHECKING:
     from ...config import SiteConfig
@@ -403,11 +404,16 @@ class DmmCrawler(Crawler):
                 )
                 partner_result = fetched[-1]
                 primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
+                # 核对实体页后可能改选了另一个配信候选: 版次查询的锚点要跟着换, 否则会按排第一的别片去找特典版.
+                primary = primary_url
                 result = await self._physical_if_digital_differs(
                     query, primary_url, primary_result, partner, partner_result, options, cache
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        if result is not None and query.file_duration is not None:
+            # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
+            primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
         result = self._align_number(result, query.number)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
@@ -557,6 +563,25 @@ class DmmCrawler(Crawler):
                 return url
         return None
 
+    def _edition_hooks(self, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]) -> EditionHooks:
+        def service_of(url: str) -> str | None:
+            category = _parse_category(url)
+            if category in _MERGEABLE_PRIMARY:
+                return "digital"
+            return "mono" if category is Category.MONO else None
+
+        def merge(digital: MediaMetadata, mono: MediaMetadata) -> MediaMetadata | None:
+            return merge_digital_mono(digital, mono) if _same_film(digital, mono) else None
+
+        return EditionHooks(
+            scrape=lambda url: self._scrape_cached(url, options, cache),
+            service_of=service_of,
+            merge=merge,
+            mono_url=_mono_url,
+            r18_db=self._r18_db,
+            logger=self.logger,
+        )
+
     def _pick_primary(
         self,
         candidates: Sequence[str],
@@ -576,10 +601,17 @@ class DmmCrawler(Crawler):
         self, url: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> MediaMetadata | None:
         """``_scrape`` 加本次抓取内的缓存: 成功的结果 (含没有数据) 按网址记下, 异常不记."""
-        if url not in cache:
+        key = self._cache_key(url)
+        if key not in cache:
             with capture_detail():
-                cache[url] = await self._scrape(url, options)
-        return cache[url]
+                cache[key] = await self._scrape(url, options)
+        return cache[key]
+
+    @staticmethod
+    def _cache_key(url: str) -> str:
+        """缓存键: 柜台 + cid. 搜索结果里的网址带 ``&i3_ref`` 等参数, 自拼的网址没有, 按原网址记会把同一页抓两遍."""
+        cid = DmmCrawler._url_content_id(url)
+        return url if cid is None else f"{_parse_category(url).name}:{cid}"
 
     async def _pick_by_hint(
         self,

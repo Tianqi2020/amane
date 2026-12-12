@@ -181,6 +181,13 @@ class FacetRuleAction(StrEnum):
     BLOCK = "block"
 
 
+class FacetRuleOrigin(StrEnum):
+    """分类规则的来路: 人在界面或接口建的是 MANUAL; 「同步片商 / 厂牌名」按 r18dev 牌子算出的是 R18DEV (可整批重算)."""
+
+    MANUAL = "manual"
+    R18DEV = "r18dev"
+
+
 # 可写 FacetRule 的 kind (与刮削投影对应; user_tag 硬删, 不进规则表).
 SCRAPE_FACET_KINDS: frozenset[FacetKind] = frozenset(
     {
@@ -938,6 +945,12 @@ class FacetRule(SQLModel, table=True):
     source_name: str = Field(nullable=False, index=True)
     action: FacetRuleAction = Field()
     target_name: str | None = Field(default=None)
+    origin: FacetRuleOrigin = Field(default=FacetRuleOrigin.MANUAL, sa_column_kwargs={"server_default": "MANUAL"})
+    """规则来路; 自动重算只动 R18DEV 行, MANUAL 行一律不动."""
+    evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    """自动规则的依据 (r18dev 的表与 id、数据包导入时间、代码版本); 手动规则为空."""
+    source_key: str | None = Field(default=None, index=True)
+    """自动规则来源名的比对键 (``match_key``); 刮削时精确规则与实体都没命中的写法按它找同键的自动规则. 手动规则为空."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
