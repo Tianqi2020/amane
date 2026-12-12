@@ -8,6 +8,7 @@ import math
 import random
 import re
 import time
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -25,6 +26,7 @@ from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
 from .recording import get_bound_http_recorder, skip_body_recording
+from .site_session import response_set_cookies
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
+    from .site_session import SessionStore
 
 logger = structlog.get_logger()
 
@@ -262,6 +265,8 @@ class RateLimiters:
 
     def __init__(self, default_rate: float = 5):
         self._default_rate = default_rate
+        self._max_concurrency: dict[str, int] = {}
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
         self._limiters: dict[str, AsyncLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
             "localhost": _make_limiter(self._LOCALHOST_RATE),
@@ -282,7 +287,7 @@ class RateLimiters:
 
         # site_config.rate_limit (低优先级)
         for site_name, cfg in site_configs.items():
-            if cfg.rate_limit is None:
+            if cfg.rate_limit is None and cfg.max_concurrency is None:
                 continue
             base_urls = list(site_urls.get(str(site_name), []))
             if cfg.base_url:
@@ -290,7 +295,10 @@ class RateLimiters:
             for url in base_urls:
                 host = httpx.URL(url).host
                 if host:
-                    instance._limiters[host] = _make_limiter(cfg.rate_limit)
+                    if cfg.rate_limit is not None:
+                        instance._limiters[host] = _make_limiter(cfg.rate_limit)
+                    if cfg.max_concurrency is not None:
+                        instance.set_max_concurrency(host, cfg.max_concurrency)
 
         # Plugin descriptors can provide a source-level default without being
         # forced into the core SiteConfig model.
@@ -319,6 +327,16 @@ class RateLimiters:
 
     def set_rate(self, host: str, rate: float) -> None:
         self._limiters[host] = _make_limiter(rate)
+
+    def set_max_concurrency(self, host: str, limit: int) -> None:
+        """该主机同时在途的请求上限 (``SiteConfig.max_concurrency``); 与限速独立: 限速管开始的间隔, 这里管同时在途的个数."""
+        self._max_concurrency[host] = limit
+        self._semaphores[host] = asyncio.Semaphore(limit)
+
+    def slot(self, host: str | None) -> AbstractAsyncContextManager[Any]:
+        """占一个并发名额; 该主机没设上限时不占."""
+        semaphore = self._semaphores.get(host) if host else None
+        return semaphore if semaphore is not None else nullcontext()
 
 
 def _make_limiter(rate: float) -> AsyncLimiter:
@@ -407,7 +425,9 @@ class WebClient:
         max_clients: int = 50,
         limiters: RateLimiters,
         same_origin_referer_hosts: frozenset[str] = frozenset(),
+        sessions: SessionStore | None = None,
     ):
+        self._sessions = sessions
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
         self._timeout = timeout
@@ -589,26 +609,29 @@ class WebClient:
         while True:
             sent += 1
             resp = None
+            issued = self._sessions.next_seq() if self._sessions is not None else 0
             impersonate = self._fingerprints.select(key)
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
             session = self._h1_session if http_version is not None else self._session
             should_retry = False
             try:
-                resp = await session.request(
-                    method,
-                    url,
-                    headers=headers,
-                    cookies=cookies,
-                    data=data,
-                    json=json,
-                    proxy=self._proxy_for(host) if use_proxy else None,
-                    timeout=timeout or self._timeout,
-                    allow_redirects=allow_redirects,
-                    impersonate=impersonate,
-                    stream=stream,
-                    http_version=http_version,  # None: 不设该选项, 按指纹协商
-                )
+                async with self._limiters.slot(host):
+                    resp = await session.request(
+                        method,
+                        url,
+                        headers=headers,
+                        cookies=cookies,
+                        data=data,
+                        json=json,
+                        proxy=self._proxy_for(host) if use_proxy else None,
+                        timeout=timeout or self._timeout,
+                        allow_redirects=allow_redirects,
+                        impersonate=impersonate,
+                        stream=stream,
+                        http_version=http_version,  # None: 不设该选项, 按指纹协商
+                    )
+                self._observe_cookies(url, issued, resp)
                 extra_ok = ok_statuses or frozenset()
                 if (
                     resp.status_code < 300
@@ -696,6 +719,17 @@ class WebClient:
         )
         self._record_exchange(method, url, resp=resp, error=failure.message if failure else None, t0=t0, attempts=sent)
         raise RequestError(url, failure)
+
+    def _observe_cookies(self, url: str, issued: int, resp: Response) -> None:
+        """应答里的 Set-Cookie 交给站点会话 (见 ``site_session``); 任何失败都不影响请求本身."""
+        if self._sessions is None:
+            return
+        try:
+            headers = response_set_cookies(resp)
+            if headers:
+                self._sessions.observe(url, issued, headers)
+        except Exception:
+            logger.warning("site session cookie update failed", exc_info=True)
 
     def _record_exchange(
         self,

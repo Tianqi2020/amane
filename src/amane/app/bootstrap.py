@@ -39,6 +39,7 @@ from ..media.trailer_retention import (
     reset_sweep_throttle,
     schedule_trailer_sweep,
 )
+from ..net.site_session import SessionStore
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -49,9 +50,10 @@ from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
+from .alerts import AlertBoard, broadcast_changes, login_state_listener
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
+from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -129,6 +131,8 @@ class AppSession:
         if self.runtime.browser is not None:
             await self.runtime.browser.close()
         await self.runtime.web_client.close()
+        if self.runtime.sessions is not None:
+            self.runtime.sessions.flush()  # 去抖期内尚未写出的会话 cookie
         if self.runtime.translation_cache is not None:
             await self.runtime.translation_cache.close()
         if self.runtime.ruling_store is not None:
@@ -197,11 +201,15 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.info("r18 read engine ready", db=hot.r18.db_name)
 
     # 网络层: 限速器 → HTTP 客户端 → 爬虫工厂
+    alerts = AlertBoard()
+    broadcast_changes(alerts, event_bus)
+    sessions = SessionStore(persist=make_cookie_persister(config), on_login_state=login_state_listener(alerts))
     stack = build_network_stack(
         hot,
         r18_db=r18_db,
         data_dir=cold.data_dir,
         plugin_manager=plugin_manager,
+        sessions=sessions,
     )
     web_client = stack.web_client
     http_client = stack.http_client
@@ -411,6 +419,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             state=playback_state,
         ),
         browser=stack.browser,
+        sessions=sessions,
+        alerts=alerts,
         llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)

@@ -8,6 +8,8 @@ import structlog
 from ..enums import ActorGender, MetadataField
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
+from ..net.errors import FailureReason, SourceError
+from ..net.site_session import CIRCUIT_OPEN_DETAIL
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
 from .http import HttpClient
@@ -19,6 +21,18 @@ if TYPE_CHECKING:
     from ..enums import SiteName
     from .connectivity import ConnectivityProbe
     from .models import FetchOptions, MediaMetadata, SearchQuery
+
+
+def guard_login_circuit(client: HttpClient | None, url: str) -> None:
+    """配了 cookie 的来源已判定登录失效时直接跳过 (不发请求); outcome 是 ``login_required`` 加 ``detail="circuit_open"``."""
+    if client is not None and client.login_circuit_open() is True:
+        raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
+
+
+def note_login_failure(client: HttpClient | None, exc: SourceError) -> None:
+    """来源实际撞到登录墙 (不是被熔断跳过的那一次): 进入登录失效状态."""
+    if client is not None and exc.reason is FailureReason.LOGIN_REQUIRED and exc.detail != CIRCUIT_OPEN_DETAIL:
+        client.trip_login_circuit(exc.detail)
 
 
 @dataclass
@@ -111,6 +125,14 @@ class Crawler(ABC):
             return self._logger
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        guard_login_circuit(getattr(self, "client", None), getattr(self, "base_url", ""))
+        try:
+            return await self._fetch(query, options)
+        except SourceError as exc:
+            note_login_failure(getattr(self, "client", None), exc)
+            raise
+
+    async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         number = query.number
         lang = options.language if options else None
         t0 = time.monotonic()

@@ -23,6 +23,7 @@ from ..models import (
     CookieListResponse,
     CookieSkippedResponse,
     CookieTestResponse,
+    LoginCircuitResponse,
 )
 from .config import save_config_patch
 
@@ -123,3 +124,26 @@ async def test_site_login(site: str, config: ConfigDep, runtime: RuntimeDep) -> 
         marker=result.marker,
         sent_cookies=result.sent_cookies,
     )
+
+
+def _circuit(runtime: RuntimeDep, site: str) -> LoginCircuitResponse:
+    session = runtime.sessions.get(site) if runtime.sessions is not None else None
+    if session is None or not session.circuit_open():
+        return LoginCircuitResponse(site=site, open=False)
+    return LoginCircuitResponse(site=site, open=True, detail=session.login_lost_detail, since=session.login_lost_at)
+
+
+@router.get("/{site}/login-circuit", response_model=LoginCircuitResponse)
+async def get_login_circuit(site: str, config: ConfigDep, runtime: RuntimeDep) -> LoginCircuitResponse:
+    """登录失效熔断的当前状态."""
+    _site_config(config, site)
+    return _circuit(runtime, site)
+
+
+@router.post("/{site}/login-circuit/retry", response_model=LoginCircuitResponse)
+async def retry_login_circuit(site: str, config: ConfigDep, runtime: RuntimeDep) -> LoginCircuitResponse:
+    """手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除."""
+    _site_config(config, site)
+    if runtime.sessions is not None:
+        runtime.sessions.release_login(site)
+    return _circuit(runtime, site)

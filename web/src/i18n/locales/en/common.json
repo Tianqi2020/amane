@@ -217,5 +217,19 @@
     "derived": "",
     "unsourced": "",
     "kept": ""
+  },
+  "systemAlerts": {
+    "title": "System alerts",
+    "retry": "Retry",
+    "openSettings": "Open settings",
+    "retried": "Retrying: scraping for this site resumes",
+    "siteLoginLost": {
+      "title": "{{site}} login has expired",
+      "body": "Scraping for {{site}} is paused (skipped without sending requests). Re-import the cookie in Settings; changing the cookie resumes it automatically, or press Retry."
+    },
+    "missingDependency": {
+      "title": "Missing optional package: {{package}}",
+      "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."
+    }
   }
 }

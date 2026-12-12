@@ -269,6 +269,92 @@
         }
       }
     },
+    "/api/config/sites/{site}/login-circuit": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Get Login Circuit",
+        "description": "登录失效熔断的当前状态.",
+        "operationId": "get_login_circuit",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginCircuitResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/sites/{site}/login-circuit/retry": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Retry Login Circuit",
+        "description": "手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除.",
+        "operationId": "retry_login_circuit",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginCircuitResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/libraries/{library_id}/cleanup/inventory": {
       "get": {
         "tags": [
@@ -4409,6 +4495,124 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/LineageRescrapeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageRescrapeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/site-gaps": {
+      "get": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Site Gaps",
+        "description": "列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``.",
+        "operationId": "lineage_site_gaps",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          },
+          {
+            "name": "states",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "failed",
+                      "missing"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "States"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 5000,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteGapsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/site-gaps/rescrape": {
+      "post": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Site Gaps Rescrape",
+        "description": "只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.\n\n站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``).",
+        "operationId": "lineage_site_gaps_rescrape",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteGapsRescrapeRequest"
               }
             }
           },
@@ -8585,6 +8789,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReleaseResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/alerts": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get System Alerts",
+        "description": "需要用户处理的系统状态 (站点登录失效、缺可选依赖); 界面在每页顶部显示. 状态消失后条目自动撤掉.",
+        "operationId": "get_system_alerts",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemAlertsResponse"
                 }
               }
             }
@@ -19013,8 +19239,9 @@
                     "ja",
                     "en"
                   ],
+                  "max_concurrency": 1,
                   "official_routes": {},
-                  "rate_limit": 2.0,
+                  "rate_limit": 0.2,
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
@@ -23117,6 +23344,47 @@
         "additionalProperties": false,
         "type": "object",
         "title": "LoggingConfig"
+      },
+      "LoginCircuitResponse": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "open": {
+            "type": "boolean",
+            "title": "Open"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "open"
+        ],
+        "title": "LoginCircuitResponse",
+        "description": "站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点."
       },
       "LoginState": {
         "type": "string",
@@ -32182,6 +32450,20 @@
             "title": "Rate Limit",
             "default": 2
           },
+          "max_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 64.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrency",
+            "description": "该站点同时在途的请求上限; 留空不限. 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数"
+          },
           "languages": {
             "items": {
               "type": "string",
@@ -32203,6 +32485,153 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SiteConfig"
+      },
+      "SiteGapItem": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "variant": {
+            "type": "string",
+            "title": "Variant"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "missing"
+            ],
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "tried_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tried At"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "lineage"
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "variant",
+          "content_type",
+          "state",
+          "reason",
+          "tried_at",
+          "source"
+        ],
+        "title": "SiteGapItem"
+      },
+      "SiteGapsRescrapeRequest": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "states": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "failed",
+                "missing"
+              ]
+            },
+            "type": "array",
+            "title": "States"
+          },
+          "numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site"
+        ],
+        "title": "SiteGapsRescrapeRequest"
+      },
+      "SiteGapsResponse": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteGapItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "items",
+          "counts",
+          "truncated"
+        ],
+        "title": "SiteGapsResponse"
       },
       "SiteName": {
         "type": "string",
@@ -32846,6 +33275,62 @@
           "reason"
         ],
         "title": "SuspectedPlaceholder"
+      },
+      "SystemAlertResponse": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "error"
+            ],
+            "title": "Severity"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "since": {
+            "type": "number",
+            "title": "Since"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "code",
+          "severity",
+          "params",
+          "since"
+        ],
+        "title": "SystemAlertResponse"
+      },
+      "SystemAlertsResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SystemAlertResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "SystemAlertsResponse"
       },
       "TagRestoreItem": {
         "properties": {
