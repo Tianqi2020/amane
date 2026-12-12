@@ -2185,11 +2185,11 @@
  },
  {
   "alias": "羞辱",
-  "action": "review",
+  "action": "map",
   "code": "b4",
   "keep_name": null,
-  "confidence": 0.65,
-  "reason": "建议 凌辱；样本是鬼畜义父、集体痴漢、脅迫肉奴隷化，讲的是强行凌辱和羞辱，不是「羞恥」那种害羞、羞耻 play"
+  "confidence": 1.0,
+  "reason": "用户 12-12 定 (Q131 D5): 凌辱; 原建议: 建议 凌辱；样本是鬼畜义父、集体痴漢、脅迫肉奴隷化，讲的是强行凌辱和羞辱，不是「羞恥」那种害羞、羞耻 play"
  },
  {
   "alias": "学生妹",
@@ -2201,11 +2201,11 @@
  },
  {
   "alias": "职业装",
-  "action": "review",
+  "action": "map",
   "code": "a4",
   "keep_name": null,
-  "confidence": 0.6,
-  "reason": "建议 OL；同片常见标签有 OL，样本是 OL、新入社員、女主任，标准表里 OL 归在服装组"
+  "confidence": 1.0,
+  "reason": "用户 12-12 定 (Q131 D5): OL; 原建议: 建议 OL；同片常见标签有 OL，样本是 OL、新入社員、女主任，标准表里 OL 归在服装组"
  },
  {
   "alias": "强迫口交",
@@ -2249,11 +2249,11 @@
  },
  {
   "alias": "偶像艺人",
-  "action": "review",
+  "action": "map",
   "code": "mq",
   "keep_name": null,
-  "confidence": 0.65,
-  "reason": "建议 偶像；同片常见标签有「アイドル・芸能人」，样本是地下アイドル；它也部分涵盖艺人（a4lq）"
+  "confidence": 1.0,
+  "reason": "用户 12-12 定 (Q131 D5): 偶像; 原建议: 建议 偶像；同片常见标签有「アイドル・芸能人」，样本是地下アイドル；它也部分涵盖艺人（a4lq）"
  },
  {
   "alias": "后入",
@@ -2265,11 +2265,11 @@
  },
  {
   "alias": "修长",
-  "action": "review",
+  "action": "map",
   "code": "aqia",
   "keep_name": null,
-  "confidence": 0.55,
-  "reason": "建议 高；同片常见标签有「长身」，样本是乙白さやか等高挑演员；但也有スレンダー的意思，可能偏向苗条（bm）"
+  "confidence": 1.0,
+  "reason": "用户 12-12 定 (Q131 D5): 高挑; 原建议: 建议 高；同片常见标签有「长身」，样本是乙白さやか等高挑演员；但也有スレンダー的意思，可能偏向苗条（bm）"
  },
  {
   "alias": "姊·妹",
@@ -2321,11 +2321,11 @@
  },
  {
   "alias": "野外露出",
-  "action": "review",
+  "action": "map",
   "code": "la",
   "keep_name": null,
-  "confidence": 0.6,
-  "reason": "建议 户外；样本有野外拉致、夜の学校；这个标签同时涵盖户外（la）和露出（le），取户外为主项"
+  "confidence": 1.0,
+  "reason": "用户 12-12 定 (Q131 D5): 户外; 原建议: 建议 户外；样本有野外拉致、夜の学校；这个标签同时涵盖户外（la）和露出（le），取户外为主项"
  },
  {
   "alias": "穿衣干炮",
@@ -2609,11 +2609,11 @@
  },
  {
   "alias": "玩物",
-  "action": "review",
-  "code": null,
+  "action": "map",
+  "code": "aqba",
   "keep_name": null,
-  "confidence": 0.4,
-  "reason": "唯一样本 SONE-618 讲的是被当成玩物（玩具扱い），同片常见标签里没有玩具、按摩棒类；分不清是指道具还是当作玩物的意思"
+  "confidence": 1.0,
+  "reason": "用户 12-12 定 (Q131 D5): 玩具; 原建议: 唯一样本 SONE-618 讲的是被当成玩物（玩具扱い），同片常见标签里没有玩具、按摩棒类；分不清是指道具还是当作玩物的意思"
  },
  {
   "alias": "部下・同僚",
@@ -2782,5 +2782,29 @@
   "keep_name": null,
   "confidence": 1.0,
   "reason": "VR 的另一种写法 (Q136)"
+ },
+ {
+  "alias": "寝取り・寝取られ・NTR",
+  "action": "map",
+  "code": "arna",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "DMM 的合并写法, 即 寝取り、寝取られ (Q131 D2)"
+ },
+ {
+  "alias": "盗撮・のぞき",
+  "action": "map",
+  "code": "ju",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "DMM 的合并写法, 主项取 盗撮 (偷拍); 覗き 另有 a4nq (Q131 D2)"
+ },
+ {
+  "alias": "マッサージ・リフレ",
+  "action": "map",
+  "code": "c4",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "DMM 的合并写法, 即 マッサージ (按摩) (Q131 D2)"
  }
 ]

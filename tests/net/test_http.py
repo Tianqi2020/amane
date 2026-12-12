@@ -1421,3 +1421,86 @@ class TestRemoteInfoAndHead:
         out: list[Any] = []
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg", info_out=out) is False
         assert out == []
+
+
+class _CurlRaisingSession:
+    """每次请求都抛同一个 ``CurlError``, 记录出站参数."""
+
+    def __init__(self, error: Exception) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._error = error
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        self.calls.append({"method": method, "url": url, **kwargs})
+        raise self._error
+
+
+class TestTlsVerify:
+    """Q145: 默认校验 HTTPS 证书; 只有 ``network.tls_insecure_hosts`` 里的主机 (含子域名) 放行."""
+
+    def test_verifies_by_default(self):
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        assert client.verifies_tls("www.javbus.com")
+        assert client.verifies_tls(None)
+
+    def test_allowlist_matches_host_and_subdomains_only(self):
+        client = WebClient(limiters=RateLimiters(default_rate=100), tls_insecure_hosts=["bad.example"])
+        assert not client.verifies_tls("bad.example")
+        assert not client.verifies_tls("img.BAD.example")
+        assert client.verifies_tls("notbad.example")
+        assert client.verifies_tls("bad.example.com")
+
+    @pytest.mark.asyncio
+    async def test_request_passes_verify_per_host(self, monkeypatch: pytest.MonkeyPatch):
+        client = WebClient(limiters=RateLimiters(default_rate=100), tls_insecure_hosts=["bad.example"])
+        session = _StubSession(_StubResponse(status=200))
+        stub_web_session(monkeypatch, client, session)
+
+        await client.request("GET", "https://good.example/x")
+        await client.request("GET", "https://cdn.bad.example/x")
+
+        assert [call["verify"] for call in session.calls] == [True, False]
+
+    @pytest.mark.asyncio
+    async def test_cert_failure_is_not_retried_and_names_setting(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi import CurlError
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = WebClient(max_retries=2, limiters=RateLimiters(default_rate=100))
+        session = _CurlRaisingSession(CurlError("SSL certificate problem", CurlECode.PEER_FAILED_VERIFICATION))
+        stub_web_session(monkeypatch, client, session)
+
+        with pytest.raises(RequestError) as info:
+            await client.request("GET", "https://self-signed.example/x")
+
+        assert len(session.calls) == 1
+        failure = info.value.failure
+        assert failure is not None
+        assert "network.tls_insecure_hosts" in failure.message
+
+    @pytest.mark.asyncio
+    async def test_other_curl_errors_still_retry(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi import CurlError
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        client = WebClient(max_retries=2, limiters=RateLimiters(default_rate=100))
+        session = _CurlRaisingSession(CurlError("timed out", CurlECode.OPERATION_TIMEDOUT))
+        stub_web_session(monkeypatch, client, session)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", "https://slow.example/x")
+
+        assert len(session.calls) == 3
+
+    def test_config_normalizes_hosts(self):
+        hot = HotSettings.model_validate(
+            {"network": {"tls_insecure_hosts": ["https://Bad.Example:8443/path", "bad.example", " ", "x.test"]}}
+        )
+        assert hot.network.tls_insecure_hosts == ["bad.example", "x.test"]
+        assert HotSettings().network.tls_insecure_hosts == []
+
+    def test_network_stack_wires_setting(self):
+        hot = HotSettings.model_validate({"network": {"tls_insecure_hosts": ["bad.example"]}})
+        stack = build_network_stack(hot)
+        assert not stack.web_client.verifies_tls("bad.example")
+        assert stack.web_client.verifies_tls("good.example")

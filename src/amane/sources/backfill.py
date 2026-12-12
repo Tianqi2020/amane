@@ -239,7 +239,9 @@ async def check_superseded_after_fetched(conn: aiosqlite.Connection, ids: Sequen
             chunk,
         ) as cur:
             for row_id, fetched_at, superseded_at in await cur.fetchall():
-                if datetime.fromisoformat(superseded_at) < datetime.fromisoformat(fetched_at):
+                superseded: datetime = datetime.fromisoformat(superseded_at)
+                fetched: datetime = datetime.fromisoformat(fetched_at)
+                if superseded < fetched:
                     raise SupersededBeforeFetched(
                         f"快照 {row_id}: superseded_at {superseded_at} 早于 fetched_at {fetched_at}"
                     )

@@ -115,3 +115,7 @@ formatter/linter 不通过时优先使用 `just fix` 自动修复, 不要手动�
 - **复用fixture**. 创建 fixture 前先检查是否已有
 - **禁止玩具测试**. 禁止为提高覆盖率而创建无意义的测试, 必须测试实际逻辑. 详见 `docs/dev/testing.md`
 - **必须包含边界/非法用例**. 不能只包含合法输入用例, 必须充分测试非法输入下的健壮性, 以及报错异常信息的明确性
+
+## Fork
+
+本仓库是 `sqzw-x/amane` 的 fork. 修改代码前先阅读 [`docs/dev/upstream-sync.md`](docs/dev/upstream-sync.md)「fork 内改动的写法」: 新功能写入新模块, 上游文件只保留标注 `(fork)` 的接入点. 并入上游更新按同一文档执行.

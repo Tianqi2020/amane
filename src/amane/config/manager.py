@@ -1082,6 +1082,18 @@ class NetworkConfig(SettingsModel):
     default_rate_limit: float = Field(default=5, ge=0.1, le=100)
     """只对没有出现在 network.rate_limits 与站点设置里的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受它影响."""
 
+    tls_insecure_hosts: list[str] = Field(default_factory=list)
+    """HTTPS 证书校验失败也照常连接的主机名 (含其子域名), 默认空 = 全部校验. 只给证书确有问题、又确认可信的站点用;
+    放行后该主机的连接不防中间人. 键规范化为小写主机名 (去掉协议、路径与端口). 内网 ``http://`` 服务不涉及证书, 不用填."""
+
+    @field_validator("tls_insecure_hosts", mode="before")
+    @classmethod
+    def _normalize_tls_hosts(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        hosts = [_normalize_host(str(item)) for item in value if str(item).strip()]
+        return list(dict.fromkeys(h for h in hosts if h))
+
     @field_validator("rate_limits", mode="before")
     @classmethod
     def _normalize_rate_limit_hosts(cls, value: object) -> object:

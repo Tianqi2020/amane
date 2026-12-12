@@ -180,6 +180,7 @@ def build_network_stack(
         max_clients=hot.network.max_clients,
         limiters=limiters,
         same_origin_referer_hosts=frozenset(referer_hosts),
+        tls_insecure_hosts=hot.network.tls_insecure_hosts,
     )
     if browser is None:
         browser = BrowserPool(
