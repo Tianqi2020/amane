@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -698,7 +699,12 @@ async def test_repeated_miss_of_same_search_url_keeps_body_once(stores) -> None:
     fetches = await _all(store, "page_fetches")
     assert len(fetches) == 3 and all(f["page_sha256"] for f in fetches)
     stored = [await pages.get(f["page_sha256"]) for f in fetches]
-    assert stored == [b"first", None, b"third"]
+    assert stored == [b"first", None, b"third"]  # 页面元信息里的哈希可能取不到正文
+    # 每条尝试的 page_shas 只记真存下的, 都取得到正文
+    for attempt in await _all(store, "fetch_attempts"):
+        for sha in json.loads(attempt["page_shas"] or "[]"):
+            assert await pages.get(sha) is not None
+    assert [a["page_shas"] for a in await _all(store, "fetch_attempts")][1] is None
     # 别的站不受影响
     await _record(store, attempts=[dataclasses.replace(miss("https://x.test/s?q=1", b"other"), key="javbus")])
     last = (await _all(store, "page_fetches"))[-1]
