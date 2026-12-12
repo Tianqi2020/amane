@@ -35,7 +35,7 @@
 - **缓存语义不变**: `Metadata.raw` 仍存**源语言**站点快照; 译文是派生值, 写入 `Metadata` 标量字段.
 - **独立限速**: LLM 端点用自己的 `AsyncLimiter`, 与站点 host 限速器隔离.
 - **覆盖字段**: 由 `llm.translate_fields` 控制, 取值只有标题、简介、标签; `llm.field_prompts` 的键同样只限这三项 (PATCH 拒绝其它值, 加载磁盘配置时剔除); 新增字段须在 `_translate_metadata` 显式列出 (项目禁反射). 系列不翻译, 文件夹名与 NFO 合集用原文.
-- **取自旧 NFO 的标题不翻译**: 落库值须与 `nfo_field_reviews` 记的 NFO 值一致. 译文含 U+FFFD (截断字节) 视为没拿到译文, 不写缓存, 旧缓存里的同类译文按未命中重译.
+- **取自旧 NFO 的标题不翻译**: 落库值须与 `nfo_field_reviews` 记的 NFO 值一致. 译文含 U+FFFD (截断字节) 或开头是明确拒答 (与裁决共用 `llm/adjudicator.py::is_refusal`) 视为没拿到译文, 记 `invalid_output`, 不写缓存, 旧缓存里的同类译文按未命中重译.
 - **标签走译名表**, 不逐字段直译 (见下节).
 
 ## 人名保护 (台账 Q139)

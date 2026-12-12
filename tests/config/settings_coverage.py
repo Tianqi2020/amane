@@ -188,6 +188,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_ACTOR_SCRAPE}::test_actor_scrape_enqueues_media_server_push",
         f"{_ACTOR_SCRAPE}::test_actor_scrape_skips_push_when_unconfigured",
     ),
+    "media_server.carry_bif": (f"{_FILE_OPS}::test_bif_follows_video",),
     # --- NFO ---
     "nfo.tags.*.element": (f"{_NFO_WRITE}::test_write_nfo_tag_category_by_element",),
     "nfo.write_set": (

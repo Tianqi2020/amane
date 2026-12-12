@@ -6536,6 +6536,12 @@ export type MediaServerConfig = {
      * 校验 HTTPS 证书; 自签名证书可关闭
      */
     verify_tls?: boolean;
+    /**
+     * Carry Bif
+     *
+     * 整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成
+     */
+    carry_bif?: boolean;
 };
 
 /**
@@ -6704,6 +6710,10 @@ export type MetadataCostarsResponse = {
  */
 export type MetadataDetailResponse = {
     metadata: MetadataResponse;
+    /**
+     * Trailer Local Url
+     */
+    trailer_local_url?: string | null;
     /**
      * Completeness
      */

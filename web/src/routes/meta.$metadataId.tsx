@@ -419,7 +419,8 @@ function TitleDetailPage() {
   const coverUrl = proxyImageUrl(coverSrc);
   const coverFailed = Boolean((thumbSrc || posterSrc) && !coverUrl);
   // 取成局部量, 供播放分支在回调里引用 (属性访问的收窄不进闭包).
-  const trailerUrl = item.trailer_url ?? null;
+  // 本地已下载的预告片优先: 断网或换了出口时线上地址放不了.
+  const trailerUrl = data.trailer_local_url ?? item.trailer_url ?? null;
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));

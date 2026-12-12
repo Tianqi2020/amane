@@ -52,6 +52,15 @@ CASES: list[object] = [
     _Case("MIDV-123-UC.mp4", has_subtitle=True, mosaic="cracked", number="MIDV-123"),
     _Case("[字幕]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
     _Case("[中文字幕]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
+    _Case("MIDV-123 中字.mp4", has_subtitle=True, number="MIDV-123"),
+    _Case("MIDV-123-中文.mp4", has_subtitle=True, number="MIDV-123"),
+    _Case("[简中]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
+    _Case("[繁中]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
+    # 单字不是字幕标记: 演员名 / 片名里的「中」「文」「字」
+    _Case("HNHU-128 中城葵.mp4", number="HNHU-128"),
+    _Case("MIDV-123 連続中出し.mp4", number="MIDV-123"),
+    _Case("MIDV-123 文字.mp4", number="MIDV-123"),
+    _Case("MIDV-123 中 文.mp4", number="MIDV-123"),
     # --- 马赛克: 文件名标记 ---
     _Case("[無碼]MIDV-123.mp4", mosaic="uncensored", number="MIDV-123"),
     _Case("[无码]MIDV-123.mp4", mosaic="uncensored", number="MIDV-123"),

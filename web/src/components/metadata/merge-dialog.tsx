@@ -265,7 +265,8 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
     for (const [src, srcData] of Object.entries(raw)) {
       for (const [field, val] of Object.entries(srcData)) {
         if (isTextField(field)) {
-          if (val == null || val === "") continue;
+          // 空数组也算没有值: 来源在没取到的列表字段上给的是 [] 而不是 null, 不过滤就多出一行空的来源.
+          if (val == null || val === "" || (Array.isArray(val) && val.length === 0)) continue;
           if (!byField[field]) byField[field] = [];
           byField[field].push({ source: src, value: val });
         } else if (isMediaField(field)) {
