@@ -36,6 +36,9 @@ class CrawlerProfile:
     headers: dict[str, str] = field(default_factory=dict)
     # 该站静态资源校验同源 Referer 时置 True: 下载图片按 host 注入 ``https://{host}/``.
     same_origin_referer: bool = False
+    # 该站图片所在的独立图床域 (不在 urls 里, 例如 javdb 的 jdbstatic.com): 域本身与全部子域跟站点走同一个站点级代理.
+    # 图床常和站点一样按出口地区放行, 不跟上就会走全局代理被拒 (Q46). 不参与限速, 也不注入 Referer.
+    asset_domains: frozenset[str] = field(default_factory=frozenset)
     # 空则影片爬虫视为 film_metadata; 演员爬虫必须显式声明 profile / image.
     capabilities: frozenset[SourceCapability] = field(default_factory=frozenset)
     # 行为开关: 引擎读到某个取值就改变调度或调用方式 (排段 / 多语言 / 文件指纹), 取值见 ``SourceTrait``.

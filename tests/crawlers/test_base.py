@@ -114,6 +114,16 @@ class TestCrawlerBase:
             None,
             False,
         ),
+        # 脚本、noscript、样式里的「年齢認証」也不算 (Q106): 只看浏览器显示的正文.
+        (
+            "<html><head><SCRIPT type='text/javascript'>showAgeGate('年齢認証');</SCRIPT>"
+            "<style>.年齢認証{}</style></head><body><noscript>年齢認証にはJavaScriptが必要です</noscript>"
+            "<div class='package'>ok</div></body></html>",
+            None,
+            False,
+        ),
+        # 正文里的照样算: 年龄页的标题与按钮在脚本之外.
+        ("<html><head><title>年齢認証</title><script>x()</script></head><body>18歳以上</body></html>", None, True),
         # Age verification page (English)
         ("This site requires age verification", None, True),
         # Normal responses

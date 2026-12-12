@@ -436,6 +436,46 @@ class TestSiteProxyOverrides:
         assert overrides == {"shared.example": "http://127.0.0.1:2222"}
 
 
+class TestAssetDomainOverrides:
+    """站点的图床域 (``CrawlerProfile.asset_domains``) 跟站点代理走, 匹配域本身与全部子域 (Q46)."""
+
+    def test_asset_domain_follows_site_proxy(self):
+        overrides = site_proxy_overrides(
+            {"javdb": SiteConfig(proxy=_SITE_PROXY)}, {"javdb": ["https://javdb.com"]}, {"javdb": ["jdbstatic.com"]}
+        )
+        assert overrides == {"javdb.com": _SITE_PROXY, ".jdbstatic.com": _SITE_PROXY}
+
+    def test_asset_domain_direct_when_site_disables_proxy(self):
+        overrides = site_proxy_overrides(
+            {"javdb": SiteConfig(use_proxy=False)}, {"javdb": ["https://javdb.com"]}, {"javdb": [".JDBStatic.com"]}
+        )
+        assert overrides[".jdbstatic.com"] is None
+
+    def test_asset_domain_ignored_without_site_proxy(self):
+        assert site_proxy_overrides({"javdb": SiteConfig()}, {}, {"javdb": ["jdbstatic.com"]}) == {}
+
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("c0.jdbstatic.com", _SITE_PROXY),
+            ("jdbstatic.com", _SITE_PROXY),
+            ("a.b.jdbstatic.com", _SITE_PROXY),
+            ("notjdbstatic.com", "http://global:1"),
+            ("jdbstatic.com.evil.example", "http://global:1"),
+            ("javdb.com", None),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_proxy_for_matches_subdomains(self, host: str, expected: str | None):
+        client = WebClient(
+            proxy="http://global:1",
+            proxy_overrides={".jdbstatic.com": _SITE_PROXY, "javdb.com": None},
+            limiters=RateLimiters(default_rate=100),
+        )
+        assert client._proxy_for(host) == expected
+        await client.close()
+
+
 class TestProxyResolution:
     """代理按 host 解析: 站点级覆盖优先于全局, 调用方 ``use_proxy=False`` 强制直连."""
 

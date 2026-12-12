@@ -858,6 +858,123 @@ async def test_poster_from_samples_when_cover_rejected(
     assert "https://s/jp-2.jpg" not in client.downloaded, desc  # 只看各站首张
 
 
+_FALLBACK = ["https://demoted/p.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_not_used_when_crop_succeeds(resource_store: ResourceStore, tmp_path: Path):
+    """裁切成功: 海报是裁出的内部地址, 降级站 (另一个商品) 的海报连下载都不试."""
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert len(out.poster_urls) == 1 and out.poster_urls[0].startswith(pipeline_mod.RESOURCE_URL_PREFIX)
+    assert "https://demoted/p.jpg" not in client.downloaded
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_is_last_resort_when_crop_fails(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """裁切失败 (没产出文件): 用降级站的海报作最后的候选."""
+    monkeypatch.setattr(pipeline_mod, "crop_poster", lambda *args, **kwargs: False)
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+    assert "https://demoted/p.jpg" in client.downloaded
+    assert out.origins == {}
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_is_last_resort_when_crop_poster_is_off(resource_store: ResourceStore, tmp_path: Path):
+    cfg = HotSettings(scraping=ScrapingConfig(crop_poster=False))
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_never_replaces_a_real_poster_and_stays_in_order_when_dead(
+    resource_store: ResourceStore, tmp_path: Path
+):
+    """来源有海报时不碰降级站; 降级站的海报下载失败也保留地址 (供来源恢复后重试)."""
+    cfg = HotSettings(scraping=ScrapingConfig(crop_poster=False))
+    client = FakeClient({"https://s/p.jpg": (300, 420)}, fail={"https://demoted/p.jpg"})
+    with_poster = await materialize_images(
+        ["https://s/p.jpg"],
+        [],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert with_poster.poster_urls == ["https://s/p.jpg"]
+    assert "https://demoted/p.jpg" not in client.downloaded
+    dead = await materialize_images(
+        [],
+        [],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert dead.poster_urls == _FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_given_as_is_when_poster_download_is_off(resource_store: ResourceStore, tmp_path: Path):
+    """没开海报下载: 海报为空又有降级站的海报时, 原样给地址, 不下载 (与没物化成的路径一致)."""
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb]))
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+    assert "https://demoted/p.jpg" not in client.downloaded
+
+
 @pytest.mark.asyncio
 async def test_resource_recheck_hours_reaches_store(resource_store: ResourceStore, tmp_path: Path):
     """``scraping.resource_recheck_hours`` 原样交给 store.acquire (0 即每次都核对)."""
