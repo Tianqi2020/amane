@@ -50,6 +50,8 @@ class _Outcome:
     limited_until: datetime | None = None
     limited: bool = False
     model: str | None = None
+    category: str = ""
+    """失败类别 (给调用方写进裁决记录的短词, 不含原始报错): 超时 / 内容审核拦截 / CLI 退出码 N / 空结果 / 无法运行 claude."""
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,17 @@ class CliAnswer:
     text: str | None
     model: str | None = None
     """实际作答的模型 (结果里 ``modelUsage`` 输出最多的那个); 读不到为 None."""
+    failure: str = ""
+    """没拿到正文时的失败类别 (短词, 不含原始报错); 成功为空."""
+
+
+_BLOCK_MARKERS = ("safeguards flagged", "flagged this message", "usage policy")
+
+
+def is_content_blocked(text: str) -> bool:
+    """报错文本是内容审核拦截 (如「API Error: ... safeguards flagged this message」)."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _BLOCK_MARKERS)
 
 
 def answer_model(result: dict | None) -> str | None:
@@ -183,9 +196,9 @@ class ClaudeCliClient:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return _Outcome(error=f"timeout after {self._timeout:g}s")
+            return _Outcome(error=f"timeout after {self._timeout:g}s", category="超时")
         except OSError as e:
-            return _Outcome(error=f"cannot run claude: {e}")
+            return _Outcome(error=f"cannot run claude: {e}", category="无法运行 claude")
         stderr = proc.stderr.decode("utf-8", errors="replace")
         result = parse_result(proc.stdout)
         body = ""
@@ -200,9 +213,15 @@ class ClaudeCliClient:
                 until = parse_reset_time(detail, now)
                 return _Outcome(error=detail[:200], limited=True, limited_until=until)
             reason = f"exit {proc.returncode}" if proc.returncode != 0 else "no result"
-            return _Outcome(error=f"{reason}: {(body or stderr)[:200]}")
+            if is_content_blocked(detail):
+                category = "内容审核拦截"
+            elif proc.returncode != 0:
+                category = f"CLI 退出码 {proc.returncode}"
+            else:
+                category = "CLI 没有返回结果"
+            return _Outcome(error=f"{reason}: {(body or stderr)[:200]}", category=category)
         if not body.strip():
-            return _Outcome(error="empty result")
+            return _Outcome(error="empty result", category="空结果")
         return _Outcome(text=body, model=answer_model(result))
 
     def _enter_cooldown(self, until: datetime | None) -> None:
@@ -227,25 +246,25 @@ class ClaudeCliClient:
     async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
         """同 ``ask``, 另带实际作答的模型."""
         if self.cooling_down():
-            return CliAnswer(None)
+            return CliAnswer(None, failure="额度冷却中")
         exe = self._executable()
         if exe is None:
             if not self._missing_logged:
                 self._missing_logged = True
                 logger.warning("claude executable not found", path=self._path or "claude")
-            return CliAnswer(None)
+            return CliAnswer(None, failure="找不到 claude")
         async with self._semaphore:
             outcome = _Outcome()
             for attempt in range(1, _ATTEMPTS + 1):
                 if self.cooling_down():
-                    return CliAnswer(None)
+                    return CliAnswer(None, failure="额度冷却中")
                 started = time.monotonic()
                 outcome = await asyncio.to_thread(self._run, exe, system, user)
                 if outcome.text is not None:
                     return CliAnswer(outcome.text, outcome.model)
                 if outcome.limited:
                     self._enter_cooldown(outcome.limited_until)
-                    return CliAnswer(None)
+                    return CliAnswer(None, failure="额度用尽")
                 logger.info(
                     "claude cli attempt failed",
                     label=label,
@@ -254,7 +273,7 @@ class ClaudeCliClient:
                     error=outcome.error,
                 )
             logger.warning("claude cli request failed", label=label, error=outcome.error)
-            return CliAnswer(None)
+            return CliAnswer(None, failure=outcome.category or "请求失败")
 
 
 def build_cli_client(config: NfoImportConfig) -> ClaudeCliClient:

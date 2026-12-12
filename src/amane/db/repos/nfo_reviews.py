@@ -5,7 +5,7 @@ from typing import NamedTuple
 from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select, update
 
-from ...enums import MetadataField
+from ...enums import FAILURE_REASON_PREFIX, MetadataField
 from ...parsing import ContentType
 from ..models import (
     LOCKED_FIELD_NOTE,
@@ -49,8 +49,8 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         """待审记录里「没有经过大模型」的条目所关联的文件, 每个文件一行, 按文件 id 升序.
 
         「没有经过大模型」按记录本身判定, 大模型给出过结论 (哪怕把握低或判无法判断并写了理由) 的不算, 人工已处理的不算:
-        - 字段审核: ``PENDING`` 且 ``confidence`` 为空且 ``reason`` 为空. 裁决器缺失或请求失败 / 答复无法解析时
-          都是这样的记录 (``apply_import``); 大模型答 undecided 时 ``reason`` 通常有内容, 把握低时 ``confidence`` 有值;
+        - 字段审核: ``PENDING`` 且 ``confidence`` 为空且 ``reason`` 为空或以「裁决请求失败：」开头. 裁决器缺失 (理由空) 或请求失败 / 答复无法解析
+          (理由写失败类别) 时都是这样的记录 (``apply_import``); 大模型答 undecided 时 ``reason`` 通常有内容, 把握低时 ``confidence`` 有值;
         - 身份审核: ``PENDING`` 且 verdict 为 ``UNAVAILABLE`` (没有裁决器), 或为 ``UNDECIDED`` 且 ``confidence`` 与 ``reason`` 都空.
         """
         field_stmt = (
@@ -61,7 +61,10 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     select(col(NfoFieldReview.metadata_id)).where(
                         col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
                         col(NfoFieldReview.confidence).is_(None),
-                        col(NfoFieldReview.reason) == "",
+                        or_(
+                            col(NfoFieldReview.reason) == "",
+                            col(NfoFieldReview.reason).startswith(FAILURE_REASON_PREFIX),
+                        ),
                     )
                 )
             )
