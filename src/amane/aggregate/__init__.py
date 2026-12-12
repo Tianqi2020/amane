@@ -28,6 +28,7 @@ from .engine import (
     compile_priority,
     execute_graph,
     field_source_key,
+    frozen_snapshots,
 )
 from .merge import compute_merge_updates
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
@@ -59,6 +60,7 @@ __all__ = [
     "execute_graph",
     "field_source_key",
     "first_known_gender",
+    "frozen_snapshots",
     "merge_actor_metadata",
     "merge_actor_rows_fill_empty",
     "merge_actor_scrape_result",

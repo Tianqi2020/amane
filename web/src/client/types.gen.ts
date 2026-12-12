@@ -11516,7 +11516,7 @@ export type SiteGapItem = {
     /**
      * State
      */
-    state: 'failed' | 'missing';
+    state: 'failed' | 'missing' | 'circuit_skipped';
     /**
      * Reason
      */
@@ -11542,7 +11542,7 @@ export type SiteGapsRescrapeRequest = {
     /**
      * States
      */
-    states?: Array<'failed' | 'missing'>;
+    states?: Array<'failed' | 'missing' | 'circuit_skipped'>;
     /**
      * Numbers
      */
@@ -17001,7 +17001,7 @@ export type LineageSiteGapsData = {
         /**
          * States
          */
-        states?: Array<'failed' | 'missing'> | null;
+        states?: Array<'failed' | 'missing' | 'circuit_skipped'> | null;
         /**
          * Limit
          */

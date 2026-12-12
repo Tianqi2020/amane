@@ -21332,7 +21332,8 @@ export const SiteGapItemSchema = {
             type: 'string',
             enum: [
                 'failed',
-                'missing'
+                'missing',
+                'circuit_skipped'
             ],
             title: 'State'
         },
@@ -21392,7 +21393,8 @@ export const SiteGapsRescrapeRequestSchema = {
                 type: 'string',
                 enum: [
                     'failed',
-                    'missing'
+                    'missing',
+                    'circuit_skipped'
                 ]
             },
             type: 'array',
