@@ -13,6 +13,7 @@ from curl_cffi.requests import Headers
 
 from amane.config import SiteConfig
 from amane.crawlers.http import HttpClient
+from amane.crawlers.sites.javdb import JAVDB_LOGIN_PROBE
 from amane.net.errors import FailureReason, SourceError
 from amane.net.http import RateLimiters, WebClient
 from amane.net.site_session import (
@@ -40,7 +41,7 @@ def _store(**kw: Any) -> tuple[SessionStore, list[tuple[str, dict[str, str], dic
 
 
 def _sync(store: SessionStore, **sites: SiteConfig) -> None:
-    store.sync(sites, {s: frozenset({"jd.example.test"}) for s in sites})
+    store.sync(sites, {s: frozenset({"jd.example.test"}) for s in sites}, {s: frozenset({"sid"}) for s in sites})
 
 
 class TestParse:
@@ -177,6 +178,7 @@ class TestCircuit:
         store.sync(
             {"jd": SiteConfig(cookie={"sid": OLD}), "plain": SiteConfig()},
             {"jd": frozenset({"jd.example.test"}), "plain": frozenset({"plain.test"})},
+            {"jd": frozenset({"sid"}), "plain": frozenset({"sid"})},
         )
         store.trip_login("plain", "x")
         store.trip_login("jd", "marker")
@@ -187,6 +189,7 @@ class TestCircuit:
         store.sync(
             {"jd": SiteConfig(cookie={"sid": "NEW-IMPORT-FAKE"}), "plain": SiteConfig()},
             {"jd": frozenset({"jd.example.test"}), "plain": frozenset({"plain.test"})},
+            {"jd": frozenset({"sid"}), "plain": frozenset({"sid"})},
         )
         assert store.get("jd").circuit_open() is False  # type: ignore[union-attr]
         assert events[-1] == ("jd", False)
@@ -230,7 +233,7 @@ def _stack(
     web = WebClient(limiters=limiters, sessions=store)
     stub_web_session(monkeypatch, web, session)
     store.sync({"jd": cfg}, {"jd": frozenset({"jd.example.test"})})
-    return HttpClient(web=web, sessions=store).for_source("jd", cfg, [HOST])
+    return HttpClient(web=web, sessions=store).for_source("jd", cfg, [HOST], JAVDB_LOGIN_PROBE)
 
 
 @pytest.mark.asyncio
