@@ -15,6 +15,8 @@ from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
 from ...media.resource_store import ResourceStore
 from ...media.watermarks import USER_DIRNAME
+from ...sources.pages import RAW_PAGES_DB_NAME, is_raw_pages_file
+from ...sources.store import SOURCES_DB_NAME, is_sources_file
 from .models import DataUsageType
 
 RESOURCES_DIRNAME = "resources"
@@ -58,6 +60,8 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.TEST_MODE: TEST_MODE_DIRNAME,
     DataUsageType.WATERMARKS: USER_DIRNAME,
     DataUsageType.ARCHIVE: ARCHIVE_DIRNAME,
+    DataUsageType.RAW_PAGES: RAW_PAGES_DB_NAME,
+    DataUsageType.SOURCES: SOURCES_DB_NAME,
 }
 
 _VIDEO_SUFFIXES = frozenset({".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".flv", ".wmv"})
@@ -80,6 +84,10 @@ def classify_data_name(name: str) -> DataUsageType | None:
         return DataUsageType.TRANSLATION_CACHE
     if name in _EMBEDDING_NAMES:
         return DataUsageType.SEMANTIC_INDEX
+    if is_raw_pages_file(name):
+        return DataUsageType.RAW_PAGES
+    if is_sources_file(name):
+        return DataUsageType.SOURCES
     if name in _GFRIENDS_NAMES:
         return DataUsageType.GFRIENDS_INDEX
     return _DIR_TYPES.get(name, DataUsageType.OTHER_DATA)

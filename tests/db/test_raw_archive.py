@@ -397,3 +397,45 @@ def test_only_identity_mark_change_is_not_archived(archive_dir: Path) -> None:
     }
     raw_archive.archive_raw_changes(kind="metadata", subject_id=1, subject="ARC-ID", old=old, new=new)
     assert {r["site"] for r in _snapshots(archive_dir)} == {"javdb"}
+
+
+def test_payload_sha256_ignores_any_underscore_key() -> None:
+    """哈希与 ``_same_content`` 同口径: 顶层任意 ``_`` 开头的键都不参与, 嵌套的不去."""
+    base = {"title": "t", "nested": {"_x": 1}}
+    assert payload_sha256({**base, "_stale": {"at": 1}}) == payload_sha256(base)
+    assert payload_sha256({**base, "_whatever": 1, "_rescue": True}) == payload_sha256(base)
+    assert payload_sha256({"title": "t", "nested": {}}) != payload_sha256(base)
+    assert payload_sha256([1, 2]) == payload_sha256([1, 2])
+
+
+def test_same_content_ignores_any_underscore_key() -> None:
+    assert raw_archive._same_content({"a": 1, "_foo": 1}, {"a": 1, "_bar": 2})
+    assert raw_archive._same_content({"a": 1, "_foo": 1}, {"a": 1})
+    assert not raw_archive._same_content({"a": 1, "_foo": 1}, {"a": 2, "_foo": 1})
+
+
+def test_lineage_payload_sha256_matches_raw_archive() -> None:
+    from amane.lineage.store import payload_sha256 as lineage_sha
+
+    snap = {"title": "t", "_stale": {"at": "x"}, "_identity": {"state": "held"}}
+    assert lineage_sha(snap) == payload_sha256({"title": "t"})
+
+
+def test_same_content_compares_source_url_in_normalized_form(archive_dir: Path) -> None:
+    """建议 1(c) / 清理建议 4: 规范化上线前存的快照 source_url 带跟踪参数, 上线后第一次重刮只差这些参数的不算 overwritten;
+    正文与哈希不改, 只在比较时用规范化后的值."""
+    old = {"title": "t", "source_url": "https://dmm.test/d/?id=abc&i3_ref=search&i3_ord=3"}
+    new = {"title": "t", "source_url": "https://dmm.test/d/?id=abc"}
+    assert raw_archive._same_content(new, old)
+    assert not raw_archive._same_content({**new, "title": "t2"}, old)
+    assert not raw_archive._same_content({**new, "source_url": "https://dmm.test/d/?id=xyz"}, old)
+    assert payload_sha256(old) != payload_sha256(new)  # 哈希口径没动
+    assert old["source_url"].endswith("i3_ord=3")  # 正文没动
+    raw_archive.archive_raw_changes(
+        kind="metadata",
+        subject_id=1,
+        subject="ARC-URL",
+        old={"dmm": old, "javdb": {"title": "j"}},
+        new={"dmm": new, "javdb": {"title": "j2"}},
+    )
+    assert {r["site"] for r in _snapshots(archive_dir)} == {"javdb"}  # dmm 只差跟踪参数: 不归档

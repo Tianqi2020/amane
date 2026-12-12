@@ -21,6 +21,7 @@ from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, n
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 
 if TYPE_CHECKING:
@@ -284,6 +285,11 @@ class LocalNfoCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         if not query.file_path:
             self.logger.debug("no video path, skip")
             return None

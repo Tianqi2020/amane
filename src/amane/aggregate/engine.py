@@ -11,6 +11,7 @@
 import asyncio
 import copy
 import dataclasses
+import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from structlog.contextvars import bind_contextvars
 
 from ..config.manager import LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
+from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
@@ -35,6 +37,7 @@ from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
 from ..net.site_session import SKIP_DETAILS
+from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
@@ -81,7 +84,7 @@ from .identity import (
     witness_excludes_new_sites,
     witness_relation,
 )
-from .models import AggregatedMetadata, AggregateResult, SourcedScore
+from .models import AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .rescue import (
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
@@ -331,6 +334,8 @@ async def aggregate(
             field_sources={},
             failed_sites=list(state.failed),
             sites_queried=state.sites_queried,
+            observations=list(state.observations),
+            attempts=list(state.attempts),
             raw={},
             log="",
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
@@ -394,6 +399,8 @@ async def aggregate(
         field_sources=state.result.field_sources,
         failed_sites=list(state.failed),
         sites_queried=state.sites_queried,
+        observations=list(state.observations),
+        attempts=list(state.attempts),
         raw=raw,
         identity_raw=identity_raw,
         log="\n".join(warnings),
@@ -507,6 +514,10 @@ class ExecutionState:
     number: str
 
     fetched: dict[SourceKey, MediaMetadata | None] = _f(default_factory=dict)
+    observations: list[SiteObservation] = _f(default_factory=list)
+    """第一层观测: 真请求成功拿到快照的节点 (缓存复用的不收; 被排除 / held 的也收, 判定归第二层)."""
+    attempts: list[FetchAttempt] = _f(default_factory=list)
+    """第一层观测: 真请求没产出可用快照的节点 (没找到 / 与线索对不上 / 出错)."""
     failed: list[SourceKey] = _f(default_factory=list)
     actor_identity: dict[str, ActorEntity] = _f(default_factory=dict)
     """演员名 → 演员库里按展示名 / 别名命中的实体 (id 与已知性别); 没有演员库的场合为空."""
@@ -1132,6 +1143,8 @@ async def _fetch_phase(
                 circuit=state.circuit_skipped,
                 skip_reasons=state.skip_reasons,
                 on_demand=state.on_demand_sites,
+                observations=state.observations,
+                attempts=state.attempts,
             )
             for node in nodes
         )
@@ -1849,10 +1862,15 @@ async def _fetch_one(
     skip_reasons: dict[str, str] | None = None,
     on_demand: Collection[str] = (),
     live: bool = False,
+    observations: list[SiteObservation] | None = None,
+    attempts: list[FetchAttempt] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
     """取一个节点. ``on_demand`` 里的按需站在前两段 (``live=False``) 只用库里的旧快照, 不发请求; 第三段按触发条件请求时 ``live=True``.
 
-    ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
+    ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉.
+
+    ``observations`` / ``attempts`` 给出时收第一层观测: 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 与线索对不上 / 出错记进后者.
+    没真发请求的跳过 (熔断 / 账号停用 / 预算用完 / 逐请求闸门拦下, ``SKIP_DETAILS``) 不记尝试."""
     site, lang = node.site, node.lang
     bind_contextvars(site=site, lang=lang, number=query.number)
 
@@ -1944,24 +1962,55 @@ async def _fetch_one(
 
     circuit_skipped: list[SourceKey] = []
 
+    captured: list[CapturedPage] = []
+    started_at = time.monotonic()
+
+    def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
+        if attempts is not None:
+            attempts.append(
+                FetchAttempt(
+                    key=node.cache_key,
+                    outcome=outcome,
+                    fetched_at=datetime.now(UTC),
+                    reason=reason,
+                    pages=list(captured),
+                    duration_ms=round((time.monotonic() - started_at) * 1000),
+                    http_status=http_status,
+                )
+            )
+
     async def _fetch() -> MediaMetadata | None:
         try:
-            found = await crawler.fetch(q, _with_known_url(options, crawler, known_url))
+            with collect_details() as collector:
+                try:
+                    found = await crawler.fetch(q, _with_known_url(options, crawler, known_url))
+                finally:
+                    captured.extend(collector.pages)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
             if exc.detail in SKIP_DETAILS:
-                # 熔断 / 账号停用 / 请求预算用完: 都是「没发请求」, 同样冻结 (原因记进 skip_reasons, 第二层逐站结论据此标注).
+                # 熔断 / 账号停用 / 请求预算用完 / 逐请求闸门拦下: 都是「没发请求」, 同样冻结 (原因记进 skip_reasons, 第二层逐站结论据此标注);
+                # 第一层 fetch_attempts 只记真发出去的请求, 这里不写.
                 circuit_skipped.append(node.cache_key)
                 if circuit is not None:
                     circuit.add(node.cache_key)
                 if skip_reasons is not None and exc.detail is not None:
                     skip_reasons[site] = exc.detail
+                raise
+            _attempt("miss" if exc.reason is FailureReason.NOT_FOUND else "error", str(exc.reason), exc.http_status)
             raise
+        except Exception as exc:
+            _attempt("error", type(exc).__name__)
+            raise
+        if found is None:
+            _attempt("miss")
+            return None
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
-        if found is not None and _contradicts_hint(site, found, query):
+        if _contradicts_hint(site, found, query):
             if clue_mismatch is not None:
                 clue_mismatch.add(node.cache_key)
+            _attempt("clue_mismatch")
             return None
         return found
 
@@ -1978,7 +2027,27 @@ async def _fetch_one(
         ):
             return reused
         return node, None
-    return node, _normalize_source_text(fetched)
+    normalized = _normalize_source_text(fetched)
+    if normalized.source_url and site != SiteName.LOCAL_NFO:
+        # 去掉搜索名次等跟踪参数 (dmm 的 ``i3_ord``): 同一部片内容不变时每次刮削的 payload 哈希才稳定. 这个规范值同时进 raw
+        # 与第一层快照, 两层算哈希用的是同一份, 口径不变. 旧 NFO (local_nfo) 没有页面, ``source_url`` 是它唯一留着的原网址: 不规范化.
+        normalized.source_url = normalize_detail_url(normalized.source_url)
+    if observations is not None:
+        # 真请求拿到的快照 (与随后写进 raw 的同一份规范值, 标记另加); 旁路收集, 不影响取值.
+        observations.append(
+            SiteObservation(
+                key=node.cache_key,
+                payload=normalized.model_dump(),
+                detail_url=normalized.source_url
+                or (  # 退回用详情页那一份 (最后一份) 的网址: 它没经过引擎规范化, 先打码再当快照键
+                    redact_stored_url(captured[-1].final_url or captured[-1].url) if captured else None
+                ),
+                fetched_at=datetime.now(UTC),
+                pages=list(captured),
+                duration_ms=round((time.monotonic() - started_at) * 1000),
+            )
+        )
+    return node, normalized
 
 
 @dataclass
@@ -2189,6 +2258,8 @@ async def _collect_rescue(
                     circuit=state.circuit_skipped,
                     skip_reasons=state.skip_reasons,
                     live=True,
+                    observations=state.observations,
+                    attempts=state.attempts,
                 )
             )
     timed_out: list[SourceKey] = []
