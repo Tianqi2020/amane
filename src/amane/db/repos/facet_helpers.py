@@ -45,6 +45,7 @@ from ..models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    FacetRuleOrigin,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -740,16 +741,35 @@ async def _existing_entity_name(
     prefer: Callable[[str], bool] | None = None,
     only: Callable[[str], bool] | None = None,
 ) -> str:
+    """``_existing_entity_lookup`` 只要名字的版本."""
+    return (
+        await _existing_entity_lookup(session, entity, count_of, value, rules, keep=keep, prefer=prefer, only=only)
+    )[0]
+
+
+async def _existing_entity_lookup(
+    session: AsyncSession,
+    entity: type[Studio] | type[Publisher] | type[Series] | type[Tag],
+    count_of: Callable[[int, str], Any],
+    value: str,
+    rules: Mapping[str, RuleEntry],
+    *,
+    keep: Callable[[str], bool] | None = None,
+    prefer: Callable[[str], bool] | None = None,
+    only: Callable[[str], bool] | None = None,
+) -> tuple[str, bool]:
     """库里没有同名实体、但有比对键相同的实体时, 改用那个实体的名字 (再套一次规则).
 
     同键有多个实体时取关联影片最多的, 打平取 id 最小; 解析后被剔除时保留原值.
     ``keep`` 判为真的写法不归并 (VR 标签只认固定写法); 同键候选里有 ``prefer`` 的写法时只在它们里挑.
     ``only`` 非空时候选只认它判为真的写法 (挑完 ``prefer`` 之后再筛), 一个都没有就保留原值.
+
+    返回 ``(名字, 是否有同名或同键的实体)``: 第二项为假说明库里没有这个写法的任何落点, 调用方可以再按别的办法找.
     """
     if keep is not None and keep(value):
-        return value
+        return value, True
     if (await session.exec(select(entity.id).where(entity.name == value).limit(1))).first() is not None:
-        return value
+        return value, True
     rows = (
         await session.exec(select(entity.id, entity.name).where(entity.match_key == compute_match_key(value)))
     ).all()
@@ -758,7 +778,7 @@ async def _existing_entity_name(
     if only is not None:
         rows = [row for row in rows if only(row[1])]
     if not rows:
-        return value
+        return value, False
     if len(rows) == 1:
         chosen = rows[0][1]
     else:
@@ -769,6 +789,43 @@ async def _existing_entity_name(
         ]
         chosen = min(counted)[2]
     resolved = resolve_name(chosen, rules)
+    return (value if resolved is None else resolved), True
+
+
+_R18DEV_NAME_KINDS = frozenset({FacetKind.STUDIO, FacetKind.PUBLISHER})
+"""「同步片商 / 厂牌名」写自动规则的分类."""
+
+
+async def _name_by_auto_rule_key(
+    session: AsyncSession,
+    kind: FacetKind,
+    entity: type[Studio] | type[Publisher] | type[Series] | type[Tag],
+    value: str,
+    rules: Mapping[str, RuleEntry],
+) -> str:
+    """精确规则与实体表 (同名、同键) 都没命中的片商 / 发行商写法 (调用方已确认库里没有同名、同键实体):
+    按比对键找 origin=r18dev 规则的来源名, 唯一命中才用它的目标.
+
+    日文实体被「同步片商 / 厂牌名」改成显示名之后, 同键的其他写法 (只差全半角、标点) 在实体表里没有落点,
+    这里让它们落到同一个显示名, 不多造一种写法.
+    """
+    key = compute_match_key(value)
+    targets = {
+        target
+        for target in (
+            await session.exec(
+                select(FacetRule.target_name).where(
+                    col(FacetRule.kind) == kind,
+                    col(FacetRule.origin) == FacetRuleOrigin.R18DEV,
+                    col(FacetRule.source_key) == key,
+                )
+            )
+        ).all()
+        if target
+    }
+    if len(targets) != 1:
+        return value
+    resolved = resolve_name(next(iter(targets)), rules)
     return value if resolved is None else resolved
 
 
@@ -797,7 +854,11 @@ async def align_facets_to_existing(
         def scalar_count(_entity_id: int, name: str, column: Any = spec.meta_col) -> Any:
             return select(count()).where(column == name)
 
-        aligned = await _existing_entity_name(session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {}))
+        aligned, has_entity = await _existing_entity_lookup(
+            session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {})
+        )
+        if aligned == value[0] and not has_entity and kind in _R18DEV_NAME_KINDS:
+            aligned = await _name_by_auto_rule_key(session, kind, spec.entity, value[0], rules_by_kind.get(kind, {}))
         if aligned != value[0]:
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
     tags = facet_field_values(meta).names(FacetKind.TAG)
@@ -888,6 +949,11 @@ async def _set_facet_rule(
         session.add(rule)
         await session.flush()
         return rule
+    if (existing.action, existing.target_name) != (action, target_name):
+        # 人改了自动规则的去向: 这条从此是手动规则, 自动重算不再动它.
+        existing.origin = FacetRuleOrigin.MANUAL
+        existing.evidence = None
+        existing.source_key = None
     existing.action = action
     existing.target_name = target_name
     existing.updated_at = now
@@ -1002,6 +1068,9 @@ async def _upsert_block(
             )
         rule.action = FacetRuleAction.BLOCK
         rule.target_name = None
+        rule.origin = FacetRuleOrigin.MANUAL  # 自动规则被人的剔除连带压成 block: 从此是手动的结果
+        rule.evidence = None
+        rule.source_key = None
         rule.updated_at = _utcnow()
         session.add(rule)
     await session.flush()
