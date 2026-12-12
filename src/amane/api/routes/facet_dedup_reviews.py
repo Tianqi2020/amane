@@ -226,8 +226,15 @@ async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedup
 
 
 @router.post("/{review_id}/undo")
-async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigDep) -> FacetDedupActionResponse:
+async def undo_facet_dedup_review(
+    review_id: int,
+    repo: RepoDep,
+    config: ConfigDep,
+    sync_nfo: Annotated[bool, Query(description="是否排 NFO 同步任务把改回的名字写回 NFO; 关掉时只改库")] = True,
+) -> FacetDedupActionResponse:
     """撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名规则还原, 并同步改回 NFO.
+
+    ``sync_nfo=false`` 只改库、不排 NFO 同步 (不写库目录), 等以后整理或导入时再统一写.
 
     收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销; 合并后相关规则又被改过时
     无法自动撤销. 两种情况都返回 409 并带原因.
@@ -242,8 +249,16 @@ async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigD
         raise HTTPException(status_code=409, detail=str(e)) from e
     if undone is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
-    task_ids = await submit_nfo_sync(repo, config, reverse_sync_payloads(existing.kind, undone.restored))
-    logger.info("facet dedup undone", review_id=review_id, restored=len(undone.restored), sync_tasks=task_ids)
+    task_ids = (
+        await submit_nfo_sync(repo, config, reverse_sync_payloads(existing.kind, undone.restored)) if sync_nfo else []
+    )
+    logger.info(
+        "facet dedup undone",
+        review_id=review_id,
+        restored=len(undone.restored),
+        sync_nfo=sync_nfo,
+        sync_tasks=task_ids,
+    )
     return FacetDedupActionResponse(
         review=_item(undone.review), sync_task_ids=task_ids, skipped=undone.skipped, restored=len(undone.restored)
     )
