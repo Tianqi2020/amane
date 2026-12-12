@@ -199,8 +199,8 @@ async def materialize_images(
     extrafanart 仅下载到 Resource, 站点分组结构不重排.
     海报裁切只对 ``allows_poster_crop`` 放行的类型执行; 开启 ``verify_cover`` 时封面按
     ``_acquire_cover`` 挑选, 选不出封套扫描图就不裁切, 海报改取剧照首张或来源海报中的竖版图.
-    ``fallback_poster_urls`` 是降级站 (同作品、不同商品) 的海报: 只在海报下载开着、上面的流程走完海报仍是空的
-    (没有来源海报, 且裁切没成功或关了 ``crop_poster``) 时作为最后的候选; 裁切成功就不用.
+    ``fallback_poster_urls`` 是降级站 (同作品、不同商品) 的海报: 只在上面的流程走完海报仍是空的 (没有来源海报, 且裁切没成功、
+    关了 ``crop_poster`` 或没开海报下载) 时作为最后的候选, 开着海报下载时按序下载, 没开时原样给地址; 裁切成功就不用.
     """
     kinds = set(config.scraping.download_resources)
     crop_enabled = config.scraping.crop_poster and allows_poster_crop(content_type)
@@ -285,6 +285,8 @@ async def materialize_images(
             fallback = list(fallback_poster_urls)
             fallback_winner, _ = await _acquire_first(fallback, store, client)
             result_poster_urls = _winner_first(fallback, fallback_winner)
+    elif not result_poster_urls and fallback_poster_urls:
+        result_poster_urls = list(fallback_poster_urls)  # 没开海报下载: 不下载, 原样给地址 (与没物化成的路径一致)
 
     # 下载预告片.
     trailer_winner: str | None = None

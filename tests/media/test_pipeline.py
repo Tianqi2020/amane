@@ -950,3 +950,23 @@ async def test_demoted_poster_never_replaces_a_real_poster_and_stays_in_order_wh
         fallback_poster_urls=_FALLBACK,
     )
     assert dead.poster_urls == _FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_given_as_is_when_poster_download_is_off(resource_store: ResourceStore, tmp_path: Path):
+    """没开海报下载: 海报为空又有降级站的海报时, 原样给地址, 不下载 (与没物化成的路径一致)."""
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb]))
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://demoted/p.jpg": (300, 420)})
+    out = await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=_FALLBACK,
+    )
+    assert out.poster_urls == _FALLBACK
+    assert "https://demoted/p.jpg" not in client.downloaded

@@ -115,6 +115,8 @@ def build_values(
                     row_source = declared
                     if states[declared] in BARRED_STATES:
                         steps.append(f"barred:{states[declared]}")
+                    elif states[declared] == "demoted":
+                        steps.append("demoted_fallback")  # 降级站 (另一个商品) 只作最后的兜底来源
                 else:
                     supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
                     leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
