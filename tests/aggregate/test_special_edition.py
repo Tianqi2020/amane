@@ -8,6 +8,7 @@ import aiosqlite
 import pytest
 
 from amane.aggregate import aggregate
+from amane.aggregate.identity import WitnessDecision
 from amane.aggregate.models import AggregatedMetadata, AggregateResult
 from amane.aggregate.special_edition import SPECIAL_EDITION_TAG, apply_special_edition_tag, unfound_special_edition
 from amane.crawlers.editions import EditionBasis, EditionKind, EditionRef
@@ -278,6 +279,16 @@ def test_unfound_special_edition_does_not_change_runtime_when_identity_is_held()
     result = _agg(149)
     result.held_sources = [object()]  # type: ignore[list-item]
     assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+
+
+def test_unfound_special_edition_does_not_change_runtime_when_the_witness_is_undecided() -> None:
+    """文件证据没有定论 (``witness.decision == held``): 身份还没定, 不改片长; 有定论时照常."""
+    result = _agg(149)
+    result.witness = {"decision": WitnessDecision.HELD}
+    assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+    result.witness = {"decision": WitnessDecision.FILE}
+    found = unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None)
+    assert found is not None and found.minutes == 180
 
 
 def test_special_edition_tag_obeys_the_tags_field_blacklist() -> None:

@@ -593,10 +593,17 @@ class DmmCrawler(Crawler):
         self, url: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> MediaMetadata | None:
         """``_scrape`` 加本次抓取内的缓存: 成功的结果 (含没有数据) 按网址记下, 异常不记."""
-        if url not in cache:
+        key = self._cache_key(url)
+        if key not in cache:
             with capture_detail():
-                cache[url] = await self._scrape(url, options)
-        return cache[url]
+                cache[key] = await self._scrape(url, options)
+        return cache[key]
+
+    @staticmethod
+    def _cache_key(url: str) -> str:
+        """缓存键: 柜台 + cid. 搜索结果里的网址带 ``&i3_ref`` 等参数, 自拼的网址没有, 按原网址记会把同一页抓两遍."""
+        cid = _url_cid(url)
+        return url if cid is None else f"{_parse_category(url).name}:{cid}"
 
     async def _pick_by_hint(
         self,
