@@ -897,6 +897,7 @@ class TestShutdownOrdering:
         runtime.translation_cache = None
         runtime.ruling_store = None
         runtime.raw_page_store = None
+        runtime.sources_store = None
         runtime.lineage_store = None
         runtime.semantic = None
         runtime.embeddings = None
