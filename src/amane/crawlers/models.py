@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
-from ..parsing.duration import judge_duration_group
+from ..parsing.duration import is_far_duration, judge_duration_group
 from ..utils.dates import normalize_calendar_date
 
 if TYPE_CHECKING:
@@ -54,9 +54,9 @@ class FileDuration:
         """
         if runtime_minutes is None or runtime_minutes <= 0 or self.seconds <= 0:
             return None
-        expected = runtime_minutes * 60.0
-        tolerance = max(expected * self.tolerance_percent / 100, self.tolerance_minutes * 60.0)
-        return abs(self.seconds - expected) > max(expected * 0.3, 30 * 60.0, 2 * tolerance)
+        return is_far_duration(
+            runtime_minutes, self.seconds, percent=self.tolerance_percent, minutes=self.tolerance_minutes
+        )
 
 
 @dataclass
