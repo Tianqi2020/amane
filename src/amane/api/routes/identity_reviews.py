@@ -4,6 +4,7 @@ from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import ValidationError
 
 from ...db.models import (
     IdentityResolution,
@@ -62,7 +63,11 @@ def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:
         return None
     for item in review.differences:
         if item.get("context") == "duration_gap":
-            return IdentityDurationGap.model_validate(item)
+            try:
+                return IdentityDurationGap.model_validate(item)
+            except ValidationError:
+                logger.warning("bad duration_gap detail ignored", review_id=review.id)
+                return None
     return None
 
 

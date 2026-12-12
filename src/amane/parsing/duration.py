@@ -161,6 +161,12 @@ def judge_duration_group(
     )
 
 
+FAR_RATIO = 0.3
+"""「差得很远」的比例下限: 差距超过标称的 30%."""
+FAR_MINUTES = 30
+"""「差得很远」的绝对下限 (分钟)."""
+
+
 def is_far_duration(runtime_minutes: int, seconds: float, *, percent: float, minutes: float) -> bool:
     """文件时长与标称片长差得很远: 差距大于 ``max(标称 × 30%, 30 分, 2 × 片长核对容差)`` (取三者里最严的).
 
@@ -168,7 +174,7 @@ def is_far_duration(runtime_minutes: int, seconds: float, *, percent: float, min
     """
     expected = runtime_minutes * 60.0
     tolerance = max(expected * percent / 100, minutes * 60.0)
-    return abs(seconds - expected) > max(expected * 0.3, 30 * 60.0, 2 * tolerance)
+    return abs(seconds - expected) > max(expected * FAR_RATIO, FAR_MINUTES * 60.0, 2 * tolerance)
 
 
 class DurationGapKind(StrEnum):
@@ -211,5 +217,8 @@ def explain_duration_gap(
         gaps.append(abs(delta) / 60.0)
     if len(signs) != 1:
         return None
+    rounded = round(min(gaps))
+    if rounded <= 0:
+        return None  # 取整后不足一分钟: 没有可说的
     kind = DurationGapKind.LIKELY_EXTRA if signs == {1} else DurationGapKind.LIKELY_TRIMMED
-    return DurationGap(kind=kind, minutes=round(min(gaps)))
+    return DurationGap(kind=kind, minutes=rounded)
