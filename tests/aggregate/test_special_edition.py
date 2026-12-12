@@ -8,9 +8,9 @@ import aiosqlite
 import pytest
 
 from amane.aggregate import aggregate
-from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.special_edition import SPECIAL_EDITION_TAG, apply_special_edition_tag
-from amane.crawlers.editions import EditionKind, EditionRef
+from amane.aggregate.models import AggregatedMetadata, AggregateResult
+from amane.aggregate.special_edition import SPECIAL_EDITION_TAG, apply_special_edition_tag, unfound_special_edition
+from amane.crawlers.editions import EditionBasis, EditionKind, EditionRef
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.enums import Language
 from amane.lineage.append_only import table_sql
@@ -156,3 +156,94 @@ async def test_old_lineage_db_gets_the_edition_column(tmp_path: Path) -> None:
     finally:
         await store.close()
     assert "edition" in columns and list(rows) == [("dmm", None)]
+
+
+# --- 找不到商品的特典版: 片长改写成文件实测, 不进片长待审 ---
+
+
+def _agg(runtime: int | None, raw: dict[str, dict] | None = None, source: str = "dmm") -> AggregateResult:
+    return AggregateResult(
+        metadata=AggregatedMetadata(number="SDDE-733", runtime=runtime),
+        field_sources={"title": source, "runtime": source},
+        failed_sites=[],
+        sites_queried=[source],
+        raw=raw or {source: {"edition": None}},
+        log="",
+    )
+
+
+_MIRROR_SPECIAL = {"kind": "special", "product_id": "1sdde00733v", "basis": "mirror_sibling"}
+
+
+@pytest.mark.parametrize(
+    ("seconds", "file_name", "nfo_title", "nfo_url", "raw_extra", "expected"),
+    [
+        # 文件名带特典标记
+        (180 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, (180, EditionBasis.FILENAME_MARKER)),
+        # 旧 NFO 标题带特典标记
+        (180 * 60, "D:/v/SDDE-733.mp4", "【特典版】おいでよ", None, {}, (180, EditionBasis.LEGACY_NFO_CID)),
+        # 旧 NFO 的商品编号带特典后缀
+        (
+            180 * 60,
+            "D:/v/SDDE-733.mp4",
+            None,
+            "https://video.dmm.co.jp/av/content/?id=1sdde00733v",
+            {},
+            (180, EditionBasis.LEGACY_NFO_CID),
+        ),
+        # 镜像里确有特典版商品
+        (
+            180 * 60,
+            "D:/v/SDDE-733.mp4",
+            None,
+            None,
+            {"edition_candidates": [_MIRROR_SPECIAL]},
+            (180, EditionBasis.MIRROR_SIBLING),
+        ),
+        # 只是更长, 没有任何证据: 照旧待审
+        (180 * 60, "D:/v/SDDE-733.mp4", "おいでよ", "https://x/?id=1sdde00733", {}, None),
+        # 镜像里只有分割版: 不算特典版证据
+        (180 * 60, "D:/v/SDDE-733.mp4", None, None, {"edition_candidates": [{"kind": "split"}]}, None),
+        # 文件比标称短 (有标记也不改: 特典版只会更长)
+        (100 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, None),
+        # 文件与标称吻合: 不改
+        (150 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, None),
+        # 文件名里的 V 不是特典标记
+        (180 * 60, "D:/v/SDDE-733-VR.mp4", None, None, {}, None),
+    ],
+)
+def test_unfound_special_edition_cases(
+    seconds: float,
+    file_name: str,
+    nfo_title: str | None,
+    nfo_url: str | None,
+    raw_extra: dict[str, Any],
+    expected: tuple[int, EditionBasis] | None,
+) -> None:
+    result = _agg(149, {"dmm": {"edition": None, **raw_extra}})
+    found = unfound_special_edition(
+        result,
+        FileDuration(seconds, tolerance_percent=10.0, tolerance_minutes=5.0),
+        file_name=file_name,
+        nfo_title=nfo_title,
+        nfo_source_url=nfo_url,
+    )
+    assert (None if found is None else (found.minutes, found.basis)) == expected
+
+
+def test_unfound_special_edition_needs_file_duration_and_runtime() -> None:
+    fd = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+    assert (
+        unfound_special_edition(_agg(149), None, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None)
+        is None
+    )
+    assert (
+        unfound_special_edition(_agg(None), fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+    )
+    assert unfound_special_edition(_agg(0), fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+
+
+def test_unfound_special_edition_skips_when_a_special_site_already_gave_the_values() -> None:
+    fd = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+    result = _agg(149, {"dmm": {"edition": {"kind": "special"}}})
+    assert unfound_special_edition(result, fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None

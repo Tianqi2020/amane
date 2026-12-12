@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from ..aggregate.reconcile import IDENTITY_MIN_CONFLICTING_ITEMS, norm_text
+from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..crawlers.sites.local_nfo import _parse_xml, _read_limited, parse_nfo
 from ..db.models import MediaFile
 from ..media.nfo_backup import NfoLookup, locate_beside_video
@@ -40,6 +41,9 @@ class VersionSource(StrEnum):
 class FileVersion:
     version: DuplicateVersion
     source: VersionSource
+    special_edition: bool = False
+    """NFO 带「特典版」标签: 内容与同号普通版不同 (多出的特典影像), 是单独的内容版次, 与普通版互不算重复. 只看 NFO, 不影响 ``version``
+    (流出 / 破解 / 无码的优先级与水印照旧)."""
 
 
 def _same_physical_file(left: Path, right: Path) -> bool:
@@ -69,20 +73,18 @@ def _text_version(text: str) -> DuplicateVersion | None:
     return None
 
 
-def _nfo_version_of(path: Path) -> DuplicateVersion | None:
-    """一份 NFO (或备份) 里 ``<tag>`` / ``<genre>`` 命中的版本, 多项命中取优先级最高的; 读不到或解析失败为 None."""
+def _nfo_marks_of(path: Path) -> tuple[DuplicateVersion | None, bool]:
+    """一份 NFO (或备份) 里 ``<tag>`` / ``<genre>`` 命中的 (版本, 是否特典版); 版本多项命中取优先级最高的; 读不到或解析失败为 (None, False)."""
     try:
         root = _parse_xml(path.read_bytes())
     except OSError:
-        return None
+        return None, False
     if root is None:
-        return None
-    found = [
-        v
-        for element in (*root.iter("tag"), *root.iter("genre"))
-        if element.text and (v := _text_version(element.text.strip())) is not None
-    ]
-    return max(found, key=_PRIORITY.__getitem__, default=None)
+        return None, False
+    elements = [element for element in (*root.iter("tag"), *root.iter("genre")) if element.text]
+    found = [v for element in elements if (v := _text_version((element.text or "").strip())) is not None]
+    special = any((element.text or "").strip() == SPECIAL_EDITION_TAG for element in elements)
+    return max(found, key=_PRIORITY.__getitem__, default=None), special
 
 
 def _nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path]:
@@ -99,13 +101,19 @@ def _nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path]:
     return paths
 
 
+def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[DuplicateVersion | None, bool]:
+    """视频旁 NFO 与 ``.nfo.bak`` 里标出的 (版本, 是否特典版): 版本取 流出 > 破解 > 无码, 没有命中为 None; 任何读取 / 解析失败都不抛."""
+    try:
+        marks = [_nfo_marks_of(path) for path in _nfo_candidates(video, trailer_pattern)]
+    except OSError:
+        return None, False
+    found = [v for v, _ in marks if v is not None]
+    return max(found, key=_PRIORITY.__getitem__, default=None), any(special for _, special in marks)
+
+
 def nfo_version(video: Path, trailer_pattern: str | None = None) -> DuplicateVersion | None:
     """视频旁 NFO 与 ``.nfo.bak`` 里标出的版本 (流出 > 破解 > 无码); 没有命中为 None, 任何读取 / 解析失败都不抛."""
-    try:
-        found = [v for path in _nfo_candidates(video, trailer_pattern) if (v := _nfo_version_of(path)) is not None]
-    except OSError:
-        return None
-    return max(found, key=_PRIORITY.__getitem__, default=None)
+    return nfo_marks(video, trailer_pattern)[0]
 
 
 class NfoSummary(BaseModel, frozen=True):
@@ -211,13 +219,14 @@ def file_version(media: MediaFile, content_type: ContentType | None, trailer_pat
 
     读 NFO 是磁盘 I/O, 调用方应在线程里跑.
     """
-    if (version := nfo_version(Path(media.path), trailer_pattern)) is not None:
-        return FileVersion(version, VersionSource.NFO)
+    version, special = nfo_marks(Path(media.path), trailer_pattern)
+    if version is not None:
+        return FileVersion(version, VersionSource.NFO, special)
     if media.mosaic is not None:
-        return FileVersion(DuplicateVersion(media.mosaic.value), VersionSource.FILENAME)
+        return FileVersion(DuplicateVersion(media.mosaic.value), VersionSource.FILENAME, special)
     if content_type is ContentType.UNCENSORED:
-        return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE)
-    return FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE)
+        return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE, special)
+    return FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE, special)
 
 
 def are_duplicates(
@@ -230,6 +239,7 @@ def are_duplicates(
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
     - 绑定同一个条目.
+    - 特典版 (NFO 带「特典版」标签) 与普通版是不同的内容版次, 互不算重复; 两个都是特典版才继续比.
     - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本); 版本不同时, 内容明显不同
       (``compare_content(...).looks_different``) 也算, 交给人工二次确认.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
@@ -249,7 +259,10 @@ def are_duplicates(
     patterns = trailer_patterns or {}
     if left_version is None:
         left_version = file_version(left, content_type, patterns.get(left.library_id))
-    if left_version.version is file_version(right, content_type, patterns.get(right.library_id)).version:
+    right_version = file_version(right, content_type, patterns.get(right.library_id))
+    if left_version.special_edition != right_version.special_edition:
+        return False
+    if left_version.version is right_version.version:
         return True
     comparison = compare_content(
         nfo_summary(left, patterns.get(left.library_id)),

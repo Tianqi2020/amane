@@ -39,6 +39,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.special_edition import FILE_MEASURED_SOURCE, unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
     REASON_AMBIGUOUS,
@@ -186,6 +187,7 @@ def summarize_translation_failures(failed: Sequence[str], events: Iterable[Failu
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
+    from ..aggregate.identity import FileWitness
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
@@ -577,6 +579,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
+
+        # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 旧 NFO / 镜像里确有特典版), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
+        # 片长改写文件实测分钟数 (记来源 ``file_measured``), 不进「片长不符」待审; 只是更长、没有证据的照旧进待审.
+        self._apply_unfound_special_edition(result, q, bound, witness, payload.number)
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
         if not result.raw and not result.identity_raw:
@@ -1523,6 +1529,36 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rulings={f: (by_field[f].nfo, by_field[f].online, r) for f, r in asked_rulings.items() if f in by_field},
         )
         return comparisons, conflicts, outcome
+
+    @staticmethod
+    def _apply_unfound_special_edition(
+        result: AggregateResult,
+        query: SearchQuery,
+        bound: MediaFile | None,
+        witness: FileWitness | None,
+        number: str,
+    ) -> None:
+        """找不到商品的特典版: 把片长改写成文件实测分钟数, 来源记 ``file_measured`` (判定见 ``unfound_special_edition``)."""
+        nfo = witness.nfo if witness is not None else None
+        found = unfound_special_edition(
+            result,
+            query.file_duration,
+            file_name=bound.path if bound is not None else query.file_path,
+            nfo_title=nfo.title if nfo is not None else None,
+            nfo_source_url=nfo.source_url if nfo is not None else None,
+        )
+        if found is None:
+            return
+        result.metadata.runtime = found.minutes
+        result.metadata.field_sources[str(MetadataField.RUNTIME)] = FILE_MEASURED_SOURCE
+        result.field_sources[str(MetadataField.RUNTIME)] = FILE_MEASURED_SOURCE
+        current().warning(
+            "special edition not found in any source, runtime taken from the file",
+            number=number,
+            runtime=found.minutes,
+            basis=str(found.basis),
+            evidence=found.evidence,
+        )
 
     @staticmethod
     def _stale_plan(
