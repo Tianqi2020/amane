@@ -21,6 +21,7 @@ from ..enums import (
     MetadataField,
     MoveMode,
     TaskType,
+    UnmaskDecisionAction,
 )
 from ..library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
@@ -1175,6 +1176,55 @@ class UnmaskRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     superseded_at: datetime | None = Field(default=None, index=True)
     """被后来的判定取代的时间; 为空的是当前有效的记录."""
+
+
+class UnmaskDecision(SQLModel, table=True):
+    """打码还原的人工判定 (第二层): 一处打码填什么、保留, 或一个被删的类别不补. 只追加: 改判时新起一行,
+    旧行补 ``superseded_at`` 与 ``superseded_by`` (新行 id); ``superseded_at`` 为空的是当前判定.
+
+    刮削时读这部的当前判定套进还原 (``aggregate/unmask.py`` 按原文哈希对上才套), 重刮不丢; 不改 ``metadata.raw``.
+    以后连同 ``unmask_records`` 迁进 lineage.db, 列不变.
+    """
+
+    __tablename__ = "unmask_decisions"  # type: ignore[assignment]
+    __table_args__ = (
+        # 同一处 (同一份原文的同一位置, 或同一类别) 至多一条当前判定.
+        Index(
+            "uq_unmask_decisions_current",
+            "metadata_id",
+            "field",
+            "original_sha256",
+            "start",
+            "masked",
+            unique=True,
+            sqlite_where=text("superseded_at IS NULL"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    field: MetadataField
+    original_sha256: str
+    """判定针对的那份原文 (还原前) 的 sha256; 标签为空串 (类别判定不随原文变)."""
+    source: str | None = None
+    """原文的来源键 (``site`` 或 ``site:lang``), 追到第一层用."""
+    source_payload_sha256: str | None = None
+    """那份来源快照的哈希 (取法同 ``raw_archive.payload_sha256``: 去掉 ``_`` 开头的标记再算)."""
+    start: int
+    """打码在原文里的起点下标; 标签为 -1."""
+    masked: str
+    """打码字; 标签为类别代码."""
+    action: UnmaskDecisionAction
+    fill: str | None = None
+    """只在 ``action=fill`` 时有值."""
+    decided_by: str = "user"
+    """谁定的: ``user`` 或具体的审核入口."""
+    note: str | None = None
+    code_version: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+    superseded_at: datetime | None = Field(default=None, index=True)
+    superseded_by: int | None = None
+    """取代它的新行 id."""
 
 
 class CostarStatus(StrEnum):
