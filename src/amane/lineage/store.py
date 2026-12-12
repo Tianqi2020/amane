@@ -75,6 +75,25 @@ def dumps(value: Any) -> str | None:
     return None if value is None else json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
+def _drop_none(row: Mapping[str, Any]) -> dict[str, Any]:
+    """行里显式为空的 ``metadata_id`` 不盖掉判定上的; 其它键原样 (number / variant 以判定为准, 见调用处)."""
+    out = {k: v for k, v in row.items() if not (k == "metadata_id" and v is None)}
+    out.pop("number", None)
+    out.pop("variant", None)
+    return out
+
+
+async def _backfill_child_metadata_id(conn: aiosqlite.Connection) -> None:
+    """Q154 存量: 子表 ``metadata_id`` 为空的行按所属判定补上 (只补空值, 不改已有值; 与 ``set_metadata_id`` 同口径)."""
+    for table in (VERDICTS, VALUES):
+        await conn.execute(
+            f"UPDATE {table} SET metadata_id = (SELECT j.metadata_id FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id) "
+            f"WHERE metadata_id IS NULL AND EXISTS (SELECT 1 FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id "
+            "AND j.metadata_id IS NOT NULL)"
+        )
+    await conn.commit()
+
+
 class LineageStore:
     """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
 
@@ -119,6 +138,7 @@ class LineageStore:
                         ),
                     )
                     await ao.ensure_table(conn, DISAGREEMENTS, _DISAGREEMENT_COLUMNS)
+                    await _backfill_child_metadata_id(conn)
                     self._conn = conn
         return self._conn
 
@@ -135,6 +155,8 @@ class LineageStore:
         """一次判定连同逐站结论与字段取值一起写 (一个事务); 同一部片原先当前的判定与字段取值被取代. 返回判定 id."""
         conn = await self.connection()
         number, variant = str(judgment["number"]), str(judgment.get("variant") or "")
+        # 逐站结论与字段取值带上判定的条目 id (Q154: 原先只有判定表有, 两张子表全空).
+        child = {"number": number, "variant": variant, "metadata_id": judgment.get("metadata_id")}
         async with self._lock:
             try:
                 judgment_id = await ao.append_row(
@@ -151,7 +173,7 @@ class LineageStore:
                     await ao.append_row(
                         conn,
                         VERDICTS,
-                        {**row, "judgment_id": judgment_id, "number": number, "variant": variant},
+                        {**child, **_drop_none(row), "judgment_id": judgment_id},
                         source=source,
                         decided_by=decided_by,
                         commit=False,
@@ -159,7 +181,7 @@ class LineageStore:
                 await ao.append_rows(
                     conn,
                     VALUES,
-                    [{**row, "judgment_id": judgment_id, "number": number, "variant": variant} for row in values],
+                    [{**child, **_drop_none(row), "judgment_id": judgment_id} for row in values],
                     key_columns=("number", "variant", "field"),
                     source=source,
                     decided_by=decided_by,
