@@ -10,7 +10,12 @@ import pytest
 
 from amane.crawlers.r18dev.mapper import _generate_gallery, to_metadata
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
-from amane.crawlers.r18dev.repository import content_id_candidates, pick_rows
+from amane.crawlers.r18dev.repository import (
+    content_id_candidates,
+    is_edition_of,
+    pick_rows,
+    split_cid,
+)
 
 # --- 封面与海报 ---
 
@@ -303,3 +308,19 @@ class TestReleaseKinds:
         video = R18Video(content_id="x", service_code="rental", release_date=date(2020, 1, 2))
         meta = to_metadata(R18VideoDetail(video=video), "X-1")
         assert (meta.release, meta.release_physical, meta.release_digital) == ("2020-01-02", None, None)
+
+
+# --- Q157: 特典版等单独 cid 的版本 (按文件片长选版的测试见 ``test_r18dev_editions.py``) ---
+
+
+class TestEditions:
+    def test_split_cid(self):
+        assert split_cid("1sdde00733v") == ("1", "sdde", 733, "v")
+        assert split_cid("h_237ambs076tk") == ("h_237", "ambs", 76, "tk")
+        assert split_cid("1sdde733") == ("1", "sdde", 733, "")
+        assert split_cid("???") is None
+
+    def test_is_edition_of_rejects_zero_strip_collisions_and_other_lines(self):
+        assert is_edition_of("1sdde00733v", ["1sdde733"])
+        assert not is_edition_of("1sdde7033", ["1sdde733"])  # 去 0 撞键, 但数字不同
+        assert not is_edition_of("sdde00733", ["1sdde733"])  # 厂牌前导不同
