@@ -71,10 +71,14 @@ async def open_guarded(path: Path | str, name: str, known_tables: frozenset[str]
             async with conn.execute("PRAGMA user_version") as cur:
                 row = await cur.fetchone()
             if int(row[0]) == 0 if row else True:
-                async with conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'") as cur:
+                async with conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ) as cur:
                     unknown = sorted({str(r[0]) for r in await cur.fetchall()} - known_tables)
                 if unknown:
-                    raise DatabaseUnavailable(f"{name} 的表结构版本是 0 却有不认识的表 {unknown}: 不是本程序建的库, 拒绝打开")
+                    raise DatabaseUnavailable(
+                        f"{name} 的表结构版本是 0 却有不认识的表 {unknown}: 不是本程序建的库, 拒绝打开"
+                    )
     except BaseException:
         await conn.close()
         raise
