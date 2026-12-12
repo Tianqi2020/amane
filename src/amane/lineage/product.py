@@ -21,6 +21,9 @@ def _normalize(cid: str) -> str | None:
     if match is None:
         return None
     prefix, letters, number, suffix = match.groups()
+    if len(number) > 5:
+        # 配信 cid 的编号是 5 位补零: 多出来的数字属于前缀 (t2800595 与 t28 + 00595 是同一件).
+        letters, number = letters + number[:-5], number[-5:]
     return f"{int(prefix or 0)}:{letters}:{int(number)}:{suffix}"
 
 
