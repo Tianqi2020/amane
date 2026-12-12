@@ -14655,6 +14655,10 @@ export type TranslationFailure = {
      */
     status_code?: number | null;
     /**
+     * Retry
+     */
+    retry?: string | null;
+    /**
      * Count
      */
     count?: number;
