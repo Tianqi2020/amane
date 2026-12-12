@@ -228,6 +228,10 @@
       "title": "{{site}} login has expired",
       "body": "Scraping for {{site}} is paused (skipped without sending requests). Re-import the cookie in Settings; changing the cookie resumes it automatically, or press Retry."
     },
+    "siteAccountSuspended": {
+      "title": "{{site}} account is temporarily suspended",
+      "body": "The {{site}} account is suspended until {{until}} and resumes automatically then; the site is skipped without sending requests meanwhile. Re-importing the cookie does not help during the suspension."
+    },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
       "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."

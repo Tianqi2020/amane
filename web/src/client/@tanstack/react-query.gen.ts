@@ -206,6 +206,9 @@ export const getLoginCircuitOptions = (options: Options<GetLoginCircuitData>) =>
  * Retry Login Circuit
  *
  * 手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除.
+ *
+ * 账号被站点临时停用时 (恢复时间前) 一律拒绝 (409), 因为再请求只会延长停用; 明知如此要强行放行传 ``force=true``
+ * (清除停用记录, 下一个请求当探测, 又遇停用页会按新的恢复时间重新熔断).
  */
 export const retryLoginCircuitMutation = (options?: Partial<Options<RetryLoginCircuitData>>): UseMutationOptions<RetryLoginCircuitResponse, RetryLoginCircuitError, Options<RetryLoginCircuitData>> => {
     const mutationOptions: UseMutationOptions<RetryLoginCircuitResponse, RetryLoginCircuitError, Options<RetryLoginCircuitData>> = {
@@ -2065,7 +2068,7 @@ export const lineageSiteGapsOptions = (options: Options<LineageSiteGapsData>) =>
  *
  * 只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
  *
- * 站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``).
+ * 站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
  */
 export const lineageSiteGapsRescrapeMutation = (options?: Partial<Options<LineageSiteGapsRescrapeData>>): UseMutationOptions<LineageSiteGapsRescrapeResponse, LineageSiteGapsRescrapeError, Options<LineageSiteGapsRescrapeData>> => {
     const mutationOptions: UseMutationOptions<LineageSiteGapsRescrapeResponse, LineageSiteGapsRescrapeError, Options<LineageSiteGapsRescrapeData>> = {

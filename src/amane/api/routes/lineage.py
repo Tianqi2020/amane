@@ -154,9 +154,14 @@ async def lineage_site_gaps_rescrape(
 ) -> LineageRescrapeResponse:
     """只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
 
-    站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``).
+    站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
     """
     session = runtime.sessions.get(req.site) if runtime.sessions is not None else None
+    if session is not None and session.suspended_until is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{req.site} 账号被站点临时停用 (恢复时间前不请求, 重新导入 Cookie 无效): 等到期自动恢复",
+        )
     if session is not None and session.circuit_open():
         raise HTTPException(status_code=409, detail=f"{req.site} 登录已失效 (熔断中): 先更新 Cookie 或手动重试")
     gaps = await list_site_gaps(

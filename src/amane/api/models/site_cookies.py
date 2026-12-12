@@ -33,6 +33,8 @@ class CookieSkippedResponse(BaseModel):
 class CookieImportResponse(BaseModel):
     imported: list[CookieItemResponse]
     skipped: list[CookieSkippedResponse]
+    suspended_until: float | None = None
+    """该站账号正被站点临时停用到这个时间 (unix 秒): 导入的 cookie 已保存, 但**不会**解除停用, 到期前该站照常不请求."""
 
 
 class CookieListResponse(BaseModel):
@@ -49,6 +51,8 @@ class CookieTestResponse(BaseModel):
     """判定所据的页面标记."""
     sent_cookies: list[str] = []
     """本次请求带上的 cookie 名."""
+    suspended_until: float | None = None
+    """``reason`` 为 ``suspended`` 时的恢复时间 (unix 秒); 停用期间测试登录不发请求, 也不会解除停用."""
 
 
 class LoginCircuitResponse(BaseModel):
@@ -58,6 +62,8 @@ class LoginCircuitResponse(BaseModel):
     open: bool
     """``True`` = 登录已判定失效, 该站刮削被直接跳过 (outcome ``login_required`` / ``circuit_open``)."""
     detail: str | None = None
-    """触发原因的类别: ``logged_out`` (页面显示未登录) / ``login_required`` (来源报要求登录); 固定文案, 不带来源给的文本."""
+    """触发原因的类别: ``logged_out`` (页面显示未登录) / ``login_required`` (来源报要求登录) / ``account_suspended`` (账号被站点临时停用); 固定文案, 不带来源给的文本."""
     since: float | None = None
     """触发时间 (unix 秒)."""
+    suspended_until: float | None = None
+    """账号停用的恢复时间 (unix 秒); 到期后第一次请求作探测, 取回正常页面才恢复. 停用期间重新导入 Cookie 无效, 手动重试要 ``force``."""

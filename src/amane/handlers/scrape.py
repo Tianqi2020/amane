@@ -278,10 +278,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
         self._rescue_sources = frozenset(d.id for d in catalog if SourceTrait.RESCUE in d.traits)
         # 兜底来源声明的「只补这些字段」; 没声明 (空) 的站可补全部字段.
+        # 按需站 (``SiteConfig.on_demand``, 如 javdb) 也声明它能补哪些字段, 不一定带 RESCUE 特性.
         self._rescue_field_limits = {
             d.id: frozenset(MetadataField(name) for name in d.rescue_fields if name in MetadataField._value2member_map_)
             for d in catalog
-            if SourceTrait.RESCUE in d.traits and d.rescue_fields
+            if d.rescue_fields
         }
 
     def _hot(self) -> HotSettings:
@@ -350,15 +351,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             route = [site for site in route if site != SiteName.LOCAL_NFO]
         # 兜底来源 (第三段): 该类型的 rescue_routes, 再接上路由里声明了 RESCUE 特性的站 (去重保序); 它们不进主路由与字段链.
         route = list(route or ())
+        # 按需站 (``SiteConfig.on_demand``): 路由里仍有位置, 运行时挪到第三段; 点名补抓 / 点名重刮的站是用户要它请求, 不按需.
+        explicit = {*payload.only_sites, *payload.fresh_sites}
+        on_demand = [
+            str(site)
+            for site in route
+            if (cfg := start_hot.scraping.site_config.get(str(site))) is not None
+            and cfg.on_demand
+            and str(site) not in self._rescue_sources
+            and str(site) not in explicit
+        ]
+        if not [site for site in route if str(site) not in self._rescue_sources and str(site) not in on_demand]:
+            on_demand = []  # 路由里只剩按需站: 挪走就没有主来源了, 这次照常请求
+        moved = self._rescue_sources | frozenset(on_demand)
         rescue = list(
             dict.fromkeys(
                 [
                     *(str(site) for site in start_hot.scraping.rescue_routes.get(content_type, ())),
-                    *(str(site) for site in route if str(site) in self._rescue_sources),
+                    *(str(site) for site in route if str(site) in moved),
                 ]
             )
         )
-        route = [site for site in route if str(site) not in self._rescue_sources]
+        route = [site for site in route if str(site) not in moved]
         rescue = [site for site in rescue if site not in {str(s) for s in route}]
         if payload.only_sites:
             rescue = []  # 只补抓指定的站: 兜底来源不请求
@@ -367,6 +381,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             route = [SiteName.LOCAL_NFO]
             read_legacy_nfo = False
             rescue = []
+            on_demand = []
         nfo_attempted = read_legacy_nfo and file is not None
         if not route:
             rec.warning("no eligible crawlers for content type", content_type=content_type)
@@ -375,6 +390,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rec.update_summary(eligible_sites=[str(s) for s in route])
 
         crawlers = await self._factory.get_crawlers(route)
+        if not crawlers and on_demand:
+            # 主路由里的来源一个也建不出来: 按需站不能再等第三段触发 (没有主来源就没有「权威来源没结果」可判), 这次照常当主来源请求.
+            route = [*route, *on_demand]
+            rescue = [site for site in rescue if site not in on_demand]
+            on_demand = []
+            crawlers = await self._factory.get_crawlers(route)
         if not crawlers:
             current().warning("no crawlers available", requested=route)
             return TaskResult(success=False, error=f"番号 {payload.number} 没有可用来源")
@@ -502,6 +523,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 approved_costars=approved_costars,
                 check_costar_identity=check_costar_identity,
                 witness=witness,
+                on_demand_sites=on_demand,
             )
 
         if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
@@ -1185,6 +1207,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
         fallback.frozen_sites = sorted({*failed.frozen_sites, *fallback.frozen_sites})
         fallback.circuit_skipped_sites = sorted({*failed.circuit_skipped_sites, *fallback.circuit_skipped_sites})
+        fallback.skip_reasons = {**failed.skip_reasons, **fallback.skip_reasons}
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
         return fallback
 

@@ -318,7 +318,7 @@
           "config"
         ],
         "summary": "Retry Login Circuit",
-        "description": "手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除.",
+        "description": "手动解除熔断, 之后的刮削重新发请求; 再撞登录墙会重新熔断. 更新该站 cookie 设置时同样自动解除.\n\n账号被站点临时停用时 (恢复时间前) 一律拒绝 (409), 因为再请求只会延长停用; 明知如此要强行放行传 ``force=true``\n(清除停用记录, 下一个请求当探测, 又遇停用页会按新的恢复时间重新熔断).",
         "operationId": "retry_login_circuit",
         "parameters": [
           {
@@ -328,6 +328,16 @@
             "schema": {
               "type": "string",
               "title": "Site"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force"
             }
           }
         ],
@@ -4607,7 +4617,7 @@
           "lineage"
         ],
         "summary": "Lineage Site Gaps Rescrape",
-        "description": "只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.\n\n站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``).",
+        "description": "只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.\n\n站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).",
         "operationId": "lineage_site_gaps_rescrape",
         "requestBody": {
           "content": {
@@ -14270,6 +14280,17 @@
             },
             "type": "array",
             "title": "Skipped"
+          },
+          "suspended_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspended Until"
           }
         },
         "type": "object",
@@ -14433,6 +14454,17 @@
             "type": "array",
             "title": "Sent Cookies",
             "default": []
+          },
+          "suspended_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspended Until"
           }
         },
         "type": "object",
@@ -17084,6 +17116,7 @@
           "geo_restricted",
           "age_verification",
           "login_required",
+          "account_suspended",
           "empty_response",
           "no_usable_metadata",
           "parse_error",
@@ -18776,12 +18809,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18793,12 +18828,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18810,12 +18847,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18827,12 +18866,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18844,12 +18885,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18861,12 +18904,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18878,12 +18923,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 0.2,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18895,12 +18942,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18912,12 +18961,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18929,12 +18980,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18946,12 +18999,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18963,12 +19018,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18980,12 +19037,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -18997,12 +19056,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19014,12 +19075,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19031,12 +19094,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19048,12 +19113,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19065,12 +19132,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19082,12 +19151,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19099,12 +19170,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19116,12 +19189,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19133,12 +19208,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19150,12 +19227,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19167,12 +19246,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19184,12 +19265,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19201,12 +19284,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19218,12 +19303,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19233,8 +19320,11 @@
                   "browser_backend": [],
                   "cookie": {},
                   "cookie_expires": {},
+                  "daily_limit": 2400,
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "hourly_limit": 240,
+                  "jitter_seconds": 20.0,
                   "languages": [
                     "zh",
                     "ja",
@@ -19242,7 +19332,8 @@
                   ],
                   "max_concurrency": 1,
                   "official_routes": {},
-                  "rate_limit": 0.2,
+                  "on_demand": true,
+                  "rate_limit": 0.1,
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
@@ -19251,15 +19342,20 @@
                   "browser_backend": [],
                   "cookie": {},
                   "cookie_expires": {},
+                  "daily_limit": 2000,
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "hourly_limit": 200,
+                  "jitter_seconds": 10.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
+                  "max_concurrency": 1,
                   "official_routes": {},
-                  "rate_limit": 2.0,
+                  "on_demand": true,
+                  "rate_limit": 0.1,
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
@@ -19270,12 +19366,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19287,12 +19385,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19304,12 +19404,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19321,12 +19423,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19338,12 +19442,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 0.16666666666666666,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19355,12 +19461,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19372,12 +19480,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19389,12 +19499,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19406,12 +19518,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19423,12 +19537,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19440,12 +19556,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19457,12 +19575,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19474,12 +19594,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 0.33,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19491,12 +19613,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 0.2,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19508,12 +19632,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19525,12 +19651,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19542,12 +19670,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 0.25,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19559,12 +19689,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 0.25,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19576,12 +19708,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -19593,12 +19727,14 @@
                   "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "fallback_route": true,
+                  "jitter_seconds": 0.0,
                   "languages": [
                     "zh",
                     "ja",
                     "en"
                   ],
                   "official_routes": {},
+                  "on_demand": false,
                   "rate_limit": 2.0,
                   "route_by_number": true,
                   "use_browser": "auto",
@@ -23377,6 +23513,17 @@
               }
             ],
             "title": "Since"
+          },
+          "suspended_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspended Until"
           }
         },
         "type": "object",
@@ -23403,7 +23550,8 @@
           "blocked",
           "no_marker",
           "no_cookie",
-          "unsupported"
+          "unsupported",
+          "suspended"
         ],
         "title": "LoginUnknownReason"
       },
@@ -29070,6 +29218,13 @@
               }
             ],
             "title": "Queue Seconds"
+          },
+          "triggers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Triggers"
           }
         },
         "type": "object",
@@ -32442,7 +32597,7 @@
               {
                 "type": "number",
                 "maximum": 100.0,
-                "minimum": 0.1
+                "minimum": 0.01
               },
               {
                 "type": "null"
@@ -32450,6 +32605,48 @@
             ],
             "title": "Rate Limit",
             "default": 2
+          },
+          "jitter_seconds": {
+            "type": "number",
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Jitter Seconds",
+            "description": "相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加",
+            "default": 0
+          },
+          "hourly_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hourly Limit",
+            "description": "该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断"
+          },
+          "daily_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Limit",
+            "description": "该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断"
+          },
+          "on_demand": {
+            "type": "boolean",
+            "title": "On Demand",
+            "description": "按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求",
+            "default": false
           },
           "max_concurrency": {
             "anyOf": [

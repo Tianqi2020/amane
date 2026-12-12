@@ -578,6 +578,22 @@
             "label": "Max Concurrency",
             "description": "Max requests in flight at once for this site; 0 = explicitly unlimited, empty = site default (unlimited for most sites, 1 for javdb). Independent of the rate limit (which spaces request starts)"
           },
+          "jitter_seconds": {
+            "label": "Interval jitter",
+            "description": "Gap between two requests = base interval (1 / rate limit) plus a random 0 to this many seconds, so the cadence is not a fixed beat; 0 = none"
+          },
+          "hourly_limit": {
+            "label": "Requests per hour",
+            "description": "Max requests this site may send in a rolling 60 minutes; 0 or empty = unlimited (empty = site default for javdb / javlibrary). When exceeded the site is skipped for that scrape, not counted as a failure and no circuit trips; counts survive restarts"
+          },
+          "daily_limit": {
+            "label": "Requests per day",
+            "description": "Max requests this site may send in a rolling 24 hours; 0 or empty = unlimited (empty = site default for javdb / javlibrary). When exceeded the site is skipped for that scrape, not counted as a failure and no circuit trips; counts survive restarts"
+          },
+          "on_demand": {
+            "label": "On-demand scraping",
+            "description": "When on, this site is not requested in each film's main flow but in the third stage: only when the authoritative source has no result, plot / portrait cover / thumbnail / stills / non-male actors has an empty one, or the site identity check is disputed or held; a rating alone never triggers it"
+          },
           "languages": {
             "label": "Language Priority",
             "description": "First entry with body text wins",
@@ -2202,6 +2218,7 @@
     },
     "imported": "Imported {{total}}",
     "skipped": "Skipped (domain mismatch, malformed, or overridden by a same-name cookie): {{items}}",
+    "suspendedNote": "Account suspended until {{until}}; it resumes automatically then. Re-importing cookies does not lift the suspension.",
     "importFailed": "Import failed",
     "testFailed": "Login test failed",
     "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
@@ -2214,6 +2231,7 @@
       "blocked": "Cannot tell: the request was blocked ({{failure}})",
       "network": "Cannot tell: the request failed ({{failure}})",
       "noMarker": "Cannot tell: no login marker found on the page (the site layout may have changed)",
+      "suspended": "Account suspended until {{until}} and resumes automatically then; no request was sent, and re-importing cookies does not help meanwhile",
       "sent": "Cookies sent with this request: {{names}}"
     },
     "imported_one": "siteCookie.imported",

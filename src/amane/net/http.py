@@ -29,7 +29,7 @@ from .recording import get_bound_http_recorder, skip_body_recording
 from .site_session import last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
     from pathlib import Path
 
     from curl_cffi.requests.session import HttpMethod
@@ -257,17 +257,50 @@ class _FingerprintPicker:
         return None
 
 
+class SpacedLimiter:
+    """带随机抖动的严格平滑限流: 相邻两次请求开始的间隔 = ``1 / rate`` + ``[0, jitter]`` 内的均匀随机数 (拟人节奏), 无突发.
+
+    随机源、时钟与睡眠都可注入 (测试用). 持锁等待, 所以多个等待者按到达顺序放行.
+    """
+
+    def __init__(
+        self,
+        rate: float,
+        jitter: float,
+        *,
+        rng: random.Random | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.base_interval = 1 / rate
+        self.jitter = jitter
+        self._rng = rng or random.Random()
+        self._clock = clock
+        self._sleep = sleep
+        self._next = float("-inf")
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        async with self._lock:
+            wait = self._next - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
+            now = max(self._clock(), self._next)
+            self._next = now + self.base_interval + self._rng.uniform(0, self.jitter)
+
+
 class RateLimiters:
     """严格平滑限流: ``AsyncLimiter(1, 1/rate)``, 桶容量 1, 完全无突发."""
 
     _BUILTIN_HOSTS = frozenset({"127.0.0.1", "localhost"})
     _LOCALHOST_RATE = 300.0
 
-    def __init__(self, default_rate: float = 5):
+    def __init__(self, default_rate: float = 5, *, rng: random.Random | None = None):
         self._default_rate = default_rate
+        self._rng = rng
         self._max_concurrency: dict[str, int] = {}
         self._semaphores: dict[str, asyncio.Semaphore] = {}
-        self._limiters: dict[str, AsyncLimiter] = {
+        self._limiters: dict[str, AsyncLimiter | SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
             "localhost": _make_limiter(self._LOCALHOST_RATE),
         }
@@ -281,9 +314,10 @@ class RateLimiters:
         *,
         source_rates: Mapping[str, float | None] | None = None,
         default_rate: float = 5,
+        rng: random.Random | None = None,
     ) -> RateLimiters:
-        """优先级: 全局 network.rate_limits > site_config.rate_limit > 默认."""
-        instance = cls(default_rate=default_rate)
+        """优先级: 全局 network.rate_limits > site_config.rate_limit > 默认. 站点设置的 ``jitter_seconds`` 给该站的间隔加随机抖动."""
+        instance = cls(default_rate=default_rate, rng=rng)
 
         # site_config.rate_limit (低优先级)
         for site_name, cfg in site_configs.items():
@@ -296,7 +330,7 @@ class RateLimiters:
                 host = httpx.URL(url).host
                 if host:
                     if cfg.rate_limit is not None:
-                        instance._limiters[host] = _make_limiter(cfg.rate_limit)
+                        instance._limiters[host] = _make_limiter(cfg.rate_limit, cfg.jitter_seconds, rng=rng)
                     if cfg.max_concurrency:  # 0 = 明确不限, 与留空一样不设上限
                         instance.set_max_concurrency(host, cfg.max_concurrency)
 
@@ -320,7 +354,7 @@ class RateLimiters:
 
         return instance
 
-    def get(self, host: str, *, rate: float | None = None) -> AsyncLimiter:
+    def get(self, host: str, *, rate: float | None = None) -> AsyncLimiter | SpacedLimiter:
         if host not in self._limiters:
             self._limiters[host] = _make_limiter(rate or self._default_rate)
         return self._limiters[host]
@@ -339,8 +373,10 @@ class RateLimiters:
         return semaphore if semaphore is not None else nullcontext()
 
 
-def _make_limiter(rate: float) -> AsyncLimiter:
-    """``AsyncLimiter(1, 1/rate)``: 桶容量 1, 无突发."""
+def _make_limiter(rate: float, jitter: float = 0, *, rng: random.Random | None = None) -> AsyncLimiter | SpacedLimiter:
+    """``AsyncLimiter(1, 1/rate)``: 桶容量 1, 无突发; 有抖动时用 ``SpacedLimiter``."""
+    if jitter > 0:
+        return SpacedLimiter(rate, jitter, rng=rng)
     return AsyncLimiter(1, 1 / rate)
 
 
@@ -465,7 +501,10 @@ class WebClient:
 
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
-        await self._limiters.get(httpx.URL(url).host).acquire()
+        host = httpx.URL(url).host
+        await self._limiters.get(host).acquire()
+        if self._sessions is not None and host:
+            self._sessions.record_request(host)  # 浏览器渲染也是一次发往站点的请求, 计入请求预算
 
     def _proxy_for(self, host: str | None) -> str | None:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
@@ -633,6 +672,8 @@ class WebClient:
                     # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
                     issued = self._sessions.next_seq() if self._sessions is not None else 0
                     last_send_seq.set(issued)
+                    if self._sessions is not None and host:
+                        self._sessions.record_request(host)  # 请求预算: 只数真正发出的 (含重试与换指纹重发)
                     sent_cookies = cast("Mapping[str, str] | None", cookies() if callable(cookies) else cookies)
                     resp = await session.request(
                         method,
