@@ -241,3 +241,32 @@ async def test_m2_narrowed_reaggregation_adds_its_observations(
     assert seen and factory.crawlers[DMM].calls == 2
     rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
     assert len(rows) == 2 and sum(r["superseded_by"] is None for r in rows) == 1  # 窄化那份也进了来源库
+
+
+def test_layer_hash_check_warns_only_when_the_two_layers_disagree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """建议 9: 第一层写下的快照哈希与第二层 (meta.raw) 同站快照对不上时记 warning, 一致 (含只差标记键) 时不吭声."""
+    from types import SimpleNamespace
+
+    from amane.db import raw_archive
+    from amane.handlers import scrape as scrape_module
+
+    warnings: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        scrape_module,
+        "current",
+        lambda: SimpleNamespace(warning=lambda msg, **kw: warnings.append((msg, kw))),
+    )
+    snap = {"title": "t", "number": NUMBER}
+    meta = SimpleNamespace(
+        raw={"dmm": {**snap, "_stale": True}, "javbus": {"title": "changed"}, "other": "not a snapshot"}
+    )
+    hashes = {
+        "dmm": raw_archive.payload_sha256(snap),
+        "javbus": raw_archive.payload_sha256({"title": "t"}),
+        "gone": "x",
+    }
+    ScrapeHandler._check_layer_hashes(hashes, meta, NUMBER)  # type: ignore[arg-type]
+    assert warnings == [("sources and lineage snapshot hashes differ", {"number": NUMBER, "sites": ["javbus"]})]
+    warnings.clear()
+    ScrapeHandler._check_layer_hashes({"dmm": hashes["dmm"]}, meta, NUMBER)  # type: ignore[arg-type]
+    assert warnings == []
