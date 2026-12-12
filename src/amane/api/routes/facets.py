@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
-from ...handlers.facet_names_sync import NAME_KINDS, orders, unmapped_names
+from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_names
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -77,7 +77,8 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
     db = runtime.r18_db
     if db is None:
         return UnmappedFacetResponse(available=False, items=[], total=0)
-    rows = await unmapped_names(repo, db, kind, orders(runtime.config.hot.facet_names)[kind])
+    names = runtime.config.hot.facet_names
+    rows = await unmapped_names(repo, db, kind, orders(names)[kind], excludes(names)[kind])
     return UnmappedFacetResponse(
         available=True,
         items=[UnmappedFacetName(name=n, count=c, reason=r.value) for n, c, r in rows],

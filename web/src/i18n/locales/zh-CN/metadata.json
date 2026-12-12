@@ -597,7 +597,8 @@
     "preview": "预览",
     "run": "执行",
     "runTitle": "同步片商 / 厂牌名",
-    "runBody": "会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 继续吗?",
+    "runBody": "预演结果: 规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}}; 库里改名 {{renamed}}、并入 {{merged}} (影片 {{films}} 部). 会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 继续吗?",
+    "previewFirst": "先点「预览」, 看过结果才能执行 (执行过之后要重新预览)",
     "submitted": "已提交任务",
     "running": "进行中…",
     "last": "最近一次结果",
@@ -610,7 +611,8 @@
     "reason": "原因",
     "reasons": {
       "none": "r18dev 里没有",
-      "multiple": "对应多个牌子"
+      "multiple": "对应多个牌子",
+      "manual_conflict": "手动显示名与别的牌子冲突, 待人定"
     }
   },
   "tagTranslation": {

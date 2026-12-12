@@ -70,15 +70,51 @@ def test_manual_rule_on_the_display_name_skips_the_brand() -> None:
 
 
 def test_no_chains() -> None:
-    # 手动目标「X」恰好是另一个牌子的非显示名: 不写会形成多跳的规则.
-    manual = {"Max A": RuleEntry(FacetRuleAction.ALIAS, "X")}
-    rows = [R18Row(1, "マックスエー", "Max A"), R18Row(2, "X", "Other")]
-    _, targets = _targets(rows, manual=manual)
-    # X 是手动规则 Max A → X 的目标: X → Other 会成多跳, 丢掉; マックスエー → X 照写.
-    assert targets == {"マックスエー": "X"}
     # 来源是某条手动规则的目标: 不再往别处指.
     manual2 = {"foo": RuleEntry(FacetRuleAction.ALIAS, "マックスエー")}
     assert "マックスエー" not in _targets([R18Row(1, "マックスエー", "Max A")], manual=manual2)[1]
+
+
+def test_manual_display_that_belongs_to_another_brand_is_a_conflict() -> None:
+    # M4: 手动规则「Max A → X」, 而 X 是另一个牌子 (id 2) 的名字: 这个牌子不新写规则、不并入, 已有的自动规则行原样保留.
+    manual = {"Max A": RuleEntry(FacetRuleAction.ALIAS, "X")}
+    rows = [R18Row(1, "マックスエー", "Max A"), R18Row(2, "X", "Other")]
+    plan, targets = _targets(rows, manual=manual)
+    assert targets == {} and plan.preserve == {"マックスエー", "Max A"}
+    assert plan.skipped_brands == 1
+    assert [(b.display, b.conflict) for b in plan.manual_brands] == [("X", True)]
+    found = classify_library_names(plan, ["マックスエー", "X", "Other", "Max A"], manual)
+    assert found == {"マックスエー": UnmappedReason.MANUAL_CONFLICT}
+
+
+def test_manual_display_that_is_the_brands_own_name_is_not_a_conflict() -> None:
+    manual = {"マックスエー": RuleEntry(FacetRuleAction.ALIAS, "Max A")}
+    plan, targets = _targets([R18Row(1, "マックスエー", "Max A")], manual=manual)
+    assert targets == {} and not plan.preserve  # 名字已有手动规则: 不写
+    assert [b.conflict for b in plan.manual_brands] == [False]
+
+
+def test_same_key_variants_join_the_brand_when_the_key_is_unique() -> None:
+    # M2(b): 「エス・ワン」和「エスワン」同键且只属于一个牌子: 并入显示名.
+    rows = [R18Row(300, "エスワン", "S1 NO.1 STYLE"), R18Row(1, "A", "A-en"), R18Row(2, "A", "A-other")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, extra_names=["エス・ワン", "エスワン", "A", "無関係"])
+    assert {s: r.target for s, r in plan.rules.items()} == {"エスワン": "S1 NO.1 STYLE", "エス・ワン": "S1 NO.1 STYLE"}
+    # 争用键 (A 属于两个牌子) 的写法不并入; 认得 = 同键且唯一.
+    found = classify_library_names(plan, ["エス・ワン", "A", "無関係"], {})
+    assert found == {"A": UnmappedReason.MULTIPLE, "無関係": UnmappedReason.NONE}
+
+
+def test_excluded_names_get_no_rule() -> None:
+    rows = [R18Row(1, "マックスエー", "Max A")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, exclude=["マックスエー"])
+    assert plan.rules == {}
+
+
+def test_manual_targets_and_displays_are_recognised() -> None:
+    # S2: 手动加的显示名 (中文) 与没被跳过的牌子的显示名都算认得.
+    manual = {"Max A": RuleEntry(FacetRuleAction.ALIAS, "麦克斯A")}
+    plan, _ = _targets([R18Row(1, "マックスエー", "Max A")], manual=manual)
+    assert classify_library_names(plan, ["麦克斯A", "マックスエー"], manual) == {}
 
 
 def test_display_order_is_configurable() -> None:

@@ -882,7 +882,7 @@ class R18ImportResult(BaseModel):
 # --- FACET NAMES SYNC ---
 
 FACET_NAMES_SAMPLE_LIMIT = 50
-"""结果里列出的库内改名 / 合并条数上限 (每类), 全量见任务日志."""
+"""结果里列出的库内改名 / 合并 / 被拒绝 / 自检等条数上限 (每类); 全量见任务日志 (改名与合并逐条记 info)."""
 
 
 class FacetNamesSyncPayload(BaseModel):
@@ -901,6 +901,38 @@ class FacetNamesChange(BaseModel):
     films: int
     """用旧名的影片数."""
     action: Literal["rename", "merge"]
+
+
+class FacetNamesRejected(BaseModel):
+    """库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试."""
+
+    old: str
+    new: str
+    reason: str
+
+
+class FacetNamesMultiple(BaseModel):
+    """同步结束后自检: 同一个显示名在库里仍有多个名字."""
+
+    display: str
+    names: list[str]
+
+
+class FacetNamesRemovedTarget(BaseModel):
+    """被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来."""
+
+    source: str
+    target: str
+    films: int
+
+
+class FacetNamesManualBrand(BaseModel):
+    """显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对)."""
+
+    names: list[str]
+    display: str
+    conflict: bool = False
+    """显示名的比对键还属于别的牌子, 这个牌子不处理 (未映射原因 manual_conflict)."""
 
 
 class FacetNamesKindOutcome(BaseModel):
@@ -922,8 +954,21 @@ class FacetNamesKindOutcome(BaseModel):
     """库里在用、但 r18dev 里没有对应或对应不唯一的名字数 (清单见 ``GET /facets/{kind}/unmapped``)."""
     unmapped_multiple: int = 0
     """其中对应不唯一 (多个牌子) 的名字数."""
+    unmapped_manual_conflict: int = 0
+    """其中显示名来自手动规则、却属于别的牌子 (不新写规则、不并入, 交人定) 的名字数."""
     changes: list[FacetNamesChange] = Field(default_factory=list)
     truncated: bool = False
+    rejected: int = 0
+    """真跑时被拒绝的改名 / 并入数 (有拒绝时任务标为失败); 预演恒为 0."""
+    rejected_items: list[FacetNamesRejected] = Field(default_factory=list)
+    still_multiple: list[FacetNamesMultiple] = Field(default_factory=list)
+    """真跑结束后自检: 同一显示名在库里仍有多个名字的牌子 (只列前若干个)."""
+    still_multiple_total: int = 0
+    removed_targets_in_use: list[FacetNamesRemovedTarget] = Field(default_factory=list)
+    """要删 / 被删的自动规则里, 目标在库里仍有实体的 (只列前若干个)."""
+    manual_display: list[FacetNamesManualBrand] = Field(default_factory=list)
+    """显示名来自手动规则的牌子 (只列前若干个)."""
+    manual_display_total: int = 0
 
 
 class FacetNamesSyncResult(BaseModel):
@@ -931,6 +976,8 @@ class FacetNamesSyncResult(BaseModel):
     dry_run: bool = False
     skipped: Literal["disabled", "r18_unavailable"] | None = None
     """没做事的原因: 设置里关了 (``facet_names.enabled``) / r18dev 没配置或读不了."""
+    refused: list[str] = Field(default_factory=list)
+    """拒绝删除自动规则的原因 (r18dev 读到 0 行, 或要删的规则太多); 有值时一条规则也没动, 真跑任务失败."""
     studio: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
     publisher: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
 
