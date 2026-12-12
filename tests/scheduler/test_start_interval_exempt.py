@@ -276,7 +276,7 @@ async def test_facet_names_sync_runs_alone_and_excludes_facet_dedup(repo: Reposi
     await asyncio.sleep(0.3)  # 反向检查: 第二个同步、查重都不该被领
     assert (sync.now, dedup.now) == (1, 0)
     sync.release.set()
-    await _until(lambda: dedup.now == 1)  # 同步跑完, 查重才能领; 排在后面的第二个同步等查重结束
+    await _until(lambda: dedup.now == 1)  # 同步放开后第二个同步被领、立即结束 (它的闸门已开); 同步都不在跑时查重才能领
     assert sync.peak == 1
     dedup.release.set()
     await recv(worker, 3)

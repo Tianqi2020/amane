@@ -2045,7 +2045,7 @@
       },
       "exclude": {
         "label": "Names to keep as they are",
-        "description": "List the original spellings per kind (one per line): these get no automatic rule and are never renamed or merged. An existing automatic rule whose source name is listed here is removed at the next sync (names already changed in the library are not changed back). Use it to keep one name as it is",
+        "description": "List spellings per kind (one per line): a listed spelling, and any spelling that differs from it only in full/half-width or punctuation, is kept as it is: no automatic rule, never renamed or merged. Existing automatic rules for such spellings are removed at the next sync (names already changed in the library are not changed back). Use it to keep one name as it is",
         "studio": {
           "label": "Studios",
           "description": "Studio spellings to keep"
