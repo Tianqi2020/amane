@@ -197,7 +197,8 @@
     "demoted": "verdict.demoted",
     "released": "verdict.released",
     "stale": "verdict.stale",
-    "failed": "verdict.failed"
+    "failed": "verdict.failed",
+    "skipped": "verdict.skipped"
   },
   "origin": {
     "site": "origin.site",

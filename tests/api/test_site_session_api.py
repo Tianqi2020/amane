@@ -31,7 +31,7 @@ async def test_persist_writes_settings_and_stays_masked(client: HttpxClient, app
                 "site_config": {
                     "javdb": {
                         **runtime.config.hot.scraping.site_config["javdb"].model_dump(mode="json"),
-                        "cookie": {"_jdb_session": OLD},
+                        "cookie": {"remember_me_token": OLD},
                     }
                 }
             }
@@ -59,7 +59,7 @@ async def test_login_circuit_alert_and_retry(client: HttpxClient, app: FastAPI) 
                 "site_config": {
                     "javdb": {
                         **runtime.config.hot.scraping.site_config["javdb"].model_dump(mode="json"),
-                        "cookie": {"_jdb_session": OLD},
+                        "cookie": {"remember_me_token": OLD},
                     }
                 }
             }
@@ -86,14 +86,14 @@ async def test_importing_cookies_releases_circuit(client: HttpxClient, app: Fast
                 "site_config": {
                     "javdb": {
                         **runtime.config.hot.scraping.site_config["javdb"].model_dump(mode="json"),
-                        "cookie": {"_jdb_session": OLD},
+                        "cookie": {"remember_me_token": OLD},
                     }
                 }
             }
         },
     )
     runtime.sessions.trip_login("javdb")
-    text = '{"url":"https://javdb.com","cookies":[{"name":"_jdb_session","value":"IMPORTED-FAKE","domain":".javdb.com","path":"/"}]}'
+    text = '{"url":"https://javdb.com","cookies":[{"name":"remember_me_token","value":"IMPORTED-FAKE","domain":".javdb.com","path":"/"}]}'
     assert (await client.post("config/sites/javdb/cookies/import", json={"text": text})).status_code == 200
     assert runtime.sessions.get("javdb").circuit_open() is False
     assert await _login_alerts(client) == []
@@ -121,10 +121,10 @@ async def _set_cookie(client: HttpxClient, app: FastAPI, cookie: dict[str, str])
 async def test_importing_identical_cookie_value_still_releases_circuit(client: HttpxClient, app: FastAPI) -> None:
     """导入的值与原来完全相同: 配置没变化, 重建里的 sync 不会重置会话, 但导入本身就要解除熔断."""
     runtime = app.state.runtime
-    await _set_cookie(client, app, {"_jdb_session": "SAME-FAKE"})
+    await _set_cookie(client, app, {"remember_me_token": "SAME-FAKE"})
     runtime.sessions.trip_login("javdb")
     assert runtime.sessions.get("javdb").circuit_open() is True
-    text = '{"url":"https://javdb.com","cookies":[{"name":"_jdb_session","value":"SAME-FAKE","domain":".javdb.com","path":"/"}]}'
+    text = '{"url":"https://javdb.com","cookies":[{"name":"remember_me_token","value":"SAME-FAKE","domain":".javdb.com","path":"/"}]}'
     assert (await client.post("config/sites/javdb/cookies/import", json={"text": text})).status_code == 200
     assert runtime.sessions.get("javdb").circuit_open() is False
 
@@ -137,7 +137,7 @@ async def test_successful_login_test_releases_circuit(
     from amane.crawlers.login_probe import LoginCheck, LoginState
 
     runtime = app.state.runtime
-    await _set_cookie(client, app, {"_jdb_session": "S-FAKE"})
+    await _set_cookie(client, app, {"remember_me_token": "S-FAKE"})
     runtime.sessions.trip_login("javdb")
 
     async def fake_check(*_: object, **__: object) -> LoginCheck:
@@ -159,7 +159,7 @@ async def test_successful_login_test_releases_circuit(
 async def test_circuit_detail_is_a_fixed_category(client: HttpxClient, app: FastAPI) -> None:
     """来源 (含插件) 给的 detail 文本不原样返回: 只有固定类别."""
     runtime = app.state.runtime
-    await _set_cookie(client, app, {"_jdb_session": "S-FAKE"})
+    await _set_cookie(client, app, {"remember_me_token": "S-FAKE"})
     runtime.sessions.trip_login("javdb", "token=SECRET-FAKE-IN-DETAIL")
     shown = await client.get("config/sites/javdb/login-circuit")
     assert shown.json()["detail"] == "login_required"

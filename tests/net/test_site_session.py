@@ -302,7 +302,7 @@ async def test_crawler_skips_requests_when_circuit_open(monkeypatch: pytest.Monk
 
     login_wall = '<form class="auth-view"><input type="password"></form>'
     store, _, _ = _store()
-    cfg = SiteConfig(cookie={"_jdb_session": OLD}, base_url=HOST)
+    cfg = SiteConfig(cookie={"remember_me_token": OLD}, base_url=HOST)
     session = _Session()
 
     async def request(method: str, url: str, **kw: Any) -> Any:
@@ -324,7 +324,7 @@ async def test_crawler_skips_requests_when_circuit_open(monkeypatch: pytest.Monk
     assert len(session.sent) == sent_before  # 熔断后不再发请求
     # 更新 cookie 设置 (重新同步) 后解除
     store.sync(
-        {"jd": SiteConfig(cookie={"_jdb_session": "IMPORTED-FAKE"}, base_url=HOST)},
+        {"jd": SiteConfig(cookie={"remember_me_token": "IMPORTED-FAKE"}, base_url=HOST)},
         {"jd": frozenset({"jd.example.test"})},
     )
     with pytest.raises(SourceError) as again:

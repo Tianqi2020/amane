@@ -274,3 +274,10 @@ async def test_configured_cookie_never_leaves_site_domains_even_when_caller_pass
     await client.get_text("https://www.javlibrary.com/x", cookies=configured)  # 站内不受影响
 
     assert [c.cookies for c in web.calls] == [None, {"mine": "1", "same": "other"}, {"mine": "1"}, configured]
+
+
+def test_javdb_login_probe_declares_only_remember_me_token() -> None:
+    """只为过 over18 导入了 ``_jdb_session`` 的匿名用户不纳入熔断."""
+    from amane.crawlers.sites.javdb import JAVDB_LOGIN_PROBE
+
+    assert JAVDB_LOGIN_PROBE.login_cookie_names == ("remember_me_token",)

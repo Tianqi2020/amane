@@ -49,7 +49,8 @@
     "demoted": "Demoted",
     "released": "Released",
     "stale": "Stale",
-    "failed": "Fetch failed"
+    "failed": "Fetch failed",
+    "skipped": "Skipped (login circuit)"
   },
   "origin": {
     "site": "Site",

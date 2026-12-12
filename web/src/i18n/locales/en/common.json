@@ -208,7 +208,8 @@
     "demoted": "",
     "released": "",
     "stale": "",
-    "failed": ""
+    "failed": "",
+    "skipped": ""
   },
   "origin": {
     "site": "",
