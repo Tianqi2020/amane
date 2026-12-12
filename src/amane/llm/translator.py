@@ -18,6 +18,7 @@ from pydantic_ai.models import Model
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
 from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
+from .adjudicator import is_refusal
 from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
 from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
@@ -210,8 +211,8 @@ class LLMTranslator:
         # (强制重译), 但仍回写以刷新缓存.
         if self._cache is not None and use_cache:
             cached = await self._cache.get(text, target, field, system_prompt)
-            # 含替换字符的旧缓存是被截断的字节, 当作未命中重译.
-            if cached is not None and not is_garbled(cached):
+            # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作未命中重译.
+            if cached is not None and not is_garbled(cached) and not is_refusal(cached):
                 return cached
         result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         if not result:
@@ -219,6 +220,11 @@ class LLMTranslator:
         if is_garbled(result):
             # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
             logger.warning("translation contains replacement character, dropped", field=str(field))
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            return None
+        if is_refusal(result):
+            # 模型拒绝翻译 (内容审核): 拒答不是译文, 同样不写缓存, 调用方保留原文、下次刮削重试.
+            logger.warning("translation refused by model, dropped", field=str(field))
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
             return None
         record_success()
