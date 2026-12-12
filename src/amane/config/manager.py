@@ -749,10 +749,15 @@ class ScrapingConfig(SettingsModel):
     poster_ratio: float = Field(default=0.7, ge=0.3, le=1.0)
     """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报)."""
 
+    # (fork) 来源取舍的两个容差
     cover_ratio_tolerance: float = Field(default=0.03, ge=0.0, le=0.3)
-    """封面 / 海报的来源排在 DMM 前面时, 它的宽高比与 DMM 同种图宽高比允许的相对差 (``|a/b - 1|``), 超出就退回下一个来源.
-    DMM 没有同种图可比时与标准比例比 (封面按 ``media/cover_check.py`` 的夹页范围, 海报按 ``poster_ratio``), 海报同样用此容差.
-    读不到尺寸一律不采用. 判定与记录见 ``media/cover_ratio.py``; 只对 ``verify_cover`` 开着且允许裁切海报的类型生效."""
+    """封面的来源排在 DMM 前面时, 它的宽高比与 DMM 封面宽高比允许的相对差 (``|a/b - 1|``), 超出就退回下一个来源.
+    DMM 没有可比的封面时与夹页标准范围比 (``media/cover_check.py``). 读不出尺寸的图不采用. 判定与留痕见 ``media/cover_ratio.py``;
+    只对 ``verify_cover`` 开着且允许裁切海报的类型生效."""
+
+    poster_ratio_tolerance: float = Field(default=0.05, ge=0.0, le=0.3)
+    """来源海报 (不是裁切出来的) 的宽高比相对 DMM 海报的允许差, 用法同 ``cover_ratio_tolerance``; 比封面宽一点, 因为海报尺寸小、取整误差大.
+    DMM 的海报是小图 (高度低于 ``cover_ratio.MIN_REFERENCE_HEIGHT``) 时不作参照, 改与 ``poster_ratio`` 比."""
 
     poster_crop_skip_ratio: float = Field(default=0.9, ge=0.5, le=1.0)
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
