@@ -82,6 +82,42 @@ class TestMetadataBatchHttp:
         assert (await client.post("metadata/batch/scrape", json={"ids": []})).status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_scrape_passes_reimport(self, client: AsyncClient, repo: Repository, stop_worker: None):
+        bound = await repo.upsert_metadata(number="BR-001")
+        unbound = await repo.upsert_metadata(number="BR-002")
+        assert bound.id is not None and unbound.id is not None
+        await repo.create_media_file(library_id=1, path="/a/BR-001.mp4", metadata_id=bound.id)
+        with_duration = await repo.create_media_file(
+            library_id=1, path="/b/BR-001.mp4", metadata_id=bound.id, duration=3600.0
+        )
+        resp = await client.post(
+            "metadata/batch/scrape",
+            json={"ids": [bound.id, unbound.id], "reimport_reset": True, "reimport_fields": ["plot", "tags", "title"]},
+        )
+        assert resp.status_code == 202
+        payloads = {}
+        for task_id in resp.json()["task_ids"]:
+            task = await repo.get_task(task_id)
+            assert task is not None
+            payloads[task.payload["number"]] = task.payload
+        assert payloads["BR-001"]["reimport_reset"] is True
+        assert payloads["BR-001"]["reimport_fields"] == ["plot", "tags", "title"]
+        # 同按条目重刮的选法: 优先能读出时长的文件 (不是最小 id); 强制读旧 NFO, 不排整理
+        assert payloads["BR-001"]["media_file_id"] == with_duration.id
+        assert payloads["BR-001"]["legacy_nfo"] is True and payloads["BR-001"]["no_organize"] is True
+        assert payloads["BR-002"]["reimport_reset"] is True and payloads["BR-002"]["media_file_id"] is None
+        assert payloads["BR-002"]["no_organize"] is True and "legacy_nfo" not in payloads["BR-002"]
+
+        plain = await client.post("metadata/batch/scrape", json={"ids": [bound.id]})
+        task = await repo.get_task(plain.json()["task_ids"][0])
+        assert task is not None
+        assert not {"reimport_reset", "reimport_fields", "legacy_nfo", "no_organize"} & set(task.payload)
+        assert task.payload["media_file_id"] is None
+        # 只带范围、没开重导: 范围没有意义, 拒绝
+        bad = await client.post("metadata/batch/scrape", json={"ids": [bound.id], "reimport_fields": ["plot"]})
+        assert bad.status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_batch_user_tags(self, client: AsyncClient, repo: Repository):
         tags, _created = await repo.ensure_user_tags(["watched"])
         tag = tags[0]
