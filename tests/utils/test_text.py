@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from amane.utils.text import normalize_long_text, strip_promo_boilerplate
+from amane.config import DEFAULT_TITLE_NOISE_PATTERNS
+from amane.utils.text import (
+    normalize_long_text,
+    strip_number_prefix,
+    strip_promo_boilerplate,
+    strip_title_noise,
+)
 
 CASES: list[tuple[str | None, str | None]] = [
     (None, None),
@@ -252,3 +258,92 @@ def test_looks_repetitive() -> None:
     assert looks_repetitive("她走进了房间并坐了下来。" * 4)
     assert not looks_repetitive("她走进了房间。然后坐了下来。最后离开了。")
     assert not looks_repetitive(None) and not looks_repetitive("")
+
+
+TITLE_CASES: list[tuple[str | None, str, str | None]] = [
+    ("CJOD-149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("cjod-149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("CJOD149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("CJOD 149　美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("CJOD-0149 美人教師の誘惑", "CJOD-149", "美人教師の誘惑"),
+    ("SSIS-001 タイトル", "SSIS-001", "タイトル"),
+    ("SSIS-1 タイトル", "SSIS-001", "タイトル"),
+    ("RBD-582: 標題", "RBD-582", "標題"),
+    ("RBD-582 - 標題", "RBD-582", "標題"),
+    ("T28-595 びしょ濡れ", "T28-595", "びしょ濡れ"),
+    ("t28595 びしょ濡れ", "T28-595", "びしょ濡れ"),
+    # 不剥: 开头不是本片番号
+    ("美人教師の誘惑 CJOD-149", "CJOD-149", "美人教師の誘惑 CJOD-149"),
+    ("CJOD-1490 別の番号", "CJOD-149", "CJOD-1490 別の番号"),
+    ("CJOD-14 別の番号", "CJOD-149", "CJOD-14 別の番号"),
+    ("XCJOD-149 別の番号", "CJOD-149", "XCJOD-149 別の番号"),
+    ("MIDE-443 タイトル", "CJOD-149", "MIDE-443 タイトル"),
+    # 只剩番号时不清空
+    ("CJOD-149", "CJOD-149", "CJOD-149"),
+    ("CJOD-149 ", "CJOD-149", "CJOD-149 "),
+    # 空与取不出番号结构
+    (None, "CJOD-149", None),
+    ("", "CJOD-149", ""),
+    ("タイトル", "", "タイトル"),
+    ("12345 タイトル", "12345", "12345 タイトル"),
+]
+
+
+@pytest.mark.parametrize(("title", "number", "expected"), TITLE_CASES)
+def test_strip_number_prefix(title: str | None, number: str, expected: str | None) -> None:
+    assert strip_number_prefix(title, number) == expected
+    assert strip_number_prefix(expected, number) == expected  # 幂等
+
+
+NOISE_CASES: list[tuple[str | None, str | None]] = [
+    ("美人教師の誘惑【圧倒的4K映像でヌク！】", "美人教師の誘惑"),
+    ("美人教師の誘惑 【圧倒的4K映像でヌク!】", "美人教師の誘惑"),
+    ("美人教師の誘惑（BOD）", "美人教師の誘惑"),
+    ("美人教師の誘惑(BOD)", "美人教師の誘惑"),
+    ("美人教師の誘惑【MGSだけのおまけ映像付き+15分】", "美人教師の誘惑"),
+    ("【MGSだけのおまけ映像付き】美人教師の誘惑", "美人教師の誘惑"),
+    ("美人教師の誘惑【DMM独占配信】", "美人教師の誘惑"),
+    ("美人教師の誘惑【先行配信】【特典映像付き】", "美人教師の誘惑"),
+    ("美人教師の誘惑 [期間限定配信]", "美人教師の誘惑"),
+    ("【特典付き】美人教師（BOD）の誘惑", "美人教師の誘惑"),
+    # 不是促销标记的括号与正文原样保留
+    ("【前編】美人教師の誘惑", "【前編】美人教師の誘惑"),
+    ("美人教師の誘惑（仮）", "美人教師の誘惑（仮）"),
+    ("美人教師の誘惑 4K映像でヌク", "美人教師の誘惑 4K映像でヌク"),
+    ("BODYの誘惑", "BODYの誘惑"),
+    ("美人教師の誘惑 BOD", "美人教師の誘惑 BOD"),
+    ("配信限定の秘密【前後編】", "配信限定の秘密【前後編】"),
+    ("美人教師の誘惑【FANZA限定】", "美人教師の誘惑"),
+    ("美人教師の誘惑【激熱価格】【コスパ最强】", "美人教師の誘惑"),
+    ("美人教師の誘惑（bod）", "美人教師の誘惑"),
+    ("美人教師の誘惑【DMM独占配信】", "美人教師の誘惑"),
+    # 括号里夹着别的日文字: 是标题正文, 不清
+    ("前【期間限定の恋人】後", "前【期間限定の恋人】後"),
+    ("彼女は（独占配信者）", "彼女は（独占配信者）"),
+    ("【特典付きの夜】", "【特典付きの夜】"),
+    ("美人教師（ブルーレイディスク）", "美人教師（ブルーレイディスク）"),
+    # 清完为空时保持原样
+    ("【圧倒的4K映像でヌク！】", "【圧倒的4K映像でヌク！】"),
+    (None, None),
+    ("", ""),
+]
+
+
+@pytest.mark.parametrize(("title", "expected"), NOISE_CASES)
+def test_strip_title_noise_defaults(title: str | None, expected: str | None) -> None:
+    assert strip_title_noise(title, DEFAULT_TITLE_NOISE_PATTERNS) == expected
+    assert strip_title_noise(expected, DEFAULT_TITLE_NOISE_PATTERNS) == expected  # 幂等
+
+
+@pytest.mark.parametrize(
+    ("title", "patterns", "expected"),
+    [
+        ("題名【自分用】", [r"【自分用】"], "題名"),
+        ("題名【自分用】", [], "題名【自分用】"),
+        ("題名【自分用】", ["", "  "], "題名【自分用】"),
+        # 非法正则被忽略, 其余照常
+        ("題名【自分用】", ["(", r"【自分用】"], "題名"),
+    ],
+)
+def test_strip_title_noise_custom_patterns(title: str, patterns: list[str], expected: str) -> None:
+    assert strip_title_noise(title, patterns) == expected

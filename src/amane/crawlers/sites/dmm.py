@@ -35,6 +35,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
+from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -300,10 +301,10 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _exact_ids(number: str) -> frozenset[str]:
         """检索番号规范化后的 cid 两种形态 (五位零填充与去填充); 与 ``_search_urls`` 同一口径."""
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return frozenset()
-        prefix, digits = match.group(1), match.group(2)
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         return frozenset({f"{prefix}{digits:0>5}", f"{prefix}{digits}"})
@@ -314,10 +315,10 @@ class DmmCrawler(Crawler):
 
         与 ``_exact_ids`` 同一口径拆番号 (去掉 >=5 位数字的前导 ``00``); DMM 当前已不提供的旧页只能靠 cid 形态猜地址.
         """
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return []
-        prefix, digits = match.group(1), match.group(2)
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         # 补零写法 (SSIS-0834) 的真实 cid 是 ssis00834 / ssis834: 先去掉前导零再按各页的位数补.
@@ -413,6 +414,7 @@ class DmmCrawler(Crawler):
         if result is not None and query.file_duration is not None:
             # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
             primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
+        result = self._align_number(result, query.number)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -509,10 +511,10 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _physical_url(number: str) -> str | None:
         """番号 → 通販页 cid 推导 (``1`` + 小写前缀 + 至少 3 位数字, 如 MOON-003 → 1moon003); 番号拆不出前缀与数字时没有."""
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return None
-        prefix, digits = match.groups()
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         return _mono_url(f"1{prefix}{digits.zfill(3)}")
@@ -698,14 +700,11 @@ class DmmCrawler(Crawler):
     async def _search_urls(self, query: SearchQuery) -> list[str]:
         """按选择键从高到低排序的全部同号候选详情地址."""
         number = query.number
-        number_lower = number.lower()
-
-        # 拆出前缀与数字.
-        match = re.search(r"([a-z]+)-?(\d+)", number_lower)
-        if not match:
+        # 拆出前缀与数字 (前缀自带的数字算前缀).
+        parts = split_cid_number(number)
+        if parts is None:
             return []
-        prefix = match.group(1)
-        digits = match.group(2)
+        prefix, digits = parts
 
         # 数字 >=5 位且以 00 开头时去掉前导 00 (DMM cid 填充).
         if len(digits) >= 5 and digits.startswith("00"):
@@ -1269,6 +1268,22 @@ class DmmCrawler(Crawler):
         return cleaned if cleaned[:1].isalpha() else cid
 
     @staticmethod
+    def _align_number(result: MediaMetadata | None, number: str) -> MediaMetadata | None:
+        """通販 cid 推不出前缀里的数字 (``t2800595`` 无从知道是 T28-595); 候选页已按检索番号的 cid 形态筛过, 拼起来的 cid 与检索番号一致而前缀拆法不同时
+        直接用检索时的番号."""
+        if result is None:
+            return None
+        asked, got = split_cid_number(number), split_cid_number(result.number)
+        if asked is None or got is None:
+            return result
+        # 只有页面番号拼起来是 检索前缀 + 数字 (t28 + 005 与 t + 28005), 且编号相等, 才是同一部片被拆错了前缀; 不去前导零, 别的差异原样保留.
+        joined = got[0] + got[1]
+        rest = joined[len(asked[0]) :]
+        if got[0] == asked[0] or not joined.startswith(asked[0]) or not rest.isdigit() or int(rest) != int(asked[1]):
+            return result
+        return result.model_copy(update={"number": f"{asked[0].upper()}-{asked[1]}"})
+
+    @staticmethod
     def _cid_to_number(cid: str, *, retail: bool) -> str:
         """cid → 番号; 无法判定时返回 cid 大写.
 
@@ -1281,11 +1296,18 @@ class DmmCrawler(Crawler):
         cleaned = re.sub(r"^[a-z]_\d+", "", cleaned)
         cleaned = re.sub(r"(so|sp|tk|hd|hhb|hib)$", "", cleaned)
 
+        if not retail:
+            # 配信: 数字段超过 5 位时前面的数字并进前缀 (t2800595 → T28-595), 编号去补零.
+            parts = split_digital_cid(cleaned)
+            if parts is None:
+                return cid.upper()
+            prefix, digits = parts
+            return f"{prefix.upper()}-{digits.lstrip('0') or '0'}"
         match = re.match(r"(\d*[a-z]+)(0*)(\d+)", cleaned)
         if not match:
             return cid.upper()
         prefix, zeros, digits = match.groups()
-        return f"{prefix.upper()}-{zeros + digits if retail else digits}"
+        return f"{prefix.upper()}-{zeros + digits}"
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:
