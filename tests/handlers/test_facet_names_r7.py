@@ -1,5 +1,6 @@
 """第 7 轮 (第 3 轮审核后的修补): 守卫挡下的名字不写指向别家的名字级规则 (R1)、``raw_kept`` 只在原始快照是唯一拦截原因时记 (R2)、
-手动写入删逐片结论记第二层 (S1)、别家牌子没有显示名的片改回原写法 (S2)、防翻转第 2 种情形 (S3). r18dev 一律假数据."""
+手动写入删逐片结论记第二层 (S1)、别家牌子没有显示名的片改回原写法 (S2)、防翻转第 2 种情形 (S3);
+第 4 轮审核后: r18dev 里没有的名字, 已有按片规则不被别家的片改指 (R3). r18dev 一律假数据."""
 
 from __future__ import annotations
 
@@ -116,6 +117,118 @@ async def test_r2_by_film_rule_whose_source_name_went_to_another_brand_is_remove
     again = await _run(handler)  # 再跑零变化
     assert again.studio.rules_added == again.studio.rules_removed == again.studio.rules_changed == 0
     assert await _rules(repo, FacetKind.STUDIO) == rules
+
+
+@pytest.mark.parametrize("why", ["shared", "unusable"])
+async def test_r2_by_film_rule_blocked_for_another_reason_is_removed_even_with_a_foreign_witness(
+    repo: Repository, tmp_path: Path, why: str
+) -> None:
+    """别的拦截原因 (来源名在新数据包里成了两家共用 / 规则的牌子没有可用的显示名), 库里又有别家的片作证: 规则照样删掉, 不经 raw_kept 留下."""
+    for n in ("WANZ-001", "WANZ-002", "WANZ-003"):
+        await repo.upsert_metadata(n, studio="WANZ", release="2020-06-01")
+    r18 = FakeR18(BF_MAKERS, [], [video(f"WANZ-00{i}", maker=1) for i in range(1, 4)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO))["WANZ"][0] == "WANZ FACTORY"
+    if why == "shared":  # WANZ 的比对键属于 9 与 10 两个牌子
+        r18.tables["derived_maker"] = [*BF_MAKERS, (9, "ワンズ", "WANZ"), (10, "WANZ", "Wanz Two")]
+        foreign = 9
+    else:  # 11 号与 1 号的日文名、英文名交叉争用, 11 号又有片在库里: 1 号没有可用的显示名
+        r18.tables["derived_maker"] = [*BF_MAKERS, (11, "WANZ FACTORY", "ワンズファクトリー")]
+        foreign = 11
+    await repo.upsert_metadata(
+        "WZX-001",
+        studio="WANZ",
+        raw={"javlibrary": {"studio": "WANZ"}},
+        field_sources={"studio": "javlibrary"},
+        release="2020-06-01",
+    )
+    r18.videos.append(video("WZX-001", maker=foreign))
+
+    result = await _run(handler)
+
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert "WANZ" not in rules
+    assert any(c.name == "WANZ" and c.rule_removed for c in result.studio.by_film_conflicts)
+    assert not [s for s, (t, _e) in rules.items() if t in rules and t != s]  # 没有两跳
+    again = await _run(handler)
+    assert again.studio.rules_added == again.studio.rules_removed == again.studio.rules_changed == 0
+    assert again.studio.film_changes == 0
+
+
+# --- R3: r18dev 里没有的名字, 已有按片规则的牌子就是拥有者 ---
+
+UNKNOWN = "シゲキ旧"  # r18dev 里没有这个名字 (拥有者为空): 按片规则的主要对象
+UNKNOWN_FOREIGN_RAW: dict[str, dict[str, object]] = {
+    "javlibrary": {"publisher": UNKNOWN},
+    "r18dev:jp": {"publisher": "職業女子", "label_id": 21},
+}
+
+
+def _own_raw(*, with_id: bool) -> dict[str, dict[str, object]]:
+    raw: dict[str, dict[str, object]] = {"javlibrary": {"publisher": UNKNOWN}}
+    if with_id:
+        raw["r18dev:jp"] = {"publisher": "縛激", "label_id": 20}
+    return raw
+
+
+@pytest.mark.parametrize("own_snapshot", [True, False])
+async def test_r3_by_film_rule_of_a_name_unknown_to_r18dev_is_not_retargeted_by_the_other_brands_films(
+    repo: Repository, tmp_path: Path, own_snapshot: bool
+) -> None:
+    """已有按片规則 シゲキ旧→縛激 (自家的片已整体改名, 库里这个名字下不剩自家的片); 别家 (職業女子) 刮进 2 部写着 シゲキ旧 的片 (快照带编号,
+    刮削核对保留原名): 规则仍指向縛激, 别家的片逐片改; 自家新片刮进来落在縛激. 自家的片有没有快照都一样."""
+    for i in range(1, 4):
+        if own_snapshot:
+            await _pub(repo, f"SGKI-00{i}", UNKNOWN, _own_raw(with_id=False), "javlibrary")
+        else:
+            await repo.upsert_metadata(f"SGKI-00{i}", publisher=UNKNOWN, release="2020-06-01")
+    videos = [video(f"SGKI-00{i}", label=20) for i in range(1, 9)] + [
+        video(f"PRED-00{i}", label=21) for i in range(1, 5)
+    ]
+    handler = _handler(repo, FakeR18([], LABELS, videos), tmp_path)
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.PUBLISHER))[UNKNOWN][0] == "縛激"
+
+    assert await _pub(repo, "PRED-001", UNKNOWN, UNKNOWN_FOREIGN_RAW, "javlibrary") == UNKNOWN  # 刮削核对保留原名
+    assert await _pub(repo, "PRED-002", UNKNOWN, UNKNOWN_FOREIGN_RAW, "javlibrary") == UNKNOWN
+    second = await _run(handler)
+    assert (await _rules(repo, FacetKind.PUBLISHER))[UNKNOWN][0] == "縛激"  # 不改指别家
+    assert second.publisher.rules_changed == 0
+    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 3, "職業女子": 2}
+
+    created = await _pub(repo, "SGKI-007", UNKNOWN, _own_raw(with_id=False), "javlibrary")
+    assert created == "縛激"  # 自家新片落在縛激
+    for _ in range(2):
+        again = await _run(handler)
+        assert (await _rules(repo, FacetKind.PUBLISHER))[UNKNOWN][0] == "縛激"
+        assert again.publisher.rules_changed == 0 and again.publisher.film_changes == 0
+    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 4, "職業女子": 2}
+
+
+async def test_r3_rule_does_not_flip_when_batches_of_both_brands_arrive_with_brand_ids_in_their_snapshots(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """快照都带 r18dev 编号 (重刮以后的常态), 两家轮流各刮进 2 部写着 シゲキ旧 的片, 每批之后同步一次: 规则一直是 シゲキ旧→縛激, 不随批次来回翻;
+    自家的片刮进来就落在縛激, 别家的片逐片改成職業女子."""
+    for i in range(1, 4):
+        await _pub(repo, f"SGKI-00{i}", UNKNOWN, _own_raw(with_id=True), "javlibrary")
+    videos = [video(f"SGKI-00{i}", label=20) for i in range(1, 9)] + [
+        video(f"PRED-00{i}", label=21) for i in range(1, 9)
+    ]
+    handler = _handler(repo, FakeR18([], LABELS, videos), tmp_path)
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.PUBLISHER))[UNKNOWN][0] == "縛激"
+
+    for prefix, start in (("PRED", 1), ("SGKI", 4), ("PRED", 3), ("SGKI", 6)):
+        own = prefix == "SGKI"
+        raw = _own_raw(with_id=True) if own else UNKNOWN_FOREIGN_RAW
+        landed = [await _pub(repo, f"{prefix}-00{i}", UNKNOWN, raw, "javlibrary") for i in (start, start + 1)]
+        assert landed == (["縛激", "縛激"] if own else [UNKNOWN, UNKNOWN])
+        result = await _run(handler)
+        assert (await _rules(repo, FacetKind.PUBLISHER))[UNKNOWN][0] == "縛激", f"{prefix}-{start}"
+        assert result.publisher.rules_changed == 0
+    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 7, "職業女子": 4}
 
 
 # --- S2 ---
