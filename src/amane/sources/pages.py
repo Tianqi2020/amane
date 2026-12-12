@@ -113,7 +113,9 @@ class RawPageStore:
         """一批原文一个事务存完 (压缩放线程池); 返回各自的 sha256, 已有同哈希的不重复存."""
         if not items:
             return []
-        packed = await asyncio.to_thread(lambda: [(sha256_hex(body), zstd.compress(body), len(body)) for body, _ in items])
+        packed = await asyncio.to_thread(
+            lambda: [(sha256_hex(body), zstd.compress(body), len(body)) for body, _ in items]
+        )
         conn = await self._ensure()
         stamp = datetime.now(UTC).isoformat(timespec="seconds")
         async with self._lock:

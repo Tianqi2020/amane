@@ -520,9 +520,7 @@ class SourcesStore:
             logger.error("sources resource fetch queue drain failed", pending=len(self._pending), exc_info=True)
         finally:
             if self._dropped:
-                logger.error(
-                    "sources resource fetch queue overflowed: records dropped", dropped=self._dropped
-                )
+                logger.error("sources resource fetch queue overflowed: records dropped", dropped=self._dropped)
                 self._dropped = 0
 
     async def flush(self) -> None:
@@ -545,7 +543,9 @@ class SourcesStore:
             stored = iter(await self._pages.put_many([(p.body, p.content_type) for p in usable]))
             shas = [next(stored) if (not p.truncated and p.body) else None for p in pages]
             return shas, list(shas)
-        hashes = await asyncio.to_thread(lambda: [None if p.truncated or not p.body else sha256_hex(p.body) for p in pages])
+        hashes = await asyncio.to_thread(
+            lambda: [None if p.truncated or not p.body else sha256_hex(p.body) for p in pages]
+        )
         return hashes, [None] * len(pages)
 
     async def record_observations(
@@ -560,6 +560,7 @@ class SourcesStore:
         task_id: int | None = None,
         source: str = "scrape",
         decided_by: str = "system",
+        note: str | None = None,
     ) -> dict[str, str]:
         """一个对象 (一部片 / 一位演员) 的全部观测, 一个事务写完. 返回 ``{site_key: payload_sha256}`` (只含有快照的站).
 
@@ -581,6 +582,7 @@ class SourcesStore:
                 task_id=task_id,
                 source=source,
                 decided_by=decided_by,
+                note=note,
             )
         except DatabaseUnavailable:
             return {}
@@ -606,6 +608,7 @@ class SourcesStore:
         task_id: int | None,
         source: str,
         decided_by: str,
+        note: str | None = None,
     ) -> dict[str, str]:
         usable: list[SiteObservation] = []
         empties: list[SiteObservation] = []
@@ -640,6 +643,7 @@ class SourcesStore:
                     },
                     source=source,
                     decided_by=decided_by,
+                    note=note,
                     commit=False,
                 )
 
@@ -675,6 +679,7 @@ class SourcesStore:
                 },
                 source=source,
                 decided_by=decided_by,
+                note=note,
                 commit=False,
             )
             await write_pages(pages, shas, attempt_id=attempt_id)
@@ -686,7 +691,9 @@ class SourcesStore:
             page_shas: dict[int, list[str | None]] = {}
             stored_shas: dict[int, list[str | None]] = {}
             for o in (*usable, *empties):
-                page_shas[id(o)], stored_shas[id(o)] = await self._store_pages(o.pages, keep_body=id(o) not in unchanged)
+                page_shas[id(o)], stored_shas[id(o)] = await self._store_pages(
+                    o.pages, keep_body=id(o) not in unchanged
+                )
             attempt_shas = {id(a): (await self._store_pages(a.pages))[0] for a in attempts}
             try:
                 for obs, (sha, blob) in zip(usable, encoded, strict=True):
@@ -708,6 +715,7 @@ class SourcesStore:
                             },
                             source=source,
                             decided_by=decided_by,
+                            note=note,
                             commit=False,
                         )
                         await write_pages(obs.pages, shas, snapshot_id=int(current[0]["id"]), seen_id=seen_id)
@@ -730,6 +738,7 @@ class SourcesStore:
                             key=key,
                             source=source,
                             decided_by=decided_by,
+                            note=note,
                             commit=False,
                         )
                         await write_pages(obs.pages, shas, snapshot_id=snapshot_id)

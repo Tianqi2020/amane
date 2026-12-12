@@ -21,7 +21,7 @@ from parsel import Selector
 from ...enums import SiteName
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
-from ..http import capture_detail
+from ..http import capture_detail, discard_captured
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import NAGAE_PREFIXES
 from ..parsing import extract_all_texts, extract_text, prefix_digits
@@ -84,17 +84,16 @@ class NagaeCrawler(Crawler):
             return None
         search = Selector(text=await self.client.get_html(f"{self.base_url}/?s={quote(number)}"))
         for url, poster in self._candidates(search, wanted)[:_MAX_CANDIDATES]:
-            result = self._parse(await self.client.get_html(url), url, poster=poster, wanted=wanted)
+            # 只截详情页那一次请求 (检索页 ``/?s=`` 不存); 品番对不上被否决的候选页不算这部片的原文
+            with capture_detail() as capture:
+                text = await self.client.get_html(url)
+            result = self._parse(text, url, poster=poster, wanted=wanted)
             if result is not None:
                 return result
+            discard_captured(capture.pages)
         return None
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
-        with capture_detail():
-            return await self._fetch_detail(query, options)
-
-    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         t0 = time.monotonic()
         result = await self._find(query)
         if result is None:

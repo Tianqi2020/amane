@@ -27,7 +27,6 @@ from ..aggregate.stale import (
     stale_sites,
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
-from ..crawlers.http import CapturedPage, capture_detail, collect_details
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
     actor_to_aggregated,
@@ -334,13 +333,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         store = sources_runtime.get_store()
         if store is None or not (observations or attempts):
             return
+        # 对象键用 actor_id (字符串): 改名、合并后取代链不断; 取不到 actor_id 才退回展示名, 并在 note 里写明
+        subject_key, note = (
+            (str(actor.id), None) if actor.id is not None else (actor.name, "无 actor_id, 对象键退回展示名")
+        )
         await store.record_observations(
             subject_kind="actor",
-            subject_key=actor.name,
+            subject_key=subject_key,
             observations=observations,
             attempts=attempts,
             actor_id=actor.id,
             task_id=get_task_id(),
+            note=note,
         )
 
     async def _resolve_identity(
@@ -484,7 +488,7 @@ async def _fetch_site(
     先重新请求一次, 请求不到才退回用它 (记入 ``stale_fallback``, 不算缓存命中, 库里保留旧快照并更新标记).
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
-    演员爬虫没有「搜索 / 详情」两段, 这一站的整个请求过程 (含查找名的各次尝试) 都当详情阶段截页面.
+    **只记快照与尝试, 不存原文页** (D1 = a 只存影片详情页): 演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 所以不截页面.
     """
     rec = current()
     snapshot = raw_cache.get(site)
@@ -514,7 +518,6 @@ async def _fetch_site(
         rec.record_site_outcome(site=site, outcome=SiteOutcomeKind.FAILED, reason=FailureReason.CRAWLER_UNAVAILABLE)
         return _fall_back() or (None, False)
 
-    captured: list[CapturedPage] = []
     started_at = time.monotonic()
     attempted: list[bool] = []
 
@@ -527,7 +530,7 @@ async def _fetch_site(
                     outcome=outcome,
                     fetched_at=datetime.now(UTC),
                     reason=reason,
-                    pages=list(captured),
+                    pages=[],
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
                 )
@@ -553,12 +556,7 @@ async def _fetch_site(
                 continue
             tried.add(key)
             try:
-                with collect_details() as collector:
-                    try:
-                        with capture_detail():
-                            meta = await crawler.fetch(name)
-                    finally:
-                        captured.extend(collector.pages)
+                meta = await crawler.fetch(name)
             except SourceError as exc:
                 if exc.reason not in _LOOKUP_MISS_REASONS:
                     raise
@@ -585,9 +583,9 @@ async def _fetch_site(
             SiteObservation(
                 key=str(site),
                 payload=fetched.model_dump(exclude_none=False),
-                detail_url=fetched.source_url or (captured[-1].final_url or captured[-1].url if captured else None),
+                detail_url=fetched.source_url,
                 fetched_at=datetime.now(UTC),
-                pages=list(captured),
+                pages=[],
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )

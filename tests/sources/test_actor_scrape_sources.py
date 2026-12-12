@@ -108,7 +108,7 @@ async def test_actor_scrape_writes_snapshots_pages_and_attempts(
     (snap,) = await ao.history_rows(conn, "snapshots")
     assert (snap["subject_kind"], snap["subject_key"], snap["actor_id"], snap["site_key"]) == (
         "actor",
-        "Alice",
+        str(actor_id),  # 对象键是 actor_id, 不是展示名: 改名 / 合并后取代链不断
         actor_id,
         "minnano",
     )
@@ -126,9 +126,10 @@ async def test_actor_scrape_writes_snapshots_pages_and_attempts(
         "actor",
         "gfriends",
         "miss",
-        404,
+        None,  # 没有截页面, 也就没有页面上的状态码
     )
-    assert len(await ao.history_rows(conn, "page_fetches")) == 2 and snap["page_shas"]
+    # D1 = a: 演员刮削只记快照与尝试, 不存原文页 (演员爬虫分不出哪一次是详情页)
+    assert await ao.history_rows(conn, "page_fetches") == [] and not snap["page_shas"]
 
     # 内容没变: 只写 seen
     assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
@@ -256,3 +257,36 @@ async def test_actor_source_url_is_normalized_like_movies(
     handler2 = ActorScrapeHandler(repo, crawlers2, AsyncMock(), hot, web_client=None)
     assert (await handler2.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
     assert len(await ao.history_rows(conn, "snapshots")) == 1 and len(await ao.history_rows(conn, "snapshot_seen")) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_snapshot_chain_survives_a_rename(repo: Repository, hot: HotSettings, sources: SourcesStore) -> None:
+    """建议 4: 对象键是 actor_id, 演员改名后新旧快照仍在同一条取代链上."""
+    actor_id = await _actor(repo, "Before")
+    meta = ActorMetadata(name="Before", birthday="2000-01-01", source_url="https://minnano.test/x")
+    handler = ActorScrapeHandler(
+        repo,
+        _crawlers(minnano=_PageActorCrawler("minnano", meta), gfriends=_PageActorCrawler("gfriends", None)),
+        AsyncMock(),
+        hot,
+        web_client=None,
+    )
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.name = "After"
+    await repo.save_actor(actor)
+    changed = ActorMetadata(name="After", birthday="2001-02-03", source_url="https://minnano.test/x")
+    handler = ActorScrapeHandler(
+        repo,
+        _crawlers(minnano=_PageActorCrawler("minnano", changed), gfriends=_PageActorCrawler("gfriends", None)),
+        AsyncMock(),
+        hot,
+        web_client=None,
+    )
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    rows = await ao.history_rows(conn, "snapshots")
+    assert len(rows) == 2 and {r["subject_key"] for r in rows} == {str(actor_id)}
+    old, new = sorted(rows, key=lambda r: r["id"])
+    assert old["superseded_by"] == new["id"] and new["superseded_by"] is None

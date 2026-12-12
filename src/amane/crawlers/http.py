@@ -139,6 +139,14 @@ def capture_detail() -> Generator[PageCapture]:
             parent.pages.extend(capture.pages)
 
 
+def discard_captured(pages: Iterable[CapturedPage]) -> None:
+    """把这些页面从外层收集器里撤掉: 详情阶段内试探过、最后被否决的页面 (比如同一站里品番对不上的候选页) 不算这部片的原文."""
+    outer = _capture_ctx.get()
+    if outer is not None:
+        gone = {id(page) for page in pages}
+        outer.pages[:] = [page for page in outer.pages if id(page) not in gone]
+
+
 @contextmanager
 def collect_details() -> Generator[PageCapture]:
     """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面."""
