@@ -15724,6 +15724,11 @@ export const OrganizeResultSchema = {
             type: 'integer',
             title: 'Legacy Cleanup Problems',
             default: 0
+        },
+        cancelled_after_finish: {
+            type: 'boolean',
+            title: 'Cancelled After Finish',
+            default: false
         }
     },
     type: 'object',
