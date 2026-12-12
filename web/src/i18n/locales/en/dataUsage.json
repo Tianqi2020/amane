@@ -193,7 +193,7 @@
       "scope_all_unconfirmed": "The scope \"including current snapshots\" has not been confirmed by the user yet, so nothing can be removed now (set it back to the default in Settings).",
       "other": "Cleanup is not possible right now."
     },
-    "counts": "{{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} detail-page originals",
+    "counts": "{{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} detail-page originals, {{resourceFetches}} download records",
     "freeSize": "About {{size}} will be freed",
     "keptInUse": "Kept because the second layer still references them: {{rows}} snapshots ({{hashes}} distinct contents)",
     "nothing": "Nothing to clean up",
@@ -222,7 +222,7 @@
     "restoredAt": "restored {{time}}",
     "restore": "Restore",
     "restoredTitle": "Restored",
-    "restored": "Put back {{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} originals",
+    "restored": "Put back {{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} originals, {{resourceFetches}} download records",
     "restoredSkipped": "{{value}} items were skipped because their ids are already taken: {{detail}}",
     "restoredSuperseded": "{{value}} snapshots already had a current snapshot for the same key and were restored as superseded older versions",
     "orphanPages": "{{value}} of the originals are not referenced by any record (leftovers) and are packed along",

@@ -109,18 +109,24 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
     return value ? new Date(value).toLocaleString(i18n.language) : "-";
   }
 
-  function counts(entry: Pick<PurgeReport, "snapshots" | "seen" | "page_fetches" | "pages">) {
+  function counts(
+    entry: Pick<PurgeReport, "snapshots" | "seen" | "page_fetches" | "pages" | "resource_fetches">,
+  ) {
     return t("sourcesPurge.counts", {
       snapshots: entry.snapshots,
       seen: entry.seen,
       pageFetches: entry.page_fetches,
       pages: entry.pages,
+      resourceFetches: entry.resource_fetches,
     });
   }
 
   const busy = purgeMutation.isPending || restoreMutation.isPending;
   const canPurge =
-    preview != null && preview.blocked == null && (preview.snapshots ?? 0) > 0 && !busy;
+    preview != null &&
+    preview.blocked == null &&
+    ((preview.snapshots ?? 0) > 0 || (preview.resource_fetches ?? 0) > 0) &&
+    !busy;
 
   function packageRow(entry: PurgePackage) {
     const status = entry.status;
@@ -236,7 +242,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 })}
               </List.Item>
             </List>
-            {preview.snapshots === 0 ? (
+            {preview.snapshots === 0 && preview.resource_fetches === 0 ? (
               <Text size="sm" c="dimmed">
                 {t("sourcesPurge.nothing")}
               </Text>
@@ -258,6 +264,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                       cutoff: preview.cutoff,
                       scope: preview.scope,
                       snapshots: preview.snapshots,
+                      resource_fetches: preview.resource_fetches,
                     },
                   })
                 }
@@ -295,6 +302,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 seen: restored.seen,
                 pageFetches: restored.page_fetches,
                 pages: restored.pages,
+                resourceFetches: restored.resource_fetches,
               })}
             </Text>
             {(restored.superseded_on_restore?.length ?? 0) > 0 ? (
