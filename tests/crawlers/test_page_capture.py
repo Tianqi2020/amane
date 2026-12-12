@@ -203,3 +203,35 @@ def test_every_film_crawler_overriding_fetch_captures_detail() -> None:
             missing.append(site)
     assert checked > 0
     assert not missing, f"重写 fetch 却没调用 capture_detail: {missing}"
+
+
+def _always_render_client(pages: dict[str, str]) -> HttpClient:
+    browser = MagicMock()
+    browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
+    browser.has_usable_backend = MagicMock(return_value=True)
+    browser.get_page = AsyncMock(side_effect=lambda url, **_kw: (pages[url], None))
+    web = _web(_Resp(b""))
+    web.acquire = AsyncMock()  # type: ignore[method-assign]
+    return HttpClient(web=web, browser=browser, browser_mode=BrowserMode.ALWAYS)
+
+
+@pytest.mark.asyncio
+async def test_m1_always_render_two_step_crawler_captures_detail_page_only() -> None:
+    """M1: BrowserMode.ALWAYS 时搜索页也走渲染; 罩着整个 fetch 的 ``collect_details()`` 不能把搜索页收进来."""
+    client = _always_render_client(
+        {"https://example.com/search": "<html>SEARCH</html>", "https://example.com/detail": "<html>DETAIL</html>"}
+    )
+    with collect_details() as capture:
+        result = await _TwoStep(client).fetch(SearchQuery("X-1"))
+    assert result is not None
+    assert [(p.url, p.body, p.rendered) for p in capture.pages] == [
+        ("https://example.com/detail", b"<html>DETAIL</html>", True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_m1_render_outside_detail_stage_records_nothing() -> None:
+    client = _always_render_client({"https://example.com/s": "<html>S</html>"})
+    with collect_details() as capture:
+        await client.get_html("https://example.com/s")
+    assert capture.pages == []

@@ -35,7 +35,7 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
-from ..net.recording import bind_page_sink, reset_page_sink
+from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
 from .login_probe import LoginProbe, LoginState, detect_login_state
 
 if TYPE_CHECKING:
@@ -150,14 +150,21 @@ def collect_details() -> Generator[PageCapture]:
         _capture_ctx.reset(token)
 
 
+def _detail_sink() -> PageCapture | None:
+    """当前详情阶段的截取器: 只认 ``capture_detail()`` 绑定的 page sink. ``collect_details()`` 的外层收集器也在 ``_capture_ctx`` 里,
+    但它罩着整个 ``crawler.fetch`` (含搜索阶段), 不能拿来记页面 (否则浏览器渲染的搜索页会被截进来)."""
+    sink = get_page_sink()
+    return sink if isinstance(sink, PageCapture) else None
+
+
 def _captured_count() -> int:
-    capture = _capture_ctx.get()
+    capture = _detail_sink()
     return len(capture.pages) if capture is not None else 0
 
 
 def _drop_captured_since(mark: int) -> None:
     """丢掉 ``mark`` 之后记下的页面 (被判为拦截页、随后改走浏览器或报错的那份)."""
-    capture = _capture_ctx.get()
+    capture = _detail_sink()
     if capture is not None:
         del capture.pages[mark:]
 
@@ -547,7 +554,7 @@ class HttpClient:
         reason = classify_block(html)
         if reason is not None:
             raise SourceError(reason, detail=url)
-        capture = _capture_ctx.get()
+        capture = _detail_sink()
         if capture is not None:
             capture(
                 method="GET",
