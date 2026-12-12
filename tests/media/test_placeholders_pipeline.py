@@ -328,3 +328,28 @@ async def test_default_policy_real_sizes_tiny_cover_and_poster_on_dmm_rejected(
     assert await resource_store.get_by_url(E2E_COVER) is None
     assert await resource_store.get_by_url(E2E_POSTER) is None
     assert set(resource_store.ledger.snapshot()["suspects"]) == {E2E_COVER, E2E_POSTER}
+
+
+@pytest.mark.asyncio
+async def test_demoted_fallback_poster_judged_by_size_on_dmm(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """降级站海报 (main 合入的新入口) 同样带判据: DMM 上 2 KB 的海报不采用、进待审清单."""
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.thumb, DownloadableResource.poster], crop_poster=False
+        )
+    )
+    client = _BytesClient({E2E_COVER: _sized((800, 538), 150_000), E2E_POSTER: _sized((300, 420), 2_000)})
+    out = await materialize_images(
+        [],
+        [E2E_COVER],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        fallback_poster_urls=[E2E_POSTER],
+    )
+    assert await resource_store.get_by_url(E2E_POSTER) is None
+    assert E2E_POSTER in resource_store.ledger.snapshot()["suspects"]
+    assert out.poster_urls == [E2E_POSTER]  # 没采用时原样给地址, 与其它没物化成的路径一致

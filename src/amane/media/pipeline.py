@@ -349,7 +349,9 @@ async def materialize_images(
             result_poster_urls = _winner_first(poster_urls, poster_winner)
         if not result_poster_urls and fallback_poster_urls:
             fallback = list(fallback_poster_urls)
-            fallback_winner, _ = await _acquire_first(fallback, store, client)
+            fallback_winner, _ = await _acquire_first(
+                fallback, store, client, recheck_hours=recheck, kind="poster", size_policy=policy
+            )
             result_poster_urls = _winner_first(fallback, fallback_winner)
     elif not result_poster_urls and fallback_poster_urls:
         result_poster_urls = list(fallback_poster_urls)  # 没开海报下载: 不下载, 原样给地址 (与没物化成的路径一致)
