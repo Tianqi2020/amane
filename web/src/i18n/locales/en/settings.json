@@ -23,6 +23,7 @@
     "test_mode": "Test mode",
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
+    "facet_names": "Studio / label names",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
@@ -36,7 +37,8 @@
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
-    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on"
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -1265,6 +1267,7 @@
           "discard_movie_nfo": "Backfill movie.nfo",
           "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1297,6 +1300,7 @@
             "discard_movie_nfo": "Backfill movie.nfo",
             "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
+            "facet_names_sync": "Sync studio / label names",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -1333,6 +1337,7 @@
           "discard_movie_nfo": "Backfill movie.nfo",
           "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1367,6 +1372,7 @@
           "discard_movie_nfo": "Backfill movie.nfo",
           "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1399,6 +1405,7 @@
             "discard_movie_nfo": "Backfill movie.nfo",
             "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
+            "facet_names_sync": "Sync studio / label names",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -2003,6 +2010,38 @@
             "director": "Director"
           }
         }
+      }
+    },
+    "facet_names": {
+      "enabled": {
+        "label": "Sync studio / label names",
+        "description": "Allow the Sync studio / label names task to change rules and names in the library. When off the task only logs a line; existing automatic rules keep working"
+      },
+      "studio_order": {
+        "label": "Studio name order",
+        "description": "The first one with a value wins: Manual = a name added by hand (Chinese), English = r18dev English name, Japanese = r18dev Japanese name. Default Manual, English, Japanese (studios keep English)",
+        "$": {
+          "options": {
+            "manual": "Manual",
+            "en": "English",
+            "ja": "Japanese"
+          }
+        }
+      },
+      "publisher_order": {
+        "label": "Label name order",
+        "description": "Same as above. Default Manual, Japanese (labels use Japanese; a Japanese name that is already Latin, like MOODYZ DIVA, is kept as is)",
+        "$": {
+          "options": {
+            "manual": "Manual",
+            "en": "English",
+            "ja": "Japanese"
+          }
+        }
+      },
+      "sync_after_r18_import": {
+        "label": "Sync after r18dev import",
+        "description": "Run the studio / label name sync once after a successful r18dev dump import (the master switch above must also be on)"
       }
     },
     "unmask": {

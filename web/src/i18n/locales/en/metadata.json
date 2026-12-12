@@ -632,6 +632,33 @@
     "submitted": "Looking for duplicates.",
     "openReviews": "Open \"Duplicate names\" in Review"
   },
+  "facetNames": {
+    "open": "Studio / label names",
+    "title": "Unify studio / label names",
+    "tabs": {
+      "sync": "Sync",
+      "unmapped": "Unmapped"
+    },
+    "syncIntro": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, and a Chinese name added by hand wins. Names that cannot be matched, or match more than one brand, are kept as they are. Database only: no NFO writes, no organizing. Preview first, then run; the database is backed up before a run.",
+    "preview": "Preview",
+    "run": "Run",
+    "runTitle": "Sync studio / label names",
+    "runBody": "This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "submitted": "Task submitted",
+    "running": "Running…",
+    "last": "Last result",
+    "none": "No result yet; click Preview first",
+    "unavailable": "The local r18dev database is not configured, so there is nothing to compare against",
+    "unmappedEmpty": "Every name in use can be matched",
+    "unmappedIntro": "These {{total}} names have no r18dev match or match more than one brand, and keep their spelling:",
+    "name": "Name",
+    "films": "Films",
+    "reason": "Reason",
+    "reasons": {
+      "none": "Not in r18dev",
+      "multiple": "Matches several brands"
+    }
+  },
   "tagTranslation": {
     "open": "Tag translations",
     "title": "Tag translations",

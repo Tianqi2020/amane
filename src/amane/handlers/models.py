@@ -879,6 +879,62 @@ class R18ImportResult(BaseModel):
     """导入后记录的 dump ETag, 供下次比对."""
 
 
+# --- FACET NAMES SYNC ---
+
+FACET_NAMES_SAMPLE_LIMIT = 50
+"""结果里列出的库内改名 / 合并条数上限 (每类), 全量见任务日志."""
+
+
+class FacetNamesSyncPayload(BaseModel):
+    """片商 / 厂牌显示名映射 (只改数据库, 不写 NFO、不触发整理)."""
+
+    dry_run: bool = Field(
+        default=False, description="只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库"
+    )
+
+
+class FacetNamesChange(BaseModel):
+    """库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体."""
+
+    old: str
+    new: str
+    films: int
+    """用旧名的影片数."""
+    action: Literal["rename", "merge"]
+
+
+class FacetNamesKindOutcome(BaseModel):
+    """片商或厂牌一类的结果."""
+
+    brands: int = 0
+    """r18dev 里的牌子数 (名字写法相同的行已并成一个)."""
+    skipped_brands: int = 0
+    """显示名对不上唯一牌子等原因, 整个不处理的牌子数."""
+    rules_wanted: int = 0
+    """这次算出的自动规则总数."""
+    rules_added: int = 0
+    rules_changed: int = 0
+    rules_removed: int = 0
+    entities_renamed: int = 0
+    entities_merged: int = 0
+    films_changed: int = 0
+    unmapped: int = 0
+    """库里在用、但 r18dev 里没有对应或对应不唯一的名字数 (清单见 ``GET /facets/{kind}/unmapped``)."""
+    unmapped_multiple: int = 0
+    """其中对应不唯一 (多个牌子) 的名字数."""
+    changes: list[FacetNamesChange] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class FacetNamesSyncResult(BaseModel):
+    type: Literal[TaskType.FACET_NAMES_SYNC] = TaskType.FACET_NAMES_SYNC
+    dry_run: bool = False
+    skipped: Literal["disabled", "r18_unavailable"] | None = None
+    """没做事的原因: 设置里关了 (``facet_names.enabled``) / r18dev 没配置或读不了."""
+    studio: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
+    publisher: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
+
+
 # --- ACTOR SCRAPE ---
 
 

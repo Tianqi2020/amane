@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -116,9 +117,31 @@ class FacetRuleResponse(BaseModel):
     source_name: str
     action: str
     target_name: str | None = None
+    origin: str = Field(
+        default="manual", description="manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的"
+    )
+    evidence: dict[str, object] | None = Field(
+        default=None, description="自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)"
+    )
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
 
 class FacetRuleListResponse(BaseModel):
     items: list[FacetRuleResponse]
+
+
+class UnmappedFacetName(BaseModel):
+    name: str
+    count: int = Field(description="影片数")
+    reason: Literal["none", "multiple"] = Field(
+        description="none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一"
+    )
+
+
+class UnmappedFacetResponse(BaseModel):
+    """库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表)."""
+
+    available: bool = Field(description="r18dev 已配置且可读; 否则清单为空")
+    items: list[UnmappedFacetName]
+    total: int

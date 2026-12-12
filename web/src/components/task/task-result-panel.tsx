@@ -138,6 +138,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <DiscardMovieNfoResultView result={result} />;
     case "facet_dedup":
       return <FacetDedupCounts result={result} />;
+    case "facet_names_sync":
+      return <FacetNamesSyncCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
     case "nfo_tag_repair":
@@ -234,6 +236,91 @@ function SemanticCounts({ result }: { result: Extract<TaskResult, { type: "seman
         </Badge>
       )}
     </Group>
+  );
+}
+
+export function FacetNamesSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "facet_names_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  if (result.skipped) {
+    return (
+      <Text size="sm" c="dimmed">
+        {t(`result.facetNamesSync.skipped.${result.skipped}`)}
+      </Text>
+    );
+  }
+  return (
+    <Stack gap="xs">
+      {result.dry_run && (
+        <Group gap="xs">
+          <Badge variant="filled" color="yellow">
+            {t("result.facetNamesSync.preview")}
+          </Badge>
+        </Group>
+      )}
+      {(["studio", "publisher"] as const).map((kind) => {
+        const part = result[kind];
+        if (!part) return null;
+        const changes = part.changes ?? [];
+        return (
+          <Stack key={kind} gap={4}>
+            <Group gap="xs">
+              <Text size="sm" fw={500}>
+                {t(`result.facetNamesSync.${kind}`)}
+              </Text>
+              <Badge variant="light" color="gray">
+                {t("result.facetNamesSync.brands", { value: part.brands ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="blue">
+                {t("result.facetNamesSync.rules", {
+                  added: part.rules_added ?? 0,
+                  changed: part.rules_changed ?? 0,
+                  removed: part.rules_removed ?? 0,
+                })}
+              </Badge>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.renamed", { value: part.entities_renamed ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.merged", { value: part.entities_merged ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.films", { value: part.films_changed ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="yellow">
+                {t("result.facetNamesSync.unmapped", {
+                  value: part.unmapped ?? 0,
+                  multiple: part.unmapped_multiple ?? 0,
+                })}
+              </Badge>
+              {(part.skipped_brands ?? 0) > 0 && (
+                <Badge variant="light" color="gray">
+                  {t("result.facetNamesSync.skippedBrands", { value: part.skipped_brands })}
+                </Badge>
+              )}
+            </Group>
+            {changes.length > 0 && (
+              <Stack gap={2}>
+                {changes.slice(0, 20).map((change) => (
+                  <Text key={`${change.old}->${change.new}`} size="xs" c="dimmed">
+                    {change.old} → {change.new} ({t(`result.facetNamesSync.${change.action}`)},{" "}
+                    {change.films})
+                  </Text>
+                ))}
+                {part.truncated && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: 50 })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+          </Stack>
+        );
+      })}
+    </Stack>
   );
 }
 
