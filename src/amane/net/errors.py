@@ -155,6 +155,15 @@ def classify_block(text: str, *, failure: RequestFailure | None = None) -> Failu
 
 
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_HTML_HIDDEN = re.compile(r"<(script|noscript|style)\b[^>]*>.*?</\1\s*>", re.DOTALL | re.IGNORECASE)
+"""浏览器不当正文显示的块: 脚本、样式, 以及只在禁用脚本时才显示的 noscript (Q106)."""
+
+
+def _visible_text(text: str) -> str:
+    """去掉 HTML 注释与脚本 / 样式 / noscript 块后的文本; 不是 HTML 的原样返回."""
+    if "<" not in text:
+        return text
+    return _HTML_HIDDEN.sub("", _HTML_COMMENT.sub("", text))
 
 
 def _classify_text(text: str) -> FailureReason | None:
@@ -174,8 +183,9 @@ def _classify_text(text: str) -> FailureReason | None:
         return FailureReason.CLOUDFLARE_BLOCKED
     if "driver-verify" in lower:
         return FailureReason.AGE_VERIFICATION
-    # 正常页面也会在 HTML 注释里写「年齢認証」(GloryQuest、WAAP 的 ``<!--年齢認証JS-->``), 只看注释以外的正文.
-    visible = _HTML_COMMENT.sub("", text) if "<!--" in text else text
+    # 正常页面也会在 HTML 注释、脚本、noscript 里写「年齢認証」(GloryQuest、WAAP 的 ``<!--年齢認証JS-->``,
+    # 年龄确认弹窗的脚本), 只看浏览器显示的正文 (Q106).
+    visible = _visible_text(text)
     if "年齢認証" in visible or "age verification" in visible.lower():
         return FailureReason.AGE_VERIFICATION
     return None

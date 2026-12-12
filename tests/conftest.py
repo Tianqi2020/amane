@@ -253,3 +253,28 @@ def _lineage_guard_strict() -> Iterator[None]:
         with open(report, "a", encoding="utf-8") as fh:
             fh.writelines(f"{where}\t{count}\n" for where, count in guard.VIOLATIONS.items())
     guard.set_strict(False)
+
+
+_SIZE_POLICY_USERS = (
+    "amane.media.pipeline",
+    "amane.handlers.file",
+    "amane.handlers.file_marks",
+    "amane.handlers.actor_scrape",
+    "amane.api.routes.placeholders",
+)
+"""按设置构造大小判据 (``size_policy_from_config``) 的调用方模块; 它们各自 import 了这个函数, 要逐个换."""
+
+
+@pytest.fixture(autouse=True)
+def _no_size_judgement(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """刮削 / 整理测试大量用几像素的假图: 默认不按大小判疑似占位图 (各调用方按设置构造的大小判据换成 ``None``).
+    要测大小规则的测试 (含默认判据加真实大小的端到端) 用 ``@pytest.mark.placeholder_size`` 标出 (整个模块用 ``pytestmark``)."""
+    if request.node.get_closest_marker("placeholder_size") is not None:
+        # 测试里的假图源主机 ``s`` 当作校准过的 (真实的校准范围见 ``HostRule.size_calibrated``), 其余主机按真实表.
+        from amane.media import placeholders
+
+        rule = placeholders.HostRule(hosts=("s",), source="test", size_calibrated=True)
+        monkeypatch.setattr(placeholders, "HOST_RULES", (*placeholders.HOST_RULES, rule))
+        return
+    for module in _SIZE_POLICY_USERS:
+        monkeypatch.setattr(f"{module}.size_policy_from_config", lambda _scraping: None)

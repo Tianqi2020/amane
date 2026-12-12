@@ -404,8 +404,12 @@ async def _resolve_locked(
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
     task_ids: list[int] = []
+    organize_manual = False
     if queue_organize:
-        # 重复复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
+        # 整理只由用户本人发起 (Q130): 所在库开了自动整理才接着排, 否则只提示用户自己发起.
+        library = await repo.get_library(media_library_id)
+        organize_manual = library is None or not library.auto_organize
+    if queue_organize and not organize_manual:
         for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=media_library_id, media_file_ids=[media_id]),
             group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
@@ -417,6 +421,7 @@ async def _resolve_locked(
         review_id=review_id,
         action=str(action),
         organize_tasks=task_ids,
+        organize_manual=organize_manual,
         scrape_tasks=scrape_task_ids,
     )
     item = await asyncio.to_thread(
@@ -429,7 +434,9 @@ async def _resolve_locked(
         other=other,
         libraries=await _libraries(repo),
     )
-    return DuplicateResolveResponse(review=item, organize_task_ids=task_ids, scrape_task_ids=scrape_task_ids)
+    return DuplicateResolveResponse(
+        review=item, organize_task_ids=task_ids, scrape_task_ids=scrape_task_ids, organize_manual=organize_manual
+    )
 
 
 @router.post(
