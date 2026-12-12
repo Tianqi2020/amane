@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -666,3 +667,45 @@ async def test_migration_5_to_6_adds_the_columns_and_keeps_rows(tmp_path: Path) 
         async with conn2.execute(f"PRAGMA table_info({table})") as cur:
             assert column in {r[1] for r in await cur.fetchall()}, (table, column)
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_only_miss_attempts_keep_search_pages(stores) -> None:
+    """没找到的尝试带搜索页 (记元信息与正文); 出错与线索对不上的尝试不带 (引擎只在 miss 时把搜索页交过来)."""
+    store, pages = stores
+    attempts = [
+        FetchAttempt("javdb", "miss", NOW, pages=[_page(b"<html>search</html>", status=200)]),
+        FetchAttempt("javbus", "clue_mismatch", NOW),
+        FetchAttempt("r18dev", "error", NOW, reason="timeout"),
+    ]
+    await _record(store, attempts=attempts)
+    fetches = await _all(store, "page_fetches")
+    by_attempt = {a["site_key"]: a["id"] for a in await _all(store, "fetch_attempts")}
+    assert [f["attempt_id"] for f in fetches] == [by_attempt["javdb"]]
+    assert await pages.get(fetches[0]["page_sha256"]) == b"<html>search</html>"
+
+
+@pytest.mark.asyncio
+async def test_repeated_miss_of_same_search_url_keeps_body_once(stores) -> None:
+    """同一片 + 站再次没找到同一个搜索网址: 只记元信息与哈希, 原文库里不再多存; 换了网址的照常存."""
+    store, pages = stores
+
+    def miss(url: str, body: bytes) -> FetchAttempt:
+        return FetchAttempt("javdb", "miss", NOW, pages=[dataclasses.replace(_page(body), url=url)])
+
+    await _record(store, attempts=[miss("https://x.test/s?q=1", b"first")])
+    await _record(store, attempts=[miss("https://x.test/s?q=1", b"second")])
+    await _record(store, attempts=[miss("https://x.test/s?q=2", b"third")])
+    fetches = await _all(store, "page_fetches")
+    assert len(fetches) == 3 and all(f["page_sha256"] for f in fetches)
+    stored = [await pages.get(f["page_sha256"]) for f in fetches]
+    assert stored == [b"first", None, b"third"]  # 页面元信息里的哈希可能取不到正文
+    # 每条尝试的 page_shas 只记真存下的, 都取得到正文
+    for attempt in await _all(store, "fetch_attempts"):
+        for sha in json.loads(attempt["page_shas"] or "[]"):
+            assert await pages.get(sha) is not None
+    assert [a["page_shas"] for a in await _all(store, "fetch_attempts")][1] is None
+    # 别的站不受影响
+    await _record(store, attempts=[dataclasses.replace(miss("https://x.test/s?q=1", b"other"), key="javbus")])
+    last = (await _all(store, "page_fetches"))[-1]
+    assert await pages.get(last["page_sha256"]) == b"other"

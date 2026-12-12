@@ -36,7 +36,7 @@
 |---|---|
 | 第一层来源快照 (`metadata.raw[site]`) | `edition` (`EditionRef`: 版次、商品编号、dvd_id、片长、判定依据) 与 `edition_candidates`; 首次重刮时快照多出这两个键, 哈希随之变一次 |
 | 标签 | 标题或片长的取值来源选中特典版商品时, 聚合结果加「特典版」(`aggregate/special_edition.py`); 标签在 `data/genre_seed.json` 登记为固定类别 (`keep`), 类别收敛原样保留 |
-| 第二层 (`identity_site_verdicts.edition`) | 一站的版次记录 (JSON); 该列在打开 `lineage.db` 时幂等追加 (`store._ensure_appended_columns`), 旧库只加一列. `product_key` 仍是商品键 (`1:sdde:733:v`) |
+| 第二层 (`identity_site_verdicts.edition`) | 一站的版次记录 (JSON); 该列在打开 `lineage.db` 时幂等追加 (`store._ensure_appended_columns`), 旧库只加一列. `product_key` 仍是商品键 (`1:sdde733:v`) |
 | 第二层 (`field_values.origin = file`) | 找不到商品时的片长, 见下 |
 | 标签的约束 | 标签与别的标签一样受 `field_blacklist[tags]` 约束: 给出特典版的站不在标签字段链上时不加 |
 | 查重 | 一边 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 `max(3 分, 3%)` (较短的一份算 3%) 时是不同的内容版次, 不算重复 (`organize/duplicates.py`, 时长取 `MediaFile.duration`). 时长缺失、差在窗口内、带标签的更短、整片对 CD1 时判断不了, 走原规则 (两份都是特典版的仍算重复). 查重发生在写 NFO 之前, 所以这条判据实际只在「库里已有的文件带标签」这个方向生效 (新来的文件还没有标签). 不看 `.nfo.bak` 等 NFO 来源: 旧 NFO 没有标签不说明什么 |

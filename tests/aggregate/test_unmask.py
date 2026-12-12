@@ -193,6 +193,19 @@ def test_lexicon_auto_off_still_uses_sources() -> None:
     assert spans[0].status is S.APPLIED
 
 
+@pytest.mark.parametrize(
+    ("value", "restored"),
+    [
+        ("海の家中出し痴● 2022", "海の家中出し痴漢 2022"),
+        ("痴●2022", "痴漢2022"),
+        ("痴● 第2話", "痴漢 第2話"),
+    ],
+)
+def test_mask_next_to_number_is_restored(value: str, restored: str) -> None:
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == restored and [s.status for s in spans] == [S.APPLIED]
+
+
 def test_several_masks_keep_positions() -> None:
     value = "痴●電車で輪●された女子●生"
     got, spans = unmask_text(value, {}, DEFAULT)
@@ -209,6 +222,20 @@ def test_several_masks_keep_positions() -> None:
         ("3×4", []),
         ("●", []),
         ("A●", [(1, 2)]),
+        # 打码一侧是日文字、另一侧是数字 (年份、集数): 是被盖住的字, 不是算式 (STSK-040)
+        ("海の家中出し痴●2022", [(7, 8)]),
+        ("痴●2022", [(1, 2)]),
+        ("2022痴●", [(5, 6)]),
+        ("A×3", []),
+        ("2022●", []),
+        ("12×34", []),
+        # 分隔用的 ×、* 紧挨数字一律是算式 (H1)
+        ("本番×3", []),
+        ("中出し×5", []),
+        ("3×ギャル", []),
+        ("彼女×2に手コキ", []),
+        ("1●2", []),
+        ("女子●生×2", [(2, 3)]),
     ],
 )
 def test_mask_runs(text: str, runs: list[tuple[int, int]]) -> None:
@@ -402,9 +429,10 @@ def _swap(
     raw: dict[str, dict],
     candidates: dict[MetadataField, list[str]],
     accept: object = lambda field, text: True,
+    **kwargs: object,
 ):
     unmasked = unmask_metadata(meta, raw, MINOR_OFF)
-    return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept)  # type: ignore[arg-type]
+    return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept, **kwargs)  # type: ignore[arg-type]
 
 
 def _masked_meta(source: str = "official") -> AggregatedMetadata:
@@ -502,16 +530,32 @@ def test_swap_ignores_clean_and_restored_fields() -> None:
 
 
 def test_swap_works_on_plot_and_multi_language_key() -> None:
-    meta = _meta(plot="痴●電車に乗った。女子●生とJ●")
+    plot = "痴●電車に乗った。女子●生とJ●"
+    meta = _meta(plot=plot)
     meta.field_sources["plot"] = "dmm:ja"
-    raw = {
-        "dmm:ja": {"plot": "痴●電車に乗った。女子●生とJ●"},
-        "r18dev:zh_cn": {"plot": "乘坐了电车"},
-    }
+    zh = "乘坐了痴汉电车。和女子高中生与JK一起度过"
+    raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": zh}}
     _, remaining, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn"]})
-    assert meta.plot == "乘坐了电车"
+    assert meta.plot == zh
     assert meta.field_sources["plot"] == "r18dev:zh_cn"
     assert swaps[0].original == "dmm:ja" and remaining == []
+
+
+def test_swap_rejects_truncated_translation_but_prefers_aligned_same_language() -> None:
+    """中文候选明显比原值短 (两句只剩一句) 是残缺版, 不换; 链后面同语言对齐的候选优先于前面的中文译文 (M1)."""
+    plot = "痴●電車に乗った。女子●生とJ●"
+    meta = _meta(plot=plot)
+    meta.field_sources["plot"] = "dmm:ja"
+    raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": "乘坐了电车"}}
+    _, remaining, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn"]})
+    assert swaps == [] and "乘坐" not in (meta.plot or "") and remaining
+
+    meta = _meta(plot=plot)
+    meta.field_sources["plot"] = "dmm:ja"
+    zh = "乘坐了痴汉电车。和女子高中生与JK一起度过"
+    raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": zh}, "javdb": {"plot": "痴漢電車に乗った。女子高生とJK"}}
+    _, _, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn", "javdb"]})
+    assert [s.replacement for s in swaps] == ["javdb"]
 
 
 def test_swap_does_not_replace_values_taken_from_legacy_nfo() -> None:
@@ -643,3 +687,73 @@ def test_manual_decision_on_legacy_nfo_value() -> None:
 def test_original_sha256_is_full_hex() -> None:
     assert len(original_sha256("痴●電車")) == 64
     assert original_sha256("a") != original_sha256("b")
+
+
+@pytest.mark.parametrize(
+    ("candidate", "swapped"),
+    [
+        # 站点把带打码的整段删了 / 只留前半句: 不是同一句话, 不换 (SSIS-803, MIMK-191, RBK-029)
+        ("清楚な見た目で", False),
+        ("女子生とJ", False),  # 打码的字被直接删掉 (mgstage, FSDSS-723)
+        ("女子高生とJK 追加の語", False),
+        ("全然別の題名です", False),
+        # 逐字对齐、只在打码位置不同: 换
+        ("女子高生とJK", True),
+        ("女子高生とＪＫ", True),  # 全半角差异
+        ("女子高生と JK", True),  # 空白差异
+    ],
+)
+def test_swap_requires_candidate_to_align_with_masked_value(candidate: str, swapped: bool) -> None:
+    meta = _masked_meta()
+    raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": candidate}}
+    _, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "javbus"]})
+    assert bool(swaps) is swapped
+    assert meta.title == (candidate if swapped else "女子●生とJ●")
+    assert bool(remaining) is not swapped  # 没换成的留着待审
+
+
+def test_swap_skips_misaligned_candidate_and_takes_next_aligned_one() -> None:
+    meta = _masked_meta()
+    raw = {"official": {"title": "女子●生とJ●"}, "mgstage": {"title": "女子生とJ"}, "dmm": {"title": "女子高生とJK"}}
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["official", "mgstage", "dmm"]})
+    assert [s.replacement for s in swaps] == ["dmm"]
+
+
+def test_swap_alignment_applies_to_plot_too() -> None:
+    meta = _meta(plot="痴●電車に乗った。女子●生とJ●")
+    meta.field_sources["plot"] = "dmm"
+    raw = {
+        "dmm": {"plot": "痴●電車に乗った。女子●生とJ●"},
+        "official": {"plot": "痴漢電車に乗った。"},  # 后半句被删
+        "javdb": {"plot": "痴漢電車に乗った。女子高生とJK"},
+    }
+    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_PLOT: ["dmm", "official", "javdb"]}, lambda f, t: True)
+    assert [s.replacement for s in swaps] == ["javdb"]
+
+
+def test_swap_does_not_treat_multiplier_as_mask() -> None:
+    """「彼女×2に手コキ」的 ×2 是次数: 没有打码, 不换来源 (不能把日文标题换成中文译文)."""
+    meta = _meta(title="彼女×2に手コキ")
+    meta.field_sources["title"] = "dmm"
+    raw = {
+        "dmm": {"title": "彼女×2に手コキ"},
+        "javbus": {"title": "彼女×2に手コキ"},
+        "r18dev:zh_cn": {"title": "两个女友的手交"},
+    }
+    unmasked, remaining, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus", "r18dev:zh_cn"]})
+    assert swaps == [] and meta.title == "彼女×2に手コキ" and remaining == unmasked
+
+
+def test_swap_cleans_candidate_title_before_comparing() -> None:
+    """候选标题带宣传括号 (与原值只差括号) 时, 先按词表清洗再比对, 清洗后对齐才能换; 清洗后的值才是采用的值."""
+    meta = _meta(title="女子●生とJK")
+    meta.field_sources["title"] = "dmm"
+    raw = {"dmm": {"title": "女子●生とJK"}, "javbus": {"title": "女子高生とJK【FANZA限定】"}}
+    strip = lambda t: t.replace("【FANZA限定】", "")  # noqa: E731
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus"]}, clean_title=strip)
+    assert [s.replacement for s in swaps] == ["javbus"] and meta.title == "女子高生とJK"
+    meta = _meta(title="女子●生とJK")
+    meta.field_sources["title"] = "dmm"
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus"]})
+    assert swaps == []

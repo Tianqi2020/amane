@@ -326,6 +326,10 @@
           }
         }
       },
+      "title_noise_patterns": {
+        "label": "Title Cleanup Patterns",
+        "description": "Regular expressions, one per line. Promo, delivery or bonus markers that sites append to titles (e.g. 【圧倒的4K映像でヌク！】, (BOD)) are removed as whole segments while scraping; only matched text is removed, and a title that would become empty is left alone"
+      },
       "field_blacklist": {
         "label": "Field Exclusions",
         "description": "Sites a field must not use",
