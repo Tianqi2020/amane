@@ -43,6 +43,7 @@ from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_ds
 NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
+        "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",
