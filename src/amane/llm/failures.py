@@ -41,6 +41,8 @@ class FailureEvent:
     field: MetadataField
     kind: TranslationFailureKind
     status_code: int | None = None
+    retry: str | None = None
+    """重问所用策略的标识 (没重问过为空)."""
 
 
 def classify_exception(exc: BaseException) -> tuple[TranslationFailureKind, int | None]:
@@ -86,10 +88,12 @@ def collect_failures() -> Generator[TranslationRecorder]:
         _collector.reset(token)
 
 
-def record_failure(field: MetadataField, kind: TranslationFailureKind, status_code: int | None = None) -> None:
+def record_failure(
+    field: MetadataField, kind: TranslationFailureKind, status_code: int | None = None, *, retry: str | None = None
+) -> None:
     recorder = _collector.get()
     if recorder is not None:
-        recorder.failures.append(FailureEvent(field, kind, status_code))
+        recorder.failures.append(FailureEvent(field, kind, status_code, retry))
 
 
 def record_success() -> None:
