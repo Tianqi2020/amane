@@ -18,7 +18,9 @@ from amane.crawlers.sites.official import (
     OfficialCrawler,
     _extract_series_prefix,
     _poster_urls,
+    is_soft_404,
 )
+from amane.net.errors import FailureReason, SourceError
 
 
 @pytest.fixture
@@ -298,3 +300,34 @@ async def test_series_beats_studio_when_both_match(crawler):
 )
 def test_poster_urls(thumb_url: str | None, expected: list[str]):
     assert _poster_urls(thumb_url) == expected
+
+
+# ------------------------------------------------------------------
+# 软 404: 官网撤下的旧作返回 200 的「404」页 (Q45)
+# ------------------------------------------------------------------
+
+_SOFT_404 = (
+    "<html><head><title>404 | 凌辱、背徳のAVメーカー【ATTACKERS（アタッカーズ）】公式サイト</title></head>"
+    "<body><h1>404 Not Found</h1><p>お探しのページは、移動または削除された可能性があります。</p>"
+    '<a href="/works/list/release">新作</a></body></html>'
+)
+_DETAIL_TITLED_404 = (
+    "<html><head><title>404号室の女 | ATTACKERS</title></head><body>"
+    '<div class="th">品番</div><div class="td"><p><span>DVD</span>RBD582</p></div></body></html>'
+)
+
+
+def test_soft_404_detected():
+    assert is_soft_404(_SOFT_404)
+    assert not is_soft_404(_DETAIL_TITLED_404)
+    assert not is_soft_404("<html><head><title>404 | x</title></head><body>品番なし</body></html>")
+
+
+@pytest.mark.asyncio
+async def test_soft_404_is_definite_not_found():
+    crawler = OfficialCrawler(client=HttpClient(web=AsyncMock()))
+    crawler.client.get_html = AsyncMock(return_value=_SOFT_404)  # type: ignore[method-assign]
+
+    with pytest.raises(SourceError) as info:
+        await crawler._scrape("https://attackers.net/works/detail/rbd582")
+    assert info.value.reason is FailureReason.NOT_FOUND
