@@ -898,6 +898,11 @@ class FacetNamesSyncPayload(BaseModel):
     dry_run: bool = Field(
         default=False, description="只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库"
     )
+    revert_task_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="撤回这个任务号的同步 (而不是做同步): 逐片按第二层记录的前值改回、规则恢复原状, 并给涉及的牌子记「撤销过」标记 (之后的同步跳过它们). 先预演 (dry_run) 再执行",
+    )
 
 
 class FacetNamesChange(BaseModel):
@@ -1019,6 +1024,59 @@ class FacetNamesByFilmConflict(BaseModel):
     """``films`` 里已按片改成它自己牌子的显示名的部数 (其余没动)."""
 
 
+class FacetNamesDisplayChange(BaseModel):
+    """牌子的显示名和上次同步 (规则依据里) 的不一样, 或这次票数最多的写法想换却没明显占多数、保持了原显示名 (``held``)."""
+
+    names: list[str]
+    old: str
+    """上次的显示名."""
+    new: str
+    """这次用的显示名."""
+    leader: str
+    """库里 DMM 快照里票数最多的写法 (没有 DMM 票时同 ``new``)."""
+    basis: str = ""
+    """这次显示名取自的来源 (``dmm`` / ``ja`` / ``en`` / ``manual``)."""
+    votes: dict[str, int] = Field(default_factory=dict)
+    """各 DMM 写法的票数 (前若干种)."""
+    held: bool = False
+    """票数最多的写法没超过全部票数的 2/3 或不足 3 部, 保持了原显示名 (不跟着票数来回翻)."""
+
+
+class FacetNamesRawGuarded(BaseModel):
+    """名字比对按名字直接写出的规则被原始快照否掉: 库里有片的某个站点快照 (含旧 NFO) 里这个字段写着这个来源名、可它在 r18dev 里属于别的牌子.
+    规则没写 (已有的删掉), 改成逐片处理."""
+
+    name: str
+    """来源名."""
+    target: str
+    """规则本来要并进的显示名."""
+    others: list[str]
+    """那些片指向的别的牌子 (显示名)."""
+    films: int
+    samples: list[str] = Field(default_factory=list)
+    moved: int = 0
+    """这次已按片改成各自牌子显示名的片数 (被旧规则并错的片改回去)."""
+
+
+class FacetNamesSideEvidence(BaseModel):
+    """旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对."""
+
+    name: str
+    target: str
+    site: str
+    """写出不一致的站 (``Metadata.raw`` 的键)."""
+    films: int
+    samples: list[str] = Field(default_factory=list)
+    """样例番号."""
+
+
+class FacetNamesRevertedSkip(BaseModel):
+    """同步被撤回过的牌子: 不动规则、不改名, 清掉「撤销过」标记后才重新处理."""
+
+    names: list[str]
+    ids: list[int] = Field(default_factory=list)
+
+
 class FacetNamesManualBrand(BaseModel):
     """显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对)."""
 
@@ -1040,6 +1098,24 @@ class FacetNamesKindOutcome(BaseModel):
     rules_added: int = 0
     rules_changed: int = 0
     rules_removed: int = 0
+    rules_stamped: int = 0
+    """规则内容没变, 只补上了原来是空的导入时间 (不算改动)."""
+    display_changes: list[FacetNamesDisplayChange] = Field(default_factory=list)
+    """显示名和上次不一样 (或想换而保持) 的牌子 (只列前若干个)."""
+    display_changes_total: int = 0
+    raw_guarded: list[FacetNamesRawGuarded] = Field(default_factory=list)
+    """名字级规则被原始快照否掉、改成逐片处理的名字 (只列前若干个)."""
+    raw_guarded_total: int = 0
+    side_evidence: list[FacetNamesSideEvidence] = Field(default_factory=list)
+    """旁证不一致 (只列前若干个): 非取值站的快照把规则的来源名写成了别的牌子, 不挡规则."""
+    side_evidence_total: int = 0
+    film_rules: int = 0
+    """这次新记 (或改写) 的逐片结论数: 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    reverted_skip: list[FacetNamesRevertedSkip] = Field(default_factory=list)
+    """同步被撤回过、这次跳过的牌子 (只列前若干个)."""
+    reverted_skip_total: int = 0
+    unmapped_reverted_skip: int = 0
+    """其中所属牌子的同步被撤回过 (``reverted_skip``) 的名字数."""
     entities_renamed: int = 0
     entities_merged: int = 0
     films_changed: int = 0
@@ -1095,6 +1171,60 @@ class FacetNamesKindOutcome(BaseModel):
     manual_display_total: int = 0
 
 
+class FacetNamesRevertFilm(BaseModel):
+    """撤回时一部片的名字: 改回 (``restored_to``) 或因为当前值已不是那次同步写入的而保持原样."""
+
+    number: str
+    current: str
+    """片现在的名字."""
+    restored_to: str
+    """改回的名字 (那次同步之前的写法)."""
+    written: str
+    """那次同步写入的名字."""
+
+
+class FacetNamesRevertKind(BaseModel):
+    """撤回一次同步: 片商或厂牌一类的结果."""
+
+    films_restored: int = 0
+    """改回了前值 (预演时是会改回) 的片数."""
+    films_already: int = 0
+    """现在的值本来就是前值的片数."""
+    films_changed_since: int = 0
+    """之后被别的程序或用户改过 (现在的值既不是那次写入的也不是前值) 而保持原样的片数."""
+    restored_items: list[FacetNamesRevertFilm] = Field(default_factory=list)
+    changed_since_items: list[FacetNamesRevertFilm] = Field(default_factory=list)
+    entities_removed: list[str] = Field(default_factory=list)
+    """改回之后没有影片在用、一并清掉的显示名实体."""
+    rules_deleted: list[str] = Field(default_factory=list)
+    """那次新增的自动规则 (来源名): 删掉."""
+    rules_restored: list[str] = Field(default_factory=list)
+    """那次修改过的自动规则: 改回前值."""
+    rules_recreated: list[str] = Field(default_factory=list)
+    """那次删掉的自动规则: 补回."""
+    rules_untouched: list[str] = Field(default_factory=list)
+    """规则现在已不是那次写下的状态 (之后又变过): 不动."""
+    rules_recorded: bool = True
+    """为假: 那次同步没有留下规则前后值记录 (旧版本跑的): 只改回片的名字, 规则没有恢复 (不删也不改)."""
+    film_rules_removed: int = 0
+    """那次同步记下的逐片结论: 删掉的条数."""
+    film_rules_restored: int = 0
+    """那次同步改写过的逐片结论: 改回原目标的条数."""
+    marked_names: int = 0
+    """记进「撤销过」标记的名字数 (比对键)."""
+
+
+class FacetNamesRevertOutcome(BaseModel):
+    """撤回一次同步的结果 (预演与真跑同一份计算)."""
+
+    task_id: int
+    studio: FacetNamesRevertKind = Field(default_factory=FacetNamesRevertKind)
+    publisher: FacetNamesRevertKind = Field(default_factory=FacetNamesRevertKind)
+    revert_ids: list[int] = Field(default_factory=list)
+    """写下的「撤销过」标记的编号 (清掉用 ``DELETE /facets/names-reverts/{id}``); 预演为空."""
+    notes: list[str] = Field(default_factory=list)
+
+
 class FacetNamesSyncResult(BaseModel):
     type: Literal[TaskType.FACET_NAMES_SYNC] = TaskType.FACET_NAMES_SYNC
     dry_run: bool = False
@@ -1104,6 +1234,8 @@ class FacetNamesSyncResult(BaseModel):
     """拒绝执行的原因 (r18dev 读到 0 行、要删的规则太多, 或真跑前的数据库备份失败); 有值时一条规则也没动, 真跑任务失败."""
     studio: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
     publisher: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
+    revert: FacetNamesRevertOutcome | None = None
+    """撤回一次同步 (``revert_task_id``) 时的结果; 普通同步为空."""
 
 
 # --- ACTOR SCRAPE ---

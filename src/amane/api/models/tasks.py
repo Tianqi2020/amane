@@ -407,6 +407,10 @@ class FacetDedupSubmission(StrictSubmission, FacetDedupPayload):
 class FacetNamesSyncSubmission(ConfirmAllSubmission, FacetNamesSyncPayload):
     type: Literal["facet_names_sync"]
 
+    def _whole_library(self) -> bool:
+        """撤回 (带 ``revert_task_id``) 只改回那次同步动过的片, 范围由任务号限定, 不算全库."""
+        return self.revert_task_id is None
+
 
 class VideoInfoBackfillSubmission(StrictSubmission, VideoInfoBackfillPayload):
     type: Literal["video_info_backfill"]

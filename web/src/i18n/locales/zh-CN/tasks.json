@@ -373,7 +373,23 @@
       "noteFallback": "显示名退位 {{wanted}} → {{used}} (被 r18dev id {{ids}} 占着)",
       "extraRuleList": "启用争用牌子后补写的规则 (没有按片依据, 不维持启用):",
       "twinList": "孪生牌子 (名字比对键争用、dvd_id 重合够多, 并成一个) {{value}} 个:",
-      "fallbackList": "显示名退位的牌子 (想用的名字被别的牌子占着, 改用下一个写法) {{value}} 个:"
+      "fallbackList": "显示名退位的牌子 (想用的名字被别的牌子占着, 改用下一个写法) {{value}} 个:",
+      "rulesStamped": "补上导入时间的规则 {{value}}",
+      "revertedSkipCount": "撤回过而跳过的牌子 {{value}}",
+      "displayChangeList": "显示名和上次不一样 (或想换而保持) 的牌子 {{value}} 个:",
+      "displayHeld": "票数最多的写法是 {{leader}}, 没超过 2/3 或不足 3 部, 保持原显示名",
+      "rawGuardedList": "名字级规则被原始快照否掉的名字 {{value}} 个 (规则没写, 已有的删掉, 改成逐片处理):",
+      "rawGuardedItem": "{{name}} → {{target}}: 另有 {{films}} 部片的快照里写着这个名字、在 r18dev 里属于 {{others}}; 已改回自己牌子名字的 {{moved}} 部",
+      "revertedSkipList": "同步被撤回过、这次不动的牌子 {{value}} 个 (清掉「撤销过」标记后才重新处理):",
+      "revertTitle": "撤回任务 {{id}} 的同步",
+      "revertFilms": "影片 改回 {{restored}} / 本来就是前值 {{already}} / 之后被改过没动 {{changedSince}}",
+      "revertRules": "规则 删 {{deleted}} / 改回 {{restored}} / 补回 {{recreated}} / 没动 {{untouched}}",
+      "revertNoRuleRecords": "没有规则前后值记录: 只改回了名字, 规则没有恢复 (一条没删也没改)",
+      "revertFilmRules": "逐片结论 删 {{removed}} / 改回 {{restored}}",
+      "filmRules": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 重刮时照此写回) 写了 {{value}} 部",
+      "sideEvidenceList": "旁证不一致 {{value}} 条 (不是取值站的快照里写着这个名字、而 r18dev 说属于别的牌子; 不挡规则, 点开查看)",
+      "sideEvidenceItem": "{{name}} → {{target}}: {{site}} 的快照有 {{films}} 部片写着这个名字",
+      "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):"
     },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
@@ -909,6 +925,10 @@
       "dry_run": {
         "label": "只试跑",
         "description": "只算出会新增 / 改 / 删的规则与会改名 / 合并的库内名字, 不写库"
+      },
+      "revert_task_id": {
+        "label": "撤回的任务号",
+        "description": "填了就撤回这个任务号的同步 (只能是真跑过的同步任务): 逐片改回前值、规则恢复原状, 并给涉及的牌子记「撤销过」标记; 与「只试跑」一起用先预览"
       },
       "confirm_all": {
         "label": "确认全库真跑",

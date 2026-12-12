@@ -1,11 +1,14 @@
-import { Button, Group, Loader, Modal, Stack, Table, Tabs, Text } from "@mantine/core";
+import { Button, Group, Loader, Modal, Select, Stack, Table, Tabs, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconLanguage } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  clearNameRevertMutation,
   getTaskOptions,
+  listNameRevertsOptions,
+  listNameRevertsQueryKey,
   listTasksOptions,
   listTasksQueryKey,
   listUnmappedFacetsOptions,
@@ -60,7 +63,8 @@ function SyncTab() {
     wasRunning.current = running;
   }, [running, queryClient]);
   const result = detail.data?.result;
-  const syncResult = result?.type === "facet_names_sync" ? result : undefined;
+  // 最近一次结束的任务可能是撤回 (含撤回预演): 同步页只认同步的结果, 撤回的不在这里显示、也不能当同步预演.
+  const syncResult = result?.type === "facet_names_sync" && !result.revert ? result : undefined;
   // 本轮的预演: 最近一次结束的任务是预演, 且没被拒绝 (执行过之后要重新预演).
   const preview =
     syncResult?.dry_run && !syncResult.skipped && (syncResult.refused ?? []).length === 0
@@ -133,6 +137,205 @@ function SyncTab() {
         <Text size="sm" c="dimmed">
           {t("facetNames.none")}
         </Text>
+      )}
+    </Stack>
+  );
+}
+
+/** 撤回一次同步: 选任务 → 预览 → 执行; 下面列出撤销过的标记, 可以清掉 (清掉后同步才会重新处理这些牌子). */
+function RevertTab() {
+  const { t } = useTranslation(["metadata", "common"]);
+  const queryClient = useQueryClient();
+  const [picked, setPicked] = useState<string | null>(null);
+  const syncs = useQuery({
+    ...listTasksOptions({
+      query: { type: ["facet_names_sync"], status: ["done", "failed"], limit: 30 },
+    }),
+    refetchInterval: 5_000,
+  });
+  // 列表里看不到任务的参数, 预演的任务也会出现; 选到不能撤回的任务时后端会拒绝并说明原因.
+  const options = (syncs.data?.items ?? []).map((task) => ({
+    value: String(task.id),
+    label: t("facetNames.revert.taskLabel", {
+      id: task.id,
+      time: task.created_at ? new Date(task.created_at).toLocaleString() : "",
+    }),
+  }));
+  const selected = picked ?? options[0]?.value ?? null;
+  const active = useQuery({
+    ...listTasksOptions({ query: { type: ["facet_names_sync"], limit: 1 } }),
+    refetchInterval: 3_000,
+  });
+  const activeTask = active.data?.items[0];
+  const running = activeTask?.status === "queued" || activeTask?.status === "running";
+  const finishedId = syncs.data?.items[0]?.id;
+  const detail = useQuery({
+    ...getTaskOptions({ path: { task_id: finishedId ?? 0 } }),
+    enabled: finishedId != null,
+    refetchInterval: running ? 3_000 : false,
+  });
+  const result = detail.data?.result;
+  const revertResult = result?.type === "facet_names_sync" ? result : undefined;
+  // 最近一次结束的任务是对所选同步的预演 (没出错) 才能执行.
+  const preview =
+    revertResult?.dry_run && revertResult.revert?.task_id === Number(selected)
+      ? revertResult.revert
+      : undefined;
+  const markers = useQuery(listNameRevertsOptions());
+  const refreshAll = () => {
+    void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+    void queryClient.invalidateQueries({ queryKey: listNameRevertsQueryKey() });
+  };
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: listNameRevertsQueryKey() });
+    }
+    wasRunning.current = running;
+  }, [running, queryClient]);
+  const submit = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () => {
+      notifications.show({ color: "blue", message: t("facetNames.revert.submitted") });
+      refreshAll();
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+  const clear = useMutation({
+    ...clearNameRevertMutation(),
+    onSuccess: () => {
+      notifications.show({ color: "blue", message: t("facetNames.revert.cleared") });
+      refreshAll();
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+  const revertBody = (dryRun: boolean) => ({
+    type: "facet_names_sync" as const,
+    dry_run: dryRun,
+    revert_task_id: Number(selected),
+  });
+  const run = async () => {
+    if (!preview) return;
+    const parts = [preview.studio, preview.publisher].flatMap((part) => (part ? [part] : []));
+    const ok = await confirm({
+      title: t("facetNames.revert.runTitle"),
+      message:
+        t("facetNames.revert.runBody", {
+          id: preview.task_id,
+          films: parts.reduce((total, part) => total + (part.films_restored ?? 0), 0),
+          deleted: parts.reduce((total, part) => total + (part.rules_deleted ?? []).length, 0),
+          restored: parts.reduce((total, part) => total + (part.rules_restored ?? []).length, 0),
+          recreated: parts.reduce((total, part) => total + (part.rules_recreated ?? []).length, 0),
+          marked: parts.reduce((total, part) => total + (part.marked_names ?? 0), 0),
+          filmRules: parts.reduce(
+            (total, part) =>
+              total + (part.film_rules_removed ?? 0) + (part.film_rules_restored ?? 0),
+            0,
+          ),
+        }) +
+        (parts.some((part) => part.rules_recorded === false)
+          ? ` ${t("facetNames.revert.runBodyNoRules")}`
+          : ""),
+      confirmLabel: t("facetNames.revert.run"),
+    });
+    if (ok) submit.mutate({ body: revertBody(false) });
+  };
+  const clearMarker = async (id: number) => {
+    const ok = await confirm({
+      title: t("facetNames.revert.clearTitle"),
+      message: t("facetNames.revert.clearBody"),
+      confirmLabel: t("facetNames.revert.clear"),
+    });
+    if (ok) clear.mutate({ path: { revert_id: id } });
+  };
+  return (
+    <Stack gap="sm">
+      <Text size="sm" c="dimmed">
+        {t("facetNames.revert.intro")}
+      </Text>
+      {options.length === 0 ? (
+        <Text size="sm" c="dimmed">
+          {t("facetNames.revert.none")}
+        </Text>
+      ) : (
+        <Group align="flex-end">
+          <Select
+            label={t("facetNames.revert.pick")}
+            data={options}
+            value={selected}
+            onChange={setPicked}
+            allowDeselect={false}
+            w={320}
+          />
+          <Button
+            variant="default"
+            size="xs"
+            loading={submit.isPending}
+            disabled={running || selected == null}
+            onClick={() => {
+              setPicked(selected);
+              submit.mutate({ body: revertBody(true) });
+            }}
+          >
+            {t("facetNames.revert.preview")}
+          </Button>
+          <Button
+            size="xs"
+            color="red"
+            disabled={running || submit.isPending || !preview}
+            onClick={() => void run()}
+          >
+            {t("facetNames.revert.run")}
+          </Button>
+          {running && <Loader size="xs" />}
+        </Group>
+      )}
+      {!preview && !running && options.length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("facetNames.revert.previewFirst")}
+        </Text>
+      )}
+      {revertResult?.revert && <FacetNamesSyncCounts result={revertResult} />}
+      <Text size="sm" fw={500}>
+        {t("facetNames.revert.markers")}
+      </Text>
+      {(markers.data?.items ?? []).length === 0 ? (
+        <Text size="sm" c="dimmed">
+          {t("facetNames.revert.markersNone")}
+        </Text>
+      ) : (
+        (markers.data?.items ?? []).map((marker) => (
+          <Group key={marker.id} gap="sm">
+            <Text size="sm">
+              {t("facetNames.revert.markerItem", {
+                id: marker.task_id ?? "-",
+                kind: marker.kind,
+                names: marker.name_count,
+              })}
+            </Text>
+            <Text size="xs" c="dimmed">
+              {marker.names_sample.slice(0, 6).join(" / ")}
+            </Text>
+            <Button
+              size="compact-xs"
+              variant="default"
+              loading={clear.isPending}
+              onClick={() => void clearMarker(marker.id)}
+            >
+              {t("facetNames.revert.clear")}
+            </Button>
+          </Group>
+        ))
       )}
     </Stack>
   );
@@ -239,12 +442,16 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
             <Tabs.List>
               <Tabs.Tab value="sync">{t("facetNames.tabs.sync")}</Tabs.Tab>
               <Tabs.Tab value="unmapped">{t("facetNames.tabs.unmapped")}</Tabs.Tab>
+              <Tabs.Tab value="revert">{t("facetNames.tabs.revert")}</Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value="sync" pt="sm">
               <SyncTab />
             </Tabs.Panel>
             <Tabs.Panel value="unmapped" pt="sm">
               <UnmappedTab kind={kind} />
+            </Tabs.Panel>
+            <Tabs.Panel value="revert" pt="sm">
+              <RevertTab />
             </Tabs.Panel>
           </Tabs>
         </Stack>
