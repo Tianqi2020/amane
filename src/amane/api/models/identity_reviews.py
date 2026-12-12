@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...db.models import IdentityResolution, IdentityReviewKind, IdentityReviewStatus, IdentityVerdict
 from ...enums import MetadataField
@@ -69,6 +69,8 @@ class IdentityAction(StrEnum):
 
 class IdentityResolveRequest(BaseModel):
     action: IdentityAction
+    note: str | None = Field(default=None, max_length=500)
+    """用户的说明 (例如确认时的原话), 和这次选择一起记进第二层 (``decided_by=user``); 空则按动作写默认说明."""
 
 
 class IdentityResolveResponse(BaseModel):

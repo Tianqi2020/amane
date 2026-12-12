@@ -29,5 +29,6 @@
 | 桌面菜单栏 / 托盘 / 打包 | [desktop.md](desktop.md) |
 | Android 壳 (WebView / APK) | [android.md](android.md) |
 | 后端测试 | [testing.md](testing.md) |
+| 同步上游 / fork 改动写法 / fork 偏离上游之处 | [upstream-sync.md](upstream-sync.md) |
 
 同一事实只出现在一个文档; 其它位置用相对链接.
