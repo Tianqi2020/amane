@@ -61,6 +61,7 @@ _HOUR = timedelta(hours=1)
 #: 失败类原因的重试冷却: 自上次**真的发出请求**起这么久之内, 缓存模式照常复用旧快照、不再请求. 不在表里的失败原因取 ``DEFAULT_COOLDOWN``.
 RETRY_COOLDOWN: dict[str, timedelta] = {
     "login_required": 24 * _HOUR,
+    "account_suspended": 24 * _HOUR,
     "cloudflare_challenge": 24 * _HOUR,
     "cloudflare_blocked": 24 * _HOUR,
     "ip_banned": 24 * _HOUR,
@@ -299,6 +300,8 @@ class StalePlan:
     """本次是缓存命中的节点键: 库里的快照整份保留 (含内部键), 不打标记 (本来就带 ``_stale`` 的只更新 ``at``)."""
     retained_sites: Collection[str] = ()
     """本次重新请求失败、聚合退回使用旧快照的节点键: 库里的旧快照内容与内部键整份保留, ``_stale`` 换成本次的 ``marks``."""
+    frozen_sites: Collection[str] = ()
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``."""
     exempt_sites: Collection[str] = ()
     """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
 
@@ -331,7 +334,9 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
     - 退回旧快照 (``retained_sites``): 同样叠加, ``_stale`` 换成本次的明确标记;
     - 其余没取到的: 有明确标记用明确标记, 否则 (``exempt_sites`` 除外) 补默认原因; 已带标记的只更新 ``at``.
     """
-    untouched = set(plan.untouched_sites)
+    frozen = set(plan.frozen_sites)
+    frozen_keys = {key for key in kept if key.split(":", 1)[0] in frozen}
+    untouched = set(plan.untouched_sites) | frozen_keys
     retained = set(plan.retained_sites)
     exempt = set(plan.exempt_sites)
     merged: dict[str, Any] = {}
@@ -345,7 +350,15 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
         explicit = plan.marks.get(site)
         if key in untouched:
             base = {**snap, **(incoming.get(key) or {})}
-            merged[key] = _refreshed(base, plan) if STALE_MARK in snap else base
+            if key in frozen_keys:
+                # 没发请求: 本次身份核对叠上来的内容 (``_identity`` / ``_rescue`` 等) 照常生效, 但 ``_stale`` 连原因与时间都不动.
+                if STALE_MARK in snap:
+                    base[STALE_MARK] = snap[STALE_MARK]
+                else:
+                    base.pop(STALE_MARK, None)
+                merged[key] = base
+            else:
+                merged[key] = _refreshed(base, plan) if STALE_MARK in snap else base
         elif key in retained:
             base = {**snap, **(incoming.get(key) or {})}
             merged[key] = {**base, STALE_MARK: dict(explicit or {"at": plan.at, "reason": "unknown"})}

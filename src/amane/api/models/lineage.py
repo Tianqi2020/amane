@@ -1,6 +1,6 @@
 """来源追溯 (第二层) 的接口模型."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -142,3 +142,42 @@ class LineageChooseSourceResponse(BaseModel):
     field: str
     site: str
     value: Any
+
+
+GapState = Literal["failed", "missing", "circuit_skipped"]
+
+
+def _default_gap_states() -> list[GapState]:
+    return ["failed", "circuit_skipped"]
+
+
+class SiteGapItem(BaseModel):
+    metadata_id: int
+    number: str
+    variant: str
+    content_type: str
+    state: GapState
+    """``failed`` = 请求失败过 (原因见 ``reason``); ``missing`` = 没有快照或没查."""
+    reason: str | None
+    """快照 ``_stale.reason`` (失败原因, 如 ``login_required``)."""
+    tried_at: str | None
+    source: Literal["raw", "lineage"]
+    """判定依据: 库里的快照状态 / 第二层逐站结论."""
+
+
+class SiteGapsResponse(BaseModel):
+    site: str
+    items: list[SiteGapItem]
+    counts: dict[str, int]
+    """按 ``state`` 计数 (不受 ``limit`` 截断影响的是 ``items`` 条数, 不是总数)."""
+    truncated: bool
+
+
+class SiteGapsRescrapeRequest(BaseModel):
+    site: str
+    states: list[GapState] = Field(default_factory=_default_gap_states)
+    """默认补 ``failed`` 与 ``circuit_skipped`` (登录失效熔断期间被跳过的); ``missing`` 要显式传: 它包含「站里本来就没有这部片」的情况, 全补会白白请求一大批永远没有结果的片."""
+    numbers: list[str] = Field(default_factory=list)
+    """只补这些番号 (在清单里的才排); 空 = 清单里全部."""
+    limit: int | None = Field(default=None, ge=1)
+    """最多排这么多部 (按库 id 升序); 空 = 不限. 配合限速分批补抓."""

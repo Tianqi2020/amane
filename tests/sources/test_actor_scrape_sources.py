@@ -174,6 +174,29 @@ async def test_actor_scrape_error_is_an_error_attempt(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("reason", "detail"),
+    [
+        (FailureReason.LOGIN_REQUIRED, "circuit_open"),
+        (FailureReason.ACCOUNT_SUSPENDED, "account_suspended"),
+        (FailureReason.RATE_LIMITED, "budget_exhausted"),
+    ],
+)
+async def test_actor_scrape_skips_without_a_request_write_no_attempt(
+    repo: Repository, hot: HotSettings, sources: SourcesStore, reason: FailureReason, detail: str
+) -> None:
+    """熔断 / 账号停用 / 预算用尽 (没真发请求): ``invoke_source`` 吞掉异常返回 None 后也不补写 miss, 第一层 fetch_attempts 里没有这个站."""
+    actor_id = await _actor(repo, "Skipped")
+    minnano = _PageActorCrawler("minnano", None, SourceError(reason, detail=detail))
+    gfriends = _PageActorCrawler("gfriends", ActorMetadata(name="Skipped", image_urls=[AVATAR]))
+    handler = ActorScrapeHandler(repo, _crawlers(minnano=minnano, gfriends=gfriends), AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    assert await ao.history_rows(conn, "fetch_attempts") == []
+    assert [s["site_key"] for s in await ao.history_rows(conn, "snapshots")] == ["gfriends"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_actor_scrape_survives_a_broken_sources_store(repo: Repository, hot: HotSettings, tmp_path: Path) -> None:
     actor_id = await _actor(repo, "Broken")
     sources_runtime.set_store(SourcesStore(tmp_path / "missing-dir" / "deeper" / SOURCES_DB_NAME))

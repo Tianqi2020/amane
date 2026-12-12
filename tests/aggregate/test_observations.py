@@ -175,3 +175,89 @@ async def test_local_nfo_source_url_is_not_normalized() -> None:
     result = await aggregate(SearchQuery("X"), {SiteName.LOCAL_NFO: PageCrawler(meta)}, field_priority=fp)
     (obs,) = result.observations
     assert obs.payload["source_url"] == url and result.raw[SiteName.LOCAL_NFO]["source_url"] == url
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "detail",
+    [
+        pytest.param("circuit_open", id="circuit_open"),
+        pytest.param("account_suspended", id="account_suspended"),
+        pytest.param("budget_exhausted", id="budget_exhausted"),
+    ],
+)
+async def test_skips_without_a_request_write_no_fetch_attempt(detail: str) -> None:
+    """熔断 / 账号停用 / 预算用完 / 逐请求闸门拦下 (detail 同上) = 没真发请求: 第一层不写 fetch_attempts, 也不收观测."""
+    reason = {
+        "circuit_open": FailureReason.LOGIN_REQUIRED,
+        "account_suspended": FailureReason.ACCOUNT_SUSPENDED,
+        "budget_exhausted": FailureReason.RATE_LIMITED,
+    }[detail]
+    state = await execute_graph(_graph(DB), {K1: RaisingCrawler(SourceError(reason, detail=detail))}, SearchQuery("X"))
+    assert state.attempts == [] and state.observations == []
+    assert K1 in state.circuit_skipped
+
+
+@pytest.mark.asyncio
+async def test_real_failure_still_writes_an_attempt_next_to_skips() -> None:
+    state = await execute_graph(
+        _graph(DB), {K1: RaisingCrawler(SourceError(FailureReason.TIMEOUT, detail="boom"))}, SearchQuery("X")
+    )
+    assert [a.outcome for a in state.attempts] == ["error"]
+
+
+@pytest.mark.asyncio
+async def test_on_demand_site_not_triggered_writes_no_attempt_or_observation() -> None:
+    """按需站没触发: 前两段只用旧快照、没请求, 第三段也不请求 -> 没有观测也没有尝试 (fetch_attempts 只记真发出去的请求)."""
+    from amane.aggregate.engine import ON_DEMAND_NOT_TRIGGERED
+    from tests.aggregate.test_on_demand import DB as ODB
+    from tests.aggregate.test_on_demand import DMM as ODMM
+    from tests.aggregate.test_on_demand import _complete, _db_film, _run
+
+    dmm = MockCrawler(_complete())
+    odb = MockCrawler(_db_film())
+    result = await _run({ODMM: dmm, ODB: odb}, route=[ODMM])
+    assert odb.fetch_calls == []  # 没请求
+    assert result.skip_reasons.get(ODB) == ON_DEMAND_NOT_TRIGGERED
+    assert not [a for a in result.attempts if a.key == ODB]
+    assert not [o for o in result.observations if o.key == ODB]
+
+
+@pytest.mark.asyncio
+async def test_known_url_detail_page_is_captured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """已知详情地址 (``_fetch_known``) 直接取详情页时, 页面同样被第一层截到."""
+    from amane.crawlers.base import Crawler
+    from amane.crawlers.http import collect_details
+
+    async def scrape_with_page(self, url, options=None):
+        from amane.crawlers.http import _detail_sink
+
+        sink = _detail_sink()
+        assert sink is not None  # 在 capture_detail() 里
+        sink(method="GET", url=url, final_url=url, http_status=200, content_type="text/html", body=b"x", rendered=False)
+        return _full_metadata(number="X")
+
+    class _Probe(Crawler):
+        base_url = "https://x.test"
+        _scrape = scrape_with_page
+
+        def __init__(self) -> None:
+            self._profile = type("P", (), {"reuse_known_url": True})()
+
+        @property
+        def logger(self):  # type: ignore[override]
+            return type("L", (), {"info": lambda *a, **k: None})()
+
+        async def _search(self, query, options=None):
+            return None
+
+        @property
+        def profile(self):  # type: ignore[override]
+            return self._profile
+
+    crawler = _Probe()
+    from amane.crawlers.models import FetchOptions
+
+    with collect_details() as collector:
+        found = await crawler._fetch_known(SearchQuery("X"), FetchOptions(known_url="https://x.test/v/1"))
+    assert found is not None and len(collector.pages) == 1

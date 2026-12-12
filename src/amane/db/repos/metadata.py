@@ -1263,6 +1263,27 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.refresh(metadata)
             return metadata
 
+    async def list_metadata_raw(self, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:
+        """站点快照状态用 (只读, 按 id 分页, 不含已弃置的): 条目的身份键、内容类型与全部站点快照 ``raw``."""
+        async with self._session() as session:
+            result = await session.exec(
+                select(Metadata)
+                .where(col(Metadata.discarded_at).is_(None))
+                .order_by(col(Metadata.id))
+                .offset(offset)
+                .limit(limit)
+            )
+            return [
+                {
+                    "id": m.id,
+                    "number": m.number,
+                    "variant": m.variant,
+                    "content_type": m.content_type,
+                    "raw": m.raw or {},
+                }
+                for m in result.all()
+            ]
+
     async def list_metadata_values(self, *, offset: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         """第二层自检用: 条目的身份键、第二层指针与全部登记的值列 (只读, 按 id 分页)."""
         from ...lineage.fields import RECORDED

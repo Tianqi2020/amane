@@ -31,6 +31,9 @@ from tests.helpers import stub_web_session
 from tests.media.test_pipeline import FakeClient
 from tests.net.test_http import _no_sleep, _StubResponse, _StubSession
 
+# 这里测的是各设置对刮削的影响, 不是按需抓取: javdb / javlibrary 照常当主来源请求.
+pytestmark = pytest.mark.usefixtures("javdb_always_requested")
+
 if TYPE_CHECKING:
     from pathlib import Path
 

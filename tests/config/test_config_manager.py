@@ -562,8 +562,8 @@ class TestFrozenKeyDictCompleteness:
     @pytest.mark.parametrize(
         ("payload", "javdb_proxy", "javdb_rate"),
         [
-            ({"javdb": {"use_proxy": False}}, False, 2),
-            ({}, True, 2),
+            ({"javdb": {"use_proxy": False}}, False, 0.1),  # javdb 默认 0.1 (基础间隔 10 秒), 缺键按新默认
+            ({}, True, 0.1),
             ({"gone": {"use_proxy": False}, "javdb": {"rate_limit": 1.0}}, True, 1.0),
         ],
     )

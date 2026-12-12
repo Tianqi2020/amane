@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
+  getSystemAlertsQueryKey,
   getTaskOverviewQueryKey,
   getTaskResumeQueryKey,
   listMediaQueryKey,
@@ -231,6 +232,10 @@ function handleEvent(queryClient: QueryClient, event: WSEvent) {
       queryClient.invalidateQueries({ queryKey: listMediaQueryKey() });
       break;
     case "log": {
+      // 站点登录失效、缺依赖等告警变化 (后端告警栏): 立即刷新顶部提示.
+      if (event.data.type === "system.alerts") {
+        queryClient.invalidateQueries({ queryKey: getSystemAlertsQueryKey() });
+      }
       useLogStore.getState().addEntry(event.data);
       break;
     }

@@ -8,6 +8,7 @@ import math
 import random
 import re
 import time
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -24,16 +25,18 @@ from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
-from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
+from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .recording import emit_response, get_bound_http_recorder, skip_body_recording
+from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
     from pathlib import Path
 
     from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
+    from .site_session import SessionStore
 
 logger = structlog.get_logger()
 
@@ -255,15 +258,50 @@ class _FingerprintPicker:
         return None
 
 
+class SpacedLimiter:
+    """带随机抖动的严格平滑限流: 相邻两次请求开始的间隔 = ``1 / rate`` + ``[0, jitter]`` 内的均匀随机数 (拟人节奏), 无突发.
+
+    随机源、时钟与睡眠都可注入 (测试用). 持锁等待, 所以多个等待者按到达顺序放行.
+    """
+
+    def __init__(
+        self,
+        rate: float,
+        jitter: float,
+        *,
+        rng: random.Random | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.base_interval = 1 / rate
+        self.jitter = jitter
+        self._rng = rng or random.Random()
+        self._clock = clock
+        self._sleep = sleep
+        self._next = float("-inf")
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        async with self._lock:
+            wait = self._next - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
+            now = max(self._clock(), self._next)
+            self._next = now + self.base_interval + self._rng.uniform(0, self.jitter)
+
+
 class RateLimiters:
     """严格平滑限流: ``AsyncLimiter(1, 1/rate)``, 桶容量 1, 完全无突发."""
 
     _BUILTIN_HOSTS = frozenset({"127.0.0.1", "localhost"})
     _LOCALHOST_RATE = 300.0
 
-    def __init__(self, default_rate: float = 5):
+    def __init__(self, default_rate: float = 5, *, rng: random.Random | None = None):
         self._default_rate = default_rate
-        self._limiters: dict[str, AsyncLimiter] = {
+        self._rng = rng
+        self._max_concurrency: dict[str, int] = {}
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._limiters: dict[str, AsyncLimiter | SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
             "localhost": _make_limiter(self._LOCALHOST_RATE),
         }
@@ -277,13 +315,14 @@ class RateLimiters:
         *,
         source_rates: Mapping[str, float | None] | None = None,
         default_rate: float = 5,
+        rng: random.Random | None = None,
     ) -> RateLimiters:
-        """优先级: 全局 network.rate_limits > site_config.rate_limit > 默认."""
-        instance = cls(default_rate=default_rate)
+        """优先级: 全局 network.rate_limits > site_config.rate_limit > 默认. 站点设置的 ``jitter_seconds`` 给该站的间隔加随机抖动."""
+        instance = cls(default_rate=default_rate, rng=rng)
 
         # site_config.rate_limit (低优先级)
         for site_name, cfg in site_configs.items():
-            if cfg.rate_limit is None:
+            if cfg.rate_limit is None and cfg.max_concurrency is None:
                 continue
             base_urls = list(site_urls.get(str(site_name), []))
             if cfg.base_url:
@@ -291,7 +330,10 @@ class RateLimiters:
             for url in base_urls:
                 host = httpx.URL(url).host
                 if host:
-                    instance._limiters[host] = _make_limiter(cfg.rate_limit)
+                    if cfg.rate_limit is not None:
+                        instance._limiters[host] = _make_limiter(cfg.rate_limit, cfg.jitter_seconds, rng=rng)
+                    if cfg.max_concurrency:  # 0 = 明确不限, 与留空一样不设上限
+                        instance.set_max_concurrency(host, cfg.max_concurrency)
 
         # Plugin descriptors can provide a source-level default without being
         # forced into the core SiteConfig model.
@@ -313,7 +355,7 @@ class RateLimiters:
 
         return instance
 
-    def get(self, host: str, *, rate: float | None = None) -> AsyncLimiter:
+    def get(self, host: str, *, rate: float | None = None) -> AsyncLimiter | SpacedLimiter:
         if host not in self._limiters:
             self._limiters[host] = _make_limiter(rate or self._default_rate)
         return self._limiters[host]
@@ -321,9 +363,21 @@ class RateLimiters:
     def set_rate(self, host: str, rate: float) -> None:
         self._limiters[host] = _make_limiter(rate)
 
+    def set_max_concurrency(self, host: str, limit: int) -> None:
+        """该主机同时在途的请求上限 (``SiteConfig.max_concurrency``); 与限速独立: 限速管开始的间隔, 这里管同时在途的个数."""
+        self._max_concurrency[host] = limit
+        self._semaphores[host] = asyncio.Semaphore(limit)
 
-def _make_limiter(rate: float) -> AsyncLimiter:
-    """``AsyncLimiter(1, 1/rate)``: 桶容量 1, 无突发."""
+    def slot(self, host: str | None) -> AbstractAsyncContextManager[Any]:
+        """占一个并发名额; 该主机没设上限时不占."""
+        semaphore = self._semaphores.get(host) if host else None
+        return semaphore if semaphore is not None else nullcontext()
+
+
+def _make_limiter(rate: float, jitter: float = 0, *, rng: random.Random | None = None) -> AsyncLimiter | SpacedLimiter:
+    """``AsyncLimiter(1, 1/rate)``: 桶容量 1, 无突发; 有抖动时用 ``SpacedLimiter``."""
+    if jitter > 0:
+        return SpacedLimiter(rate, jitter, rng=rng)
     return AsyncLimiter(1, 1 / rate)
 
 
@@ -395,6 +449,21 @@ def _with_same_origin_referer(
     return {**(headers or {}), "Referer": f"https://{host}/"}
 
 
+type CookieSource = Mapping[str, str] | Callable[[], Mapping[str, str] | None] | None
+"""请求带的 cookie: 现成的映射, 或在占到并发名额、真正发出前才取值的函数 (取当时的会话值, 不用调用时就算好的旧值)."""
+
+
+class _SkippedRequest(SourceError):
+    """逐请求闸门不放行 (账号停用 / 请求预算): 请求没发出, 不重试."""
+
+
+def _queue_clock() -> Any:
+    """当前上下文里的排队时间钟 (第三段为每个站设置的), 没有就 ``None``; 延迟导入避免 net 与 crawlers 的包级循环."""
+    from ..crawlers.queue_clock import current_queue_clock
+
+    return current_queue_clock()
+
+
 _TLS_SETTING = "network.tls_insecure_hosts"
 _CURLE_PEER_FAILED_VERIFICATION = CurlECode.PEER_FAILED_VERIFICATION
 """libcurl: 服务器证书或指纹校验失败 (自签、过期、主机名不符、链不全)."""
@@ -417,8 +486,10 @@ class WebClient:
         max_clients: int = 50,
         limiters: RateLimiters,
         same_origin_referer_hosts: frozenset[str] = frozenset(),
+        sessions: SessionStore | None = None,
         tls_insecure_hosts: Iterable[str] = (),
     ):
+        self._sessions = sessions
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
         self._timeout = timeout
@@ -447,6 +518,10 @@ class WebClient:
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
 
+    def slot(self, url: str) -> AbstractAsyncContextManager[Any]:
+        """该 host 的并发名额 (``SiteConfig.max_concurrency``); 不经 ``request`` 的通道 (浏览器渲染) 用它让并发上限同样生效."""
+        return self._limiters.slot(httpx.URL(url).host)
+
     def verifies_tls(self, host: str | None) -> bool:
         """``host`` 的 HTTPS 是否校验证书: 默认校验; 只有设置 ``network.tls_insecure_hosts`` 里的主机 (含子域名) 放行."""
         if not host or not self._tls_insecure_hosts:
@@ -456,7 +531,28 @@ class WebClient:
 
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
-        await self._limiters.get(httpx.URL(url).host).acquire()
+        host = httpx.URL(url).host
+        clock = _queue_clock()
+        if clock is not None:
+            clock.begin()  # 等限速许可的时间不计入调用方的总时限 (第三段取回时限)
+        try:
+            await self._limiters.get(host).acquire()
+        finally:
+            if clock is not None:
+                clock.end()
+        self._gate_request(url, host)
+        if self._sessions is not None and host:
+            self._sessions.record_request(host)  # 浏览器渲染也是一次发往站点的请求, 计入请求预算
+
+    def _gate_request(self, url: str, host: str | None) -> None:
+        """逐请求闸门: 已占到名额、取到许可, 马上要发出时再查一次停用与预算 (排队期间站点可能被停用 / 预算用完); 不放行就不发."""
+        if self._sessions is None or not host:
+            return
+        detail = self._sessions.request_gate(host)
+        if detail is None:
+            return
+        reason = FailureReason.ACCOUNT_SUSPENDED if detail == ACCOUNT_SUSPENDED_DETAIL else FailureReason.RATE_LIMITED
+        raise _SkippedRequest(reason, url=url, detail=detail)
 
     def _proxy_for(self, host: str | None) -> str | None:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
@@ -474,7 +570,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         data: Any | None = None,
         json: Any | None = None,
         use_proxy: bool = True,
@@ -577,7 +673,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         data: Any | None = None,
         json: Any | None = None,
         use_proxy: bool = True,
@@ -593,7 +689,9 @@ class WebClient:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
         headers = _with_same_origin_referer(host, headers, self._same_origin_referer_hosts)
-        await self._limiters.get(host).acquire()
+        need_permit = (
+            True  # 限速许可在占到并发名额之后再取: 先取许可再排队, 排队期间许可作废, 名额一放开两个请求会同时发出
+        )
 
         key = host or url
         total_attempts = 1 + self._max_retries
@@ -608,27 +706,45 @@ class WebClient:
         while True:
             sent += 1
             resp = None
+            issued = 0
             impersonate = self._fingerprints.select(key)
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
             session = self._h1_session if http_version is not None else self._session
             should_retry = False
+            clock = _queue_clock()
+            if clock is not None:
+                clock.begin()  # 等并发名额与限速许可的时间不计入调用方的总时限 (第三段取回时限)
             try:
-                resp = await session.request(
-                    method,
-                    url,
-                    headers=headers,
-                    cookies=cookies,
-                    data=data,
-                    json=json,
-                    proxy=self._proxy_for(host) if use_proxy else None,
-                    timeout=timeout or self._timeout,
-                    allow_redirects=allow_redirects,
-                    impersonate=impersonate,
-                    stream=stream,
-                    http_version=http_version,  # None: 不设该选项, 按指纹协商
-                    verify=self.verifies_tls(host),
-                )
+                async with self._limiters.slot(host):
+                    if need_permit:
+                        await self._limiters.get(host).acquire()
+                        need_permit = False
+                    if clock is not None:
+                        clock.end()
+                    self._gate_request(url, host)
+                    # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
+                    issued = self._sessions.next_seq() if self._sessions is not None else 0
+                    last_send_seq.set(issued)
+                    if self._sessions is not None and host:
+                        self._sessions.record_request(host)  # 请求预算: 只数真正发出的 (含重试与换指纹重发)
+                    sent_cookies = cast("Mapping[str, str] | None", cookies() if callable(cookies) else cookies)
+                    resp = await session.request(
+                        method,
+                        url,
+                        headers=headers,
+                        cookies=dict(sent_cookies) if sent_cookies else None,
+                        data=data,
+                        json=json,
+                        proxy=self._proxy_for(host) if use_proxy else None,
+                        timeout=timeout or self._timeout,
+                        allow_redirects=allow_redirects,
+                        impersonate=impersonate,
+                        stream=stream,
+                        http_version=http_version,  # None: 不设该选项, 按指纹协商
+                        verify=self.verifies_tls(host),
+                    )
+                self._observe_cookies(url, issued, resp)
                 extra_ok = ok_statuses or frozenset()
                 if (
                     resp.status_code < 300
@@ -654,6 +770,8 @@ class WebClient:
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
 
+            except _SkippedRequest:
+                raise  # 排队期间站点被停用 / 预算用完: 没发请求, 原样交给上层按「跳过」处理 (不重试, 不当失败)
             except CurlError as e:
                 if _is_tls_verify_error(e):
                     # 证书不过重试也不会过: 直接失败, 日志点明可在设置里按主机放行.
@@ -671,6 +789,9 @@ class WebClient:
                 should_retry = True
             except Exception as e:
                 failure = RequestFailure(kind=FailureKind.UNEXPECTED, message=f"unexpected: {type(e).__name__}: {e}")
+            finally:
+                if clock is not None:
+                    clock.end()
 
             if resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.
@@ -686,8 +807,8 @@ class WebClient:
                         rejected=impersonate,
                         impersonate=rotated,
                     )
-                    # 轮换重发是同一 host 的额外请求, 与首次请求一样先取限速许可: 严格平滑桶不允许突发.
-                    await self._limiters.get(host).acquire()
+                    # 轮换重发是同一 host 的额外请求, 与首次请求一样要限速许可 (严格平滑桶不允许突发); 下一轮占到名额后再取.
+                    need_permit = True
                     await self._close(resp)
                     continue
 
@@ -706,6 +827,7 @@ class WebClient:
             )
             await self._close(resp)
             await asyncio.sleep(wait)
+            need_permit = True  # 重发也是同一 host 的一次请求, 下一轮占到名额后重新取限速许可
 
         await self._close(resp)
         # 快速失败的质询是预期内的转交, 不是故障: 上层转浏览器失败时自会报错.
@@ -725,6 +847,17 @@ class WebClient:
         )
         self._record_exchange(method, url, resp=resp, error=failure.message if failure else None, t0=t0, attempts=sent)
         raise RequestError(url, failure)
+
+    def _observe_cookies(self, url: str, issued: int, resp: Response) -> None:
+        """应答里的 Set-Cookie 交给站点会话 (见 ``site_session``); 任何失败都不影响请求本身."""
+        if self._sessions is None:
+            return
+        try:
+            headers = response_set_cookies(resp)
+            if headers:
+                self._sessions.observe(url, issued, headers)
+        except Exception:
+            logger.warning("site session cookie update failed", exc_info=True)
 
     def _record_exchange(
         self,
@@ -782,7 +915,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
         challenge_fails_fast: bool = False,
@@ -807,7 +940,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         use_proxy: bool = True,
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
@@ -827,7 +960,7 @@ class WebClient:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
         fail_fast_statuses: frozenset[int] | None = None,
@@ -851,7 +984,7 @@ class WebClient:
         data: Any | None = None,
         json: Any | None = None,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
     ) -> str:
@@ -872,7 +1005,7 @@ class WebClient:
         data: Any | None = None,
         json: Any | None = None,
         headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
+        cookies: CookieSource = None,
         use_proxy: bool = True,
     ) -> Any:
         resp = await self.request(

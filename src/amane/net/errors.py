@@ -61,6 +61,8 @@ class FailureReason(StrEnum):
     AGE_VERIFICATION = "age_verification"
     LOGIN_REQUIRED = "login_required"
     """站点要求登录而凭据缺失或已失效; 受限页面被重定向到登录页."""
+    ACCOUNT_SUSPENDED = "account_suspended"
+    """站点把账号临时停用 (多为请求过快被判为异常采集): 到恢复时间前该站不再请求, 见 ``net.site_session``."""
     EMPTY_RESPONSE = "empty_response"
     NO_USABLE_METADATA = "no_usable_metadata"
     """请求成功但未解析出元数据; 区别于 NOT_FOUND 的 HTTP 404."""

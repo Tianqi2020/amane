@@ -3,14 +3,24 @@ from urllib.parse import urljoin
 
 from parsel import Selector
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
 from ..base import Crawler, CrawlerProfile
-from ..login_probe import LoginProbe
+from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text, is_same_number
 
-#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出链接, 未登录有登录链接), 未用真实账号验证.
-JAVLIBRARY_LOGIN_PROBE = LoginProbe(path="/cn/", logged_in_markers=("logout.php",), logged_out_markers=("login.php",))
+#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出链接, 未登录有登录链接), 未用真实账号验证, 所以**不声明** ``login_cookie_names``:
+#: 不接入登录失效熔断 (认错标记会把正常刮削整站熔断), 只接入账号停用识别 (停用页措辞是推断的, 没有见过真实页面; 识别不到只是不熔断, 不会误停).
+#: 站点配的 ``userid`` / ``session`` 说明它也是登录账号, 同样可能被停用, 所以请求预算与拟人节奏照样生效.
+JAVLIBRARY_LOGIN_PROBE = LoginProbe(
+    path="/cn/",
+    logged_in_markers=("logout.php",),
+    logged_out_markers=("login.php",),
+    suspended_markers=SUSPENDED_MARKERS,
+    suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
+    # 用户写的内容: 详情页的评论与短评区. 精确选择器, 依据公开页面结构推断, 没有对着真实页面核对 (同 javdb: 以后用留存的原始页补夹具).
+    user_content_selectors=("#video_comments", "#video_reviews", ".comment"),
+)
 
 _GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")
 
@@ -23,6 +33,20 @@ class JavLibraryCrawler(Crawler):
             base_url="https://www.javlibrary.com",
             login_probe=JAVLIBRARY_LOGIN_PROBE,
             needs_browser=True,
+            # 按需抓取 (``SiteConfig.on_demand``, javlibrary 默认开) 时第三段能补的字段: 本站解析得出的 (没有系列 / 简介 / 剧照 / 竖版封面).
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.ACTORS,
+                    MetadataField.DIRECTORS,
+                    MetadataField.TAGS,
+                    MetadataField.RELEASE,
+                    MetadataField.RUNTIME,
+                    MetadataField.PUBLISHER,
+                    MetadataField.STUDIO,
+                    MetadataField.THUMB_URLS,
+                }
+            ),
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

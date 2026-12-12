@@ -153,6 +153,14 @@ class AggregateResult:
     """重新请求失败、退回使用库里带 ``_stale`` 的旧快照的节点键: 它们进了聚合, 库里保留旧快照并更新 ``_stale``."""
     stale_fallback_keys: list[str] = field(default_factory=list)
     """同 ``stale_fallback_sites`` 但是快照键 (带语言后缀): 第二层按键记哪些快照是复用的旧数据."""
+    frozen_sites: list[str] = field(default_factory=list)
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与标记原样保留, 也不记失败."""
+    circuit_skipped_sites: list[str] = field(default_factory=list)
+    """被熔断 / 账号停用 / 请求预算用完而跳过的站名: 没发请求、不算失败; 第二层逐站结论记 ``skipped``, 补抓清单据此列为 ``circuit_skipped``.
+    具体是哪一种见 ``skip_reasons``."""
+    skip_reasons: dict[str, str] = field(default_factory=dict)
+    """没发请求的站 → 原因 (第二层逐站结论的 basis): ``circuit_open`` / ``account_suspended`` / ``budget_exhausted``, 以及按需站没触发的
+    ``on_demand_not_triggered`` (这一种不在 ``circuit_skipped_sites`` 里: 不是出了问题, 补抓清单也不列)."""
     fallback_sites: list[str] = field(default_factory=list)
     """兜底放行而实际发了请求的站 (站名): 其它来源全无可用结果时对被前缀跳过的专属站补查的那一轮."""
     fallback_hits: list[str] = field(default_factory=list)

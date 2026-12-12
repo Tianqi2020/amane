@@ -4,7 +4,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -19,10 +19,14 @@ from ..aggregate import (
     acceptable_text,
     aggregate,
     anchor_priority,
+    cache_only_sites,
     compile_priority,
     field_source_key,
+    fresh_sites,
+    frozen_snapshots,
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
+from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
 from ..aggregate.identity import build_views, released_status
 from ..aggregate.models import ObservationCollector
 from ..aggregate.reconcile import (
@@ -245,6 +249,42 @@ RELEASE_MIN_CONFIDENCE = 0.8
 """解除 held 的身份答复至少要有的把握 (与 ``nfo_import.min_confidence`` 取较大者): 解除会让另一部片的值进库, 比一般的字段裁决更谨慎."""
 
 
+ON_DEMAND_FALLBACK_ALERT = "on_demand_fallback"
+"""系统告警 code: 主路由除按需站外一个来源也建不出来, 按需站退回成每部都请求 (``params = {"sites": 站名逗号串}``)."""
+
+
+def _on_demand_counts(reports: Sequence[Mapping[str, Any]], sites: Sequence[str]) -> dict[str, dict[str, int]]:
+    """任务摘要里按需站的触发情况: 请求了的按各触发原因记 1 次, 没触发记 ``not_triggered``, 因别的原因没请求 (没参照 / 没东西可补等) 记那个原因."""
+    out: dict[str, dict[str, int]] = {}
+    for site in sites:
+        entry = next((item for item in reports if item.get("site") == site), None)
+        if entry is None:
+            continue
+        triggers = entry.get("triggers") or []
+        if triggers:
+            out[site] = {str(t): 1 for t in triggers}
+        elif entry.get("reason") == ON_DEMAND_NOT_TRIGGERED:
+            out[site] = {"not_triggered": 1}
+        elif entry.get("reason"):
+            out[site] = {str(entry["reason"]): 1}
+    return out
+
+
+class _AlertSink(Protocol):
+    def raise_alert(self, key: str, code: str, severity: Literal["warning", "error"], **params: str) -> bool: ...
+
+    def clear(self, key: str) -> bool: ...
+
+
+_alert_sink: _AlertSink | None = None
+
+
+def set_alert_sink(sink: _AlertSink | None) -> None:
+    """装配时把系统告警栏 (``app.alerts.AlertBoard``) 交给刮削处理器; 不设置时只写日志."""
+    global _alert_sink
+    _alert_sink = sink
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -280,14 +320,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
         self._rescue_sources = frozenset(d.id for d in catalog if SourceTrait.RESCUE in d.traits)
         # 兜底来源声明的「只补这些字段」; 没声明 (空) 的站可补全部字段.
+        # 按需站 (``SiteConfig.on_demand``, 如 javdb) 也声明它能补哪些字段, 不一定带 RESCUE 特性.
         self._rescue_field_limits = {
             d.id: frozenset(MetadataField(name) for name in d.rescue_fields if name in MetadataField._value2member_map_)
             for d in catalog
-            if SourceTrait.RESCUE in d.traits and d.rescue_fields
+            if d.rescue_fields
         }
 
     def _hot(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._config
+
+    async def _alert_on_demand_fallback(self, sites: Sequence[str], number: str) -> None:
+        """主路由建不出来、按需站退回成每部都请求: 写日志并登记告警 (下一次主路由正常的刮削清掉它)."""
+        current().warning("on-demand sites fall back to the main route", number=number, sites=list(sites))
+        if _alert_sink is not None and sites:
+            _alert_sink.raise_alert(
+                ON_DEMAND_FALLBACK_ALERT, ON_DEMAND_FALLBACK_ALERT, "warning", sites=",".join(sites)
+            )
 
     def _current_translator(self) -> Translator | None:
         return self._hot_source.translator() if self._hot_source is not None else self._translator
@@ -352,21 +401,37 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             route = [site for site in route if site != SiteName.LOCAL_NFO]
         # 兜底来源 (第三段): 该类型的 rescue_routes, 再接上路由里声明了 RESCUE 特性的站 (去重保序); 它们不进主路由与字段链.
         route = list(route or ())
+        # 按需站 (``SiteConfig.on_demand``): 仍留在主路由的原位置 (有库里旧快照就照常参与字段聚合, 但前两段不为它发请求),
+        # 第三段按触发条件决定要不要请求新数据; 点名补抓 / 点名重刮的站是用户要它请求, 不按需.
+        explicit = {*payload.only_sites, *payload.fresh_sites}
+        on_demand = [
+            str(site)
+            for site in route
+            if (cfg := start_hot.scraping.site_config.get(str(site))) is not None
+            and cfg.on_demand
+            and str(site) not in self._rescue_sources
+            and str(site) not in explicit
+        ]
+        moved = self._rescue_sources
         rescue = list(
             dict.fromkeys(
                 [
                     *(str(site) for site in start_hot.scraping.rescue_routes.get(content_type, ())),
-                    *(str(site) for site in route if str(site) in self._rescue_sources),
+                    *(str(site) for site in route if str(site) in moved),
+                    *on_demand,
                 ]
             )
         )
-        route = [site for site in route if str(site) not in self._rescue_sources]
-        rescue = [site for site in rescue if site not in {str(s) for s in route}]
+        route = [site for site in route if str(site) not in moved]
+        rescue = [site for site in rescue if site in on_demand or site not in {str(s) for s in route}]
+        if payload.only_sites:
+            rescue = []  # 只补抓指定的站: 兜底来源不请求
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
             route = [SiteName.LOCAL_NFO]
             read_legacy_nfo = False
             rescue = []
+            on_demand = []
         nfo_attempted = read_legacy_nfo and file is not None
         if not route:
             rec.warning("no eligible crawlers for content type", content_type=content_type)
@@ -375,6 +440,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rec.update_summary(eligible_sites=[str(s) for s in route])
 
         crawlers = await self._factory.get_crawlers(route)
+        if on_demand and not any(name in crawlers for name in route if name not in on_demand):
+            # 主路由里除按需站外一个来源也建不出来: 前两段没有任何可比的数据, 按需站不能再等第三段触发, 这次照常当主来源请求.
+            rescue = [site for site in rescue if site not in on_demand]
+            await self._alert_on_demand_fallback([name for name in on_demand if name in crawlers], payload.number)
+            on_demand = []
+        elif on_demand and _alert_sink is not None:
+            _alert_sink.clear(ON_DEMAND_FALLBACK_ALERT)
         if not crawlers:
             current().warning("no crawlers available", requested=route)
             return TaskResult(success=False, error=f"番号 {payload.number} 没有可用来源")
@@ -384,7 +456,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if rescue
             else {}
         )
-        rescue_sites = [name for name in rescue if name in rescue_crawlers]
+        rescue_sites = [name for name in rescue if name in rescue_crawlers or name in on_demand]
         rescue_fields = await self._rescue_fields(payload.number, variant, rescue_sites, start_hot, db_data)
         if rescue_sites:
             rec.info(
@@ -476,25 +548,35 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await self.report_progress(current, progress_total, message)
 
         # 出站: 执行获取图 (execute_graph), 声明依赖的来源在第二段; 按 use_cache 复用 raw 快照.
-        result = await aggregate(
-            q,
-            {**crawlers, **rescue_crawlers},
-            field_priority,
-            field_language,
-            cache_raw,
-            on_progress=_on_fetch_progress,
-            multi_lang_sites=self._multi_language_sources,
-            deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
-            load_rules=self._load_rules,
-            rescue_sites=rescue_sites,
-            rescue_fields=rescue_fields,
-            load_actor_identity=self._load_actor_identity,
-            costar_supplement=costar_on,
-            suppressed_costars=suppressed_costars,
-            approved_costars=approved_costars,
-            check_costar_identity=check_costar_identity,
-            witness=witness,
-        )
+        # 只补抓指定的站: 其余站只用库里的快照 (见 ``cache_only_sites``).
+        only = set(payload.only_sites)
+        # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
+        stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
+        with (
+            cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()),
+            frozen_snapshots(stored.raw if stored is not None else None),
+            fresh_sites([str(name) for name in payload.fresh_sites]),
+        ):
+            result = await aggregate(
+                q,
+                {**crawlers, **rescue_crawlers},
+                field_priority,
+                field_language,
+                cache_raw,
+                on_progress=_on_fetch_progress,
+                multi_lang_sites=self._multi_language_sources,
+                deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
+                load_rules=self._load_rules,
+                rescue_sites=rescue_sites,
+                rescue_fields=rescue_fields,
+                load_actor_identity=self._load_actor_identity,
+                costar_supplement=costar_on,
+                suppressed_costars=suppressed_costars,
+                approved_costars=approved_costars,
+                check_costar_identity=check_costar_identity,
+                witness=witness,
+                on_demand_sites=on_demand,
+            )
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)
@@ -506,6 +588,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
             # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
             rec.update_summary(sites_queried=list(result.sites_queried))
+            if on_demand:
+                rec.update_summary(
+                    on_demand_triggers=_on_demand_counts(
+                        result.rescue_report, [name for name in on_demand if name in crawlers]
+                    )
+                )
 
             legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
             legacy_failure: str | None = None
@@ -523,6 +611,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         multi_lang_sites=self._multi_language_sources,
                         deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
                         load_rules=self._load_rules,
+                        on_demand_sites=on_demand,
                     )
                     collector.absorb(narrowed)
                     return narrowed
@@ -850,7 +939,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.witness, result.held_sources, result.excluded_sources, bound.duration if bound else None
             ),
         )
-        unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
+        unverified_sites = _unverified_sites(
+            result.sites_queried,
+            result.failed_sites,
+            current().site_outcomes(),
+            {*result.frozen_sites, *result.skip_reasons},
+        )
         if legacy is not None:
             _, outcome = legacy
             # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
@@ -1113,6 +1207,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 reused_sites={
                     *(o.site for o in current().site_outcomes() if o.outcome is SiteOutcomeKind.CACHE_HIT),
                     *result.stale_fallback_keys,
+                    *(key for key in meta.raw if key.split(":", 1)[0] in result.frozen_sites),
                 },
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
@@ -1250,6 +1345,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.clue_mismatch_sites = [*failed.clue_mismatch_sites, *fallback.clue_mismatch_sites]
         fallback.skipped_by_prefix = [*failed.skipped_by_prefix, *fallback.skipped_by_prefix]
         fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
+        fallback.frozen_sites = sorted({*failed.frozen_sites, *fallback.frozen_sites})
+        fallback.circuit_skipped_sites = sorted({*failed.circuit_skipped_sites, *fallback.circuit_skipped_sites})
+        fallback.skip_reasons = {**failed.skip_reasons, **fallback.skip_reasons}
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
         return fallback
 
@@ -1551,6 +1649,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             at=stamp.isoformat(),
             marks=marks,
             retained_sites=set(result.stale_fallback_sites),
+            frozen_sites=set(result.frozen_sites),
             exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
             routed_sites=None if ambiguous else {str(site).split(":", 1)[0] for site in (*route, *rescue)},
@@ -2272,9 +2371,15 @@ def _lock_field(name: str) -> MetadataField | None:
 
 
 def _unverified_sites(
-    sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
+    sites_queried: Sequence[str],
+    failed_sites: Sequence[str],
+    outcomes: Sequence[SiteOutcomeRecord],
+    not_requested: Collection[str] = (),
 ) -> set[str]:
-    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是 not_found、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是 not_found、且没有任何节点成功. 查不出原因的失败按没核对成算.
+
+    ``not_requested`` 是没发请求的站 (冻结的、``skip_reasons`` 里的: 按需站没触发 / 熔断 / 账号停用 / 预算用尽 / 逐请求闸门拦下): 没核对过,
+    沿用上次的身份差异行, 不能当成「核对过」或「没查询」清掉."""
     reasons = {row.site: row.reason for row in outcomes}
     failed = set(failed_sites)
     ok: set[str] = set()
@@ -2285,4 +2390,4 @@ def _unverified_sites(
             ok.add(site)
         else:
             bad.add(site)
-    return bad - ok
+    return (bad - ok) | {name.split(":", 1)[0] for name in not_requested}

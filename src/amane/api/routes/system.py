@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request,
 from ...release import is_newer
 from ...version import get_version
 from ..deps import ConfigDep, RuntimeDep
-from ..models import DesktopResponse, ReleaseResponse
+from ..models import DesktopResponse, ReleaseResponse, SystemAlertResponse, SystemAlertsResponse
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -55,4 +55,15 @@ async def get_release(runtime: RuntimeDep) -> ReleaseResponse:
         latest=latest,
         html_url=snapshot.html_url,
         newer=is_newer(latest, current) if latest is not None else False,
+    )
+
+
+@router.get("/alerts", response_model=SystemAlertsResponse)
+async def get_system_alerts(runtime: RuntimeDep) -> SystemAlertsResponse:
+    """需要用户处理的系统状态 (站点登录失效、缺可选依赖); 界面在每页顶部显示. 状态消失后条目自动撤掉."""
+    return SystemAlertsResponse(
+        items=[
+            SystemAlertResponse(key=a.key, code=a.code, severity=a.severity, params=a.params, since=a.since)
+            for a in runtime.alerts.items()
+        ]
     )

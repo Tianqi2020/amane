@@ -65,7 +65,9 @@ from ..llm.genre_judge import build_genre_judge
 from ..llm.rulings import RulingStore
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
+from ..net.cookie_import import registered_domain
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
+from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
@@ -73,12 +75,13 @@ from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, Asyn
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
+from .alerts import AlertBoard, refresh_dependency_alerts
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ..agent import AgentService
-    from ..config import BrowserConfig, ConfigManager, HotSettings
+    from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
@@ -112,6 +115,7 @@ class NetworkStack:
     http_client: HttpClient
     factory: CrawlerFactory
     browser: BrowserPool
+    sessions: SessionStore
 
 
 def build_network_stack(
@@ -121,6 +125,7 @@ def build_network_stack(
     data_dir: Path | None = None,
     plugin_manager: PluginManager | None = None,
     browser: BrowserPool | None = None,
+    sessions: SessionStore | None = None,
 ) -> NetworkStack:
     """bootstrap 与热重载共用. r18_db 为会话级只读引擎, 热重载时复用同一实例, 不随配置重建.
 
@@ -130,6 +135,7 @@ def build_network_stack(
     site_urls: dict[str, list[str]] = {}
     site_asset_domains: dict[str, set[str]] = {}
     referer_hosts: set[str] = set()
+    login_names: dict[str, frozenset[str]] = {}
     site_config = hot.scraping.site_config
 
     def _register_site(site: str, profile: CrawlerProfile) -> None:
@@ -137,6 +143,8 @@ def build_network_stack(
         # 两者都要限速, 因此合并而不是覆盖.
         urls = [*site_urls.get(site, []), *profile.urls, profile.base_url]
         site_urls[site] = list(dict.fromkeys(urls))
+        if profile.login_probe is not None and profile.login_probe.login_cookie_names:
+            login_names[site] = frozenset({*login_names.get(site, ()), *profile.login_probe.login_cookie_names})
         if profile.asset_domains:
             site_asset_domains.setdefault(site, set()).update(profile.asset_domains)
         if not profile.same_origin_referer:
@@ -171,6 +179,14 @@ def build_network_stack(
         source_rates=plugin_rates,
         default_rate=hot.network.default_rate_limit,
     )
+    # 站点会话 (回写的 cookie、登录熔断) 跨热重载保留; 不传时是一份不持久化的临时仓库 (观测脚本等).
+    if sessions is None:
+        sessions = SessionStore()
+    sessions.sync(
+        site_config,
+        {site: _session_domains(urls, site_config.get(site)) for site, urls in site_urls.items()},
+        login_names,
+    )
     web_client = WebClient(
         proxy=hot.network.proxy,
         proxy_overrides=site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains),
@@ -179,6 +195,7 @@ def build_network_stack(
         max_clients=hot.network.max_clients,
         limiters=limiters,
         same_origin_referer_hosts=frozenset(referer_hosts),
+        sessions=sessions,
         tls_insecure_hosts=hot.network.tls_insecure_hosts,
     )
     if browser is None:
@@ -200,6 +217,7 @@ def build_network_stack(
         browser=browser,
         browser_timeout=hot.network.browser.timeout,
         browser_required=browser.challenged_scopes,
+        sessions=sessions,
     )
     factory = CrawlerFactory(
         http_client,
@@ -212,7 +230,60 @@ def build_network_stack(
         nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
     )
 
-    return NetworkStack(web_client=web_client, http_client=http_client, factory=factory, browser=browser)
+    return NetworkStack(
+        web_client=web_client, http_client=http_client, factory=factory, browser=browser, sessions=sessions
+    )
+
+
+def make_cookie_persister(
+    config: ConfigManager,
+) -> Callable[
+    [str, dict[str, str], dict[str, float], tuple[dict[str, str], dict[str, float]] | None],
+    tuple[dict[str, str], dict[str, float]] | None,
+]:
+    """会话 cookie 写回设置: 走 ``ConfigManager.update`` (校验、写 config.toml、换入热配置), 不触发重建.
+
+    cookie 值是密钥字段, 经设置接口返回时照常遮蔽; 本函数与日志都不输出值. 写前核对设置里该站的 cookie 与 ``expected``
+    (会话上次与设置对齐的内容) 一致, 不一致说明用户刚改过, 放弃写回 (``SettingsChanged``); 写后返回设置里实际存的值.
+    站点默认的限速 / 并发值是否写进 toml 由 ``ConfigManager`` 按站点默认值判断, 这里整条目带回即可.
+    """
+
+    def persist(
+        site: str,
+        cookie: dict[str, str],
+        expires: dict[str, float],
+        expected: tuple[dict[str, str], dict[str, float]] | None,
+    ) -> tuple[dict[str, str], dict[str, float]] | None:
+        current = config.hot.scraping.site_config.get(site)
+        if current is None:
+            return None
+        if (
+            expected is not None
+            and (
+                {k: str(v) for k, v in current.cookie.items()},
+                dict(current.cookie_expires),
+            )
+            != expected
+        ):
+            raise SettingsChanged
+        patch = {
+            "scraping": {
+                "site_config": {site: {**current.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
+            }
+        }
+        config.update(patch)
+        stored = config.hot.scraping.site_config.get(site)
+        if stored is None:
+            return None
+        return {k: str(v) for k, v in stored.cookie.items()}, dict(stored.cookie_expires)
+
+    return persist
+
+
+def _session_domains(urls: list[str], cfg: SiteConfig | None) -> frozenset[str]:
+    """站点的注册域 (入口地址与配置的 ``base_url``): Set-Cookie 只回写给这些域上的请求."""
+    hosts = [httpx.URL(u).host for u in (*urls, cfg.base_url if cfg else None) if u]
+    return frozenset(registered_domain(h) for h in hosts if h)
 
 
 def build_r18_db(r18: R18Config) -> R18Database | None:
@@ -353,6 +424,10 @@ class AppRuntime:
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    sessions: SessionStore | None = None
+    """站点会话仓库 (回写的 cookie、登录熔断); 会话级, 热重载时复用同一实例."""
+    alerts: AlertBoard = field(default_factory=AlertBoard)
+    """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
     """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
@@ -466,6 +541,8 @@ class AppRuntime:
         self._apply_instant_settings()
         self._rebuilt_hot_key = self._hot_key()
 
+        refresh_dependency_alerts(hot, self.alerts)
+
         # r18 配置变更时重建只读引擎与新句柄; 旧句柄随退役 worker 释放
         if hot.r18 != self._r18_config:
             self.r18_db = build_r18_db(hot.r18)
@@ -483,6 +560,7 @@ class AppRuntime:
             data_dir=self.config.cold.data_dir,
             plugin_manager=self.plugin_manager,
             browser=reused_browser,
+            sessions=self.sessions,
         )
         self.web_client = stack.web_client
         assert self.hot_source is not None

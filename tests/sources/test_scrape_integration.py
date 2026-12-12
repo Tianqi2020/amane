@@ -166,7 +166,10 @@ async def _handler(repo, resource_store, data, **kw):
 
 @pytest.mark.asyncio
 async def test_m2_all_sites_failing_still_records_attempts(
-    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    javdb_always_requested: None,  # javdb 默认按需 (没触发就没请求, 也不记尝试); 这里要它照常当主来源请求
 ) -> None:
     sources, _ = stores
     handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, DB: None, MISSING: None})
@@ -315,3 +318,15 @@ def test_layer_hash_check_warns_only_when_the_two_layers_disagree(monkeypatch: p
     warnings.clear()
     ScrapeHandler._check_layer_hashes({"dmm": hashes["dmm"]}, meta, NUMBER)  # type: ignore[arg-type]
     assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_on_demand_site_not_requested_writes_no_attempt(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+) -> None:
+    """默认配置下 javdb 按需: 全部失败时没有可核对的参照、第三段不请求它 -> 第一层 fetch_attempts 里没有 javdb (只记真发出去的请求)."""
+    sources, _ = stores
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, DB: None, MISSING: None})
+    await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    attempts = await ao.history_rows(await sources.connection(), "fetch_attempts")
+    assert DB not in {a["site_key"] for a in attempts}

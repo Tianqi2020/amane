@@ -1560,6 +1560,10 @@ export type CookieImportResponse = {
      * Skipped
      */
     skipped: Array<CookieSkippedResponse>;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -1631,6 +1635,10 @@ export type CookieTestResponse = {
      * Sent Cookies
      */
     sent_cookies?: Array<string>;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
 };
 
 /**
@@ -3318,7 +3326,7 @@ export type FacetSortField = 'name' | 'count';
  *
  * summary.json / task report 的 reason 字段.
  */
-export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
+export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'account_suspended' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
 
 /**
  * FeatureTagsConfig
@@ -6142,6 +6150,34 @@ export type LoggingConfig = {
 };
 
 /**
+ * LoginCircuitResponse
+ *
+ * 站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点.
+ */
+export type LoginCircuitResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Open
+     */
+    open: boolean;
+    /**
+     * Detail
+     */
+    detail?: string | null;
+    /**
+     * Since
+     */
+    since?: number | null;
+    /**
+     * Suspended Until
+     */
+    suspended_until?: number | null;
+};
+
+/**
  * LoginState
  */
 export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
@@ -6149,7 +6185,7 @@ export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
 /**
  * LoginUnknownReason
  */
-export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported';
+export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported' | 'suspended';
 
 /**
  * Manufacturer
@@ -9802,6 +9838,10 @@ export type RescueSiteReport = {
      * Queue Seconds
      */
     queue_seconds?: number | null;
+    /**
+     * Triggers
+     */
+    triggers?: Array<string>;
 };
 
 /**
@@ -11734,11 +11774,125 @@ export type SiteConfig = {
      */
     rate_limit?: number | null;
     /**
+     * Jitter Seconds
+     *
+     * 相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加
+     */
+    jitter_seconds?: number;
+    /**
+     * Hourly Limit
+     *
+     * 该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断
+     */
+    hourly_limit?: number | null;
+    /**
+     * Daily Limit
+     *
+     * 该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断
+     */
+    daily_limit?: number | null;
+    /**
+     * On Demand
+     *
+     * 按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求
+     */
+    on_demand?: boolean;
+    /**
+     * Max Concurrency
+     *
+     * 该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数
+     */
+    max_concurrency?: number | null;
+    /**
      * Languages
      *
      * 词条语言优先级, 依序取第一个有正文的词条
      */
     languages?: Array<'zh' | 'ja' | 'en'>;
+};
+
+/**
+ * SiteGapItem
+ */
+export type SiteGapItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant: string;
+    /**
+     * Content Type
+     */
+    content_type: string;
+    /**
+     * State
+     */
+    state: 'failed' | 'missing' | 'circuit_skipped';
+    /**
+     * Reason
+     */
+    reason: string | null;
+    /**
+     * Tried At
+     */
+    tried_at: string | null;
+    /**
+     * Source
+     */
+    source: 'raw' | 'lineage';
+};
+
+/**
+ * SiteGapsRescrapeRequest
+ */
+export type SiteGapsRescrapeRequest = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * States
+     */
+    states?: Array<'failed' | 'missing' | 'circuit_skipped'>;
+    /**
+     * Numbers
+     */
+    numbers?: Array<string>;
+    /**
+     * Limit
+     */
+    limit?: number | null;
+};
+
+/**
+ * SiteGapsResponse
+ */
+export type SiteGapsResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Items
+     */
+    items: Array<SiteGapItem>;
+    /**
+     * Counts
+     */
+    counts: {
+        [key: string]: number;
+    };
+    /**
+     * Truncated
+     */
+    truncated: boolean;
 };
 
 /**
@@ -12298,6 +12452,44 @@ export type SuspectedPlaceholder = {
      * Old Size
      */
     old_size?: number | null;
+};
+
+/**
+ * SystemAlertResponse
+ */
+export type SystemAlertResponse = {
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Severity
+     */
+    severity: 'warning' | 'error';
+    /**
+     * Params
+     */
+    params: {
+        [key: string]: string;
+    };
+    /**
+     * Since
+     */
+    since: number;
+};
+
+/**
+ * SystemAlertsResponse
+ */
+export type SystemAlertsResponse = {
+    /**
+     * Items
+     */
+    items: Array<SystemAlertResponse>;
 };
 
 /**
@@ -14931,6 +15123,71 @@ export type TestSiteLoginResponses = {
 
 export type TestSiteLoginResponse = TestSiteLoginResponses[keyof TestSiteLoginResponses];
 
+export type GetLoginCircuitData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login-circuit';
+};
+
+export type GetLoginCircuitErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLoginCircuitError = GetLoginCircuitErrors[keyof GetLoginCircuitErrors];
+
+export type GetLoginCircuitResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginCircuitResponse;
+};
+
+export type GetLoginCircuitResponse = GetLoginCircuitResponses[keyof GetLoginCircuitResponses];
+
+export type RetryLoginCircuitData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: {
+        /**
+         * Force
+         */
+        force?: boolean;
+    };
+    url: '/api/config/sites/{site}/login-circuit/retry';
+};
+
+export type RetryLoginCircuitErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RetryLoginCircuitError = RetryLoginCircuitErrors[keyof RetryLoginCircuitErrors];
+
+export type RetryLoginCircuitResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginCircuitResponse;
+};
+
+export type RetryLoginCircuitResponse = RetryLoginCircuitResponses[keyof RetryLoginCircuitResponses];
+
 export type GetCleanupInventoryData = {
     body?: never;
     path: {
@@ -17261,6 +17518,69 @@ export type LineageRescrapeResponses = {
 };
 
 export type LineageRescrapeResponse2 = LineageRescrapeResponses[keyof LineageRescrapeResponses];
+
+export type LineageSiteGapsData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Site
+         */
+        site: string;
+        /**
+         * States
+         */
+        states?: Array<'failed' | 'missing' | 'circuit_skipped'> | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/lineage/site-gaps';
+};
+
+export type LineageSiteGapsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageSiteGapsError = LineageSiteGapsErrors[keyof LineageSiteGapsErrors];
+
+export type LineageSiteGapsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SiteGapsResponse;
+};
+
+export type LineageSiteGapsResponse = LineageSiteGapsResponses[keyof LineageSiteGapsResponses];
+
+export type LineageSiteGapsRescrapeData = {
+    body: SiteGapsRescrapeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/site-gaps/rescrape';
+};
+
+export type LineageSiteGapsRescrapeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageSiteGapsRescrapeError = LineageSiteGapsRescrapeErrors[keyof LineageSiteGapsRescrapeErrors];
+
+export type LineageSiteGapsRescrapeResponses = {
+    /**
+     * Successful Response
+     */
+    202: LineageRescrapeResponse;
+};
+
+export type LineageSiteGapsRescrapeResponse = LineageSiteGapsRescrapeResponses[keyof LineageSiteGapsRescrapeResponses];
 
 export type LineageMovieData = {
     body?: never;
@@ -19773,6 +20093,22 @@ export type GetReleaseResponses = {
 };
 
 export type GetReleaseResponse = GetReleaseResponses[keyof GetReleaseResponses];
+
+export type GetSystemAlertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/system/alerts';
+};
+
+export type GetSystemAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SystemAlertsResponse;
+};
+
+export type GetSystemAlertsResponse = GetSystemAlertsResponses[keyof GetSystemAlertsResponses];
 
 export type ListTagTranslationsData = {
     body?: never;
