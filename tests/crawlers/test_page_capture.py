@@ -237,7 +237,9 @@ def test_every_film_crawler_overriding_fetch_captures_detail() -> None:
             continue
         checked += 1
         owner = next(c for c in cls.__mro__ if "fetch" in vars(c))  # 实际定义 fetch 的那个类
-        tree = ast.parse(textwrap.dedent(inspect.getsource(owner)))  # 整个类: dmm 的 capture_detail 在 fetch 调用的 _scrape_cached 里
+        tree = ast.parse(
+            textwrap.dedent(inspect.getsource(owner))
+        )  # 整个类: dmm 的 capture_detail 在 fetch 调用的 _scrape_cached 里
         if not _opens_capture_detail(tree):
             missing.append(site)
     assert checked > 0

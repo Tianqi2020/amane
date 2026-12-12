@@ -260,7 +260,9 @@ async def test_actor_source_url_is_normalized_like_movies(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_actor_snapshot_chain_survives_a_rename(repo: Repository, hot: HotSettings, sources: SourcesStore) -> None:
+async def test_actor_snapshot_chain_survives_a_rename(
+    repo: Repository, hot: HotSettings, sources: SourcesStore
+) -> None:
     """建议 4: 对象键是 actor_id, 演员改名后新旧快照仍在同一条取代链上."""
     actor_id = await _actor(repo, "Before")
     meta = ActorMetadata(name="Before", birthday="2000-01-01", source_url="https://minnano.test/x")

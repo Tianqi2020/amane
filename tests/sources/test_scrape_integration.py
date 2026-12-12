@@ -166,7 +166,9 @@ async def test_m2_all_sites_failing_still_records_attempts(
 ) -> None:
     sources, _ = stores
     handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, DB: None, MISSING: None})
-    result = await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
     assert not result.success  # 全部失败 (提前返回)
     conn = await sources.connection()
     attempts = await ao.history_rows(conn, "fetch_attempts")
@@ -209,7 +211,9 @@ async def test_m2_local_nfo_fallback_keeps_the_failed_sites_attempts(
         return scrape_module._Identified(variant="", hint=SearchHint(year=2020), ambiguous=False)
 
     monkeypatch.setattr(ScrapeHandler, "_identify", identify)
-    result = await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
     assert result.success
     conn = await sources.connection()
     attempts = await ao.history_rows(conn, "fetch_attempts")

@@ -7,8 +7,7 @@ import aiosqlite
 import pytest
 import structlog
 
-from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
-from amane.sources import safeopen
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, safeopen
 from amane.sources.safeopen import DatabaseUnavailable
 
 from .test_store import _obs, _record
@@ -72,7 +71,7 @@ async def test_c_missing_main_with_nonempty_journal_is_refused(kind: str, tmp_pa
 @KINDS
 @pytest.mark.asyncio
 async def test_d_existing_file_opens_rw_and_new_file_opens_rwc(kind: str, tmp_path: Path, monkeypatch) -> None:
-    store, path = _make(kind, tmp_path)
+    store, _path = _make(kind, tmp_path)
     seen: list[str] = []
     real = aiosqlite.connect
 
