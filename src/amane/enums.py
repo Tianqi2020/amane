@@ -316,3 +316,14 @@ class GenreMappingOrigin(StrEnum):
     RULE = "rule"
     LLM = "llm"
     MANUAL = "manual"
+
+
+class UnmaskDecisionAction(StrEnum):
+    """打码还原的人工判定动作 (第二层 ``unmask_decisions``)."""
+
+    FILL = "fill"
+    """这处打码填 ``fill``."""
+    KEEP_MASKED = "keep_masked"
+    """这处打码保留, 不还原."""
+    SKIP_CATEGORY = "skip_category"
+    """(标签) 这个被删的类别不补."""

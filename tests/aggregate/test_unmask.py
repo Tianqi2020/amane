@@ -4,8 +4,10 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.unmask import (
+    DecisionAction,
     LexiconClass,
     SourceGrade,
+    SpanDecision,
     UnmaskMethod,
     UnmaskOptions,
     UnmaskStatus,
@@ -14,6 +16,7 @@ from amane.aggregate.unmask import (
     has_word_mask,
     load_lexicon,
     mask_runs,
+    original_sha256,
     swap_masked_sources,
     unmask_metadata,
     unmask_text,
@@ -562,3 +565,81 @@ def test_minor_words_default_restores_unique(
 ) -> None:
     got, [span] = unmask_text(value, others, DEFAULT)
     assert (got, span.status) == (restored, status)
+
+
+# --- 人工判定 (第二层) ---
+
+D = DecisionAction
+
+
+def _decided(meta: AggregatedMetadata, field: MetadataField, value: str, decisions: dict) -> list:
+    return unmask_metadata(meta, {}, DEFAULT, decisions={(field, original_sha256(value)): decisions})
+
+
+def test_manual_fill_settles_review_span() -> None:
+    meta = _meta(title="女子●生とJ●")
+    [result] = _decided(meta, MetadataField.TITLE, "女子●生とJ●", {(6, "●"): SpanDecision(D.FILL, "K")})
+    assert meta.title == "女子●生とJK"
+    assert result.restored == "女子●生とJK" and result.pending == 1
+    span = result.spans[1]
+    assert (span.status, span.fill, span.method, span.reason) == (S.APPLIED, "K", M.MANUAL, "人工审定")
+
+
+def test_manual_keep_masked_overrides_automatic_restore() -> None:
+    meta = _meta(title="痴●電車")
+    [result] = _decided(meta, MetadataField.TITLE, "痴●電車", {(1, "●"): SpanDecision(D.KEEP_MASKED)})
+    assert meta.title == "痴●電車"
+    [span] = result.spans
+    assert (span.status, span.fill, span.method, span.reason) == (S.KEPT, None, M.MANUAL, "人工定为保留打码")
+
+
+@pytest.mark.parametrize(
+    ("value", "decision"),
+    [
+        # 原文变了 (哈希对不上): 不套.
+        ("痴●電車です", SpanDecision(D.FILL, "X")),
+        # 字数不对、含打码字、动作与字段不符: 不套.
+        ("痴●電車", SpanDecision(D.FILL, "漢漢")),
+        ("痴●電車", SpanDecision(D.FILL, "○")),
+        ("痴●電車", SpanDecision(D.SKIP_CATEGORY)),
+    ],
+)
+def test_manual_decision_that_does_not_fit_is_ignored(value: str, decision: SpanDecision) -> None:
+    meta = _meta(title="痴●電車")
+    decisions = {(MetadataField.TITLE, original_sha256(value)): {(1, "●"): decision}}
+    [result] = unmask_metadata(meta, {}, DEFAULT, decisions=decisions)
+    assert meta.title == "痴漢電車"
+    assert result.spans[0].method is M.LEXICON
+
+
+def test_manual_decision_on_legacy_nfo_value() -> None:
+    """旧 NFO 补的字: 人工可以改成别的字, 也可以定为保留打码 (不再沿用旧 NFO)."""
+    raw = {"local_nfo": {"title": "YouTuber"}, "dmm": {"title": "Y●uTuber"}}
+    for decision, restored, status in [
+        (SpanDecision(D.FILL, "0"), "Y0uTuber", S.APPLIED),
+        (SpanDecision(D.KEEP_MASKED), "Y●uTuber", S.KEPT),
+    ]:
+        meta = _meta(title="YouTuber")
+        meta.field_sources["title"] = "local_nfo"
+        decisions = {(MetadataField.TITLE, original_sha256("YouTuber")): {(1, "●"): decision}}
+        [result] = unmask_metadata(meta, raw, DEFAULT, decisions=decisions)
+        assert meta.title == restored
+        assert [(s.status, s.method) for s in result.spans] == [(status, M.MANUAL)]
+
+    # 旧 NFO 补过、规则也定不了而进审核的: 人工填字照样生效.
+    meta = _meta(title="無理やり犯さ猟奇的")
+    meta.field_sources["title"] = "local_nfo"
+    decisions = {(MetadataField.TITLE, original_sha256("無理やり犯さ猟奇的")): {(5, "●"): SpanDecision(D.FILL, "す")}}
+    [result] = unmask_metadata(
+        meta,
+        {"local_nfo": {"title": "無理やり犯さ猟奇的"}, "dmm": {"title": "無理やり犯●猟奇的"}},
+        DEFAULT,
+        decisions=decisions,
+    )
+    assert meta.title == "無理やり犯す猟奇的"
+    assert [(s.status, s.fill, s.method) for s in result.spans] == [(S.APPLIED, "す", M.MANUAL)]
+
+
+def test_original_sha256_is_full_hex() -> None:
+    assert len(original_sha256("痴●電車")) == 64
+    assert original_sha256("a") != original_sha256("b")
