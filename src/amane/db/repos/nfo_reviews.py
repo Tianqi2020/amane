@@ -51,7 +51,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         「没有经过大模型」按记录本身判定, 大模型给出过结论 (哪怕把握低或判无法判断并写了理由) 的不算, 人工已处理的不算:
         - 字段审核: ``PENDING`` 且 ``confidence`` 为空且 ``reason`` 为空或以「裁决请求失败：」开头. 裁决器缺失 (理由空) 或请求失败 / 答复无法解析
           (理由写失败类别) 时都是这样的记录 (``apply_import``); 大模型答 undecided 时 ``reason`` 通常有内容, 把握低时 ``confidence`` 有值;
-        - 身份审核: ``PENDING`` 且 verdict 为 ``UNAVAILABLE`` (没有裁决器), 或为 ``UNDECIDED`` 且 ``confidence`` 与 ``reason`` 都空.
+        - 身份审核: ``PENDING`` 且 verdict 为 ``UNAVAILABLE`` (没有裁决器, 或请求失败: 理由以「裁决请求失败：」开头), 或为 ``UNDECIDED`` 且 ``confidence`` 与 ``reason`` 都空.
         """
         field_stmt = (
             select(MediaFile, Metadata)
