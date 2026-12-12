@@ -26,7 +26,9 @@ def _film_ref(metadata_id: object, number: object, release: object, variant: obj
     """影片引用; 年份与刮削取法一致 (variant 是四位年份时取它, 否则取发行日里的年份)."""
     text_variant = str(variant or "")
     year = int(text_variant) if text_variant.isdigit() and len(text_variant) == 4 else year_of(str(release or ""))
-    return FilmRef(metadata_id=int(metadata_id), number=str(number), year=year)  # type: ignore[call-overload]
+    if not isinstance(metadata_id, int):
+        raise TypeError(f"metadata_id 应为整数: {metadata_id!r}")
+    return FilmRef(metadata_id=metadata_id, number=str(number), year=year)
 
 
 def _check_kind(kind: FacetKind) -> None:
@@ -88,9 +90,10 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         spec = SCALAR_FACETS[kind]
         out: dict[str, list[FilmRef]] = {}
         async with self._session() as session:
+            conn = await session.connection()
             for chunk in chunks(sorted(set(names))):
                 rows = (
-                    await session.execute(
+                    await conn.execute(
                         sa_select(
                             col(Metadata.id),
                             col(Metadata.number),
