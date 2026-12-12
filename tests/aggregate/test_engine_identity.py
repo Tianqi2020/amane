@@ -316,3 +316,43 @@ class TestDisputedSources:
         state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({LIB}))
         assert state.excluded == {}
         assert set(state.disputed) == {BUS}
+
+
+class TestRomanizedFieldAcrossPhases:
+    """日文口径的系列: 罗马字候选在两段取值里的去留与取值说明."""
+
+    SERIES = MetadataField.SERIES
+
+    def _graph(self, chain: list[str]):
+        from amane.enums import Language
+
+        priority = _priority([DMM, "javdb", OFF])
+        priority[self.SERIES] = chain
+        return build_graph(priority, {self.SERIES: Language.JP})
+
+    @pytest.mark.asyncio
+    async def test_romanized_first_phase_yields_to_japanese_in_second_phase(self) -> None:
+        """第一段只有罗马字, 第二段 (推迟的站) 有日文写法: 取日文, 且没有 romanized_only 说明.
+
+        没有 ``not interrupted`` 时第一段就会定下罗马字, 第二段不再取值."""
+        data = _midv()
+        first = data[DMM].model_copy(update={"series": "Roman Series"})
+        second = data[OFF].model_copy(update={"series": "日本語シリーズ"})
+        graph = self._graph([DMM, OFF])
+        crawlers = _crawlers({DMM: first, "javdb": data["javdb"] if "javdb" in data else data[DMM], OFF: second})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert state.result.series == "日本語シリーズ"
+        assert state.result.field_sources["series"] == OFF
+        assert "series" not in state.field_notes
+
+    @pytest.mark.asyncio
+    async def test_reset_after_second_phase_conflict_keeps_a_single_note(self) -> None:
+        """第二段权威站与第一段锚冲突、标量重新取值: 重置前记下的说明随之清掉, 重新取值只留一条."""
+        data = _midv()
+        wrong_dmm = data[BUS].model_copy(update={"source_url": "http://dmm/x", "series": "Roman Series"})
+        graph = self._graph([DMM])
+        crawlers = _crawlers({DMM: wrong_dmm, "javdb": data[DMM], OFF: data[OFF]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert state.identity_frozen
+        assert state.result.series == "Roman Series"
+        assert state.field_notes["series"] == [f"romanized_only:{DMM}"]

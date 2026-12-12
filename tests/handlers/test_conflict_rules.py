@@ -184,7 +184,7 @@ async def test_failed_group_is_flagged_and_all_failed_is_none() -> None:
     rulings = await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT])
     assert rulings is not None
     assert rulings[F.TAGS].choice is Choice.NFO and not rulings[F.TAGS].failed
-    assert rulings[F.PLOT].failed and not rulings[F.PLOT].rule and rulings[F.PLOT].reason == ""
+    assert rulings[F.PLOT].failed and not rulings[F.PLOT].rule and rulings[F.PLOT].reason == "裁决请求失败：接口异常"
     # 拆开后每组都失败: None.
     model, _ = _model("not json", boom)
     assert await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT]) is None

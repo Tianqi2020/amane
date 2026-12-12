@@ -20,6 +20,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from amane.enums import ApiType, Language, MetadataField
 from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, build_translator
 from amane.llm import translator as translator_module
+from amane.llm.failures import TranslationFailureKind, collect_failures
+from amane.llm.translator import invalid_translation_reason
 
 _SYSTEM_ZH = build_system_prompt(Language.ZH_CN, MetadataField.TITLE)
 
@@ -798,3 +800,106 @@ async def test_overview_prompt_digest_includes_glossary():
     assert with_glossary != base
     assert with_glossary == t.overview_prompt_digest(Language.ZH_CN, ["マドンナ", "マドンナ"])
     assert t.overview_prompt_digest(Language.ZH_CN, ["b", "a"]) == t.overview_prompt_digest(Language.ZH_CN, ["a", "b"])
+
+
+class TestPromptEchoAndMismatch:
+    """模型把提示词原样吐回来、或译文与原文长度悬殊: 重问一次, 仍不行就当翻译失败, 不写缓存."""
+
+    PLOT_SRC = "温泉旅館で夫の上司と再会した人妻が、忘れられない一夜を過ごす。" * 3
+
+    @pytest.mark.asyncio
+    async def test_prompt_echo_dropped_after_one_retry(self, tmp_path) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, calls = _recording_model(system)
+        cache = TranslationCache(tmp_path / "t.db")
+        translator = _translator(model, cache)
+        with collect_failures() as rec:
+            result = await translator.translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT)
+        assert result is None
+        assert len(calls) == 2
+        assert [f.kind for f in rec.failures] == [TranslationFailureKind.INVALID_OUTPUT]
+        assert await cache.get(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT, system) is None
+
+    @pytest.mark.asyncio
+    async def test_partial_prompt_echo_with_translation_is_dropped(self) -> None:
+        echo = "这部影片的简介, 完整通顺地翻译全部内容。只输出译文本身, 不要解释。"
+        model, calls = _recording_model(echo)
+        assert await _translator(model).translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) is None
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_second_attempt_good_is_used(self) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        answers = iter([system, "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        result = await _translator(FunctionModel(respond)).translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT)
+        assert result is not None and "温泉旅馆" in result
+
+    @pytest.mark.asyncio
+    async def test_normal_translation_passes(self) -> None:
+        model, calls = _recording_model("人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3)
+        assert await _translator(model).translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) is not None
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_extreme_length_ratio_dropped(self) -> None:
+        model, calls = _recording_model("无关内容" * 40)
+        assert await _translator(model).translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) is None
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_echo_cache_entry_is_a_miss(self, tmp_path) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        cache = TranslationCache(tmp_path / "t.db")
+        await cache.put(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT, system, system)
+        good = "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3
+        model, calls = _recording_model(good)
+        assert await _translator(model, cache).translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) == good
+        assert len(calls) == 1
+
+    def test_source_that_contains_prompt_text_is_not_echo(self) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        source = "只输出译文本身, 不要解释、不要引号"
+        assert invalid_translation_reason(source, source, system) is None
+
+
+class TestInvalidTranslationReasonTable:
+    """``invalid_translation_reason`` 的边界: 各判据的阈值都要被钉住."""
+
+    SYSTEM = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+
+    @pytest.mark.parametrize(
+        ("source", "result", "target", "expected"),
+        [
+            # 短原文配正常译文
+            ("美少女", "美少女", Language.ZH_CN, None),
+            ("こんにちは世界", "你好世界", Language.ZH_CN, None),
+            # 译文与提示词只有短重合 (5 字): 回显窗口是 12 字, 不误伤
+            ("専門の映画作品", "这是一部专业的影视作品", Language.ZH_CN, None),
+            # 原文 40 字以上、译文过短 (< 8%)
+            ("あ" * 40, "译", Language.ZH_CN, "length_mismatch"),
+            ("あ" * 40, "译译译", Language.ZH_CN, "length_mismatch"),
+            ("あ" * 40, "译译译译", Language.ZH_CN, None),
+            # 原文不足 40 字时不查过短
+            ("あ" * 39, "译", Language.ZH_CN, None),
+            # 60 字下限: 长过 6 倍但不超过 60 字不算
+            ("あいうえお", "译" * 60, Language.ZH_CN, None),
+            ("あいうえお", "译" * 61, Language.ZH_CN, "length_mismatch"),
+            # 目标是英文: 短日文标题的英文译文字母多, 不误判
+            ("あいうえお", "Busty Housewife Caught Cheating With Her Husbands Boss At A Hot Spring", Language.EN, None),
+            ("あいうえお", "x" * 100, Language.EN, None),
+            ("あいうえお", "x" * 240, Language.EN, None),
+            ("あいうえお", "x" * 241, Language.EN, "length_mismatch"),
+            ("あいうえお", "x" * 300, Language.EN, "length_mismatch"),
+        ],
+    )
+    def test_table(self, source: str, result: str, target: Language, expected: str | None) -> None:
+        assert invalid_translation_reason(result, source, self.SYSTEM, target) == expected
+
+    def test_echo_needs_twelve_chars(self) -> None:
+        window = "只输出译文本身不要解释不要"  # 提示词里的 12 字
+        assert invalid_translation_reason(f"前{window}后", "原文", self.SYSTEM) == "prompt_echo"
+        assert invalid_translation_reason(f"前{window[:11]}后", "原文", self.SYSTEM) is None
