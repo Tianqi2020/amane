@@ -91,7 +91,7 @@
       },
       "resource_recheck_hours": {
         "label": "Image recheck interval (hours)",
-        "description": "When re-scraping, an already downloaded cover, poster or still is checked against the remote again (HEAD: size, ETag, Last-Modified) only if the last check is older than this many hours; it is downloaded again only if something changed. 0 checks every time. Trailers are not checked: the same URL is skipped"
+        "description": "When re-scraping, an already downloaded cover, poster or still is checked against the remote again (HEAD: size, ETag, Last-Modified) only if the last check is older than this many hours; it is downloaded again only if something changed. 0 checks every time (it does not turn checking off); to turn it off, enter a very large number such as 87600 (10 years). Images never checked before get one HEAD each on the first re-scrape. Trailers are not checked: the same URL is skipped"
       },
       "placeholder_min_bytes": {
         "label": "Suspected placeholder size floor (bytes)",

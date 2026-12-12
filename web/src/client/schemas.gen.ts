@@ -19053,7 +19053,7 @@ export const ScrapingConfigSchema = {
             maximum: 87600,
             minimum: 0,
             title: 'Resource Recheck Hours',
-            description: '重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对. 预告片不核对 (网址相同即跳过)',
+            description: '重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)',
             default: 24
         },
         placeholder_min_bytes: {
