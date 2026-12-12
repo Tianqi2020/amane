@@ -403,6 +403,8 @@ class DmmCrawler(Crawler):
                 )
                 partner_result = fetched[-1]
                 primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
+                # 核对实体页后可能改选了另一个配信候选: 版次查询的锚点要跟着换, 否则会按排第一的别片去找特典版.
+                primary = primary_url
                 result = await self._physical_if_digital_differs(
                     query, primary_url, primary_result, partner, partner_result, options, cache
                 )
