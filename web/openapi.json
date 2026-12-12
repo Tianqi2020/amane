@@ -19886,6 +19886,13 @@
               "costar_supplement": true,
               "field_priority": {},
               "field_blacklist": {},
+              "title_noise_patterns": [
+                "[【\\[]\\s*圧倒的4K映像でヌク[!！]?\\s*[】\\]]",
+                "[（(]\\s*BOD\\s*[）)]",
+                "[【\\[]\\s*MGSだけのおまけ映像付き(?:\\s*[+＋]\\s*\\d+分)?\\s*[】\\]]",
+                "[【\\[（(]\\s*[A-Za-z0-9\\s・]{0,12}(?:独占配信|先行配信|配信限定|限定配信|期間限定配信|期間限定|特典映像付き|特典付き|おまけ映像付き|特典DVD付き)[A-Za-z0-9\\s+＋]{0,6}[】\\]）)]",
+                "[【\\[]\\s*(?:FANZA限定|激熱価格|コスパ最[強强])\\s*[】\\]]"
+              ],
               "field_language": {
                 "actors": "zh_cn",
                 "directors": "zh_cn",
@@ -32393,6 +32400,14 @@
             },
             "type": "object",
             "title": "Field Blacklist"
+          },
+          "title_noise_patterns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Title Noise Patterns",
+            "description": "标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动"
           },
           "field_language": {
             "additionalProperties": {

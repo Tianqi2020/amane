@@ -706,6 +706,16 @@ class PlaceholderMinBytes(SettingsModel):
     other: int = Field(default=0, ge=0, description="其他 (小样图等, 默认不按大小判)")
 
 
+DEFAULT_TITLE_NOISE_PATTERNS: tuple[str, ...] = (
+    r"[【\[]\s*圧倒的4K映像でヌク[!！]?\s*[】\]]",
+    r"[（(]\s*BOD\s*[）)]",
+    r"[【\[]\s*MGSだけのおまけ映像付き(?:\s*[+＋]\s*\d+分)?\s*[】\]]",
+    r"[【\[（(]\s*[A-Za-z0-9\s・]{0,12}(?:独占配信|先行配信|配信限定|限定配信|期間限定配信|期間限定|特典映像付き|特典付き|おまけ映像付き|特典DVD付き)[A-Za-z0-9\s+＋]{0,6}[】\]）)]",
+    r"[【\[]\s*(?:FANZA限定|激熱価格|コスパ最[強强])\s*[】\]]",
+)
+"""标题清洗词表的默认值: 来源站拼进标题的促销 / 配信 / 特典括号标记 (整段括号, 不碰正文)."""
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -845,6 +855,21 @@ class ScrapingConfig(SettingsModel):
         ),
     )
     """该字段取值时跳过这些站点. 编译时从该字段链上剔除; 不在路由中的站无效."""
+
+    title_noise_patterns: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_TITLE_NOISE_PATTERNS),
+        description="标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动",
+    )
+
+    @field_validator("title_noise_patterns")
+    @classmethod
+    def _valid_title_noise_patterns(cls, v: list[str]) -> list[str]:
+        for pattern in v:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"标题清洗词表里的正则不合法: {pattern!r} ({exc})") from exc
+        return [p for p in v if p.strip()]
 
     field_language: dict[MetadataField, Language] = Field(
         default_factory=lambda: {f: Language.ZH_CN for f in MetadataField if f in LANG_METADATA_FIELD_SET},

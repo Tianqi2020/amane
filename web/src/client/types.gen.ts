@@ -11336,6 +11336,12 @@ export type ScrapingConfig = {
         [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
+     * Title Noise Patterns
+     *
+     * 标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动
+     */
+    title_noise_patterns?: Array<string>;
+    /**
      * Field Language
      */
     field_language?: {

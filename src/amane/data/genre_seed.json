@@ -2808,6 +2808,14 @@
   "reason": "DMM 的合并写法, 即 マッサージ (按摩) (Q131 D2)"
  },
  {
+  "alias": "サンプル動画",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "宣传词 (DMM 的「有试看视频」标记, 不是内容分类); F44"
+ },
+ {
   "alias": "特典版",
   "action": "keep",
   "code": null,
