@@ -267,6 +267,14 @@ async def test_test_mode_undo_restores_files_path_and_library(env: _Env, test_mo
     # 去向库里被创建的文件与目录也撤回了; 工作文件是日志, 不在撤回之列.
     assert not (env.pending_root / "ABC系列").exists() and not (env.done_root / "N-001").exists()
     assert (env.done_root / WORK_LOG_FILENAME).exists()
+    # 工作文件同步 (Q95): 旧行不改, 每部追加一行「已还原」, 进度文件末尾注明.
+    rows = env.records(env.done_root)
+    restored = [r for r in rows if r["结果"] == "已还原"]
+    assert sorted(r["番号"] for r in restored) == ["N-001", "S-001"]
+    assert {r["新路径"] for r in restored} == {originals[series_id][1], originals[single_id][1]}
+    assert len(rows) == 4 and {r["结果"] for r in rows[:2]} == {"已整理", "纠错移出"}
+    assert "测试模式全部还原" in (env.done_root / WORK_PROGRESS_FILENAME).read_text(encoding="utf-8")
+    assert not (env.pending_root / WORK_LOG_FILENAME).exists()  # 没有工作文件的库不新建
 
 
 @pytest.mark.asyncio(loop_scope="function")
