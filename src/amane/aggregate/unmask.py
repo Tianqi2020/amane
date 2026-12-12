@@ -954,6 +954,26 @@ class SourceSwap:
     """换来的值."""
 
 
+def aligns_with_masked(value: str, candidate: str) -> bool:
+    """``candidate`` 能与带打码的 ``value`` 逐字对齐: 去掉空白、全半角归一后, 只在打码位置不同, 每个打码对应候选里的一个字.
+
+    有的来源不打码而是直接删 (官网把带打码的整段删掉, mgstage 把打码字删掉): 它们没有打码, 却不是完整的值, 这里对不上.
+    ``value`` 里没有打码时无从对齐, 视为通过.
+    """
+    base = _compact(value).text
+    if not any(ch in MASK_CHARS for ch in base):
+        return True
+    pattern = "".join("." if ch in MASK_CHARS else re.escape(ch) for ch in base)
+    return re.fullmatch(pattern, _compact(candidate).text, re.DOTALL) is not None
+
+
+def _comparable_candidate(value: str, candidate: str) -> bool:
+    """换来源的候选可用: 与原值同一语言时必须逐字对齐; 候选是中文译文而原值是日文时无从逐字比对, 不拦."""
+    if looks_chinese_not_japanese(candidate) and not looks_chinese_not_japanese(value):
+        return True
+    return aligns_with_masked(value, candidate)
+
+
 def swap_masked_sources(
     meta: AggregatedMetadata,
     raw: Mapping[str, Mapping[str, object]],
@@ -967,7 +987,7 @@ def swap_masked_sources(
     """标题或简介仍有未还原的打码 (还原判定里有待审的位置, 或值里仍有打码) 时, 换成 ``candidates`` 里第一个干净的来源.
 
     ``candidates`` 是各字段的快照键, 已按字段链顺序排好并剔除了被身份核对排除的站. 干净 = 快照里该字段非空、
-    没有打码、且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
+    没有打码、能与原值逐字对齐 (``aligns_with_masked``: 只在打码位置不同, 删掉整段的不算; 中文译文候选不比对) 且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
     ``fields`` 限定可换的字段; ``nfo_fallback`` (旧 NFO 导入时) 为真则候选都不合格时, 再看旧 NFO 的快照
     (``raw["local_nfo"]``) 是否有干净的值: 候选已由调用方按旧 NFO 在来源顺序里的位置截断, 走到它就轮到旧 NFO.
     换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; 找不到干净来源的字段原样保留.
@@ -990,7 +1010,14 @@ def swap_masked_sources(
         for key in keys:
             snapshot = raw.get(key)
             text = snapshot.get(str(field)) if snapshot is not None else None
-            if key == own or not isinstance(text, str) or not text.strip() or has_mask(text) or not accept(field, text):
+            if (
+                key == own
+                or not isinstance(text, str)
+                or not text.strip()
+                or has_mask(text)
+                or not _comparable_candidate(value, text)
+                or not accept(field, text)
+            ):
                 continue
             _set_field_value(meta, field, text)
             meta.field_sources[str(field)] = key

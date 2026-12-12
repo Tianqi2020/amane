@@ -96,7 +96,7 @@ def _handler(
     hot = HotSettings(
         scraping=ScrapingConfig.model_validate(scraping),
         nfo_import=NfoImportConfig.model_validate(nfo_import),
-        unmask=UnmaskConfig(enabled=unmask),
+        unmask=UnmaskConfig(enabled=unmask, minor_words=False),
     )
     return ScrapeHandler(
         repo=repo,
@@ -123,7 +123,7 @@ def _payload(media_id: int | None, *, legacy: bool = True) -> ScrapePayload:
 
 
 _MASKED = "女子●生とJ●"
-_CLEAN = "まったく別の書き方をした綺麗なタイトルです"
+_CLEAN = "女子高生とJK"
 
 _ONLINE = {"title": "日本語タイトル", "plot": "日本語のあらすじ", "studio": "新片商", "actors": ["演员甲"]}
 
@@ -419,7 +419,7 @@ async def test_upsert_releases_locks_in_the_same_write(repo: Repository) -> None
 
 # --- 导入旧 NFO 时打码换来源 ---
 
-_NFO_CLEAN = "女子高生とJKの旧ＮＦＯ版"
+_NFO_CLEAN = "女子校生とJK"
 _NFO_JP = NFO.replace("<title>ABC-123 中文标题</title>", f"<title>{_NFO_CLEAN}</title>")
 
 
