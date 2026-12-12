@@ -1340,3 +1340,95 @@ async def test_discard_and_library_delete_drop_intents(repo: Repository, tmp_pat
     assert [i.media_file_id for i in await repo.list_organize_intents()] == [other.id]
     await repo.delete_library(lib.id)
     assert await repo.list_organize_intents() == []
+
+
+# --- PR 100 复审遗留 (Q97 Q98 Q99) ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_intent_replanned_then_both_gone_is_cleared_with_worklog(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q97: 待补记录被补排的整理改写成新目标后, 视频在源 (库记录处) 和新目标都不在: 清记录、工作文件必留一行, 不再排整理."""
+    from amane.handlers.file import IntentOutcome, reconcile_organize_intent
+
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    replanned = dest.parent.parent / "NSFS-039 (new)" / "NSFS-039.mp4"
+    # 补排的整理写下新目标 (源是库记录的位置); 记录仍是待补.
+    await repo.begin_organize_intent(
+        media_id, source_path=str(dest), dest_path=str(replanned), library_root=lib.path, dest_library_id=None
+    )
+    await _assert_sidecars_pending(repo, media_id)
+    queued = await _organize_task_count(repo)
+    dest.unlink()
+    intent = await repo.get_organize_intent(media_id)
+    assert intent is not None
+    assert await reconcile_organize_intent(repo, intent) is IntentOutcome.CLEARED
+    assert await repo.list_organize_intents() == []
+    assert await _organize_task_count(repo) == queued
+    assert "源文件与目标都不在" in _worklog_text(Path(lib.path))
+
+
+async def _setup_copy_interrupted_after_subtitle(repo: Repository, tmp_path: Path, subtitle_at_target: bytes):
+    """复制方式整理在视频与字幕都落好之后、提交之前被打断: 源目录的视频和字幕都还在 (复制不删源)."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    (src.parent / "NSFS-039.srt").write_bytes(b"subtitle")
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.COPY),
+    )
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(src.read_bytes())
+    (dest.parent / "NSFS-039.srt").write_bytes(subtitle_at_target)
+    return lib, media, src, dest
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_mode_carry_over_skips_subtitle_already_placed(repo: Repository, tmp_path: Path) -> None:
+    """Q98: 复制方式下中断前字幕已落好 (内容相同), 对账补字幕不往工作文件写「字幕目标已被占用」."""
+    lib, _media, src, dest = await _setup_copy_interrupted_after_subtitle(repo, tmp_path, b"subtitle")
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert "字幕目标已被占用" not in _worklog_text(Path(lib.path))
+    assert (src.parent / "NSFS-039.srt").exists() and (dest.parent / "NSFS-039.srt").read_bytes() == b"subtitle"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_mode_carry_over_still_reports_different_subtitle(repo: Repository, tmp_path: Path) -> None:
+    """Q98 反例: 目标处是另一份字幕 (内容不同), 照样记冲突, 不覆盖."""
+    lib, _media, _src, dest = await _setup_copy_interrupted_after_subtitle(repo, tmp_path, b"other subtitle")
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert "字幕目标已被占用" in _worklog_text(Path(lib.path))
+    assert (dest.parent / "NSFS-039.srt").read_bytes() == b"other subtitle"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cross_library_carry_over_uses_source_library_subtitle_extensions(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q99: 跨库整理中断后补字幕, 发现字幕按源库的字幕扩展名, 落盘保留字幕自己的扩展名; 不看去向库的扩展名设置."""
+    lib, media, src, _dest = await _setup(repo, tmp_path)
+    assert lib.id is not None and media.id is not None
+    target_root = tmp_path / "target"
+    target_root.mkdir()
+    target = await repo.create_library(name="dst", path=str(target_root), write_nfo=False, subtitle_extensions=[".srt"])
+    assert target.id is not None
+    await repo.update_library(lib.id, organize_target_id=target.id, subtitle_extensions=[".ass"])
+    (src.parent / "NSFS-039.ass").write_bytes(b"ass subtitle")
+    (src.parent / "NSFS-039.srt").write_bytes(b"srt subtitle")  # 源库不认 .srt: 不该被带走
+    dest = target_root / "Studio" / "NSFS-039" / "NSFS-039.mp4"
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=target.path, dest_library_id=target.id
+    )
+    dest.parent.mkdir(parents=True)
+    src.rename(dest)
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert (dest.parent / "NSFS-039.ass").read_bytes() == b"ass subtitle"
+    assert not (dest.parent / "NSFS-039.srt").exists()
+    assert (src.parent / "NSFS-039.srt").exists() and not (src.parent / "NSFS-039.ass").exists()
