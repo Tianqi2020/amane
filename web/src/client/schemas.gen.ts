@@ -8184,7 +8184,8 @@ export const HotSettingsSchema = {
         media_server: {
             $ref: '#/components/schemas/MediaServerConfig',
             default: {
-                verify_tls: true
+                verify_tls: true,
+                carry_bif: false
             }
         },
         nfo: {
@@ -12658,6 +12659,12 @@ export const MediaServerConfigSchema = {
             title: 'Verify Tls',
             description: '校验 HTTPS 证书; 自签名证书可关闭',
             default: true
+        },
+        carry_bif: {
+            type: 'boolean',
+            title: 'Carry Bif',
+            description: '整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成',
+            default: false
         }
     },
     additionalProperties: false,

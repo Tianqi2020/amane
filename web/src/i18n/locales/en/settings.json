@@ -1052,6 +1052,10 @@
       "verify_tls": {
         "label": "Verify certificate",
         "description": "Verify HTTPS certificates; disable for self-signed"
+      },
+      "carry_bif": {
+        "label": "Carry thumbnail tracks",
+        "description": "When organizing, move the progress-bar thumbnails Emby generated (such as video-320-10.bif) along with the video and rename them after it. When off they stay in the source folder and Emby regenerates them by reading the video again"
       }
     },
     "nfo": {
