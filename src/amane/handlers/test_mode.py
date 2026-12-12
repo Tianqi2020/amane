@@ -8,6 +8,7 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 import structlog
 
@@ -16,6 +17,7 @@ from ..db.repository import Repository
 from ..library.journal import JournalEntry, JournalOp, get_journal
 from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots, undo_fs_entry
 from ..library.watch_suspension import get_watch_suspension
+from ..organize.worklog import RestoredMove, record_restored
 from ..utils.path import nfc_path, path_is_under, path_key
 from ._common import LibraryTaskLocks
 from .file import wait_detached_organize
@@ -90,6 +92,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         wanted = sorted(lib.id for lib in libraries if lib.id is not None)
         result = TestModeUndoResult()
         touched: set[int] = set()
+        restored: list[JournalEntry] = []
         async with AsyncExitStack() as stack:
             # 与 ORGANIZE / DELETE 共用库锁, 按 id 升序依次获取以避免死锁.
             for lib_id in wanted:
@@ -125,6 +128,8 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                             case UndoStatus.UNDONE:
                                 result.undone += 1
                                 resolved.add(entry.seq)
+                                if entry.op is JournalOp.MEDIA_PATH and entry.path and entry.dest:
+                                    restored.append(entry)
                                 await asyncio.to_thread(journal.mark_undone, entry.seq)
                                 if lib_id is not None:
                                     touched.add(lib_id)
@@ -165,6 +170,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                         ]
                     )
                     sweep_undo_roots(processed)
+        await self._note_worklogs(restored, libraries)
         followups = []
         # 暂停期间监控丢掉的事件靠 REFRESH 补上: 给所有被暂停的库排一次 (不只撤回过东西的库).
         refresh_libs = sorted(locked) if entries_todo else sorted(touched)
@@ -189,6 +195,23 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             failed=result.failed,
         )
         return TaskResult(True, result=result, followups=followups)
+
+    @staticmethod
+    async def _note_worklogs(restored: list[JournalEntry], libraries: list[Library]) -> None:
+        """撤回了视频挪动后同步整理工作文件 (Q95): 写在整理时写记录的地方 (来源库的「整理到」库根, 未设则来源库根),
+        那里已有工作文件才追加「已还原」行, 不新建."""
+        by_id = {lib.id: lib for lib in libraries}
+        by_root: dict[str, list[RestoredMove]] = {}
+        for entry in restored:
+            assert entry.path is not None and entry.dest is not None
+            source = next((lib for lib in libraries if path_is_under(entry.path, lib.path)), None)
+            if source is None:
+                continue
+            target = by_id.get(source.organize_target_id) if source.organize_target_id is not None else None
+            root = (target or source).path
+            by_root.setdefault(root, []).append(RestoredMove(moved_to=entry.dest, restored_to=entry.path))
+        for root, moves in by_root.items():
+            await record_restored(Path(root), moves)
 
     async def _undo_one(self, entry: JournalEntry, blocked: str | None) -> UndoOutcome:
         try:

@@ -70,7 +70,48 @@ async def test_post_move_error_still_commits_path(
 async def test_cancel_after_move_waits_for_commit(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """视频已挪走后任务被取消: 先把这个文件做完 (路径提交) 再传播取消."""
+    """视频已挪走后任务被取消, 且后面还有文件: 先把这个文件做完 (路径提交) 再传播取消, 后面的不动."""
+    lib, media, _src, dest = await _setup(repo, tmp_path)
+    assert lib.id is not None
+    later_src = Path(lib.path) / "incoming" / "ZZZ-001.mp4"
+    later_src.write_bytes(b"video")
+    later_meta = await repo.upsert_metadata(number="ZZZ-001", studio="Studio")
+    later = await repo.create_media_file(
+        lib.id, path=str(later_src), number="ZZZ-001", status=MediaFileStatus.SCRAPED, metadata_id=later_meta.id
+    )
+    in_nfo = asyncio.Event()
+
+    async def slow_nfo(*_a: object, **_k: object) -> None:
+        in_nfo.set()
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr("amane.handlers.file.write_nfo_file", slow_nfo)
+    task = asyncio.create_task(
+        OrganizeHandler(repo, HotSettings(), resource_store).handle(OrganizePayload(library_id=lib.id, path=lib.path))
+    )
+    later_dest = Path(lib.path) / "Studio" / "ZZZ-001" / "ZZZ-001.mp4"
+    await asyncio.wait_for(in_nfo.wait(), timeout=5)
+    # 处理顺序不在本测试范围内: 正在收尾的那个已挪走, 另一个原样.
+    moved = [(m, s, d) for m, s, d in ((media, _src, dest), (later, later_src, later_dest)) if d.exists()]
+    assert len(moved) == 1
+    (first,) = moved
+    second = (later, later_src, later_dest) if first[0] is media else (media, _src, dest)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for mf, path in ((first[0], first[2]), (second[0], second[1])):
+        assert mf.id is not None
+        row = await repo.get_media_file(mf.id)
+        assert row is not None and Path(row.path) == path
+    assert second[1].exists() and not second[2].exists()
+    assert await repo.list_organize_intents() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_after_last_file_settled_completes(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消落在最后一个文件已挪走之后 (Q100): 整理其实做完了, 任务按成功记, 不报「已由用户取消」."""
     lib, media, _src, dest = await _setup(repo, tmp_path)
     in_nfo = asyncio.Event()
 
@@ -84,10 +125,12 @@ async def test_cancel_after_move_waits_for_commit(
         OrganizeHandler(repo, HotSettings(), resource_store).handle(OrganizePayload(library_id=lib.id, path=lib.path))
     )
     await asyncio.wait_for(in_nfo.wait(), timeout=5)
-    assert dest.exists()
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    result = await asyncio.wait_for(task, timeout=5)
+    assert result.success is True and result.result is not None
+    assert (result.result.organized, result.result.failed) == (1, 0)
+    assert result.result.cancelled_after_finish is True
+    assert not task.cancelled()
     assert media.id is not None
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == dest
@@ -519,10 +562,13 @@ async def test_cancel_after_move_records_worklog(
     )
     await asyncio.wait_for(in_nfo.wait(), timeout=5)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    # 唯一的文件已挪走: 任务按完成记 (Q100), 工作文件只记一行, 不重复.
+    result = await asyncio.wait_for(task, timeout=5)
+    assert result.success is True and result.result is not None and result.result.cancelled_after_finish
     csv_files = list(target_root.glob("*.csv"))
-    assert csv_files and "NSFS-039" in csv_files[0].read_text(encoding="utf-8-sig")
+    assert csv_files
+    rows = csv_files[0].read_text(encoding="utf-8-sig").splitlines()[1:]
+    assert len(rows) == 1 and ",NSFS-039," in rows[0]
 
 
 # --- 第二轮复核 ---

@@ -235,7 +235,8 @@
       "rule": "名称相近",
       "llm": "大模型判断",
       "sougouwiki": "来源：sougouwiki",
-      "manual": "手动操作"
+      "manual": "手动操作",
+      "unmask": "打码写法对上完整写法"
     },
     "status": {
       "pending": "待审",
