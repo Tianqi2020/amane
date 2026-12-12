@@ -18,7 +18,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.enums import ApiType, Language, MetadataField
-from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, build_translator
+from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, build_translator, term_guard
 from amane.llm import translator as translator_module
 from amane.llm.failures import TranslationFailureKind, collect_failures
 from amane.llm.translator import invalid_translation_reason
@@ -964,6 +964,124 @@ class TestPromptEchoAndMismatch:
         system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
         source = "只输出译文本身, 不要解释、不要引号"
         assert invalid_translation_reason(source, source, system) is None
+
+
+class TestRetryEndToEnd:
+    """重问请求的实际内容与失败记录 (经真实 ``LLMTranslator`` 与 ``FunctionModel``)."""
+
+    SRC = "温泉旅館で夫の上司と再会した人妻が、忘れられない一夜を過ごす。" * 3
+    GOOD = "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3
+
+    @staticmethod
+    def _scripted(answers: list[str], *, name: str = "m"):
+        it = iter(answers)
+        seen: list[tuple[str, str, float | None]] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            system, user = _prompts(messages)
+            settings = info.model_settings
+            seen.append((system, user, settings.get("temperature") if settings else None))
+            return ModelResponse(parts=[TextPart(next(it))])
+
+        return FunctionModel(respond, model_name=name), seen
+
+    @pytest.mark.asyncio
+    async def test_translate_retry_keeps_placeholder_and_glossary_notes(self) -> None:
+        first_system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, seen = self._scripted([first_system, self.GOOD])
+        text = f"⟦T1⟧{self.SRC}"
+        result = await _translator(model).translate(text, Language.ZH_CN, MetadataField.PLOT, glossary=["Madonna"])
+        assert result == self.GOOD
+        retry_system = seen[1][0]
+        assert term_guard.PLACEHOLDER_NOTE in retry_system
+        assert term_guard.glossary_note(["Madonna"]) in retry_system
+        assert retry_system.endswith("只输出译文。")
+
+    @pytest.mark.asyncio
+    async def test_translate_overview_retry_keeps_placeholder_and_glossary_notes(self) -> None:
+        probe = _translator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("")])))
+        model, seen = self._scripted([probe.overview_prompt(Language.ZH_CN, ["Madonna"]), self.GOOD])
+        result = await _translator(model).translate_overview(self.SRC, Language.ZH_CN, glossary=["Madonna"])
+        assert result == self.GOOD
+        retry_system = seen[1][0]
+        assert term_guard.PLACEHOLDER_NOTE in retry_system
+        assert term_guard.glossary_note(["Madonna"]) in retry_system
+
+    @pytest.mark.parametrize(
+        ("name", "text", "sakura_user"),
+        [
+            ("sakura-14b-v2:latest", SRC, True),
+            ("SAKURA-32B", SRC, True),
+            ("qwen3-14b", SRC, False),
+            ("sakura-14b", "Hello world, this is a long English sentence about a hot spring inn. " * 3, False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_prompt_branch_selection(self, name: str, text: str, sakura_user: bool) -> None:
+        first_system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, seen = self._scripted([first_system, self.GOOD], name=name)
+        await _translator(model).translate(text, Language.ZH_CN, MetadataField.PLOT)
+        system, user, temp = seen[1]
+        assert temp == translator_module.RETRY_TEMPERATURE
+        if sakura_user:
+            assert user.startswith("将下面的日文文本翻译成中文：") and "轻小说" in system
+        else:
+            assert user.startswith("将下面的文本翻译成简体中文：") and "轻小说" not in system
+        assert text.strip() in user
+
+    @pytest.mark.parametrize(
+        ("second", "kind"),
+        [("", TranslationFailureKind.INVALID_OUTPUT), ("译\ufffd文" * 10, TranslationFailureKind.INVALID_OUTPUT)],
+    )
+    @pytest.mark.asyncio
+    async def test_retry_failure_record_carries_strategy(self, second: str, kind: TranslationFailureKind) -> None:
+        first_system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, _ = self._scripted([first_system, second])
+        with collect_failures() as rec:
+            assert await _translator(model).translate(self.SRC, Language.ZH_CN, MetadataField.PLOT) is None
+        assert [(f.kind, f.retry) for f in rec.failures] == [(kind, translator_module.RETRY_STRATEGY)]
+
+    @pytest.mark.asyncio
+    async def test_retry_refusal_record_carries_strategy(self) -> None:
+        first_system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, _ = self._scripted([first_system, "抱歉，我无法协助翻译此内容。" + "。" * 60])
+        with collect_failures() as rec:
+            assert await _translator(model).translate(self.SRC, Language.ZH_CN, MetadataField.PLOT) is None
+        assert [f.retry for f in rec.failures] == [translator_module.RETRY_STRATEGY]
+
+    @pytest.mark.asyncio
+    async def test_retry_http_error_record_carries_strategy(self, monkeypatch) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "id": "x",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": "m",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "finish_reason": "stop",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": build_system_prompt(Language.ZH_CN, MetadataField.PLOT),
+                                },
+                            }
+                        ],
+                    },
+                )
+            return httpx2.Response(502, json={"error": {"message": "bad"}}, headers={"retry-after": "0.01"})
+
+        t = _translator_over(handler, monkeypatch)
+        with collect_failures() as rec:
+            assert await t.translate(self.SRC, Language.ZH_CN, MetadataField.PLOT) is None
+        assert rec.failures and rec.failures[-1].kind is TranslationFailureKind.HTTP_ERROR
+        assert rec.failures[-1].retry == translator_module.RETRY_STRATEGY
 
 
 class TestExplanatoryWrapper:
