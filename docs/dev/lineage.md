@@ -9,8 +9,8 @@
 | 表 | 一行是 | 主要列 |
 |---|---|---|
 | `identity_judgments` | 一部片的一次判定 (刮削 / 窄化 / 用户点选) | 文件时长与容差、文件证据结论 (`witness_*`)、主群 `main_sites`、`settled`、`review_id` |
-| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key` |
-| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced)、`source_key`、`payload_sha256`、`steps`、`locked` |
+| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key`、`edition` (特典版等版次记录, 见 [fork-special-edition.md](fork-special-edition.md)) |
+| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced / file)、`source_key`、`payload_sha256`、`steps`、`locked` |
 | `field_disagreements` | 字段分歧清单 (只记录, 不改值) | `field`、`chosen_source`、`majority`、`values_by_site` |
 
 **写入顺序**: 第一层 (来源库 `sources.db`: 刮削真请求到的快照、页面、失败尝试, `SourcesStore.record_observations`; 哈希口径 `raw_archive.payload_sha256` 去掉顶层 `_` 标记键, 第二层引用它; 影片与演员刮削 (`subject_kind = movie / actor`) 都写; 图片下载另记 `resource_fetches`) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.

@@ -8,9 +8,13 @@ from datetime import date
 
 import pytest
 
+from amane.crawlers.editions import CidParts, is_edition_of, parse_cid
 from amane.crawlers.r18dev.mapper import _generate_gallery, to_metadata
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
-from amane.crawlers.r18dev.repository import content_id_candidates, pick_rows
+from amane.crawlers.r18dev.repository import (
+    content_id_candidates,
+    pick_rows,
+)
 
 # --- 封面与海报 ---
 
@@ -303,3 +307,20 @@ class TestReleaseKinds:
         video = R18Video(content_id="x", service_code="rental", release_date=date(2020, 1, 2))
         meta = to_metadata(R18VideoDetail(video=video), "X-1")
         assert (meta.release, meta.release_physical, meta.release_digital) == ("2020-01-02", None, None)
+
+
+# --- Q157: 特典版等单独 cid 的版本 (按文件片长选版的测试见 ``test_r18dev_editions.py``) ---
+
+
+class TestEditions:
+    def test_parse_cid(self):
+        assert parse_cid("1sdde00733v") == CidParts("1", "sdde", "733", "v")
+        assert parse_cid("h_237ambs076tk") == CidParts("h_237", "ambs", "76", "tk")
+        assert parse_cid("1sdde733") == CidParts("1", "sdde", "733", "")
+        assert parse_cid("118abp313dod") == CidParts("118", "abp", "313", "dod")  # 后缀不限三个字母
+        assert parse_cid("???") is None
+
+    def test_is_edition_of_rejects_zero_strip_collisions_and_other_lines(self):
+        assert is_edition_of("1sdde00733v", ["1sdde733"])
+        assert not is_edition_of("1sdde7033", ["1sdde733"])  # 去 0 撞键, 但数字不同
+        assert not is_edition_of("sdde00733", ["1sdde733"])  # 厂牌前导不同

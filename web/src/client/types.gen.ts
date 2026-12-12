@@ -3170,6 +3170,8 @@ export type FacetNameFilmItem = {
     exact: boolean;
 };
 
+export type FacetNameSourceName = 'manual' | 'en' | 'ja';
+
 /**
  * FacetNameSourcesItem
  */
@@ -3194,6 +3196,562 @@ export type FacetNameSourcesItem = {
      * Films
      */
     films: Array<FacetNameFilmItem>;
+};
+
+/**
+ * FacetNamesByFilmConflict
+ *
+ * 有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名.
+ */
+export type FacetNamesByFilmConflict = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Others
+     */
+    others: Array<string>;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Contested
+     */
+    contested?: boolean;
+    /**
+     * Samples
+     */
+    samples?: Array<string>;
+    /**
+     * Rule Removed
+     */
+    rule_removed?: boolean;
+    /**
+     * Moved
+     */
+    moved?: number;
+};
+
+/**
+ * FacetNamesByFilmRule
+ *
+ * 这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半).
+ */
+export type FacetNamesByFilmRule = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Resolved
+     */
+    resolved: number;
+    /**
+     * Not In R18
+     */
+    not_in_r18: number;
+    /**
+     * No Brand
+     */
+    no_brand: number;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+    /**
+     * Twins
+     */
+    twins?: Array<number>;
+    display_fallback?: FacetNamesFallbackEvidence | null;
+};
+
+/**
+ * FacetNamesChange
+ *
+ * 库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体.
+ */
+export type FacetNamesChange = {
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Action
+     */
+    action: 'rename' | 'merge';
+};
+
+/**
+ * FacetNamesConfig
+ *
+ * 片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.
+ *
+ * 口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;
+ * 认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.
+ */
+export type FacetNamesConfig = {
+    /**
+     * Enabled
+     *
+     * 允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效
+     */
+    enabled?: boolean;
+    /**
+     * Studio Order
+     *
+     * 片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的
+     */
+    studio_order?: Array<FacetNameSourceName>;
+    /**
+     * Publisher Order
+     *
+     * 厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用
+     */
+    publisher_order?: Array<FacetNameSourceName>;
+    /**
+     * Sync After R18 Import
+     *
+     * r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)
+     */
+    sync_after_r18_import?: boolean;
+    /**
+     * 保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)
+     */
+    exclude?: FacetNamesExclude;
+};
+
+/**
+ * FacetNamesDisplayFallback
+ *
+ * 显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法.
+ */
+export type FacetNamesDisplayFallback = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Wanted
+     */
+    wanted: string;
+    /**
+     * Used
+     */
+    used: string;
+    /**
+     * Wanted Name
+     */
+    wanted_name?: string | null;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesExclude
+ *
+ * 按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回).
+ */
+export type FacetNamesExclude = {
+    /**
+     * Studio
+     *
+     * 片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样
+     */
+    studio?: Array<string>;
+    /**
+     * Publisher
+     *
+     * 厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样
+     */
+    publisher?: Array<string>;
+};
+
+/**
+ * FacetNamesExtraRule
+ *
+ * 启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写).
+ */
+export type FacetNamesExtraRule = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesFallbackEvidence
+ *
+ * 显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法.
+ */
+export type FacetNamesFallbackEvidence = {
+    /**
+     * Wanted
+     */
+    wanted: string;
+    /**
+     * Used
+     */
+    used: string;
+    /**
+     * Contested With
+     */
+    contested_with?: Array<number>;
+};
+
+/**
+ * FacetNamesFilmChange
+ *
+ * 片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则).
+ */
+export type FacetNamesFilmChange = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+};
+
+/**
+ * FacetNamesKindOutcome
+ *
+ * 片商或厂牌一类的结果.
+ */
+export type FacetNamesKindOutcome = {
+    /**
+     * Brands
+     */
+    brands?: number;
+    /**
+     * Skipped Brands
+     */
+    skipped_brands?: number;
+    /**
+     * Rules Wanted
+     */
+    rules_wanted?: number;
+    /**
+     * Rules Added
+     */
+    rules_added?: number;
+    /**
+     * Rules Changed
+     */
+    rules_changed?: number;
+    /**
+     * Rules Removed
+     */
+    rules_removed?: number;
+    /**
+     * Entities Renamed
+     */
+    entities_renamed?: number;
+    /**
+     * Entities Merged
+     */
+    entities_merged?: number;
+    /**
+     * Films Changed
+     */
+    films_changed?: number;
+    /**
+     * Unmapped
+     */
+    unmapped?: number;
+    /**
+     * Unmapped Multiple
+     */
+    unmapped_multiple?: number;
+    /**
+     * Unmapped Manual Conflict
+     */
+    unmapped_manual_conflict?: number;
+    /**
+     * Unmapped Not In R18
+     */
+    unmapped_not_in_r18?: number;
+    /**
+     * Unmapped No Brand In R18
+     */
+    unmapped_no_brand_in_r18?: number;
+    /**
+     * Unmapped Contested In Library
+     */
+    unmapped_contested_in_library?: number;
+    /**
+     * Unmapped Split
+     */
+    unmapped_split?: number;
+    /**
+     * Unmapped By Film Conflict
+     */
+    unmapped_by_film_conflict?: number;
+    /**
+     * Unmapped Owner Mismatch
+     */
+    unmapped_owner_mismatch?: number;
+    /**
+     * By Film Rules
+     */
+    by_film_rules?: number;
+    /**
+     * By Film Rule Items
+     */
+    by_film_rule_items?: Array<FacetNamesByFilmRule>;
+    /**
+     * Extra Rules
+     */
+    extra_rules?: number;
+    /**
+     * Extra Rule Items
+     */
+    extra_rule_items?: Array<FacetNamesExtraRule>;
+    /**
+     * Twin Brands
+     */
+    twin_brands?: Array<FacetNamesTwin>;
+    /**
+     * Twin Brands Total
+     */
+    twin_brands_total?: number;
+    /**
+     * Display Fallbacks
+     */
+    display_fallbacks?: Array<FacetNamesDisplayFallback>;
+    /**
+     * Display Fallbacks Total
+     */
+    display_fallbacks_total?: number;
+    /**
+     * Film Changes
+     */
+    film_changes?: number;
+    /**
+     * Film Change Items
+     */
+    film_change_items?: Array<FacetNamesFilmChange>;
+    /**
+     * By Film Conflicts
+     */
+    by_film_conflicts?: Array<FacetNamesByFilmConflict>;
+    /**
+     * By Film Conflicts Total
+     */
+    by_film_conflicts_total?: number;
+    /**
+     * Changes
+     */
+    changes?: Array<FacetNamesChange>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+    /**
+     * Rejected
+     */
+    rejected?: number;
+    /**
+     * Rejected Items
+     */
+    rejected_items?: Array<FacetNamesRejected>;
+    /**
+     * Still Multiple
+     */
+    still_multiple?: Array<FacetNamesMultiple>;
+    /**
+     * Still Multiple Total
+     */
+    still_multiple_total?: number;
+    /**
+     * Removed Targets In Use
+     */
+    removed_targets_in_use?: Array<FacetNamesRemovedTarget>;
+    /**
+     * Manual Display
+     */
+    manual_display?: Array<FacetNamesManualBrand>;
+    /**
+     * Manual Display Total
+     */
+    manual_display_total?: number;
+};
+
+/**
+ * FacetNamesManualBrand
+ *
+ * 显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对).
+ */
+export type FacetNamesManualBrand = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Conflict
+     */
+    conflict?: boolean;
+};
+
+/**
+ * FacetNamesMultiple
+ *
+ * 同步结束后自检: 同一个显示名在库里仍有多个名字.
+ */
+export type FacetNamesMultiple = {
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Names
+     */
+    names: Array<string>;
+};
+
+/**
+ * FacetNamesRejected
+ *
+ * 库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试.
+ */
+export type FacetNamesRejected = {
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+    /**
+     * Reason
+     */
+    reason: string;
+};
+
+/**
+ * FacetNamesRemovedTarget
+ *
+ * 被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来.
+ */
+export type FacetNamesRemovedTarget = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Films
+     */
+    films: number;
+};
+
+/**
+ * FacetNamesSyncResult
+ */
+export type FacetNamesSyncResult = {
+    /**
+     * Type
+     */
+    type?: 'facet_names_sync';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Skipped
+     */
+    skipped?: 'disabled' | 'r18_unavailable' | null;
+    /**
+     * Refused
+     */
+    refused?: Array<string>;
+    studio?: FacetNamesKindOutcome;
+    publisher?: FacetNamesKindOutcome;
+};
+
+/**
+ * FacetNamesSyncSubmission
+ */
+export type FacetNamesSyncSubmission = {
+    /**
+     * Dry Run
+     *
+     * 只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库
+     */
+    dry_run?: boolean;
+    /**
+     * Type
+     */
+    type: 'facet_names_sync';
+};
+
+/**
+ * FacetNamesTwin
+ *
+ * 两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子.
+ */
+export type FacetNamesTwin = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Ids
+     */
+    ids: Array<number>;
+    /**
+     * Display
+     */
+    display?: string | null;
 };
 
 /**
@@ -3306,6 +3864,20 @@ export type FacetRuleResponse = {
      * Target Name
      */
     target_name?: string | null;
+    /**
+     * Origin
+     *
+     * manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的
+     */
+    origin?: string;
+    /**
+     * Evidence
+     *
+     * 自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)
+     */
+    evidence?: {
+        [key: string]: unknown;
+    } | null;
     /**
      * Created At
      */
@@ -4089,6 +4661,41 @@ export type GenreKind = 'content' | 'attr';
 export type GenreMappingAction = 'map' | 'attr' | 'keep' | 'review';
 
 /**
+ * GenreMappingDeleteResponse
+ */
+export type GenreMappingDeleteResponse = {
+    /**
+     * Removed
+     */
+    removed: Array<GenreMappingDeleted>;
+    current_action?: GenreMappingAction | null;
+    /**
+     * Current Code
+     */
+    current_code?: string | null;
+    current_origin?: GenreMappingOrigin | null;
+};
+
+/**
+ * GenreMappingDeleted
+ */
+export type GenreMappingDeleted = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    action: GenreMappingAction;
+    /**
+     * Code
+     */
+    code?: string | null;
+    /**
+     * Keep Name
+     */
+    keep_name?: string | null;
+};
+
+/**
  * GenreMappingOrigin
  */
 export type GenreMappingOrigin = 'seed' | 'rule' | 'llm' | 'manual';
@@ -4238,6 +4845,7 @@ export type HotSettings = {
     nfo?: NfoConfig;
     nfo_import?: NfoImportConfig;
     facet_dedup?: FacetDedupConfig;
+    facet_names?: FacetNamesConfig;
     video_info?: VideoInfoConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
@@ -12861,7 +13469,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | FacetNamesSyncSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -13522,6 +14130,8 @@ export type TaskResponse = {
     } & SourcesBackfillResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
+        type: 'facet_names_sync';
+    } & FacetNamesSyncResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
@@ -13629,7 +14239,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync';
 
 /**
  * TaskWorkerHoldRequest
@@ -14205,6 +14815,128 @@ export type UndoReportItem = {
      * Reason
      */
     reason: string;
+};
+
+/**
+ * UnmappedByFilm
+ *
+ * 这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计.
+ */
+export type UnmappedByFilm = {
+    /**
+     * Films
+     *
+     * 库里带这个名字的片数
+     */
+    films: number;
+    /**
+     * Resolved
+     *
+     * 认到牌子的片数
+     */
+    resolved: number;
+    /**
+     * Not In R18
+     *
+     * r18dev 没有的片数
+     */
+    not_in_r18: number;
+    /**
+     * No Brand
+     *
+     * r18dev 有片但没有牌子编号的片数
+     */
+    no_brand: number;
+    /**
+     * Brands
+     *
+     * 认到的牌子, 每个牌子几部片
+     */
+    brands: Array<UnmappedByFilmBrand>;
+    /**
+     * Name Brands
+     *
+     * 名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字
+     */
+    name_brands: number;
+};
+
+/**
+ * UnmappedByFilmBrand
+ */
+export type UnmappedByFilmBrand = {
+    /**
+     * Name
+     *
+     * 牌子的显示名; 牌子被跳过时是它的第一个名字
+     */
+    name: string;
+    /**
+     * Ids
+     *
+     * r18dev 里的行 id (同一牌子的几行都列出)
+     */
+    ids: Array<number>;
+    /**
+     * Films
+     *
+     * 这个名字下指向这个牌子的片数
+     */
+    films: number;
+    /**
+     * Usable
+     *
+     * 牌子可用 (有唯一显示名, 或只因显示名被占而被跳过但争用的牌子不在库里); 为假的牌子不写规则、不改片
+     */
+    usable: boolean;
+};
+
+/**
+ * UnmappedFacetName
+ */
+export type UnmappedFacetName = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Count
+     *
+     * 影片数
+     */
+    count: number;
+    /**
+     * Reason
+     *
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改
+     */
+    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split' | 'by_film_conflict' | 'owner_mismatch';
+    /**
+     * 按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空
+     */
+    by_film?: UnmappedByFilm | null;
+};
+
+/**
+ * UnmappedFacetResponse
+ *
+ * 库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表).
+ */
+export type UnmappedFacetResponse = {
+    /**
+     * Available
+     *
+     * r18dev 已配置且可读; 否则清单为空
+     */
+    available: boolean;
+    /**
+     * Items
+     */
+    items: Array<UnmappedFacetName>;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -18942,6 +19674,33 @@ export type ListFacetsResponses = {
 
 export type ListFacetsResponse = ListFacetsResponses[keyof ListFacetsResponses];
 
+export type ListUnmappedFacetsData = {
+    body?: never;
+    path: {
+        kind: FacetKind;
+    };
+    query?: never;
+    url: '/api/facets/{kind}/unmapped';
+};
+
+export type ListUnmappedFacetsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListUnmappedFacetsError = ListUnmappedFacetsErrors[keyof ListUnmappedFacetsErrors];
+
+export type ListUnmappedFacetsResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmappedFacetResponse;
+};
+
+export type ListUnmappedFacetsResponse = ListUnmappedFacetsResponses[keyof ListUnmappedFacetsResponses];
+
 export type ListFacetRulesData = {
     body?: never;
     path: {
@@ -19503,6 +20262,36 @@ export type ListGenreReviewsResponses = {
 };
 
 export type ListGenreReviewsResponse = ListGenreReviewsResponses[keyof ListGenreReviewsResponses];
+
+export type DeleteGenreMappingData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Source Name
+         */
+        source_name: string;
+    };
+    url: '/api/genres/mappings';
+};
+
+export type DeleteGenreMappingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteGenreMappingError = DeleteGenreMappingErrors[keyof DeleteGenreMappingErrors];
+
+export type DeleteGenreMappingResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreMappingDeleteResponse;
+};
+
+export type DeleteGenreMappingResponse = DeleteGenreMappingResponses[keyof DeleteGenreMappingResponses];
 
 export type SetGenreMappingData = {
     body: GenreMappingRequest;
@@ -20473,6 +21262,8 @@ export type SubmitTaskData = {
     } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
+        type: 'facet_names_sync';
+    } & FacetNamesSyncSubmission) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairSubmission) | ({
         type: 'genre_canonicalize';
