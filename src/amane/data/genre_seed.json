@@ -2758,5 +2758,29 @@
   "keep_name": null,
   "confidence": 0.95,
   "reason": "JavLibrary 隐藏类别 aawa 与 a4vq 同义, 并入"
+ },
+ {
+  "alias": "VR视频",
+  "action": "map",
+  "code": "aaua",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "VR 的另一种写法 (Q136)"
+ },
+ {
+  "alias": "VR动画",
+  "action": "map",
+  "code": "aaua",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "VR 的另一种写法 (Q136)"
+ },
+ {
+  "alias": "VR影片",
+  "action": "map",
+  "code": "aaua",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "VR 的另一种写法 (Q136)"
  }
 ]
