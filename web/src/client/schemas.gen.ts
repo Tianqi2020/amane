@@ -26592,6 +26592,17 @@ export const TranslationFailureSchema = {
             ],
             title: 'Status Code'
         },
+        retry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retry'
+        },
         count: {
             type: 'integer',
             title: 'Count',
