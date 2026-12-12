@@ -446,7 +446,11 @@
       "revertTitle": "Revert of the sync in task {{id}}",
       "revertFilms": "Films restored {{restored}} / already the old value {{already}} / changed since, left alone {{changedSince}}",
       "revertRules": "Rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}} / untouched {{untouched}}",
-      "revertNoRuleRecords": "No rule before/after records; only the rules created then can be deleted",
+      "revertNoRuleRecords": "No rule before/after records: only the names were put back; the rules were not restored (none deleted or changed)",
+      "revertFilmRules": "Per-film conclusions removed {{removed}} / restored {{restored}}",
+      "filmRules": "Per-film conclusions (film + field + source name → display name, re-applied on rescrape) written: {{value}}",
+      "sideEvidenceList": "Side-evidence disagreements {{value}} (snapshots of sites that are not the value source write this name while r18dev puts the film under another brand; they do not block the rule; expand to see)",
+      "sideEvidenceItem": "{{name}} → {{target}}: {{films}} film(s) in {{site}} snapshots write this name",
       "revertChangedSince": "These films were changed since by something else, left as they are (number: now (written → old value)):"
     },
     "tagLeftover": {

@@ -32,7 +32,14 @@ from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.queue_clock import QueueClock, bind_queue_clock
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
-from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_field_value
+from ..db.facet_rules import (
+    ResolvedField,
+    RuleEntry,
+    RulesByKind,
+    drop_foreign_brand_rules,
+    r18_ids_from_snapshots,
+    resolve_field_value,
+)
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
@@ -1323,6 +1330,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     """
     applicable = rules or {}
     fetched = state.usable
+    # 名字级自动规则 (同步片商 / 厂牌名写的) 套用前核对牌子: r18dev 这次读到的行说这部片属于别的牌子时不套用 (保留原名).
+    r18_ids = r18_ids_from_snapshots(
+        {key: data.model_dump() for key, data in fetched.items() if data is not None and key.startswith("r18dev")}
+    )
+    applicable, _dropped = drop_foreign_brand_rules(applicable, r18_ids)
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             if field == MetadataField.ACTORS:

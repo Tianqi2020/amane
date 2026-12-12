@@ -146,7 +146,11 @@ async def test_name_level_rule_is_not_written_when_a_raw_snapshot_says_another_b
     """SHIGEKI→縛激 是按名字直接匹配写的; 可库里有一部片 (属于職業女子) 的旧 NFO 厂牌写的就是 SHIGEKI: 不写名字级规则, 只逐片改, 并列进结果."""
     await repo.upsert_metadata("SGKI-001", publisher="SHIGEKI", release="2020-06-01")
     await repo.upsert_metadata(
-        "SGKI-010", publisher="職業女子", raw={"local_nfo": {"publisher": "SHIGEKI"}}, release="2020-06-01"
+        "SGKI-010",
+        publisher="SHIGEKI",
+        raw={"local_nfo": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "local_nfo"},
+        release="2020-06-01",
     )
     r18 = FakeR18([], LABELS, [video("SGKI-001", label=20), video("SGKI-010", label=21)])
     handler = _handler(repo, r18, tmp_path)
@@ -155,7 +159,9 @@ async def test_name_level_rule_is_not_written_when_a_raw_snapshot_says_another_b
 
     rules = await _rules(repo, FacetKind.PUBLISHER)
     assert "SHIGEKI" not in rules
-    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 1, "職業女子": 1}
+    # SGKI-010 的值取自旧 NFO (field_sources 是 local_nfo), 它写着 SHIGEKI 而 r18dev 说属于職業女子: 规则不写; 名字本身属于縛激、片却指向别家 -> 不猜不改.
+    assert await _names(repo, FacetKind.PUBLISHER) == {"SHIGEKI": 2}
+    assert result.publisher.unmapped_owner_mismatch == 1
     assert [(g.name, g.target, g.others) for g in result.publisher.raw_guarded] == [("SHIGEKI", "縛激", ["職業女子"])]
     assert result.publisher.raw_guarded_total == 1
     # 以后刮到厂牌写 SHIGEKI 的片不会被并进縛激.
@@ -173,7 +179,11 @@ async def test_existing_name_level_rule_is_deleted_and_the_other_brands_film_is_
     """已经按名字写过 SHIGEKI→縛激 (旧版): 现在核对出这条规则不能用, 规则删掉, 被它并进縛激的職業女子的片改回自己牌子的名字."""
     await repo.upsert_metadata("SGKI-001", publisher="SHIGEKI", release="2020-06-01")
     await repo.upsert_metadata(
-        "SGKI-010", publisher="職業女子", raw={"local_nfo": {"publisher": "SHIGEKI"}}, release="2020-06-01"
+        "SGKI-010",
+        publisher="SHIGEKI",
+        raw={"local_nfo": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "local_nfo"},
+        release="2020-06-01",
     )
     # 旧版留下的状态: 規則 SHIGEKI→縛激 (名字级, 无 by_film), 两部片都被并成了縛激.
     async with repo._write_session() as session:

@@ -995,6 +995,28 @@ class FacetNameRevert(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+class FacetFilmRule(SQLModel, table=True):
+    """逐片结论: 这部片 (``metadata_id``) 的片商 / 发行商字段里写着 ``source_name`` 时改成 ``target_name``.
+
+    「同步片商 / 厂牌名」把名字按片各改成自己牌子的显示名之后, 重刮会把站点原样的写法写回来; 这张表让刮削写入与导入套用这个结论.
+    键是 (kind, metadata_id, source_name): 只管这一部片, 不会变成名字级规则 (同名的另一部片指向别的牌子时不受影响).
+    """
+
+    __tablename__ = "facet_film_rules"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("kind", "metadata_id", "source_name", name="uq_facet_film_rules_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    metadata_id: int = Field(index=True)
+    source_name: str = Field(nullable=False)
+    target_name: str = Field(nullable=False)
+    task_id: int | None = Field(default=None, index=True)
+    """写下 (或最后一次改写) 这条结论的 FACET_NAMES_SYNC 任务号."""
+    previous_target: str | None = Field(default=None)
+    """这条结论被同一部片、同一来源名的新结论改写前的目标 (撤回时改回; 空表示这次是新建的, 撤回就删)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class TagTranslation(SQLModel, table=True):
     """标签译名表: 同一个原文 (按比对键) 在同一目标语言下固定同一个译名.
 

@@ -9,9 +9,10 @@ from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...utils.name_key import match_key
-from ..facet_names import FilmRef, RuleDiff, diff_rules
+from ..facet_names import FilmRef, RuleDiff, SitedName, diff_rules, evidence_identity
 from ..facet_rules import RuleEntry
 from ..models import (
+    FacetFilmRule,
     FacetKind,
     FacetNameRevert,
     FacetRule,
@@ -175,6 +176,134 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     )
         return out
 
+    async def films_with_sited_raw_names(self, kind: FacetKind, names: Collection[str]) -> dict[str, list[SitedName]]:
+        """``films_with_raw_names`` 的分站版: 名字 → 每部片每个站快照里的写法, 带「这个站是不是这部片这个字段实际取值的站」.
+
+        ``Metadata.field_sources`` 里这个字段指向的站才是这部片的值的来源; 别的站写的 (旧 NFO、母公司、发行方) 只是旁证.
+        """
+        _check_kind(kind)
+        field = str(kind)
+        out: dict[str, list[SitedName]] = {}
+        seen: set[tuple[str, int, str]] = set()
+        async with self._session() as session:
+            connection = await session.connection()
+            for chunk in chunks(sorted(set(names))):
+                query = text(
+                    f"SELECT DISTINCT m.id, m.number, m.release, m.variant, m.{field}, "
+                    f"json_extract(je.value, '$.{field}'), je.key, json_extract(m.field_sources, '$.{field}') "
+                    f"FROM metadata m, json_each(m.raw) je "
+                    f"WHERE je.type = 'object' AND {_snapshot_match_sql(field)} ORDER BY m.id, je.key"
+                ).bindparams(bindparam("names", expanding=True))
+                for metadata_id, number, release, variant, current, matched, site, source in (
+                    await connection.execute(query, {"names": chunk})
+                ).all():
+                    if metadata_id is None or not current or (str(matched), int(metadata_id), str(site)) in seen:
+                        continue
+                    seen.add((str(matched), int(metadata_id), str(site)))
+                    out.setdefault(str(matched), []).append(
+                        SitedName(
+                            _film_ref(metadata_id, number, release, variant),
+                            str(current),
+                            str(matched),
+                            str(site),
+                            str(source) if source else None,
+                        )
+                    )
+        return out
+
+    # --- 逐片结论 (facet_film_rules) ---
+
+    async def film_raw_spellings(self, kind: FacetKind, metadata_ids: Collection[int]) -> dict[int, set[str]]:
+        """这些片各站原始快照 (``Metadata.raw``) 里这个字段写过的名字 (不含空值与带下划线的内部键)."""
+        _check_kind(kind)
+        out: dict[int, set[str]] = {}
+        ids = sorted(set(metadata_ids))
+        async with self._session() as session:
+            for start in range(0, len(ids), 500):
+                rows = await session.exec(
+                    select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(ids[start : start + 500]))
+                )
+                for metadata_id, raw in rows.all():
+                    if metadata_id is None:
+                        continue
+                    for snap in (raw or {}).values():
+                        value = snap.get(str(kind)) if isinstance(snap, dict) else None
+                        if isinstance(value, str) and value.strip():
+                            out.setdefault(metadata_id, set()).add(value.strip())
+        return out
+
+    async def upsert_film_rules(
+        self, kind: FacetKind, items: Collection[tuple[int, str, str]], *, task_id: int | None
+    ) -> int:
+        """记下逐片结论 (影片 id, 来源名, 目标名); 同一键已有时改目标 (前一个目标记进 ``previous_target``, 撤回时改回). 返回新增或改动的条数."""
+        _check_kind(kind)
+        done = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for metadata_id, source, target in sorted(set(items)):
+                if source == target:
+                    continue
+                row = (
+                    await session.exec(
+                        select(FacetFilmRule).where(
+                            col(FacetFilmRule.kind) == kind,
+                            col(FacetFilmRule.metadata_id) == metadata_id,
+                            col(FacetFilmRule.source_name) == source,
+                        )
+                    )
+                ).first()
+                if row is None:
+                    session.add(
+                        FacetFilmRule(
+                            kind=kind, metadata_id=metadata_id, source_name=source, target_name=target, task_id=task_id
+                        )
+                    )
+                    done += 1
+                elif row.target_name != target:
+                    row.previous_target, row.target_name, row.task_id = row.target_name, target, task_id
+                    session.add(row)
+                    done += 1
+            await session.commit()
+        return done
+
+    async def film_rules_of_task(self, kind: FacetKind, task_id: int) -> list[FacetFilmRule]:
+        _check_kind(kind)
+        async with self._session() as session:
+            return list(
+                (
+                    await session.exec(
+                        select(FacetFilmRule).where(
+                            col(FacetFilmRule.kind) == kind, col(FacetFilmRule.task_id) == task_id
+                        )
+                    )
+                ).all()
+            )
+
+    async def revert_film_rules(self, kind: FacetKind, task_id: int, *, apply: bool = True) -> tuple[int, int]:
+        """撤回一次同步的逐片结论: 那次新建的删掉, 改写过的改回原目标. 返回 (删掉的, 改回的) 条数."""
+        _check_kind(kind)
+        deleted = restored = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = (
+                await session.exec(
+                    select(FacetFilmRule).where(col(FacetFilmRule.kind) == kind, col(FacetFilmRule.task_id) == task_id)
+                )
+            ).all()
+            for row in rows:
+                if row.previous_target is None:
+                    deleted += 1
+                    if apply:
+                        await session.delete(row)
+                else:
+                    restored += 1
+                    if apply:
+                        row.target_name, row.previous_target, row.task_id = row.previous_target, None, None
+                        session.add(row)
+            if apply:
+                await session.commit()
+        return deleted, restored
+
     async def film_scalar_values(
         self, kind: FacetKind, keys: Collection[tuple[str, str]]
     ) -> dict[tuple[str, str], tuple[int, str | None]]:
@@ -287,6 +416,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             }
             diff = diff_rules(existing, usable)
             now = _utcnow()
+            if task_id is not None:
+                # 这次同步记过规则的前后值 (哪怕一条都没变): 撤回时靠它分辨「新版本跑的」与没有这份记录的旧任务.
+                session.add(FacetRuleChange(task_id=task_id, kind=kind, source_name="", change="run", created_at=now))
             # 没变的行也要把比对键补齐 / 刷新 (比对键的算法改过, 旧行的键对不上就找不到).
             for name, row in by_name.items():
                 if (
@@ -299,8 +431,11 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     session.add(row)
             for name in diff.stamped:
                 row = by_name[name]
-                stamp = {k: v for k, v in usable[name][1].items() if k in ("imported_at", "imported_at_basis")}
-                row.evidence = {**(row.evidence or {}), **stamp}
+                if evidence_identity(row.evidence) != evidence_identity(usable[name][1]):
+                    row.evidence = usable[name][1]  # 目标没变、依据变了: 整份换成新依据 (不记改动)
+                else:
+                    stamp = {k: v for k, v in usable[name][1].items() if k in ("imported_at", "imported_at_basis")}
+                    row.evidence = {**(row.evidence or {}), **stamp}
                 session.add(row)
             for name in diff.removed:
                 row = by_name[name]
@@ -423,6 +558,8 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             now = _utcnow()
             # 同一个来源名一次同步里只会有一条记录; 按记录倒序恢复以防万一.
             for change in sorted(changes, key=lambda c: -(c.id or 0)):
+                if change.change == "run":
+                    continue
                 name = change.source_name
                 row = rows.get(name)
                 if change.change == "added":

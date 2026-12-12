@@ -683,7 +683,7 @@
       "preview": "Preview revert",
       "run": "Revert",
       "runTitle": "Revert sync",
-      "runBody": "This reverts the sync of task {{id}}: {{films}} films go back, rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}}, and the brands involved get a revert marker (later syncs skip them). The database is backed up first. Continue?",
+      "runBody": "This reverts the sync of task {{id}}: {{films}} films go back, rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}}, and {{marked}} brand(s) involved get a revert marker (later syncs skip them). The database is backed up first. Continue?",
       "previewFirst": "Click Preview revert first; Revert is enabled once you have seen the preview",
       "markers": "Revert markers",
       "markersNone": "No revert markers",
