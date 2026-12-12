@@ -17381,6 +17381,18 @@ export const PurgeReportSchema = {
             ],
             title: 'Archive Bytes'
         },
+        ids_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids Digest',
+            description: '待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)'
+        },
         pages_leftover: {
             type: 'integer',
             title: 'Pages Leftover',
@@ -22226,6 +22238,31 @@ export const SourcesPurgeRequestSchema = {
             ],
             title: 'Snapshots',
             description: '真清必填: 预览返回的 ``snapshots``; 重算对不上就 409'
+        },
+        ids_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids Digest',
+            description: '真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409'
+        },
+        retention_months: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retention Months',
+            description: '真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值'
         }
     },
     type: 'object',

@@ -144,7 +144,8 @@ async def test_g_version_zero_with_only_known_tables_still_opens(kind: str, tmp_
 
 @pytest.mark.asyncio
 async def test_side_channel_record_on_bad_db_is_silent_noop(tmp_path: Path) -> None:
-    store, path = _make("sources", tmp_path)
+    path = tmp_path / SOURCES_DB_NAME
+    store = SourcesStore(path)
     path.write_bytes(b"junk" * 30)
     before = _snapshot(tmp_path)
     with structlog.testing.capture_logs() as logs:
