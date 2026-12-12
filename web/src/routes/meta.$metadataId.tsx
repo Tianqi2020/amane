@@ -80,6 +80,7 @@ import { FIELD_LABEL_KEY, LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
+import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
 import { PlaybackPanel } from "@/components/media/playback-panel";
 import { LazyPlaybackPlayer } from "@/components/media/playback-player-lazy";
 import type { SeekRequest } from "@/components/media/playback-player";
@@ -1040,6 +1041,7 @@ function TitleDetailPage() {
       </SimpleGrid>
 
       <LineagePanel metadataId={id} />
+      <UnmaskEvidenceCard metadataId={id} />
 
       <Modal
         opened={editOpen}

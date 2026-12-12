@@ -1757,7 +1757,7 @@ class NfoImportConfig(SettingsModel):
         return validate_order_fields(value)
 
 
-type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag"]
+type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag", "director"]
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
@@ -1793,10 +1793,15 @@ class UnmaskConfig(SettingsModel):
         description="涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+    tag_exclude_sources: list[SiteName] = Field(
+        default_factory=list,
+        description="补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
 
 
 class FacetDedupConfig(SettingsModel):
-    """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
+    """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
     min_confidence: float = Field(
         default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
