@@ -162,6 +162,24 @@ class GenresRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
+    async def delete_manual_genre_mappings(self, source_names: Sequence[str]) -> list[GenreMapping]:
+        """删掉这些写法的手动行 (撤销人工判定), 别的来源的行不动; 返回删掉的行 (删前的值)."""
+        keys = list(dict.fromkeys(genre_key(name) for name in source_names))
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            removed: list[GenreMapping] = []
+            for part in chunks(keys):
+                rows = await session.exec(
+                    select(GenreMapping).where(
+                        col(GenreMapping.match_key).in_(part), GenreMapping.origin == GenreMappingOrigin.MANUAL
+                    )
+                )
+                for row in rows:
+                    removed.append(GenreMapping.model_validate(row.model_dump()))
+                    await session.delete(row)
+            await session.commit()
+            return removed
+
     async def list_learned_genres(self) -> list[LearnedGenre]:
         """从 JavLibrary 作品页学到的隐藏类别, 按学到的先后."""
         async with self._session() as session:

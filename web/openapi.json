@@ -7838,6 +7838,48 @@
       }
     },
     "/api/genres/mappings": {
+      "delete": {
+        "tags": [
+          "genres"
+        ],
+        "summary": "Delete Genre Mapping",
+        "description": "撤销一个标签写法的人工判定: 删掉它 (及 ``PUT`` 时一并写上的原文) 的手动行, 再灌一次内置种子, 让种子 / 规则重新生效.\n\n只删手动行, 种子、规则、大模型写的行不动; 没有手动行返回 404. 对库里已有影片的生效仍由 ``genre_canonicalize`` 任务按标签重算.",
+        "operationId": "delete_genre_mapping",
+        "parameters": [
+          {
+            "name": "source_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Source Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenreMappingDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "tags": [
           "genres"
@@ -7846,14 +7888,14 @@
         "description": "人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算.\n\n待审行记的是翻译后的名字: 同一判定也写到它的原文上 (影片上可能还是原文, 没有译名时下次刮削也照办).",
         "operationId": "set_genre_mapping",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GenreMappingRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "204": {
@@ -18305,6 +18347,92 @@
         ],
         "title": "GenreMappingAction",
         "description": "标签写法落到 JavLibrary 类别表的处理方式."
+      },
+      "GenreMappingDeleteResponse": {
+        "properties": {
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/GenreMappingDeleted"
+            },
+            "type": "array",
+            "title": "Removed"
+          },
+          "current_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenreMappingAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Code"
+          },
+          "current_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GenreMappingOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "removed"
+        ],
+        "title": "GenreMappingDeleteResponse"
+      },
+      "GenreMappingDeleted": {
+        "properties": {
+          "source_name": {
+            "type": "string",
+            "title": "Source Name"
+          },
+          "action": {
+            "$ref": "#/components/schemas/GenreMappingAction"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "keep_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_name",
+          "action"
+        ],
+        "title": "GenreMappingDeleted"
       },
       "GenreMappingOrigin": {
         "type": "string",
