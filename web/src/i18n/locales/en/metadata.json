@@ -533,6 +533,7 @@
     "loadAllImages": "Load all images",
     "useAll": "Use all from {{source}}",
     "manualCurrent": "Currently a manual edit",
+    "fileMeasuredCurrent": "Currently measured from the file",
     "staleSource": "stale"
   },
   "lock": {

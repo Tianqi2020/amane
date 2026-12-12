@@ -8,6 +8,7 @@ import structlog
 
 from ...net.connectivity import ConnectivityOutcome
 from ...net.cookie_import import live_cookies
+from ...net.errors import SourceError
 from .models import ActorMetadata
 
 if TYPE_CHECKING:
@@ -59,6 +60,21 @@ class ActorCrawler(ABC):
         return name.strip()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
+        from ..base import guard_site_access, login_seq, note_login_failure
+
+        client = getattr(self, "client", None)
+        probe = guard_site_access(client, getattr(self, "base_url", ""))
+        seq = login_seq(client)
+        try:
+            return await self._fetch(name)
+        except SourceError as exc:
+            note_login_failure(client, exc, seq)
+            raise
+        finally:
+            if probe and client is not None:
+                client.end_probe()
+
+    async def _fetch(self, name: str) -> ActorMetadata | None:
         # 未命中返回 None. HTTP / 拦截失败冒泡 SourceError, 不允许当作 None.
         url = await self._search(name)
         if not url:
