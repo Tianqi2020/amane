@@ -186,7 +186,11 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
 
     async def clear_stale_field_reviews(
-        self, metadata_ids: Collection[int], *, may_unlock: Callable[[Metadata, NfoFieldReview], bool]
+        self,
+        metadata_ids: Collection[int],
+        *,
+        may_unlock: Callable[[Metadata, NfoFieldReview], bool],
+        fields: Collection[MetadataField] | None = None,
     ) -> int:
         """旧 NFO 导入成功、写库之前清掉上一轮的字段审核, 返回清掉的条数; 同一事务提交 (``ScrapeHandler`` 在 ``reimport_reset`` 时调用).
 
@@ -194,21 +198,22 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         - 解锁: 旧 NFO 导入会给冲突字段加锁, 不解锁新一轮判定就写不进去. 被清行的字段, 在该片同字段没有 ``MANUAL`` 行、
           且 ``may_unlock`` (``legacy_nfo.import_untouched``: 值与来源仍是导入写下的样子) 为真时从 ``locked_fields`` 去掉; 拿不准的保持锁定.
           规则定值的行 (``is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
+        - ``fields`` 给了 (非空) 时只处理这些字段的行与锁, 其余字段的审核行和锁原样保留; ``None`` 或空 = 全部字段.
         - 身份审核不动: 暂扣保持到重刮经 ``record_identity`` 重新判定.
         不动条目字段值、``raw`` 旧 NFO 快照、评分 / 标签 / 译文缓存.
         """
         cleared = 0
+        scope = set(fields) if fields else None
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for chunk in chunks(sorted(set(metadata_ids))):
-                rows = (
-                    await session.exec(
-                        select(NfoFieldReview).where(
-                            col(NfoFieldReview.metadata_id).in_(chunk),
-                            col(NfoFieldReview.status).in_([NfoReviewStatus.PENDING, NfoReviewStatus.LLM]),
-                        )
-                    )
-                ).all()
+                stmt = select(NfoFieldReview).where(
+                    col(NfoFieldReview.metadata_id).in_(chunk),
+                    col(NfoFieldReview.status).in_([NfoReviewStatus.PENDING, NfoReviewStatus.LLM]),
+                )
+                if scope is not None:
+                    stmt = stmt.where(col(NfoFieldReview.field).in_(scope))
+                rows = (await session.exec(stmt)).all()
                 if not rows:
                     continue
                 manual = set(
