@@ -1509,6 +1509,44 @@ class TestRefreshHandler:
         scrapes = [f for f in (result.followups or []) if f.task_type == TaskType.SCRAPE]
         assert len(scrapes) == n
 
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("state", "dispatched"),
+        [("queued", False), ("running", False), ("done", True), ("failed", True)],
+    )
+    async def test_scrape_fanout_skips_files_with_active_scrape(
+        self, repo: Repository, tmp_path, state: str, dispatched: bool
+    ):
+        """同一文件已有排队或运行中的刮削时不再派发 (连续提交多个目录的扫描); 已结束的不算, 照常派发."""
+        busy = await repo.create_media_file(
+            library_id=1, path=str(tmp_path / "MIDV-001.mp4"), status=MediaFileStatus.PENDING
+        )
+        idle = await repo.create_media_file(
+            library_id=1, path=str(tmp_path / "MIDV-002.mp4"), status=MediaFileStatus.PENDING
+        )
+        assert busy.id is not None and idle.id is not None
+        task = await repo.create_task(
+            TaskType.SCRAPE, ScrapePayload(media_file_id=busy.id, number="MIDV-001", content_type=ContentType.CENSORED)
+        )
+        assert task.id is not None
+        if state != "queued":
+            claimed = await repo.claim_next_task()
+            assert claimed is not None and claimed.id == task.id
+        if state == "done":
+            assert await repo.complete_task(task.id)
+        elif state == "failed":
+            assert await repo.fail_task(task.id, "boom")
+
+        result = await RefreshHandler(repo=repo).handle(
+            RefreshPayload(library_id=1, path=str(tmp_path), scan=set(), scrape={MediaFileStatus.PENDING})
+        )
+
+        assert result.success is True
+        file_ids = {f.payload["media_file_id"] for f in (result.followups or []) if f.task_type == TaskType.SCRAPE}
+        assert file_ids == ({busy.id, idle.id} if dispatched else {idle.id})
+        assert result.result is not None
+        assert result.result.scrape == len(file_ids)
+
 
 class _StillsCrawler:
     """按站点给出固定剧照; ``error`` 非空时该站以该失败上报."""
