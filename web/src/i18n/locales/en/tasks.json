@@ -944,6 +944,10 @@
       "tags": {
         "label": "Tags",
         "description": "Only films carrying these tags; empty means the whole library"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     },
     "video_info_backfill": {
@@ -970,12 +974,20 @@
       "dry_run": {
         "label": "Dry run",
         "description": "Only work out the rules to add / change / remove and the library names to rename / merge; write nothing"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     },
     "tag_translate_leftover": {
       "dry_run": {
         "label": "Dry run",
         "description": "Only translate and list; do not write the table, change the library or back up"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     },
     "actor_overview_translate": {
@@ -1002,6 +1014,18 @@
       "push_after": {
         "label": "Push afterwards",
         "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"
+      }
+    },
+    "nfo_tag_repair": {
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
+      }
+    },
+    "tag_translation_repair": {
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
       }
     }
   },
