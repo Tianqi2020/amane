@@ -232,6 +232,10 @@
       "title": "{{site}} account is temporarily suspended",
       "body": "The {{site}} account is suspended until {{until}} and resumes automatically then; the site is skipped without sending requests meanwhile. Re-importing the cookie does not help during the suspension."
     },
+    "onDemandFallback": {
+      "title": "On-demand sources fall back to every scrape: {{sites}}",
+      "body": "The main route could not be built (no other source is available), so {{sites}} is requested on every scrape instead of on demand. Check the other sources and plugins; the alert clears after a scrape with a working main route."
+    },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
       "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."
