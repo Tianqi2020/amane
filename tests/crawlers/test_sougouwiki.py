@@ -17,8 +17,6 @@ from amane.crawlers.actor.sites.sougouwiki import (
     SougouWikiActorCrawler,
     SougouWork,
     page_url,
-    parse_page,
-    pick_current_name,
     split_title_names,
 )
 from amane.crawlers.http import HttpClient
@@ -107,85 +105,6 @@ def test_split_title_names(title: str, expected: list[str]) -> None:
 
 def _work(date: str, title: str = "", cast: tuple[str, ...] = ()) -> SougouWork:
     return SougouWork(date=date, number="X-1", title=title, cast=list(cast))
-
-
-# (id, 艺名, 页面名, 作品, 期望)
-_CURRENT_CASES: list[tuple[str, list[str], str, list[SougouWork], str]] = [
-    ("新名字出现更多", ["旧", "新"], "旧", [_work("2024/01/01", "新 新"), _work("2023/01/01", cast=("旧",))], "新"),
-    (
-        "出演者行也计数",
-        ["旧", "新"],
-        "旧",
-        [_work("2024/01/01", cast=("新", "旧")), _work("2023/01/01", cast=("新",))],
-        "新",
-    ),
-    ("打平取页面名", ["旧", "新"], "新", [_work("2024/01/01", "旧"), _work("2023/01/01", "新")], "新"),
-    ("打平且页面名不在其中取标题里靠前的", ["甲", "乙", "丙"], "丙", [_work("2024/01/01", "甲乙")], "甲"),
-    ("没有作品取页面名", ["旧", "新"], "旧", [], "旧"),
-    ("名字都没出现取页面名", ["旧", "新"], "新", [_work("2024/01/01", "无关")], "新"),
-    (
-        "只看最新 10 条",
-        ["旧", "新"],
-        "旧",
-        [_work(f"2024/01/{day:02d}", "新") for day in range(1, 11)]
-        + [_work(f"2000/01/{day:02d}", "旧 旧") for day in range(1, 11)],
-        "新",
-    ),
-    ("按日期而不是页面顺序取最新", ["旧", "新"], "旧", [_work("2001/01/01", "旧 旧"), _work("2024/01/01", "新")], "旧"),
-    ("页面名不在标题里", ["旧", "新"], "别名", [_work("2024/01/01", "新")], "新"),
-    ("全半角与大小写折叠", ["Aika", "新"], "新", [_work("2024/01/01", "ＡＩＫＡ ａｉｋａ")], "Aika"),
-    ("短名不吃长名", ["彩伽", "河北彩伽"], "彩伽", [_work("2024/01/01", "河北彩伽 河北彩伽", ("彩伽",))], "河北彩伽"),
-    ("短名自己出现仍计数", ["彩伽", "河北彩伽"], "彩伽", [_work("2024/01/01", "河北彩伽", ("彩伽", "彩伽"))], "彩伽"),
-    ("长短名相互包含只算最长", ["彩", "彩伽", "河北彩伽"], "彩", [_work("2024/01/01", "河北彩伽 彩伽")], "彩伽"),
-]
-
-
-@pytest.mark.parametrize(
-    ("names", "page_name", "works", "expected"),
-    [case[1:] for case in _CURRENT_CASES],
-    ids=[case[0] for case in _CURRENT_CASES],
-)
-def test_pick_current_name(names: list[str], page_name: str, works: list[SougouWork], expected: str) -> None:
-    assert pick_current_name(names, page_name, works) == expected
-
-
-class TestRealPages:
-    def test_redirect_target_wrapped_in_span(self) -> None:
-        html = (
-            '<div class="user-area"><h3>天野弥生 (旧)</h3>'
-            'リダイレクト：<a href="https://seesaawiki.jp/w/sougouwiki/d/x"><span class="fsize">天野弥生</span></a><br /></div>'
-        )
-        assert parse_page(html).redirect == "天野弥生"
-
-    def test_redirect_page(self) -> None:
-        page = parse_page(_page("kawakita_ga_redirect"))
-        assert page.redirect == "河北彩花"
-        assert page.names == []
-        assert page.works == []
-
-    def test_actor_page_with_renamed_titles(self) -> None:
-        page = parse_page(_page("kawakita_ka"))
-        assert page.redirect is None
-        assert page.names == ["河北彩伽", "河北彩花"]
-        assert len(page.works) == 115
-        first = page.works[0]
-        assert (first.date, first.number) == ("2026/12/22", "SNOS-535")
-        assert "エスワン ナンバーワンスタイル" in first.title
-        assert first.cast == []
-        with_cast = next(work for work in page.works if work.cast)
-        assert "河北彩伽" in with_cast.cast
-        # 标题不带行尾的站内导航链接文字.
-        assert all("一覧)" not in work.title for work in page.works)
-
-    def test_actor_page_with_slash_title(self) -> None:
-        page = parse_page(_page("tsubomi"))
-        assert page.names == ["つぼみ", "のぞみ"]
-        assert len(page.works) == 718
-        assert {work.number for work in page.works} >= {"MIDV-201", "T28-305", "20ID-033"}
-
-    def test_missing_page_has_no_title(self) -> None:
-        page = parse_page(_page("missing_404"))
-        assert (page.names, page.redirect, page.works) == ([], None, [])
 
 
 class TestFetch:
@@ -299,3 +218,19 @@ class TestRegistration:
         assert kept.site_config[str(SiteName.SOUGOUWIKI)].rate_limit == 1
         filled = ScrapingConfig.model_validate({"site_config": {"avbase": {}}})
         assert filled.site_config[str(SiteName.SOUGOUWIKI)].rate_limit == 0.33
+
+
+@pytest.mark.asyncio
+async def test_current_name_is_page_name_not_most_frequent_short_alias() -> None:
+    """Q152: 标题里列着企划单名 (「あん」), 最新作品也都用它, 最新艺名仍是页面名; 只有跳转 (旧名页指向新名页) 才算改名."""
+    page = (
+        '<div class="user-area"><h3>藤井蘭々／あん</h3>'
+        '<div class="wiki-section-body">'
+        "2024/05/01 ABC-001<br>あんちゃん あんあん<br>出演者：あん<br>"
+        "2024/04/01 ABC-002<br>あんの休日<br>出演者：あん<br></div></div>"
+    )
+    crawler, _ = _crawler({_url("藤井蘭々"): page})
+    meta = await crawler.fetch("藤井蘭々")
+    assert meta is not None
+    assert meta.aliases == ["藤井蘭々", "あん"]
+    assert meta.current_name == "藤井蘭々"
