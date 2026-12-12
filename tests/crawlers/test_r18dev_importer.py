@@ -11,9 +11,10 @@ from amane.crawlers.r18dev.repository import R18Repository
 
 
 class _FakeConn:
-    def __init__(self, executed: list[str], fail: bool) -> None:
+    def __init__(self, executed: list[str], fail: bool, existing: list[str] | None = None) -> None:
         self._executed = executed
         self._fail = fail
+        self._existing = existing or []
 
     async def __aenter__(self) -> _FakeConn:
         return self
@@ -21,15 +22,18 @@ class _FakeConn:
     async def __aexit__(self, *_: object) -> None:
         return None
 
-    async def execute(self, statement: object) -> None:
+    async def execute(self, statement: object) -> list[tuple[str]]:
         if self._fail:
             raise RuntimeError("boom")
+        if "pg_indexes" in str(statement):
+            return [(definition,) for definition in self._existing]
         self._executed.append(str(statement))
+        return []
 
 
-def _fake_engine(executed: list[str], *, fail: bool = False) -> MagicMock:
+def _fake_engine(executed: list[str], *, fail: bool = False, existing: list[str] | None = None) -> MagicMock:
     engine = MagicMock()
-    engine.connect.side_effect = lambda: _FakeConn(executed, fail)
+    engine.connect.side_effect = lambda: _FakeConn(executed, fail, existing)
     engine.dispose = AsyncMock()
     return engine
 
@@ -47,6 +51,43 @@ async def test_ensure_indexes_creates_upper_dvd_id_index(monkeypatch: pytest.Mon
         assert executed == list(R18Repository.index_statements())
         assert "derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))" in executed[0]
         assert len(executed) == 3
+
+
+@pytest.mark.asyncio
+async def test_ensure_indexes_skips_expressions_the_official_dump_already_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """官方 dump 自带的索引名是 PG 自动取的 (``derived_video_lower_idx3``), 定义里带 ``::text`` 转换: 按表达式比, 不重复建."""
+    existing = [
+        "CREATE INDEX derived_video_upper_dvd_id_idx ON public.derived_video USING btree (upper((dvd_id)::text))",
+        "CREATE INDEX derived_video_lower_idx3 ON public.derived_video USING btree "
+        "(lower(replace(replace((content_id)::text, '0'::text, ''::text), '-'::text, ''::text)))",
+    ]
+    executed: list[str] = []
+    engine = _fake_engine(executed, existing=existing)
+    monkeypatch.setattr(importer_module, "create_async_engine", lambda *_a, **_k: engine)
+    config = R18Config(dsn="postgresql+asyncpg://u:p@localhost/postgres")
+    await R18Importer(config, MagicMock())._ensure_indexes("tmp_db")
+    assert len(executed) == 1 and "maker_id" in executed[0]  # 只剩片商索引还没有
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "same"),
+    [
+        ("(upper((dvd_id)::text))", "(upper(dvd_id))", True),
+        ("(lower(replace((dvd_id)::text, '-'::text, ''::text)))", "(lower(replace(dvd_id, '-', '')))", True),
+        ("(upper(dvd_id))", "(lower(dvd_id))", False),
+        ("(maker_id)", "(label_id)", False),
+    ],
+)
+def test_index_signature_ignores_casts_parentheses_and_whitespace(left: str, right: str, same: bool) -> None:
+    def wrap(body: str) -> str:
+        return f"CREATE INDEX x ON public.derived_video USING btree {body}"
+
+    def wrap_plain(body: str) -> str:
+        return f"CREATE INDEX IF NOT EXISTS y ON derived_video {body}"
+
+    assert (R18Repository.index_signature(wrap(left)) == R18Repository.index_signature(wrap_plain(right))) is same
 
 
 class _RoleConn(_FakeConn):

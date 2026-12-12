@@ -8,13 +8,12 @@ from datetime import date
 
 import pytest
 
+from amane.crawlers.editions import CidParts, is_edition_of, parse_cid
 from amane.crawlers.r18dev.mapper import _generate_gallery, to_metadata
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
 from amane.crawlers.r18dev.repository import (
     content_id_candidates,
-    is_edition_of,
     pick_rows,
-    split_cid,
 )
 
 # --- 封面与海报 ---
@@ -314,11 +313,12 @@ class TestReleaseKinds:
 
 
 class TestEditions:
-    def test_split_cid(self):
-        assert split_cid("1sdde00733v") == ("1", "sdde", 733, "v")
-        assert split_cid("h_237ambs076tk") == ("h_237", "ambs", 76, "tk")
-        assert split_cid("1sdde733") == ("1", "sdde", 733, "")
-        assert split_cid("???") is None
+    def test_parse_cid(self):
+        assert parse_cid("1sdde00733v") == CidParts("1", "sdde", "733", "v")
+        assert parse_cid("h_237ambs076tk") == CidParts("h_237", "ambs", "76", "tk")
+        assert parse_cid("1sdde733") == CidParts("1", "sdde", "733", "")
+        assert parse_cid("118abp313dod") == CidParts("118", "abp", "313", "dod")  # 后缀不限三个字母
+        assert parse_cid("???") is None
 
     def test_is_edition_of_rejects_zero_strip_collisions_and_other_lines(self):
         assert is_edition_of("1sdde00733v", ["1sdde733"])

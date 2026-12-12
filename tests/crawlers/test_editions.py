@@ -4,6 +4,7 @@
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
 
@@ -82,7 +83,20 @@ class TestClassify:
             ),
             # 差在 3 分内仍算包装; 超出 max(3 分, 3%) 才算特典.
             pytest.param(_p("x00003ab", 122, "ab"), [_p("x00003", 120)], EditionKind.PACKAGING, id="within-3-min"),
-            pytest.param(_p("x00003ab", 125, "ab"), [_p("x00003", 120)], EditionKind.SPECIAL, id="beyond-tolerance"),
+            pytest.param(_p("x00003v", 125, "v"), [_p("x00003", 120)], EditionKind.SPECIAL, id="beyond-tolerance"),
+            # 没有标题标记、后缀也不是 v / ex / sp 的商品, 门槛提到 max(3 分, 10%): 长 5 分 (4%) 仍是包装, 长 15 分才是特典版.
+            pytest.param(
+                _p("x00003ab", 125, "ab"), [_p("x00003", 120)], EditionKind.PACKAGING, id="weak-suffix-4-percent"
+            ),
+            pytest.param(
+                _p("x00003ab", 135, "ab"), [_p("x00003", 120)], EditionKind.SPECIAL, id="weak-suffix-12-percent"
+            ),
+            pytest.param(
+                _p("x00003ab", 125, "ab", title="【特典版】作品"),
+                [_p("x00003", 120)],
+                EditionKind.SPECIAL,
+                id="weak-suffix-marker",
+            ),
             # 分割版: 比普通版短 (SGKI-010 的 a / b / c 为 29 / 39 / 49 分, 普通版 117 分).
             pytest.param(_p("1sgki00010a", 29, "a"), [_p("1sgki00010", 117)], EditionKind.SPLIT, id="split-a"),
             pytest.param(_p("1sgki00010c", 49, "c"), [_p("1sgki00010", 117)], EditionKind.SPLIT, id="split-c"),
@@ -120,15 +134,12 @@ class TestPickByDuration:
     @pytest.mark.parametrize(
         ("standards", "editions", "minutes", "expected"),
         [
-            # SDDE-733: 文件 164 分 = 配信特典版 (与配信普通版 149 差 15 分, 超出容差); 160 分仍在普通版容差内, 先认普通版.
+            # SDDE-733: 文件 164 分 = 配信特典版; 160 分 = 实体特典版 (两个都比普通版 149 / 145 长出一大截, 且贴合特典版而不是普通版).
             pytest.param(_SDDE_STANDARDS, _SDDE_SPECIALS, 164, ("1sdde00733v", EditionKind.SPECIAL), id="sdde733-164"),
             pytest.param(
-                _SDDE_STANDARDS,
-                _SDDE_SPECIALS,
-                160,
-                ("1sdde00733", EditionKind.STANDARD),
-                id="sdde733-160-within-tolerance",
+                _SDDE_STANDARDS, _SDDE_SPECIALS, 163.6, ("1sdde00733v", EditionKind.SPECIAL), id="sdde733-163.6"
             ),
+            pytest.param(_SDDE_STANDARDS, _SDDE_SPECIALS, 160, ("1sdde733v", EditionKind.SPECIAL), id="sdde733-160"),
             # 文件与普通版吻合: 选普通版 (配信优先), 不换特典.
             pytest.param(_SDDE_STANDARDS, _SDDE_SPECIALS, 149, ("1sdde00733", EditionKind.STANDARD), id="sdde733-149"),
             pytest.param(
@@ -187,6 +198,42 @@ class TestPickByDuration:
             # ex 类 (+10 分): 文件 70 分对普通版 60 分 (容差 6 分) 不吻合, 选 ex.
             pytest.param(
                 [_p("x00002", 60)], [_p("x00002ex", 70, "ex")], 70, ("x00002ex", EditionKind.SPECIAL), id="ex-plus-10"
+            ),
+            # 多个不同版次同时贴合 (v 与 ex 差 2 分): 分不出是哪一个, 不换.
+            pytest.param(
+                [_p("x00009", 60)],
+                [_p("x00009v", 100, "v"), _p("x00009ex", 102, "ex")],
+                101,
+                None,
+                id="two-editions-tight",
+            ),
+            # 分割版 a / b / c 片长相近 (30 / 31 / 32 分, 文件 31): 都贴合但不是同一版次, 不乱选.
+            pytest.param(
+                [_p("1sgki00011", 117)],
+                [_p("1sgki00011a", 30, "a"), _p("1sgki00011b", 31, "b"), _p("1sgki00011c", 32, "c")],
+                31,
+                None,
+                id="split-parts-close",
+            ),
+            # 普通版在用户容差内但不贴合 (文件 160 对普通版 149, 差 11 分): 没有贴合的特典版时回落到普通版.
+            pytest.param(
+                [_p("x00010", 149)], [], 160, ("x00010", EditionKind.STANDARD), id="fallback-standard-in-tolerance"
+            ),
+            # 回落: 没有贴合的, 容差内只有一个特典版次 (文件 168 对特典版 160, 差 8 分 > 3 分且 > 3%) -> 选它.
+            pytest.param(
+                [_p("x00011", 120)],
+                [_p("x00011v", 160, "v")],
+                168,
+                ("x00011v", EditionKind.SPECIAL),
+                id="fallback-single-edition",
+            ),
+            # 回落时容差内有多个不同版次: 不换.
+            pytest.param(
+                [_p("x00012", 100)],
+                [_p("x00012v", 160, "v"), _p("x00012ex", 172, "ex")],
+                166,
+                None,
+                id="fallback-two-editions",
             ),
             # 并列的候选后缀互不相干 (v 与 ex 同片长): 分不出, 不选.
             pytest.param(
@@ -353,7 +400,7 @@ class TestEditionRows:
 
     def test_other_number_specials(self) -> None:
         reference = {"content_id": "cawb00077", "title_ja": "kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"}
-        rows = [
+        rows: list[dict[str, Any]] = [
             {"content_id": "cawb00078", "title_ja": "【特典版】kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"},
             {"content_id": "cawb00079", "title_ja": "kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"},  # 无特典标记
             {"content_id": "cawb00080", "title_ja": "【特典版】別の作品のタイトルがここに入る"},  # 标题核心不同
@@ -362,11 +409,17 @@ class TestEditionRows:
                 "title_ja": "【特典版】kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー",
             },  # 同号, 不归这里
         ]
-        found = other_number_specials(reference, rows, "CAWB-077")
-        assert [r["content_id"] for r in found] == ["cawb00078"]
-        assert other_number_specials(reference, rows, "CAWB-077", known=["cawb00078"]) == []
+        confirmed, evidence = other_number_specials(reference, rows, "CAWB-077")
+        # 没有演员 / 片长数据时只作证据.
+        assert confirmed == [] and [r["content_id"] for r in evidence] == ["cawb00078"]
+        reference = {**reference, "runtime_mins": 146}
+        rows[0] = {**rows[0], "runtime_mins": 176}
+        cast = {"cawb00077": frozenset({1, 2}), "cawb00078": frozenset({2, 3})}
+        confirmed, evidence = other_number_specials(reference, rows, "CAWB-077", cast=cast)
+        assert [r["content_id"] for r in confirmed] == ["cawb00078"] and evidence == []
+        assert other_number_specials(reference, rows, "CAWB-077", known=["cawb00078"], cast=cast) == ([], [])
         # 参照标题太短: 不认.
-        assert other_number_specials({"title_ja": "短い"}, rows, "CAWB-077") == []
+        assert other_number_specials({"title_ja": "短い"}, rows, "CAWB-077") == ([], [])
 
     def test_to_product(self) -> None:
         digital = to_product(

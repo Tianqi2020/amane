@@ -1552,6 +1552,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         result.metadata.runtime = found.minutes
         result.metadata.field_sources[str(MetadataField.RUNTIME)] = FILE_MEASURED_SOURCE
         result.field_sources[str(MetadataField.RUNTIME)] = FILE_MEASURED_SOURCE
+        result.field_notes[str(MetadataField.RUNTIME)] = [f"{FILE_MEASURED_SOURCE}:{found.basis}"]
         current().warning(
             "special edition not found in any source, runtime taken from the file",
             number=number,

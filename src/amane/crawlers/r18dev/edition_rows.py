@@ -8,17 +8,29 @@ SQL 在 ``repository.R18Repository.find_edition_rows``; 这里只放不需要连
 - ``maker_id`` 的 btree: 另起番号的特典版先按片商缩小.
 """
 
+import difflib
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
-from ..editions import SPECIAL_SUFFIXES, EditionProduct, cid_suffix, dvd_id_suffix, special_title
+from ..editions import (
+    SPECIAL_SUFFIXES,
+    EditionProduct,
+    cid_suffix,
+    dvd_id_suffix,
+    parse_cid,
+    special_title,
+    strip_markers,
+)
 
 __all__ = [
     "BODY_LIMIT",
+    "EVIDENCE_ONLY_KEY",
+    "OTHER_NUMBER_SIMILARITY",
     "candidate_keys",
+    "cid_regex",
     "dvd_id_bounds",
     "other_number_specials",
     "sorted_rows",
@@ -30,7 +42,8 @@ __all__ = [
 BODY_LIMIT = 30
 """一次返回的商品行上限."""
 _NUMBER = re.compile(r"([a-zA-Z]+)-?(\d+)")
-_CID = re.compile(r"^(?P<store>\d+|[a-z]_\d+)?(?P<body>[a-z]+?)0*(?P<digits>\d+)(?P<suffix>[a-z]*)$")
+OTHER_NUMBER_SIMILARITY = 0.8
+"""另起番号的特典版与参照行去掉标记后的整题相似度下限."""
 _BRACKETS = re.compile(r"【[^】]*】|[（(][^）)]*[）)]")
 _CORE_LENGTH = 10
 _MIN_CORE_LENGTH = 6
@@ -58,10 +71,13 @@ def dvd_id_bounds(number: str) -> list[tuple[str, str]]:
     return [(low, low[:-1] + chr(ord(low[-1]) + 1)) for low in lows]
 
 
-def _cid_parts(content_id: str) -> tuple[str, str] | None:
-    """cid 的 (厂商代码, 后缀); 拆不出来为 ``None``."""
-    match = _CID.match(content_id.lower())
-    return (match.group("store") or "", match.group("suffix")) if match is not None else None
+def cid_regex(number: str) -> str | None:
+    """镜像 ``content_id`` 的严格正则 (PostgreSQL 写法): 可选店铺前缀 + 前缀 + 补零 + 数字 + 任意字母后缀. 去零索引键会让别的号撞进同一批结果, 先在 SQL 里筛掉."""
+    match = _NUMBER.search(number)
+    if match is None:
+        return None
+    digits = match.group(2).lstrip("0") or "0"
+    return f"^([0-9]+|[a-z]_[0-9]+)?{re.escape(match.group(1).lower())}0*{digits}[a-z]*$"
 
 
 def candidate_keys(number: str, seeds: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -76,10 +92,10 @@ def candidate_keys(number: str, seeds: Iterable[Mapping[str, Any]]) -> list[str]
     stores: list[str] = list(_GENERIC_STORES)
     suffixes: list[str] = ["", *_GENERIC_SUFFIXES]
     for row in seeds:
-        parts = _cid_parts(str(row.get("content_id") or ""))
+        parts = parse_cid(str(row.get("content_id") or ""))
         if parts is not None:
-            stores.append(parts[0])
-            suffixes.append(parts[1])
+            stores.append(parts.store)
+            suffixes.append(parts.suffix)
     return sorted(
         {
             strip_zeros(f"{store}{prefix}{digits}{suffix}")
@@ -96,26 +112,49 @@ def title_core(title: str | None) -> str:
     return re.sub(r"\s+", "", text)[:_CORE_LENGTH]
 
 
-def other_number_specials(
-    reference: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], number: str, *, known: Iterable[str] = ()
-) -> list[Mapping[str, Any]]:
-    """另起番号的特典版 (``CAWB-078`` 对 ``CAWD-077``): 同片商的候选行里, 标题带特典标记、标题核心与参照行相同、编号不是这个号.
+def _runtime(row: Mapping[str, Any]) -> int | None:
+    value = row.get("runtime_mins")
+    return value if isinstance(value, int) and value > 0 else None
 
-    片商与发行日窗口由查询限定; 这里只做标题判定. 参照行没有够长的标题核心时不认.
+
+def other_number_specials(
+    reference: Mapping[str, Any],
+    rows: Iterable[Mapping[str, Any]],
+    number: str,
+    *,
+    known: Iterable[str] = (),
+    cast: Mapping[str, frozenset[int]] | None = None,
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """另起番号的特典版 (``CAWB-078`` 对 ``CAWD-077``): 同片商、发行日窗口内的候选行里, 标题带特典标记、编号不是这个号、标题核心与参照行相同的.
+
+    返回 (确认的, 只作证据的). 确认要三项都成立: 与参照行演员有交集 (``cast``: cid → 演员 id 集合, 没有演员数据就不能确认)、
+    去掉标记后整题与参照行相似度 >= ``OTHER_NUMBER_SIMILARITY``、片长比参照行长. 只有标题核心相同 (前三项之外) 的记为只作证据,
+    调用方不会据此换商品. 参照行没有够长的标题核心时两类都不认.
     """
     core = title_core(reference.get("title_ja"))
     if len(core) < _MIN_CORE_LENGTH:
-        return []
+        return [], []
     skip = set(known)
-    out: list[Mapping[str, Any]] = []
+    reference_title = strip_markers(reference.get("title_ja"))
+    reference_cast = (cast or {}).get(str(reference.get("content_id")), frozenset())
+    reference_runtime = _runtime(reference)
+    confirmed: list[Mapping[str, Any]] = []
+    evidence: list[Mapping[str, Any]] = []
     for row in rows:
         cid = str(row.get("content_id") or "")
         if cid in skip or cid_suffix(number, cid) is not None:
             continue
         title = row.get("title_ja")
-        if special_title(title) and title_core(title) == core:
-            out.append(row)
-    return out
+        if not (special_title(title) and title_core(title) == core):
+            continue
+        runtime = _runtime(row)
+        similar = (
+            difflib.SequenceMatcher(None, reference_title, strip_markers(title)).ratio() >= OTHER_NUMBER_SIMILARITY
+        )
+        shared = bool(reference_cast & (cast or {}).get(cid, frozenset()))
+        longer = runtime is not None and reference_runtime is not None and runtime > reference_runtime
+        (confirmed if similar and shared and longer else evidence).append(row)
+    return confirmed, evidence
 
 
 def _release(row: Mapping[str, Any]) -> date | None:
@@ -123,9 +162,13 @@ def _release(row: Mapping[str, Any]) -> date | None:
     return released if isinstance(released, date) else None
 
 
+EVIDENCE_ONLY_KEY = "_evidence_only"
+"""镜像行里标记「只作证据」的键 (``find_edition_rows`` 加, ``to_product`` 读); 不属于库里的列."""
+
+
 def to_product(number: str, row: Mapping[str, Any]) -> EditionProduct:
     """镜像行 → ``EditionProduct``. 编号与番号对得上就按 cid 取后缀; cid 对不上但品番对得上 (cid 不规整的老片) 按品番取;
-    都对不上的是另起番号的商品."""
+    都对不上的是另起番号的商品 (行带 ``EVIDENCE_ONLY_KEY`` 时只作证据)."""
     content_id = str(row["content_id"])
     suffix = cid_suffix(number, content_id)
     if suffix is None:
@@ -140,6 +183,7 @@ def to_product(number: str, row: Mapping[str, Any]) -> EditionProduct:
         runtime=runtime if isinstance(runtime, int) else None,
         title=row.get("title_ja") or row.get("title_en"),
         release=_release(row),
+        evidence_only=bool(row.get(EVIDENCE_ONLY_KEY)),
     )
 
 
