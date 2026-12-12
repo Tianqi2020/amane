@@ -57,6 +57,8 @@ const MEDIA_FIELDS = [
 const SCORE_FIELD = "score" as const satisfies MetadataField;
 /** 手动写入 (编辑、合并、人工审核) 在 field_sources 里的来源记号, 不是站点名: 没有任何来源选项与它对应. */
 const MANUAL_SOURCE = "manual";
+/** 片长取自文件实测 (特典版没找到商品时) 在 field_sources 里的来源记号: 同样不是站点名. */
+const FILE_MEASURED_SOURCE = "file_measured";
 
 /** 分区并集必须覆盖 `MetadataField` 全集, 新增字段时此处编译失败. */
 assertExhaustive<MetadataField>()([...TEXT_FIELDS, ...MEDIA_FIELDS, SCORE_FIELD] as const);
@@ -265,7 +267,8 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
     for (const [src, srcData] of Object.entries(raw)) {
       for (const [field, val] of Object.entries(srcData)) {
         if (isTextField(field)) {
-          if (val == null || val === "") continue;
+          // 空数组也算没有值: 来源在没取到的列表字段上给的是 [] 而不是 null, 不过滤就多出一行空的来源.
+          if (val == null || val === "" || (Array.isArray(val) && val.length === 0)) continue;
           if (!byField[field]) byField[field] = [];
           byField[field].push({ source: src, value: val });
         } else if (isMediaField(field)) {
@@ -537,6 +540,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
                       <Text size="xs" c="dimmed" fw={600} tt="uppercase" mb={4}>
                         {fieldLabel(field)}
                         {current === MANUAL_SOURCE && ` · ${t("merge.manualCurrent")}`}
+                        {current === FILE_MEASURED_SOURCE && ` · ${t("merge.fileMeasuredCurrent")}`}
                       </Text>
                       <Stack gap={4}>
                         {groups.map((g) => {

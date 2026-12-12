@@ -151,8 +151,9 @@ from .site_cookies import (
     CookieListResponse,
     CookieSkippedResponse,
     CookieTestResponse,
+    LoginCircuitResponse,
 )
-from .system import DesktopResponse, ReleaseResponse
+from .system import DesktopResponse, ReleaseResponse, SystemAlertResponse, SystemAlertsResponse
 from .task_groups import (
     TaskGroupClearRequest,
     TaskGroupClearResponse,
@@ -301,6 +302,7 @@ __all__ = [
     "LibraryListResponse",
     "LibraryResponse",
     "LibraryUpdateRequest",
+    "LoginCircuitResponse",
     "MediaBatchDeleteRequest",
     "MediaBatchDeleteResponse",
     "MediaBatchRestoreNfoRequest",
@@ -374,6 +376,8 @@ __all__ = [
     "SemanticModelCounts",
     "SemanticStatusResponse",
     "SeriesRefreshSubmission",
+    "SystemAlertResponse",
+    "SystemAlertsResponse",
     "TagTranslateLeftoverSubmission",
     "TagTranslationRepairSubmission",
     "TaskBatchAction",

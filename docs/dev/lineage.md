@@ -9,8 +9,8 @@
 | 表 | 一行是 | 主要列 |
 |---|---|---|
 | `identity_judgments` | 一部片的一次判定 (刮削 / 窄化 / 用户点选) | 文件时长与容差、文件证据结论 (`witness_*`)、主群 `main_sites`、`settled`、`review_id` |
-| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key` |
-| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced)、`source_key`、`payload_sha256`、`steps`、`locked` |
+| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key`、`edition` (特典版等版次记录, 见 [fork-special-edition.md](fork-special-edition.md)) |
+| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced / file)、`source_key`、`payload_sha256`、`steps`、`locked` |
 | `field_disagreements` | 字段分歧清单 (只记录, 不改值) | `field`、`chosen_source`、`majority`、`values_by_site` |
 
 **写入顺序**: 第一层 (来源库 `sources.db`: 刮削真请求到的快照、页面、失败尝试, `SourcesStore.record_observations`; 哈希口径 `raw_archive.payload_sha256` 去掉顶层 `_` 标记键, 第二层引用它; 影片与演员刮削 (`subject_kind = movie / actor`) 都写; 图片下载另记 `resource_fetches`) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
@@ -47,6 +47,7 @@
 
 - `POST /api/lineage/trace`: 条件可组合 (番号、字段、来源类别、来源站、来源站判定、与文件时长的关系、快照哈希、时间段、商品编号不一致、曾经受影响、锁定值来源有问题); `selfcheck` 为真时做自检.
 - `POST /api/lineage/rescrape`: 对选中的片排刮削任务, `ScrapePayload.fresh_sites` 里的站不复用库里快照、强制重新请求, 其余站照常用缓存; 不落盘、不整理.
+- **补抓某个站没拿到的片**: `GET /api/lineage/site-gaps?site=javdb[&states=failed&states=missing&states=circuit_skipped][&limit=]` 只读, 列出这个站在路由内、这次没拿到新数据的影片 (`lineage/site_gaps.py`). 依据: ① 库里 `Metadata.raw`: 没有该站快照 -> `missing`; 快照带失败类 `_stale` (`login_required` / `cloudflare_challenge` / `timeout` ...) -> `failed` (`reason` 即原因), `not_in_route` / `not_fetched` -> `missing`; 「番号前缀不符」「同号分不清」「线索对不上」「没找到旧 NFO」是确定结论, 不算; ② 第二层当前判定里该站逐站结论为 `failed` 的补进来 (`source=lineage`); ③ 第二层当前判定里逐站结论为 `skipped` 且 `basis` 为 `circuit_open` / `account_suspended` / `budget_exhausted` 的 (上次刮削因站点登录失效熔断、账号停用或请求预算用尽被跳过, 没发请求; 按需站没触发 `on_demand_not_triggered` 也是 `skipped`, 但不算缺口) 单列 `circuit_skipped`, 补抓成功后新判定取代旧的, 状态自然消失. `POST /api/lineage/site-gaps/rescrape` (`{site, states?, numbers?, limit?}`; `states` 默认补 `failed` 与 `circuit_skipped`, `missing` 要显式传 —— 它包含「站里本来就没有这部片」的情况, 全补会白白请求一批永远没有结果的片) 对清单里的片排刮削, 带 `ScrapePayload.only_sites=[site]` 与 `fresh_sites=[site]`, 不落盘、不整理. **现有 `use_cache=["metadata","trans"]` 不是「只补这个站」**: 它复用有效快照, 但失败快照在冷却期内 (`login_required` 等 24 小时) 不再请求, 没有快照的其它站仍会请求; 所以新增 `only_sites`: 只有这些站发请求 (`fresh_sites` 绕过冷却), 其余站只用库里的快照 (`aggregate.cache_only_sites`, 没有快照的不请求也不记失败), 兜底来源不请求. 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的库内快照与 `_stale` 的原因和时间原样保留 (`StalePlan.frozen_sites`; 本次的 `_identity` 等照常叠加), 不记失败, 第二层逐站结论也不记 `failed`. 站点登录失效熔断期间该接口返回 409 (先更新 Cookie 或手动重试). 用法: 先 `site-gaps` 看清单与原因, 登录类失败先修好 Cookie, 再 `site-gaps/rescrape` (大批量用 `limit` 分批, 请求仍受该站限速与并发上限约束).
 - `GET /api/lineage/movie/{metadata_id}`: 影片详情「字段来源」面板.
 - 界面: 「来源追溯」页 (`/lineage`) 与影片详情的「字段来源」面板.
 - 商品编号规则 (`lineage.product`): 从 DMM 一系的来源网址和图片网址里取 cid, 拆成「厂牌前缀数字 + 字母 + 数字 + 后缀」, 数字按整数比, 前缀数字或后缀不同算不同商品.

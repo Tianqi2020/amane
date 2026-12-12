@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -37,7 +37,9 @@ def _stub(app: FastAPI, monkeypatch: pytest.MonkeyPatch, html: str) -> list[dict
     seen: list[dict[str, str] | None] = []
 
     async def request(method: str, url: str, **kwargs: Any) -> _Resp:
-        seen.append(kwargs.get("cookies"))
+        given: Any = kwargs.get("cookies")
+        resolved = cast("dict[str, str] | None", given() if callable(given) else given)
+        seen.append(resolved)
         return _Resp(html)
 
     monkeypatch.setattr(app.state.runtime.web_client, "request", request)

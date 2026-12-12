@@ -8,11 +8,20 @@ import difflib
 import re
 import unicodedata
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
+import structlog
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..editions import EditionRef, tight_runtime
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
+
+if TYPE_CHECKING:
+    from ..models import FileDuration
+
+logger = structlog.get_logger(__name__)
 
 _TITLE_SIMILARITY = 0.5
 
@@ -152,6 +161,14 @@ class R18Repository:
         )
         return [str(row[0]) for row in result.all() if row[0]]
 
+    async def find_edition_rows(
+        self, number: str, *, anchor: dict | None = None, anchor_cid: str | None = None
+    ) -> list[dict]:
+        """同一部片的全部商品行 (见 ``EditionLookup.find_rows``)."""
+        from .edition_lookup import EditionLookup  # 延迟导入: edition_lookup 要用本模块的行辅助函数
+
+        return await EditionLookup(self.session).find_rows(number, anchor=anchor, anchor_cid=anchor_cid)
+
     async def find_series(self, number: str) -> R18Named | None:
         """番号所在的系列; 配信与通販两种行任一带 ``series_id`` 即可, 都没有 (或系列表缺行) 返回 None."""
         candidates = content_id_candidates(number)
@@ -175,12 +192,30 @@ class R18Repository:
         rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
         return [R18SeriesWork.model_validate(dict(row)) for row in rows]
 
-    async def get_detail(self, number: str, year: int | None = None) -> R18VideoDetail | None:
+    async def get_detail(
+        self, number: str, year: int | None = None, file_duration: FileDuration | None = None
+    ) -> R18VideoDetail | None:
+        """同号的详情. ``file_duration`` 给出且选中的主行片长与文件对不上时, 在同一部片的全部商品里按文件片长重选
+        (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行."""
         rows = await self.find_video_rows(number)
         picked = pick_rows(rows, content_id_candidates(number), year)
         if picked is None:
             return None
         row, mono_row = picked
+        edition: EditionRef | None = None
+        candidates: list[EditionRef] = []
+        runtime = row.get("runtime_mins")
+        if file_duration is not None and runtime and runtime > 0 and not tight_runtime(runtime, file_duration):
+            from .edition_lookup import EditionLookup  # 延迟导入: edition_lookup 要用本模块的行辅助函数
+
+            try:
+                # 重选的查询失败 (语句超时、连接断开) 不能连累主流程: savepoint 回滚后会话仍可用, 保持原来的主行.
+                async with self.session.begin_nested():
+                    row, mono_row, edition, candidates = await EditionLookup(self.session).reselect(
+                        number, row, mono_row, file_duration, year
+                    )
+            except SQLAlchemyError, OSError, TimeoutError:
+                logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
 
         video = R18Video.model_validate(row)
         cid = video.content_id
@@ -205,6 +240,8 @@ class R18Repository:
             directors=directors,
             categories=categories,
             trailer_url=trailer or video.sample_url,
+            edition=edition,
+            edition_candidates=candidates,
         )
 
     async def _get_named(self, table: str, entity_id: int | None) -> R18Named | None:
@@ -257,9 +294,26 @@ class R18Repository:
         return row[0] if row else None
 
     @staticmethod
+    def index_signature(definition: str) -> str:
+        """索引定义的比对签名: 取列 / 表达式部分, 去掉类型转换 (``::text``)、括号与空白. 官方 dump 的索引名是 PG 自动取的
+        (``derived_video_lower_idx3``), 定义里带转换与多余括号, 与 ``index_statements`` 的写法不同; 按表达式比才认得出已经有了."""
+        body = re.split(
+            r"\bON\s+(?:\w+\.)?derived_video\b(?:\s+USING\s+\w+)?", definition, maxsplit=1, flags=re.IGNORECASE
+        )[-1]
+        body = re.sub(r"::[a-z ]+?(?=[,)])", "", body, flags=re.IGNORECASE)
+        return re.sub(r"[\s()]", "", body).lower()
+
+    @staticmethod
     def index_statements() -> Sequence[str]:
         # find_video_rows 按 upper(dvd_id) 匹配, 没有表达式索引就是全表扫描 (百万行级约 6 秒); 导入器在换名前补建.
-        return ("CREATE INDEX IF NOT EXISTS derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))",)
+        # find_edition_rows 另按去零的 cid (``lower(replace(replace(content_id, '0', ''), '-', ''))``) 等值查询和按 maker_id 缩小范围;
+        # 官方 dump 已带这两个索引 (名字是 PG 自动取的 ``derived_video_lower_idx3``), 同名时这里不重复建.
+        return (
+            "CREATE INDEX IF NOT EXISTS derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))",
+            "CREATE INDEX IF NOT EXISTS derived_video_lower_idx3 ON derived_video "
+            "(lower(replace(replace(content_id, '0', ''), '-', '')))",
+            "CREATE INDEX IF NOT EXISTS derived_video_maker_id_idx ON derived_video (maker_id)",
+        )
 
     @staticmethod
     def schema_probes() -> Sequence[str]:
