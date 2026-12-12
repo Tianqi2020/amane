@@ -20085,6 +20085,7 @@ export const ScheduleCreateRequestSchema = {
             }
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'cron',

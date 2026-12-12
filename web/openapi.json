@@ -31514,6 +31514,7 @@
             }
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "cron",
