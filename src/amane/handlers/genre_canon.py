@@ -472,7 +472,8 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         judge: GenreJudge | None,
     ) -> TaskResult[GenreCanonicalizeResult]:
         result = GenreCanonicalizeResult(dry_run=payload.dry_run)
-        if not payload.dry_run:
+        if not payload.dry_run and payload.tags is None:
+            # 全库真跑 (与 confirm_all 同口径) 才做整库备份; 按标签的小范围重算不备份.
             # 备份先于任何写入 (含种子灌入): 备份不成功一行也不动. 没有数据目录 (精简构造) 时跳过.
             backup = await self._backup()
             if backup is False:
