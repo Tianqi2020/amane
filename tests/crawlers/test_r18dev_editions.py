@@ -20,8 +20,8 @@ from amane.crawlers.sites import r18dev as r18dev_site
 from amane.crawlers.sites.r18dev import R18DevCrawler
 
 _MAKER = 45276
-_TITLE = "おいでよ！ 日本女子○生博覧会-ジョシ博！！- 6種のパビリオン"
-_SP_TITLE = "【SP特典版】おいでよ！ 日本女子○生博覧会-ジョシ博！！- 6種＋1のパビリオン"
+_TITLE = "サンプル作品 6種のパビリオン"
+_SP_TITLE = "【SP特典版】サンプル作品 6種＋1のパビリオン"
 
 
 def _row(cid: str, service: str, runtime: int, released: date, *, dvd_id: str | None = None, **extra: Any) -> dict:

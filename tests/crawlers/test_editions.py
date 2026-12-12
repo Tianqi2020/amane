@@ -44,8 +44,8 @@ def _p(cid: str, runtime: int | None, suffix: str = "", service: str = "digital"
 # SDDE-733: 配信 / 实体各有普通版与特典版 (真实数据).
 _SDDE_STANDARDS = [_p("1sdde00733", 149), _p("1sdde733", 145, service="mono")]
 _SDDE_SPECIALS = [
-    _p("1sdde00733v", 164, "v", title="【SP特典版】おいでよ 日本女子○生博覧会"),
-    _p("1sdde733v", 160, "v", service="mono", title="【SP特典版】おいでよ 日本女子○生博覧会"),
+    _p("1sdde00733v", 164, "v", title="【SP特典版】サンプル作品"),
+    _p("1sdde733v", 160, "v", service="mono", title="【SP特典版】サンプル作品"),
 ]
 
 
@@ -251,7 +251,7 @@ class TestMarkers:
             ("sdde-733-v.mp4", "sdde-733-v"),
             ("[SOD] STARS-859V 字幕.mkv", "STARS-859V"),
             ("FSDSS-887-SP.mp4", "FSDSS-887-SP"),
-            ("【SP特典版】おいでよ", "SP特典"),
+            ("【SP特典版】サンプル", "SP特典"),
             ("ＳＰ特典付き", "SP特典"),
             ("作品名 特典映像収録", "特典映像"),
             ("未公開映像あり", "未公開映像"),
