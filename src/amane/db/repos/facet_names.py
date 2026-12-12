@@ -15,7 +15,7 @@ from ..models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin, Met
 from ..repo_types import _utcnow
 from ..siblings import year_of
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .facet_dedup_reviews import _snapshot_match_sql
+from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
 from .orphans import scan_orphans
 
@@ -106,6 +106,32 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     if metadata_id is None:
                         continue
                     out.setdefault(str(name), []).append(_film_ref(metadata_id, number, release, variant))
+        return out
+
+    async def raw_name_spellings(self, kind: FacetKind, keys: Collection[str]) -> dict[str, set[str]]:
+        """原始快照 (``Metadata.raw`` 各站点, 含旧 NFO) 里这一字段出现过的写法里, 比对键落在 ``keys`` 里的: 比对键 → 写法.
+
+        一次 ``SELECT DISTINCT`` 取回这一字段的全部写法, 比对键在 Python 里算 (与刮削对齐实体用的是同一个 ``match_key``), 所以只差大小写 / 全半角 / 标点的写法也找得到.
+        """
+        _check_kind(kind)
+        wanted = set(keys)
+        field = str(kind)
+        out: dict[str, set[str]] = {}
+        if not wanted:
+            return out
+        async with self._session() as session:
+            connection = await session.connection()
+            rows = (
+                await connection.execute(
+                    text(
+                        f"SELECT DISTINCT json_extract(je.value, '$.{field}') FROM metadata m, json_each(m.raw) je "
+                        f"WHERE je.type = 'object' AND {SNAPSHOT_LIVE_SQL} AND json_extract(je.value, '$.{field}') IS NOT NULL"
+                    )
+                )
+            ).all()
+        for (value,) in rows:
+            if isinstance(value, str) and (key := match_key(value)) in wanted:
+                out.setdefault(key, set()).add(value)
         return out
 
     async def films_with_raw_names(

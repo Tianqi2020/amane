@@ -26,21 +26,30 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from weakref import WeakKeyDictionary
 
 import structlog
 
 from ..build_info import code_version
 from ..config import DB_FILENAME, FacetNamesConfig, HotSettings
 from ..crawlers.r18dev import R18Database
-from ..crawlers.r18dev.names import FilmBrandLookup, generic_names, load_brand_rows, load_dvd_ids
+from ..crawlers.r18dev.names import (
+    FilmBrandLookup,
+    generic_keys,
+    load_brand_rows,
+    load_dvd_ids,
+    same_dvd_film,
+)
 from ..db.facet_names import (
     R18_TABLES,
     ByFilmPlan,
     ByFilmStats,
     DisplayFallback,
     FilmChange,
+    Ids,
     NamePlan,
     NameSource,
+    R18Row,
     RawFilm,
     RuleDiff,
     UnmappedReason,
@@ -129,24 +138,57 @@ class _Op:
     target_entity: int | None = None
 
 
-async def _plan_kind(
-    repo: Repository, db: R18Database, kind: FacetKind, order: list[NameSource], exclude: Collection[str] = ()
-) -> NamePlan:
-    rows = await load_brand_rows(db, kind)
-    # 孪生牌子: 比对键争用的牌子对里 dvd_id 重合够多的 (同一家的配信 / 通販两套编号) 并成一个; 只对有争用的牌子对查 (r18dev 只读).
+@dataclass(frozen=True, slots=True)
+class _R18Derived:
+    """只取决于 r18dev 数据包 (与库里的名字无关) 的计算结果: 孪生组与泛称的比对键."""
+
+    twins: list[list[Ids]]
+    generic: frozenset[str]
+
+
+_DERIVED_CACHE: WeakKeyDictionary[R18Database, dict[tuple[FacetKind, str], _R18Derived]] = WeakKeyDictionary()
+"""按 r18dev 数据包的导入时间缓存 (``imported_at``): 数据包换了才重算; 没有导入时间 (取不到) 时不缓存."""
+
+
+async def _r18_derived(db: R18Database, kind: FacetKind, rows: list[R18Row], stamp: str | None) -> _R18Derived:
+    cache = _DERIVED_CACHE.setdefault(db, {}) if stamp is not None else None
+    if cache is not None and stamp is not None and (kind, stamp) in cache:
+        return cache[kind, stamp]
+    # 孪生牌子: 比对键争用的牌子对里 dvd_id 重合够多 (同一部片才算) 的并成一个; 只对有争用的牌子对查 (r18dev 只读).
     pairs = contested_pairs(rows)
     twins = (
-        find_twin_groups(pairs, await load_dvd_ids(db, kind, {ids for pair in pairs for ids in pair})) if pairs else []
+        find_twin_groups(pairs, await load_dvd_ids(db, kind, {ids for pair in pairs for ids in pair}), same_dvd_film)
+        if pairs
+        else []
     )
+    derived = _R18Derived(twins=twins, generic=await generic_keys(db, kind))
+    if cache is not None and stamp is not None:
+        for stale in [k for k in cache if k[1] != stamp]:
+            del cache[stale]  # 数据包换了, 旧的不再需要
+        cache[kind, stamp] = derived
+    return derived
+
+
+async def _plan_kind(
+    repo: Repository,
+    db: R18Database,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
+) -> tuple[NamePlan, _R18Derived]:
+    rows = await load_brand_rows(db, kind)
+    derived = await _r18_derived(db, kind, rows, stamp)
     # 候选名 = 库里在用的名字 ∪ 实体表里的名字 (含没有影片的孤儿实体) ∪ 已有自动规则的来源名 (实体消失后规则也不会被删, 重跑结果不变).
     extra = {
         *await repo.in_use_scalar_names(kind),
         *await repo.scalar_entity_counts(kind),
         *await repo.list_auto_rules(kind),
     }
-    return plan_names(
-        kind, rows, order, await repo.list_manual_rules(kind), extra_names=extra, exclude=exclude, twins=twins
+    plan = plan_names(
+        kind, rows, order, await repo.list_manual_rules(kind), extra_names=extra, exclude=exclude, twins=derived.twins
     )
+    return plan, derived
 
 
 def _evidence(
@@ -241,9 +283,13 @@ async def analyze_kind(
     kind: FacetKind,
     order: list[NameSource],
     exclude: Collection[str] = (),
+    stamp: str | None = None,
 ) -> KindAnalysis:
-    """名字比对出规则与未映射名单, 再对 none / multiple 的名字逐片查 r18dev. 只读; r18dev 查询抛错照常抛出."""
-    plan = await _plan_kind(repo, db, kind, order, exclude)
+    """名字比对出规则与未映射名单, 再对 none / multiple 的名字逐片查 r18dev. 只读; r18dev 查询抛错照常抛出.
+
+    ``stamp`` 是 r18dev 数据包的导入时间 (``imported_at``): 孪生与泛称按它缓存, 数据包不变就不重算.
+    """
+    plan, derived = await _plan_kind(repo, db, kind, order, exclude, stamp)
     in_use = await repo.in_use_scalar_names(kind)
     manual = await repo.list_manual_rules(kind)
     reasons = classify_library_names(plan, in_use, manual)
@@ -258,33 +304,32 @@ async def analyze_kind(
     films_of = await repo.films_by_scalar_names(kind, names)
     films = {name: [(ref, await lookup.brand_id(kind, ref)) for ref in refs] for name, refs in sorted(films_of.items())}
     entities = await repo.scalar_entity_counts(kind)
-    rule_names = [n for n, (_t, evidence) in existing_auto.items() if isinstance((evidence or {}).get("by_film"), dict)]
-    generic = await generic_names(db, kind, [*names, *rule_names])
-
-    def run(raw_films: dict[str, list[RawFilm]] | None = None) -> ByFilmPlan:
-        return plan_by_film(
-            plan,
-            reasons,
-            films,
-            exclude=exclude,
-            existing=existing_auto,
-            present=in_use,
-            entity_names=entities,
-            generic=generic,
-            raw_films=raw_films,
-        )
-
-    by_film = run()
-    # 写好的名字级规则再按原始快照 (含旧 NFO) 逐片核对: 规则写进去之后新来的片库里的列已被改成目标, 只有 raw 里还留着原来的写法.
-    sources = sorted(name for name, rule in by_film.rules.items() if rule.counts)
-    if sources:
-        found = await repo.films_with_raw_names(kind, sources)
-        raw_films = {
-            name: [RawFilm(ref, current, await lookup.brand_id(kind, ref)) for ref, current in items]
-            for name, items in found.items()
-        }
-        if raw_films:
-            by_film = run(raw_films)
+    rule_names = [
+        n
+        for n, (_t, evidence) in existing_auto.items()
+        if isinstance((evidence or {}).get("by_film"), dict) and match_key(n) not in excluded
+    ]
+    candidates = sorted({*names, *rule_names})
+    generic = {n for n in candidates if match_key(n) in derived.generic}
+    # 名字级规则的证据也看原始快照 (含旧 NFO): 这个字段出现过这个来源名 (按比对键, 同键不同写法也算) 的片在 r18dev 里属于哪个牌子.
+    spellings = await repo.raw_name_spellings(kind, {match_key(n) for n in candidates})
+    found = await repo.films_with_raw_names(kind, sorted({sp for group in spellings.values() for sp in group}))
+    raw_films: dict[str, list[RawFilm]] = {}
+    for name in candidates:
+        items = [item for sp in sorted(spellings.get(match_key(name), ())) for item in found.get(sp, ())]
+        if items:
+            raw_films[name] = [RawFilm(ref, current, await lookup.brand_id(kind, ref)) for ref, current in items]
+    by_film = plan_by_film(
+        plan,
+        reasons,
+        films,
+        exclude=exclude,
+        existing=existing_auto,
+        present=in_use,
+        entity_names=entities,
+        generic=generic,
+        raw_films=raw_films,
+    )
     return KindAnalysis(plan=plan, in_use=in_use, reasons=reasons, by_film=by_film, existing=auto, entities=entities)
 
 
@@ -297,10 +342,16 @@ class UnmappedItem:
 
 
 async def unmapped_report(
-    repo: Repository, db: R18Database, kind: FacetKind, order: list[NameSource], exclude: Collection[str] = ()
+    repo: Repository,
+    db: R18Database,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
 ) -> list[UnmappedItem]:
-    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的: 名字、影片数、原因、按片统计; 影片多的在前."""
-    analysis = await analyze_kind(repo, db, FilmBrandLookup(db), kind, order, exclude)
+    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的: 名字、影片数、原因、按片统计; 影片多的在前.
+    ``stamp`` 是 r18dev 数据包的导入时间, 孪生与泛称按它缓存."""
+    analysis = await analyze_kind(repo, db, FilmBrandLookup(db), kind, order, exclude, stamp)
     items = [
         UnmappedItem(name, analysis.in_use[name], reason, analysis.by_film.stats.get(name))
         for name, reason in analysis.unmapped().items()
@@ -309,10 +360,15 @@ async def unmapped_report(
 
 
 async def unmapped_names(
-    repo: Repository, db: R18Database, kind: FacetKind, order: list[NameSource], exclude: Collection[str] = ()
+    repo: Repository,
+    db: R18Database,
+    kind: FacetKind,
+    order: list[NameSource],
+    exclude: Collection[str] = (),
+    stamp: str | None = None,
 ) -> list[tuple[str, int, UnmappedReason]]:
     """``unmapped_report`` 只要 (名字, 影片数, 原因)."""
-    return [(i.name, i.count, i.reason) for i in await unmapped_report(repo, db, kind, order, exclude)]
+    return [(i.name, i.count, i.reason) for i in await unmapped_report(repo, db, kind, order, exclude, stamp)]
 
 
 def excludes(config: FacetNamesConfig) -> dict[FacetKind, list[str]]:
@@ -372,7 +428,9 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         entities0: dict[FacetKind, dict[str, tuple[int, int]]] = {}
         for index, kind in enumerate(NAME_KINDS):
             await self.report_progress(index, 4, f"{kind}: 计算规则")
-            analysis = await analyze_kind(self._repo, self._r18_db, lookup, kind, order_of[kind], exclude_of[kind])
+            analysis = await analyze_kind(
+                self._repo, self._r18_db, lookup, kind, order_of[kind], exclude_of[kind], stamp
+            )
             analyses[kind] = analysis
             existing = analysis.existing
             wanted = _desired(analysis.plan, stamp=stamp, version=version)
@@ -392,7 +450,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                     evidence["contested_with"] = list(by_film_rule.contested_with)
                 wanted[name] = (by_film_rule.target, evidence)
             # 显示名来自手动规则却属于别的牌子的牌子, 以及已有按片规则遇到指向别的牌子的片: 不新写规则, 已有的自动规则行原样保留.
-            keep = [*analysis.plan.preserve, *(c.name for c in analysis.by_film.conflicts)]
+            keep = [*analysis.plan.preserve, *(c.name for c in analysis.by_film.conflicts if c.keep_rule)]
             for name in keep:
                 kept = existing.get(name)
                 if kept is not None and kept[0] is not None and name not in wanted:
