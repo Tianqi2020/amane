@@ -28,7 +28,7 @@ from ..sources import resource_context as rc
 from .cover_check import JACKET_RATIO_MAX, JACKET_RATIO_MIN
 from .images import probe_oriented_size
 from .placeholders import is_placeholder_url
-from .resource_store import IMAGE_FETCH_EGRESS
+from .resource_store import IMAGE_FETCH_EGRESS, META_PLACEHOLDER
 
 if TYPE_CHECKING:
     from ..net.http import WebClient
@@ -162,9 +162,10 @@ class SizeReader:
 
     async def _read(self, url: str) -> SizeResult:
         record = await self._store.get_by_url(url)
-        if record is not None:
-            path = self._store.full_path(record)
-            if path.is_file():
+        # 本地那份是已知占位图 (打过标记或内容哈希命中) 时不拿来量尺寸, 改读远端
+        if record is not None and not isinstance((record.meta or {}).get(META_PLACEHOLDER), dict):
+            path = await self._store.resolve(url)
+            if path is not None and path.is_file():
                 size = await asyncio.to_thread(probe_oriented_size, path)
                 if size is not None:
                     return SizeResult(size, SizeStatus.OK, "local")
