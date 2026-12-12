@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
@@ -16,6 +17,7 @@ from ..aggregate.actor_identity import (
     page_entity_names,
     resolve_site_results,
 )
+from ..aggregate.models import FetchAttempt, SiteObservation
 from ..aggregate.stale import (
     StalePlan,
     current_sources,
@@ -37,8 +39,11 @@ from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..enums import ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
-from ..observability import current, invoke_source
+from ..net.urls import normalize_detail_url
+from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
+from ..sources import runtime as sources_runtime
+from ..sources.resource_context import ResourceSites, resource_context
 from .actor_overview_translate import overview_translate_followups
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
@@ -149,6 +154,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         failed_sites: list[str] = []
         cache_hits: set[str] = set()
         stale_fallback: set[str] = set()
+        observations: list[SiteObservation] = []
+        attempts: list[FetchAttempt] = []
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
 
         # 分母取上限: 暂缓的站只在学到性别时才查询, 落空时由其后步骤补满, 进度不回退.
@@ -161,7 +168,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
-                meta, cache_hit = await _fetch_site(site, crawlers.get(site), names, raw_cache, stale_fallback)
+                meta, cache_hit = await _fetch_site(
+                    site,
+                    crawlers.get(site),
+                    names,
+                    raw_cache,
+                    stale_fallback,
+                    observations=observations,
+                    attempts=attempts,
+                )
                 if cache_hit:
                     cache_hits.add(str(site))
                 done += 1
@@ -235,8 +250,19 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         if cfg.download_images and merged.image_urls and self._web_client is not None:
             policy = size_policy_from_config(self._config.scraping)
-            for url in merged.image_urls:
-                await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
+            image_origin: dict[str, str] = {}
+            for site, found in by_site.items():
+                for image_url in found.image_urls if found is not None else ():
+                    image_origin.setdefault(image_url, site)
+            with resource_context(
+                subject_kind="actor",
+                subject_key=actor.name,
+                actor_id=actor.id,
+                task_id=get_task_id(),
+                sites=ResourceSites.build(extra=image_origin),
+            ):
+                for url in merged.image_urls:
+                    await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
         await self.report_progress(progress_total - 1, progress_total, "images")
 
         # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,
@@ -257,6 +283,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
+        # 第一层 (来源库): 本次真请求的快照 / 页面 / 失败尝试, 在写演员之前写; 失败只记 error, 不挡刮削.
+        await self._record_sources(actor, observations, attempts)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
         saved = await self._repo.save_actor(actor, aliases=[*existing_aliases, *merged.aliases])
@@ -297,6 +325,26 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 outcomes=current().site_outcomes(),
             ),
             followups=self._followups(pushed_actor_id, saved.overview),
+        )
+
+    @staticmethod
+    async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:
+        """第一层: 本次演员刮削真请求到的站点快照与失败尝试 (``subject_kind=actor``). 缓存复用的站不记; 写失败只记 error."""
+        store = sources_runtime.get_store()
+        if store is None or not (observations or attempts):
+            return
+        # 对象键用 actor_id (字符串): 改名、合并后取代链不断; 取不到 actor_id 才退回展示名, 并在 note 里写明
+        subject_key, note = (
+            (str(actor.id), None) if actor.id is not None else (actor.name, "无 actor_id, 对象键退回展示名")
+        )
+        await store.record_observations(
+            subject_kind="actor",
+            subject_key=subject_key,
+            observations=observations,
+            attempts=attempts,
+            actor_id=actor.id,
+            task_id=get_task_id(),
+            note=note,
         )
 
     async def _resolve_identity(
@@ -431,11 +479,16 @@ async def _fetch_site(
     names: Sequence[str],
     raw_cache: Mapping[str, object],
     stale_fallback: set[str] | None = None,
+    observations: list[SiteObservation] | None = None,
+    attempts: list[FetchAttempt] | None = None,
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
     库里带 ``_stale`` 的快照按 ``aggregate/stale.py::retry_decision`` 处理: 失败类在冷却期内照常复用 (不请求); 冷却已过与非失败类
     先重新请求一次, 请求不到才退回用它 (记入 ``stale_fallback``, 不算缓存命中, 库里保留旧快照并更新标记).
+
+    ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
+    **只记快照与尝试, 不存原文页** (D1 = a 只存影片详情页): 演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 所以不截页面.
     """
     rec = current()
     snapshot = raw_cache.get(site)
@@ -465,7 +518,35 @@ async def _fetch_site(
         rec.record_site_outcome(site=site, outcome=SiteOutcomeKind.FAILED, reason=FailureReason.CRAWLER_UNAVAILABLE)
         return _fall_back() or (None, False)
 
+    started_at = time.monotonic()
+    attempted: list[bool] = []
+
+    def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
+        attempted.append(True)
+        if attempts is not None:
+            attempts.append(
+                FetchAttempt(
+                    key=str(site),
+                    outcome=outcome,
+                    fetched_at=datetime.now(UTC),
+                    reason=reason,
+                    pages=[],
+                    duration_ms=round((time.monotonic() - started_at) * 1000),
+                    http_status=http_status,
+                )
+            )
+
     async def _by_lookup_name() -> ActorMetadata | None:
+        try:
+            return await _lookup_names()
+        except SourceError as exc:
+            _attempt("miss" if exc.reason is FailureReason.NOT_FOUND else "error", str(exc.reason), exc.http_status)
+            raise
+        except Exception as exc:
+            _attempt("error", type(exc).__name__)
+            raise
+
+    async def _lookup_names() -> ActorMetadata | None:
         last_error: SourceError | None = None
         tried: set[str] = set()
         for name in names:
@@ -490,7 +571,24 @@ async def _fetch_site(
 
     fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
+        if not attempted:
+            _attempt("miss")
         return _fall_back() or (None, False)
+    if fetched.source_url:
+        # 与影片同口径 (aggregate/engine.py::_fetch_one): 详情网址去掉搜索名次之类的无关参数, 同一页内容不变时哈希才稳定;
+        # 在写第一层与写 Actor.raw 之前改, 两处看到同一份
+        fetched.source_url = normalize_detail_url(fetched.source_url)
+    if observations is not None:
+        observations.append(
+            SiteObservation(
+                key=str(site),
+                payload=fetched.model_dump(exclude_none=False),
+                detail_url=fetched.source_url,
+                fetched_at=datetime.now(UTC),
+                pages=[],
+                duration_ms=round((time.monotonic() - started_at) * 1000),
+            )
+        )
     return fetched, False
 
 

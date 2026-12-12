@@ -26,6 +26,7 @@ from amane.library.journal import get_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.media import ResourceStore
 from amane.net.http import WebClient
+from amane.sources import runtime as sources_runtime
 from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
@@ -79,8 +80,12 @@ def _write(path: Path, size: int) -> Path:
 
 
 @pytest_asyncio.fixture
-async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: None) -> World:
+async def world(
+    app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> World:
     runtime: AppRuntime = app.state.runtime
+    # 下面把 sources.db / raw-pages.db 写成固定大小的假文件: 取图时第一层的旁路记录不能去打开它们 (打开会改写旁路文件)
+    monkeypatch.setattr(sources_runtime, "_store", None)
     data_dir = tmp_path / "data"
     log_dir = tmp_path / "logs"
 
@@ -96,6 +101,11 @@ async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: 
     _write(data_dir / "watermarks" / "x.png", 20)
     _write(data_dir / "stray.txt", 5)
     _write(data_dir / "archive" / "raw-snapshots-202612.jsonl", 90)
+    _write(data_dir / "archive" / "raw-snapshots-202611.jsonl", 10)
+    _write(data_dir / "raw-pages.db", 300)
+    _write(data_dir / "raw-pages.db-wal", 20)
+    _write(data_dir / "sources.db", 150)
+    _write(data_dir / "sources.db-wal", 10)
 
     # 日志目录: 当前日志 + 轮转备份 + 三个任务目录.
     _write(log_dir / "app.log", 700)
@@ -157,7 +167,11 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
         "data_dir/plugins": (30, 1, "protected"),
         "data_dir/watermarks": (20, 1, "protected"),
         # 快照归档与改前改后记录: 列出占用, 但不提供清空.
-        "data_dir/archive": (90, 1, "protected"),
+        "data_dir/archive": (100, 2, "protected"),
+        # 详情页原文库 (含 WAL 旁路文件): 显示大小, 受保护.
+        "data_dir/raw_pages": (320, 2, "protected"),
+        # 来源库 (第一层观测, 含 WAL 旁路文件): 同样显示大小、受保护.
+        "data_dir/sources": (160, 2, "protected"),
         "log_dir/app_logs": (1110, 4, "safe"),
         # 执行中与排队中的任务日志不计入, 只剩已完成的那个.
         "log_dir/task_logs": (800, 1, "safe"),
@@ -188,6 +202,27 @@ async def test_archive_is_protected_and_cannot_be_cleared(client: AsyncClient, w
     response = await client.post("data-usage/clear", json={"keys": ["data_dir/archive"]})
     assert response.status_code >= 400
     assert (world.data_dir / "archive" / "raw-snapshots-202612.jsonl").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_raw_pages_is_protected_and_cannot_be_cleared(client: AsyncClient, world: World) -> None:
+    items = _by_key((await client.get("data-usage")).json())
+    assert items["data_dir/raw_pages"]["clearable"] is False
+    assert items["data_dir/other_data"]["path"].endswith("stray.txt")  # 不再混进「其他数据」
+    response = await client.post("data-usage/clear", json={"keys": ["data_dir/raw_pages", "data_dir/database_backup"]})
+    assert response.status_code >= 400
+    assert (world.data_dir / "raw-pages.db").exists()
+    # 整批先校验: 受保护的拒绝时, 同批里可清的也没有动.
+    assert len(list(world.data_dir.glob("amane.db.pre-migrate-*.bak"))) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sources_is_protected_and_cannot_be_cleared(client: AsyncClient, world: World) -> None:
+    items = _by_key((await client.get("data-usage")).json())
+    assert items["data_dir/sources"]["clearable"] is False
+    response = await client.post("data-usage/clear", json={"keys": ["data_dir/sources"]})
+    assert response.status_code >= 400
+    assert (world.data_dir / "sources.db").exists()
 
 
 def test_cache_levels_mean_may_not_come_back() -> None:

@@ -19,6 +19,7 @@ from parsel import Selector
 from ...enums import SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_response
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import MOUSOUZOKU_PREFIXES
 from ..parsing import extract_all_texts, extract_text, prefix_digits
@@ -64,6 +65,14 @@ class MousouzokuCrawler(Crawler):
             if exc.reason is FailureReason.NOT_FOUND:
                 self.logger.info("not found", url=url, status=exc.http_status)
             raise
+        capture_response(
+            method="GET",
+            url=url,
+            final_url=str(resp.url) if resp.url else None,
+            http_status=resp.status_code,
+            content_type=resp.headers.get("Content-Type"),
+            body=bytes(resp.content),
+        )
         # 未命中是 302 → /404.html (通道对带 Location 的 3xx 直接返回响应); 重定向不是作品页, 目标记进日志.
         if resp.status_code >= 300:
             self.logger.info("not a work page", url=url, status=resp.status_code, location=resp.headers.get("Location"))

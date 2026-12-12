@@ -1990,7 +1990,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'sources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -4249,6 +4249,7 @@ export type HotSettings = {
     discard?: DiscardConfig;
     legacy_cleanup?: LegacyCleanupConfig;
     trash?: TrashConfig;
+    sources?: SourcesConfig;
     /**
      * Plugins
      */
@@ -9179,6 +9180,203 @@ export type ProvenanceSummaryResponse = {
 };
 
 /**
+ * PurgePackage
+ *
+ * 一次清理留下的回收包及其状态.
+ */
+export type PurgePackage = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Status
+     *
+     * available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了
+     */
+    status: 'available' | 'restored' | 'expired' | 'missing';
+    /**
+     * Archive Path
+     */
+    archive_path: string | null;
+    /**
+     * Archive Exists
+     */
+    archive_exists: boolean;
+    /**
+     * Archive Bytes
+     */
+    archive_bytes?: number | null;
+    /**
+     * Expires At
+     */
+    expires_at?: string | null;
+    /**
+     * Restored At
+     */
+    restored_at?: string | null;
+    /**
+     * Decided By
+     */
+    decided_by?: string | null;
+    /**
+     * Cutoff
+     */
+    cutoff?: string | null;
+    /**
+     * Scope
+     */
+    scope?: string | null;
+    /**
+     * Snapshots
+     */
+    snapshots?: number;
+    /**
+     * Seen
+     */
+    seen?: number;
+    /**
+     * Page Fetches
+     */
+    page_fetches?: number;
+    /**
+     * Pages
+     */
+    pages?: number;
+    /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
+     * Bytes
+     */
+    bytes?: number;
+};
+
+/**
+ * PurgeReport
+ *
+ * 预览与执行共用的结果. 预览 (``dry_run``) 时 ``purge_id`` / ``archive_path`` 为空, 没改任何数据.
+ */
+export type PurgeReport = {
+    /**
+     * Dry Run
+     */
+    dry_run: boolean;
+    /**
+     * Cutoff
+     */
+    cutoff: string;
+    /**
+     * Retention Months
+     */
+    retention_months: number;
+    scope: SourcesPurgeScope;
+    /**
+     * Blocked
+     *
+     * 不能真清的原因 (``test_mode``); 预览仍给出会清多少
+     */
+    blocked?: string | null;
+    /**
+     * Snapshots
+     */
+    snapshots?: number;
+    /**
+     * Seen
+     */
+    seen?: number;
+    /**
+     * Page Fetches
+     */
+    page_fetches?: number;
+    /**
+     * Pages
+     */
+    pages?: number;
+    /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
+     * Bytes
+     *
+     * 会释放 / 已释放的字节 (快照正文 + 压缩原文)
+     */
+    bytes?: number;
+    /**
+     * Kept In Use
+     *
+     * 因第二层当前行在用而保留的快照行数 (已过期但不清)
+     */
+    kept_in_use?: number;
+    /**
+     * Kept In Use Hashes
+     */
+    kept_in_use_hashes?: number;
+    /**
+     * Samples
+     */
+    samples?: Array<PurgeSample>;
+    /**
+     * Purge Id
+     */
+    purge_id?: number | null;
+    /**
+     * Archive Path
+     */
+    archive_path?: string | null;
+    /**
+     * Archive Bytes
+     */
+    archive_bytes?: number | null;
+    /**
+     * Ids Digest
+     *
+     * 待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)
+     */
+    ids_digest?: string | null;
+    /**
+     * Pages Leftover
+     *
+     * 行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)
+     */
+    pages_leftover?: number;
+    /**
+     * Orphan Pages
+     *
+     * ``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)
+     */
+    orphan_pages?: number;
+};
+
+/**
+ * PurgeSample
+ */
+export type PurgeSample = {
+    /**
+     * Site Key
+     */
+    site_key: string;
+    /**
+     * Subject Kind
+     */
+    subject_kind: string;
+    /**
+     * Subject Key
+     */
+    subject_key: string;
+    /**
+     * Superseded At
+     */
+    superseded_at?: string | null;
+};
+
+/**
  * R18Config
  *
  * 放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
@@ -9594,6 +9792,56 @@ export type RestoreItem = {
  * RestoreOutcome
  */
 export type RestoreOutcome = 'restored' | 'missing' | 'failed';
+
+/**
+ * RestoreReport
+ */
+export type RestoreReport = {
+    /**
+     * Purge Id
+     */
+    purge_id: number;
+    /**
+     * Snapshots
+     */
+    snapshots?: number;
+    /**
+     * Seen
+     */
+    seen?: number;
+    /**
+     * Page Fetches
+     */
+    page_fetches?: number;
+    /**
+     * Pages
+     */
+    pages?: number;
+    /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
+     * Skipped
+     *
+     * 行 id 已存在而跳过的条数 (含原文已在库里的)
+     */
+    skipped?: number;
+    /**
+     * Skipped Ids
+     *
+     * 跳过的行 id, 每张表最多列 50 个
+     */
+    skipped_ids?: {
+        [key: string]: Array<number>;
+    };
+    /**
+     * Superseded On Restore
+     *
+     * 还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)
+     */
+    superseded_on_restore?: Array<number>;
+};
 
 /**
  * RestoreResult
@@ -10329,7 +10577,7 @@ export type ScrapingConfig = {
     /**
      * Trailer Offload Video Threshold
      *
-     * 库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
+     * 库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
      */
     trailer_offload_video_threshold?: number;
     /**
@@ -11617,6 +11865,210 @@ export type SourceSeriesInfo = {
 };
 
 /**
+ * SourcesBackfillResponse
+ */
+export type SourcesBackfillResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 SOURCES_BACKFILL 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * SourcesBackfillResult
+ */
+export type SourcesBackfillResult = {
+    /**
+     * Type
+     */
+    type?: 'sources_backfill';
+    /**
+     * Metadata Scanned
+     */
+    metadata_scanned?: number;
+    /**
+     * Snapshots Seen
+     */
+    snapshots_seen?: number;
+    /**
+     * Snapshots Empty
+     */
+    snapshots_empty?: number;
+    /**
+     * Written
+     */
+    written?: number;
+    /**
+     * Written By Basis
+     */
+    written_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Duplicates
+     */
+    duplicates?: number;
+    /**
+     * Archive Files
+     */
+    archive_files?: number;
+    /**
+     * Archive Rows
+     */
+    archive_rows?: number;
+    /**
+     * Archive Skipped
+     */
+    archive_skipped?: number;
+    /**
+     * Scrape Tasks
+     */
+    scrape_tasks?: number;
+    /**
+     * Totals By Basis
+     */
+    totals_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Resources Scanned
+     */
+    resources_scanned?: number;
+    /**
+     * Resource Rows Seen
+     */
+    resource_rows_seen?: number;
+    /**
+     * Resource Written
+     */
+    resource_written?: number;
+    /**
+     * Resource Written By Basis
+     */
+    resource_written_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Resource Duplicates
+     */
+    resource_duplicates?: number;
+    /**
+     * Resource Totals By Basis
+     */
+    resource_totals_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Backup
+     */
+    backup?: string | null;
+};
+
+/**
+ * SourcesConfig
+ *
+ * 第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
+ *
+ * 清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+ * 保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
+ */
+export type SourcesConfig = {
+    /**
+     * Retention Months
+     *
+     * 被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理
+     */
+    retention_months?: number;
+    /**
+     * 清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)
+     */
+    purge_scope?: SourcesPurgeScope;
+    /**
+     * Auto Purge
+     *
+     * 自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭
+     */
+    auto_purge?: boolean;
+};
+
+/**
+ * SourcesPurgeListResponse
+ */
+export type SourcesPurgeListResponse = {
+    /**
+     * Purges
+     *
+     * 每次清理一项, 新的在前; 含已还原 / 已到期的
+     */
+    purges: Array<PurgePackage>;
+    /**
+     * Trash Retention Days
+     *
+     * 回收包保留天数 (``trash.retention_days``); 0 表示不按时间到期
+     */
+    trash_retention_days: number;
+    /**
+     * Unrecorded Packages
+     *
+     * 回收包目录里清理记录没有登记的 ``purged-*.tar.zst`` (只列出, 不自动删: 可能是唯一的一份数据)
+     */
+    unrecorded_packages?: Array<string>;
+};
+
+/**
+ * SourcesPurgeRequest
+ */
+export type SourcesPurgeRequest = {
+    /**
+     * Dry Run
+     *
+     * 为真只预览 (默认), 不改任何数据、不写回收包; 为假才真清
+     */
+    dry_run?: boolean;
+    /**
+     * Cutoff
+     *
+     * 真清必填: 预览返回的 ``cutoff``, 后端按它重算
+     */
+    cutoff?: string | null;
+    /**
+     * 真清必填: 预览返回的 ``scope``
+     */
+    scope?: SourcesPurgeScope | null;
+    /**
+     * Resource Fetches
+     *
+     * 真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409
+     */
+    resource_fetches?: number | null;
+    /**
+     * Snapshots
+     *
+     * 真清必填: 预览返回的 ``snapshots``; 重算对不上就 409
+     */
+    snapshots?: number | null;
+    /**
+     * Ids Digest
+     *
+     * 真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409
+     */
+    ids_digest?: string | null;
+    /**
+     * Retention Months
+     *
+     * 真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值
+     */
+    retention_months?: number | null;
+};
+
+/**
+ * SourcesPurgeScope
+ */
+export type SourcesPurgeScope = 'superseded_only' | 'all';
+
+/**
  * SrConfig
  */
 export type SrConfig = {
@@ -12838,6 +13290,8 @@ export type TaskResponse = {
     } & DiscardRestoreResult) | ({
         type: 'discard_movie_nfo';
     } & DiscardMovieNfoResult) | ({
+        type: 'sources_backfill';
+    } & SourcesBackfillResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
@@ -12947,7 +13401,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill';
 
 /**
  * TaskWorkerHoldRequest
@@ -16837,6 +17291,93 @@ export type LineageChooseSourceResponses = {
 };
 
 export type LineageChooseSourceResponse2 = LineageChooseSourceResponses[keyof LineageChooseSourceResponses];
+
+export type PurgeSourcesData = {
+    body: SourcesPurgeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/sources/purge';
+};
+
+export type PurgeSourcesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PurgeSourcesError = PurgeSourcesErrors[keyof PurgeSourcesErrors];
+
+export type PurgeSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    200: PurgeReport;
+};
+
+export type PurgeSourcesResponse = PurgeSourcesResponses[keyof PurgeSourcesResponses];
+
+export type ListSourcePurgesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/sources/purges';
+};
+
+export type ListSourcePurgesResponses = {
+    /**
+     * Successful Response
+     */
+    200: SourcesPurgeListResponse;
+};
+
+export type ListSourcePurgesResponse = ListSourcePurgesResponses[keyof ListSourcePurgesResponses];
+
+export type RestoreSourcePurgeData = {
+    body?: never;
+    path: {
+        /**
+         * Purge Id
+         */
+        purge_id: number;
+    };
+    query?: never;
+    url: '/api/sources/purges/{purge_id}/restore';
+};
+
+export type RestoreSourcePurgeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestoreSourcePurgeError = RestoreSourcePurgeErrors[keyof RestoreSourcePurgeErrors];
+
+export type RestoreSourcePurgeResponses = {
+    /**
+     * Successful Response
+     */
+    200: RestoreReport;
+};
+
+export type RestoreSourcePurgeResponse = RestoreSourcePurgeResponses[keyof RestoreSourcePurgeResponses];
+
+export type BackfillSourcesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/sources/backfill';
+};
+
+export type BackfillSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    202: SourcesBackfillResponse;
+};
+
+export type BackfillSourcesResponse = BackfillSourcesResponses[keyof BackfillSourcesResponses];
 
 export type ListUnmaskRecordsData = {
     body?: never;
