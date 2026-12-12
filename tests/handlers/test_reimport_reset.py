@@ -1,4 +1,4 @@
-"""重新开始重提的刮削 (``reimport_reset``): 旧 NFO 导入成功、写库之前清上一轮字段审核并按规则解锁."""
+"""重新开始重提的刮削 (``reimport_reset``): 旧 NFO 导入成功、写库之前清上一轮字段审核; 导入不加锁, 旧版本留下的导入锁按用户证据解开."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReview
 from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField
 from amane.handlers import ScrapePayload
-from amane.handlers.legacy_nfo import chosen_value, import_untouched
 from amane.llm.adjudicator import Choice
 from amane.parsing import ContentType
 from tests.handlers.test_legacy_nfo_import import FakeAdjudicator, OnlineCrawler, _handler, _media
@@ -35,12 +34,24 @@ def _payload(media_id: int | None, *, reset: bool) -> ScrapePayload:
 
 
 async def _first_import(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> int:
-    """没有大模型: title 沿用旧 NFO 并待审, 加锁."""
+    """没有大模型: title 沿用旧 NFO 并待审; 导入不加锁."""
     media_id = await _media(repo, tmp_path)
     await _handler(repo, resource_store, OnlineCrawler(), None).handle(_payload(media_id, reset=False))
     meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and "title" in meta.locked_fields and meta.title == "中文标题"
+    assert meta is not None and meta.locked_fields == [] and meta.title == "中文标题"
     return media_id
+
+
+async def legacy_lock(repo: Repository, metadata_id: int, *fields: str, sources: dict[str, str] | None = None) -> None:
+    """模拟升级前旧版本导入留下的锁: 直接写锁集合与来源, 不留用户记录 (``user_locked_fields`` 为空)."""
+    async with repo._session() as session:
+        row = await session.get(Metadata, metadata_id)
+        assert row is not None
+        row.locked_fields = sorted({*row.locked_fields, *fields})
+        row.user_locked_fields = [f for f in row.user_locked_fields if f in row.locked_fields]
+        if sources:
+            row.field_sources = {**(row.field_sources or {}), **sources}
+        await session.commit()
 
 
 @pytest.mark.asyncio
@@ -62,9 +73,10 @@ async def test_reset_clears_unlocks_so_new_ruling_lands(
 
 
 @pytest.mark.asyncio
-async def test_without_reset_old_lock_blocks_new_ruling(
+async def test_without_reset_new_ruling_lands_too(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
+    """导入不加锁: 不「重新开始」的再次导入也按当前判定写值 (不再被上一轮的锁挡住)."""
     media_id = await _first_import(repo, resource_store, tmp_path)
     handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
 
@@ -72,7 +84,7 @@ async def test_without_reset_old_lock_blocks_new_ruling(
 
     assert result.result is not None and result.result.cleared_field_reviews == 0
     meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.title == "中文标题"
+    assert meta is not None and meta.title == "日本語タイトル" and meta.locked_fields == []
 
 
 @pytest.mark.asyncio
@@ -86,7 +98,8 @@ async def test_failed_import_touches_nothing(repo: Repository, resource_store: R
     assert result.result is not None and result.result.cleared_field_reviews == 0
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
-    assert "title" in meta.locked_fields and meta.title == "中文标题"
+    # 旧 NFO 找不到退回普通刮削: 导入不加锁, 标题随网上来源 (没有导入也就没有清行).
+    assert meta.locked_fields == [] and meta.title == "日本語タイトル"
     rows, total = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert total == 1 and rows[0].review.status is NfoReviewStatus.PENDING
 
@@ -110,51 +123,6 @@ async def _seed_review(repo: Repository, review: NfoFieldReview, **manual: objec
 
 def _row(field: MetadataField, status: NfoReviewStatus, choice: NfoReviewChoice | None, **kw) -> NfoFieldReview:
     return NfoFieldReview(metadata_id=0, field=field, status=status, choice=choice, **kw)
-
-
-@pytest.mark.asyncio
-async def test_union_row_unlocks_only_when_value_is_the_union(repo: Repository) -> None:
-    nfo, online = ["中文字幕"], ["巨乳"]
-    union = chosen_value(NfoReviewChoice.UNION, nfo, online)
-    review = _row(
-        F.TAGS, NfoReviewStatus.LLM, NfoReviewChoice.UNION, nfo_value=nfo, online_value=online, confidence=0.9
-    )
-    untouched = await _seed_review(repo, review, tags=union, field_sources={"tags": "local_nfo"})
-    assert await repo.clear_stale_field_reviews([untouched], may_unlock=import_untouched) == 1
-    assert (await repo.get_metadata(untouched)).locked_fields == []  # type: ignore[union-attr]
-
-
-@pytest.mark.asyncio
-async def test_union_row_edited_afterwards_stays_locked(repo: Repository) -> None:
-    nfo, online = ["中文字幕"], ["巨乳"]
-    review = _row(
-        F.TAGS, NfoReviewStatus.LLM, NfoReviewChoice.UNION, nfo_value=nfo, online_value=online, confidence=0.9
-    )
-    # 来源仍是旧 NFO, 但值被人改过 (不是并集).
-    edited = await _seed_review(repo, review, tags=["手改"], field_sources={"tags": "local_nfo"})
-    assert await repo.clear_stale_field_reviews([edited], may_unlock=import_untouched) == 1  # 行照删
-    meta = await repo.get_metadata(edited)
-    assert meta is not None and meta.locked_fields == ["tags"]
-
-
-@pytest.mark.asyncio
-async def test_rule_decided_row_is_deleted_but_user_lock_kept(repo: Repository) -> None:
-    review = _row(
-        F.RELEASE,
-        NfoReviewStatus.LLM,
-        NfoReviewChoice.ONLINE,
-        nfo_value="2020-01-01",
-        online_value="2020-01-02",
-        confidence=None,
-        reason="规则: 取实体日",
-    )
-    # 值恰好等于 online_value: 若不是规则行就会被解锁; 规则行当初没加锁, 现在的锁是用户的.
-    meta_id = await _seed_review(repo, review, release="2020-01-02")
-    assert await repo.clear_stale_field_reviews([meta_id], may_unlock=import_untouched) == 1
-    meta = await repo.get_metadata(meta_id)
-    assert meta is not None and meta.locked_fields == ["release"]
-    _, total = await repo.list_nfo_reviews(metadata_id=meta_id)
-    assert total == 0
 
 
 # --- reimport_fields: 只在指定字段范围内清行与解锁 ---
@@ -188,14 +156,11 @@ async def _seed_scoped(repo: Repository) -> int:
 @pytest.mark.asyncio
 async def test_fields_scope_leaves_studio_review_and_lock(repo: Repository) -> None:
     meta_id = await _seed_scoped(repo)
-    cleared = await repo.clear_stale_field_reviews(
-        [meta_id], may_unlock=import_untouched, fields=[F.PLOT, F.TAGS, F.TITLE]
-    )
+    cleared = await repo.clear_stale_field_reviews([meta_id], fields=[F.PLOT, F.TAGS, F.TITLE])
     assert cleared == 3
     meta = await repo.get_metadata(meta_id)
-    assert meta is not None
-    assert "title" not in meta.locked_fields and "plot" not in meta.locked_fields and "tags" not in meta.locked_fields
-    assert "studio" in meta.locked_fields and "actors" in meta.locked_fields
+    # 清行不动锁 (解锁由刮削按用户证据规划).
+    assert meta is not None and set(meta.locked_fields) == {"title", "plot", "tags", "studio", "actors"}
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta_id)
     assert sorted(str(r.review.field) for r in rows) == ["actors", "studio"]
 
@@ -211,10 +176,10 @@ async def test_fields_scope_keeps_manual_row_lock(repo: Repository) -> None:
             _row(F.TITLE, NfoReviewStatus.PENDING, None, nfo_value="旧标题", online_value="新标题"),
         ],
     )
-    cleared = await repo.clear_stale_field_reviews([meta_id], may_unlock=import_untouched, fields=[F.PLOT, F.TITLE])
+    cleared = await repo.clear_stale_field_reviews([meta_id], fields=[F.PLOT, F.TITLE])
     assert cleared == 1
     meta = await repo.get_metadata(meta_id)
-    assert meta is not None and "plot" in meta.locked_fields and "title" not in meta.locked_fields
+    assert meta is not None and {"plot", "title"} <= set(meta.locked_fields)
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta_id)
     assert any(r.review.field is F.PLOT and r.review.status is NfoReviewStatus.MANUAL for r in rows)
 
@@ -222,9 +187,7 @@ async def test_fields_scope_keeps_manual_row_lock(repo: Repository) -> None:
 @pytest.mark.asyncio
 async def test_no_fields_means_all(repo: Repository) -> None:
     meta_id = await _seed_scoped(repo)
-    assert await repo.clear_stale_field_reviews([meta_id], may_unlock=import_untouched) == 4
-    meta = await repo.get_metadata(meta_id)
-    assert meta is not None and meta.locked_fields == ["actors"]
+    assert await repo.clear_stale_field_reviews([meta_id]) == 4
 
 
 def test_payload_fields_serialization() -> None:
@@ -238,7 +201,10 @@ def test_payload_fields_serialization() -> None:
 async def test_scrape_out_of_scope_field_keeps_lock_value_and_review(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    media_id = await _first_import(repo, resource_store, tmp_path)  # title 待审并加锁
+    media_id = await _first_import(repo, resource_store, tmp_path)  # title 待审
+    first = await repo.get_metadata_by_number("ABC-123")
+    assert first is not None and first.id is not None
+    await legacy_lock(repo, first.id, "title")  # 旧版本导入留下的锁
     handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
 
     payload = _payload(media_id, reset=True).model_copy(update={"reimport_fields": [F.PLOT, F.TAGS]})
@@ -251,7 +217,7 @@ async def test_scrape_out_of_scope_field_keeps_lock_value_and_review(
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert [(str(r.review.field), r.review.status) for r in rows] == [("title", NfoReviewStatus.PENDING)]
 
-    # 范围含 title: 与不限范围一样解锁并写入新判定.
+    # 范围含 title: 导入锁没有用户证据, 与不限范围一样解开并写入新判定.
     result = await handler.handle(_payload(media_id, reset=True).model_copy(update={"reimport_fields": [F.TITLE]}))
     assert result.result is not None and result.result.cleared_field_reviews == 1
     meta = await repo.get_metadata_by_number("ABC-123")
