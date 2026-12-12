@@ -18,6 +18,7 @@ from typing import Any
 
 import structlog
 
+from amane.aggregate.special_edition import FILE_MEASURED_SOURCE
 from amane.aggregate.stale import IDENTITY_MARK, is_stale
 from amane.build_info import code_version
 
@@ -70,6 +71,8 @@ def _origin_of(field: str, source: str | None, locked: bool) -> str:
         return "manual"
     if source == NFO:
         return "legacy_nfo"
+    if source == FILE_MEASURED_SOURCE:
+        return "file"
     if source:
         return "site"
     return "unsourced"

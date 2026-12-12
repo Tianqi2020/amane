@@ -86,3 +86,5 @@ class R18VideoDetail(BaseModel):
     trailer_url: str | None = None
     # 主行是按文件片长换到的商品 (特典版 / 分割版 / 另一个普通商品) 时给出; 没换为 None.
     edition: EditionRef | None = None
+    # 片长对不上而查过同号商品时, 其中内容不同的商品 (特典版 / 分割版) 的记录.
+    edition_candidates: list[EditionRef] = []
