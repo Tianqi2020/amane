@@ -8,6 +8,7 @@ from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
 from ..parsing.duration import is_far_duration, judge_duration_group
 from ..utils.dates import normalize_calendar_date
+from .editions import EditionRef
 
 if TYPE_CHECKING:
     from ..aggregate import AggregatedMetadata
@@ -194,6 +195,8 @@ class MediaMetadata(BaseModel):
     extrafanart: list[str] = Field(default_factory=list)
     # 来源页是网页存档里的快照时才有 (兜底来源); 旧快照没有该键.
     archive: ArchiveRef | None = None
+    # 来源选中的是同一部片的哪个商品 (特典版 / 分割版 ...): 只在来源按文件片长换了商品时才有; 旧快照没有该键.
+    edition: EditionRef | None = None
 
     @field_validator("actors", mode="before")
     @classmethod
