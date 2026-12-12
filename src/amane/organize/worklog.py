@@ -39,6 +39,8 @@ class WorkResult(StrEnum):
     UNSCRAPED = "未刮削跳过"
     RULE_SKIPPED = "规则跳过"
     FAILED = "失败"
+    RESTORED = "已还原"
+    """测试模式「全部还原」撤回了这部的整理: 文件回到原路径 (新路径列为还原后的位置). 旧行不改, 只追加 (Q95)."""
 
 
 class RemainingFile(BaseModel):
@@ -152,3 +154,52 @@ class OrganizeWorklog:
             )
         except OSError as exc:
             logger.warning("organize progress write failed", path=str(self._directory), error=str(exc))
+
+
+class RestoredMove(BaseModel):
+    """测试模式撤回的一次视频挪动: ``moved_to`` 是整理后的位置, ``restored_to`` 是撤回后回到的原位置."""
+
+    moved_to: str
+    restored_to: str
+
+
+@in_thread
+def _record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
+    """库根已有工作文件时追加「已还原」行并在进度文件末尾注明; 没有工作文件的库不新建. 返回是否写了."""
+    log = directory / WORK_LOG_FILENAME
+    if not log.is_file():
+        return False
+    now = _now()
+    with log.open("a", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        for move in moves:
+            writer.writerow(
+                (
+                    now,
+                    "",
+                    Path(move.restored_to).stem,
+                    move.moved_to,
+                    WorkResult.RESTORED.value,
+                    move.restored_to,
+                    "测试模式全部还原: 撤回整理, 文件回到原路径",
+                )
+            )
+    progress = directory / WORK_PROGRESS_FILENAME
+    if progress.is_file():
+        with progress.open("a", encoding="utf-8") as handle:
+            handle.write(
+                f"\n测试模式全部还原 ({now}): 撤回了 {len(moves)} 部的整理, 这些影片已回到原路径; "
+                "上面的「本次结果」与剩余清单是还原前的, 以整理记录里的「已还原」行为准\n"
+            )
+    return True
+
+
+async def record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
+    """测试模式撤回后同步库根的整理工作文件 (Q95); 写失败只记警告, 不让撤回失败."""
+    if not moves:
+        return False
+    try:
+        return await _record_restored(directory, moves)
+    except OSError as exc:
+        logger.warning("organize worklog restore note failed", path=str(directory), error=str(exc))
+        return False
