@@ -4,7 +4,7 @@
 降级只删这三张表 (规则与库里的名字都不动).
 
 Revision ID: b3e8d2a47c15
-Revises: 5d2b8f4a6c19
+Revises: cdcad1ca2a6f
 Create Date: 2026-12-12 20:00:00.000000
 """
 
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b3e8d2a47c15"
-down_revision: str | None = "5d2b8f4a6c19"
+down_revision: str | None = "cdcad1ca2a6f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
