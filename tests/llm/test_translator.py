@@ -867,7 +867,7 @@ class TestPromptEchoAndMismatch:
     @pytest.mark.asyncio
     async def test_retry_keeps_placeholder_and_glossary_notes(self) -> None:
         system, user = translator_module.build_retry_prompts(Language.ZH_CN, "こんにちは", ["NOTE-A", "NOTE-B"])
-        assert system.endswith("NOTE-A NOTE-B") and "こんにちは" in user
+        assert "NOTE-A NOTE-B" in system and "こんにちは" in user
 
     @pytest.mark.asyncio
     async def test_both_invalid_records_failure_with_retry_strategy(self, tmp_path) -> None:
@@ -881,6 +881,62 @@ class TestPromptEchoAndMismatch:
         assert [(f.kind, f.retry) for f in rec.failures] == [
             (TranslationFailureKind.INVALID_OUTPUT, translator_module.RETRY_STRATEGY)
         ]
+
+    @pytest.mark.asyncio
+    async def test_retry_echoing_user_instruction_is_invalid(self) -> None:
+        """重问的输出回显了 user 里的那句指令, 也判无效."""
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        _, retry_user = translator_module.build_retry_prompts(Language.ZH_CN, self.PLOT_SRC, sakura=True)
+        answers = iter([system, "将下面的日文文本翻译成中文"])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        with collect_failures() as rec:
+            result = await _translator(FunctionModel(respond, model_name="sakura-14b")).translate(
+                self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT
+            )
+        assert result is None
+        assert [f.kind for f in rec.failures] == [TranslationFailureKind.INVALID_OUTPUT]
+        assert "将下面的日文文本翻译成中文" in retry_user
+
+    @pytest.mark.asyncio
+    async def test_retry_echoing_sakura_system_prompt_is_invalid(self) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        sakura = translator_module.build_retry_prompts(Language.ZH_CN, self.PLOT_SRC, sakura=True)[0]
+        answers = iter([system, sakura])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        t = _translator(FunctionModel(respond, model_name="Sakura-14B-v2"))
+        assert await t.translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) is None
+
+    def test_retry_system_ends_with_output_constraint(self) -> None:
+        system, _ = translator_module.build_retry_prompts(Language.ZH_CN, "こんにちは", ["NOTE"])
+        assert system.endswith("只输出译文。")
+
+    @pytest.mark.asyncio
+    async def test_wrapper_in_retry_result_is_invalid(self) -> None:
+        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        answers = iter([system, "译文：" + "人妻在温泉旅馆与丈夫的上司重逢。" * 3])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        t = _translator(FunctionModel(respond))
+        assert await t.translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) is None
+
+    @pytest.mark.asyncio
+    async def test_wrapper_in_first_result_triggers_retry(self) -> None:
+        good = "人妻在温泉旅馆与丈夫的上司重逢。" * 3
+        answers = iter(["以下是翻译结果：" + good, good])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        t = _translator(FunctionModel(respond))
+        assert await t.translate(self.PLOT_SRC, Language.ZH_CN, MetadataField.PLOT) == good
 
     @pytest.mark.asyncio
     async def test_normal_translation_passes(self) -> None:
@@ -908,6 +964,40 @@ class TestPromptEchoAndMismatch:
         system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
         source = "只输出译文本身, 不要解释、不要引号"
         assert invalid_translation_reason(source, source, system) is None
+
+
+class TestExplanatoryWrapper:
+    """译文开头或结尾带说明性前后缀 (「译文：」「（注：…）」) 判无效; 原文里本来就有的不算."""
+
+    SRC = "温泉旅館で夫の上司と再会した人妻が、忘れられない一夜を過ごす。" * 3
+    BODY = "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            "译文：" + BODY,
+            "翻译：" + BODY,
+            "翻译结果：\n" + BODY,
+            "以下是翻译结果：" + BODY,
+            "以下是简介的中文译文:" + BODY,
+            "Translation: " + BODY,
+            BODY + "（注：此处按字面翻译）",
+            BODY + "\n(Note: literal)",
+            BODY + "\n（说明：已省略敬语）",
+        ],
+    )
+    def test_wrapper_detected(self, result: str) -> None:
+        assert invalid_translation_reason(result, self.SRC, "系统提示词里没有这些字") == "explanatory_wrapper"
+
+    def test_parenthetical_present_in_source_is_not_wrapper(self) -> None:
+        src = "NTR（寝取られ）の物語。" * 6 + "（注：実話に基づく）"
+        out = "NTR（寝取られ）的故事。" * 6 + "（注：实话改编）"
+        assert invalid_translation_reason(out, src, "系统提示词里没有这些字") is None
+
+    def test_ordinary_parenthetical_and_colon_not_flagged(self) -> None:
+        src = "NTR（寝取られ）の物語。" * 6
+        out = "这是一个关于NTR（寝取られ）的故事：" + "她与丈夫重逢。" * 6
+        assert invalid_translation_reason(out, src, "系统提示词里没有这些字") is None
 
 
 class TestInvalidTranslationReasonTable:

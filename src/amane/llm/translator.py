@@ -79,22 +79,26 @@ _SAKURA_SYSTEM_ZH_CN = (
     "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，"
     "并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。"
 )
+_RETRY_OUTPUT_CONSTRAINT = "只输出译文。"
 _KANA = re.compile(r"[\u3041-\u309f\u30a1-\u30fa]")
 
 
-def build_retry_prompts(target: Language, text: str, notes: Sequence[str] = ()) -> tuple[str, str]:
-    """重问用的 (system, user) 提示词: 去掉字段说明与输出约束, 改用 Sakura 官方推荐的极简翻译指令.
+def build_retry_prompts(
+    target: Language, text: str, notes: Sequence[str] = (), *, sakura: bool = False
+) -> tuple[str, str]:
+    """(fork) 重问用的 (system, user) 提示词: 去掉字段说明与输出约束, 改用极简翻译指令.
 
     首次提示词的长说明会让部分本机翻译模型把提示词原样吐回, 同样的请求再问仍是同样的输出.
-    ``notes`` 是占位符与参考表说明, 与译文正确性相关, 保留在 system 末尾.
+    ``sakura`` 为真 (模型名含 sakura) 且是日文转简体中文时用 Sakura 官方推荐的提示词格式, 其余模型用通用极简指令.
+    ``notes`` 是占位符与参考表说明, 与译文正确性相关, 保留在 system 里; system 末尾固定一句输出约束.
     """
-    if target is Language.ZH_CN and _KANA.search(text):
+    if sakura and target is Language.ZH_CN and _KANA.search(text):
         system = _SAKURA_SYSTEM_ZH_CN
         user = f"将下面的日文文本翻译成中文：{text}"
     else:
         system = f"你是一个翻译模型，可以流畅通顺地将文本翻译成{_LANG_NAME[target]}。"
         user = f"将下面的文本翻译成{_LANG_NAME[target]}：{text}"
-    return " ".join([system, *notes]), user
+    return " ".join([system, *notes, _RETRY_OUTPUT_CONSTRAINT]), user
 
 
 def build_system_prompt(
@@ -132,6 +136,30 @@ _LENGTH_MIN_RATIO = 0.08
 _LENGTH_MIN_SOURCE_CHARS = 40
 
 
+_WRAPPER_PREFIX = re.compile(
+    r"^\s*(?:"
+    r"(?:以下是|以下为|下面是|这是|这里是)[^:：\n]{0,12}?(?:翻译|译文|结果)[^:：\n]{0,6}[:：]"
+    r"|(?:译文|翻译|翻译结果|中文翻译|Translation|Translated text)\s*[:：]"
+    r"|(?:Here is|Here's)\b[^:\n]{0,30}[:：]"
+    r")",
+    re.IGNORECASE,
+)
+_WRAPPER_NOTE = re.compile(r"[（(]\s*(?:注|注释|说明|备注|译注|译者注|Note|NB)\s*[:：][^）)\n]*[）)]", re.IGNORECASE)
+
+
+def _wrapper_reason(result: str, source: str) -> str | None:
+    """(fork) 译文开头 / 结尾带说明性前后缀 (「译文：」「以下是翻译结果：」「（注：…）」) 时给出原因.
+    原文自带同类写法 (译文里的注释是译自原文的) 时不算; 前后缀本身出现在原文里的也不算."""
+    src = _squash(source)
+    prefix = _WRAPPER_PREFIX.search(result)
+    if prefix and not _WRAPPER_PREFIX.search(source) and _squash(prefix.group()) not in src:
+        return "explanatory_wrapper"
+    notes = list(_WRAPPER_NOTE.finditer(result))
+    if notes and not result[notes[-1].end() :].strip() and not _WRAPPER_NOTE.search(source):
+        return "explanatory_wrapper"
+    return None
+
+
 def _squash(text: str) -> str:
     return _NORMALIZE.sub("", text)
 
@@ -142,6 +170,7 @@ def invalid_translation_reason(
     """译文明显不是原文的翻译时给出原因, 否则 ``None``.
 
     - ``prompt_echo``: 模型把提示词原样吐回来 (译文里有提示词里一段连续的字, 而原文里没有; 原文自己带的不算);
+    - ``explanatory_wrapper``: 译文带说明性前后缀 (原文里没有);
     - ``length_mismatch``: 译文长度与原文极不相称 (长过原文 6 倍且超过 60 字, 或原文够长而译文不足其 8%).
       目标语言是英文时字母数远多于日文字数, 上限放宽到 4 倍 (24 倍且超过 240 字).
     """
@@ -156,7 +185,7 @@ def invalid_translation_reason(
         return "length_mismatch"
     if len(src) >= _LENGTH_MIN_SOURCE_CHARS and len(out) < _LENGTH_MIN_RATIO * len(src):
         return "length_mismatch"
-    return None
+    return _wrapper_reason(result, source)
 
 
 def _render_placeholders(template: str, target: Language) -> str:
@@ -308,7 +337,9 @@ class LLMTranslator:
             # 提示词回显或长度悬殊: 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
             # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
-            retry_system, retry_user = build_retry_prompts(target, text, notes)
+            retry_system, retry_user = build_retry_prompts(
+                target, text, notes, sakura="sakura" in self.model_name.lower()
+            )
             logger.warning(
                 "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
             )
@@ -320,9 +351,10 @@ class LLMTranslator:
             )
             if not result:
                 return None
-            invalid = invalid_translation_reason(result, text, retry_system, target) or invalid_translation_reason(
-                result, text, system_prompt, target
-            )
+            # 回显判定覆盖重问的 system 与 user 指令, 也覆盖首次的提示词.
+            invalid = invalid_translation_reason(
+                result, text, f"{retry_system} {retry_user}", target
+            ) or invalid_translation_reason(result, text, system_prompt, target)
             if invalid is not None:
                 logger.warning(
                     "translation still invalid, dropped", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
