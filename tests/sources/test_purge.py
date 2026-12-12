@@ -1443,3 +1443,36 @@ async def test_restore_hash_read_error_is_package_corrupt(env: Env, monkeypatch)
     monkeypatch.setattr(purge_module, "_file_sha256", boom)
     with pytest.raises(PurgePackageCorrupt):
         await env.purger.restore(report.purge_id or 0)
+
+
+@pytest.mark.asyncio
+async def test_os_errors_while_writing_members_or_closing_the_package_are_purge_aborted(env: Env, monkeypatch) -> None:
+    """清理审核第 3 轮建议 2: 写成员 (``addfile``) 与收尾 (``close``) 出 OSError 转成 PurgeAborted, 什么也不删."""
+    await seed(env)
+    before = await env.dump()
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    for name in ("addfile", "close"):
+        with monkeypatch.context() as patch:
+            patch.setattr(tarfile.TarFile, name, boom)
+            with pytest.raises(PurgeAborted):
+                await purge(env)
+        assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env), name
+
+
+@pytest.mark.asyncio
+async def test_os_error_while_reading_the_package_during_restore_is_package_corrupt(env: Env, monkeypatch) -> None:
+    """清理审核第 3 轮建议 2: 还原读包 (``_next_item``) 出 OSError 转成 PurgePackageCorrupt, 什么也没还原."""
+    await seed(env)
+    report = await purge(env)
+    after_purge = await env.dump()
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise OSError("read error")
+
+    monkeypatch.setattr(purge_module, "_next_item", boom)
+    with pytest.raises(PurgePackageCorrupt):
+        await env.purger.restore(report.purge_id or 0)
+    assert await env.dump() == after_purge

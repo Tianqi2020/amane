@@ -14,8 +14,11 @@ from amane.crawlers import registry
 from amane.crawlers.base import Crawler
 from amane.crawlers.http import CAPTURE_MAX_BYTES, HttpClient, capture_detail, collect_details, current_capture
 from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.sites.sougouwiki_film import SougouWikiFilmCrawler, clear_cache
 from amane.enums import BrowserBackendName, BrowserMode
+from amane.net.errors import SourceError
 from amane.net.http import RateLimiters, WebClient
+from tests.crawlers.test_rescue_wiki_sources import LABEL, SUB_URL, _label_page, _label_url, _query, _sub_page
 
 
 class _Resp:
@@ -307,4 +310,44 @@ async def test_m1_render_outside_detail_stage_records_nothing() -> None:
     client = _always_render_client({"https://example.com/s": "<html>S</html>"})
     with collect_details() as capture:
         await client.get_html("https://example.com/s")
+    assert capture.pages == []
+
+
+@pytest.fixture(autouse=True)
+def _clear_wiki_cache() -> None:
+    clear_cache()  # 厂牌页 / 号段子页有进程内缓存, 不清会让别的用例的页面串进来
+
+
+def _wiki_web(pages: dict[str, str]) -> WebClient:
+    web = WebClient(limiters=RateLimiters(default_rate=100))
+
+    async def request(_method: str, url: str, **_kw: Any) -> _Resp:
+        resp = _Resp(pages[url].encode("utf-8"))
+        resp.url = url
+        return resp
+
+    web.request = AsyncMock(side_effect=request)  # type: ignore[method-assign]
+    return web
+
+
+@pytest.mark.asyncio
+async def test_sougouwiki_film_keeps_only_the_page_that_hit() -> None:
+    """第 2 轮建议 2: 走过的厂牌页 / 对不上的页面不算这部片的原文, 只留最后命中的号段子页."""
+    other = "別レーベル"
+    web = _wiki_web(
+        {_label_url(other): _label_page(with_ranges=False), _label_url(LABEL): _label_page(), SUB_URL: _sub_page()}
+    )
+    crawler = SougouWikiFilmCrawler(HttpClient(web=web, browser_mode=BrowserMode.OFF))
+    with collect_details() as capture:
+        meta = await crawler.fetch(_query(publisher=other, studio=LABEL))
+    assert meta is not None and meta.source_url == SUB_URL
+    assert [p.url for p in capture.pages] == [SUB_URL]
+
+
+@pytest.mark.asyncio
+async def test_sougouwiki_film_miss_keeps_no_pages() -> None:
+    web = _wiki_web({_label_url(LABEL): _label_page(with_ranges=False)})
+    crawler = SougouWikiFilmCrawler(HttpClient(web=web, browser_mode=BrowserMode.OFF))
+    with collect_details() as capture, pytest.raises(SourceError):
+        await crawler.fetch(_query(publisher=LABEL))
     assert capture.pages == []
