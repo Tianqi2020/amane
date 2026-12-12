@@ -358,7 +358,7 @@ async def test_manual_write_is_not_overridden_by_the_film_level_rule_and_removes
     """N2: 用户手动把厂牌改成縛激, 逐片结论不再把它改回職業女子; 这部片这个字段的逐片结论被删掉, 之后别的写入也不改回."""
     from amane.db.repo_types import WriteMode
 
-    _handler_, pred_id = await _setup_film_rules(repo, tmp_path)
+    _, pred_id = await _setup_film_rules(repo, tmp_path)
     assert pred_id in await _film_rule_ids(repo)
 
     manual = await repo.update_metadata(pred_id, mode=WriteMode.MANUAL, publisher="縛激")
@@ -372,7 +372,7 @@ async def test_deleting_a_film_removes_its_film_level_rules_for_all_three_entry_
     repo: Repository, tmp_path: Path
 ) -> None:
     """N3: 单个删除 / 批量删除 / 合并条目删掉来源条目, 逐片结论都不残留; 编号复用时新片不受影响."""
-    _handler_, pred_id = await _setup_film_rules(repo, tmp_path)
+    _, pred_id = await _setup_film_rules(repo, tmp_path)
     assert pred_id in await _film_rule_ids(repo)
     assert await repo.delete_metadata(pred_id)
     assert pred_id not in await _film_rule_ids(repo)
