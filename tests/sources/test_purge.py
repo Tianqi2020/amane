@@ -1401,6 +1401,10 @@ async def test_list_purges_and_expire_do_not_create_the_database(tmp_path: Path)
     try:
         assert await e.purger.list_purges(trash_retention_days=30) == []
         assert (await e.purger.expire(trash_retention_days=30)).expired == 0
+        assert await e.purger.list_unrecorded_packages() == []
+        e.archive.mkdir()
+        (e.archive / "purged-20990101T000000Z.tar.zst").write_bytes(b"x")  # 库还没建: 包算没记录的, 但不为它建库
+        assert await e.purger.list_unrecorded_packages() == ["purged-20990101T000000Z.tar.zst"]
         assert not (tmp_path / SOURCES_DB_NAME).exists()
     finally:
         await e.close()
