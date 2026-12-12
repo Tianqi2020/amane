@@ -6137,6 +6137,30 @@ export type LoggingConfig = {
 };
 
 /**
+ * LoginCircuitResponse
+ *
+ * 站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点.
+ */
+export type LoginCircuitResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Open
+     */
+    open: boolean;
+    /**
+     * Detail
+     */
+    detail?: string | null;
+    /**
+     * Since
+     */
+    since?: number | null;
+};
+
+/**
  * LoginState
  */
 export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
@@ -11456,11 +11480,101 @@ export type SiteConfig = {
      */
     rate_limit?: number | null;
     /**
+     * Max Concurrency
+     *
+     * 该站点同时在途的请求上限; 留空不限. 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数
+     */
+    max_concurrency?: number | null;
+    /**
      * Languages
      *
      * 词条语言优先级, 依序取第一个有正文的词条
      */
     languages?: Array<'zh' | 'ja' | 'en'>;
+};
+
+/**
+ * SiteGapItem
+ */
+export type SiteGapItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant: string;
+    /**
+     * Content Type
+     */
+    content_type: string;
+    /**
+     * State
+     */
+    state: 'failed' | 'missing';
+    /**
+     * Reason
+     */
+    reason: string | null;
+    /**
+     * Tried At
+     */
+    tried_at: string | null;
+    /**
+     * Source
+     */
+    source: 'raw' | 'lineage';
+};
+
+/**
+ * SiteGapsRescrapeRequest
+ */
+export type SiteGapsRescrapeRequest = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * States
+     */
+    states?: Array<'failed' | 'missing'>;
+    /**
+     * Numbers
+     */
+    numbers?: Array<string>;
+    /**
+     * Limit
+     */
+    limit?: number | null;
+};
+
+/**
+ * SiteGapsResponse
+ */
+export type SiteGapsResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Items
+     */
+    items: Array<SiteGapItem>;
+    /**
+     * Counts
+     */
+    counts: {
+        [key: string]: number;
+    };
+    /**
+     * Truncated
+     */
+    truncated: boolean;
 };
 
 /**
@@ -11816,6 +11930,44 @@ export type SuspectedPlaceholder = {
      * Old Size
      */
     old_size?: number | null;
+};
+
+/**
+ * SystemAlertResponse
+ */
+export type SystemAlertResponse = {
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Severity
+     */
+    severity: 'warning' | 'error';
+    /**
+     * Params
+     */
+    params: {
+        [key: string]: string;
+    };
+    /**
+     * Since
+     */
+    since: number;
+};
+
+/**
+ * SystemAlertsResponse
+ */
+export type SystemAlertsResponse = {
+    /**
+     * Items
+     */
+    items: Array<SystemAlertResponse>;
 };
 
 /**
@@ -14447,6 +14599,66 @@ export type TestSiteLoginResponses = {
 
 export type TestSiteLoginResponse = TestSiteLoginResponses[keyof TestSiteLoginResponses];
 
+export type GetLoginCircuitData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login-circuit';
+};
+
+export type GetLoginCircuitErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLoginCircuitError = GetLoginCircuitErrors[keyof GetLoginCircuitErrors];
+
+export type GetLoginCircuitResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginCircuitResponse;
+};
+
+export type GetLoginCircuitResponse = GetLoginCircuitResponses[keyof GetLoginCircuitResponses];
+
+export type RetryLoginCircuitData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login-circuit/retry';
+};
+
+export type RetryLoginCircuitErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RetryLoginCircuitError = RetryLoginCircuitErrors[keyof RetryLoginCircuitErrors];
+
+export type RetryLoginCircuitResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginCircuitResponse;
+};
+
+export type RetryLoginCircuitResponse = RetryLoginCircuitResponses[keyof RetryLoginCircuitResponses];
+
 export type GetCleanupInventoryData = {
     body?: never;
     path: {
@@ -16777,6 +16989,69 @@ export type LineageRescrapeResponses = {
 };
 
 export type LineageRescrapeResponse2 = LineageRescrapeResponses[keyof LineageRescrapeResponses];
+
+export type LineageSiteGapsData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Site
+         */
+        site: string;
+        /**
+         * States
+         */
+        states?: Array<'failed' | 'missing'> | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/lineage/site-gaps';
+};
+
+export type LineageSiteGapsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageSiteGapsError = LineageSiteGapsErrors[keyof LineageSiteGapsErrors];
+
+export type LineageSiteGapsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SiteGapsResponse;
+};
+
+export type LineageSiteGapsResponse = LineageSiteGapsResponses[keyof LineageSiteGapsResponses];
+
+export type LineageSiteGapsRescrapeData = {
+    body: SiteGapsRescrapeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/site-gaps/rescrape';
+};
+
+export type LineageSiteGapsRescrapeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LineageSiteGapsRescrapeError = LineageSiteGapsRescrapeErrors[keyof LineageSiteGapsRescrapeErrors];
+
+export type LineageSiteGapsRescrapeResponses = {
+    /**
+     * Successful Response
+     */
+    202: LineageRescrapeResponse;
+};
+
+export type LineageSiteGapsRescrapeResponse = LineageSiteGapsRescrapeResponses[keyof LineageSiteGapsRescrapeResponses];
 
 export type LineageMovieData = {
     body?: never;
@@ -19202,6 +19477,22 @@ export type GetReleaseResponses = {
 };
 
 export type GetReleaseResponse = GetReleaseResponses[keyof GetReleaseResponses];
+
+export type GetSystemAlertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/system/alerts';
+};
+
+export type GetSystemAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SystemAlertsResponse;
+};
+
+export type GetSystemAlertsResponse = GetSystemAlertsResponses[keyof GetSystemAlertsResponses];
 
 export type ListTagTranslationsData = {
     body?: never;

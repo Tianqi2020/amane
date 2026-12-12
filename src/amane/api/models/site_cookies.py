@@ -49,3 +49,15 @@ class CookieTestResponse(BaseModel):
     """判定所据的页面标记."""
     sent_cookies: list[str] = []
     """本次请求带上的 cookie 名."""
+
+
+class LoginCircuitResponse(BaseModel):
+    """站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点."""
+
+    site: str
+    open: bool
+    """``True`` = 登录已判定失效, 该站刮削被直接跳过 (outcome ``login_required`` / ``circuit_open``)."""
+    detail: str | None = None
+    """触发时的原因 (页面标记或设置路径), 不含 cookie 值."""
+    since: float | None = None
+    """触发时间 (unix 秒)."""

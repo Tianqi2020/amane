@@ -7791,8 +7791,9 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        max_concurrency: 1,
                         official_routes: {},
-                        rate_limit: 2,
+                        rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -11960,6 +11961,48 @@ export const LoggingConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'LoggingConfig'
+} as const;
+
+export const LoginCircuitResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        open: {
+            type: 'boolean',
+            title: 'Open'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail'
+        },
+        since: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Since'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'open'
+    ],
+    title: 'LoginCircuitResponse',
+    description: '站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点.'
 } as const;
 
 export const LoginStateSchema = {
@@ -21230,6 +21273,20 @@ export const SiteConfigSchema = {
             title: 'Rate Limit',
             default: 2
         },
+        max_concurrency: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 64,
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Max Concurrency',
+            description: '该站点同时在途的请求上限; 留空不限. 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数'
+        },
         languages: {
             items: {
                 type: 'string',
@@ -21251,6 +21308,156 @@ export const SiteConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'SiteConfig'
+} as const;
+
+export const SiteGapItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant'
+        },
+        content_type: {
+            type: 'string',
+            title: 'Content Type'
+        },
+        state: {
+            type: 'string',
+            enum: [
+                'failed',
+                'missing'
+            ],
+            title: 'State'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        tried_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Tried At'
+        },
+        source: {
+            type: 'string',
+            enum: [
+                'raw',
+                'lineage'
+            ],
+            title: 'Source'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'variant',
+        'content_type',
+        'state',
+        'reason',
+        'tried_at',
+        'source'
+    ],
+    title: 'SiteGapItem'
+} as const;
+
+export const SiteGapsRescrapeRequestSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        states: {
+            items: {
+                type: 'string',
+                enum: [
+                    'failed',
+                    'missing'
+                ]
+            },
+            type: 'array',
+            title: 'States'
+        },
+        numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Numbers'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'SiteGapsRescrapeRequest'
+} as const;
+
+export const SiteGapsResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/SiteGapItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'items',
+        'counts',
+        'truncated'
+    ],
+    title: 'SiteGapsResponse'
 } as const;
 
 export const SiteNameSchema = {
@@ -21910,6 +22117,64 @@ export const SuspectedPlaceholderSchema = {
         'reason'
     ],
     title: 'SuspectedPlaceholder'
+} as const;
+
+export const SystemAlertResponseSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        severity: {
+            type: 'string',
+            enum: [
+                'warning',
+                'error'
+            ],
+            title: 'Severity'
+        },
+        params: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Params'
+        },
+        since: {
+            type: 'number',
+            title: 'Since'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'code',
+        'severity',
+        'params',
+        'since'
+    ],
+    title: 'SystemAlertResponse'
+} as const;
+
+export const SystemAlertsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/SystemAlertResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'SystemAlertsResponse'
 } as const;
 
 export const TagRestoreItemSchema = {
