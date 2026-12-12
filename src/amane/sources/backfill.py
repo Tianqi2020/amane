@@ -46,7 +46,7 @@ from __future__ import annotations
 import asyncio
 import json
 from bisect import bisect_right
-from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -57,6 +57,7 @@ import structlog
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.urls import normalize_detail_url
+from .resource_context import snapshot_resource_urls
 from .store import (
     RESOURCE_FETCHES,
     SNAPSHOTS,
@@ -476,19 +477,6 @@ def window_subject(task_type: str, result: Mapping[str, Any] | None) -> tuple[st
     if task_type == "actor_scrape" and isinstance(result.get("actor_id"), int):
         return "actor", int(result["actor_id"])
     return None
-
-
-_SNAPSHOT_URL_KEYS = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart", "extrafanart_urls", "image_urls")
-
-
-def snapshot_resource_urls(snapshot: Mapping[str, Any]) -> Iterator[str]:
-    """一份站点快照里引用的图片 / 预告原网址 (列表, 或 ``extrafanart_urls`` 那样按站分组的字典)."""
-    for key in _SNAPSHOT_URL_KEYS:
-        value = snapshot.get(key)
-        groups = value.values() if isinstance(value, Mapping) else [value]
-        for group in groups:
-            if isinstance(group, list):
-                yield from (u for u in group if isinstance(u, str) and u)
 
 
 @dataclass(frozen=True, slots=True)
