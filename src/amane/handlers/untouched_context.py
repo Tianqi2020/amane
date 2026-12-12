@@ -5,14 +5,13 @@ from collections.abc import Collection, Sequence
 import structlog
 
 from ..db.models import Metadata, NfoFieldReview, NfoReviewStatus
-from ..db.repo_types import MANUAL_FIELD_SOURCE
-from ..db.repos.nfo_reviews import is_rule_decided
+from ..db.repo_types import MANUAL_FIELD_SOURCE, user_evidence_fields
 from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import TranslationOutputs, Translator
 from ..parsing.generated_tags import NfoTagRules
 from .genre_canon import GenreCanonService
-from .legacy_nfo import FIELD_COLUMN, UntouchedContext, import_untouched, union_values
+from .legacy_nfo import FIELD_COLUMN, UntouchedContext, union_values
 
 logger = structlog.get_logger()
 
@@ -78,34 +77,34 @@ LockSnapshot = tuple[object, str | None]
 """字段当前的 (值, 来源): 写库事务里再核对一次, 规划之后被改过的不解锁."""
 
 
-def plan_lock_release(
-    meta: Metadata,
-    reviews: Sequence[NfoFieldReview],
-    fields: Collection[MetadataField],
-    ctx: UntouchedContext,
-) -> tuple[dict[MetadataField, LockSnapshot], set[MetadataField]]:
-    """本次由规则定值的字段 ``fields`` 里, 库里仍锁着的: 锁来自旧导入的可解开 (连同规划时的值与来源), 其余要保持. 只读.
+def user_locked(meta: Metadata, reviews: Sequence[NfoFieldReview]) -> set[str]:
+    """库里仍锁着、且有用户证据的字段名. 证据任一即可: ``user_locked_fields`` (界面设锁、手改写入随之加锁、选来源时保持锁定),
+    ``field_sources`` 记为手动 (手改写入), 该字段有 ``MANUAL`` 判定行 (人工在字段审核里选定); 口径见 ``user_evidence_fields``."""
+    manual_rows = {str(row.field) for row in reviews if row.status is NfoReviewStatus.MANUAL}
+    evidence = user_evidence_fields(meta.user_locked_fields, meta.field_sources, manual_rows)
+    return {name for name in meta.locked_fields or [] if name in evidence}
 
-    可解开: 该字段有判定行, 没有 ``MANUAL`` 行, 都不是规则定值的行 (规则行当初没加锁, 锁是用户加的),
-    且 ``import_untouched`` 对每一行为真. 没有行 / 拿不准一律保持锁定. 解锁随 ``upsert_metadata(release_locks=...)`` 写库.
+
+def plan_lock_release(
+    meta: Metadata, reviews: Sequence[NfoFieldReview], fields: Collection[MetadataField]
+) -> tuple[dict[MetadataField, LockSnapshot], set[MetadataField]]:
+    """范围 ``fields`` 内库里仍锁着的字段: 没有用户证据的是导入留下的锁, 可解开 (连同规划时的值与来源); 有证据的保持. 只读.
+
+    旧 NFO 只是排在最后的第一层来源, 导入不加锁, 只有用户加的锁才算数. 不认识的锁名 (旧版本遗留) 不动.
+    解锁随 ``upsert_metadata(release_locks=...)`` 写库 (写库时值与来源仍是规划时的才解).
     """
+    mine = user_locked(meta, reviews)
     released: dict[MetadataField, LockSnapshot] = {}
-    kept: set[MetadataField] = set()
+    held: set[MetadataField] = set()
     locked = set(meta.locked_fields or [])
     for name in fields:
         if str(name) not in locked:
             continue
-        mine = [row for row in reviews if row.field is name]
-        if (
-            mine
-            and all(row.status is not NfoReviewStatus.MANUAL for row in mine)
-            and not any(is_rule_decided(row) for row in mine)
-            and all(import_untouched(meta, row, ctx) for row in mine)
-        ):
-            released[name] = (_column_value(meta, name), (meta.field_sources or {}).get(str(name)))
+        if str(name) in mine:
+            held.add(name)
         else:
-            kept.add(name)
-    return released, kept
+            released[name] = (_column_value(meta, name), (meta.field_sources or {}).get(str(name)))
+    return released, held
 
 
 def _column_value(meta: Metadata, name: MetadataField) -> object:

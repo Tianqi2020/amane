@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -738,8 +739,20 @@ class WriteMode(StrEnum):
 
 
 MANUAL_FIELD_SOURCE = "manual"
-"""``Metadata.field_sources`` 里手动写入的字段记这个值 (用户经编辑接口 / 助理 / 人工审核改过): 旧 NFO 导入的锁解开判定据此认出人工改动.
+"""``Metadata.field_sources`` 里手动写入的字段记这个值 (用户经编辑接口 / 助理 / 人工审核改过): 重导解锁的判定据此认出人工改动 (见 ``user_evidence_fields``).
 下一次对该字段的自动写入 (字段已解锁) 会把来源改回站点."""
+
+
+def user_evidence_fields(
+    user_locked_fields: Collection[str] | None,
+    field_sources: Mapping[str, str] | None,
+    manual_review_fields: Collection[str],
+) -> set[str]:
+    """有「用户动过」证据的字段名 (不论现在锁不锁): 用户记录 (``Metadata.user_locked_fields``)、``field_sources`` 记为手动、
+    该字段有 ``MANUAL`` 判定行. 任一即可. 程序要改值或解锁之前都先看它: 有证据的锁是用户的, 程序不解开也不改值."""
+    manual_sources = {name for name, source in (field_sources or {}).items() if source == MANUAL_FIELD_SOURCE}
+    return {*(user_locked_fields or ()), *manual_sources, *manual_review_fields}
+
 
 type UserTagLinkAction = Literal["attach", "detach"]
 

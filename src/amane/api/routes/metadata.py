@@ -533,7 +533,7 @@ async def update_metadata(metadata_id: int, req: PartialMetadata, repo: RepoDep)
 @router.put("/{metadata_id}/locks")
 async def set_metadata_locks(metadata_id: int, req: MetadataLocksRequest, repo: RepoDep) -> MetadataResponse:
     """整体替换锁定字段集合."""
-    metadata = await repo.set_metadata_locks(metadata_id, req.fields)
+    metadata = await repo.set_metadata_locks(metadata_id, req.fields, mark_user=req.mark_user)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
     logger.info("metadata locks updated", metadata_id=metadata_id, fields=[str(field) for field in req.fields])

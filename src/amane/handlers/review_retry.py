@@ -13,7 +13,7 @@
 - 裁决器取自当前 worker 的刮削处理器 (``AppRuntime.current_adjudicator``), 每个单元开始前重取, 变为不可用即停止剩余单元;
 - 选定的网上值 / 合并值落库前按刮削同一条路径翻译 (``AppRuntime.translate_value``, 只翻 ``llm.translate_fields`` 里的字段),
   翻译器不可用或没拿到译文记失败, 不落库;
-- 字段落库是一个写事务 (``settle_nfo_review``): 确认仍待审 -> 写值 (绕过字段锁, 写后仍锁定) -> ``field_sources`` 只改该键 -> 记录状态;
+- 字段落库是一个写事务 (``settle_nfo_review``): 确认仍待审 -> 写值 (用户锁着的字段不写; 其余绕过字段锁, 锁定状态不变) -> ``field_sources`` 只改该键 -> 记录状态;
 - 身份审核存的比对完整 (``context`` 标记的项带上其余身份字段) 才直接重问, 否则 (老记录) 转重刮, 结果标 rescrape;
 - 单元 (一部片的字段冲突 / 一条身份审核) 不超过 1 个同步执行, 更多放后台协程, 进度按条目计数, 可取消.
 """
@@ -80,7 +80,7 @@ from .legacy_nfo import (
     metadata_update,
 )
 from .models import CacheKind, OrganizePayload, ScrapePayload
-from .untouched_context import build_untouched_context
+from .untouched_context import build_untouched_context, user_locked
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
@@ -522,6 +522,24 @@ class ReviewRetryService:
         if meta is None or not usable:
             return items(reviews, NfoRetryOutcome.SKIPPED)
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
+        # 用户锁着的字段 (界面设锁 / 手改 / 人工判定; 不论在不在 order_fields 里): 不改值也不解锁, 留待人工.
+        all_rows, _ = await self._repo.list_nfo_reviews(metadata_id=metadata_id, limit=1000)
+        mine = user_locked(meta, [row.review for row in all_rows])
+        user_held = [r for r in usable if str(r.field) in mine]
+        for r in user_held:
+            assert r.id is not None
+            await self._repo.settle_nfo_review(
+                r.id,
+                metadata_id=metadata_id,
+                status=r.status,
+                choice=r.choice,
+                confidence=r.confidence,
+                reason=LOCKED_FIELD_NOTE,
+            )
+        results.extend(items(user_held, NfoRetryOutcome.SKIPPED))
+        usable = [r for r in usable if str(r.field) not in mine]
+        if not usable:
+            return results
         # 兜底站没被采用的字段不当证据 (借性别也一样).
         raw: Mapping[str, Any] = evidence_raw(
             current_sources(meta.raw), meta.field_sources or {}, final_actors=meta.actors or []
