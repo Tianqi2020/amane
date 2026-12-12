@@ -10,6 +10,7 @@
 多个不同版次同时贴合时不换. 这里只放 DMM 页面这一侧的流程, 与站点无关的规则都在 ``editions``.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,8 @@ __all__ = ["EditionHooks", "resolve_edition"]
 
 #: 同号候选最多抓几页找片长吻合的版本 (搜索结果里的候选).
 _SEARCH_PROBE_LIMIT = 4
+_MIRROR_TIMEOUT_S = 15.0
+"""镜像查询的总时限 (几条语句加起来); 本机镜像正常是毫秒级, 超时只丢版次判断, 不拖垮整站抓取."""
 #: 镜像给出的 / 推导出的候选最多抓几页.
 _EDITION_PROBE_LIMIT = 3
 
@@ -173,12 +176,16 @@ def _worth_fetching(number: str, url: str, products: Sequence[EditionProduct] | 
     """搜索结果里的同号页值不值得抓 (收紧请求数). 镜像可用时: 镜像判为特典版 / 分割版的, 以及镜像里没有的才抓 (镜像里的普通版、包装版、重制版内容相同, 不抓);
     镜像不可用时: 只抓后缀为 ``v`` / ``ex`` / ``sp`` 或单个字母 (分割版 ``a`` / ``b`` 一类) 的."""
     cid = url_cid(url) or ""
+    suffix = cid_suffix(number, cid) or ""
+    by_suffix = suffix in SPECIAL_SUFFIXES or (len(suffix) == 1 and suffix.isalpha())
     if products is None:
-        suffix = cid_suffix(number, cid) or ""
-        return suffix in SPECIAL_SUFFIXES or (len(suffix) == 1 and suffix.isalpha())
+        return by_suffix
     standards = [p for p in products if p.is_standard]
     for product in products:
         if product.product_id.lower() == cid:
+            if not product.runtime or product.runtime <= 0:
+                # 镜像里没有片长就判不出版次, 退回后缀规则 (与镜像不可用时一致).
+                return by_suffix
             return classify(product, standards) in (EditionKind.SPECIAL, EditionKind.SPLIT)
     return True
 
@@ -219,7 +226,7 @@ async def _mirror_products(
     if r18_db is None:
         return None
     try:
-        async with r18_db.session() as session:
+        async with asyncio.timeout(_MIRROR_TIMEOUT_S), r18_db.session() as session:
             rows = await R18Repository(session).find_edition_rows(number, anchor_cid=anchor_cid)
     except SQLAlchemyError, OSError, TimeoutError:
         logger.warning("r18 edition lookup failed", number=number, exc_info=True)
