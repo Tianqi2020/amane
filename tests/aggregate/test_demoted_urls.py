@@ -85,6 +85,9 @@ async def test_poster_is_left_empty_for_cropping_when_others_have_a_cover() -> N
     result = await _run({DMM: _film(49, DMM), R18: cover_only(115, R18), BUS: cover_only(117, BUS)}, [DMM, R18, BUS])
     meta = result.metadata
     assert meta.poster_urls == [] and meta.thumb_urls == ["http://r18dev/t.jpg", "http://javbus/t.jpg"]
+    # 降级站的海报留作物化的最后候选 (带来源站), 但不进 item_sources: 真用上了才由刮削记入.
+    assert meta.poster_fallback == {"http://dmm/p.jpg": DMM}
+    assert meta.item_sources["poster_urls"] == {}
 
 
 @pytest.mark.asyncio

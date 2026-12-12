@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from ...db.models import IdentityResolution, IdentityReviewKind, IdentityReviewStatus, IdentityVerdict
 from ...enums import MetadataField
+from ...parsing import DurationGapKind
 
 
 class IdentityDifference(BaseModel):
@@ -15,6 +16,14 @@ class IdentityDifference(BaseModel):
     online: str | int | list[str] | None
     site: str | None = None
     """仅站级身份核对: 被排除的站. 此时 ``nfo`` 是主群 (多数来源) 的取值, ``online`` 是该站的取值."""
+
+
+class IdentityDurationGap(BaseModel):
+    """片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短."""
+
+    kind: DurationGapKind
+    minutes: int
+    """各站差距里最小的一个 (分钟)."""
 
 
 class IdentityReviewItem(BaseModel):
@@ -37,6 +46,8 @@ class IdentityReviewItem(BaseModel):
     """视频文件的实际时长 (秒)."""
     difference_reasons: list[str]
     differences: list[IdentityDifference]
+    duration_gap: IdentityDurationGap | None = None
+    """仅片长不符: 文件时长对不上任何站、但差距都不大且方向一致时的细分说明; 其余为空."""
     updated_at: datetime
 
 

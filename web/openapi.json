@@ -15733,6 +15733,14 @@
         "title": "DuplicateVersion",
         "description": "影片版本: 同一版本的文件才可能互为重复. 有码与类型未知都是普通版; 中文字幕不区分版本."
       },
+      "DurationGapKind": {
+        "type": "string",
+        "enum": [
+          "likely_extra",
+          "likely_trimmed"
+        ],
+        "title": "DurationGapKind"
+      },
       "EmbeddingKind": {
         "type": "string",
         "enum": [
@@ -19606,6 +19614,24 @@
         "title": "IdentityDifference",
         "description": "旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项."
       },
+      "IdentityDurationGap": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DurationGapKind"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "minutes"
+        ],
+        "title": "IdentityDurationGap",
+        "description": "片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短."
+      },
       "IdentityResolution": {
         "type": "string",
         "enum": [
@@ -19744,6 +19770,16 @@
             },
             "type": "array",
             "title": "Differences"
+          },
+          "duration_gap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdentityDurationGap"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "updated_at": {
             "type": "string",
