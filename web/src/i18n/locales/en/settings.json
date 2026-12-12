@@ -186,7 +186,11 @@
       },
       "cover_ratio_tolerance": {
         "label": "Cover ratio tolerance",
-        "description": "When a source ranked ahead of DMM supplies a cover or poster, fall back to the next source if its aspect ratio differs from the DMM image of the same kind by more than this fraction (0.03 = 3%). Without a DMM image it is compared with the standard ratio. Images whose size cannot be read are not used"
+        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used"
+      },
+      "poster_ratio_tolerance": {
+        "label": "Source poster ratio tolerance",
+        "description": "Fall back to the next source if a (non-cropped) source poster differs from the DMM poster by more than this fraction in aspect ratio. When the DMM poster is too small to serve as a reference, it is compared with the poster crop ratio. Images whose size cannot be read are not used"
       },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
