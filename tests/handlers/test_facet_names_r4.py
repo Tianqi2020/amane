@@ -120,6 +120,8 @@ async def test_s2_name_proven_shared_by_the_raw_snapshots_is_not_merged_again_by
     assert "WANZ" not in await _rules(repo, FacetKind.STUDIO)
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 3, "NANPA JAPAN": 1}
     assert second.studio.film_changes == 1 and len(second.studio.by_film_conflicts) == 1
+    [removed] = second.studio.by_film_conflicts
+    assert removed.rule_removed and removed.moved == 1  # r5 S2: 规则已删、1 部已改回, 接口要说清
 
     await repo.upsert_metadata("WANZ-009", studio="WANZ", raw=raw, release="2020-06-01")  # 再刮一次
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 3, "WANZ": 1}  # 没有规则, 不会并成一个
@@ -173,6 +175,7 @@ async def test_s1_films_of_the_other_brand_in_an_activated_display_name_are_move
     assert await _names(repo, FacetKind.STUDIO) == {"Gloria": 2, "グロリア": 1}
     [conflict] = second.studio.by_film_conflicts
     assert (conflict.name, conflict.contested, conflict.films, conflict.samples) == ("Gloria", True, 1, ["GL-002"])
+    assert conflict.rule_removed and conflict.moved == 1  # r5 S2: 没有规则可保留, 片已改成对方自己的显示名
     assert second.studio.film_changes == 1
     assert (await _rules(repo, FacetKind.STUDIO))["旧Gloria"] == ("Gloria", "r18dev")
     _quiet(await _run(handler))
@@ -217,13 +220,28 @@ async def test_s5_same_film_with_different_titles_but_close_years_still_counts(
     await _film(repo, "ROY-001", "ロイヤル")
     await _film(repo, "ROY-002", "ROYAL")
     videos = []
-    for i in (1, 2):
+    for i in (1, 2, 3):
         a = video(f"ROY-00{i}", maker=12)
         b = video(f"ROY-00{i}", maker=13)
         b["title_ja"] = ""
         videos += [a, b]
     result = await _run(_handler(repo, FakeR18(CONTEST_MAKERS, LABELS, videos), tmp_path))
     assert [t.ids for t in result.studio.twin_brands] == [[12, 13]]
+
+
+async def test_r5_tiny_brand_is_not_a_twin_on_close_years_alone(repo: Repository, tmp_path: Path) -> None:
+    """r5 小问题 2: 较小一方只有 2 个 dvd_id, 另一家同年复用了它们 (标题不同、片商不同) -> 只靠年份不算孪生."""
+    await _film(repo, "ROY-001", "ロイヤル")
+    await _film(repo, "ROY-002", "ROYAL")
+    videos = []
+    for i in (1, 2):
+        a = video(f"ROY-00{i}", maker=12)
+        b = video(f"ROY-00{i}", maker=13)
+        b["title_ja"] = "全然違う作品"
+        videos += [a, b]
+    videos += [video(f"ROY-10{i}", maker=13) for i in range(5)]
+    result = await _run(_handler(repo, FakeR18(CONTEST_MAKERS, LABELS, videos), tmp_path))
+    assert result.studio.twin_brands == []
 
 
 # --- 小问题 1: 缓存与泛称一条查询 ---
@@ -253,6 +271,35 @@ async def test_twins_and_generic_names_are_cached_by_the_import_time(repo: Repos
     assert r18.count_sql("dvd_id IS NOT NULL") == twin_queries + 1
 
 
+async def test_r5_cache_key_includes_the_r18_database_fingerprint(repo: Repository) -> None:
+    """r5 小问题 1: 导入时间没变、但 r18dev 库换了 (pg_database.oid 变了) -> 孪生与泛称重算; 指纹和导入时间都取不到才不缓存."""
+    await _film(repo, "ROY-001", "ロイヤル")
+    await _film(repo, "ROY-002", "旧ロイヤル")
+    r18 = FakeR18(
+        CONTEST_MAKERS, [*LABELS, (7, "旧ロイヤル", None)], [video("ROY-001", maker=12), video("ROY-002", maker=13)]
+    )
+    db = cast("R18Database", r18)
+    r18.db_oid = 1001
+
+    async def twin_queries(stamp: str | None) -> int:
+        await unmapped_report(repo, db, FacetKind.STUDIO, STUDIO_ORDER, [], stamp=stamp)
+        return r18.count_sql("dvd_id IS NOT NULL")
+
+    base = await twin_queries("2026-12-12T00:00:00+00:00")
+    assert base == 1
+    assert await twin_queries("2026-12-12T00:00:00+00:00") == base  # 都没变: 命中缓存
+    r18.db_oid = 1002  # 重新导入: 灌临时库再改名, oid 变了, 导入时间 (状态文件) 没写
+    assert await twin_queries("2026-12-12T00:00:00+00:00") == base + 1
+    assert await twin_queries("2026-12-12T00:00:00+00:00") == base + 1
+    assert await twin_queries(None) == base + 2  # 没有导入时间、只有指纹: 也缓存
+    assert await twin_queries(None) == base + 2
+    r18.db_oid = None
+    assert await twin_queries("2026-12-12T00:00:00+00:00") == base + 3  # 指纹取不到: 退回只看导入时间
+    assert await twin_queries("2026-12-12T00:00:00+00:00") == base + 3
+    assert await twin_queries(None) == base + 4  # 都取不到: 不缓存
+    assert await twin_queries(None) == base + 5
+
+
 # --- 小问题 2: 启用状态先按排除名单过滤 ---
 
 
@@ -271,6 +318,30 @@ async def test_excluding_the_source_of_a_by_film_rule_converges_in_one_sync(repo
 
     rules = await _rules(repo, FacetKind.PUBLISHER)
     assert "旧共有" not in rules and "Own Name" not in rules  # 一次就收敛
+    _quiet(await _run(handler))
+
+
+async def test_r5_s1_rule_removed_in_this_sync_no_longer_keeps_the_contested_brand_activated(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """r5 S1 (P8): 来源名被 raw 证明两家共用、规则这次删掉 -> 争用牌子的启用也跟着没有, 补写的规则同一次同步里就删, 第二次零变化."""
+    for number in ("PUB-001", "PUB-002"):
+        await _film(repo, number, None, "旧共有")
+    r18 = FakeR18(
+        MAKERS, CONTEST_LABELS, [video("PUB-001", label=31), video("PUB-002", label=31), video("PUB-009", label=32)]
+    )
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    first_rules = await _rules(repo, FacetKind.PUBLISHER)
+    assert "旧共有" in first_rules and "Own Name" in first_rules
+    raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "旧共有"}}
+    await repo.upsert_metadata("PUB-009", publisher="旧共有", raw=raw, release="2020-06-01")
+
+    second = await _run(handler)
+
+    rules = await _rules(repo, FacetKind.PUBLISHER)
+    assert "旧共有" not in rules and "Own Name" not in rules
+    assert second.publisher.by_film_conflicts and all(c.rule_removed for c in second.publisher.by_film_conflicts)
     _quiet(await _run(handler))
 
 

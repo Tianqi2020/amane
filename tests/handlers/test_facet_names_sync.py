@@ -48,6 +48,8 @@ class _Session:
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _Rows:
         sql = str(stmt)
         self._r18.sql_log.append(sql)
+        if "pg_database" in sql:  # 数据库指纹: 没设 db_oid 时查不到 (空结果)
+            return _Rows([(self._r18.db_oid,)] if self._r18.db_oid is not None else [])
         if "SELECT DISTINCT maker_id, label_id" in sql:  # 泛称判定: 一条查询取全部 (片商, 厂牌) 对
             return _Rows(self._r18.brand_pairs())
         if "dvd_id IS NOT NULL" in sql:  # 孪生判定: 牌子下的 dvd_id 与片的标题 / 年份 / 片商
@@ -73,6 +75,7 @@ class FakeR18:
         self.video_queries: list[str] = []
         self.sql_log: list[str] = []
         self.fail_videos = False
+        self.db_oid: int | None = None
 
     def count_sql(self, marker: str) -> int:
         """查询日志里含 ``marker`` 的条数 (测缓存与查询次数用)."""

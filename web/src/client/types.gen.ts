@@ -3193,7 +3193,7 @@ export type FacetNameSourcesItem = {
 /**
  * FacetNamesByFilmConflict
  *
- * 已有的按片规则, 来源名又出现在库里、却有片指向别的牌子: 规则保留不删, 这些片没动, 请人看.
+ * 有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名.
  */
 export type FacetNamesByFilmConflict = {
     /**
@@ -3220,6 +3220,14 @@ export type FacetNamesByFilmConflict = {
      * Samples
      */
     samples?: Array<string>;
+    /**
+     * Rule Removed
+     */
+    rule_removed?: boolean;
+    /**
+     * Moved
+     */
+    moved?: number;
 };
 
 /**

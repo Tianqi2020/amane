@@ -472,15 +472,27 @@ export function FacetNamesSyncCounts({
                     size="xs"
                     c="orange"
                   >
-                    {t("result.facetNamesSync.byFilmConflictItem", {
-                      name: conflict.name,
-                      target: conflict.target,
-                      films: conflict.films,
-                      others: conflict.others.join(" / "),
-                      contested: conflict.contested
-                        ? t("result.facetNamesSync.byFilmConflictContested")
-                        : "",
-                    })}
+                    {t(
+                      conflict.rule_removed
+                        ? "result.facetNamesSync.byFilmConflictRemoved"
+                        : "result.facetNamesSync.byFilmConflictItem",
+                      {
+                        name: conflict.name,
+                        target: conflict.target,
+                        films: conflict.films,
+                        others: conflict.others.join(" / "),
+                        movedCount: conflict.moved ?? 0,
+                        contested: conflict.contested
+                          ? t("result.facetNamesSync.byFilmConflictContested")
+                          : "",
+                        moved:
+                          (conflict.moved ?? 0) > 0
+                            ? t("result.facetNamesSync.byFilmConflictMoved", {
+                                moved: conflict.moved,
+                              })
+                            : "",
+                      },
+                    )}
                     {(conflict.samples ?? []).length > 0 &&
                       ` (${t("result.facetNamesSync.samples", { value: (conflict.samples ?? []).join(", ") })})`}
                   </Text>
