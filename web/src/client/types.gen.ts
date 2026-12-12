@@ -9812,6 +9812,10 @@ export type RestoreReport = {
      */
     pages?: number;
     /**
+     * Resource Fetches
+     */
+    resource_fetches?: number;
+    /**
      * Skipped
      *
      * 行 id 已存在而跳过的条数 (含原文已在库里的)
@@ -11920,6 +11924,34 @@ export type SourcesBackfillResult = {
      * Totals By Basis
      */
     totals_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Resources Scanned
+     */
+    resources_scanned?: number;
+    /**
+     * Resource Rows Seen
+     */
+    resource_rows_seen?: number;
+    /**
+     * Resource Written
+     */
+    resource_written?: number;
+    /**
+     * Resource Written By Basis
+     */
+    resource_written_by_basis?: {
+        [key: string]: number;
+    };
+    /**
+     * Resource Duplicates
+     */
+    resource_duplicates?: number;
+    /**
+     * Resource Totals By Basis
+     */
+    resource_totals_by_basis?: {
         [key: string]: number;
     };
     /**

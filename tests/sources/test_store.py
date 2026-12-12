@@ -11,8 +11,9 @@ from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.crawlers.http import CapturedPage
 from amane.db import raw_archive
 from amane.lineage import append_only as ao
+from amane.net.urls import normalize_detail_url
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
-from amane.sources.store import SCHEMA_VERSION, is_sources_file, normalize_detail_url
+from amane.sources.store import SCHEMA_VERSION, is_sources_file
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -72,7 +73,7 @@ async def test_creates_tables_and_version(tmp_path: Path) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)")}
     assert {"snapshots", "snapshot_seen", "page_fetches", "fetch_attempts"} <= tables
     assert {"purge_log", "purged_snapshots"} <= tables
-    assert "resource_fetches" not in tables
+    assert "resource_fetches" in tables
     assert set(ao.COMMON_COLUMNS) <= cols and {"payload_sha256", "payload", "time_basis", "page_shas"} <= cols
 
 
@@ -366,7 +367,7 @@ async def test_migration_2_to_3_renormalizes_detail_url_and_merges_current_rows(
     store = SourcesStore(path)
     conn2 = await store.connection()
     async with conn2.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 3
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 4
     rows = {r["id"]: r for r in await ao.history_rows(conn2, "snapshots")}
     assert [rows[i]["detail_url"] for i in (1, 2, 3, 4)] == [base, base, base, ""]
     # 同键两条当前行: 抓取时间最晚的 (2) 留作当前行, 另一条 (1) 被它取代, superseded_at 不早于自己的 fetched_at
@@ -381,4 +382,29 @@ async def test_migration_2_to_3_renormalizes_detail_url_and_merges_current_rows(
     store = SourcesStore(path)
     again = await ao.history_rows(await store.connection(), "snapshots")
     assert [(r["id"], r["superseded_by"]) for r in again] == [(r["id"], r["superseded_by"]) for r in rows.values()]
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_same_film_with_different_search_rank_only_records_seen(tmp_path: Path) -> None:
+    """同一部片、内容完全一样, 只有 dmm 详情网址里的 ``i3_ord`` 不同: 规范化后哈希相同, 只记 seen; 第二层现算的哈希与第一层返回的一致."""
+    from amane.lineage.store import payload_sha256
+
+    def observation(rank: int) -> SiteObservation:
+        meta = {
+            "number": "AAA-001",
+            "title": "T",
+            "source_url": f"https://dmm.test/d/?id=abc&i3_ref=search&i3_ord={rank}",
+        }
+        normalized = {**meta, "source_url": normalize_detail_url(str(meta["source_url"]))}
+        return SiteObservation(key="dmm", payload=normalized, detail_url=normalized["source_url"], fetched_at=NOW)
+
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    first = await store.record_observations(subject_kind="movie", subject_key="AAA-001", observations=[observation(1)])
+    second = await store.record_observations(subject_kind="movie", subject_key="AAA-001", observations=[observation(9)])
+    assert first == second
+    conn = await store.connection()
+    assert len(await ao.history_rows(conn, "snapshots")) == 1
+    assert len(await ao.history_rows(conn, "snapshot_seen")) == 1
+    assert first["dmm"] == payload_sha256(observation(3).payload)  # 第二层按 raw 现算的哈希
     await store.close()
