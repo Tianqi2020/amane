@@ -121,3 +121,30 @@ async def test_aggregate_result_carries_observations() -> None:
     # 没取到任何数据的路径也带出尝试
     empty = await aggregate(SearchQuery("X"), {K1: MockCrawler(None)}, field_priority=fp)
     assert [a.key for a in empty.attempts] == [K1] and empty.observations == []
+
+
+@pytest.mark.asyncio
+async def test_source_url_tracking_params_are_normalized_before_the_snapshot() -> None:
+    """dmm 的 ``i3_ord`` (搜索名次) 不属于内容: 快照里的 source_url 规范化, 同一部片名次不同时哈希相同; raw 与第一层是同一份."""
+    from amane.db import raw_archive
+
+    async def run(rank: int):
+        meta = _full_metadata(number="X", source_url=f"https://x.test/d/?id=abc&i3_ref=search&i3_ord={rank}")
+        fp = compile_priority([DB], {}, {})
+        return await aggregate(SearchQuery("X"), {K1: PageCrawler(meta)}, field_priority=fp)
+
+    first, second = await run(1), await run(7)
+    (obs1,), (obs2,) = first.observations, second.observations
+    assert obs1.payload["source_url"] == "https://x.test/d/?id=abc" and obs1.detail_url == obs1.payload["source_url"]
+    assert first.raw[K1]["source_url"] == obs1.payload["source_url"]  # 写进 raw 的就是这个规范值
+    assert raw_archive.payload_sha256(obs1.payload) == raw_archive.payload_sha256(obs2.payload)
+    assert raw_archive.payload_sha256(first.raw[K1]) == raw_archive.payload_sha256(obs1.payload)
+    assert first.metadata.source_urls[K1] == "https://x.test/d/?id=abc"
+
+
+@pytest.mark.asyncio
+async def test_source_url_without_tracking_params_is_left_alone() -> None:
+    meta = _full_metadata(number="X", source_url="https://x.test/detail/9")
+    fp = compile_priority([DB], {}, {})
+    result = await aggregate(SearchQuery("X"), {K1: PageCrawler(meta)}, field_priority=fp)
+    assert result.observations[0].payload["source_url"] == "https://x.test/detail/9"

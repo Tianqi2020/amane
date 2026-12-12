@@ -1,0 +1,229 @@
+"""演员刮削接入第一层: 真请求的快照 / 页面 / 失败尝试写进 sources.db (subject_kind=actor), 缓存复用不记, 写失败不挡刮削,
+演员头像下载按演员与来源站记 resource_fetches."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.http import capture_detail
+from amane.db.models import FacetKind
+from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.models import ActorScrapePayload, CacheKind
+from amane.lineage import append_only as ao
+from amane.net.errors import FailureReason, SourceError
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
+from amane.sources import runtime as sources_runtime
+from tests.handlers.test_actor_scrape import _FakeFactory
+from tests.media.test_resource_recheck import _Client, _png
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+    from amane.net.http import WebClient
+
+AVATAR = "https://img.example/a.jpg"
+
+
+class _PageActorCrawler:
+    """像真爬虫那样发请求 (截到一个页面); ``meta`` 为 ``None`` 或 ``error`` 时是没找到 / 出错."""
+
+    def __init__(self, site: str, meta: ActorMetadata | None, error: Exception | None = None) -> None:
+        self.site, self.meta, self.error, self.calls = site, meta, error, 0
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls += 1
+        with capture_detail() as cap:
+            cap(
+                method="GET",
+                url=f"https://{self.site}.test/{name}",
+                final_url=None,
+                http_status=200 if self.meta else 404,
+                content_type="text/html",
+                body=f"<html>{self.site}</html>".encode(),
+                rendered=False,
+            )
+        if self.error is not None:
+            raise self.error
+        return self.meta
+
+
+@pytest.fixture
+def hot() -> HotSettings:
+    return HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.MINNANO], image_sites=[SiteName.GFRIENDS], download_images=False
+        )
+    )
+
+
+@pytest_asyncio.fixture
+async def sources(tmp_path: Path) -> AsyncGenerator[SourcesStore]:
+    pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME, pages)
+    sources_runtime.set_store(store)
+    yield store
+    sources_runtime.set_store(None)
+    await store.close()
+    await pages.close()
+
+
+async def _actor(repo: Repository, name: str) -> int:
+    await repo.upsert_metadata(number=f"AS-{name}", actors=[name])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == name)
+    assert actor_id is not None
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.gender = ActorGender.FEMALE
+    await repo.save_actor(actor)
+    return actor_id
+
+
+def _crawlers(**kw: _PageActorCrawler) -> _FakeFactory:
+    return _FakeFactory(cast("dict", kw))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_writes_snapshots_pages_and_attempts(
+    repo: Repository, hot: HotSettings, sources: SourcesStore
+) -> None:
+    actor_id = await _actor(repo, "Alice")
+    minnano = _PageActorCrawler(
+        "minnano", ActorMetadata(name="Alice", birthday="2000-01-01", source_url="https://minnano.test/Alice")
+    )
+    gfriends = _PageActorCrawler("gfriends", None)  # 没找到
+    handler = ActorScrapeHandler(repo, _crawlers(minnano=minnano, gfriends=gfriends), AsyncMock(), hot, web_client=None)
+
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    (snap,) = await ao.history_rows(conn, "snapshots")
+    assert (snap["subject_kind"], snap["subject_key"], snap["actor_id"], snap["site_key"]) == (
+        "actor",
+        "Alice",
+        actor_id,
+        "minnano",
+    )
+    assert (
+        snap["metadata_id"] is None
+        and snap["time_basis"] == "observed"
+        and snap["detail_url"] == "https://minnano.test/Alice"
+    )
+    stored = decode_payload(snap["payload"])
+    assert stored["birthday"] == "2000-01-01"
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and stored == actor.raw["minnano"]  # 第一层的快照就是写进 raw 的那份
+    (attempt,) = await ao.history_rows(conn, "fetch_attempts")
+    assert (attempt["subject_kind"], attempt["site_key"], attempt["outcome"], attempt["http_status"]) == (
+        "actor",
+        "gfriends",
+        "miss",
+        404,
+    )
+    assert len(await ao.history_rows(conn, "page_fetches")) == 2 and snap["page_shas"]
+
+    # 内容没变: 只写 seen
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    assert len(await ao.history_rows(conn, "snapshots")) == 1 and len(await ao.history_rows(conn, "snapshot_seen")) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_cache_reuse_is_not_recorded(
+    repo: Repository, hot: HotSettings, sources: SourcesStore
+) -> None:
+    actor_id = await _actor(repo, "Cached")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"minnano": {"name": "Cached", "height": 155}, "gfriends": {"name": "Cached"}}
+    await repo.save_actor(actor)
+    minnano, gfriends = _PageActorCrawler("minnano", None), _PageActorCrawler("gfriends", None)
+    handler = ActorScrapeHandler(repo, _crawlers(minnano=minnano, gfriends=gfriends), AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))).success
+    assert minnano.calls == gfriends.calls == 0
+    conn = await sources.connection()
+    assert await ao.history_rows(conn, "snapshots") == [] and await ao.history_rows(conn, "fetch_attempts") == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_error_is_an_error_attempt(
+    repo: Repository, hot: HotSettings, sources: SourcesStore
+) -> None:
+    actor_id = await _actor(repo, "Err")
+    minnano = _PageActorCrawler("minnano", None, SourceError(FailureReason.TIMEOUT, http_status=504))
+    gfriends = _PageActorCrawler("gfriends", ActorMetadata(name="Err", image_urls=[AVATAR]))
+    handler = ActorScrapeHandler(repo, _crawlers(minnano=minnano, gfriends=gfriends), AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    (attempt,) = await ao.history_rows(conn, "fetch_attempts")
+    assert (attempt["site_key"], attempt["outcome"], attempt["reason"], attempt["http_status"]) == (
+        "minnano",
+        "error",
+        "timeout",
+        504,
+    )
+    assert [s["site_key"] for s in await ao.history_rows(conn, "snapshots")] == ["gfriends"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_survives_a_broken_sources_store(repo: Repository, hot: HotSettings, tmp_path: Path) -> None:
+    actor_id = await _actor(repo, "Broken")
+    sources_runtime.set_store(SourcesStore(tmp_path / "missing-dir" / "deeper" / SOURCES_DB_NAME))
+    try:
+        minnano = _PageActorCrawler("minnano", ActorMetadata(name="Broken", birthday="1999-09-09"))
+        handler = ActorScrapeHandler(
+            repo,
+            _crawlers(minnano=minnano, gfriends=_PageActorCrawler("gfriends", None)),
+            AsyncMock(),
+            hot,
+            web_client=None,
+        )
+        result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+        assert result.success
+        saved = await repo.get_actor(actor_id)
+        assert saved is not None and saved.birthday == "1999-09-09"
+    finally:
+        sources_runtime.set_store(None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_avatar_download_is_recorded_with_actor_and_site(
+    repo: Repository, hot: HotSettings, sources: SourcesStore, resource_store: ResourceStore
+) -> None:
+    hot.actor_scraping.download_images = True
+    actor_id = await _actor(repo, "Pic")
+    gfriends = _PageActorCrawler("gfriends", ActorMetadata(name="Pic", image_urls=[AVATAR]))
+    handler = ActorScrapeHandler(
+        repo,
+        _crawlers(minnano=_PageActorCrawler("minnano", None), gfriends=gfriends),
+        resource_store,
+        hot,
+        web_client=cast("WebClient", _Client(_png())),
+    )
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    (row,) = await ao.history_rows(conn, "resource_fetches")
+    assert (
+        row["url"],
+        row["outcome"],
+        row["kind"],
+        row["subject_kind"],
+        row["subject_key"],
+        row["actor_id"],
+        row["site_key"],
+    ) == (
+        AVATAR,
+        "ok",
+        "actor",
+        "actor",
+        "Pic",
+        actor_id,
+        "gfriends",
+    )

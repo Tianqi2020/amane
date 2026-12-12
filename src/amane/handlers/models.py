@@ -671,6 +671,18 @@ class SourcesBackfillResult(BaseModel):
     """读到的 DONE 的 SCRAPE 任务记录数 (用来补抓取时间)."""
     totals_by_basis: dict[str, int] = Field(default_factory=dict)
     """回填结束时 ``snapshots`` 里各时间依据的总行数."""
+    resources_scanned: int = 0
+    """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
+    resource_rows_seen: int = 0
+    """这些行补出的下载记录总数 (当前版本、``history`` 旧版本、``sr_legacy``)."""
+    resource_written: int = 0
+    """本次新写入 ``resource_fetches`` 的行数."""
+    resource_written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的下载记录, 按时间依据 (``task`` / ``import_inferred``)."""
+    resource_duplicates: int = 0
+    """已有同样的下载记录 (上次回填写过) 而没写的数."""
+    resource_totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``resource_fetches`` 里各时间依据的总行数."""
     backup: str | None = None
     """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
 

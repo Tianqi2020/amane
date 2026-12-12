@@ -34,6 +34,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
+from ..net.urls import normalize_detail_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
@@ -1853,6 +1854,10 @@ async def _fetch_one(
             return reused
         return node, None
     normalized = _normalize_source_text(fetched)
+    if normalized.source_url:
+        # 去掉搜索名次等跟踪参数 (dmm 的 ``i3_ord``): 同一部片内容不变时每次刮削的 payload 哈希才稳定. 这个规范值同时进 raw
+        # 与第一层快照, 两层算哈希用的是同一份, 口径不变.
+        normalized.source_url = normalize_detail_url(normalized.source_url)
     if observations is not None:
         # 真请求拿到的快照 (与随后写进 raw 的同一份规范值, 标记另加); 旁路收集, 不影响取值.
         observations.append(

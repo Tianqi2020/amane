@@ -1118,3 +1118,131 @@ async def test_preview_counts_snapshots_when_the_raw_page_database_was_never_cre
         assert not (tmp_path / RAW_PAGES_DB_NAME).exists()  # 预览不建它
     finally:
         await e.close()
+
+
+# ---------------------------------------------------------------- resource_fetches (同理按网址)
+
+
+async def _resource_dump(env: Env) -> list[tuple]:
+    conn = await env.store.connection()
+    async with conn.execute("SELECT * FROM resource_fetches ORDER BY id") as cur:
+        return [tuple(r) for r in await cur.fetchall()]
+
+
+async def seed_resources(env: Env) -> None:
+    """a.jpg: 三次观测 (前两条被取代, 当前行是第三条); b.jpg: 只有当前行. 被取代的两条都改老."""
+    for outcome in ("ok", "redownloaded", "content_unchanged"):
+        await env.store.record_resource_fetch(url="https://s/a.jpg", outcome=outcome, sha256=outcome)
+    await env.store.record_resource_fetch(url="https://s/b.jpg", outcome="ok")
+    conn = await env.store.connection()
+    await conn.execute("UPDATE resource_fetches SET superseded_at = ? WHERE superseded_at IS NOT NULL", [OLD])
+    await conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_resource_fetches_purge_only_expired_superseded_rows_and_never_the_current_one(env: Env) -> None:
+    await seed_resources(env)
+    report = await purge(env)
+    assert (report.snapshots, report.resource_fetches) == (0, 2)
+    conn = await env.store.connection()
+    left = await ao.history_rows(conn, "resource_fetches")
+    assert sorted((r["url"], r["outcome"]) for r in left) == [
+        ("https://s/a.jpg", "content_unchanged"),
+        ("https://s/b.jpg", "ok"),
+    ]
+    assert all(r["superseded_by"] is None for r in left)
+    log = (await ao.history_rows(conn, "purge_log"))[-1]
+    assert (log["action"], log["resource_fetches"]) == ("purge", 2)
+    listed = await env.purger.list_purges(trash_retention_days=30)
+    assert listed[0].resource_fetches == 2 and listed[0].status == "available"
+    with tarfile.open(env.archive / str(report.archive_path), "r:zst") as tar:
+        assert "rows/resource_fetches-0001.jsonl" in tar.getnames()
+
+
+@pytest.mark.asyncio
+async def test_recent_superseded_resource_rows_are_kept(env: Env) -> None:
+    await seed_resources(env)
+    recent = (NOW - timedelta(days=20)).isoformat(timespec="seconds")
+    conn = await env.store.connection()
+    await conn.execute("UPDATE resource_fetches SET superseded_at = ? WHERE superseded_at IS NOT NULL", [recent])
+    await conn.commit()
+    before = await _resource_dump(env)
+    report = await purge(env)
+    assert report.resource_fetches == 0 and await _resource_dump(env) == before
+
+
+@pytest.mark.asyncio
+async def test_scope_all_still_never_purges_current_resource_rows(env: Env) -> None:
+    await seed_resources(env)
+    conn = await env.store.connection()
+    await conn.execute("UPDATE resource_fetches SET fetched_at = ?", [OLD])
+    await conn.commit()
+    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    assert report.resource_fetches == 2
+    assert await count(env, "resource_fetches") == 2  # 每个网址最新一条留着
+
+
+@pytest.mark.asyncio
+async def test_resource_purge_works_together_with_snapshots_and_restores_identically(env: Env) -> None:
+    await seed(env)
+    await seed_resources(env)
+    before, before_resources = await env.dump(), await _resource_dump(env)
+    report = await purge(env)
+    assert (report.snapshots, report.resource_fetches) == (1, 2)
+    assert await count(env, "resource_fetches") == 2
+    restored = await env.purger.restore(report.purge_id or 0)
+    assert (restored.snapshots, restored.resource_fetches, restored.skipped) == (1, 2, 0)
+    assert await env.dump() == before and await _resource_dump(env) == before_resources
+    conn = await env.store.connection()
+    assert (await ao.history_rows(conn, "purge_log"))[-1]["resource_fetches"] == 2
+
+
+@pytest.mark.asyncio
+async def test_resource_restore_skips_conflicting_ids(env: Env) -> None:
+    await seed_resources(env)
+    report = await purge(env)
+    conn = await env.store.connection()
+    first = report.resource_fetches
+    assert first == 2
+    # 同 id 的行已经被别的数据占了: 跳过并报告
+    await conn.execute(
+        "INSERT INTO resource_fetches (id, url, outcome, fetched_at, created_at, code_version, source) "
+        "VALUES (1, 'https://s/other.jpg', 'ok', ?, ?, 't', 'x')",
+        [OLD, OLD],
+    )
+    await conn.commit()
+    restored = await env.purger.restore(report.purge_id or 0)
+    assert restored.resource_fetches == 1 and restored.skipped == 1 and restored.skipped_ids["resource_fetches"] == [1]
+
+
+@pytest.mark.asyncio
+async def test_resource_dry_run_and_test_mode_change_nothing(env: Env) -> None:
+    await seed_resources(env)
+    before = await _resource_dump(env)
+    preview = await purge(env, dry_run=True)
+    assert preview.dry_run and preview.resource_fetches == 2 and not env.archive.exists()
+    assert await _resource_dump(env) == before
+    env.test_mode = True
+    with pytest.raises(PurgeRefused):
+        await purge(env)
+    preview = await purge(env, dry_run=True)
+    assert preview.blocked == "test_mode" and preview.resource_fetches == 2
+    assert await _resource_dump(env) == before and not env.archive.exists()
+
+
+@pytest.mark.asyncio
+async def test_package_without_resource_fetches_still_scans(env: Env, tmp_path: Path) -> None:
+    """旧版回收包 (manifest 的 counts / rows 没有 resource_fetches 一项, 也没有该行文件) 照样读得出来."""
+    import json
+
+    await seed(env)
+    report = await purge(env)
+    package = env.archive / str(report.archive_path)
+    with tarfile.open(package, "r:zst") as tar:
+        manifest = json.loads((tar.extractfile("manifest.json") or io.BytesIO()).read())
+    manifest["counts"].pop("resource_fetches")
+    manifest["rows"].pop("resource_fetches")
+    old = tmp_path / "old-format.tar.zst"
+    _rewrite_package(package, old, {"manifest.json": json.dumps(manifest).encode()})
+    summary = purge_module._scan_package(old)
+    assert summary.row_ids["resource_fetches"] == [] and len(summary.row_ids["snapshots"]) == 1

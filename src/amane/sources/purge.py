@@ -11,6 +11,8 @@
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
+``resource_fetches`` 同理按网址: 每个网址最新一条 (当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
+进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
 ``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``restore`` / ``expire``), 都只追加.
 
 回收包 ``data/archive/purged-<UTC 时间>.tar.zst`` (tar 外层 zstd, Python 3.14 标准库):
@@ -60,7 +62,15 @@ from pydantic import BaseModel, Field
 
 from ..config.manager import SourcesPurgeScope
 from ..lineage import append_only as ao
-from .store import FETCH_ATTEMPTS, PAGE_FETCHES, PURGE_LOG, PURGED_SNAPSHOTS, SNAPSHOT_SEEN, SNAPSHOTS
+from .store import (
+    FETCH_ATTEMPTS,
+    PAGE_FETCHES,
+    PURGE_LOG,
+    PURGED_SNAPSHOTS,
+    RESOURCE_FETCHES,
+    SNAPSHOT_SEEN,
+    SNAPSHOTS,
+)
 
 if TYPE_CHECKING:
     import aiosqlite
@@ -82,7 +92,7 @@ BLOCKED_TEST_MODE = "test_mode"
 BLOCKED_SCOPE_ALL = "scope_all_unconfirmed"
 """``purge_scope = all`` 还没等到用户确认: 预览照给, 真清 (接口与自动清理) 一律拒绝."""
 
-ROW_TABLES = (SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES)
+ROW_TABLES = (SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, RESOURCE_FETCHES)
 """进回收包的表 (按依赖顺序: 还原时先快照, 后指向它的行)."""
 
 _IN_CHUNK = 400
@@ -201,6 +211,7 @@ class RestoreReport(BaseModel):
     seen: int = 0
     page_fetches: int = 0
     pages: int = 0
+    resource_fetches: int = 0
     skipped: int = Field(default=0, description="行 id 已存在而跳过的条数 (含原文已在库里的)")
     skipped_ids: dict[str, list[int]] = Field(default_factory=dict, description="跳过的行 id, 每张表最多列 50 个")
     superseded_on_restore: list[int] = Field(
@@ -294,6 +305,7 @@ class _Plan:
         self.snapshot_shas: set[str] = set()
         self.seen_ids: list[int] = []
         self.page_fetch_ids: list[int] = []
+        self.resource_fetch_ids: list[int] = []
         self.page_shas: list[str] = []
         self.orphan_pages = 0
         self.page_bytes = 0
@@ -424,6 +436,12 @@ class SourcesPurger:
                     PurgeSample(site_key=site_key, subject_kind=kind, subject_key=subject, superseded_at=superseded_at)
                 )
         plan.kept_in_use_hashes = len(kept_hashes)
+        # 下载记录: 只清被取代 (不是每个网址最新一条) 且取代时间早于分界的行; 当前行永不清.
+        async with conn.execute(
+            f"SELECT id FROM {RESOURCE_FETCHES} WHERE superseded_at IS NOT NULL AND superseded_at < ? ORDER BY id",
+            [cut],
+        ) as cur:
+            plan.resource_fetch_ids = [int(r[0]) for r in await cur.fetchall()]
         if not plan.snapshot_ids:
             return plan
         candidate_shas: set[str] = set()
@@ -497,6 +515,7 @@ class SourcesPurger:
             seen=len(plan.seen_ids),
             page_fetches=len(plan.page_fetch_ids),
             pages=len(plan.page_shas),
+            resource_fetches=len(plan.resource_fetch_ids),
             bytes=plan.total_bytes,
             kept_in_use=plan.kept_in_use,
             kept_in_use_hashes=plan.kept_in_use_hashes,
@@ -576,7 +595,7 @@ class SourcesPurger:
             report = self._report(
                 plan, dry_run=False, cutoff=cutoff, months=retention_months, scope=scope, blocked=None
             )
-            if not plan.snapshot_ids:
+            if not plan.snapshot_ids and not plan.resource_fetch_ids:
                 return report
             archive_dir = self._archive()
             archive_dir.mkdir(parents=True, exist_ok=True)
@@ -600,6 +619,7 @@ class SourcesPurger:
             "sources purged",
             purge_id=report.purge_id,
             snapshots=report.snapshots,
+            resource_fetches=report.resource_fetches,
             pages=report.pages,
             bytes=report.bytes,
             archive=report.archive_path,
@@ -725,6 +745,7 @@ class SourcesPurger:
                 (SNAPSHOTS, plan.snapshot_ids),
                 (SNAPSHOT_SEEN, plan.seen_ids),
                 (PAGE_FETCHES, plan.page_fetch_ids),
+                (RESOURCE_FETCHES, plan.resource_fetch_ids),
             ):
                 files: list[str] = []
                 for index, block in enumerate(range(0, len(ids), _ROWS_PER_FILE), start=1):
@@ -750,6 +771,7 @@ class SourcesPurger:
                     SNAPSHOTS: len(plan.snapshot_ids),
                     SNAPSHOT_SEEN: len(plan.seen_ids),
                     PAGE_FETCHES: len(plan.page_fetch_ids),
+                    RESOURCE_FETCHES: len(plan.resource_fetch_ids),
                     "pages": len(index_lines),
                 },
                 "rows": members,
@@ -772,6 +794,7 @@ class SourcesPurger:
             SNAPSHOTS: sorted(plan.snapshot_ids),
             SNAPSHOT_SEEN: sorted(plan.seen_ids),
             PAGE_FETCHES: sorted(plan.page_fetch_ids),
+            RESOURCE_FETCHES: sorted(plan.resource_fetch_ids),
         }
         for table, ids in expected.items():
             if sorted(summary.row_ids[table]) != ids:
@@ -804,7 +827,7 @@ class SourcesPurger:
                     "seen": report.seen,
                     "page_fetches": report.page_fetches,
                     "pages": report.pages,
-                    "resource_fetches": 0,
+                    "resource_fetches": report.resource_fetches,
                     "bytes": report.bytes,
                     "skipped": 0,
                     "archive_path": package.name,
@@ -844,6 +867,7 @@ class SourcesPurger:
                 (PAGE_FETCHES, plan.page_fetch_ids),
                 (SNAPSHOT_SEEN, plan.seen_ids),
                 (SNAPSHOTS, plan.snapshot_ids),
+                (RESOURCE_FETCHES, plan.resource_fetch_ids),
             ):
                 for chunk in _chunks(ids):
                     await conn.execute(f"DELETE FROM {table} WHERE id IN ({_marks(len(chunk))})", list(chunk))
@@ -978,7 +1002,7 @@ class SourcesPurger:
                             "seen": report.seen,
                             "page_fetches": report.page_fetches,
                             "pages": report.pages,
-                            "resource_fetches": 0,
+                            "resource_fetches": report.resource_fetches,
                             "bytes": 0,
                             "skipped": report.skipped,
                             "archive_path": name,
@@ -1034,6 +1058,8 @@ class SourcesPurger:
                 report.superseded_on_restore.extend(await self._yield_to_current(conn, inserted_rows))
             elif item.table == SNAPSHOT_SEEN:
                 report.seen += len(inserted_rows)
+            elif item.table == RESOURCE_FETCHES:
+                report.resource_fetches += len(inserted_rows)
             else:
                 report.page_fetches += len(inserted_rows)
             report.skipped += len(skipped_ids)
@@ -1304,7 +1330,7 @@ def _scan_package(path: Path) -> _PackageSummary:
         raise ValueError("包里没有 manifest.json")
     counts = out.manifest.get("counts", {})
     for table in ROW_TABLES:
-        if counts.get(table) != len(out.row_ids[table]):
+        if counts.get(table, 0) != len(out.row_ids[table]):  # 旧版回收包没有 resource_fetches 一项: 按 0 算
             raise ValueError(f"{table} 行数与 manifest 不符")
     if counts.get("pages") != len(out.page_shas) or counts.get("pages") != len(out.page_index):
         raise ValueError("原文条数与 manifest 不符")

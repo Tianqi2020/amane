@@ -106,6 +106,7 @@ from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
+from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import looks_repetitive, strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
@@ -708,18 +709,31 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
         if web_client is not None:
             try:
-                materialized = await materialize_images(
-                    result.metadata.poster_urls,
-                    result.metadata.thumb_urls,
-                    result.metadata.trailer_urls,
-                    self._resource_store,
-                    web_client,
-                    images_hot,
-                    self._resource_store.data_dir,
-                    content_type=content_type,
-                    extrafanart_urls=result.metadata.extrafanart_urls,
-                    fallback_poster_urls=list(result.metadata.poster_fallback),
-                )
+                # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
+                with resource_context(
+                    subject_kind="movie",
+                    subject_key=payload.number,
+                    metadata_id=prior.id if prior is not None else None,
+                    task_id=get_task_id(),
+                    sites=ResourceSites.build(
+                        result.metadata.item_sources,
+                        result.metadata.item_origins,
+                        result.metadata.extrafanart_urls,
+                        extra=result.metadata.poster_fallback,
+                    ),
+                ):
+                    materialized = await materialize_images(
+                        result.metadata.poster_urls,
+                        result.metadata.thumb_urls,
+                        result.metadata.trailer_urls,
+                        self._resource_store,
+                        web_client,
+                        images_hot,
+                        self._resource_store.data_dir,
+                        content_type=content_type,
+                        extrafanart_urls=result.metadata.extrafanart_urls,
+                        fallback_poster_urls=list(result.metadata.poster_fallback),
+                    )
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
@@ -1018,7 +1032,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def _record_sources(self, result: AggregateResult, payload: ScrapePayload, prior: Metadata | None) -> None:
         """第一层: 这次刮削真请求到的站点快照、详情页与失败尝试写进来源库. 写失败只记 error, 不挡刮削.
 
-        TODO: 演员刮削 (``handlers/actor_scrape.py``) 同样要接入 (subject_kind=actor), 本期不做.
+        演员刮削的接入见 ``handlers/actor_scrape.py::_record_sources`` (subject_kind=actor).
         """
         store = sources_runtime.get_store()
         if store is None or not (result.observations or result.attempts):
