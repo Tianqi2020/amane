@@ -16,6 +16,8 @@ from alembic.util.exc import CommandError
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 
+from ..config.source_guard import ensure_outside_source_checkout
+
 logger = structlog.get_logger()
 
 _DEFAULT_KEEP = 5
@@ -205,6 +207,7 @@ def upgrade_sqlite_database(
     """
     script_location = script_location or migrations_dir()
     db_path = Path(db_path)
+    ensure_outside_source_checkout(db_path.parent)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not needs_upgrade(db_path, script_location=script_location):
