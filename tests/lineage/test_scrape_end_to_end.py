@@ -342,6 +342,9 @@ async def test_demoted_poster_used_when_materialization_did_not_happen(
     assert (poster["origin"], poster["source_key"]) == ("site", DMM)
     assert "demoted_fallback" in (poster["steps"] or "")
     assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
+    # 演员是作品字段, 降级站排在前面照常取, 不记兜底标记.
+    actor_rows = [r for r in await _rows(store) if r["field"] == "actors"]
+    assert actor_rows and all("demoted_fallback" not in (r["steps"] or "") for r in actor_rows)
 
 
 @pytest.mark.asyncio

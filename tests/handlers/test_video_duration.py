@@ -1077,7 +1077,7 @@ async def test_confirmed_review_stays_confirmed_when_only_gap_note_changes(repo:
 
 @pytest.mark.asyncio
 async def test_gap_note_ignores_legacy_nfo_and_demoted_or_disputed_sites(repo: Repository, tmp_path: Path) -> None:
-    """旧 NFO 是用户文件这边的证据, 不算站 (它与文件吻合也不影响说明); 降级 / 存疑的站是另一个商品, 片长不进计算."""
+    """旧 NFO 是用户文件这边的证据, 不算站 (它与文件吻合也不影响说明); 降级站是另一个商品、存疑站片长不可靠, 片长都不进计算."""
     _, nfo_id = await _film_with_raw(
         repo, tmp_path, "GAP-006", 120, 135 * 60.0, {"dmm": 120, "javbus": 118, "local_nfo": 135}
     )
