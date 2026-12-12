@@ -493,6 +493,12 @@ export type ActorPushSubmission = {
      */
     force?: boolean;
     /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
      * Type
      */
     type: 'actor_push';
@@ -3731,7 +3737,7 @@ export type FacetNamesSyncSubmission = {
     /**
      * Confirm All
      *
-     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
      */
     confirm_all?: boolean;
     /**
@@ -4598,7 +4604,7 @@ export type GenreCanonicalizeSubmission = {
     /**
      * Confirm All
      *
-     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
      */
     confirm_all?: boolean;
     /**
@@ -8875,7 +8881,7 @@ export type NfoTagRepairSubmission = {
     /**
      * Confirm All
      *
-     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
      */
     confirm_all?: boolean;
     /**
@@ -13279,7 +13285,7 @@ export type TagTranslateLeftoverSubmission = {
     /**
      * Confirm All
      *
-     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
      */
     confirm_all?: boolean;
     /**
@@ -13398,7 +13404,7 @@ export type TagTranslationRepairSubmission = {
     /**
      * Confirm All
      *
-     * 确认范围为空时对全库真跑; 预演 (dry_run) 不需要
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
      */
     confirm_all?: boolean;
     /**

@@ -335,7 +335,10 @@ class ConfirmAllSubmission(StrictSubmission):
     ``confirm_all`` 只在提交入口校验, 不进任务载荷.
     """
 
-    confirm_all: bool = Field(default=False, description="确认范围为空时对全库真跑; 预演 (dry_run) 不需要")
+    confirm_all: bool = Field(
+        default=False,
+        description="范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要",
+    )
 
     def _whole_library(self) -> bool:
         """范围是否等于全库; 无范围参数的任务恒为真, 有的覆盖."""
@@ -455,8 +458,12 @@ class ActorOverviewTranslateSubmission(StrictSubmission, ActorOverviewTranslateP
     type: Literal["actor_overview_translate"]
 
 
-class ActorPushSubmission(StrictSubmission, ActorPushPayload):
+class ActorPushSubmission(ConfirmAllSubmission, ActorPushPayload):
     type: Literal["actor_push"]
+
+    def _whole_library(self) -> bool:
+        """只有「全部演员 + 覆盖」会改全库; 不覆盖时只补空字段."""
+        return not self.actor_ids and self.force
 
 
 TaskSubmission = Annotated[
