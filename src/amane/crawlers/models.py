@@ -197,6 +197,8 @@ class MediaMetadata(BaseModel):
     archive: ArchiveRef | None = None
     # 来源选中的是同一部片的哪个商品 (特典版 / 分割版 ...): 只在来源按文件片长换了商品时才有; 旧快照没有该键.
     edition: EditionRef | None = None
+    # 来源查到的同一部片里内容不同的其它商品 (特典版 / 分割版), 只在来源因文件片长与选中商品对不上而查过同号商品时才有.
+    edition_candidates: list[EditionRef] = Field(default_factory=list)
 
     @field_validator("actors", mode="before")
     @classmethod

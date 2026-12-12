@@ -342,3 +342,49 @@ def test_different_version_but_different_content_is_duplicate(tmp_path: Path) ->
     c, d = _mf_at(cd1), _mf_at(cd2)
     d.id, d.mosaic = 3, Mosaic.LEAKED
     assert not are_duplicates(c, d, ContentType.CENSORED)
+
+
+# --- 特典版: NFO 带「特典版」标签的文件是单独的内容版次 (Q157) ---
+
+
+@pytest.mark.parametrize(
+    ("left_body", "right_body", "expected"),
+    [
+        # 特典版与同号普通版: 不算重复
+        ("<tag>特典版</tag>", "", False),
+        ("", "<genre>特典版</genre>", False),
+        # 两个都是特典版: 照普通规则 (版本相同即重复)
+        ("<tag>特典版</tag>", "<tag>特典版</tag>", True),
+        # 特典版里的流出 / 破解版本照旧区分
+        ("<tag>特典版</tag><tag>流出</tag>", "<tag>特典版</tag>", False),
+        ("<tag>特典版</tag><tag>流出</tag>", "<tag>特典版</tag><tag>流出</tag>", True),
+        # 标签不是整项等于「特典版」(只是含有这几个字) 不算
+        ("<tag>特典版风格</tag>", "", True),
+        ("", "", True),
+    ],
+)
+def test_special_edition_is_its_own_version_for_duplicates(
+    tmp_path: Path, left_body: str, right_body: str, expected: bool
+) -> None:
+    left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
+    if left_body:
+        _write_nfo(left.with_suffix(".nfo"), left_body)
+    if right_body:
+        _write_nfo(right.with_suffix(".nfo"), right_body)
+    a = MediaFile(id=1, path=str(left), library_id=1, metadata_id=1)
+    b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1)
+    assert are_duplicates(a, b, ContentType.CENSORED) is expected
+    assert are_duplicates(b, a, ContentType.CENSORED) is expected
+
+
+def test_special_edition_does_not_change_version_or_priority(tmp_path: Path) -> None:
+    video = _video(tmp_path)
+    media = MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)
+    _write_nfo(video.with_suffix(".nfo"), "<tag>特典版</tag>")
+    assert file_version(media, ContentType.CENSORED) == FileVersion(
+        DuplicateVersion.NORMAL, VersionSource.NONE, special_edition=True
+    )
+    _write_nfo(video.with_suffix(".nfo"), "<tag>特典版</tag><tag>流出</tag>")
+    found = file_version(media, ContentType.CENSORED)
+    assert (found.version, found.source, found.special_edition) == (DuplicateVersion.LEAKED, VersionSource.NFO, True)
+    assert nfo_version(video) is DuplicateVersion.LEAKED

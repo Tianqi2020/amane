@@ -57,7 +57,8 @@
     "legacy_nfo": "Old NFO",
     "derived": "Derived",
     "unsourced": "No source",
-    "kept": "Kept"
+    "kept": "Kept",
+    "file": "From file"
   },
   "rescrape": {
     "button": "Rescrape {{n}} selected (suspect sites bypass cache)",
