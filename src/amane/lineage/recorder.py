@@ -42,6 +42,19 @@ CIRCUIT_BASIS = "circuit_open"
 """逐站结论 ``skipped`` 的依据: 站点登录失效熔断期间没发请求."""
 
 
+_SKIPPABLE_STATES = frozenset({"accepted", "stale"})
+"""被熔断跳过时可以记成 ``skipped`` 的原状态; excluded / held / disputed / demoted / released 是身份结论, 不让 ``skipped`` 盖掉, 保留原结论."""
+
+
+def _basis(basis: Any, skipped: bool, state: str) -> Any:
+    """熔断跳过的标注: 记成 ``skipped`` 的站 basis 就是 ``circuit_open``; 保留原结论的站在原 basis 后面追加 ``|circuit_open``."""
+    if not skipped:
+        return basis
+    if state in _SKIPPABLE_STATES:
+        return CIRCUIT_BASIS
+    return f"{basis}|{CIRCUIT_BASIS}" if basis else CIRCUIT_BASIS
+
+
 def site_state(snapshot: Any) -> str:
     """快照在身份核对里的状态: accepted / excluded / held / disputed / demoted / released / stale."""
     if not isinstance(snapshot, Mapping):
@@ -213,13 +226,13 @@ def build_verdicts(
                 "snapshot_task_id": (old_task if old_sha == sha else None) if reused else task_id,
                 "cached": 1 if reused else 0,
                 "verdict": "skipped"
-                if site in circuit_skipped
+                if site in circuit_skipped and state in _SKIPPABLE_STATES
                 else ("failed" if site in failed_sites and state == "accepted" else state),
                 "duration_relation": durations.get(site) or durations.get(key),
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
                 "conflicts_with": dumps(info.get("conflicts_with")),
                 "dimensions": dumps(info.get("dimensions")),
-                "basis": CIRCUIT_BASIS if site in circuit_skipped else info.get("basis"),
+                "basis": _basis(info.get("basis"), site in circuit_skipped, state),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
             }

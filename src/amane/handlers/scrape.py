@@ -1184,6 +1184,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.skipped_by_prefix = [*failed.skipped_by_prefix, *fallback.skipped_by_prefix]
         fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
         fallback.frozen_sites = sorted({*failed.frozen_sites, *fallback.frozen_sites})
+        fallback.circuit_skipped_sites = sorted({*failed.circuit_skipped_sites, *fallback.circuit_skipped_sites})
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
         return fallback
 
