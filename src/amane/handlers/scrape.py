@@ -31,6 +31,7 @@ from ..aggregate.identity import build_views, released_status
 from ..aggregate.models import ObservationCollector
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
+    RECONCILE_FIELDS,
     DifferenceReason,
     FieldComparison,
     FieldValue,
@@ -78,6 +79,7 @@ from ..db.models import (
     IdentityResolution,
     IdentityVerdict,
     Metadata,
+    NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
     TaskStatus,
@@ -128,6 +130,7 @@ from .legacy_nfo import (
     JudgeMemo,
     apply_import,
     judge_identity,
+    memo_from_reviews,
     narrowed_note,
 )
 from .models import (
@@ -147,7 +150,7 @@ from .models import (
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import film_terms, split_parenthetical
-from .untouched_context import LockSnapshot, plan_lock_release
+from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
 
@@ -454,7 +457,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else {}
         )
         rescue_sites = [name for name in rescue if name in rescue_crawlers or name in on_demand]
-        rescue_fields = await self._rescue_fields(payload.number, variant, rescue_sites, start_hot, db_data)
+        # 这次读旧 NFO 文件的话, 写库前会解开没有用户证据的锁: 取数阶段 (兜底站补哪些字段、要不要补共演) 也按解锁后的锁算,
+        # 否则第一次重导解开了锁、这一轮却没补, 第二次重导才补进来 (不幂等).
+        releasing: frozenset[str] = frozenset()
+        if read_legacy_nfo and file is not None and (rescue_sites or start_hot.scraping.costar_supplement):
+            releasing = await self._releasing_locks(payload, variant, db_data)
+        rescue_fields = await self._rescue_fields(
+            payload.number, variant, rescue_sites, start_hot, db_data, released=releasing
+        )
         if rescue_sites:
             rec.info(
                 "rescue sources",
@@ -470,7 +480,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             existing = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
-            costar_on = existing is None or str(MetadataField.ACTORS) not in existing.locked_fields
+            costar_on = (
+                existing is None
+                or str(MetadataField.ACTORS) not in existing.locked_fields
+                or str(MetadataField.ACTORS) in releasing
+            )
             if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
                 approved_costars = await self._repo.approved_costar_names(existing.id)
@@ -578,6 +592,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         collector = ObservationCollector()
         collector.absorb(result)
 
+        snapshot_import: tuple[ImportOutcome, dict[MetadataField, NfoFieldReview]] | None = None
         try:
             if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
@@ -655,6 +670,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     legacy_failure = imported if payload.legacy_nfo else None
                 else:
                     legacy = imported
+            if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw:
+                # 这次没读到旧 NFO 文件 (没带文件、没开自动读取、读不到): 旧 NFO 仍是排在最后的第一层来源,
+                # 用库里存的快照走同一套比对, 网上没有的值与已判过的冲突不因这次没读文件而丢掉.
+                snapshot_import = await self._import_nfo_snapshot(
+                    payload.number,
+                    variant,
+                    result,
+                    copy_seconds,
+                    min_confidence=start_hot.nfo_import.min_confidence,
+                    order=order,
+                    unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
+                )
         finally:
             # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
             # 兜底 / 旧 NFO 导入 / 试判途中出异常或被取消时, 已收集的观测与尝试也照写 (shield: 取消时写入不被打断).
@@ -695,7 +722,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
 
         # 带旧 NFO 的刮削: 旧 NFO 只是排在最后的第一层来源, 导入不加锁, 只有用户加的锁算数. 库里范围内 (重导限定了字段时只算这些) 仍锁着的字段,
-        # 没有用户证据 (界面设锁 / 手改写入 / 选来源保持锁定 / 人工判定) 的是旧版本导入留下的锁, 写库前解开, 让按当前规则算出的值写得进去;
+        # 没有用户证据 (界面设锁 / 手改写入 / 选来源保持锁定 / 人工判定) 的锁, 写库前解开, 让按当前规则算出的值写得进去;
         # 有证据的保持锁定, 库值与原判定记录都不动.
         held_by_lock: set[MetadataField] = set()
         preserved_by_scope: set[MetadataField] = set()
@@ -706,10 +733,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             locked_now = set(prior.locked_fields or [])
         if legacy is not None and prior is not None and prior.id is not None and locked_now:
             prior_rows, _ = await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000)
-            in_scope = set(MetadataField)
+            in_scope = set(RECONCILE_FIELDS)
             if payload.reimport_reset and payload.reimport_fields:
                 # 指定了重导字段: 范围外的字段锁、值、审核行原样保留 (只留旧行, 不插新行, 也不改 reason); 不认识的锁名跳过.
-                in_scope = set(payload.reimport_fields)
+                in_scope = set(payload.reimport_fields) & set(RECONCILE_FIELDS)
                 preserved_by_scope = {
                     field for field in map(_lock_field, locked_now) if field is not None and field not in in_scope
                 }
@@ -739,7 +766,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             field_language,
             start_hot,
             locked=locked_now,
-            legacy=(order, legacy[1]) if legacy is not None else None,
+            legacy=(order, legacy[1])
+            if legacy is not None
+            else (order, snapshot_import[0])
+            if snapshot_import is not None
+            else None,
             decisions=text_decisions,
         )
         restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
@@ -865,7 +896,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
-        stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted)
+        stale_plan = self._stale_plan(
+            result,
+            route,
+            rescue,
+            ambiguous,
+            failure_stamp,
+            nfo_attempted=nfo_attempted,
+            nfo_from_snapshot=snapshot_import is not None,
+        )
+        # 快照来自库里: 不再原样写回 (保持它的内部标记; 读文件失败时照常标「没找到」), 只在这次的聚合里用过.
+        written_raw = {
+            key: snap for key, snap in result.raw.items() if not (snapshot_import is not None and key == NFO_SOURCE)
+        }
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -893,7 +936,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_urls=result.metadata.source_urls,
                 field_sources=result.field_sources,
                 # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-                raw=self._carry_released({**result.raw, **result.identity_raw}, prior),
+                raw=self._carry_released({**written_raw, **result.identity_raw}, prior),
                 # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
                 # 失败的站在旧快照里记「最近失败」. 不删任何快照.
                 merge_raw=True,
@@ -935,6 +978,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await self._repo.replace_nfo_reviews(
                 meta.id, outcome.reviews, keep={*held_by_lock, *still_locked}, preserve=preserved_by_scope
             )
+        elif snapshot_import is not None:
+            outcome, old_rows = snapshot_import
+            # 锁着的字段 (用户的锁与旧版本留下的锁, 这次都没动) 保留原判定行; 判定没变的字段原行原样保留, 其余替换为这次重算的.
+            locked_here = {field for field in map(_lock_field, meta.locked_fields) if field is not None}
+            unchanged = {
+                review.field
+                for review in outcome.reviews
+                if (old := old_rows.get(review.field)) is not None
+                and old.status is not NfoReviewStatus.MANUAL
+                and (old.status, old.choice, old.nfo_value, old.online_value)
+                == (review.status, review.choice, review.nfo_value, review.online_value)
+            }
+            await self._repo.replace_nfo_reviews(meta.id, outcome.reviews, keep=locked_here, preserve=unchanged)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -1340,6 +1396,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             final_actors=[a.name for a in result.metadata.actors],
         )
 
+    async def _releasing_locks(self, payload: ScrapePayload, variant: str, db_data: Any) -> frozenset[str]:
+        """带旧 NFO 的这次刮削写库前会解开的锁 (范围内没有用户证据的锁, 规划口径同 ``plan_lock_release``); 只读."""
+        prior = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
+        if prior is None or prior.id is None or not prior.locked_fields:
+            return frozenset()
+        scope = set(RECONCILE_FIELDS)
+        if payload.reimport_reset and payload.reimport_fields:
+            scope &= set(payload.reimport_fields)
+        rows, _ = await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000)
+        released, _ = plan_lock_release(prior, [row.review for row in rows], scope)
+        return frozenset(str(name) for name in released)
+
     async def _rescue_fields(
         self,
         number: str,
@@ -1347,8 +1415,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         sites: Sequence[str],
         hot: HotSettings,
         db_data: Any,
+        *,
+        released: Collection[str] = (),
     ) -> dict[str, frozenset[MetadataField]]:
-        """各兜底站这次允许补的字段: 来源声明的字段 (没声明 = 全部) 减去 ``field_blacklist`` 里列了该站的字段, 再减去条目 (同号兄弟条目按 ``variant`` 取) 的锁定字段.
+        """各兜底站这次允许补的字段: 来源声明的字段 (没声明 = 全部) 减去 ``field_blacklist`` 里列了该站的字段, 再减去条目 (同号兄弟条目按 ``variant`` 取) 的锁定字段 (``released`` 是这次写库前会解开的锁, 不算).
 
         一个字段都不剩的站不进结果 (不请求).
         """
@@ -1358,7 +1428,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         locked = {
             MetadataField(name)
             for name in (existing.locked_fields if existing is not None else ())
-            if name in MetadataField._value2member_map_
+            if name in MetadataField._value2member_map_ and name not in released
         }
         out: dict[str, frozenset[MetadataField]] = {}
         for site in sites:
@@ -1458,7 +1528,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     ) -> None:
         """解开已锁字段里确认过时的值的锁, 让本次规则算出的值写入; 其余锁一概不动.
 
-        - 标题 (来源不是手动写入的): 目标语言是日文, 本次标题是有假名的日文, 而库里的标题带解码替换字符 / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文:
+        - 标题 (没有用户证据的锁: 不在 ``user_locked_fields``、来源不是手动写入、没有 ``MANUAL`` 判定行): 目标语言是日文, 本次标题是有假名的日文, 而库里的标题带解码替换字符 / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文:
           这是旧译文, 不是用户改的. 用户手改的纯汉字日文标题三条都不满足, 保持锁定.
         ``scope`` 给了 (重导限定字段) 时只解范围内的字段, 范围外的锁一概不动.
         """
@@ -1467,8 +1537,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return
         stale: set[str] = set()
         old_title = existing.title or ""
+        rows, _ = await self._repo.list_nfo_reviews(metadata_id=existing.id, limit=1000)
+        mine = user_locked(existing, [row.review for row in rows])
         if (
             str(MetadataField.TITLE) in existing.locked_fields
+            and str(MetadataField.TITLE) not in mine
             and (existing.field_sources or {}).get(str(MetadataField.TITLE)) != MANUAL_FIELD_SOURCE
             and field_language.get(MetadataField.TITLE) == Language.JP
             and old_title
@@ -1494,6 +1567,61 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return isinstance(translator, TranslationOutputs) and await translator.is_cached_output(
             title, MetadataField.TITLE
         )
+
+    async def _import_nfo_snapshot(
+        self,
+        number: str,
+        variant: str,
+        result: AggregateResult,
+        file_duration: float | None = None,
+        *,
+        min_confidence: float,
+        order: OrderRule | None = None,
+        unmask: UnmaskOptions | None = None,
+    ) -> tuple[ImportOutcome, dict[MetadataField, NfoFieldReview]] | None:
+        """没读旧 NFO 文件的刮削: 用库里这部片存下的旧 NFO 快照 (``raw["local_nfo"]``) 走与带文件导入同一套比对, 就地改写 ``result``.
+
+        网上没有值的字段取快照的值; 冲突字段按来源顺序规则定值, 或沿用已有判定行的裁决 (旧 NFO 与网上两边的值都没变就不再问大模型),
+        只有新出现的冲突才问大模型. 身份不问 (没有读文件, 不更新身份待审). 返回 (比对结果, 原有判定行按字段), 没有快照或比对失败返回 ``None``
+        (退回只用网上结果的普通刮削). 快照里的内部标记 (``_stale`` 等) 不进比对; 快照原样留在库里, 不因这次没读文件而丢.
+        """
+        prior = await self._repo.get_metadata_by_number(number, variant)
+        snapshot = (prior.raw or {}).get(NFO_SOURCE) if prior is not None else None
+        if prior is None or prior.id is None or not isinstance(snapshot, Mapping):
+            return None
+        try:
+            nfo = MediaMetadata.model_validate(
+                {key: value for key, value in snapshot.items() if not key.startswith("_")}
+            )
+        except ValueError:
+            current().warning("stored legacy nfo snapshot unusable", number=number)
+            return None
+        rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000))[0]]
+        try:
+            comparisons, conflicts, outcome = await self._judge_against_nfo(
+                number,
+                nfo,
+                result.metadata,
+                self._evidence(result),
+                file_duration,
+                min_confidence,
+                primary_actors=result.primary_actors or None,
+                order=order,
+                memo=memo_from_reviews(rows),
+                unmask=unmask,
+            )
+        except Exception:
+            current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
+            return None
+        result.raw[NFO_SOURCE] = nfo.model_dump()
+        result.field_sources.update(result.metadata.field_sources)
+        current().info(
+            "legacy nfo snapshot applied",
+            filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
+            conflicts=len(conflicts),
+            pending=outcome.pending,
+        )
+        return outcome, {row.field: row for row in rows}
 
     async def _judge_against_nfo(
         self,
@@ -1593,6 +1721,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         stamp: datetime,
         *,
         nfo_attempted: bool,
+        nfo_from_snapshot: bool = False,
     ) -> StalePlan:
         """本次没带来新快照的站怎么处理: 失败 / 前缀跳过 / 线索对不上标明确原因; 缓存命中的原样保留; 其余按没查记."""
         outcomes = current().site_outcomes()
@@ -1605,7 +1734,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             at=stamp,
         )
         # local_nfo 不是网站, 不按路由判「没查」: 只有这次确实去读了旧 NFO、却没读到时才标旧; 不带文件的刮削保持原样.
-        if nfo_attempted and NFO_SOURCE not in result.raw:
+        if nfo_attempted and (NFO_SOURCE not in result.raw or nfo_from_snapshot):
             marks[NFO_SOURCE] = {"at": stamp.isoformat(), "reason": REASON_NFO_NOT_FOUND}
         return StalePlan(
             at=stamp.isoformat(),

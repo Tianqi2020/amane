@@ -5,7 +5,7 @@ from collections.abc import Collection, Sequence
 import structlog
 
 from ..db.models import Metadata, NfoFieldReview, NfoReviewStatus
-from ..db.repo_types import MANUAL_FIELD_SOURCE
+from ..db.repo_types import MANUAL_FIELD_SOURCE, user_evidence_fields
 from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import TranslationOutputs, Translator
@@ -79,10 +79,9 @@ LockSnapshot = tuple[object, str | None]
 
 def user_locked(meta: Metadata, reviews: Sequence[NfoFieldReview]) -> set[str]:
     """库里仍锁着、且有用户证据的字段名. 证据任一即可: ``user_locked_fields`` (界面设锁、手改写入随之加锁、选来源时保持锁定),
-    ``field_sources`` 记为手动 (手改写入), 该字段有 ``MANUAL`` 判定行 (人工在字段审核里选定)."""
+    ``field_sources`` 记为手动 (手改写入), 该字段有 ``MANUAL`` 判定行 (人工在字段审核里选定); 口径见 ``user_evidence_fields``."""
     manual_rows = {str(row.field) for row in reviews if row.status is NfoReviewStatus.MANUAL}
-    manual_sources = {name for name, source in (meta.field_sources or {}).items() if source == MANUAL_FIELD_SOURCE}
-    evidence = {*(meta.user_locked_fields or []), *manual_rows, *manual_sources}
+    evidence = user_evidence_fields(meta.user_locked_fields, meta.field_sources, manual_rows)
     return {name for name in meta.locked_fields or [] if name in evidence}
 
 

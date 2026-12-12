@@ -347,7 +347,7 @@ class Metadata(SQLModel, table=True):
     locked_fields: list[str] = Field(
         default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
     )
-    #: ``locked_fields`` 里哪些锁是用户加的 (界面设锁、手改写入随之加锁、选来源时保持锁定); 其余的锁 (旧版本旧 NFO 导入留下的) 重导时解开.
+    #: ``locked_fields`` 里哪些锁是用户加的 (界面设锁、手改写入随之加锁、选来源时保持锁定); 其余没有用户证据的锁重导时解开.
     #: 只在锁存在时有意义; 锁被解开时一并去掉. 契约见 docs/dev/data-model.md.
     user_locked_fields: list[str] = Field(
         default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
