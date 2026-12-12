@@ -658,14 +658,17 @@ class ResourceStore:
     def _archive_legacy_product(self, record: Resource, current: Path) -> dict | None:
         """旧就地超分资源: 盘上那份 (超分结果) 写回原图 / 重新裁切前复制进 ``resources-sr/legacy/``.
 
-        只在盘上字节仍是记录那份时另存 (``_matches_record``), 否则返回 None. 已有另存的不重复做 (返回现有的).
+        盘上字节与记录对不上时同样另存, 记 ``verified: False`` (不确定是不是当初那份超分结果, 但覆盖前留一份).
+        盘上没有文件或不带旧标记时返回 None. 已有另存的不重复做 (返回现有的).
         先写临时文件再改名; 复制失败抛 ``OSError``, 调用方据此不覆盖盘上那份.
+        另存先于写库: 写库失败时这份文件没有记录登记, 到期会被孤儿清理删掉 (此时盘上原文件未动, 下次重做会再另存).
         """
         existing = (record.meta or {}).get(META_SR_LEGACY)
         if isinstance(existing, dict) and self._sr_legacy_path(record) is not None:
             return existing
-        if not self.has_legacy_marker(record) or not self._matches_record(current, record):
+        if not self.has_legacy_marker(record) or not current.is_file():
             return None
+        verified = self._matches_record(current, record)
         h = _url_hash(record.url)
         target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}{current.suffix or '.jpg'}"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -680,6 +683,7 @@ class ResourceStore:
             "file": self._sr_file_info(target, target),
             "params": dict((record.meta or {}).get("sr") or {}),
             "archived_at": datetime.now(UTC).isoformat(),
+            "verified": verified,
         }
 
     def is_upscaled(self, record: Resource) -> bool:

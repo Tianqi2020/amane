@@ -1015,7 +1015,8 @@ async def test_disabled_sr_still_restores_originals_and_archives_legacy_product(
 
     assert result.result is not None and result.result.enabled is False
     assert (result.result.legacy_total, result.result.repaired, result.result.repair_failed) == (1, 1, 0)
-    assert result.success and result.error is not None and "未启用" in result.error
+    assert result.success and result.error is None
+    assert "已取回 1 张原图" in result.result.notes[-1]
     assert fake_sr == []  # 超分关着: 只取回原图, 不超分
     record = await resource_store.get_by_url("https://s/p.jpg")
     assert record is not None and "sr" not in record.meta
@@ -1023,7 +1024,7 @@ async def test_disabled_sr_still_restores_originals_and_archives_legacy_product(
     legacy = record.meta["sr_legacy"]
     archived = resource_store.sr_dir / legacy["file"]["path"]
     assert archived.read_bytes() == _jpeg(_SR_SIZE, "green")  # 旧超分结果另存一份
-    assert legacy["params"]["scale"] == 2 and legacy["file"]["width"] == _SR_SIZE[0]
+    assert legacy["params"]["scale"] == 2 and legacy["file"]["width"] == _SR_SIZE[0] and legacy["verified"] is True
     assert resource_store.served(record)[0] == resource_store.full_path(record)  # 另存的只留存, 不对外提供
 
 
@@ -1090,3 +1091,23 @@ async def test_unreferenced_purge_keeps_row_with_archived_legacy_product(
     assert record is not None  # 带另存旧超分结果的行算有出处: 只删本机文件, 记录与另存那份保留
     assert record.meta["local"]["state"] == "offloaded"
     assert (resource_store.sr_dir / record.meta["sr_legacy"]["file"]["path"]).exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unverified_legacy_bytes_are_archived_before_overwrite(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    client, cfg = _Client(), _cfg(enabled=False)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None
+    odd = _jpeg(_SR_SIZE, "red")  # 盘上字节已与记录对不上
+    resource_store.full_path(record).write_bytes(odd)
+
+    await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    after = await resource_store.get_by_url("https://s/p.jpg")
+    assert after is not None and after.meta["sr_legacy"]["verified"] is False
+    assert (resource_store.sr_dir / after.meta["sr_legacy"]["file"]["path"]).read_bytes() == odd
