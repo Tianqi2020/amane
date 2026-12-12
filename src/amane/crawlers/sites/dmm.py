@@ -21,6 +21,16 @@ from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
+from ..editions import (
+    SPECIAL_SUFFIXES,
+    EditionBasis,
+    EditionKind,
+    EditionProduct,
+    EditionRef,
+    cid_suffix,
+    classify,
+    special_title,
+)
 from ..hint import actors_match, hint_conflict, hint_matches, year_gap
 from ..http import RequestError, capture_detail
 from ..models import (
@@ -34,6 +44,7 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
+from ..r18dev.edition_rows import to_product
 from ..r18dev.repository import R18Repository, is_edition_of, split_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -97,6 +108,13 @@ def _mono_url(cid: str) -> str:
     return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
 
 
+def _edition_url(product: EditionProduct) -> str:
+    """商品详情页地址: 配信走新版详情页 (GraphQL), 实体走通販页."""
+    if product.service == "mono":
+        return _mono_url(product.product_id)
+    return f"https://video.dmm.co.jp/av/content/?id={product.product_id}"
+
+
 def _parse_category(url: str) -> Category:
     if "tv.dmm.co.jp" in url:
         return Category.FANZA_TV
@@ -122,6 +140,9 @@ _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PR
 #: 同号配信候选最多抓几个 (含排在最前的那个), 控制每次刮削多出的请求数.
 _MAX_PRIMARY_CANDIDATES = 3
 _DURATION_PROBE_LIMIT = 4
+
+#: 文件片长与页面标称对不上时, 为找特典版 / 分割版商品最多多抓几页 (镜像给出的候选先抓, 没有镜像时按 ``v`` / ``ex`` / ``sp`` 推导).
+_EDITION_PROBE_LIMIT = 3
 
 _SPLIT_CID_SUFFIX = re.compile(r"cid=[^/&]*\d[a-z]/?")
 """cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面."""
@@ -401,21 +422,133 @@ class DmmCrawler(Crawler):
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
-        if (
-            result is not None
-            and query.file_duration is not None
-            and query.file_duration.matches(result.runtime) is False
-        ):
-            # 选中的商品片长与文件对不上: 同一部片的特典版等另有 cid (``1sdde00733v`` 一类后缀), 改用片长吻合的那个版本 (Q157).
-            edition = await self._edition_by_duration(primary, urls, query.file_duration, options, cache)
-            if edition is not None:
-                primary, result = edition
+        if result is not None and query.file_duration is not None:
+            if query.file_duration.matches(result.runtime) is False:
+                # 选中的商品片长与文件对不上: 搜索结果里同一部片的特典版等另有 cid (``1sdde00733v`` 一类后缀), 先改用片长吻合的那个版本 (Q157).
+                edition = await self._edition_by_duration(primary, urls, query.file_duration, options, cache)
+                if edition is not None:
+                    primary, result = edition
+            # 搜索结果里没有 (商品已下架) 时再按 r18 镜像 / 推导的 cid 找; 选中的就是特典版页面时补上版次记录.
+            result = await self._edition_for_file(query, result, options, cache)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    async def _edition_for_file(
+        self,
+        query: SearchQuery,
+        result: MediaMetadata,
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> MediaMetadata:
+        """选定页面的标称片长与文件对不上时, 找同一部片的特典版 / 分割版商品 (只在这时多发请求, 至多 ``_EDITION_PROBE_LIMIT`` 页).
+
+        候选来自 r18 镜像里同一部片的商品 (配信的在前, 片长与文件吻合的在前); 镜像没配置或没给出特典版 / 分割版商品时,
+        按选定页面的 cid 推导 ``v`` / ``ex`` / ``sp`` 后缀的同柜台页面. 抓到的页面片长与文件吻合才采用, 并带上 ``EditionRef``;
+        都不吻合 / 抓不到 / 站点已下架 (SDDE-733 在 DMM 已查不到) 时保持原结果. 页面已是特典版 (搜索结果里直接选中了带后缀的商品)
+        且片长吻合时只补上版次记录.
+        """
+        file_duration = query.file_duration
+        if file_duration is None:
+            return result
+        verdict = file_duration.matches(result.runtime)
+        if verdict is True:
+            return self._annotate_special_page(query, result)
+        if verdict is None:
+            return result
+        for url, kind, dvd_id in await self._edition_candidates(query, result):
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("edition page failed, skipped", url=url, error=str(exc))
+                continue
+            if page is None or file_duration.matches(page.runtime) is not True:
+                continue
+            cid = self._url_content_id(url) or ""
+            if kind is None:
+                # 推导出的 cid: 与选定页面的片长比, 按同一规则判定它是不是特典版 / 分割版.
+                suffix = cid_suffix(query.number, cid) or ""
+                kind = classify(
+                    EditionProduct(product_id=cid, suffix=suffix, runtime=page.runtime, title=page.title),
+                    [EditionProduct(product_id="", runtime=result.runtime)],
+                )
+                if kind not in (EditionKind.SPECIAL, EditionKind.SPLIT):
+                    continue
+            ref = EditionRef(
+                kind=kind, product_id=cid, dvd_id=dvd_id, runtime=page.runtime, basis=EditionBasis.FILE_DURATION
+            )
+            self.logger.info("edition page matches file", number=query.number, url=url, kind=str(kind))
+            return page.model_copy(update={"edition": ref, "number": result.number})
+        return result
+
+    def _annotate_special_page(self, query: SearchQuery, result: MediaMetadata) -> MediaMetadata:
+        """选定的页面本身就是特典版商品 (cid 带 ``v`` / ``ex`` / ``sp`` 后缀或标题带特典标记): 补上版次记录, 其余不动."""
+        if result.edition is not None or result.source_url is None:
+            return result
+        cid = self._url_content_id(result.source_url)
+        suffix = cid_suffix(query.number, cid) if cid else None
+        if (
+            cid is None
+            or suffix is None
+            or not (suffix in SPECIAL_SUFFIXES or (suffix and special_title(result.title)))
+        ):
+            return result
+        ref = EditionRef(
+            kind=EditionKind.SPECIAL, product_id=cid, runtime=result.runtime, basis=EditionBasis.FILE_DURATION
+        )
+        return result.model_copy(update={"edition": ref})
+
+    async def _edition_candidates(
+        self, query: SearchQuery, result: MediaMetadata
+    ) -> list[tuple[str, EditionKind | None, str | None]]:
+        """(详情页地址, 版次, 品番) 的候选; 版次为 None 的是推导出来的, 抓到页面后再按片长判定."""
+        products = await self._r18_edition_products(query.number)
+        standards = [p for p in products if p.is_standard]
+        picked: list[tuple[EditionProduct, EditionKind]] = []
+        for product in products:
+            kind = classify(product, standards)
+            if not product.is_standard and kind in (EditionKind.SPECIAL, EditionKind.SPLIT):
+                picked.append((product, kind))
+        file_duration = query.file_duration
+        assert file_duration is not None
+        picked.sort(
+            key=lambda item: (
+                file_duration.matches(item[0].runtime) is not True,
+                item[0].service != "digital",
+                abs((item[0].runtime or 0) * 60 - file_duration.seconds),
+                item[0].product_id,
+            )
+        )
+        out: list[tuple[str, EditionKind | None, str | None]] = [
+            (_edition_url(product), kind, product.dvd_id) for product, kind in picked[:_EDITION_PROBE_LIMIT]
+        ]
+        if out or result.source_url is None:
+            return out
+        base = self._url_content_id(result.source_url)
+        category = _parse_category(result.source_url)
+        if base is None or category not in (Category.DIGITAL, Category.MONO):
+            return out
+        service = "digital" if category is Category.DIGITAL else "mono"
+        derived: list[tuple[str, EditionKind | None, str | None]] = [
+            (_edition_url(EditionProduct(product_id=f"{base}{suffix}", service=service)), None, None)
+            for suffix in sorted(SPECIAL_SUFFIXES)
+        ]
+        return derived[:_EDITION_PROBE_LIMIT]
+
+    async def _r18_edition_products(self, number: str) -> list[EditionProduct]:
+        """r18 镜像里这个番号同一部片的全部商品; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""
+        if self._r18_db is None:
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                rows = await R18Repository(session).find_edition_rows(number)
+        except Exception as exc:
+            self.logger.warning("r18 edition lookup failed", number=number, error=str(exc))
+            return []
+        return [to_product(number, row) for row in rows]
 
     async def _physical_if_digital_differs(
         self,
