@@ -193,6 +193,19 @@ def test_lexicon_auto_off_still_uses_sources() -> None:
     assert spans[0].status is S.APPLIED
 
 
+@pytest.mark.parametrize(
+    ("value", "restored"),
+    [
+        ("海の家中出し痴● 2022", "海の家中出し痴漢 2022"),
+        ("痴●2022", "痴漢2022"),
+        ("痴● 第2話", "痴漢 第2話"),
+    ],
+)
+def test_mask_next_to_number_is_restored(value: str, restored: str) -> None:
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == restored and [s.status for s in spans] == [S.APPLIED]
+
+
 def test_several_masks_keep_positions() -> None:
     value = "痴●電車で輪●された女子●生"
     got, spans = unmask_text(value, {}, DEFAULT)
@@ -209,6 +222,13 @@ def test_several_masks_keep_positions() -> None:
         ("3×4", []),
         ("●", []),
         ("A●", [(1, 2)]),
+        # 打码一侧是日文字、另一侧是数字 (年份、集数): 是被盖住的字, 不是算式 (STSK-040)
+        ("海の家中出し痴●2022", [(7, 8)]),
+        ("痴●2022", [(1, 2)]),
+        ("2022痴●", [(5, 6)]),
+        ("A×3", []),
+        ("2022●", []),
+        ("12×34", []),
     ],
 )
 def test_mask_runs(text: str, runs: list[tuple[int, int]]) -> None:
