@@ -56,7 +56,13 @@
 
 **海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不先拿降级站 (另一个商品) 的海报; 裁切没成功或关了 `crop_poster` 时降级站海报是最后候选 (`poster_fallback`); 别的站海报和封面都没有时直接轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
 
-**图片来源取舍** (`media/cover_ratio.py`, 刮削期 `materialize_images(ratio_gate=…)`): 封面 (`thumb_urls`, 横版封套) 与海报 (`poster_urls`) 各自按候选顺序挑第一张合格的图, 下载之前判定. 候选来源不是 DMM 且表里有 DMM 的同种图时, 宽高比与它的相对差须在 `scraping.cover_ratio_tolerance` 内, 否则退回下一个来源 (通常是 DMM); 没有 DMM 同种图 (或读不到它的尺寸) 时与标准比例比 (封面 `cover_check.JACKET_RATIO_MIN / MAX`, 海报 `poster_ratio` 加同一容差); 读不到候选尺寸不采用. DMM 排第一不判; 没有一张合格 (且无 DMM) 保持原顺序. 只在 `verify_cover` 生效的类型上跑. 尺寸先量资源库已有的本地文件, 没有再 `WebClient.peek_bytes` 只取文件头 (Range, 走现有限速 / 闸门 / 证书 / 出站检查), 这一步不进 `resource_fetches`. 留痕进该字段每一行的 `steps` (`AggregateResult.field_notes`): `ratio_gate:chosen:<站>:<依据>:<宽x高>` 与被换掉的 `ratio_gate:rejected:<站>:<原因>:<宽x高>:vs:<对照站>:<宽x高>`, 原因 `ratio_mismatch` / `size_unknown` / `no_dmm_compare_standard_fail` / `dmm_size_unknown_standard_fail`, 依据 `dmm_ratio_match` / `standard_match` / `is_dmm` / `all_rejected_kept_order`; 按 `steps LIKE 'ratio_gate:%'` 统计. 第一个来源就是 DMM 时不写.
+**图片来源取舍** (`media/cover_ratio.py`, 接线在 `media/pipeline.py::materialize_images(ratio_gate=…)`): 排在 DMM 前面的来源, 封面 (`thumb_urls`) 与来源海报 (`poster_urls`, 不裁切才用) 的宽高比要与 DMM 同种图一致才采用. 判定发生在下载候选的过程里 (候选本来就要下载, 下完量尺寸), 只在 `verify_cover` 生效、且该类图开着下载时跑; 海报只在确定不裁切之后判 (会裁切的不判、不读参照图).
+
+- DMM 的认法: 站键是 `dmm`, 或网址在 `dmm_cdn` 的图床上 (存档站与 r18.dev 给出的 DMM 图床地址同样算). 候选自己是 DMM 直接采用.
+- 参照图: 候选表里按序第一张读得出尺寸、高度不低于 `MIN_REFERENCE_HEIGHT` 的 DMM 图 (DMM 的 ps 小图是它自己的裁法, 不作参照); 先量资源库里已有的本地文件, 没有再 `WebClient.peek_bytes` 只读文件头 (Range 请求, 走现有限速 / 闸门 / 证书 / 出站检查, 网络问题重读一次, 终址是占位图当读不到). 候选与参照的相对差在 `cover_ratio_tolerance` (封面) / `poster_ratio_tolerance` (海报) 内才采用; 没有可用参照时封面与夹页标准范围比, 海报与 `poster_ratio` 加海报容差比. 候选自己读不出尺寸不采用; 参照碰上网络问题时无从判断, 候选照原顺序采用.
+- 被拒的候选排在后续回退之后; 合格候选都下不到才轮到被拒的.
+- 读文件头记进第一层: `resource_fetches` 一行 `method = PEEK`、`kind = size_probe` (宽高、状态码、终址在 `detail`), 逻辑键 `(url, method)` 里它自成一组, 不取代同网址的 GET / HEAD 行.
+- 留痕 (按最终用上的那张写, 走了裁切或别的来源就不写) 进该字段每一行的 `steps` (`AggregateResult.field_notes`; 字段被锁定时不并入): `ratio_gate:used:<站>:<依据>:<宽x高>:<网址短哈希>` 与被换掉的 `ratio_gate:rejected:<站>:<原因>:<宽x高>:vs:<对照站>:<宽x高>:<网址短哈希>`. 依据: `dmm_ratio_match` / `standard_match` / `is_dmm` / `size_unavailable` / `used_rejected_fallback`; 原因: `ratio_mismatch` / `size_unknown` / `no_dmm_compare_standard_fail` / `dmm_size_unknown_standard_fail` / `dmm_ref_too_small_standard_fail`. 按 `steps LIKE 'ratio_gate:%'` 统计; 没被拒且用的是 DMM 时不写.
 
 **点选不排整理**: 身份待审上的「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
 
