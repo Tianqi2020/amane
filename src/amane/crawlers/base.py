@@ -207,7 +207,8 @@ class Crawler(ABC):
             return None
         known = self._known_detail_url(known)
         try:
-            result = await self._scrape(known, options)
+            with capture_detail():  # 已知地址直接取详情页: 页面同样要截 (第一层快照的原文)
+                result = await self._scrape(known, options)
         except SourceError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 self.logger.info("known detail url gone, falling back to search", number=query.number, url=known)

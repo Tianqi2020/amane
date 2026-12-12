@@ -221,3 +221,43 @@ async def test_on_demand_site_not_triggered_writes_no_attempt_or_observation() -
     assert result.skip_reasons.get(ODB) == ON_DEMAND_NOT_TRIGGERED
     assert not [a for a in result.attempts if a.key == ODB]
     assert not [o for o in result.observations if o.key == ODB]
+
+
+@pytest.mark.asyncio
+async def test_known_url_detail_page_is_captured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """已知详情地址 (``_fetch_known``) 直接取详情页时, 页面同样被第一层截到."""
+    from amane.crawlers.base import Crawler
+    from amane.crawlers.http import collect_details
+
+    async def scrape_with_page(self, url, options=None):
+        from amane.crawlers.http import _detail_sink
+
+        sink = _detail_sink()
+        assert sink is not None  # 在 capture_detail() 里
+        sink(method="GET", url=url, final_url=url, http_status=200, content_type="text/html", body=b"x", rendered=False)
+        return _full_metadata(number="X")
+
+    class _Probe(Crawler):
+        base_url = "https://x.test"
+        _scrape = scrape_with_page
+
+        def __init__(self) -> None:
+            self._profile = type("P", (), {"reuse_known_url": True})()
+
+        @property
+        def logger(self):  # type: ignore[override]
+            return type("L", (), {"info": lambda *a, **k: None})()
+
+        async def _search(self, query, options=None):
+            return None
+
+        @property
+        def profile(self):  # type: ignore[override]
+            return self._profile
+
+    crawler = _Probe()
+    from amane.crawlers.models import FetchOptions
+
+    with collect_details() as collector:
+        found = await crawler._fetch_known(SearchQuery("X"), FetchOptions(known_url="https://x.test/v/1"))
+    assert found is not None and len(collector.pages) == 1
