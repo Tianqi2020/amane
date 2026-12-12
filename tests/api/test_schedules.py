@@ -161,6 +161,12 @@ class TestSchedules:
         assert deleted.status_code == 204
         assert (await client.delete("schedules/9999")).status_code == 404
 
+    def test_field_table_covers_every_routine_type(self):
+        from amane.api.models.schedules import ROUTINE_SUBMISSION_FIELDS
+
+        assert set(ROUTINE_SUBMISSION_FIELDS) == set(RoutineType)
+        assert "remove_missing_files" in ROUTINE_SUBMISSION_FIELDS[RoutineType.CLEANUP]
+
     @pytest.mark.asyncio(loop_scope="function")
     async def test_stored_payload_with_retired_key_is_still_readable(self, client: AsyncClient, repo: Repository):
         """提交入口拒绝未知字段, 但库里存的旧计划载荷带已废弃的键时, 读出来不能失败."""
