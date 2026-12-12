@@ -896,7 +896,7 @@ async def test_failed_field_review_is_unadjudicated_and_retry_redecides(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
     """请求失败写下的字段审核 (理由是失败类别): 仍算「没经过大模型」, 重试照常重新裁决; 也不当作模型答的「拿不准」沿用."""
-    metadata_id, ids = await seed_fields(repo, auto_organize=True)
+    metadata_id, _ids = await seed_fields(repo, auto_organize=True)
     await repo.replace_nfo_reviews(
         metadata_id,
         [review(F.TITLE, P, "中文标题", "日本語", reason="裁决请求失败：内容审核拦截", evidence={"dmm": "日本語"})],
