@@ -269,8 +269,8 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "network",
-            fields: ["proxy", "timeout", "max_retries", "tls_insecure_hosts", "browser"],
-            advanced: ["max_retries", "tls_insecure_hosts"],
+            fields: ["proxy", "timeout", "max_retries", "browser"],
+            advanced: ["max_retries"],
           },
         ],
       },
