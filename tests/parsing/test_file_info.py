@@ -593,6 +593,10 @@ EXTRACT_NUMBER_CASES: list[tuple[str, str | None]] = [
     ("ARA-423", "261ARA-423"),
     ("261ARA-423", "261ARA-423"),
     ("GARA-006", "GARA-006"),
+    # 素人形态在标准番号之后 (标题里的「20FUCK 20発」) 不抢番号; 在前或单独出现时照常识别
+    ("IPZZ-545 20FUCK 20発", "IPZZ-545"),
+    ("IPZZ-545-C-桃乃木かな大乱交 20FUCK 20発オーバー", "IPZZ-545"),
+    ("200GANA-1234 SSIS-001", "200GANA-1234"),
     ("今週の新作をお届けします", None),
     ("Weekly Update", None),
     ("", None),
@@ -621,6 +625,19 @@ DETECT_CD_CASES: list[tuple[str, int | None]] = [
     ("MIDV-123-CD2.srt", 2),
     ("MIDV-123-PART2.ass", 2),
     ("MIDV-123-1.srt", 1),
+    # 分集号后跟中字 / 破解 / 分辨率标记仍是分集
+    ("SIVR-514-1-U.mp4", 1),
+    ("SIVR-514-2-UC.mp4", 2),
+    ("FC2PPV-2903593-5-C.mp4", 5),
+    ("MIDV-123-2_LTX.mp4", 2),
+    ("MIDV-123-3-1080P.mp4", 3),
+    ("MIDV-123-2-4K.mp4", 2),
+    # 单独的标记不是分集; 分集号必须是单个数字段
+    ("MIDV-123-C.mp4", None),
+    ("MIDV-123-4K.mp4", None),
+    ("MIDV-123-1080P.mp4", None),
+    ("MIDV-123-12-U.mp4", None),
+    ("MIDV-123-1-X.mp4", None),
     ("MIDV-123.srt", None),
     ("/media/CD2/MIDV-123.srt", None),
 ]
