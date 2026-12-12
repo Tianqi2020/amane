@@ -8,6 +8,7 @@
 """
 
 import re
+import unicodedata
 
 from ..enums import Language
 
@@ -28,6 +29,15 @@ def is_chinese_target(target: Language) -> bool:
 def has_kana(s: str) -> bool:
     """文本是否含假名 (平/片/半角片假名). 句子级文本中等价于"是日文"."""
     return bool(KANA.search(s))
+
+
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def is_romanized(s: str) -> bool:
+    """文本是罗马字写法: 含拉丁字母, 且没有假名与汉字."""
+    s = unicodedata.normalize("NFKC", s)  # 全角拉丁字母也算罗马字; 半角片假名归一后仍是假名
+    return bool(_LATIN.search(s)) and not has_kana(s) and not has_han(s)
 
 
 def has_han(s: str) -> bool:
