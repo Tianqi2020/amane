@@ -1854,9 +1854,9 @@ async def _fetch_one(
             return reused
         return node, None
     normalized = _normalize_source_text(fetched)
-    if normalized.source_url:
+    if normalized.source_url and site != SiteName.LOCAL_NFO:
         # 去掉搜索名次等跟踪参数 (dmm 的 ``i3_ord``): 同一部片内容不变时每次刮削的 payload 哈希才稳定. 这个规范值同时进 raw
-        # 与第一层快照, 两层算哈希用的是同一份, 口径不变.
+        # 与第一层快照, 两层算哈希用的是同一份, 口径不变. 旧 NFO (local_nfo) 没有页面, ``source_url`` 是它唯一留着的原网址: 不规范化.
         normalized.source_url = normalize_detail_url(normalized.source_url)
     if observations is not None:
         # 真请求拿到的快照 (与随后写进 raw 的同一份规范值, 标记另加); 旁路收集, 不影响取值.

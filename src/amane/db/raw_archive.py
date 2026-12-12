@@ -20,6 +20,8 @@ from typing import Any
 
 import structlog
 
+from ..net.urls import normalize_detail_url
+
 logger = structlog.get_logger()
 
 ARCHIVE_DIRNAME = "archive"
@@ -70,6 +72,22 @@ def strip_marks(value: object) -> object:
     if isinstance(value, Mapping):
         return {k: v for k, v in value.items() if not str(k).startswith("_")}
     return value
+
+
+def comparable_payload(value: object) -> object:
+    """**只用于比较** (不改正文、不改哈希): 去掉标记键, 并把 ``source_url`` 换成规范化后的网址 (去跟踪参数, 见 ``normalize_detail_url``).
+
+    规范化上线前写进库的快照, ``source_url`` 还带 ``i3_ord`` 之类的跟踪参数; 上线后第一次重刮, 新快照的网址已规范化, 内容其实没变,
+    不能因此判成 ``overwritten`` 再归档一遍, 回填去重也按这个口径比."""
+    stripped = strip_marks(value)
+    if isinstance(stripped, Mapping) and isinstance(stripped.get("source_url"), str):
+        return {**stripped, "source_url": normalize_detail_url(stripped["source_url"])}
+    return stripped
+
+
+def comparable_sha256(value: object) -> str:
+    """``comparable_payload`` 的内容哈希: 只给去重 / 比对用, 落库的 ``payload_sha256`` 仍是 ``payload_sha256`` (不改口径)."""
+    return hashlib.sha256(canonical_bytes(comparable_payload(value))).hexdigest()
 
 
 def payload_sha256(value: object) -> str:
@@ -186,10 +204,11 @@ _IDENTITY_MARK = "_identity"
 
 def _same_content(new: Any, old: Any) -> bool:
     """新旧快照内容相同: 只差顶层 ``_`` 开头的标记键 (``_stale``: 沿用旧快照、每次任务都刷新 ``at``; ``_identity``: 身份核对标记 ...)
-    不算改动, 旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍)."""
+    不算改动, 旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍). ``source_url`` 比较时用规范化后的值
+    (只差跟踪参数的不算改动, 见 ``comparable_payload``)."""
     if new == old:
         return True
-    return isinstance(new, Mapping) and isinstance(old, Mapping) and strip_marks(new) == strip_marks(old)
+    return isinstance(new, Mapping) and isinstance(old, Mapping) and comparable_payload(new) == comparable_payload(old)
 
 
 def archive_raw_changes(

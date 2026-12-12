@@ -6,8 +6,9 @@
 
 - ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
   同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
-  (去掉 ``i3_*`` / ``utm_*`` / ``dmmref`` 等跟踪参数与 ``#fragment``, 参数排序), 实时写入与回填共用; 原始网址仍在快照正文的
-  ``source_url`` 与 ``page_fetches.url`` 里. ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
+  (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
+  实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
+  它没有页面, ``source_url`` 是原网址, 不规范化). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
 - ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」.
 - ``page_fetches``: 详情阶段截到的每个页面应答 (网址、状态码、类型...); 原文按 ``page_sha256`` 放在 ``raw-pages.db``.
 - ``fetch_attempts``: 真请求没产出可用快照 (没找到 / 空结果 / 与线索对不上 / 出错): 只记尝试, **不顶替**已有快照.
@@ -306,7 +307,10 @@ class SourcesStore:
 
     @staticmethod
     async def _migrate_2_to_3(conn: aiosqlite.Connection) -> None:
-        """v2 -> v3: ``detail_url`` 按 ``normalize_detail_url`` 重算 (原始网址仍在快照正文的 ``source_url`` 里).
+        """v2 -> v3: ``detail_url`` 按 ``normalize_detail_url`` 重算 (原始网址在 ``page_fetches.url``).
+
+        注意: 规范化后来改成「只删跟踪参数、保留原顺序和原字节」(本期审核建议 2), 本迁移跑在新规则上; 已经在旧规则 (参数排序) 下
+        写进库的 ``detail_url`` 不再重算 (原串已不在键里), 只影响同一网址带 2 个以上顺序不同的非跟踪参数的少数行, 之后的新写入各自成链.
 
         规范化后同一个键下可能有多条当前行 (同一部片从搜索结果的不同位置进来): 抓取时间最晚的留作当前行, 其余依次被后一条取代,
         ``superseded_at`` 取两者抓取时间较晚者 (不早于自己的 ``fetched_at``). 已被取代的行只改网址, 取代关系不动.

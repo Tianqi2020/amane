@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.urls import normalize_detail_url
 from .store import (
@@ -62,6 +63,7 @@ from .store import (
     TIME_BASIS_ARCHIVE,
     TIME_BASIS_IMPORT_INFERRED,
     TIME_BASIS_TASK,
+    decode_payload,
     encode_payload,
     is_empty_snapshot,
 )
@@ -213,9 +215,17 @@ def _iso(moment: datetime) -> str:
     )
 
 
-def _encode_items(items: Sequence[BackfillItem]) -> list[tuple[str, bytes] | None]:
-    """每项的 ``(sha256, zstd 压缩的规范 JSON)``; 空快照为 ``None``. 同步 (压缩吃 CPU), 放进线程里调."""
-    return [None if is_empty_snapshot(item.payload) else encode_payload(item.payload) for item in items]
+def _encode_items(items: Sequence[BackfillItem]) -> list[tuple[str, bytes, str] | None]:
+    """每项的 ``(sha256, zstd 压缩的规范 JSON, 比较用哈希)``; 空快照为 ``None``. 同步 (压缩吃 CPU), 放进线程里调.
+
+    比较用哈希 (``raw_archive.comparable_sha256``) 只给去重用: ``source_url`` 先规范化, 规范化上线前写下的快照 (网址带跟踪参数) 与
+    之后同内容的快照判为同一份; 落库的 ``payload_sha256`` 不变."""
+    return [
+        None
+        if is_empty_snapshot(item.payload)
+        else (*encode_payload(item.payload), raw_archive.comparable_sha256(item.payload))
+        for item in items
+    ]
 
 
 async def check_superseded_after_fetched(conn: aiosqlite.Connection, ids: Sequence[int]) -> None:
@@ -240,14 +250,14 @@ async def write_snapshots(store: SourcesStore, items: Sequence[BackfillItem]) ->
     if not items:
         return counts
     encoded = await asyncio.to_thread(_encode_items, items)
-    groups: dict[tuple[str, str, str, str], list[tuple[BackfillItem, str, bytes]]] = {}
+    groups: dict[tuple[str, str, str, str], list[tuple[BackfillItem, str, bytes, str]]] = {}
     for item, packed in zip(items, encoded, strict=True):
         if packed is None:
             counts.empty += 1
             continue
-        sha, blob = packed
+        sha, blob, csha = packed
         key = (item.subject_kind, item.subject_key, item.site_key, normalize_detail_url(item.detail_url))
-        groups.setdefault(key, []).append((item, sha, blob))
+        groups.setdefault(key, []).append((item, sha, blob, csha))
     conn = await store.connection()
     async with store.write_lock:
         try:
@@ -255,20 +265,23 @@ async def write_snapshots(store: SourcesStore, items: Sequence[BackfillItem]) ->
             for (kind, subject, site, detail_url), members in groups.items():
                 where = {"subject_kind": kind, "subject_key": subject, "site_key": site, "detail_url": detail_url}
                 existing = await ao.history_rows(conn, SNAPSHOTS, where)
-                seen = {(r["payload_sha256"], r["time_basis"]) for r in existing}
-                known_shas = {r["payload_sha256"] for r in existing}
+                # 去重按「比较用哈希」: 已有行的正文解出来按同一口径算 (只差跟踪参数的 source_url 算同一份)
+                existing_c = {int(r["id"]): raw_archive.comparable_sha256(decode_payload(r["payload"])) for r in existing}
+                seen = {(existing_c[int(r["id"])], r["time_basis"]) for r in existing}
+                known_shas = set(existing_c.values())
                 current = next((r for r in existing if r["superseded_by"] is None), None)
+                current_c = existing_c[int(current["id"])] if current is not None else None
                 fresh: list[tuple[BackfillItem, str, bytes]] = []
-                for item, sha, blob in sorted(members, key=lambda m: (not m[0].archived, _utc(m[0].fetched_at))):
+                for item, sha, blob, csha in sorted(members, key=lambda m: (not m[0].archived, _utc(m[0].fetched_at))):
                     if (
-                        (sha, item.time_basis) in seen
-                        or (item.archived and sha in known_shas)
-                        or (not item.archived and current is not None and current["payload_sha256"] == sha)
+                        (csha, item.time_basis) in seen
+                        or (item.archived and csha in known_shas)
+                        or (not item.archived and current_c is not None and current_c == csha)
                     ):
                         counts.duplicates += 1
                         continue
-                    seen.add((sha, item.time_basis))
-                    known_shas.add(sha)
+                    seen.add((csha, item.time_basis))
+                    known_shas.add(csha)
                     fresh.append((item, sha, blob))
                 ids: list[int] = []
                 for item, sha, blob in fresh:

@@ -872,3 +872,32 @@ def test_url_subjects_collect_urls_from_snapshots_and_task_subjects_from_results
     assert backfill.window_subject("actor_scrape", {"actor_id": 4}) == ("actor", 4)
     assert backfill.window_subject("organize", {"metadata_id": 3}) is None
     assert backfill.window_subject("scrape", None) is None
+
+
+@pytest.mark.asyncio
+async def test_backfill_dedups_snapshots_that_differ_only_in_tracking_params(store: SourcesStore) -> None:
+    """清理建议 4: 回填去重按规范化后的 source_url 比较; 正文与落库的 payload_sha256 不变. 部署后同内容的快照 (网址不再带跟踪参数) 不重复记."""
+    live = {"number": "AAA-001", "title": "T", "source_url": "https://dmm.test/d/?id=abc"}
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key="AAA-001",
+        observations=[
+            SiteObservation(key="dmm", payload=live, detail_url=live["source_url"], fetched_at=_hours(5))
+        ],
+    )
+    old_payload = {**live, "source_url": "https://dmm.test/d/?id=abc&i3_ref=search&i3_ord=3"}
+    items = [
+        BackfillItem(
+            subject_kind="movie",
+            subject_key="AAA-001",
+            site_key="dmm",
+            payload=old_payload,
+            fetched_at=_hours(2),
+            time_basis=TIME_BASIS_IMPORT_INFERRED,
+            detail_url=old_payload["source_url"],
+        )
+    ]
+    result = await backfill.write_snapshots(store, items)
+    assert result.total_written == 0 and result.duplicates == 1
+    rows = await ao.history_rows(await store.connection(), "snapshots")
+    assert len(rows) == 1 and rows[0]["payload_sha256"] == raw_archive.payload_sha256(live)

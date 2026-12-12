@@ -148,3 +148,16 @@ async def test_source_url_without_tracking_params_is_left_alone() -> None:
     fp = compile_priority([DB], {}, {})
     result = await aggregate(SearchQuery("X"), {K1: PageCrawler(meta)}, field_priority=fp)
     assert result.observations[0].payload["source_url"] == "https://x.test/detail/9"
+
+
+@pytest.mark.asyncio
+async def test_local_nfo_source_url_is_not_normalized() -> None:
+    """建议 1(a): 旧 NFO (local_nfo) 没有页面, source_url 是它唯一留着的原网址, 不规范化 (其它站照常规范化)."""
+    from amane.enums import SiteName
+
+    url = "https://dmm.test/d/?id=abc&i3_ref=search&i3_ord=3"
+    meta = _full_metadata(number="X", source_url=url)
+    fp = compile_priority([SiteName.LOCAL_NFO], {}, {})
+    result = await aggregate(SearchQuery("X"), {SiteName.LOCAL_NFO: PageCrawler(meta)}, field_priority=fp)
+    (obs,) = result.observations
+    assert obs.payload["source_url"] == url and result.raw[SiteName.LOCAL_NFO]["source_url"] == url
