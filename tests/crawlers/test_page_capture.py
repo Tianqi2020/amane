@@ -12,7 +12,14 @@ import pytest
 
 from amane.crawlers import registry
 from amane.crawlers.base import Crawler
-from amane.crawlers.http import CAPTURE_MAX_BYTES, HttpClient, capture_detail, collect_details, current_capture
+from amane.crawlers.http import (
+    CAPTURE_MAX_BYTES,
+    MAX_SEARCH_PAGES,
+    HttpClient,
+    capture_detail,
+    collect_details,
+    current_capture,
+)
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.sougouwiki_film import SougouWikiFilmCrawler, clear_cache
 from amane.enums import BrowserBackendName, BrowserMode
@@ -190,6 +197,43 @@ async def test_crawler_fetch_captures_detail_stage_only() -> None:
         result = await _TwoStep(client).fetch(SearchQuery("X-1"))
     assert result is not None
     assert [p.url for p in capture.pages] == ["https://example.com/detail"]
+
+
+class _Misses(_TwoStep):
+    """搜索请求了两个网址、没有命中."""
+
+    async def _search(self, query: SearchQuery, options=None) -> str | None:
+        await self.client.get_html("https://example.com/search?q=a")
+        await self.client.get_html("https://example.com/search?q=b")
+        return None
+
+
+@pytest.mark.asyncio
+async def test_search_stage_pages_go_to_search_trace_not_detail_pages() -> None:
+    """搜索阶段的页面单独收在 ``search``, 不混进 ``pages`` (详情页); 命中时调用方不用它, 不额外存."""
+    client = HttpClient(web=_web(_Resp(b"<html>p</html>")), browser_mode=BrowserMode.OFF)
+    with collect_details() as hit:
+        await _TwoStep(client).fetch(SearchQuery("X-1"))
+    assert [p.url for p in hit.pages] == ["https://example.com/detail"]
+    assert [p.url for p in hit.search.pages] == ["https://example.com/search"]
+    with collect_details() as miss:
+        assert await _Misses(client).fetch(SearchQuery("X-1")) is None
+    assert miss.pages == []
+    assert [p.url for p in miss.search.pages] == ["https://example.com/search?q=a", "https://example.com/search?q=b"]
+
+
+@pytest.mark.asyncio
+async def test_search_trace_is_bounded_and_skips_non_text() -> None:
+    client = HttpClient(web=_web(_Resp(b"<html>p</html>")), browser_mode=BrowserMode.OFF)
+    with collect_details() as collector:
+        for i in range(MAX_SEARCH_PAGES + 3):
+            await client.get_html(f"https://example.com/s{i}")
+    assert len(collector.search.pages) == MAX_SEARCH_PAGES
+    assert collector.search.pages[0].url == "https://example.com/s0"
+    binary = HttpClient(web=_web(_Resp(b"PNG", content_type="image/png")), browser_mode=BrowserMode.OFF)
+    with collect_details() as collector:
+        await binary.get_text("https://example.com/x.png")
+    assert collector.search.pages == []
 
 
 def _calls_of(node: ast.AST) -> list[ast.Call]:

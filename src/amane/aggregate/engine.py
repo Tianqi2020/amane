@@ -1971,6 +1971,7 @@ async def _fetch_one(
     circuit_skipped: list[SourceKey] = []
 
     captured: list[CapturedPage] = []
+    searched: list[CapturedPage] = []
     started_at = time.monotonic()
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
@@ -1981,7 +1982,8 @@ async def _fetch_one(
                     outcome=outcome,
                     fetched_at=datetime.now(UTC),
                     reason=reason,
-                    pages=list(captured),
+                    # 没找到时连搜索阶段的请求 (网址、状态码、页面) 一并记, 事后能分清「下架」与「搜索串错了」; 命中时不存搜索页.
+                    pages=[*searched, *captured] if outcome == "miss" else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
                 )
@@ -1994,6 +1996,7 @@ async def _fetch_one(
                     found = await crawler.fetch(q, _with_known_url(options, crawler, known_url, stored))
                 finally:
                     captured.extend(collector.pages)
+                    searched.extend(collector.search.pages)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
