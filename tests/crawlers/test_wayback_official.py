@@ -184,3 +184,19 @@ class TestFetch:
         assert info.value.reason is FailureReason.NOT_FOUND
         assert web.get_json.await_count == 1
         web.get_bytes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_m3_archived_official_page_is_captured() -> None:
+    from amane.crawlers.http import collect_details
+
+    web = AsyncMock()
+    web.get_json.return_value = _snapshot()
+    web.get_bytes.return_value = _will_page().encode()
+    with collect_details() as capture:
+        meta = await _crawler(web).fetch(
+            SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
+        )
+    assert meta is not None
+    assert [p.url for p in capture.pages] == [f"https://web.archive.org/web/20230101000000id_/{WILL_URL}"]
+    assert capture.pages[0].body == _will_page().encode()

@@ -50,6 +50,7 @@ from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_st
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
+from ..observability.recorder import get_task_id
 from ..organize import (
     EXTRAFANART_NAME_TEMPLATE_DEFAULT,
     MoveMode,
@@ -74,6 +75,7 @@ from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import single_library_series_template_error
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
+from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
@@ -716,23 +718,31 @@ async def execute_file_operations(
     if download_images:
         logger.debug("downloading images via store", number=metadata.number)
         kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
-        legacy_used = await _download_images_via_store(
-            metadata,
-            resource_store,
-            web_client,
-            paths,
-            config,
-            kinds,
-            file_info=file_info,
-            content_type=metadata.content_type,
-            watermark_dir=watermark_dir,
-            library=library,
-            trash_batch=trash_batch,
-            source_video=source_path,
-            source_library=source_library,
-            legacy_context=legacy_context,
-            actor_genders=actor_genders,
-        )
+        # 第一层: 整理时补下载的图包同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
+        with resource_context(
+            subject_kind="movie",
+            subject_key=metadata.number,
+            metadata_id=metadata.id,
+            task_id=get_task_id(),
+            sites=sites_from_raw(metadata.raw),
+        ):
+            legacy_used = await _download_images_via_store(
+                metadata,
+                resource_store,
+                web_client,
+                paths,
+                config,
+                kinds,
+                file_info=file_info,
+                content_type=metadata.content_type,
+                watermark_dir=watermark_dir,
+                library=library,
+                trash_batch=trash_batch,
+                source_video=source_path,
+                source_library=source_library,
+                legacy_context=legacy_context,
+                actor_genders=actor_genders,
+            )
 
     # 发现字幕: 必须在视频移动前检查同目录.
     subtitles: list[Path] = []

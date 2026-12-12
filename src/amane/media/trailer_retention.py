@@ -172,11 +172,8 @@ async def sweep_placed_trailers(
 _VIDEO_PAGE = 500
 
 
-async def count_existing_films(repo: Repository, *, stop_after: int | None = None) -> int:
-    """库里「有存在的媒体文件」的不同影片 / 条目数: 不含用户标为跳过 (``SKIP``) 的、盘上已不存在的 (缺失文件由
-    CLEANUP 任务删行, 在那之前行还在) ; 分段文件 (同一影片的 CD1 / CD2) 按影片只算一次 (``metadata_id``,
-    没有就按番号, 再没有就按路径). 口径宁小勿大, 门槛判定更保守 (少删). ``stop_after`` 给出时数超过它就提前返回.
-    """
+async def _count_films(repo: Repository, *, on_disk: bool, stop_after: int | None) -> int:
+    """分页读媒体文件行, 按影片去重计数; ``on_disk`` 时逐个核对盘上存在 (媒体库在 SMB 上时每个文件一次 stat)."""
     seen: set[tuple[str, int | str]] = set()
     offset = 0
     while True:
@@ -189,7 +186,10 @@ async def count_existing_films(repo: Repository, *, stop_after: int | None = Non
         )
         if not batch:
             break
-        present = await asyncio.to_thread(lambda b=batch: [existing_disk_path(row.path) is not None for row in b])
+        if on_disk:
+            present = await asyncio.to_thread(lambda b=batch: [existing_disk_path(row.path) is not None for row in b])
+        else:
+            present = [True] * len(batch)
         for row, exists in zip(batch, present, strict=True):
             if not exists:
                 continue
@@ -205,6 +205,22 @@ async def count_existing_films(repo: Repository, *, stop_after: int | None = Non
         if len(batch) < _VIDEO_PAGE:
             break
     return len(seen)
+
+
+async def count_existing_films(repo: Repository, *, stop_after: int | None = None) -> int:
+    """库里「有存在的媒体文件」的不同影片 / 条目数: 不含用户标为跳过 (``SKIP``) 的、盘上已不存在的 (缺失文件由
+    CLEANUP 任务删行, 在那之前行还在) ; 分段文件 (同一影片的 CD1 / CD2) 按影片只算一次 (``metadata_id``,
+    没有就按番号, 再没有就按路径). 口径宁小勿大, 门槛判定更保守 (少删).
+
+    给出 ``stop_after`` 时返回值只保证与它的大小关系正确 (超过它即可提前返回). 此时先按库里的行状态数一遍
+    (不碰文件系统, 是盘上存在数的上界): 上界不超过 ``stop_after`` 就直接返回, 媒体库在 SMB 上也不必逐个 stat;
+    只有上界已超过门槛时才逐个核对盘上存在. 不给 ``stop_after`` 时总是逐个核对, 返回精确值.
+    """
+    if stop_after is not None:
+        upper = await _count_films(repo, on_disk=False, stop_after=stop_after)
+        if upper <= stop_after:
+            return upper
+    return await _count_films(repo, on_disk=True, stop_after=stop_after)
 
 
 async def sweep_test_mode_state(hot: HotSettings | None) -> tuple[bool, bool]:
