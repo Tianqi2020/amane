@@ -228,14 +228,23 @@ function RevertTab() {
     const parts = [preview.studio, preview.publisher].flatMap((part) => (part ? [part] : []));
     const ok = await confirm({
       title: t("facetNames.revert.runTitle"),
-      message: t("facetNames.revert.runBody", {
-        id: preview.task_id,
-        films: parts.reduce((total, part) => total + (part.films_restored ?? 0), 0),
-        deleted: parts.reduce((total, part) => total + (part.rules_deleted ?? []).length, 0),
-        restored: parts.reduce((total, part) => total + (part.rules_restored ?? []).length, 0),
-        recreated: parts.reduce((total, part) => total + (part.rules_recreated ?? []).length, 0),
-        marked: parts.reduce((total, part) => total + (part.marked_names ?? 0), 0),
-      }),
+      message:
+        t("facetNames.revert.runBody", {
+          id: preview.task_id,
+          films: parts.reduce((total, part) => total + (part.films_restored ?? 0), 0),
+          deleted: parts.reduce((total, part) => total + (part.rules_deleted ?? []).length, 0),
+          restored: parts.reduce((total, part) => total + (part.rules_restored ?? []).length, 0),
+          recreated: parts.reduce((total, part) => total + (part.rules_recreated ?? []).length, 0),
+          marked: parts.reduce((total, part) => total + (part.marked_names ?? 0), 0),
+          filmRules: parts.reduce(
+            (total, part) =>
+              total + (part.film_rules_removed ?? 0) + (part.film_rules_restored ?? 0),
+            0,
+          ),
+        }) +
+        (parts.some((part) => part.rules_recorded === false)
+          ? ` ${t("facetNames.revert.runBodyNoRules")}`
+          : ""),
       confirmLabel: t("facetNames.revert.run"),
     });
     if (ok) submit.mutate({ body: revertBody(false) });

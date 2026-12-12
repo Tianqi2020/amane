@@ -34,6 +34,7 @@ from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
 from ..models import (
     Comment,
+    FacetFilmRule,
     FacetKind,
     MediaFile,
     Metadata,
@@ -880,8 +881,33 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if align_keys is None:
             align_keys = mode is WriteMode.AUTO
         await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
+        if mode is WriteMode.MANUAL and metadata.id is not None:
+            # 手动写入片商 / 厂牌: 用户的决定取代系统按片的结论 (删掉这部片这个字段的逐片结论); 手动写入也不套逐片结论.
+            manual_kinds = [kind for kind in (FacetKind.STUDIO, FacetKind.PUBLISHER) if str(kind) in updates]
+            if manual_kinds:
+                gone = (
+                    await session.exec(
+                        select(FacetFilmRule).where(
+                            col(FacetFilmRule.metadata_id) == metadata.id, col(FacetFilmRule.kind).in_(manual_kinds)
+                        )
+                    )
+                ).all()
+                for row in gone:
+                    logger.info(
+                        "facet film rule removed by a manual write",
+                        number=metadata.number,
+                        kind=str(row.kind),
+                        source=row.source_name,
+                        target=row.target_name,
+                    )
+                    await session.delete(row)
         await apply_facet_rules_to_metadata(
-            session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
+            session,
+            metadata,
+            rules_by_kind,
+            align_keys=align_keys,
+            tag_glyph_target=tag_glyph_target,
+            film_rules=mode is not WriteMode.MANUAL,
         )
         await sync_metadata_facets(session, metadata)
         return before

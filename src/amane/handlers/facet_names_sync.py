@@ -49,9 +49,11 @@ from ..db.facet_names import (
     DisplayFallback,
     DmmSpelling,
     FilmChange,
+    FilmRef,
     Ids,
     NamePlan,
     NameSource,
+    PlannedRule,
     R18Row,
     RawEvidence,
     RawFilm,
@@ -370,6 +372,8 @@ class KindAnalysis:
     """分析时实体表里的名字 → (实体 id, 影片数)."""
     guarded: list[RawGuarded] = field(default_factory=list)
     """名字比对写出的名字级规则被原始快照否掉的 (规则没写, 改成逐片处理)."""
+    retained: dict[str, PlannedRule] = field(default_factory=dict)
+    """被守卫挡下 (名字下有别家的片) 但规则仍然保留的名字级规则; 不参与实体的整体改名 / 并入."""
     side: list[SideEvidenceItem] = field(default_factory=list)
     """旁证不一致: 不是取值站的快照把来源名写成了别的牌子 (不挡规则, 只列出来)."""
 
@@ -450,7 +454,10 @@ async def analyze_kind(
     # 证据只看这部片这个字段实际取值的那个站 (``field_sources``) 的快照: 母公司、发行方、没被采用的旧 NFO 不算 (只列旁证); 取值站是 dmm / r18dev 的冲突交人看.
     guard_names = [n for n in plan.rules if match_key(n) not in excluded]
     guard_raw = await raw_evidence_of(guard_names, {n: r.target for n, r in plan.rules.items()})
+    planned_rules = dict(plan.rules)
     guarded = guard_rules_by_raw(plan, guard_raw.evidence)
+    # 规则本身保留 (刮削核对牌子已把别家的片挡在规则外): 守卫只让这个名字下的片逐片处理, 不整体改名 / 并入实体.
+    retained = {g.name: planned_rules[g.name] for g in guarded}
     for item in guarded:
         if item.name in in_use and item.name not in manual:
             reasons[item.name] = UnmappedReason.MULTIPLE  # 名字对应多个牌子: 交给按片反查逐片认
@@ -488,10 +495,23 @@ async def analyze_kind(
         raw_films=raw_films,
         guarded={g.name: g.owner for g in guarded},
     )
+    # 已有的逐片结论每次同步都重新核对: r18dev 更正了这部片的牌子之后, 结论跟着改 (片改成新牌子的显示名), 不一直锁住旧判断.
+    changed = {c.metadata_id for c in by_film.film_changes}
+    reverted = {index for index, _brand in plan.reverted_brands}
+    for metadata_id, number, year, current, target in await repo.film_rule_states(kind):
+        if metadata_id in changed or current != target:
+            continue  # 已有改动 / 值已被别处改过 (用户或别的规则): 不碰
+        found = await lookup.brand_id(kind, FilmRef(metadata_id, number, year))
+        index = plan.brand_index(found.brand_id) if found.in_r18 and found.brand_id is not None else None
+        display = plan.display_of(index) if index is not None and index not in reverted else None
+        if index is not None and display is not None and display != target:
+            by_film.film_changes.append(FilmChange(metadata_id, number, target, display, plan.brand_of(index).ids))
     # 最终要写 (或保留) 的名字级规则: 取值站是 dmm / r18dev 的快照和 r18dev 对不上的片交人看 (不挡规则、不改片); 别的站的不一致只是旁证, 单独列.
     final_rules: dict[str, tuple[str, Sequence[int]]] = {
         **{n: (r.target, r.ids) for n, r in plan.rules.items()},
         **{n: (r.target, r.ids) for n, r in by_film.all_rules().items()},
+        **{n: (r.target, r.ids) for n, r in retained.items()},
+        **{n: (r.target, r.ids) for n, r in by_film.retained_rules.items()},
     }
     side_sources = {n: [*raw.side.get(n, []), *guard_raw.side.get(n, [])] for n in final_rules}
     conflict_sources = {n: [*raw.conflict.get(n, []), *guard_raw.conflict.get(n, [])] for n in final_rules}
@@ -506,6 +526,7 @@ async def analyze_kind(
         existing=auto,
         entities=entities,
         guarded=guarded,
+        retained=retained,
         side=side_disagreements(plan, final_rules, side_sources),
     )
 
@@ -623,7 +644,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             existing = analysis.existing
             wanted = _desired(analysis.plan, stamp=stamp, stamp_basis=stamp_basis, version=version)
             # 按片写的名字级规则: 依据多一项 by_film.
-            for name, by_film_rule in analysis.by_film.all_rules().items():
+            for name, by_film_rule in {**analysis.by_film.all_rules(), **analysis.by_film.retained_rules}.items():
                 evidence = _evidence(
                     kind,
                     by_film_rule.ids,
@@ -641,7 +662,29 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                     evidence["contested_with"] = list(by_film_rule.contested_with)
                 wanted[name] = (by_film_rule.target, evidence)
             # 显示名来自手动规则却属于别的牌子的牌子, 以及已有按片规则遇到指向别的牌子的片: 不新写规则, 已有的自动规则行原样保留.
-            keep = [*analysis.plan.preserve, *(c.name for c in analysis.by_film.conflicts if c.keep_rule)]
+            for name, planned in analysis.retained.items():
+                wanted.setdefault(
+                    name,
+                    (
+                        planned.target,
+                        _evidence(
+                            kind,
+                            planned.ids,
+                            stamp=stamp,
+                            stamp_basis=stamp_basis,
+                            version=version,
+                            twin=planned.twin,
+                            fallback=planned.fallback,
+                            basis=planned.basis,
+                            votes=planned.votes,
+                        ),
+                    ),
+                )
+            keep = [
+                *analysis.plan.preserve,
+                *(c.name for c in analysis.by_film.conflicts if c.keep_rule),
+                *analysis.by_film.raw_kept,
+            ]
             # 撤回过的牌子: 依据里的 r18dev id 落在这些牌子上的已有规则一律原样保留 (不动规则).
             reverted_ids = {i for _index, brand in analysis.plan.reverted_brands for i in brand.ids}
             keep.extend(name for name, (_target, ev) in existing.items() if reverted_ids & set(_rule_ids(ev)))
