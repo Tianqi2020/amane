@@ -389,8 +389,16 @@ def item_from_archive_row(row: Mapping[str, Any]) -> BackfillItem | None:
         time_basis=TIME_BASIS_ARCHIVE,
         metadata_id=subject_id if kind == "movie" else None,
         actor_id=subject_id if kind == "actor" else None,
-        task_id=row["task_id"] if isinstance(row.get("task_id"), int) else None,
-        note=f"第 0 期归档: {reason}" if reason else "第 0 期归档",
+        # 归档行里的任务号只是当时记下的值, 不一定对得上现在的任务表: 不填 task_id, 原值写进 note
+        task_id=None,
+        note="; ".join(
+            part
+            for part in (
+                f"第 0 期归档: {reason}" if reason else "第 0 期归档",
+                f"归档行任务号 {row['task_id']}" if isinstance(row.get("task_id"), int) else None,
+            )
+            if part
+        ),
         detail_url=detail_url_of(payload),
     )
 
@@ -407,6 +415,7 @@ DOWNLOAD_TASK_TYPES = ("scrape", "rescrape", "actor_scrape", "organize", "poster
 OVERLAP_NOTE = "多个任务时间重叠, 无法确定是哪个"
 NARROWED_NOTE = "多个任务时间重叠, 按引用该网址的对象收窄到一个"
 SR_UNKNOWN_NOTE = "已被就地超分覆盖, 原图哈希未知"
+NO_DOWNLOAD_TIME_NOTE = "历史条目没记下载时间, 时刻是推断的"
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,20 +491,43 @@ def snapshot_resource_urls(snapshot: Mapping[str, Any]) -> Iterator[str]:
                 yield from (u for u in group if isinstance(u, str) and u)
 
 
+@dataclass(frozen=True, slots=True)
+class UrlSubject:
+    """引用某网址的一个对象: 对象类型、库内 id、对象键 (影片是番号、演员是 actor_id 字符串)."""
+
+    kind: str
+    id: int
+    key: str
+
+
 class UrlSubjects:
-    """网址 -> 引用它的对象 (影片 / 演员), 回填时按快照逐个登记, 给 Resource 下载时刻收窄任务用."""
+    """网址 -> 引用它的对象 (影片 / 演员) 与站点, 回填时按快照逐个登记, 给 Resource 下载时刻收窄任务、补对象与站点用.
 
-    def __init__(self) -> None:
-        self._by_url: dict[str, set[tuple[str, int]]] = {}
+    ``wanted`` 给出时 (``resources`` 表里的全部网址) 只登记交集: 快照里引用、却从没下载过的网址不占内存.
+    """
 
-    def add_snapshots(self, kind: str, subject_id: int, snapshots: Mapping[str, Any]) -> None:
-        for snapshot in snapshots.values():
+    def __init__(self, wanted: Collection[str] | None = None) -> None:
+        self._wanted = wanted
+        self._by_url: dict[str, dict[UrlSubject, set[str]]] = {}
+
+    def add_snapshots(self, kind: str, subject_id: int, snapshots: Mapping[str, Any], key: str | None = None) -> None:
+        who = UrlSubject(kind, subject_id, key if key is not None else str(subject_id))
+        for site_key, snapshot in snapshots.items():
             if isinstance(snapshot, Mapping):
                 for url in snapshot_resource_urls(snapshot):
-                    self._by_url.setdefault(url, set()).add((kind, subject_id))
+                    if self._wanted is None or url in self._wanted:
+                        self._by_url.setdefault(url, {}).setdefault(who, set()).add(str(site_key))
 
     def of(self, url: str) -> frozenset[tuple[str, int]]:
-        return frozenset(self._by_url.get(url, ()))
+        return frozenset((who.kind, who.id) for who in self._by_url.get(url, ()))
+
+    def unique(self, url: str) -> tuple[UrlSubject, str | None] | None:
+        """只有一个对象引用这个网址时返回 ``(对象, 站点)``; 站点只在该对象下仅一个站引用它时给, 否则 ``None``. 多个对象时返回 ``None``."""
+        found = self._by_url.get(url, {})
+        if len(found) != 1:
+            return None
+        ((who, sites),) = found.items()
+        return who, (next(iter(sites)) if len(sites) == 1 else None)
 
     def __len__(self) -> int:
         return len(self._by_url)
@@ -515,6 +547,11 @@ class ResourceBackfillItem:
     prior_sha256: str | None = None
     note: str | None = None
     detail: dict[str, Any] | None = None
+    site_key: str | None = None
+    subject_kind: str | None = None
+    subject_key: str | None = None
+    metadata_id: int | None = None
+    actor_id: int | None = None
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -554,6 +591,7 @@ def resource_items(
     downloaded_at: datetime,
     windows: TaskWindowIndex,
     subjects: Collection[tuple[str, int]] = (),
+    owner: tuple[UrlSubject, str | None] | None = None,
 ) -> list[ResourceBackfillItem]:
     """一行 ``resources`` 补出的下载记录 (按时间从旧到新).
 
@@ -565,7 +603,9 @@ def resource_items(
     - ``meta.sr_legacy`` (取回原图前另存的旧超分结果) 一行 ``restored``: 时间 = ``archived_at``, ``sha256`` = 当前 ``content_hash``
       (取回的原图), ``prior_sha256`` = 旧超分结果的哈希.
 
-    ``time_basis`` / 任务号按 ``TaskWindowIndex`` 判定 (见模块说明). 本机文件的增删不是外部观测, 不补.
+    ``time_basis`` / 任务号按 ``TaskWindowIndex`` 判定 (见模块说明); 历史条目缺 ``downloaded_at`` 时时刻是推断的, 记 ``import_inferred`` 并在
+    ``note`` 写明, 不当成任务内的下载. ``owner`` (``UrlSubjects.unique`` 的结果) 给出时填对象与站点 (引用该网址的只有这一个对象).
+    本机文件的增删不是外部观测, 不补.
     """
     meta = meta or {}
     kind = "video" if (mime_type or "").startswith("video/") else None
@@ -590,8 +630,17 @@ def resource_items(
         prior: str | None,
         note: str | None = None,
         detail: dict[str, Any] | None = None,
+        inferred: bool = False,
     ) -> None:
-        basis, task_id, why = _basis_for(windows, moment, note, subjects)
+        if inferred:
+            basis, task_id, why = (
+                TIME_BASIS_IMPORT_INFERRED,
+                None,
+                "; ".join(p for p in (note, NO_DOWNLOAD_TIME_NOTE) if p),
+            )
+        else:
+            basis, task_id, why = _basis_for(windows, moment, note, subjects)
+        who, owner_site = owner if owner is not None else (None, None)
         out.append(
             ResourceBackfillItem(
                 url=url,
@@ -606,13 +655,22 @@ def resource_items(
                 prior_sha256=prior,
                 note=why,
                 detail=detail,
+                site_key=owner_site,
+                subject_kind=who.kind if who else None,
+                subject_key=who.key if who else None,
+                metadata_id=who.id if who and who.kind == "movie" else None,
+                actor_id=who.id if who and who.kind == "actor" else None,
             )
         )
 
     versions: list[tuple[datetime, str | None, int | None]] = []
+    guessed: set[int] = set()  # 历史条目里自己没记下载时间的 (时刻是从上一条或当前行推出来的)
     previous_end: datetime | None = None
     for entry in history:
-        moment = _parse_time(entry.get("downloaded_at")) or previous_end or _utc(downloaded_at)
+        stated = _parse_time(entry.get("downloaded_at"))
+        if stated is None:
+            guessed.add(len(versions))
+        moment = stated or previous_end or _utc(downloaded_at)
         versions.append((moment, entry.get("content_hash"), entry.get("size")))
         previous_end = _parse_time(entry.get("replaced_at")) or previous_end
     versions.append((_utc(downloaded_at), current_sha, size))
@@ -633,6 +691,7 @@ def resource_items(
             prior=prior,
             note=current_note if is_current else None,
             detail={**(detail or {}), "backfill": "current" if is_current else "history"},
+            inferred=index in guessed,
         )
     legacy = meta.get("sr_legacy")
     if isinstance(legacy, Mapping):
@@ -694,13 +753,13 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                         RESOURCE_FETCHES,
                         {
                             "url": url,
-                            "site_key": None,
+                            "site_key": item.site_key,
                             "kind": item.kind,
                             "method": "GET",
-                            "subject_kind": None,
-                            "subject_key": None,
-                            "metadata_id": None,
-                            "actor_id": None,
+                            "subject_kind": item.subject_kind,
+                            "subject_key": item.subject_key,
+                            "metadata_id": item.metadata_id,
+                            "actor_id": item.actor_id,
                             "fetched_at": _iso(item.fetched_at),
                             "time_basis": item.time_basis,
                             "task_id": item.task_id,
