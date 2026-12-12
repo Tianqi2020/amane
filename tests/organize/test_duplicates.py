@@ -370,6 +370,8 @@ def test_different_version_but_different_content_is_duplicate(tmp_path: Path) ->
         # 特典版里的流出 / 破解版本照旧区分
         ("<tag>特典版</tag><tag>流出</tag>", "<tag>特典版</tag>", 164, 164, False),
         ("<tag>特典版</tag><tag>流出</tag>", "<tag>特典版</tag><tag>流出</tag>", 164, 164, True),
+        # 带标签的那份反而更短: 不是「多出特典影像」, 判断不了, 照原规则
+        ("<tag>特典版</tag>", "<tag>x</tag>", 149, 164, True),
         # 标签不是整项等于「特典版」(只是含有这几个字) 不算
         ("<tag>特典版风格</tag>", "<tag>x</tag>", 164, 149, True),
     ],
@@ -402,3 +404,24 @@ def test_special_edition_does_not_change_version_or_priority(tmp_path: Path) -> 
     found = file_version(media, ContentType.CENSORED)
     assert (found.version, found.source, found.special_edition) == (DuplicateVersion.LEAKED, VersionSource.NFO, True)
     assert nfo_version(video) is DuplicateVersion.LEAKED
+
+
+@pytest.mark.parametrize(
+    ("left_name", "right_name", "expected"),
+    [
+        ("ABC-123.mp4", "ABC-123-CD1.mp4", True),  # 整片对 CD1: 时长差来自分段, 照原规则算重复
+        ("ABC-123-CD1.mp4", "ABC-123.mp4", True),
+        ("ABC-123-CD1.mp4", "ABC-123-CD1 b.mp4", False),  # 分段号相同: 照常比时长
+        ("ABC-123.mp4", "ABC-123 b.mp4", False),  # 都不分段: 照常比时长
+    ],
+)
+def test_special_edition_duration_gap_ignores_split_parts(
+    tmp_path: Path, left_name: str, right_name: str, expected: bool
+) -> None:
+    left, right = _video(tmp_path, left_name), _video(tmp_path, right_name)
+    _write_nfo(left.with_suffix(".nfo"), "<tag>特典版</tag>")
+    _write_nfo(right.with_suffix(".nfo"), "<tag>x</tag>")
+    a = MediaFile(id=1, path=str(left), library_id=1, metadata_id=1, duration=164 * 60)
+    b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1, duration=60 * 60)
+    assert are_duplicates(a, b, ContentType.CENSORED) is expected
+    assert are_duplicates(b, a, ContentType.CENSORED) is expected

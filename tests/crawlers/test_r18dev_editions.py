@@ -329,6 +329,22 @@ class TestGetDetailByDuration:
         assert detail.video.content_id == "1sdde00733v" and detail.edition is not None
         assert detail.edition.product_id == "1sdde00733v"
 
+    async def test_main_row_inside_the_tolerance_is_not_swapped_between_standards(self) -> None:
+        """文件 143 分: 配信 149 在用户容差内, 实体 145 贴合. 只为特典版 / 分割版换主行, 普通版之间不来回换: 仍是配信行, 带实体伙伴, 没有版次记录."""
+        session = _session()
+        detail = await _Detail(session, [_DIGITAL, _MONO]).get_detail("SDDE-733", None, _file(143))
+        assert detail is not None
+        assert detail.video.content_id == "1sdde00733"
+        assert detail.mono_video is not None and detail.mono_video.content_id == "1sdde733"
+        assert detail.edition is None
+
+    async def test_main_row_outside_the_tolerance_may_still_switch_to_a_standard(self) -> None:
+        """用户容差外的主行照旧可以换到吻合的普通版 (配信 149 对文件 120 分之类): 现状不变."""
+        other = _row("1sdde00733", "digital", 90, date(2024, 8, 6))
+        session = _FakeSession(by_dvd=[_MONO], by_key=[other, _MONO])
+        detail = await _Detail(session, [other]).get_detail("SDDE-733", None, _file(145))
+        assert detail is not None and detail.video.content_id == "1sdde733"
+
     async def test_tight_main_row_is_not_reselected_and_costs_no_extra_query(self) -> None:
         session = _session()
         detail = await _Detail(session, [_DIGITAL]).get_detail("SDDE-733", None, _file(150))
