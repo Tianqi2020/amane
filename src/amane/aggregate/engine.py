@@ -1608,6 +1608,12 @@ def _assemble_url_fields(
                 if item not in sources:
                     urls.append(item)
                     sources[item] = key
+        if dst == "poster_urls":
+            # 海报留给封面裁切时, 降级站的海报记成物化的最后候选 (裁切没成功或关了裁切才用, 用上了才记入 item_sources).
+            result.poster_fallback = {}
+            if not urls and covered:
+                for item, key in late:
+                    result.poster_fallback.setdefault(item, key)
         setattr(result, dst, urls)
         result.item_sources[dst] = sources
 
@@ -1812,6 +1818,8 @@ class RescueCandidate:
     data: MediaMetadata
     wanted: frozenset[MetadataField]
     """这个站允许补且请求前仍为空的字段."""
+    allowed: frozenset[MetadataField] = frozenset()
+    """这个站允许补的字段 (已减去字段黑名单与锁定字段), 不论请求前空不空."""
 
     @property
     def key(self) -> SourceKey:
@@ -1946,6 +1954,7 @@ async def _collect_rescue(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "number_routing"
             )
     wanted_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
+    allowed_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     asked: list[FetchNode] = []
     for node in kept:
         if only_costar and node.site in ARCHIVE_RESCUE_SITES:
@@ -1965,6 +1974,7 @@ async def _collect_rescue(
             current().debug("rescue source skipped: nothing to fill", site=node.site, number=query.number)
             continue
         wanted_by_key[node.cache_key] = frozenset(wanted)
+        allowed_by_key[node.cache_key] = allowed[node.site]
         asked.append(node)
     # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
     failures: dict[SourceKey, FailureReason] = {}
@@ -2087,7 +2097,7 @@ async def _collect_rescue(
             )
             continue
         state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
-        state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key]))
+        state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
         current().info(
             "rescue result passed identity check",
             site=node.site,
@@ -2330,6 +2340,7 @@ async def _adopt_rescue(
             elif choice.status is ScalarStatus.DISAGREED:
                 state.rescue_notes.append(rescue_note(RescueNoteKind.FIELD_DISAGREEMENT, str(name), choice.values, key))
             break
+    _append_rescue_stills(state.result, cands)
     if not has_non_male_actor(state.result):
         consensus = consensus_actors([(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted])
         listed = {
@@ -2363,6 +2374,23 @@ async def _adopt_rescue(
         fields={name: list(keys) for name, keys in contributors.items()},
         notes=[(n["kind"], n["field"]) for n in state.rescue_notes],
     )
+
+
+def _append_rescue_stills(result: AggregatedMetadata, cands: Sequence[RescueCandidate]) -> None:
+    """剧照已有时, 把兜底站 (允许补剧照的) 的剧照排在最后, 只作下载兜底 (Q46).
+
+    前面各站的图都下不到 (下架换成占位图、地址失效) 时 ``acquire_extrafanart`` 按站点顺序轮到它们; 前面能下到就用不上.
+    不算「补上」的字段: ``field_sources`` / ``rescue_field_sources`` 不记, 已有站点的顺序不变.
+    """
+    if not any(result.extrafanart_urls.values()):
+        return
+    for cand in cands:
+        if (
+            MetadataField.EXTRAFANART in cand.allowed
+            and cand.data.extrafanart
+            and cand.key not in result.extrafanart_urls
+        ):
+            result.extrafanart_urls[cand.key] = list(dict.fromkeys(cand.data.extrafanart))
 
 
 async def _fill_from_rescue(
