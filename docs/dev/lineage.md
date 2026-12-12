@@ -56,11 +56,11 @@
 
 **海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不先拿降级站 (另一个商品) 的海报; 裁切没成功或关了 `crop_poster` 时降级站海报是最后候选 (`poster_fallback`); 别的站海报和封面都没有时直接轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
 
-**图片来源取舍** (`media/cover_ratio.py`, 接线在 `media/pipeline.py::materialize_images(ratio_gate=…)`): 排在 DMM 前面的来源, 封面 (`thumb_urls`) 与来源海报 (`poster_urls`, 不裁切才用) 的宽高比要与 DMM 同种图一致才采用. 判定发生在下载候选的过程里 (候选本来就要下载, 下完量尺寸), 只在 `verify_cover` 生效、且该类图开着下载时跑; 海报只在确定不裁切之后判 (会裁切的不判、不读参照图).
+**图片来源取舍** (`media/cover_ratio.py`, 接线在 `media/pipeline.py::materialize_images(ratio_gate=…)`): 排在 DMM 前面的来源, 封面 (`thumb_urls`) 与来源海报 (`poster_urls`, 不裁切才用) 的宽高比要与 DMM 同种图一致才采用. 判定发生在下载候选的过程里 (候选本来就要下载, 下完量尺寸), 只在 `verify_cover` 生效、且该类图开着下载时跑; 没开封面下载、只为裁切海报临时下载封面时不判比例; 海报只在确定不裁切之后判 (会裁切的不判、不读参照图): 从前面挑出的那张起判, 合格就保留, 不合格只往后找 (开着裁切时后面的还要够高), 都找不到才裁切.
 
 - DMM 的认法: 站键是 `dmm`, 或网址在 `dmm_cdn` 的图床上 (存档站与 r18.dev 给出的 DMM 图床地址同样算). 候选自己是 DMM 直接采用.
 - 参照图: 候选表里按序第一张读得出尺寸、高度不低于 `MIN_REFERENCE_HEIGHT` 的 DMM 图 (DMM 的 ps 小图是它自己的裁法, 不作参照); 先量资源库里已有的本地文件, 没有再 `WebClient.peek_bytes` 只读文件头 (Range 请求, 走现有限速 / 闸门 / 证书 / 出站检查, 网络问题重读一次, 终址是占位图当读不到). 候选与参照的相对差在 `cover_ratio_tolerance` (封面) / `poster_ratio_tolerance` (海报) 内才采用; 没有可用参照时封面与夹页标准范围比, 海报与 `poster_ratio` 加海报容差比. 候选自己读不出尺寸不采用; 参照碰上网络问题时无从判断, 候选照原顺序采用.
-- 被拒的候选排在后续回退之后; 合格候选都下不到才轮到被拒的.
+- 被拒的候选排在后续回退之后; 合格候选都下不到才轮到被拒的 (开着裁切的海报改从封面裁). 本轮下载失败的地址不再请求; 缓存命中的图仍按 `recheck_hours` 到期才发 HEAD 复核. 本地那份是占位图时不拿来量尺寸.
 - 读文件头记进第一层: `resource_fetches` 一行 `method = PEEK`、`kind = size_probe` (宽高、状态码、终址在 `detail`), 逻辑键 `(url, method)` 里它自成一组, 不取代同网址的 GET / HEAD 行.
 - 留痕 (按最终用上的那张写, 走了裁切或别的来源就不写) 进该字段每一行的 `steps` (`AggregateResult.field_notes`; 字段被锁定时不并入): `ratio_gate:used:<站>:<依据>:<宽x高>:<网址短哈希>` 与被换掉的 `ratio_gate:rejected:<站>:<原因>:<宽x高>:vs:<对照站>:<宽x高>:<网址短哈希>`. 依据: `dmm_ratio_match` / `standard_match` / `is_dmm` / `size_unavailable` / `used_rejected_fallback`; 原因: `ratio_mismatch` / `size_unknown` / `no_dmm_compare_standard_fail` / `dmm_size_unknown_standard_fail` / `dmm_ref_too_small_standard_fail`. 按 `steps LIKE 'ratio_gate:%'` 统计; 没被拒且用的是 DMM 时不写.
 
