@@ -2646,6 +2646,11 @@ export type DuplicateReviewStatus = 'pending' | 'resolved';
 export type DuplicateVersion = 'normal' | 'uncensored' | 'cracked' | 'leaked';
 
 /**
+ * DurationGapKind
+ */
+export type DurationGapKind = 'likely_extra' | 'likely_trimmed';
+
+/**
  * EmbeddingKind
  */
 export type EmbeddingKind = 'cover' | 'still';
@@ -4251,6 +4256,19 @@ export type IdentityDifference = {
 };
 
 /**
+ * IdentityDurationGap
+ *
+ * 片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短.
+ */
+export type IdentityDurationGap = {
+    kind: DurationGapKind;
+    /**
+     * Minutes
+     */
+    minutes: number;
+};
+
+/**
  * IdentityResolution
  */
 export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
@@ -4329,6 +4347,7 @@ export type IdentityReviewItem = {
      * Differences
      */
     differences: Array<IdentityDifference>;
+    duration_gap?: IdentityDurationGap | null;
     /**
      * Updated At
      */

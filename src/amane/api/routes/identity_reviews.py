@@ -22,6 +22,7 @@ from ..deps import RepoDep
 from ..models.identity_reviews import (
     IdentityAction,
     IdentityDifference,
+    IdentityDurationGap,
     IdentityResolveRequest,
     IdentityResolveResponse,
     IdentityReviewItem,
@@ -51,8 +52,18 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         file_duration=review.file_duration,
         difference_reasons=list(review.difference_reasons),
         differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
+        duration_gap=_duration_gap(review),
         updated_at=review.updated_at,
     )
+
+
+def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:
+    if review.kind is not IdentityReviewKind.DURATION:
+        return None
+    for item in review.differences:
+        if item.get("context") == "duration_gap":
+            return IdentityDurationGap.model_validate(item)
+    return None
 
 
 def _row_item(row: IdentityReviewRow) -> IdentityReviewItem:
