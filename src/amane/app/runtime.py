@@ -72,7 +72,7 @@ from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
-from .alerts import AlertBoard
+from .alerts import AlertBoard, refresh_dependency_alerts
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -500,6 +500,8 @@ class AppRuntime:
         # 日志级别即时生效, 无需重建
         self._apply_instant_settings()
         self._rebuilt_hot_key = self._hot_key()
+
+        refresh_dependency_alerts(hot, self.alerts)
 
         # r18 配置变更时重建只读引擎与新句柄; 旧句柄随退役 worker 释放
         if hot.r18 != self._r18_config:
