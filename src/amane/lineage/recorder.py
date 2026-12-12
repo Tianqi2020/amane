@@ -38,6 +38,27 @@ _DEMOTED_FALLBACK_FIELDS = frozenset({"poster_urls", "thumb_urls", "trailer_urls
 """降级站在这些商品字段上只在别的站都没值时才轮到, 记 ``demoted_fallback``."""
 
 
+CIRCUIT_BASIS = "circuit_open"
+"""逐站结论 ``skipped`` 的依据: 站点登录失效熔断期间没发请求."""
+ACCESS_SKIP_BASES = ("circuit_open", "account_suspended", "budget_exhausted")
+"""没发请求是因为站点访问被拦下的几种依据 (登录失效熔断 / 账号被停用 / 请求预算用完): 补抓清单把它们列为 ``circuit_skipped``.
+按需站没触发 (``on_demand_not_triggered``) 也记 ``skipped`` 但不是问题, 不在其内."""
+
+
+_SKIPPABLE_STATES = frozenset({"accepted", "stale"})
+"""被熔断跳过时可以记成 ``skipped`` 的原状态; excluded / held / disputed / demoted / released 是身份结论, 不让 ``skipped`` 盖掉, 保留原结论."""
+
+
+def _basis(basis: Any, skip: str | None, state: str) -> Any:
+    """没发请求的标注: 记成 ``skipped`` 的站 basis 就是跳过原因 (``circuit_open`` / ``account_suspended`` / ``budget_exhausted`` /
+    ``on_demand_not_triggered``); 保留原结论的站在原 basis 后面追加 ``|原因``."""
+    if skip is None:
+        return basis
+    if state in _SKIPPABLE_STATES:
+        return skip
+    return f"{basis}|{skip}" if basis else skip
+
+
 def site_state(snapshot: Any) -> str:
     """快照在身份核对里的状态: accepted / excluded / held / disputed / demoted / released / stale."""
     if not isinstance(snapshot, Mapping):
@@ -183,11 +204,16 @@ def build_verdicts(
     durations: Mapping[str, str],
     failed_sites: list[str],
     task_id: int | None,
+    circuit_skipped: Collection[str] | Mapping[str, str] = (),
     fresh: Collection[str] | None = None,
     prior: Mapping[str, tuple[str | None, int | None]] | None = None,
 ) -> list[dict[str, Any]]:
     """逐站结论. ``fresh``: 这次刮削真正请求到的快照键 (没有给就全当新请求); 其余是复用缓存 / 沿用库里旧快照, 记 ``cached=1``,
     ``snapshot_task_id`` 沿用上一条判定里同一份内容 (哈希相同) 记的任务, 对不上就留空 (不冒认是这次任务取的)."""
+    # 没发请求的站 → 原因 (只给站名集合时一律是登录熔断, 旧调用方式).
+    skips: dict[str, str] = (
+        dict(circuit_skipped) if isinstance(circuit_skipped, Mapping) else dict.fromkeys(circuit_skipped, CIRCUIT_BASIS)
+    )
     detail: dict[str, dict[str, Any]] = {}
     for items in (demoted, disputes, held, excluded):
         for item in items:
@@ -206,17 +232,46 @@ def build_verdicts(
                 "payload_sha256": sha,
                 "snapshot_task_id": (old_task if old_sha == sha else None) if reused else task_id,
                 "cached": 1 if reused else 0,
-                "verdict": "failed" if site in failed_sites and state == "accepted" else state,
+                "verdict": "skipped"
+                if site in skips and state in _SKIPPABLE_STATES
+                else ("failed" if site in failed_sites and state == "accepted" else state),
                 "duration_relation": durations.get(site) or durations.get(key),
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
                 "conflicts_with": dumps(info.get("conflicts_with")),
                 "dimensions": dumps(info.get("dimensions")),
-                "basis": info.get("basis"),
+                "basis": _basis(info.get("basis"), skips.get(site), state),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
             }
         )
+    # 被熔断跳过、库里又没有快照的站也留一行: 补抓清单要靠它知道「这个站这次是因为登录失效被跳过的」.
+    present = {key.split(":", 1)[0] for key in snapshots}
+    out.extend(
+        {
+            "site_key": site,
+            "payload_sha256": None,
+            "snapshot_task_id": None,
+            "cached": 0,
+            "verdict": "skipped",
+            "duration_relation": None,
+            "site_runtime": None,
+            "conflicts_with": None,
+            "dimensions": None,
+            "basis": skips[site],
+            "strength": None,
+            "product_key": None,
+        }
+        for site in sorted(set(skips) - present)
+    )
     return out
+
+
+def _skips_of(result: Any) -> dict[str, str]:
+    """本次没发请求的站 → 原因: ``AggregateResult.skip_reasons``; 没有它 (旧结果对象) 时 ``circuit_skipped_sites`` 一律按登录熔断."""
+    reasons = getattr(result, "skip_reasons", None)
+    if reasons:
+        return dict(reasons)
+    return dict.fromkeys(getattr(result, "circuit_skipped_sites", ()) or (), CIRCUIT_BASIS)
 
 
 def settings_fingerprint(settings: Any) -> str | None:
@@ -276,6 +331,7 @@ async def record_scrape(
         durations=result.duration_relations,
         failed_sites=result.failed_sites,
         task_id=task_id,
+        circuit_skipped=_skips_of(result),
         fresh=fresh,
         prior=prior,
     )

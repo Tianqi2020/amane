@@ -197,7 +197,8 @@
     "demoted": "verdict.demoted",
     "released": "verdict.released",
     "stale": "verdict.stale",
-    "failed": "verdict.failed"
+    "failed": "verdict.failed",
+    "skipped": "verdict.skipped"
   },
   "origin": {
     "site": "origin.site",
@@ -206,5 +207,27 @@
     "derived": "origin.derived",
     "unsourced": "origin.unsourced",
     "kept": "origin.kept"
+  },
+  "systemAlerts": {
+    "title": "系统告警",
+    "retry": "重试",
+    "openSettings": "打开设置",
+    "retried": "已重试：该站点的刮削恢复发请求",
+    "siteLoginLost": {
+      "title": "{{site}} 登录已失效",
+      "body": "{{site}} 的刮削已暂停（直接跳过，不发请求）。请在设置里重新导入 Cookie，更新该站 Cookie 后自动恢复，也可以点「重试」。"
+    },
+    "siteAccountSuspended": {
+      "title": "{{site}} 账号被临时停用",
+      "body": "{{site}} 账号停用到 {{until}}，届时自动恢复；期间该站直接跳过、不发请求。停用期间重新导入 Cookie 无效。"
+    },
+    "onDemandFallback": {
+      "title": "按需来源退回成每部都请求：{{sites}}",
+      "body": "主路由一个来源都建不出来，{{sites}} 无法等到权威来源之后按需请求，这次改为每部都请求。请检查其它来源与插件；主路由恢复正常后的下一次刮削会自动清掉这条告警。"
+    },
+    "missingDependency": {
+      "title": "缺少可选依赖：{{package}}",
+      "body": "设置里用到的浏览器后端需要 {{package}}，但当前环境没装（不带参数的 uv sync 会把 browser extra 删掉）。修复：{{fix}}。在此之前过盾会失败。"
+    }
   }
 }

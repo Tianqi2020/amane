@@ -1282,11 +1282,22 @@ function rescueFieldName(t: TFunction<"tasks">, field: string): string {
 }
 
 function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string {
-  const text = rescueReportBase(t, item);
+  const text = rescueReportBase(t, item) + rescueTriggersText(t, item);
   // 在存档门前排队的时间不计入取回时限, 单独列出.
   return item.queue_seconds
     ? `${text}${t("result.rescueReport.queued", { seconds: item.queue_seconds })}`
     : text;
+}
+
+/** 这次为什么请求了这个第三段来源 (按需站尤其要看): 触发条件列表. */
+function rescueTriggersText(t: TFunction<"tasks">, item: RescueSiteReport): string {
+  const triggers = item.triggers ?? [];
+  if (triggers.length === 0 || item.status === "skipped") return "";
+  return t("result.rescueReport.triggers", {
+    triggers: triggers
+      .map((trigger) => t(`result.rescueReport.trigger.${trigger}`, { defaultValue: trigger }))
+      .join("、"),
+  });
 }
 
 function rescueReportBase(t: TFunction<"tasks">, item: RescueSiteReport): string {

@@ -77,6 +77,11 @@ class SearchQuery:
 @dataclass
 class FetchOptions:
     language: Language | None = None
+    known_url: str | None = None
+    """库里已有该站快照、并记着详情页地址时由引擎给出; 声明 ``reuse_known_url`` 的来源直接请求它 (一部片 1 次请求), 404 或番号对不上再退回搜索."""
+    known_fields: tuple[str, ...] = ()
+    """旧快照里有值的关键字段 (标题 / 演员 / 片商); 已知地址取回的结果缺其中任何一个 (旧快照有、新结果没有) 才退回搜索.
+    旧快照本来就没有的字段 (FC2、素人片没有片商 / 演员) 不算缺, 免得每次都多发搜索与详情两次请求."""
 
 
 class ResponseModel(BaseModel):

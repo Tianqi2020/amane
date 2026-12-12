@@ -56,6 +56,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { VersionMenu } from "@/components/layout/version-menu";
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
 import { TranslationServiceBanner } from "@/components/llm-service/translation-service-banner";
+import { SystemAlertsBanner } from "./system-alerts-banner";
 import { ResumeBadge } from "@/components/task/resume-banner";
 import { useConfig } from "@/hooks/use-config";
 import { APP_NAME, GITHUB_URL } from "@/lib/app";
@@ -500,6 +501,7 @@ export function AppShellLayout(): ReactNode {
       </AppShell.Navbar>
 
       <AppShell.Main>
+        <SystemAlertsBanner />
         <TranslationServiceBanner />
         <Outlet />
       </AppShell.Main>
