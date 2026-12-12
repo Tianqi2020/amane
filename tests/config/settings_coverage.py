@@ -88,6 +88,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_PIPELINE}::test_download_resources_gates_acquire",
         f"{_PIPELINE}::test_download_resources_extrafanart_only_skips_thumb",
     ),
+    "scraping.title_noise_patterns": (
+        "tests/aggregate/test_observations.py::test_title_noise_uses_configured_patterns",
+    ),
     "scraping.crop_poster": (
         f"{_FILE_OPS}::test_placer_cropped_poster_results",
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
