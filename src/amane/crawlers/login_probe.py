@@ -41,6 +41,8 @@ class LoginProbe:
     path: str
     logged_in_markers: tuple[str, ...]
     logged_out_markers: tuple[str, ...]
+    login_cookie_names: tuple[str, ...] = ()
+    """该站表示「已登录」的 cookie 名: 只配了别的 cookie (cf_clearance / over18 / locale ...) 的站不受登录失效熔断管. 空 = 没声明, 排除常见的非登录 cookie 后其余都算."""
 
 
 @dataclass(frozen=True, slots=True)

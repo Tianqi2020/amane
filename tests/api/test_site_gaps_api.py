@@ -60,6 +60,12 @@ async def test_site_gaps_list_and_only_site_rescrape(client: HttpxClient, app: F
     )
     assert payload["no_organize"] is True
 
+    # 没传 states 时默认只补 failed: missing 要显式传 (missing 含「站里本来就没有这部片」的情况)
+    default = await client.post("lineage/site-gaps/rescrape", json={"site": "javdb"})
+    assert default.status_code == 202 and default.json()["submitted"] == 1
+    both = await client.post("lineage/site-gaps/rescrape", json={"site": "javdb", "states": ["failed", "missing"]})
+    assert both.json()["submitted"] == 2
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_rescrape_refused_while_login_circuit_open(client: HttpxClient, app: FastAPI) -> None:

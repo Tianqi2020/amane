@@ -576,7 +576,7 @@
           },
           "max_concurrency": {
             "label": "Max Concurrency",
-            "description": "Max requests in flight at once for this site; empty = unlimited. Independent of the rate limit (which spaces request starts)"
+            "description": "Max requests in flight at once for this site; 0 = explicitly unlimited, empty = site default (unlimited for most sites, 1 for javdb). Independent of the rate limit (which spaces request starts)"
           },
           "languages": {
             "label": "Language Priority",

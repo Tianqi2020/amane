@@ -39,7 +39,7 @@ class _FakeWeb:
     calls: list[_Call] = field(default_factory=list)
 
     def _record(self, channel: str, url: str, cookies: dict[str, str] | None) -> None:
-        self.calls.append(_Call(channel, url, dict(cookies) if cookies else None))
+        self.calls.append(_Call(channel, url, dict((cookies() if callable(cookies) else cookies) or {}) or None))
 
     async def acquire(self, url: str) -> None:
         return None

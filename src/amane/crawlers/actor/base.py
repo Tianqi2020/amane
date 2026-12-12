@@ -60,13 +60,15 @@ class ActorCrawler(ABC):
         return name.strip()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
-        from ..base import guard_login_circuit, note_login_failure
+        from ..base import guard_login_circuit, login_seq, note_login_failure
 
-        guard_login_circuit(getattr(self, "client", None), getattr(self, "base_url", ""))
+        client = getattr(self, "client", None)
+        guard_login_circuit(client, getattr(self, "base_url", ""))
+        seq = login_seq(client)
         try:
             return await self._fetch(name)
         except SourceError as exc:
-            note_login_failure(getattr(self, "client", None), exc)
+            note_login_failure(client, exc, seq)
             raise
 
     async def _fetch(self, name: str) -> ActorMetadata | None:

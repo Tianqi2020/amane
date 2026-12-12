@@ -66,7 +66,7 @@ from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.cookie_import import registered_domain
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
-from ..net.site_session import SessionStore
+from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
@@ -226,22 +226,47 @@ def build_network_stack(
     )
 
 
-def make_cookie_persister(config: ConfigManager) -> Callable[[str, dict[str, str], dict[str, float]], None]:
+def make_cookie_persister(
+    config: ConfigManager,
+) -> Callable[
+    [str, dict[str, str], dict[str, float], tuple[dict[str, str], dict[str, float]] | None],
+    tuple[dict[str, str], dict[str, float]] | None,
+]:
     """会话 cookie 写回设置: 走 ``ConfigManager.update`` (校验、写 config.toml、换入热配置), 不触发重建.
 
-    cookie 值是密钥字段, 经设置接口返回时照常遮蔽; 本函数与日志都不输出值.
+    cookie 值是密钥字段, 经设置接口返回时照常遮蔽; 本函数与日志都不输出值. 写前核对设置里该站的 cookie 与 ``expected``
+    (会话上次与设置对齐的内容) 一致, 不一致说明用户刚改过, 放弃写回 (``SettingsChanged``); 写后返回设置里实际存的值.
+    站点默认的限速 / 并发值是否写进 toml 由 ``ConfigManager`` 按站点默认值判断, 这里整条目带回即可.
     """
 
-    def persist(site: str, cookie: dict[str, str], expires: dict[str, float]) -> None:
+    def persist(
+        site: str,
+        cookie: dict[str, str],
+        expires: dict[str, float],
+        expected: tuple[dict[str, str], dict[str, float]] | None,
+    ) -> tuple[dict[str, str], dict[str, float]] | None:
         current = config.hot.scraping.site_config.get(site)
         if current is None:
-            return
+            return None
+        if (
+            expected is not None
+            and (
+                {k: str(v) for k, v in current.cookie.items()},
+                dict(current.cookie_expires),
+            )
+            != expected
+        ):
+            raise SettingsChanged
         patch = {
             "scraping": {
                 "site_config": {site: {**current.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
             }
         }
         config.update(patch)
+        stored = config.hot.scraping.site_config.get(site)
+        if stored is None:
+            return None
+        return {k: str(v) for k, v in stored.cookie.items()}, dict(stored.cookie_expires)
 
     return persist
 

@@ -21278,14 +21278,14 @@ export const SiteConfigSchema = {
                 {
                     type: 'integer',
                     maximum: 64,
-                    minimum: 1
+                    minimum: 0
                 },
                 {
                     type: 'null'
                 }
             ],
             title: 'Max Concurrency',
-            description: '该站点同时在途的请求上限; 留空不限. 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数'
+            description: '该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数'
         },
         languages: {
             items: {

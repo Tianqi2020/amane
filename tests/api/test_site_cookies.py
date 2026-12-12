@@ -37,7 +37,7 @@ def _stub(app: FastAPI, monkeypatch: pytest.MonkeyPatch, html: str) -> list[dict
     seen: list[dict[str, str] | None] = []
 
     async def request(method: str, url: str, **kwargs: Any) -> _Resp:
-        seen.append(kwargs.get("cookies"))
+        seen.append(c() if callable(c := kwargs.get("cookies")) else c)
         return _Resp(html)
 
     monkeypatch.setattr(app.state.runtime.web_client, "request", request)
