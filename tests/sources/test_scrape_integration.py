@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Iterable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -11,8 +12,10 @@ import pytest_asyncio
 
 from amane.config import HotSettings
 from amane.crawlers.http import capture_detail
-from amane.crawlers.models import MediaMetadata
+from amane.crawlers.models import MediaMetadata, SearchHint
+from amane.db import raw_archive
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers import scrape as scrape_module
 from amane.handlers.models import CacheKind
 from amane.lineage import append_only as ao
 from amane.lineage import runtime as lineage_runtime
@@ -199,8 +202,6 @@ async def test_m2_first_layer_is_written_before_post_aggregate_steps_can_fail(
 async def test_m2_local_nfo_fallback_keeps_the_failed_sites_attempts(
     repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
 ) -> None:
-    from amane.crawlers.models import SearchHint
-    from amane.handlers import scrape as scrape_module
 
     sources, _ = stores
     nfo = with_extras(yonaka(), "local_nfo")
@@ -245,10 +246,6 @@ async def test_m2_narrowed_reaggregation_adds_its_observations(
 
 def test_layer_hash_check_warns_only_when_the_two_layers_disagree(monkeypatch: pytest.MonkeyPatch) -> None:
     """建议 9: 第一层写下的快照哈希与第二层 (meta.raw) 同站快照对不上时记 warning, 一致 (含只差标记键) 时不吭声."""
-    from types import SimpleNamespace
-
-    from amane.db import raw_archive
-    from amane.handlers import scrape as scrape_module
 
     warnings: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(
