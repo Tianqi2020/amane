@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...db import RoutineType, Schedule
 from ...utils.model import create_partial_model
@@ -13,7 +13,16 @@ _CRON_DESCRIPTION = (
 )
 
 
+ROUTINE_SUBMISSION_FIELDS: dict[RoutineType, frozenset[str]] = {
+    RoutineType(get_args(cls.model_fields["type"].annotation)[0]): frozenset(cls.model_fields)
+    for cls in get_args(get_args(RoutineSubmission)[0])
+}
+"""按计划类型列出提交模型认的字段, 读库里存的旧载荷时据此丢掉未知键."""
+
+
 class ScheduleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     cron: str = Field(description=_CRON_DESCRIPTION)
     enabled: bool = True
@@ -43,6 +52,8 @@ class ScheduleUpdateRequest(ScheduleUpdateFields):
     """PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;
     修改 task_type 须删除后重建."""
 
+    model_config = ConfigDict(extra="forbid")
+
     submission: RoutineSubmission | None = Field(default=None, description="新的任务参数; type 须与原任务类型一致")
 
 
@@ -69,7 +80,10 @@ class ScheduleResponse(BaseModel):
             return data
         if payload is not None and not isinstance(payload, dict):
             return data
-        return {**data, "payload": {**(payload or {}), "type": RoutineType(task_type)}}
+        # 库里存的旧载荷可能带已废弃的字段; 提交入口拒绝未知字段, 读出来时不能因此失败.
+        known = ROUTINE_SUBMISSION_FIELDS.get(RoutineType(task_type), frozenset())
+        kept = {k: v for k, v in (payload or {}).items() if k in known or not known}
+        return {**data, "payload": {**kept, "type": RoutineType(task_type)}}
 
 
 class ScheduleListResponse(BaseModel):
