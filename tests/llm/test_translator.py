@@ -864,8 +864,7 @@ class TestPromptEchoAndMismatch:
         assert temp2 == translator_module.RETRY_TEMPERATURE
         assert rec.failures == []
 
-    @pytest.mark.asyncio
-    async def test_retry_keeps_placeholder_and_glossary_notes(self) -> None:
+    def test_retry_keeps_placeholder_and_glossary_notes(self) -> None:
         system, user = translator_module.build_retry_prompts(Language.ZH_CN, "こんにちは", ["NOTE-A", "NOTE-B"])
         assert "NOTE-A NOTE-B" in system and "こんにちは" in user
 
