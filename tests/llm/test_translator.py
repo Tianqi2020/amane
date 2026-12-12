@@ -673,6 +673,53 @@ class TestGarbledOutput:
         assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "你好世界"
 
 
+class TestRefusedOutput:
+    """模型拒绝翻译: 拒答不当译文, 不写缓存, 旧缓存里的拒答也不再命中; 正常译文 (含「无法判断」一类措辞) 照常采用."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("output", "accepted"),
+        [
+            ("I'm sorry, but I can't help with that request.", False),
+            ("I cannot translate this content.", False),
+            ("Sorry, I won't translate this.", False),
+            ("我无法协助翻译这类内容。", False),
+            ("抱歉，我不能协助处理该请求。", False),
+            ("<think>审核</think>我不能帮助翻译这段文字。", False),
+            ("她在温泉旅馆与丈夫的上司重逢。", True),
+            ("我无法判断这是哪一天。", True),
+            ("I cannot determine the date.", True),
+            ("i can't stop loving you", True),
+            ("「抱歉，我不能去」她说。", True),
+        ],
+    )
+    async def test_refusal_dropped_and_not_cached(self, tmp_path, output: str, accepted: bool) -> None:
+        model, calls = _recording_model(output)
+        cache = TranslationCache(tmp_path / "t.db")
+        translator = _translator(model, cache)
+
+        result = await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE)
+        cached = await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH)
+        if accepted:
+            assert result is not None and cached == result
+        else:
+            assert result is None and cached is None
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_refusal_cache_entry_is_a_miss(self, tmp_path) -> None:
+        cache = TranslationCache(tmp_path / "t.db")
+        await cache.put(
+            "こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "I'm sorry, but I can't help."
+        )
+        model, calls = _recording_model("你好世界")
+        translator = _translator(model, cache)
+
+        assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) == "你好世界"
+        assert len(calls) == 1
+        assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "你好世界"
+
+
 class TestCachePurgeAndOutputs:
     @pytest.mark.asyncio
     async def test_garbled_rows_purged_on_open(self, tmp_path) -> None:
