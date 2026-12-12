@@ -93,7 +93,7 @@
 - **会话级注入**: `start_app` 创建 → `AppRuntime.translation_cache` → 穿过 `build_handlers` / `build_translator`; 与 `ResourceStore` 同属不随热重载重建的对象, `_rebuild()` 复用同一实例 (修改 LLM 配置不会丢弃缓存).
 - **只缓存 LLM 路径**: 中文简繁 (内置 zhconv) 廉价且确定, 不进缓存; 模型返回空也不写, 下次重试.
 - **并发合并**: 同一键的并发翻译只发出一次请求, 后到的调用等待并复用其结果. 合并范围包含缓存读取, 否则命中与登记之间仍会各自请求一次; 合并键与缓存键相同, 跨番号的相同文本一并合并. 状态与会话同生命周期 (`llm/coalescer.py::TranslationCoalescer`), 热重载重建 translator 时复用.
-- **译文校验**: 乱码、拒答、提示词回显 (译文含提示词里连续 12 字而原文没有) 与长度悬殊 (`llm/translator.py::invalid_translation_reason`) 都不算译文: 回显与长度悬殊重问一次 (重问换极简提示词并调高温度, 同样的请求只会得到同样的输出; 策略标识 `RETRY_STRATEGY` 写进日志与 `TranslationFailure.retry`; 没有备用翻译模型设置), 仍不行记 `INVALID_OUTPUT`、不写缓存、保留原文; 缓存里命中这类旧译文按未命中重译.
+- **译文校验**: 乱码、拒答、提示词回显 (译文含提示词里连续 12 字而原文没有)、说明性前后缀 (「译文：」「以下是翻译结果：」「（注：…）」, 原文自带同类写法的不算) 与长度悬殊 (`llm/translator.py::invalid_translation_reason`) 都不算译文: 无效时重问一次, 仍不行记 `INVALID_OUTPUT`、不写缓存、保留原文; 缓存里命中这类旧译文按未命中重译. 重问必须换请求, 同样的请求只会得到同样的输出: 换成 `build_retry_prompts` 的极简提示词 (去掉字段说明, 末尾固定「只输出译文。」, 占位符与参考表说明保留; 模型名含 sakura 且是日文转简体中文时用 Sakura 官方提示词格式) 并把温度调到 `RETRY_TEMPERATURE`. 重问的回显判定按重问的 system 加 user 指令算. 策略标识 `RETRY_STRATEGY` 写进日志、`TranslationFailure.retry` (汇总不按它分组) 与演员简介记录的 `error_retry`; 没有备用翻译模型设置. 温度取 0.7 是为了让重问的输出分布与首次 (服务端默认温度) 明显不同; 若以后重问出现幻译 (译文里有原文没有的内容), 先调低它. 已知限制: 用户自定义的 `system_prompt` 不参与重问提示词, 重问不会沿用它.
 - **失败与取消**: 首个请求失败或被取消时后到的调用得到 `None` 并保留原值, 失败不写缓存, 下次刮削重新请求. `use_cache=False` 的并发调用同样复用同一次翻译 (含先到请求的缓存命中), 重译请求只发出一次.
 
 刮削 `use_cache` 的 `trans` 档控制是否读此缓存 (仍回写), 与 `metadata` 档的分工见 [task-system.md](task-system.md); 前端「强制刮削」发 `use_cache=["trans"]`, 即重爬元数据、源文本不变则零 token. 换模型后想重译可直接删除 `translations.db` (model 不在键里); 修改提示词不需要删缓存 (指纹已在键中).
