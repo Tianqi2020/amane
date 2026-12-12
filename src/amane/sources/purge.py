@@ -985,6 +985,8 @@ class SourcesPurger:
         names = await asyncio.to_thread(_package_names, self._archive())
         if not names:
             return []
+        if not Path(self._store.path).is_file():  # 来源库还不存在: 一条记录也没有, 包都算没记录的; 不为列表建库
+            return [n for n in names if n not in self._inflight]
         conn = await self._store.connection()
         logged = {r["archive_path"] for r in await ao.history_rows(conn, PURGE_LOG) if r["archive_path"]}
         return [n for n in names if n not in logged and n not in self._inflight]
