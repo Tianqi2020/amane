@@ -84,7 +84,7 @@ async def test_known_challenge_source_with_valid_clearance_tries_direct_first(mo
     mock_web.get_text.return_value = "<html>direct</html>"
 
     assert await view.get_html(_URL) == "<html>direct</html>"
-    assert mock_web.get_text.await_args.kwargs["cookies"] == {"cf_clearance": "x"}
+    assert mock_web.get_text.await_args.kwargs["cookies"]() == {"cf_clearance": "x"}
     mock_browser.get_page.assert_not_awaited()
 
 

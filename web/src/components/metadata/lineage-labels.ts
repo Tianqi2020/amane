@@ -22,6 +22,7 @@ export function useLineageLabels() {
     derived: t("origin.derived"),
     unsourced: t("origin.unsourced"),
     kept: t("origin.kept"),
+    file: t("origin.file"),
   };
   return {
     verdict: (v: string) => verdicts[v] ?? v,
