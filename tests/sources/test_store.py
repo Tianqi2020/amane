@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from amane.lineage.store import payload_sha256
 from amane.net.urls import normalize_detail_url
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import store as store_module
-from amane.sources.store import SCHEMA_VERSION, is_empty_snapshot, is_sources_file, redact_url
+from amane.sources.store import SCHEMA_VERSION, StoreClosedError, is_empty_snapshot, is_sources_file, redact_url
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -666,3 +667,77 @@ async def test_migration_5_to_6_adds_the_columns_and_keeps_rows(tmp_path: Path) 
         async with conn2.execute(f"PRAGMA table_info({table})") as cur:
             assert column in {r[1] for r in await cur.fetchall()}, (table, column)
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_only_miss_attempts_keep_search_pages(stores) -> None:
+    """没找到的尝试带搜索页 (记元信息与正文); 出错与线索对不上的尝试不带 (引擎只在 miss 时把搜索页交过来)."""
+    store, pages = stores
+    attempts = [
+        FetchAttempt("javdb", "miss", NOW, pages=[_page(b"<html>search</html>", status=200)]),
+        FetchAttempt("javbus", "clue_mismatch", NOW),
+        FetchAttempt("r18dev", "error", NOW, reason="timeout"),
+    ]
+    await _record(store, attempts=attempts)
+    fetches = await _all(store, "page_fetches")
+    by_attempt = {a["site_key"]: a["id"] for a in await _all(store, "fetch_attempts")}
+    assert [f["attempt_id"] for f in fetches] == [by_attempt["javdb"]]
+    assert await pages.get(fetches[0]["page_sha256"]) == b"<html>search</html>"
+
+
+@pytest.mark.asyncio
+async def test_repeated_miss_same_url_different_body_keeps_both(stores) -> None:
+    """同一网址、正文不同 (页面改版或后来出现了这部片): 两份正文都存, 两次尝试的 page_shas 都取得到."""
+    store, pages = stores
+    url = "https://x.test/s?q=1"
+
+    def miss(body: bytes) -> FetchAttempt:
+        return FetchAttempt("javdb", "miss", NOW, pages=[dataclasses.replace(_page(body), url=url)])
+
+    await _record(store, attempts=[miss(b"first")])
+    await _record(store, attempts=[miss(b"second")])
+    attempts = await _all(store, "fetch_attempts")
+    assert len(attempts) == 2
+    got = []
+    for attempt in attempts:
+        shas = json.loads(attempt["page_shas"])
+        assert len(shas) == 1
+        got.append(await pages.get(shas[0]))
+    assert got == [b"first", b"second"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_miss_same_url_same_body_dedups_in_raw_pages(stores) -> None:
+    """同一网址、正文相同: 原文库按 sha 去重只存一份, 两次尝试的 page_shas 都指向它."""
+    store, pages = stores
+    page = dataclasses.replace(_page(b"same"), url="https://x.test/s?q=1")
+    await _record(store, attempts=[FetchAttempt("javdb", "miss", NOW, pages=[page])])
+    await _record(store, attempts=[FetchAttempt("javdb", "miss", NOW, pages=[page])])
+    shas = [json.loads(a["page_shas"]) for a in await _all(store, "fetch_attempts")]
+    assert len(shas) == 2 and shas[0] == shas[1] and len(shas[0]) == 1
+    assert await pages.get(shas[0][0]) == b"same"
+    assert len({f["page_sha256"] for f in await _all(store, "page_fetches")}) == 1
+
+
+@pytest.mark.asyncio
+async def test_close_is_idempotent_and_blocks_reuse(tmp_path: Path) -> None:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    await store.connection()
+    await store.close()
+    await store.close()  # 重复关闭: 不报错, 什么也不做
+    assert store.closed
+    with pytest.raises(StoreClosedError):
+        await store.connection()  # 关闭后不悄悄重新打开
+    assert store._conn is None
+    # 关闭后写入走旁路, 不抛 (第一层不挡刮削), 也不重新建连
+    assert await store.record_observations(subject_kind="movie", subject_key="X", observations=[_obs()]) == {}
+    assert store._conn is None
+
+
+@pytest.mark.asyncio
+async def test_close_without_open_then_reuse_raises(tmp_path: Path) -> None:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    await store.close()
+    assert not (tmp_path / SOURCES_DB_NAME).exists()
+    with pytest.raises(StoreClosedError):
+        await store.connection()

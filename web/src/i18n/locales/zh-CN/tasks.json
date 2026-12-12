@@ -83,6 +83,7 @@
     "test_mode_undo": "撤回测试模式",
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
+    "facet_names_sync": "同步片商 / 厂牌名",
     "nfo_field_sync": "同步 NFO 名称",
     "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
@@ -328,7 +329,51 @@
       "translationFailed": "翻译失败 {{value}}",
       "split": "拆开拼坏标签 {{value}}",
       "blocked": "治理规则屏蔽 {{value}}",
-      "preview": "预览 (未写库)"
+      "preview": "预览 (未写库)",
+      "backup": "备份: {{value}}"
+    },
+    "facetNamesSync": {
+      "preview": "预览 (未写库)",
+      "skipped": {
+        "disabled": "设置里已关闭, 没有做事",
+        "r18_unavailable": "r18dev 没有配置, 没有做事"
+      },
+      "studio": "片商",
+      "publisher": "厂牌",
+      "brands": "牌子 {{value}}",
+      "rules": "规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}}",
+      "renamed": "改名 {{value}}",
+      "merged": "并入 {{value}}",
+      "films": "影片 {{value}}",
+      "unmapped": "未映射 {{value}} (其中对应不唯一 {{multiple}}, 手动名冲突 {{conflict}}, 片 r18dev 没有 {{notInR18}}, 没牌子编号 {{noBrand}}, 按片改后仍有剩余 {{split}}, 争用牌子都在库里 {{contested}}, 按片规则冲突 {{byFilmConflict}}, 片指向的牌子不是名字的拥有者 {{ownerMismatch}})",
+      "byFilmRules": "按片写的规则 {{value}}",
+      "filmChanges": "按片改的影片 {{value}}",
+      "byFilmRuleList": "按片认出牌子、写了名字级规则的名字 (总片数 / 认到牌子的片数 / r18dev 没有 / 没牌子编号; 认到的片至少 2 部且不少于总片数一半才写):",
+      "byFilmRuleItem": "{{name}} → {{target}} ({{films}} / {{resolved}} / {{notInR18}} / {{noBrand}})",
+      "filmChangeList": "这些片各自改成自己牌子的名字 (片指向多个牌子、认到的片不够写规则、名字是泛称, 或已有规则的来源名在原始快照里又出现且指向别的牌子; 番号: 旧名 → 新名):",
+      "byFilmConflicts": "有片指向别的牌子, 请人看 ({{value}} 个):",
+      "byFilmConflictItem": "{{name}} → {{target}} (规则保留, 片没动); 另有 {{films}} 部片指向 {{others}}{{contested}}{{moved}}",
+      "byFilmConflictRemoved": "{{name}}: 规则已删, 不再改成 {{target}}; 另有 {{films}} 部片指向 {{others}}, 能认回的 {{movedCount}} 部已改回自己牌子的名字{{contested}}",
+      "byFilmConflictMoved": " (其中 {{moved}} 部已改回自己牌子的名字)",
+      "byFilmConflictContested": " (争用牌子的片落进了这个显示名)",
+      "skippedBrands": "整个不处理的牌子 {{value}}",
+      "rename": "改名",
+      "merge": "并入",
+      "more": "只列出前 {{value}} 条, 全量见任务日志",
+      "refused": "拒绝执行, 一条规则也没动: {{value}}",
+      "rejected": "被拒绝 {{value}}",
+      "rejectedList": "这些名字没能改名或并入 (保持原名, 重跑会再试):",
+      "stillMultiple": "同一显示名在库里仍有多个名字的牌子 {{value}} 个:",
+      "removedTargets": "要删的自动规则的目标在库里仍有实体 (删规则不会把名字改回去, 新刮的片会带着旧名回来):",
+      "manualDisplay": "显示名来自手动规则的牌子 {{value}} 个 (手动规则可能是旧规则或查重自动合并写的, 请核对):",
+      "manualConflict": "显示名属于别的牌子, 不处理",
+      "samples": "样例 {{value}}",
+      "noteContested": "争用的牌子 r18dev id {{ids}}",
+      "noteTwins": "孪生牌子并成一个 (r18dev id {{ids}})",
+      "noteFallback": "显示名退位 {{wanted}} → {{used}} (被 r18dev id {{ids}} 占着)",
+      "extraRuleList": "启用争用牌子后补写的规则 (没有按片依据, 不维持启用):",
+      "twinList": "孪生牌子 (名字比对键争用、dvd_id 重合够多, 并成一个) {{value}} 个:",
+      "fallbackList": "显示名退位的牌子 (想用的名字被别的牌子占着, 改用下一个写法) {{value}} 个:"
     },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
@@ -483,6 +528,7 @@
       "test_mode_undo": "撤回测试模式",
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
+      "facet_names_sync": "同步片商 / 厂牌名",
       "nfo_field_sync": "同步 NFO 名称",
       "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",
@@ -767,6 +813,10 @@
       "force": {
         "label": "强制覆盖",
         "description": "覆盖媒体服务器上已有的头像与人物字段"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "演员 ID 为空且覆盖已有字段时须开启, 确认对全部演员推送"
       }
     },
     "poster_upscale": {
@@ -829,6 +879,10 @@
       "tags": {
         "label": "标签",
         "description": "只处理挂有这些标签的影片; 留空表示全库"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
       }
     },
     "video_info_backfill": {
@@ -851,10 +905,24 @@
         }
       }
     },
+    "facet_names_sync": {
+      "dry_run": {
+        "label": "只试跑",
+        "description": "只算出会新增 / 改 / 删的规则与会改名 / 合并的库内名字, 不写库"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
+      }
+    },
     "tag_translate_leftover": {
       "dry_run": {
         "label": "只试跑",
         "description": "只翻译并列出清单, 不写译名表、不改库、不备份"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
       }
     },
     "actor_overview_translate": {
@@ -881,6 +949,18 @@
       "push_after": {
         "label": "翻译后推送",
         "description": "处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用)"
+      }
+    },
+    "nfo_tag_repair": {
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "这个任务没有预览, 范围恒为全库: 真跑须开启"
+      }
+    },
+    "tag_translation_repair": {
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "这个任务没有预览, 范围恒为全库: 真跑须开启"
       }
     }
   },

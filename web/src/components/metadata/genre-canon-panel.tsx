@@ -87,7 +87,8 @@ function ConvergeTab() {
       message: t("genreCanon.converge.runBody"),
       confirmLabel: t("genreCanon.converge.run"),
     });
-    if (ok) submit.mutate({ body: { type: "genre_canonicalize", dry_run: false } });
+    if (ok)
+      submit.mutate({ body: { type: "genre_canonicalize", dry_run: false, confirm_all: true } });
   };
   return (
     <Stack gap="sm">

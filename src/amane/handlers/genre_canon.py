@@ -9,18 +9,21 @@
 待判的标签不挡流程: 判定前按原名保留为独立分类, 同时列在审核页; 用户改判后用 ``tags`` 载荷按标签重算生效.
 """
 
+import asyncio
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import structlog
 
-from ..config import HotSettings, NfoConfig
+from ..config import DB_FILENAME, HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
 from ..db.models import FacetKind, GenreMapping, TaskType
 from ..db.repo_types import GenreReviewDraft, MetadataFacetChange, TagFilmRaw
 from ..db.repository import Repository
+from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
 from ..llm.genre_judge import GenreJudge, GenreVerdict, JudgeItem
 from ..llm.protocol import Translator
@@ -58,6 +61,9 @@ __all__ = [
 
 DEFAULT_TAG_TARGET = Language.ZH_CN
 _BATCH = 500
+_BACKUP_SUBDIR = "genre-canonicalize"
+_BACKUP_KEEP = 5
+"""真跑前的备份放 ``backups/genre-canonicalize/``, 与其它任务的备份分开轮换 (保留最近 5 份)."""
 _LLM_BATCH = 40
 _FIRST_ROUND = 0.8
 _SECOND_ROUND = 0.7
@@ -434,6 +440,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         judge: GenreJudge | None = None,
         hot_source: HotSource | None = None,
         judge_factory: Callable[[HotSettings], GenreJudge | None] | None = None,
+        state_dir: Path | None = None,
     ) -> None:
         super().__init__(payload_t=GenreCanonicalizePayload, result_t=GenreCanonicalizeResult)
         self._repo = repo
@@ -442,6 +449,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         self._judge = judge
         self._hot_source = hot_source
         self._judge_factory = judge_factory
+        self._state_dir = state_dir
 
     async def handle(self, payload: GenreCanonicalizePayload) -> TaskResult[GenreCanonicalizeResult]:
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
@@ -464,6 +472,14 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         judge: GenreJudge | None,
     ) -> TaskResult[GenreCanonicalizeResult]:
         result = GenreCanonicalizeResult(dry_run=payload.dry_run)
+        if not payload.dry_run and payload.tags is None:
+            # 全库真跑 (与 confirm_all 同口径) 才做整库备份; 按标签的小范围重算不备份.
+            # 备份先于任何写入 (含种子灌入): 备份不成功一行也不动. 没有数据目录 (精简构造) 时跳过.
+            backup = await self._backup()
+            if backup is False:
+                reason = "数据库备份失败, 库里没有任何改动"
+                return TaskResult(success=False, result=result, error=reason)
+            result.backup = str(backup) if backup is not None else None
         target = tag_target(hot)
         rule_sets: list[NfoTagRules] = [hot.nfo.tags, NfoConfig().tags]
         service = GenreCanonService(
@@ -537,6 +553,23 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         logger.info("genre canonicalize done", **result.model_dump(exclude={"type"}))
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=result)
+
+    async def _backup(self) -> Path | bool | None:
+        """做数据库在线备份. 没有数据目录时跳过返回 ``None``; 做了返回路径; 失败返回 ``False``."""
+        if self._state_dir is None:
+            return None
+        try:
+            path = await asyncio.to_thread(
+                backup_sqlite_database,
+                self._state_dir / DB_FILENAME,
+                dest_dir=self._state_dir / BACKUP_DIRNAME / _BACKUP_SUBDIR,
+                keep=_BACKUP_KEEP,
+                label="genre-canonicalize",
+            )
+        except Exception:
+            logger.error("genre canonicalize backup failed", exc_info=True)
+            return False
+        return path if path is not None else False
 
     async def _scope(self, payload: GenreCanonicalizePayload) -> list[TagFilmRaw]:
         if payload.tags is not None:
