@@ -42,7 +42,7 @@ from ..observability import SiteOutcomeKind, current, get_recorder, invoke_sourc
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name
-from ..utils.text import normalize_long_text, strip_promo_boilerplate
+from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -1749,12 +1749,13 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
 
 
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
-    """长文本在进入聚合前收成纯文本并去掉宣传套话 (翻译之前).
+    """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (翻译之前).
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
     函数幂等, 与落库钩子重复调用安全.
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
+    meta.title = strip_number_prefix(meta.title, meta.number)
     return meta
 
 
