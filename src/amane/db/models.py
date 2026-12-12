@@ -971,7 +971,7 @@ class FacetRuleChange(SQLModel, table=True):
     kind: FacetKind = Field(index=True)
     source_name: str = Field(nullable=False)
     change: str = Field(nullable=False)
-    """``added`` / ``changed`` / ``removed``."""
+    """``added`` / ``changed`` / ``removed``; 另有 ``run`` 记号行 (``source_name`` 为空): 新版本真跑的同步每类写一行, 用来分辨它与没有前后值记录的旧任务, 撤回时跳过它."""
     before_target: str | None = Field(default=None)
     before_evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     after_target: str | None = Field(default=None)
@@ -1014,6 +1014,8 @@ class FacetFilmRule(SQLModel, table=True):
     """写下 (或最后一次改写) 这条结论的 FACET_NAMES_SYNC 任务号."""
     previous_target: str | None = Field(default=None)
     """这条结论被同一部片、同一来源名的新结论改写前的目标 (撤回时改回; 空表示这次是新建的, 撤回就删)."""
+    previous_task_id: int | None = Field(default=None)
+    """改写前这条结论的任务号 (撤回改回旧目标时一并恢复, 这样按「从最新往回撤」的顺序撤完不留残留)."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 

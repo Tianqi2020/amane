@@ -63,6 +63,9 @@ def apply_list(names: list[str], rules: RulesBySource) -> list[str]:
     return out
 
 
+PRIMARY_NAME_SITES = frozenset({"dmm", "r18dev"})
+"""取值站是这些站时, 它和 r18dev 对牌子的说法不一致是数据冲突 (同步列清单交人看), 刮削照常套规则, 不按牌子编号核对 (同步与刮削同一套判断)."""
+
 BRAND_ID_KEYS: dict[FacetKind, str] = {FacetKind.STUDIO: "maker_id", FacetKind.PUBLISHER: "label_id"}
 """r18dev 快照里牌子编号的字段: 片商 ↔ maker_id, 发行商 ↔ label_id."""
 
