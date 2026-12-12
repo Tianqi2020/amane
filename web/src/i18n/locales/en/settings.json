@@ -23,6 +23,7 @@
     "test_mode": "Test mode",
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
+    "facet_names": "Studio / label names",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
@@ -53,6 +54,7 @@
       "discard": "Discard",
       "cleanup": "Legacy files & trash",
       "facet_dedup": "Duplicate names",
+      "facet_names": "Studio / label names",
       "library_view": "Library display & search",
       "llm": "Translation",
       "ruling": "LLM rulings & dedup",
@@ -93,7 +95,8 @@
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
-    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on"
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -183,6 +186,14 @@
       "verify_cover": {
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"
+      },
+      "cover_ratio_tolerance": {
+        "label": "Cover ratio tolerance",
+        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used"
+      },
+      "poster_ratio_tolerance": {
+        "label": "Source poster ratio tolerance",
+        "description": "Fall back to the next source if a (non-cropped) source poster differs from the DMM poster by more than this fraction in aspect ratio. When the DMM poster is too small to serve as a reference, it is compared with the poster crop ratio. Images whose size cannot be read are not used"
       },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
@@ -322,6 +333,10 @@
             }
           }
         }
+      },
+      "title_noise_patterns": {
+        "label": "Title Cleanup Patterns",
+        "description": "Regular expressions, one per line. Promo, delivery or bonus markers that sites append to titles (e.g. 【圧倒的4K映像でヌク！】, (BOD)) are removed as whole segments while scraping; only matched text is removed, and a title that would become empty is left alone"
       },
       "field_blacklist": {
         "label": "Field Exclusions",
@@ -1352,6 +1367,7 @@
           "discard_movie_nfo": "Backfill movie.nfo",
           "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1384,6 +1400,7 @@
             "discard_movie_nfo": "Backfill movie.nfo",
             "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
+            "facet_names_sync": "Sync studio / label names",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -1420,6 +1437,7 @@
           "discard_movie_nfo": "Backfill movie.nfo",
           "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1454,6 +1472,7 @@
           "discard_movie_nfo": "Backfill movie.nfo",
           "sources_backfill": "Backfill source store",
           "facet_dedup": "Facet dedup",
+          "facet_names_sync": "Sync studio / label names",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1486,6 +1505,7 @@
             "discard_movie_nfo": "Backfill movie.nfo",
             "sources_backfill": "Backfill source store",
             "facet_dedup": "Facet dedup",
+            "facet_names_sync": "Sync studio / label names",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -2101,6 +2121,50 @@
             "tag": "Tag",
             "director": "Director"
           }
+        }
+      }
+    },
+    "facet_names": {
+      "enabled": {
+        "label": "Sync studio / label names",
+        "description": "Allow the Sync studio / label names task to change rules and names in the library. When off the task only logs a line; existing automatic rules keep working"
+      },
+      "studio_order": {
+        "label": "Studio name order",
+        "description": "The first one with a value wins: Manual = a name added by hand (Chinese), English = r18dev English name, Japanese = r18dev Japanese name. Default Manual, English, Japanese (studios keep English)",
+        "$": {
+          "options": {
+            "manual": "Manual",
+            "en": "English",
+            "ja": "Japanese"
+          }
+        }
+      },
+      "publisher_order": {
+        "label": "Label name order",
+        "description": "Same as above. Default Manual, Japanese (labels use Japanese; a Japanese name that is already Latin, like MOODYZ DIVA, is kept as is)",
+        "$": {
+          "options": {
+            "manual": "Manual",
+            "en": "English",
+            "ja": "Japanese"
+          }
+        }
+      },
+      "sync_after_r18_import": {
+        "label": "Sync after r18dev import",
+        "description": "Run the studio / label name sync once after a successful r18dev dump import (the master switch above must also be on)"
+      },
+      "exclude": {
+        "label": "Names to keep as they are",
+        "description": "List spellings per kind (one per line): a listed spelling, and any spelling that differs from it only in full/half-width or punctuation, is kept as it is: no automatic rule, never renamed or merged. Existing automatic rules for such spellings are removed at the next sync (names already changed in the library are not changed back). Use it to keep one name as it is",
+        "studio": {
+          "label": "Studios",
+          "description": "Studio spellings to keep"
+        },
+        "publisher": {
+          "label": "Labels (publishers)",
+          "description": "Label spellings to keep"
         }
       }
     },

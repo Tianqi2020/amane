@@ -69,7 +69,6 @@ def test_apply_import_conflict(
 
     assert meta.title == title
     assert meta.field_sources["title"] == ("dmm" if choice is NfoReviewChoice.ONLINE else "local_nfo")
-    assert outcome.locked == {F.TITLE}
     [review] = outcome.reviews
     assert (review.status, review.choice) == (status, choice)
     assert review.nfo_value == "中文标题"
@@ -96,7 +95,6 @@ def test_apply_import_fills_and_unions() -> None:
     # 演员沿用网上同名项的性别.
     assert [(a.name, a.gender) for a in meta.actors] == [("乙", ActorGender.UNKNOWN), ("甲", ActorGender.FEMALE)]
     assert meta.tags == ["巨乳", "中文字幕"]
-    assert outcome.locked == {F.PLOT, F.ACTORS, F.TAGS}
     # 网上缺值的字段不进判定记录.
     assert {r.field for r in outcome.reviews} == {F.ACTORS, F.TAGS}
 
@@ -195,9 +193,9 @@ async def test_import_with_llm(repo: Repository, resource_store: ResourceStore, 
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
     assert (meta.title, meta.plot, meta.studio, meta.runtime) == ("中文标题", "旧简介", "片商", 120)
-    # 一致的字段不送大模型, 也不加锁.
+    # 一致的字段不送大模型; 导入不加锁.
     assert adjudicator.calls == [[F.TITLE]]
-    assert set(meta.locked_fields) == {"title", "plot"}
+    assert meta.locked_fields == []
     assert meta.field_sources["title"] == "local_nfo"
     assert "local_nfo" in meta.raw
 
@@ -522,8 +520,6 @@ def test_apply_import_release_ruled_by_rule(
 
     assert meta.release == (physical or nfo_release)
     assert meta.field_sources["release"] == decided_source
-    # 规则每次带旧 NFO 的刮削都会重算, 不加锁.
-    assert outcome.locked == set()
     [review] = outcome.reviews
     # 规则定值不留待审, 也没有大模型把握度.
     assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, choice, None)

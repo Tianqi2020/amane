@@ -122,3 +122,110 @@ async def test_anchor_title_not_japanese_falls_to_next_source() -> None:
         field_language={TITLE: Language.JP},
     )
     assert result.metadata.title == "日本語のタイトル"
+
+
+async def _run_chain(sources: list[tuple[SiteName, MediaMetadata | None]], **kwargs: object):
+    chains = compile_priority([site for site, _ in sources], {})
+    return await aggregate(
+        SearchQuery("ABC-123"),
+        {str(site): _Crawler(data) for site, data in sources},
+        chains,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+DIRECTORS, SERIES = MetadataField.DIRECTORS, MetadataField.SERIES
+JP = {DIRECTORS: Language.JP, SERIES: Language.JP, STUDIO: Language.JP}
+LIB = SiteName.JAVLIBRARY
+
+
+@pytest.mark.asyncio
+async def test_romanized_director_yields_to_later_japanese_source() -> None:
+    """日文口径: 前面来源给罗马字、后面来源给含日文的写法时取后者."""
+    result = await _run_chain(
+        [(DMM, _meta()), (LIB, _meta(directors=["SamoAri"])), (BUS, _meta(directors=["さもあり"]))],
+        field_language=JP,
+    )
+    assert result.metadata.directors == ["さもあり"]
+    assert result.field_sources["directors"] == str(BUS)
+
+
+@pytest.mark.asyncio
+async def test_romanized_only_candidate_is_used_with_note() -> None:
+    result = await _run_chain([(DMM, _meta()), (LIB, _meta(directors=["SamoAri"]))], field_language=JP)
+    assert result.metadata.directors == ["SamoAri"]
+    assert result.field_sources["directors"] == str(LIB)
+    assert result.field_notes["directors"] == [f"romanized_only:{LIB}"]
+
+
+@pytest.mark.asyncio
+async def test_latin_studio_kept_when_no_japanese_alternative() -> None:
+    """本身就是英文名的片商: 没有别的来源给含日文的写法时照常取第一个."""
+    result = await _run_chain([(DMM, _meta(studio="MOODYZ")), (BUS, _meta(studio="MOODYZ"))], field_language=JP)
+    assert result.metadata.studio == "MOODYZ"
+    assert result.field_sources["studio"] == str(DMM)
+
+
+@pytest.mark.asyncio
+async def test_romanized_preference_only_for_japanese_language_fields() -> None:
+    result = await _run_chain(
+        [(LIB, _meta(directors=["SamoAri"])), (BUS, _meta(directors=["さもあり"]))],
+        field_language={DIRECTORS: Language.ZH_CN},
+    )
+    assert result.metadata.directors == ["SamoAri"]
+    assert DIRECTORS not in result.field_notes or not result.field_notes["directors"]
+
+
+PUBLISHER = MetadataField.PUBLISHER
+
+
+@pytest.mark.asyncio
+async def test_studio_and_publisher_romanized_not_demoted() -> None:
+    """片商 / 发行商按中 > 英 > 日取, 不套罗马字降级: 前面来源的英文写法照常胜出."""
+    field_language = {**JP, PUBLISHER: Language.JP}
+    result = await _run_chain(
+        [(DMM, _meta(studio="Max A", publisher="Calen")), (LIB, _meta(studio="マックスエー", publisher="カレン"))],
+        field_language=field_language,
+    )
+    assert result.metadata.studio == "Max A" and result.metadata.publisher == "Calen"
+    assert result.field_sources["studio"] == str(DMM)
+    assert not result.field_notes.get("studio") and not result.field_notes.get("publisher")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("SamoAri", True),
+        ("ＳａｍｏＡｒｉ", True),  # 全角拉丁字母
+        ("さもあり", False),
+        ("森田 Taro", False),  # 含汉字
+        ("X（エックス）", False),
+        ("12345", False),  # 没有字母
+        ("", False),
+    ],
+)
+def test_is_romanized(value: str, expected: bool) -> None:
+    from amane.utils.language import is_romanized
+
+    assert is_romanized(value) is expected
+
+
+@pytest.mark.asyncio
+async def test_romanized_mixed_list_with_japanese_name_is_not_romanized() -> None:
+    """名单里混有日文名: 整份不算罗马字, 照常按链序取 (all 不能写成 any)."""
+    result = await _run_chain(
+        [(LIB, _meta(directors=["SamoAri", "さもあり"])), (BUS, _meta(directors=["別人"]))], field_language=JP
+    )
+    assert result.metadata.directors == ["SamoAri", "さもあり"]
+    assert result.field_sources["directors"] == str(LIB)
+
+
+@pytest.mark.asyncio
+async def test_romanized_series_yields_to_later_japanese_source() -> None:
+    """前一个来源只有罗马字, 后一个来源有日文写法, 最终取日文, 且不留 romanized_only 说明."""
+    result = await _run_chain(
+        [(DMM, _meta()), (LIB, _meta(series="Roman Series")), (BUS, _meta(series="日本語シリーズ"))],
+        field_language=JP,
+    )
+    assert result.metadata.series == "日本語シリーズ"
+    assert not result.field_notes.get("series")

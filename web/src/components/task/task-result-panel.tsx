@@ -138,6 +138,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <DiscardMovieNfoResultView result={result} />;
     case "facet_dedup":
       return <FacetDedupCounts result={result} />;
+    case "facet_names_sync":
+      return <FacetNamesSyncCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
     case "nfo_tag_repair":
@@ -234,6 +236,330 @@ function SemanticCounts({ result }: { result: Extract<TaskResult, { type: "seman
         </Badge>
       )}
     </Group>
+  );
+}
+
+export function FacetNamesSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "facet_names_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  if (result.skipped) {
+    return (
+      <Text size="sm" c="dimmed">
+        {t(`result.facetNamesSync.skipped.${result.skipped}`)}
+      </Text>
+    );
+  }
+  return (
+    <Stack gap="xs">
+      {result.dry_run && (
+        <Group gap="xs">
+          <Badge variant="filled" color="yellow">
+            {t("result.facetNamesSync.preview")}
+          </Badge>
+        </Group>
+      )}
+      {(result.refused ?? []).map((reason) => (
+        <Text key={reason} size="sm" c="red">
+          {t("result.facetNamesSync.refused", { value: reason })}
+        </Text>
+      ))}
+      {(["studio", "publisher"] as const).map((kind) => {
+        const part = result[kind];
+        if (!part) return null;
+        const changes = part.changes ?? [];
+        const manualBrands = part.manual_display ?? [];
+        const rejected = part.rejected_items ?? [];
+        const multiple = part.still_multiple ?? [];
+        const removedTargets = part.removed_targets_in_use ?? [];
+        const byFilmRules = part.by_film_rule_items ?? [];
+        const filmChanges = part.film_change_items ?? [];
+        const byFilmConflicts = part.by_film_conflicts ?? [];
+        const extraRules = part.extra_rule_items ?? [];
+        const twinBrands = part.twin_brands ?? [];
+        const displayFallbacks = part.display_fallbacks ?? [];
+        return (
+          <Stack key={kind} gap={4}>
+            <Group gap="xs">
+              <Text size="sm" fw={500}>
+                {t(`result.facetNamesSync.${kind}`)}
+              </Text>
+              <Badge variant="light" color="gray">
+                {t("result.facetNamesSync.brands", { value: part.brands ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="blue">
+                {t("result.facetNamesSync.rules", {
+                  added: part.rules_added ?? 0,
+                  changed: part.rules_changed ?? 0,
+                  removed: part.rules_removed ?? 0,
+                })}
+              </Badge>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.renamed", { value: part.entities_renamed ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.merged", { value: part.entities_merged ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.films", { value: part.films_changed ?? 0 })}
+              </Badge>
+              <Badge variant="light" color="yellow">
+                {t("result.facetNamesSync.unmapped", {
+                  value: part.unmapped ?? 0,
+                  multiple: part.unmapped_multiple ?? 0,
+                  conflict: part.unmapped_manual_conflict ?? 0,
+                  notInR18: part.unmapped_not_in_r18 ?? 0,
+                  noBrand: part.unmapped_no_brand_in_r18 ?? 0,
+                  split: part.unmapped_split ?? 0,
+                  contested: part.unmapped_contested_in_library ?? 0,
+                  byFilmConflict: part.unmapped_by_film_conflict ?? 0,
+                  ownerMismatch: part.unmapped_owner_mismatch ?? 0,
+                })}
+              </Badge>
+              {(part.by_film_rules ?? 0) > 0 && (
+                <Badge variant="light" color="teal">
+                  {t("result.facetNamesSync.byFilmRules", { value: part.by_film_rules })}
+                </Badge>
+              )}
+              {(part.film_changes ?? 0) > 0 && (
+                <Badge variant="light" color="teal">
+                  {t("result.facetNamesSync.filmChanges", { value: part.film_changes })}
+                </Badge>
+              )}
+              {(part.skipped_brands ?? 0) > 0 && (
+                <Badge variant="light" color="gray">
+                  {t("result.facetNamesSync.skippedBrands", { value: part.skipped_brands })}
+                </Badge>
+              )}
+              {(part.rejected ?? 0) > 0 && (
+                <Badge variant="filled" color="red">
+                  {t("result.facetNamesSync.rejected", { value: part.rejected })}
+                </Badge>
+              )}
+            </Group>
+            {changes.length > 0 && (
+              <Stack gap={2}>
+                {changes.map((change) => (
+                  <Text key={`${change.old}->${change.new}`} size="xs" c="dimmed">
+                    {change.old} → {change.new} ({t(`result.facetNamesSync.${change.action}`)},{" "}
+                    {change.films})
+                  </Text>
+                ))}
+                {part.truncated && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: changes.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {byFilmRules.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.byFilmRuleList")}
+                </Text>
+                {byFilmRules.map((rule) => (
+                  <Text key={rule.name} size="xs" c="dimmed">
+                    {t("result.facetNamesSync.byFilmRuleItem", {
+                      name: rule.name,
+                      target: rule.target,
+                      films: rule.films,
+                      resolved: rule.resolved,
+                      notInR18: rule.not_in_r18,
+                      noBrand: rule.no_brand,
+                    })}
+                    {(rule.contested_with ?? []).length > 0 &&
+                      ` · ${t("result.facetNamesSync.noteContested", { ids: (rule.contested_with ?? []).join(", ") })}`}
+                    {(rule.twins ?? []).length > 0 &&
+                      ` · ${t("result.facetNamesSync.noteTwins", { ids: (rule.twins ?? []).join(", ") })}`}
+                    {rule.display_fallback &&
+                      ` · ${t("result.facetNamesSync.noteFallback", {
+                        wanted: rule.display_fallback.wanted,
+                        used: rule.display_fallback.used,
+                        ids: (rule.display_fallback.contested_with ?? []).join(", "),
+                      })}`}
+                  </Text>
+                ))}
+                {(part.by_film_rules ?? 0) > byFilmRules.length && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: byFilmRules.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {extraRules.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.extraRuleList")}
+                </Text>
+                {extraRules.map((rule) => (
+                  <Text key={rule.name} size="xs" c="dimmed">
+                    {rule.name} → {rule.target} (
+                    {t("result.facetNamesSync.noteContested", {
+                      ids: (rule.contested_with ?? []).join(", "),
+                    })}
+                    )
+                  </Text>
+                ))}
+                {(part.extra_rules ?? 0) > extraRules.length && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: extraRules.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {twinBrands.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.twinList", {
+                    value: part.twin_brands_total ?? twinBrands.length,
+                  })}
+                </Text>
+                {twinBrands.map((twin) => (
+                  <Text key={twin.ids.join(",")} size="xs" c="dimmed">
+                    {twin.names.join(" / ")} [{twin.ids.join(", ")}] → {twin.display ?? "-"}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {displayFallbacks.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.fallbackList", {
+                    value: part.display_fallbacks_total ?? displayFallbacks.length,
+                  })}
+                </Text>
+                {displayFallbacks.map((item) => (
+                  <Text key={item.names.join("|")} size="xs" c="dimmed">
+                    {item.names.join(" / ")} → {item.display} ({item.wanted_name ?? item.wanted} →{" "}
+                    {item.used};{" "}
+                    {t("result.facetNamesSync.noteContested", {
+                      ids: (item.contested_with ?? []).join(", "),
+                    })}
+                    )
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {filmChanges.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.filmChangeList")}
+                </Text>
+                {filmChanges.map((change) => (
+                  <Text key={`${change.number}:${change.old}`} size="xs" c="dimmed">
+                    {change.number}: {change.old} → {change.new}
+                  </Text>
+                ))}
+                {(part.film_changes ?? 0) > filmChanges.length && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: filmChanges.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {byFilmConflicts.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.byFilmConflicts", {
+                    value: part.by_film_conflicts_total ?? byFilmConflicts.length,
+                  })}
+                </Text>
+                {byFilmConflicts.map((conflict) => (
+                  <Text
+                    key={`${conflict.name}:${conflict.target}:${conflict.contested}`}
+                    size="xs"
+                    c="orange"
+                  >
+                    {t(
+                      conflict.rule_removed
+                        ? "result.facetNamesSync.byFilmConflictRemoved"
+                        : "result.facetNamesSync.byFilmConflictItem",
+                      {
+                        name: conflict.name,
+                        target: conflict.target,
+                        films: conflict.films,
+                        others: conflict.others.join(" / "),
+                        movedCount: conflict.moved ?? 0,
+                        contested: conflict.contested
+                          ? t("result.facetNamesSync.byFilmConflictContested")
+                          : "",
+                        moved:
+                          (conflict.moved ?? 0) > 0
+                            ? t("result.facetNamesSync.byFilmConflictMoved", {
+                                moved: conflict.moved,
+                              })
+                            : "",
+                      },
+                    )}
+                    {(conflict.samples ?? []).length > 0 &&
+                      ` (${t("result.facetNamesSync.samples", { value: (conflict.samples ?? []).join(", ") })})`}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {rejected.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="red">
+                  {t("result.facetNamesSync.rejectedList")}
+                </Text>
+                {rejected.map((item) => (
+                  <Text key={`${item.old}->${item.new}`} size="xs" c="red">
+                    {item.old} → {item.new}: {item.reason}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {multiple.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.stillMultiple", {
+                    value: part.still_multiple_total ?? multiple.length,
+                  })}
+                </Text>
+                {multiple.map((item) => (
+                  <Text key={item.display} size="xs" c="orange">
+                    {item.display}: {item.names.join(" / ")}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {removedTargets.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.removedTargets")}
+                </Text>
+                {removedTargets.map((item) => (
+                  <Text key={item.source} size="xs" c="orange">
+                    {item.source} → {item.target} ({item.films})
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {manualBrands.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.manualDisplay", {
+                    value: part.manual_display_total ?? manualBrands.length,
+                  })}
+                </Text>
+                {manualBrands.map((brand) => (
+                  <Text
+                    key={`${brand.display}:${brand.names.join("|")}`}
+                    size="xs"
+                    c={brand.conflict ? "orange" : "dimmed"}
+                  >
+                    {brand.names.join(" / ")} → {brand.display}
+                    {brand.conflict ? ` (${t("result.facetNamesSync.manualConflict")})` : ""}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+          </Stack>
+        );
+      })}
+    </Stack>
   );
 }
 
@@ -479,6 +805,11 @@ export function GenreCanonicalizeCounts({
             {t(`result.genreCanonicalize.${key}`, { value: value ?? 0 })}
           </Badge>
         ))}
+      {result.backup && (
+        <Text size="xs" c="dimmed">
+          {t("result.genreCanonicalize.backup", { value: result.backup })}
+        </Text>
+      )}
       {result.miss_rate != null && (
         <Badge variant="light" color="orange">
           {t("result.genreCanonicalize.missRate", {

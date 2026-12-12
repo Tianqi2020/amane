@@ -30,6 +30,7 @@ from .engine import (
     field_source_key,
     fresh_sites,
     frozen_snapshots,
+    title_noise_patterns,
 )
 from .merge import compute_merge_updates
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
@@ -66,4 +67,5 @@ __all__ = [
     "merge_actor_metadata",
     "merge_actor_rows_fill_empty",
     "merge_actor_scrape_result",
+    "title_noise_patterns",
 ]

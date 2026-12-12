@@ -15,6 +15,7 @@ from amane.config import HotSettings
 from amane.crawlers.models import FilmActor
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
+from amane.handlers.scrape import _kana_residue
 from amane.handlers.translate_terms import film_terms, split_parenthetical
 from amane.llm.failures import TranslationFailureKind, collect_failures
 
@@ -333,3 +334,29 @@ async def test_plot_kana_names_do_not_trigger_retry(repo: Repository, resource_s
     await _run(repo, resource_store, translator)
 
     assert len(translator.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # 真漏译: 保持报出 (START-253)
+        ("【成人式マジックはあります】两人", ["マジックはあります"]),
+        ("あ" * 3 + "いうえお", ["あああいうえお"]),
+        ("カーーー", ["カーーー"]),
+        # 只由长音符组成的分隔线不是日文 (SONE-544)
+        ("结束了！！\nーーーーーーーーーーーーーーーーーーーーー\n从小一起", []),
+        ("ーーーー", []),
+        # 汉字名后括号里的假名注音 (MIDV-695)
+        ("堀田真央（ほったまお）在MOODYZ出道", []),
+        ("堀田真央(ほったまお)在MOODYZ出道", []),
+        ("堀田・真央（ほった・まお）登场", []),
+        # 括号里不是纯假名 / 前面不是汉字名: 照常报出
+        ("她说（マジックはあります）", ["マジックはあります"]),
+        ("堀田真央（マジックはあります。ね）", ["マジックはあります"]),
+        # 不足 4 个假名
+        ("みれい担", []),
+        ("", []),
+    ],
+)
+def test_kana_residue(text: str, expected: list[str]) -> None:
+    assert _kana_residue(text, ((), (), ())) == expected
