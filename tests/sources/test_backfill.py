@@ -1,5 +1,6 @@
 """来源库回填: 抓取时间怎么补 (任务记录 / 旧 NFO 导入 / 无任务记录)、归档导入、幂等、取代链、任务外壳."""
 
+import asyncio
 import json
 import sqlite3
 import threading
@@ -13,7 +14,7 @@ import pytest_asyncio
 
 from amane.aggregate.models import SiteObservation
 from amane.db import raw_archive
-from amane.db.models import TaskType
+from amane.db.models import Resource, TaskType
 from amane.db.repository import Repository
 from amane.handlers import SourcesBackfillHandler, SourcesBackfillPayload
 from amane.handlers import sources_backfill as handler_module
@@ -741,7 +742,6 @@ async def test_n2_tie_with_different_hash_keeps_the_live_row_current(store: Sour
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_task_backfills_resources_with_task_basis_and_is_idempotent(repo: Repository, tmp_path: Path) -> None:
-    from amane.db.models import Resource
 
     task_id = await _scrape(repo, 1, ["dmm"])
     done = await repo.get_task(task_id)
@@ -965,7 +965,6 @@ async def test_cancel_while_reading_archive_is_not_masked_by_close_value_error(
     repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """小问题: 取消时读归档的线程还没返回, 关生成器会抛 ValueError; 它不能盖掉取消异常."""
-    import asyncio
 
     data = tmp_path / "data"
     (data / "archive").mkdir(parents=True)

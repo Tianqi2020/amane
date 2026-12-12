@@ -9,14 +9,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.crawlers.http import HttpClient
+from amane.crawlers.http import HttpClient, collect_details
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.nagae import NagaeCrawler, page_number
-from amane.enums import ActorGender
+from amane.enums import ActorGender, BrowserMode
+from amane.net.http import RateLimiters, WebClient
 
 FIXTURES = Path(__file__).parent / "fixtures" / "nagae"
 BASE = "https://www.nagae-style.com"
@@ -241,12 +243,6 @@ async def test_unparsable_sale_date_falls_back_to_rental_then_digital_date() -> 
 @pytest.mark.asyncio
 async def test_only_the_detail_page_is_captured_not_the_search_page() -> None:
     """D1 = a: 只存影片详情页. 检索页 (``/?s=``) 的原文不记, 详情页记一份."""
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from amane.crawlers.http import collect_details
-    from amane.enums import BrowserMode
-    from amane.net.http import RateLimiters, WebClient
 
     pages = _hit_pages()
 

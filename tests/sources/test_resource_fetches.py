@@ -1,6 +1,7 @@
 """图片 / 预告的第一层记录 (``resource_fetches``): 每种下载结果与 HEAD 核对都留一行, 站键与对象取自调用方的上下文,
 写失败不影响取图, ``derived:`` 不记, 同网址新观测取代旧行."""
 
+import asyncio
 import hashlib
 import io
 import sqlite3
@@ -13,6 +14,7 @@ import pytest_asyncio
 from PIL import Image
 from sqlmodel import select
 
+from amane.crawlers.http import capture_detail, collect_details
 from amane.db.models import Resource
 from amane.lineage import append_only as ao
 from amane.media import ResourceStore
@@ -27,6 +29,7 @@ from amane.sources.resource_context import (
     HEAD_UNCHANGED,
     HEAD_UNVERIFIABLE,
     ResourceSites,
+    current_context,
     note_resource_fetch,
     resource_context,
 )
@@ -501,10 +504,6 @@ async def test_migration_4_to_5_rebuilds_chains_per_method(tmp_path: Path) -> No
 @pytest.mark.asyncio
 async def test_concurrent_scrapes_do_not_mix_resource_context_or_captured_pages() -> None:
     """小问题: 两个刮削任务并发时, 各自的 resource_context 与详情页截取互不串 (ContextVar 按任务隔离)."""
-    import asyncio
-
-    from amane.crawlers.http import capture_detail, collect_details
-    from amane.sources.resource_context import current_context
 
     gate = asyncio.Event()
 

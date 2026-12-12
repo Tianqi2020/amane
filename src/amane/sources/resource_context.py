@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -20,6 +20,7 @@ from typing import Any
 
 import structlog
 
+from ..observability.recorder import get_task_id
 from . import runtime
 
 logger = structlog.get_logger()
@@ -83,12 +84,23 @@ class ResourceSites:
         return cls(sites, dict(item_origins or {}))
 
 
+_SNAPSHOT_URL_KEYS = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart", "extrafanart_urls", "image_urls")
+
+
+def snapshot_resource_urls(snapshot: Mapping[str, Any]) -> Iterator[str]:
+    """一份站点快照里引用的图片 / 预告原网址 (列表, 或 ``extrafanart_urls`` 那样按站分组的字典)."""
+    for key in _SNAPSHOT_URL_KEYS:
+        value = snapshot.get(key)
+        groups = value.values() if isinstance(value, Mapping) else [value]
+        for group in groups:
+            if isinstance(group, list):
+                yield from (u for u in group if isinstance(u, str) and u)
+
+
 def sites_from_raw(raw: Mapping[str, Any] | None) -> ResourceSites:
     """从库里存的各站快照 (``Metadata.raw``: 站键 -> 快照) 得出 ``{网址: 站键}``: 整理时没有刮削结果里的 ``item_sources``, 退而用这个.
 
     同一网址几个站都引用时取先出现的 (与 ``ResourceSites.build`` 的 ``setdefault`` 同一口径); 看不出站的网址不登记."""
-    from .backfill import snapshot_resource_urls  # 延迟导入: backfill 依赖 store
-
     sites: dict[str, str] = {}
     for site_key, snapshot in (raw or {}).items():
         if isinstance(snapshot, Mapping):
@@ -147,13 +159,7 @@ async def note_resource_fetch(url: str, outcome: str, **fields: Any) -> None:
             values.setdefault("actor_id", ctx.actor_id)
             values.setdefault("site_key", ctx.sites.site_of(url))
         if values.get("task_id") is None:
-            values["task_id"] = ctx.task_id if ctx is not None and ctx.task_id is not None else _task_id()
+            values["task_id"] = ctx.task_id if ctx is not None and ctx.task_id is not None else get_task_id()
         await store.record_resource_fetch(url=url, outcome=outcome, **values)
     except Exception:
         logger.error("resource fetch note failed", url=url, outcome=outcome, exc_info=True)
-
-
-def _task_id() -> int | None:
-    from ..observability import get_task_id  # 延迟导入: observability 依赖更多模块
-
-    return get_task_id()
