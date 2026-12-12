@@ -1275,6 +1275,10 @@
       "default_rate_limit": {
         "label": "Default Rate Limit",
         "description": "Only applies to hosts that are not configured in Rate Limits or in a site's settings (such as image CDNs); most sites have their own default limit and are not affected"
+      },
+      "tls_insecure_hosts": {
+        "label": "Skip Certificate Check For Hosts",
+        "description": "Host names whose HTTPS certificate is not verified (subdomains included). Empty by default: every site is verified. Only add a site you trust whose certificate is broken; connections to it are then not protected against interception. Local http:// services are not affected"
       }
     },
     "worker": {
