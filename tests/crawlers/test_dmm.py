@@ -1090,3 +1090,51 @@ async def test_r18_mono_lookup_failure_is_logged_not_raised() -> None:
     crawler = DmmCrawler(AsyncMock(spec=HttpClient), r18_db=database)
     assert await crawler._r18_mono_cids("MOON-003") == []
     assert await DmmCrawler(AsyncMock(spec=HttpClient))._r18_mono_cids("MOON-003") == []
+
+
+# --- Q157: 特典版另有 cid (``start00331v``), 片长与普通版不同 ---
+
+_DIGITAL_V_URL = "https://video.dmm.co.jp/av/content/?id=start00331v&i3_ref=search"
+
+
+def _edition_client(search_urls: tuple[str, ...], *, v_minutes: int) -> AsyncMock:
+    """普通版配信 120 分 (``_DIGITAL_RESPONSE``), 特典版配信 ``v_minutes`` 分; 通販页是普通版的真实页面."""
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    special = {"data": {"ppvContent": {**base, "duration": v_minutes * 60, "title": "特典版"}}}
+    client = _dmm_client(search_urls, mono_html=_mono_html())
+
+    async def post_json(_url: str, *, json: dict, **_: object) -> dict:
+        return special if json["variables"]["id"] == "start00331v" else _DIGITAL_RESPONSE
+
+    client.post_json.side_effect = post_json
+    return client
+
+
+@pytest.mark.asyncio
+async def test_fetch_switches_to_special_edition_matching_file_duration() -> None:
+    mono_runtime = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono_runtime is not None and mono_runtime.runtime not in (None, 180)
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=180)
+
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
+
+    assert meta is not None
+    assert (meta.number, meta.runtime, meta.title) == ("START-331", 180, "特典版")
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_regular_edition_when_it_matches_or_no_edition_matches() -> None:
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=180)
+    regular = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(120)))
+    assert regular is not None and regular.title != "特典版"
+
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=180)
+    neither = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(400)))
+    assert neither is not None and neither.title != "特典版"
+
+
+@pytest.mark.asyncio
+async def test_fetch_never_switches_without_file_duration() -> None:
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=180)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None and meta.title != "特典版"
