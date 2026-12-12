@@ -996,3 +996,97 @@ async def test_gpu_busy_with_single_worker_stops_instead_of_waiting(
 
     assert result.result is not None and (result.result.stop_reason, result.result.upscaled) == ("gpu_busy", 0)
     assert sleeps == [] and result.result.remaining == 1
+
+
+# --- Q148: 超分关着也取回原图; 写回前另存旧超分结果, 原图与超分结果各存一份 ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_disabled_sr_still_restores_originals_and_archives_legacy_product(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    client, cfg = _Client(), _cfg()
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    cfg.sr.enabled = False
+
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    assert result.result is not None and result.result.enabled is False
+    assert (result.result.legacy_total, result.result.repaired, result.result.repair_failed) == (1, 1, 0)
+    assert result.success and result.error is not None and "未启用" in result.error
+    assert fake_sr == []  # 超分关着: 只取回原图, 不超分
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None and "sr" not in record.meta
+    assert resource_store.full_path(record).read_bytes() == _jpeg(_SMALL, "blue")  # 原图写回原位
+    legacy = record.meta["sr_legacy"]
+    archived = resource_store.sr_dir / legacy["file"]["path"]
+    assert archived.read_bytes() == _jpeg(_SR_SIZE, "green")  # 旧超分结果另存一份
+    assert legacy["params"]["scale"] == 2 and legacy["file"]["width"] == _SR_SIZE[0]
+    assert resource_store.served(record)[0] == resource_store.full_path(record)  # 另存的只留存, 不对外提供
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archived_legacy_product_survives_orphan_purge_and_goes_with_record(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    client, cfg = _Client(), _cfg(enabled=False)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None
+    archived = resource_store.sr_dir / record.meta["sr_legacy"]["file"]["path"]
+
+    assert await resource_store.purge_orphan_products(min_age_seconds=0) == (0, 0)
+    assert archived.exists()
+
+    await resource_store.invalidate("https://s/p.jpg")
+    assert not archived.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_keeps_disk_when_archive_fails(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, cfg = _Client(), _cfg(enabled=False)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    before = _snapshot(resource_store)
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("amane.media.resource_store.shutil.copyfile", boom)
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    assert result.result is not None and (result.result.repaired, result.result.repair_failed) == (0, 1)
+    assert "另存旧超分结果失败" in result.result.notes[0]
+    assert _snapshot(resource_store) == before  # 没另存成功就不覆盖盘上那份
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None and resource_store.has_legacy_marker(record)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreferenced_purge_keeps_row_with_archived_legacy_product(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    client, cfg = _Client(), _cfg(enabled=False)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
+    await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    await resource_store.purge_unreferenced(set(), set())
+
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None  # 带另存旧超分结果的行算有出处: 只删本机文件, 记录与另存那份保留
+    assert record.meta["local"]["state"] == "offloaded"
+    assert (resource_store.sr_dir / record.meta["sr_legacy"]["file"]["path"]).exists()

@@ -5,6 +5,8 @@
 1. **旧资源修复** (``_repair_legacy``): 早先版本就地覆盖了原图的资源 (``meta["sr"]`` 有、没有成品路径) 不论是不是海报
    (封面 thumb、海报、剧照……) 一律从 ``Resource.url`` 经 amane 自己的 ``WebClient`` 重新下载原图写回原位、清掉标记;
    下载失败 / 占位图 / 尺寸与旧标记推得的原图不符 / 写回失败的跳过 (盘上现有那份不动), 记失败时间, 7 天后再试.
+   写回前把盘上那份旧超分结果另存进 ``resources-sr/legacy/`` (``meta["sr_legacy"]``, 只留存不对外提供), 原图与超分
+   结果各存一份. 这一段与超分开关无关: ``sr.enabled`` 关着也照做, 只是不进入后两段 (Q148).
    以这些原图为源的自动裁切海报 (派生资源) 随之按原图重新裁切: 记录、文件路径与内部 URL 不变 (读取路径不会 404),
    只换内容并清掉超分标记; 手动裁切框因坐标按放大后的图量过, 不能自动重建, 记入 notes.
 2. **判定** (``find_pending_posters``): 对象是影片 (未弃置) 的 ``Metadata.poster_urls`` 里第一张已有本地缓存的海报.
@@ -330,11 +332,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
 
     async def handle(self, payload: PosterUpscalePayload) -> TaskResult[PosterUpscaleResult]:
         start_hot = self._hot()
-        if not start_hot.sr.enabled:
-            logger.warning("poster upscale not run: sr disabled")
-            return TaskResult(success=False, result=PosterUpscaleResult(enabled=False), error=SR_DISABLED_MESSAGE)
-
-        result = PosterUpscaleResult()
+        result = PosterUpscaleResult(enabled=start_hot.sr.enabled)
         deadline = self._deadline(payload)
         reason = self._stop_reason(payload, deadline)
         if reason is not None:
@@ -342,7 +340,15 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             logger.info("poster upscale not started", reason=reason)
             return TaskResult(success=True, result=result)
 
+        # 取回被就地覆盖的原图是保住来源原始数据, 与超分开关无关: 超分关着也照做 (Q148), 只是不再往下超分.
         reason, attempted = await self._repair_legacy(payload, deadline, result)  # limit 也管修复阶段
+        if not start_hot.sr.enabled:
+            logger.warning("poster upscale not run: sr disabled", repaired=result.repaired, legacy=result.legacy_total)
+            result.stop_reason = reason
+            if result.legacy_total == 0:
+                return TaskResult(success=False, result=result, error=SR_DISABLED_MESSAGE)
+            finished = self._finish(result)
+            return TaskResult(success=finished.success, result=result, error=SR_DISABLED_MESSAGE)
         if reason is not None:
             result.stop_reason = reason
             return self._finish(result)

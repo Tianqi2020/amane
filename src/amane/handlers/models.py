@@ -718,7 +718,7 @@ class PosterUpscalePayload(BaseModel):
 class PosterUpscaleResult(BaseModel):
     type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
     enabled: bool = True
-    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    """``sr.enabled`` 关闭时为假: 只做旧资源修复 (取回被就地覆盖的原图, 与超分开关无关), 不超分."""
     candidates: int = 0
     """待超分的海报资源数 (去重后)."""
     upscaled: int = 0

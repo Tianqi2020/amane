@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import os
 import re
+import shutil
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -59,6 +60,11 @@ META_PLACE_PENDING = "sr_place_pending"
 META_RECROP = "sr_recrop"
 META_RECROP_FAILED = "sr_recrop_failed"
 """无法自动重建的派生资源 (手动裁切框等): 记原因, 之后不再重试、不再重复记备注."""
+META_SR_LEGACY = "sr_legacy"
+"""``meta["sr_legacy"]``: 早先就地覆盖原图的超分结果, 取回原图 / 重新裁切前另存一份 (``resources-sr/legacy/``),
+``{"file": {path, size, width, height, sha256, mime}, "params": 旧 sr 标记, "archived_at": ISO}``. 只留存不对外提供,
+随记录删除; 原图与超分成品各存一份 (Q148)."""
+SR_LEGACY_SUBDIR = "legacy"
 META_LOCAL = "local"
 """``meta["local"]``: 本机文件状态 ``{"state": "present" | "missing" | "offloaded", "at": ISO, ...}``.
 ``missing`` 是文件不在盘上 (记录保留, 需要时按 URL 重下); ``offloaded`` 是主动只删本机文件 (如整理落盘后的预告片到期清理)."""
@@ -120,11 +126,16 @@ def _is_link_or_junction(path: Path) -> bool:
 
 
 def _has_provenance(record: Resource) -> bool:
-    """记录本身有保留价值: 带落盘位置 / 重下历史, 或本机文件已被清 / 已丢."""
+    """记录本身有保留价值: 带落盘位置 / 重下历史 / 另存的旧超分结果, 或本机文件已被清 / 已丢."""
     meta = record.meta or {}
     local = meta.get(META_LOCAL)
     state = local.get("state") if isinstance(local, dict) else None
-    return bool(meta.get(META_PLACED) or meta.get(META_HISTORY) or state in (LOCAL_OFFLOADED, LOCAL_MISSING))
+    return bool(
+        meta.get(META_PLACED)
+        or meta.get(META_HISTORY)
+        or meta.get(META_SR_LEGACY)
+        or state in (LOCAL_OFFLOADED, LOCAL_MISSING)
+    )
 
 
 def _is_placeholder_url(url: str) -> bool:
@@ -629,6 +640,48 @@ class ResourceStore:
         path = (self.sr_dir / rel).resolve()
         return path if path.is_relative_to(root) else None
 
+    def _sr_legacy_path(self, record: Resource) -> Path | None:
+        """另存的旧就地超分结果 (``meta["sr_legacy"]``), 只认落在 ``sr_dir`` 内的."""
+        legacy = (record.meta or {}).get(META_SR_LEGACY)
+        info = legacy.get("file") if isinstance(legacy, dict) else None
+        rel = info.get("path") if isinstance(info, dict) else None
+        if not isinstance(rel, str):
+            return None
+        root = self.sr_dir.resolve()
+        path = (self.sr_dir / rel).resolve()
+        return path if path.is_relative_to(root) else None
+
+    def _registered_products(self, record: Resource) -> list[Path]:
+        """记录登记的全部 ``sr_dir`` 文件: 超分成品与另存的旧就地超分结果."""
+        return [p for p in (self._sr_any_path(record), self._sr_legacy_path(record)) if p is not None]
+
+    def _archive_legacy_product(self, record: Resource, current: Path) -> dict | None:
+        """旧就地超分资源: 盘上那份 (超分结果) 写回原图 / 重新裁切前复制进 ``resources-sr/legacy/``.
+
+        只在盘上字节仍是记录那份时另存 (``_matches_record``), 否则返回 None. 已有另存的不重复做 (返回现有的).
+        先写临时文件再改名; 复制失败抛 ``OSError``, 调用方据此不覆盖盘上那份.
+        """
+        existing = (record.meta or {}).get(META_SR_LEGACY)
+        if isinstance(existing, dict) and self._sr_legacy_path(record) is not None:
+            return existing
+        if not self.has_legacy_marker(record) or not self._matches_record(current, record):
+            return None
+        h = _url_hash(record.url)
+        target = self.sr_dir / SR_LEGACY_SUBDIR / h[:2] / f"{h}{current.suffix or '.jpg'}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
+        try:
+            shutil.copyfile(current, tmp)
+            tmp.replace(target)
+        finally:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+        return {
+            "file": self._sr_file_info(target, target),
+            "params": dict((record.meta or {}).get("sr") or {}),
+            "archived_at": datetime.now(UTC).isoformat(),
+        }
+
     def is_upscaled(self, record: Resource) -> bool:
         """有有效的超分成品."""
         return self.sr_path(record) is not None
@@ -772,6 +825,10 @@ class ResourceStore:
             got = probe_size(part)
             if expected is not None and not self._size_matches(got, expected):
                 return RestoreFailure(f"尺寸与原图不符 (下载 {got}, 应为 {expected})", permanent=True)
+            try:
+                archived = self._archive_legacy_product(record, dest)  # 写回原图前另存超分结果 (Q148)
+            except OSError as exc:
+                return RestoreFailure(f"另存旧超分结果失败: {exc}")
             async with self._write_session() as session:
                 row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                 if row is None:
@@ -782,6 +839,8 @@ class ResourceStore:
                 row.meta = {
                     k: v for k, v in (row.meta or {}).items() if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING}
                 }
+                if archived is not None:
+                    row.meta[META_SR_LEGACY] = archived
                 session.add(row)
                 await session.flush()
                 try:
@@ -817,6 +876,10 @@ class ResourceStore:
                 if not await producer(tmp) or not tmp.exists():
                     return "重新裁切失败"
                 old_product = self._sr_any_path(record)
+                try:
+                    archived = self._archive_legacy_product(record, dest)  # 旧就地超分的裁切: 重做前另存 (Q148)
+                except OSError as exc:
+                    return f"另存旧超分结果失败: {exc}"
                 async with self._write_session() as session:
                     row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                     if row is None:
@@ -829,6 +892,8 @@ class ResourceStore:
                         for k, v in (row.meta or {}).items()
                         if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_RECROP}
                     }
+                    if archived is not None:
+                        row.meta[META_SR_LEGACY] = archived
                     session.add(row)
                     await session.flush()
                     try:
@@ -940,8 +1005,7 @@ class ResourceStore:
         await session.delete(record)
         await session.flush()
         # 先删成品再删原图: 成品只要落在 sr_dir 内就删 (哪怕已失效); 原图删不掉时抛错, 记录保留.
-        product = self._sr_any_path(record)
-        if product is not None:
+        for product in self._registered_products(record):
             with suppress(OSError):
                 freed += product.stat().st_size
                 product.unlink(missing_ok=True)
@@ -984,7 +1048,12 @@ class ResourceStore:
         async with self._session() as session:
             row = (
                 await session.exec(
-                    select(Resource.id).where(func.json_extract(col(Resource.meta), "$.sr.file.path") == rel).limit(1)
+                    select(Resource.id)
+                    .where(
+                        (func.json_extract(col(Resource.meta), "$.sr.file.path") == rel)
+                        | (func.json_extract(col(Resource.meta), f"$.{META_SR_LEGACY}.file.path") == rel)
+                    )
+                    .limit(1)
                 )
             ).first()
         return row is not None
@@ -1000,7 +1069,7 @@ class ResourceStore:
         if not root_dir.is_dir():
             return 0, 0
         root = root_dir.resolve()
-        known = {p for r in await self.list_all() if (p := self._sr_any_path(r)) is not None}
+        known = {p for r in await self.list_all() for p in self._registered_products(r)}
         now = datetime.now(UTC).timestamp()
         candidates: list[tuple[Path, int]] = []
         for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
