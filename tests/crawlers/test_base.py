@@ -1,7 +1,7 @@
 """测试 crawler 基类, 模型和注册表"""
 
 from typing import TYPE_CHECKING, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -18,13 +18,22 @@ if TYPE_CHECKING:
     from amane.enums import SiteName
 
 
+def _open_client() -> HttpClient:
+    """没有停用 / 熔断 / 预算限制的假客户端."""
+    client = AsyncMock(spec=HttpClient)
+    client.access_gate = MagicMock(return_value=(None, False))
+    return cast("HttpClient", client)
+
+
 class FakeCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(name=cast("SiteName", "fake"), base_url="https://fake.example.com")
 
     def __init__(self, client: HttpClient | None = None, config: SiteConfig | None = None):
-        super().__init__(client=client or AsyncMock(spec=HttpClient), config=config)
+        if client is None:
+            client = _open_client()
+        super().__init__(client=client, config=config)
 
     async def _search(self, query: SearchQuery, options=None) -> str | None:
         return f"{self.base_url}/v/{query.number}"
@@ -291,7 +300,7 @@ async def test_actor_fetch_does_not_swallow_unexpected():
             raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
-        await BoomActor(client=AsyncMock(spec=HttpClient)).fetch("Alice")
+        await BoomActor(client=_open_client()).fetch("Alice")
 
 
 @pytest.mark.asyncio
@@ -301,4 +310,4 @@ async def test_actor_fetch_bubbles_request_error():
             raise RequestError("https://x.com", "timeout")
 
     with pytest.raises(RequestError, match="timeout"):
-        await ErrActor(client=AsyncMock(spec=HttpClient)).fetch("Alice")
+        await ErrActor(client=_open_client()).fetch("Alice")

@@ -25,6 +25,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..lineage import runtime as lineage_runtime
@@ -40,6 +41,7 @@ from ..media.trailer_retention import (
     schedule_trailer_sweep,
     sweep_test_mode_state,
 )
+from ..net.site_session import STATE_FILE, SessionStore
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -53,9 +55,16 @@ from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesS
 from ..sources import runtime as sources_runtime
 from ..sources.purge import SourcesPurger
 from ..utils.random_logging import run_random_logging
+from .alerts import (
+    AlertBoard,
+    broadcast_changes,
+    login_state_listener,
+    refresh_dependency_alerts,
+    suspension_listener,
+)
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
+from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -126,6 +135,8 @@ class AppSession:
         with suppress(asyncio.CancelledError):
             await self._cron_task
         await self.runtime.stop_workers()
+        if self.runtime.sessions is not None:
+            self.runtime.sessions.flush()  # 去抖期内尚未写出的会话 cookie: 紧跟在 stop_workers 之后, 不被后面的关闭步骤出错拖累
         # stop_workers 限时等进行中的任务, 其间结束的整理可能刚安排过清理: 要在它之后取消, 且先于关数据库引擎.
         await cancel_background_sweeps()
         if self.runtime.playback_factory is not None:
@@ -207,12 +218,25 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.info("r18 read engine ready", db=hot.r18.db_name)
 
     # 网络层: 限速器 → HTTP 客户端 → 爬虫工厂
+    alerts = AlertBoard()
+    broadcast_changes(alerts, event_bus)
+    sessions = SessionStore(
+        persist=make_cookie_persister(config),
+        on_login_state=login_state_listener(alerts),
+        on_suspension=suspension_listener(alerts),
+        state_path=cold.data_dir / STATE_FILE,
+    )
+    set_alert_sink(alerts)  # 刮削处理器的告警 (按需站退回主路由) 也进告警栏
+    # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
+    refresh_dependency_alerts(hot, alerts)
     stack = build_network_stack(
         hot,
         r18_db=r18_db,
         data_dir=cold.data_dir,
         plugin_manager=plugin_manager,
+        sessions=sessions,
     )
+    sessions.announce_suspensions()  # 重启前还没解除的账号停用: 告警栏照常显示, 到期前仍不请求
     web_client = stack.web_client
     http_client = stack.http_client
     factory = stack.factory
@@ -444,6 +468,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             state=playback_state,
         ),
         browser=stack.browser,
+        sessions=sessions,
+        alerts=alerts,
         llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)

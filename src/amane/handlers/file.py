@@ -68,6 +68,7 @@ from ..organize import (
     target_state,
     video_dest,
 )
+from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
 from ..organize.duplicates import nfo_version
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
@@ -687,7 +688,7 @@ async def execute_file_operations(
     未传入时按调用时刻生成一个类型为 unknown 的批次.
 
     ``before_move(source, dest)`` 在真正挪动视频之前调用 (整理用它写「先记后做」的意图记录).
-    挪动成功之后的步骤 (链接 / NFO / 字幕) 出任何错都不向外抛, 而是返回带 ``dest`` 的 FAILED:
+    挪动成功之后的步骤 (链接 / NFO / 字幕 / 缩略图轨) 出任何错都不向外抛, 而是返回带 ``dest`` 的 FAILED:
     视频已经落到新位置, 调用方必须据此把数据库路径提交过去.
 
     ``subtitle_extensions`` 是在源视频旁发现字幕的扩展名, 应取源文件所在库的设置; None 时取 ``library`` 的设置.
@@ -750,6 +751,9 @@ async def execute_file_operations(
         subtitles = await discover_subtitles(
             source_path, library.subtitle_extensions if subtitle_extensions is None else subtitle_extensions
         )
+
+    # (fork) 整理时带走 Emby 缩略图轨: 要在视频挪走前按原名找.
+    bif_sources = await discover_bif(source_path) if config is not None and config.media_server.carry_bif else []
 
     library_root = Path(library.path) if library is not None else None
     if before_move is not None:
@@ -821,6 +825,10 @@ async def execute_file_operations(
                 link_name=paths.link.stem if paths.link is not None else None,
                 actor_genders=actor_genders,
             )
+
+        # (fork) 整理时带走 Emby 缩略图轨: 跟着视频的新名走; 没带走的留在源目录, 由 Emby 重新生成.
+        if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and bif_sources:
+            await place_bif(bif_sources, source_path, org_result.dest, move_mode, library_root)
     except Exception as exc:
         # 视频已挪走: 不能让异常跳过调用方的路径提交; 失败带 dest 交回, 由调用方提交路径并上报.
         if org_result.outcome is not PlaceOutcome.PLACED or org_result.dest is None:
