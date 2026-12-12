@@ -3434,6 +3434,7 @@ export const DataUsageTypeSchema = {
         'untracked_resources',
         'archive',
         'raw_pages',
+        'sources',
         'translation_cache',
         'semantic_index',
         'semantic_models',

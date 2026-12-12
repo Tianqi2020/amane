@@ -397,3 +397,25 @@ def test_only_identity_mark_change_is_not_archived(archive_dir: Path) -> None:
     }
     raw_archive.archive_raw_changes(kind="metadata", subject_id=1, subject="ARC-ID", old=old, new=new)
     assert {r["site"] for r in _snapshots(archive_dir)} == {"javdb"}
+
+
+def test_payload_sha256_ignores_any_underscore_key() -> None:
+    """哈希与 ``_same_content`` 同口径: 顶层任意 ``_`` 开头的键都不参与, 嵌套的不去."""
+    base = {"title": "t", "nested": {"_x": 1}}
+    assert payload_sha256({**base, "_stale": {"at": 1}}) == payload_sha256(base)
+    assert payload_sha256({**base, "_whatever": 1, "_rescue": True}) == payload_sha256(base)
+    assert payload_sha256({"title": "t", "nested": {}}) != payload_sha256(base)
+    assert payload_sha256([1, 2]) == payload_sha256([1, 2])
+
+
+def test_same_content_ignores_any_underscore_key() -> None:
+    assert raw_archive._same_content({"a": 1, "_foo": 1}, {"a": 1, "_bar": 2})
+    assert raw_archive._same_content({"a": 1, "_foo": 1}, {"a": 1})
+    assert not raw_archive._same_content({"a": 1, "_foo": 1}, {"a": 2, "_foo": 1})
+
+
+def test_lineage_payload_sha256_matches_raw_archive() -> None:
+    from amane.lineage.store import payload_sha256 as lineage_sha
+
+    snap = {"title": "t", "_stale": {"at": "x"}, "_identity": {"state": "held"}}
+    assert lineage_sha(snap) == payload_sha256({"title": "t"})
