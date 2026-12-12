@@ -14,6 +14,7 @@ from httpx2 import AsyncClient, Timeout
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
 
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
@@ -68,6 +69,37 @@ _DEFAULT_SYSTEM_PROMPT = f"你是专业的影视元数据翻译. 将用户提供
 
 _OUTPUT_CONSTRAINT = "只输出译文本身, 不要解释、不要引号、不要附加任何内容."
 
+RETRY_TEMPERATURE = 0.7
+"""(fork) 重问的采样温度. 首次请求不设, 用服务端默认值; 重问明确调高, 让输出分布与首次不同."""
+
+RETRY_STRATEGY = f"minimal_prompt+temperature={RETRY_TEMPERATURE}"
+"""(fork) 重问所用策略的标识, 写进日志与失败记录 (``TranslationFailure.retry``)."""
+
+_SAKURA_SYSTEM_ZH_CN = (
+    "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，"
+    "并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。"
+)
+_RETRY_OUTPUT_CONSTRAINT = "只输出译文。"
+_KANA = re.compile(r"[\u3041-\u309f\u30a1-\u30fa]")
+
+
+def build_retry_prompts(
+    target: Language, text: str, notes: Sequence[str] = (), *, sakura: bool = False
+) -> tuple[str, str]:
+    """(fork) 重问用的 (system, user) 提示词: 去掉字段说明与输出约束, 改用极简翻译指令.
+
+    首次提示词的长说明会让部分本机翻译模型把提示词原样吐回, 同样的请求再问仍是同样的输出.
+    ``sakura`` 为真 (模型名含 sakura) 且是日文转简体中文时用 Sakura 官方推荐的提示词格式, 其余模型用通用极简指令.
+    ``notes`` 是占位符与参考表说明, 与译文正确性相关, 保留在 system 里; system 末尾固定一句输出约束.
+    """
+    if sakura and target is Language.ZH_CN and _KANA.search(text):
+        system = _SAKURA_SYSTEM_ZH_CN
+        user = f"将下面的日文文本翻译成中文：{text}"
+    else:
+        system = f"你是一个翻译模型，可以流畅通顺地将文本翻译成{_LANG_NAME[target]}。"
+        user = f"将下面的文本翻译成{_LANG_NAME[target]}：{text}"
+    return " ".join([system, *notes, _RETRY_OUTPUT_CONSTRAINT]), user
+
 
 def build_system_prompt(
     target: Language,
@@ -104,6 +136,30 @@ _LENGTH_MIN_RATIO = 0.08
 _LENGTH_MIN_SOURCE_CHARS = 40
 
 
+_WRAPPER_PREFIX = re.compile(
+    r"^\s*(?:"
+    r"(?:以下是|以下为|下面是|这是|这里是)[^:：\n]{0,12}?(?:翻译|译文|结果)[^:：\n]{0,6}[:：]"
+    r"|(?:译文|翻译|翻译结果|中文翻译|Translation|Translated text)\s*[:：]"
+    r"|(?:Here is|Here's)\b[^:\n]{0,30}[:：]"
+    r")",
+    re.IGNORECASE,
+)
+_WRAPPER_NOTE = re.compile(r"[（(]\s*(?:注|注释|说明|备注|译注|译者注|Note|NB)\s*[:：][^）)\n]*[）)]", re.IGNORECASE)
+
+
+def _wrapper_reason(result: str, source: str) -> str | None:
+    """(fork) 译文开头 / 结尾带说明性前后缀 (「译文：」「以下是翻译结果：」「（注：…）」) 时给出原因.
+    原文自带同类写法 (译文里的注释是译自原文的) 时不算; 前后缀本身出现在原文里的也不算."""
+    src = _squash(source)
+    prefix = _WRAPPER_PREFIX.search(result)
+    if prefix and not _WRAPPER_PREFIX.search(source) and _squash(prefix.group()) not in src:
+        return "explanatory_wrapper"
+    notes = list(_WRAPPER_NOTE.finditer(result))
+    if notes and not result[notes[-1].end() :].strip() and not _WRAPPER_NOTE.search(source):
+        return "explanatory_wrapper"
+    return None
+
+
 def _squash(text: str) -> str:
     return _NORMALIZE.sub("", text)
 
@@ -114,6 +170,7 @@ def invalid_translation_reason(
     """译文明显不是原文的翻译时给出原因, 否则 ``None``.
 
     - ``prompt_echo``: 模型把提示词原样吐回来 (译文里有提示词里一段连续的字, 而原文里没有; 原文自己带的不算);
+    - ``explanatory_wrapper``: 译文带说明性前后缀 (原文里没有);
     - ``length_mismatch``: 译文长度与原文极不相称 (长过原文 6 倍且超过 60 字, 或原文够长而译文不足其 8%).
       目标语言是英文时字母数远多于日文字数, 上限放宽到 4 倍 (24 倍且超过 240 字).
     """
@@ -128,7 +185,7 @@ def invalid_translation_reason(
         return "length_mismatch"
     if len(src) >= _LENGTH_MIN_SOURCE_CHARS and len(out) < _LENGTH_MIN_RATIO * len(src):
         return "length_mismatch"
-    return None
+    return _wrapper_reason(result, source)
 
 
 def _render_placeholders(template: str, target: Language) -> str:
@@ -183,15 +240,17 @@ class LLMTranslator:
                 system_prompt=self._system_prompt,
                 field_prompts=self._field_prompts,
             )
+            notes: list[str] = []
             if has_placeholders(text):
-                system = f"{system} {PLACEHOLDER_NOTE}"
+                notes.append(PLACEHOLDER_NOTE)
             if glossary:
-                system = f"{system} {glossary_note(glossary)}"
+                notes.append(glossary_note(glossary))
+            system = " ".join([system, *notes])
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
             return await self._coalescer.run(
                 (text, target, field, system),
-                lambda: self._translate_llm(text, target, field, system, use_cache=use_cache),
+                lambda: self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes),
             )
 
         # 中文文本: 已是目标变体直接返回, 否则做字形与地区词转换; 转换后等于原文同样返回 None.
@@ -233,14 +292,28 @@ class LLMTranslator:
         system = self.overview_prompt(target, glossary)
         return await self._coalescer.run(
             (text, target, MetadataField.PLOT, system),
-            lambda: self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache),
+            lambda: self._translate_llm(
+                text,
+                target,
+                MetadataField.PLOT,
+                system,
+                use_cache=use_cache,
+                notes=[PLACEHOLDER_NOTE, *([glossary_note(glossary)] if glossary else [])],
+            ),
         )
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)
 
     async def _translate_llm(
-        self, text: str, target: Language, field: MetadataField, system_prompt: str, *, use_cache: bool
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        system_prompt: str,
+        *,
+        use_cache: bool,
+        notes: Sequence[str] = (),
     ) -> str | None:
         """合并键内的一次完整翻译: 读缓存, 请求模型, 回写缓存."""
         # 缓存命中即跳过 LLM: 全缓存重刮, 配置不变时不重复翻译, 也避免 temperature 漂移.
@@ -260,33 +333,62 @@ class LLMTranslator:
         if not result:
             return None
         invalid = invalid_translation_reason(result, text, system_prompt, target)
+        retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
         if invalid is not None:
-            # 提示词回显或长度悬殊: 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
-            logger.warning("translation looks invalid, retrying once", field=str(field), reason=invalid)
-            result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
+            retry_tag = RETRY_STRATEGY
+            # (fork) 译文无效 (提示词回显、长度悬殊、说明性前后缀): 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
+            # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
+            # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
+            retry_system, retry_user = build_retry_prompts(
+                target, text, notes, sakura="sakura" in self.model_name.lower()
+            )
+            logger.warning(
+                "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
+            )
+            result = await self._ask(
+                system_prompt=retry_system,
+                user_prompt=retry_user,
+                field=field,
+                settings=ModelSettings(temperature=RETRY_TEMPERATURE),
+                retry=RETRY_STRATEGY,
+            )
             if not result:
                 return None
-            invalid = invalid_translation_reason(result, text, system_prompt, target)
+            # 回显判定覆盖重问的 system 与 user 指令, 也覆盖首次的提示词.
+            invalid = invalid_translation_reason(
+                result, text, f"{retry_system} {retry_user}", target
+            ) or invalid_translation_reason(result, text, system_prompt, target)
             if invalid is not None:
-                logger.warning("translation still invalid, dropped", field=str(field), reason=invalid)
-                record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+                logger.warning(
+                    "translation still invalid, dropped", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
+                )
+                record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=RETRY_STRATEGY)
                 return None
+            logger.info("translation recovered by retry", field=str(field), strategy=RETRY_STRATEGY)
         if is_garbled(result):
             # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
             logger.warning("translation contains replacement character, dropped", field=str(field))
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         if is_refusal(result):
             # 模型拒绝翻译 (内容审核): 拒答不是译文, 同样不写缓存, 调用方保留原文、下次刮削重试.
             logger.warning("translation refused by model, dropped", field=str(field))
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         record_success()
         if self._cache is not None:
             await self._cache.put(text, target, field, system_prompt, result)
         return result
 
-    async def _ask(self, *, system_prompt: str, user_prompt: str, field: MetadataField) -> str | None:
+    async def _ask(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        field: MetadataField,
+        settings: ModelSettings | None = None,
+        retry: str | None = None,
+    ) -> str | None:
         """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常."""
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
@@ -296,7 +398,7 @@ class LLMTranslator:
         for attempt in (1, 2):
             async with self._slots, self._limiter:
                 try:
-                    response = await model_request(self._model, messages)
+                    response = await model_request(self._model, messages, model_settings=settings)
                     break
                 except Exception as e:
                     if attempt == 1:
@@ -304,13 +406,13 @@ class LLMTranslator:
                         continue
                     logger.warning("LLM request failed, retries exhausted", error=str(e))
                     kind, status_code = classify_exception(e)
-                    record_failure(field, kind, status_code)
+                    record_failure(field, kind, status_code, retry=retry)
                     return None
         assert response is not None
         text = response.text
         cleaned = _THINK.sub("", text).strip() if text else None
         if not cleaned:
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry)
         return cleaned or None
 
 
