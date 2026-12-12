@@ -510,13 +510,24 @@ RoutineSubmission = Annotated[
 class TaskBatchSubmitRequest(BaseModel):
     """逐项与 ``POST /tasks`` 的 body 同形, 只是包成数组."""
 
+    model_config = ConfigDict(extra="forbid")
+
     submissions: list[TaskSubmission] = Field(min_length=1, max_length=1000)
     """上限是单次请求的任务条数, 与既有批量端点的 id 列表同口径."""
 
 
 class RetranslateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     library_id: int | None = Field(default=None, description="只处理该库; 缺省为全部库")
     dry_run: bool = Field(default=False, description="只统计并列出番号, 不建任务")
+    confirm_all: bool = Field(default=False, description="不指定库 (全部库) 的真跑必须为真; 预演不需要")
+
+    @model_validator(mode="after")
+    def _require_confirm(self) -> Self:
+        if self.library_id is None and not self.dry_run and not self.confirm_all:
+            raise ValueError("范围为空会改全库, 请带 confirm_all 或先 dry_run")
+        return self
 
 
 class RetranslateResponse(BaseModel):
