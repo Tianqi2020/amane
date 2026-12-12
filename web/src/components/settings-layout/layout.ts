@@ -84,8 +84,9 @@ export const SETTINGS_LAYOUT = [
               "field_priority",
               "field_blacklist",
               "field_language",
+              "title_noise_patterns",
             ],
-            advanced: ["field_language"],
+            advanced: ["field_language", "title_noise_patterns"],
           },
           {
             section: "rating",
@@ -211,6 +212,12 @@ export const SETTINGS_LAYOUT = [
     id: "library",
     pages: [
       { id: "facet_dedup", blocks: [{ section: "facet_dedup", advanced: ["min_confidence"] }] },
+      {
+        id: "facet_names",
+        blocks: [
+          { section: "facet_names", advanced: ["studio_order", "publisher_order", "exclude"] },
+        ],
+      },
       {
         id: "library_view",
         blocks: [{ section: "completeness" }, { section: "feature_tags" }, { section: "semantic" }],

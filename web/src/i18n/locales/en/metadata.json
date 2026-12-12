@@ -633,6 +633,47 @@
     "submitted": "Looking for duplicates.",
     "openReviews": "Open \"Duplicate names\" in Review"
   },
+  "facetNames": {
+    "open": "Studio / label names",
+    "title": "Unify studio / label names",
+    "tabs": {
+      "sync": "Sync",
+      "unmapped": "Unmapped"
+    },
+    "syncIntro": "One brand (by r18dev maker_id / label_id, not by spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, a manually added Chinese name wins. When the wanted spelling is taken by another brand the next free spelling is used; two brands that are one company's digital / retail id sets (enough dvd_id overlap) are merged into one. Names that do not match are looked up film by film by number in r18dev: a name-level rule is written only when at least 2 films (and at least half) resolve to the same brand; otherwise each film takes its own brand's name, and films that cannot be resolved keep their name. Only the database is changed; no NFO is written and nothing is organized. Preview first; the database is backed up before a run.",
+    "preview": "Preview",
+    "run": "Run",
+    "runTitle": "Sync studio / label names",
+    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}} ({{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "previewFirst": "Click Preview first; Run is enabled once you have seen the preview (preview again after a run)",
+    "submitted": "Task submitted",
+    "running": "Running…",
+    "last": "Last result",
+    "none": "No result yet; click Preview first",
+    "unavailable": "The local r18dev database is not configured, so there is nothing to compare against",
+    "unmappedEmpty": "Every name in use can be matched",
+    "unmappedIntro": "These {{total}} names have no r18dev match, match more than one brand, or cannot be resolved by looking up each film's brand by number, and keep their spelling:",
+    "name": "Name",
+    "films": "Films",
+    "reason": "Reason",
+    "reasons": {
+      "none": "Not in r18dev",
+      "multiple": "Matches several brands",
+      "manual_conflict": "Manual display name clashes with another brand; needs a decision",
+      "not_in_r18": "None of these films is in r18dev",
+      "no_brand_in_r18": "r18dev has the films but no brand id (or the same number maps to several brands and the year does not tell them apart)",
+      "contested_in_library": "Every spelling of the brand's display name is shared with another r18dev brand that is also in the library; cannot tell them apart",
+      "split": "The resolved films are changed per film (they point to several brands, or too few resolved to write a name-level rule); some are left",
+      "by_film_conflict": "An existing per-film rule met films that point to another brand; the rule is kept, those films were left alone, please look",
+      "owner_mismatch": "The films point to a brand that does not own this name in r18dev; not guessed"
+    },
+    "byFilm": "By film: {{films}} total, {{resolved}} resolved to a brand, {{notInR18}} not in r18dev, {{noBrand}} without a brand id",
+    "byFilmBrand": "{{name}} {{films}}{{skipped}}",
+    "byFilmSkipped": " (brand left alone)",
+    "nameBrands": "This name belongs to {{brands}} brands in r18dev",
+    "nameBrands_one": "This name belongs to {{brands}} brand in r18dev",
+    "nameBrands_other": "This name belongs to {{brands}} brands in r18dev"
+  },
   "tagTranslation": {
     "open": "Tag translations",
     "title": "Tag translations",
