@@ -217,6 +217,16 @@ function DurationDifference({ item }: { item: IdentityReviewItem }) {
           actual: show(diff?.online ?? null),
         })}
       </Text>
+      {item.duration_gap != null && (
+        <Text size="sm">
+          {t(
+            item.duration_gap.kind === "likely_extra"
+              ? "identity.durationGap.likelyExtra"
+              : "identity.durationGap.likelyTrimmed",
+            { minutes: item.duration_gap.minutes },
+          )}
+        </Text>
+      )}
       <Text size="xs" c="dimmed">
         {t("identity.durationHint")}
       </Text>
