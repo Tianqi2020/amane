@@ -247,7 +247,7 @@ async def test_actor_avatar_download_is_recorded_with_actor_and_site(
         "ok",
         "actor",
         "actor",
-        "Pic",
+        str(actor_id),  # 对象键是 actor_id, 不是展示名: 改名后第一层记录仍对得上同一个演员
         actor_id,
         "gfriends",
     )
