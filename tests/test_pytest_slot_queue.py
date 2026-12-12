@@ -254,6 +254,7 @@ def _run_pytest(
     env = {k: v for k, v in env.items() if not k.startswith("AMANE_PYTEST_")}
     env.update(
         PYTHONPATH=str(REPO_ROOT),
+        PYTHONIOENCODING="utf-8",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="",
         **{psq.ENV_SLOT_DIR: str(slot_dir)},
         **(env_extra or {}),
@@ -265,6 +266,8 @@ def _run_pytest(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
