@@ -84,7 +84,7 @@ def _drop_none(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def _backfill_child_metadata_id(conn: aiosqlite.Connection) -> None:
-    """Q154 存量: 子表 ``metadata_id`` 为空的行按所属判定补上 (只补空值, 不改已有值; 与 ``set_metadata_id`` 同口径)."""
+    """Q154 存量: 子表 ``metadata_id`` 为空的行按所属判定补上 (只补空值, 不改已有值)."""
     for table in (VERDICTS, VALUES):
         await conn.execute(
             f"UPDATE {table} SET metadata_id = (SELECT j.metadata_id FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id) "
@@ -325,17 +325,6 @@ class LineageStore:
                 await conn.rollback()
                 raise
         return judgment_id
-
-    async def set_metadata_id(self, judgment_id: int, metadata_id: int) -> None:
-        """判定写在条目存在之前时补上条目 id (判定、逐站结论、字段取值三张表)."""
-        conn = await self.connection()
-        async with self._lock:
-            for table, column in ((JUDGMENTS, "id"), (VERDICTS, "judgment_id"), (VALUES, "judgment_id")):
-                await conn.execute(
-                    f"UPDATE {table} SET metadata_id = ? WHERE {column} = ? AND metadata_id IS NULL",
-                    (metadata_id, judgment_id),
-                )
-            await conn.commit()
 
     async def record_disagreements(
         self,
