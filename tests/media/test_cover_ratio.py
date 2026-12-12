@@ -2,7 +2,7 @@
 
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from PIL import Image
@@ -543,7 +543,7 @@ async def test_rejected_candidate_is_used_when_dmm_cannot_be_downloaded(
 
 
 @pytest.mark.asyncio
-async def test_rejected_poster_candidate_does_not_beat_a_qualified_one_in_fallback(
+async def test_short_first_poster_is_replaced_by_a_tall_qualified_one_and_stays_in_the_list(
     resource_store: ResourceStore, tmp_path: Path
 ):
     """海报: 官网 600x900 偏矮, 先换成够高的另一站 (与 DMM 比例一致): 用它, 官网留在表里 DMM 之后不再抢位."""
@@ -785,3 +785,38 @@ async def test_local_placeholder_file_is_not_used_as_size(resource_store: Resour
     client = _PeekClient({url: [_ok(_jpeg((640, 480)))]})
     result = await SizeReader(resource_store, cast("WebClient", client)).read(url)
     assert (result.size, result.source) == ((640, 480), "peek")
+
+
+@pytest.mark.asyncio
+async def test_cache_hit_judging_passes_recheck_hours_to_acquire(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """判海报时往后找的候选也带 ``recheck_hours`` 去 acquire (命中缓存时按 ``checked_at`` 到期才发 HEAD 复核)."""
+    sizes = {OFFICIAL_T: (1600, 1076), DMM_T: (800, 538), OFFICIAL_P: (800, 1200), DMM_P: (500, 1000)}
+    reader = StubReader({DMM_T: (800, 538), DMM_P: (500, 1000)})
+    seen: dict[str, float | None] = {}
+    real = resource_store.acquire
+
+    async def spy(url: str, client: WebClient, **kwargs: Any):
+        if kwargs.get("kind") == "poster":
+            seen[url] = kwargs.get("recheck_hours")
+        return await real(url, client, **kwargs)
+
+    monkeypatch.setattr(resource_store, "acquire", spy)
+    config = HotSettings()
+    config.scraping.resource_recheck_hours = 12
+    out = await _run(resource_store, tmp_path, sizes, _gate(reader), config=config)
+    assert out.poster_urls[0] == DMM_P
+    assert seen == {OFFICIAL_P: 12, DMM_P: 12}
+
+
+@pytest.mark.asyncio
+async def test_failed_crop_after_all_posters_rejected_restores_the_tall_one_first(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """够高的官网海报被拒、其余偏矮 -> 改走裁切; 裁切失败时把原先够高的那张放回首位."""
+    sizes = {OFFICIAL_T: (1600, 1076), DMM_T: (800, 538), OFFICIAL_P: (800, 1200), DMM_P: (300, 428)}
+    reader = StubReader({DMM_T: (800, 538), DMM_P: (500, 700)})
+    monkeypatch.setattr("amane.media.pipeline.crop_poster", lambda *a, **k: False)
+    out = await _run(resource_store, tmp_path, sizes, _gate(reader))
+    assert out.poster_urls == [OFFICIAL_P, DMM_P]
