@@ -110,7 +110,7 @@ def test_lineage_verdict_records_product_key_and_edition() -> None:
         edition=_ref(),
         poster_urls=["https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/1sdde00733v/1sdde00733vps.jpg"],
     ).model_dump()
-    assert product_key_of_snapshot(snapshot) == "1:sdde:733:v"
+    assert product_key_of_snapshot(snapshot) == "1:sdde733:v"
     standard = _film(_TITLE, 149, "2024-08-06").model_dump()
     rows = build_verdicts(
         {"r18dev": snapshot, "javbus": standard},
@@ -123,7 +123,7 @@ def test_lineage_verdict_records_product_key_and_edition() -> None:
         task_id=1,
     )
     by_site = {row["site_key"]: row for row in rows}
-    assert by_site["r18dev"]["product_key"] == "1:sdde:733:v"
+    assert by_site["r18dev"]["product_key"] == "1:sdde733:v"
     assert '"kind": "special"' in by_site["r18dev"]["edition"] and '"1sdde00733v"' in by_site["r18dev"]["edition"]
     assert by_site["javbus"]["edition"] is None
 

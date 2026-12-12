@@ -329,8 +329,21 @@ def _is_word_char(ch: str) -> bool:
     return bool(ch) and _WORD_CHAR.match(ch) is not None
 
 
+def _is_arithmetic(left: str, right: str, mask: str = "") -> bool:
+    """打码紧挨数字: 算式或编号 (「3×4」「本番×3」「3×ギャル」), 不是被盖住的字.
+
+    只由 ×、* 这类分隔用打码组成的一律算; 其余打码 (●○■) 在另一侧是日文字时 (「痴●2022」) 才不算.
+    """
+    if not (left.isdigit() or right.isdigit()):
+        return False
+    if mask and set(mask) <= _SEPARATOR_MASKS:
+        return True
+    other = right if left.isdigit() else left
+    return not (_is_word_char(other) and not _LATIN.match(other)) or (left.isdigit() and right.isdigit())
+
+
 def mask_runs(text: str) -> list[tuple[int, int]]:
-    """连续打码段 ``[start, end)``. 紧挨数字的 (「3×4」) 与两侧都不是字的孤立符号不算."""
+    """连续打码段 ``[start, end)``. 算式里的 (「3×4」, 见 ``_is_arithmetic``) 与两侧都不是字的孤立符号不算."""
     runs: list[tuple[int, int]] = []
     i = 0
     while i < len(text):
@@ -342,7 +355,7 @@ def mask_runs(text: str) -> list[tuple[int, int]]:
             j += 1
         left = text[i - 1] if i > 0 else ""
         right = text[j] if j < len(text) else ""
-        if not (left.isdigit() or right.isdigit()) and (_is_word_char(left) or _is_word_char(right)):
+        if (_is_word_char(left) or _is_word_char(right)) and not _is_arithmetic(left, right, text[i:j]):
             runs.append((i, j))
         i = j
     return runs
@@ -954,6 +967,32 @@ class SourceSwap:
     """换来的值."""
 
 
+def aligns_with_masked(value: str, candidate: str) -> bool:
+    """``candidate`` 能与带打码的 ``value`` 逐字对齐: 去掉空白、全半角归一后, 只在打码位置不同, 每个打码对应候选里的一个字.
+
+    有的来源不打码而是直接删 (官网把带打码的整段删掉, mgstage 把打码字删掉): 它们没有打码, 却不是完整的值, 这里对不上.
+    ``value`` 里没有打码时无从对齐, 视为通过.
+    """
+    base = _compact(value).text
+    if not any(ch in MASK_CHARS for ch in base):
+        return True
+    pattern = "".join("." if ch in MASK_CHARS else re.escape(ch) for ch in base)
+    return re.fullmatch(pattern, _compact(candidate).text, re.DOTALL) is not None
+
+
+_MIN_TRANSLATION_RATIO = 0.6
+"""中文候选的长度下限: 压缩空白后的字数至少是原值去掉打码后字数的这个比例 (译文只有一句半句的是残缺版)."""
+
+
+def _is_translation(value: str, candidate: str) -> bool:
+    return looks_chinese_not_japanese(candidate) and not looks_chinese_not_japanese(value)
+
+
+def _translation_long_enough(value: str, candidate: str) -> bool:
+    visible = sum(1 for ch in _compact(value).text if ch not in MASK_CHARS)
+    return len(_compact(candidate).text) >= _MIN_TRANSLATION_RATIO * visible
+
+
 def swap_masked_sources(
     meta: AggregatedMetadata,
     raw: Mapping[str, Mapping[str, object]],
@@ -963,14 +1002,15 @@ def swap_masked_sources(
     *,
     fields: Sequence[MetadataField] = SWAP_FIELDS,
     nfo_fallback: bool = False,
+    clean_title: Callable[[str], str] = str,
 ) -> tuple[list[FieldUnmask], list[SourceSwap]]:
     """标题或简介仍有未还原的打码 (还原判定里有待审的位置, 或值里仍有打码) 时, 换成 ``candidates`` 里第一个干净的来源.
 
     ``candidates`` 是各字段的快照键, 已按字段链顺序排好并剔除了被身份核对排除的站. 干净 = 快照里该字段非空、
-    没有打码、且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
+    没有打码、能与原值逐字对齐 (``aligns_with_masked``: 只在打码位置不同, 删掉整段的不算) 且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
     ``fields`` 限定可换的字段; ``nfo_fallback`` (旧 NFO 导入时) 为真则候选都不合格时, 再看旧 NFO 的快照
     (``raw["local_nfo"]``) 是否有干净的值: 候选已由调用方按旧 NFO 在来源顺序里的位置截断, 走到它就轮到旧 NFO.
-    换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; 找不到干净来源的字段原样保留.
+    换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; ``clean_title`` 对候选标题先做一遍与取值时相同的清洗 (标题清洗词表), 再比对与采用; 找不到干净来源的字段原样保留. 先找同语言的候选 (整条链), 找不到才轮到中文译文候选 (无从逐字比对, 字数不得少于原值去掉打码后的 0.6 倍).
     """
     remaining = list(unmasked)
     swaps: list[SourceSwap] = []
@@ -987,14 +1027,33 @@ def swap_masked_sources(
         keys = [key for key in candidates.get(field, ()) if base_site(key) not in _NOT_A_SOURCE]
         if nfo_fallback:
             keys.append(str(SiteName.LOCAL_NFO))
-        for key in keys:
-            snapshot = raw.get(key)
-            text = snapshot.get(str(field)) if snapshot is not None else None
-            if key == own or not isinstance(text, str) or not text.strip() or has_mask(text) or not accept(field, text):
-                continue
-            _set_field_value(meta, field, text)
-            meta.field_sources[str(field)] = key
-            remaining = [item for item in remaining if item.field is not field]
-            swaps.append(SourceSwap(field=field, original=own or "", replacement=key, value=text))
-            break
+        # 两轮: 先在整条链上找与原值同语言、逐字对齐的候选; 都没有才看中文译文 (无从逐字比对, 只要求不明显短于原值).
+        for translated in (False, True):
+            picked: tuple[str, str] | None = None
+            for key in keys:
+                snapshot = raw.get(key)
+                text = snapshot.get(str(field)) if snapshot is not None else None
+                if key == own or not isinstance(text, str) or not text.strip():
+                    continue
+                if field is MetadataField.TITLE:
+                    text = clean_title(text)
+                if has_mask(text):
+                    continue
+                if _is_translation(value, text) is not translated:
+                    continue
+                if translated:
+                    if not _translation_long_enough(value, text):
+                        continue
+                elif not aligns_with_masked(value, text):
+                    continue
+                if accept(field, text):
+                    picked = (key, text)
+                    break
+            if picked is not None:
+                key, text = picked
+                _set_field_value(meta, field, text)
+                meta.field_sources[str(field)] = key
+                remaining = [item for item in remaining if item.field is not field]
+                swaps.append(SourceSwap(field=field, original=own or "", replacement=key, value=text))
+                break
     return remaining, swaps
