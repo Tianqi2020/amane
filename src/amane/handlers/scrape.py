@@ -939,7 +939,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.witness, result.held_sources, result.excluded_sources, bound.duration if bound else None
             ),
         )
-        unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
+        unverified_sites = _unverified_sites(
+            result.sites_queried,
+            result.failed_sites,
+            current().site_outcomes(),
+            {*result.frozen_sites, *result.skip_reasons},
+        )
         if legacy is not None:
             _, outcome = legacy
             # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
@@ -2366,9 +2371,15 @@ def _lock_field(name: str) -> MetadataField | None:
 
 
 def _unverified_sites(
-    sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
+    sites_queried: Sequence[str],
+    failed_sites: Sequence[str],
+    outcomes: Sequence[SiteOutcomeRecord],
+    not_requested: Collection[str] = (),
 ) -> set[str]:
-    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是 not_found、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是 not_found、且没有任何节点成功. 查不出原因的失败按没核对成算.
+
+    ``not_requested`` 是没发请求的站 (冻结的、``skip_reasons`` 里的: 按需站没触发 / 熔断 / 账号停用 / 预算用尽 / 逐请求闸门拦下): 没核对过,
+    沿用上次的身份差异行, 不能当成「核对过」或「没查询」清掉."""
     reasons = {row.site: row.reason for row in outcomes}
     failed = set(failed_sites)
     ok: set[str] = set()
@@ -2379,4 +2390,4 @@ def _unverified_sites(
             ok.add(site)
         else:
             bad.add(site)
-    return bad - ok
+    return (bad - ok) | {name.split(":", 1)[0] for name in not_requested}

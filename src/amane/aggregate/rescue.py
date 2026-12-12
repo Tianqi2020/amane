@@ -59,6 +59,9 @@ class RescueTrigger(StrEnum):
     NO_ACTORS = "no_actors"
     IDENTITY_UNSETTLED = "identity_unsettled"
     """本次站级身份核对有 disputed / held 的站, 需要第三方佐证 (只对按需站 ``SiteConfig.on_demand`` 生效)."""
+    STALE_SNAPSHOT = "stale_snapshot"
+    """按需站的旧快照被判为要重新核对 (``retry_decision`` 为 ``refetch``: 带 ``_identity`` 的 held / disputed / demoted, 或 ``_stale`` 的固定原因,
+    如同号分不清 / 线索对不上): 它没进前两段的聚合, 请第三段重新取一次 (只对按需站生效, 平时没有标记的按需站不会因此触发)."""
     COSTAR_GAP = "costar_gap"
     """名单不空, 但前两段有来源列了不在名单里的非男共演: 请第三段的演员来源核实, 见 ``engine._supplement_costars``."""
 

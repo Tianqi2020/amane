@@ -18,7 +18,8 @@ JAVLIBRARY_LOGIN_PROBE = LoginProbe(
     logged_out_markers=("login.php",),
     suspended_markers=SUSPENDED_MARKERS,
     suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
-    # 搜索 / 列表页的结果块 (div.video) 与详情页的标题 / 类别区: 有它们就是正常页面.
+    # 用户写的内容: 详情页的评论与短评区. 精确选择器, 依据公开页面结构推断, 没有对着真实页面核对 (同 javdb: 以后用留存的原始页补夹具).
+    user_content_selectors=("#video_comments", "#video_reviews", ".comment"),
 )
 
 _GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")

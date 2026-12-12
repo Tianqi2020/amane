@@ -109,16 +109,35 @@ class TestParse:
     def test_comment_mentioning_suspension_on_a_normal_page_is_not_suspension(self) -> None:
         from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_PROBE
 
-        comment = "<div class='comment'>我的帳號已被臨時停用 將於 2026-12-13 12:02 (UTC+08:00) 自動恢復</div>"
-        assert detect_suspension(DETAIL + comment, JAVDB_LOGIN_PROBE) is None
-        assert detect_suspension(SEARCH + comment, JAVDB_LOGIN_PROBE) is None
         review = f"<div class='review-items'><article><p>{TIP}</p></article></div>"
+        assert detect_suspension(DETAIL + review, JAVDB_LOGIN_PROBE) is None
         assert detect_suspension(SEARCH + review, JAVDB_LOGIN_PROBE) is None
-        plot = f"<div class='plot-text'>{TIP}</div>"
-        assert detect_suspension(DETAIL + plot, JAVDB_LOGIN_PROBE) is None
-        lib_detail = '<div id="video_title"><h3>t</h3></div>' + comment
+        assert detect_suspension(f"{DETAIL}<div id='reviews'>{TIP}</div>", JAVDB_LOGIN_PROBE) is None
+        lib_detail = f'<div id="video_title"><h3>t</h3></div><div id="video_comments">{TIP}</div>'
         assert detect_suspension(lib_detail, JAVLIBRARY_LOGIN_PROBE) is None
         assert detect_suspension(SUSPENDED, JAVLIBRARY_LOGIN_PROBE) is not None  # 独立的停用页照常判定
+
+    @pytest.mark.parametrize(
+        "container",
+        [
+            "<div class='modal-card-body intro'>{tip}</div>",
+            "<section class='movie-description video-description'>{tip}</section>",
+            "<div class='preview-box plot-wrap'>{tip}</div>",
+            "<div class='introduction'>{tip}</div>",
+        ],
+    )
+    def test_only_declared_selectors_are_stripped_so_generic_classes_never_hide_a_suspension(
+        self, container: str
+    ) -> None:
+        """M-1: 按站点声明的精确选择器剥容器, intro / description / plot / preview 之类的常见布局 class 不剥; 停用提示在里面也要判停用."""
+        found = detect_suspension(container.format(tip=TIP) + SEARCH, JAVDB_LOGIN_PROBE)
+        assert found is not None and found.until == UNTIL
+
+    def test_probe_without_declared_selectors_strips_nothing(self) -> None:
+        from dataclasses import replace
+
+        bare = replace(JAVDB_LOGIN_PROBE, user_content_selectors=())
+        assert detect_suspension(f"<div class='review-items'>{TIP}</div>{DETAIL}", bare) is not None
 
     def test_tip_in_the_flash_area_of_an_ordinary_search_page_still_counts(self) -> None:
         """M-3: 页面有正常内容 (a.box 搜索结果) 也不豁免: 顶部 flash 区里的停用提示照样判停用."""
@@ -127,8 +146,8 @@ class TestParse:
         assert found is not None and found.until == UNTIL
         found = detect_suspension(f"<body>{flash}<div class='container'>{SEARCH}</div></body>", JAVDB_LOGIN_PROBE)
         assert found is not None and found.until == UNTIL
-        # 同一份提示放在评论区里就不算
-        assert detect_suspension(f"{SEARCH}<div class='comments'>{TIP}</div>", JAVDB_LOGIN_PROBE) is None
+        # 同一份提示放在声明的评论区里就不算
+        assert detect_suspension(f"{SEARCH}<div class='review-items'>{TIP}</div>", JAVDB_LOGIN_PROBE) is None
 
     def test_resolved_until_is_capped_and_past_times_probe_in_an_hour(self) -> None:
         from amane.net.site_session import MAX_SUSPEND_SECONDS, PAST_SUSPEND_SECONDS, resolve_suspend_until
@@ -683,6 +702,23 @@ class TestQueueClock:
 
 def test_text_right_after_a_comment_container_is_not_swallowed() -> None:
     """评论容器后面紧跟的文字不属于它: 停用提示直接写在评论块后面 (没有自己的容器) 仍判停用."""
-    html = f"<body><div class='comment'>别人的话</div>{TIP}</body>"
+    html = f"<body><div class='review-items'>别人的话</div>{TIP}</body>"
     found = detect_suspension(html, JAVDB_LOGIN_PROBE)
     assert found is not None and found.until == UNTIL
+
+
+@pytest.mark.asyncio
+async def test_known_url_page_for_another_number_is_not_captured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """L-1 / L2: 旧地址指向的是另一部片 (番号对不上) 退回搜索时, 已截下的那份详情页丢掉, 只留搜索命中的那份."""
+    from amane.crawlers.http import collect_details
+
+    other = DETAIL.replace("ABC-123", "XYZ-999")
+    sess = _Sess({"/search": (200, SEARCH), "/v/old": (200, other), "/v/xyz": (200, DETAIL)})
+    crawler, _ = _crawler(monkeypatch, tmp_path, sess, Clock())
+    with collect_details() as collector:
+        found = await crawler.fetch(SearchQuery(number="ABC-123"), FetchOptions(known_url=f"{HOST}/v/old"))
+    assert found is not None and found.number == "ABC-123"
+    urls = [(page.final_url or page.url).split(HOST)[1].split("?")[0] for page in collector.pages]
+    assert urls == ["/v/xyz"]
