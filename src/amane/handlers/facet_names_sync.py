@@ -645,6 +645,17 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             wanted = _desired(analysis.plan, stamp=stamp, stamp_basis=stamp_basis, version=version)
             # 按片写的名字级规则: 依据多一项 by_film.
             for name, by_film_rule in {**analysis.by_film.all_rules(), **analysis.by_film.retained_rules}.items():
+                kept_by_guard = analysis.retained.get(name)
+                if kept_by_guard is not None and kept_by_guard.target != by_film_rule.target:
+                    # 守卫保留的规则优先: 按片阶段绝不能把名字级规则改指别家 (两家会被并成一个名字).
+                    logger.warning(
+                        "facet names sync: by-film rule would retarget a guard-kept rule, ignored",
+                        kind=str(kind),
+                        name=name,
+                        kept=kept_by_guard.target,
+                        by_film=by_film_rule.target,
+                    )
+                    continue
                 evidence = _evidence(
                     kind,
                     by_film_rule.ids,
