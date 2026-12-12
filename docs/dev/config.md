@@ -150,7 +150,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `sources` (Hot)
 
-第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). `retention_months` (默认 6): 被新版本取代的旧快照按取代时间超过它才清, 每个对象每个站 (含详情页网址) 的当前快照永不清 (`purge_scope = superseded_only`); `purge_scope = all` 当前快照也可清, 等用户确认前不使用; `auto_purge` (默认关) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
+第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). `retention_months` (默认 6): 被新版本取代的旧快照按取代时间超过它才清, 默认范围 (`purge_scope = superseded_only`) 下每个对象每个站 (含规范化后的详情页网址) 的当前快照不清; `purge_scope = all` 当前快照也可清, **待用户确认**: 设置里藏起来, 确认前接口与自动清理遇到它一律拒绝; `auto_purge` (默认关) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
 
 ## `test_mode` (Hot)
 

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import func
 from sqlmodel import col, select
 
 from ..models import Metadata, Task, TaskStatus, TaskType
@@ -30,8 +31,6 @@ class BackfillTaskRow:
 class SourcesBackfillRepoMixin(RepositoryMixinBase):
     async def count_metadata_rows(self) -> int:
         async with self._session() as session:
-            from sqlalchemy import func
-
             return int((await session.exec(select(func.count()).select_from(Metadata))).one())
 
     async def list_backfill_metadata(self, after_id: int, limit: int) -> list[BackfillMetadataRow]:

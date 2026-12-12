@@ -5,8 +5,9 @@
 ``source`` / ``decided_by`` / ``note``):
 
 - ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
-  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. ``payload`` 是 zstd 压缩的规范 JSON
-  (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
+  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
+  (去掉 ``i3_*`` / ``utm_*`` / ``dmmref`` 等跟踪参数与 ``#fragment``, 参数排序), 实时写入与回填共用; 原始网址仍在快照正文的
+  ``source_url`` 与 ``page_fetches.url`` 里. ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
 - ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」.
 - ``page_fetches``: 详情阶段截到的每个页面应答 (网址、状态码、类型...); 原文按 ``page_sha256`` 放在 ``raw-pages.db``.
 - ``fetch_attempts``: 真请求没产出可用快照 (没找到 / 空结果 / 与线索对不上 / 出错): 只记尝试, **不顶替**已有快照.
@@ -16,7 +17,8 @@
 - ``purge_log`` / ``purged_snapshots``: 保留期清理的记录 (清理本身见 ``sources.purge``, 是唯一的删除路径).
 
 表结构版本 (``PRAGMA user_version``): 1 = B1 初版; 2 = 快照逻辑键加入 ``detail_url`` (旧行的空 ``detail_url`` 改成空串, 重建键索引),
-并新增清理记录两张表. 本期不含 resource_fetches.
+并新增清理记录两张表; 3 = ``detail_url`` 按规范化规则重算 (同键出现多条当前行时, 抓取时间最晚的留作当前行, 其余被它取代).
+本期不含 resource_fetches.
 """
 
 from __future__ import annotations
@@ -26,7 +28,9 @@ import json
 from collections.abc import Mapping, Sequence
 from compression import zstd
 from datetime import UTC, datetime
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import aiosqlite
 import structlog
@@ -44,7 +48,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SOURCES_DB_NAME = "sources.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -98,6 +102,32 @@ def is_sources_file(name: str) -> bool:
 def is_empty_snapshot(payload: Mapping[str, Any]) -> bool:
     """除番号外没有任何字段 (全是空值): 站点其实没给东西, 不当快照."""
     return not any(value for key, value in payload.items() if key != "number" and not str(key).startswith("_"))
+
+
+_TRACKING_PREFIXES = ("i3_", "utm_")
+_TRACKING_NAMES = frozenset({"dmmref", "fbclid", "gclid"})
+
+
+def _is_tracking_param(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in _TRACKING_NAMES or lowered.startswith(_TRACKING_PREFIXES)
+
+
+def normalize_detail_url(url: str | None) -> str:
+    """详情页网址的规范形式, 用作快照逻辑键里的 ``detail_url``: 去掉跟踪参数 (``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` /
+    ``gclid``) 与 ``#fragment``, 保留 ``id=`` 这类标识参数并按名称、值排序, 协议与主机名转小写. 空值为空串.
+
+    同一部片从搜索结果的不同位置进来 (``i3_ord`` 不同) 网址不同, 规范化后是同一个键. 实时写入与回填共用这一个函数.
+    """
+    if not url:
+        return ""
+    text = url.strip()
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    pairs = sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not _is_tracking_param(k))
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, urlencode(pairs), ""))
 
 
 def _iso(moment: datetime) -> str:
@@ -157,6 +187,8 @@ class SourcesStore:
                         await self._create_tables(conn)
                         if 0 < version < 2:
                             await self._migrate_1_to_2(conn)
+                        if 0 < version < 3:
+                            await self._migrate_2_to_3(conn)
                         if version < SCHEMA_VERSION:
                             await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                             await conn.commit()
@@ -219,9 +251,48 @@ class SourcesStore:
 
     @staticmethod
     async def _migrate_1_to_2(conn: aiosqlite.Connection) -> None:
-        """v1 -> v2: 键里加入 ``detail_url`` (空值统一成空串, 与新行一致), 旧的三列键索引换掉. 不改旧行的取代关系."""
+        """v1 -> v2: 键里加入 ``detail_url`` (空值统一成空串, 与新行一致), 旧的三列键索引换掉. 不改旧行的取代关系.
+
+        局限: v1 的取代关系是按三列键 (没有 ``detail_url``) 写的, 同一番号同站的兄弟条目 (不同详情页) 在 v1 里互相取代.
+        这一步不重建它们 (旧链上的行不知道谁本该是各自的当前行); 之后新写入的行才按四列键各自成链.
+        """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_2_to_3(conn: aiosqlite.Connection) -> None:
+        """v2 -> v3: ``detail_url`` 按 ``normalize_detail_url`` 重算 (原始网址仍在快照正文的 ``source_url`` 里).
+
+        规范化后同一个键下可能有多条当前行 (同一部片从搜索结果的不同位置进来): 抓取时间最晚的留作当前行, 其余依次被后一条取代,
+        ``superseded_at`` 取两者抓取时间较晚者 (不早于自己的 ``fetched_at``). 已被取代的行只改网址, 取代关系不动.
+        """
+        async with conn.execute(
+            f"SELECT id, detail_url FROM {SNAPSHOTS} WHERE detail_url IS NOT NULL AND detail_url <> ''"
+        ) as cur:
+            rows = await cur.fetchall()
+        for row_id, url in rows:
+            normalized = normalize_detail_url(url)
+            if normalized != url:
+                await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = ? WHERE id = ?", [normalized, row_id])
+        async with conn.execute(
+            f"SELECT id, subject_kind, subject_key, site_key, detail_url, fetched_at FROM {SNAPSHOTS} "
+            "WHERE superseded_by IS NULL ORDER BY subject_kind, subject_key, site_key, detail_url"
+        ) as cur:
+            current = await cur.fetchall()
+        groups: dict[tuple[str, str, str, str], list[tuple[int, str]]] = {}
+        for row_id, kind, subject, site, url, fetched_at in current:
+            groups.setdefault((kind, subject, site, url or ""), []).append((int(row_id), fetched_at))
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            members.sort(key=lambda m: (datetime.fromisoformat(m[1]), m[0]))
+            for (old_id, old_at), (new_id, new_at) in pairwise(members):
+                stamp = max(datetime.fromisoformat(old_at), datetime.fromisoformat(new_at))
+                await conn.execute(
+                    f"UPDATE {SNAPSHOTS} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
+                    [_iso(stamp), new_id, old_id],
+                )
         await conn.commit()
 
     async def _store_pages(self, pages: Sequence[CapturedPage]) -> list[str | None]:
@@ -367,7 +438,7 @@ class SourcesStore:
             try:
                 for obs, (sha, blob) in zip(usable, encoded, strict=True):
                     shas = page_shas[id(obs)]
-                    detail_url = obs.detail_url or ""
+                    detail_url = normalize_detail_url(obs.detail_url)
                     key = {**base, "site_key": obs.key, "detail_url": detail_url}
                     current = await ao.current_rows(conn, SNAPSHOTS, key)
                     present = [s for s in shas if s]

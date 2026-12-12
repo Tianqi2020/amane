@@ -1270,9 +1270,9 @@ class TrashConfig(SettingsModel):
 
 class SourcesPurgeScope(StrEnum):
     SUPERSEDED_ONLY = "superseded_only"
-    """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照永远不清."""
+    """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
     ALL = "all"
-    """当前快照也可以清 (超过保留期没再观测到的); 等用户确认前不使用."""
+    """当前快照也可以清 (超过保留期没再观测到的); **待用户确认**: 确认前接口与自动清理遇到它一律拒绝 (409 / 跳过)."""
 
 
 class SourcesConfig(SettingsModel):
@@ -1290,7 +1290,11 @@ class SourcesConfig(SettingsModel):
     )
     purge_scope: SourcesPurgeScope = Field(
         default=SourcesPurgeScope.SUPERSEDED_ONLY,
-        description='清理范围. "superseded_only" (默认) 只清已被取代的旧快照; "all" 当前快照也可清 (等用户确认, 默认不用)',
+        description=(
+            '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: '
+            "确认前手动清理与自动清理遇到它一律拒绝)"
+        ),
+        json_schema_extra={"x-hidden": True},
     )
     auto_purge: bool = Field(
         default=False,

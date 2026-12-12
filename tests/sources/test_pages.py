@@ -1,6 +1,7 @@
 """详情页原文库: 去重、往返、表结构版本、各导出出口不带 raw-pages.db."""
 
 import hashlib
+import io
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 
 from amane.db.sqlite_migrate import backup_sqlite_database
 from amane.observability.export import build_record_zip
+from amane.observability.recorder import task_dir_for
 from amane.sources import RAW_PAGES_DB_NAME, RawPageStore, is_raw_pages_file
 
 
@@ -59,8 +61,6 @@ def test_is_raw_pages_file() -> None:
 
 
 def test_task_record_export_never_contains_raw_pages(tmp_path: Path) -> None:
-    from amane.observability.recorder import task_dir_for
-
     root = task_dir_for(tmp_path, 7)
     root.mkdir(parents=True)
     (root / "manifest.json").write_text("{}")
@@ -68,8 +68,6 @@ def test_task_record_export_never_contains_raw_pages(tmp_path: Path) -> None:
     (root / RAW_PAGES_DB_NAME).write_bytes(b"secret page")
     (root / (RAW_PAGES_DB_NAME + "-wal")).write_bytes(b"secret page")
     data = build_record_zip(tmp_path, 7)
-    import io
-
     names = zipfile.ZipFile(io.BytesIO(data)).namelist()
     assert any(n.endswith("manifest.json") for n in names)
     assert not any(is_raw_pages_file(Path(n).name) for n in names)

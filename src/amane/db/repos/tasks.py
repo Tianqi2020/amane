@@ -474,6 +474,28 @@ class TasksRepoMixin(RepositoryMixinBase):
         tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id)
         return tasks[0]
 
+    async def create_task_if_none_active(
+        self, task_type: TaskType, payload: dict[str, object] | BaseModel, priority: int = 0
+    ) -> Task | None:
+        """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来."""
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            active = (
+                await session.exec(
+                    select(Task.id).where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES)).limit(1)
+                )
+            ).first()
+            if active is not None:
+                return None
+            group = await _resolve_group_id(session, None)
+            (task,) = await _insert_tasks(
+                session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
+            )
+            await session.commit()
+        self._notify_groups([group])
+        return task
+
     async def create_tasks(
         self,
         task_type: TaskType,

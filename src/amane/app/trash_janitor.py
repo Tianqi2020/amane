@@ -1,7 +1,7 @@
 """回收目录的后台清理: 启动后稍等一会儿, 之后每隔几小时按设置清理各库回收目录里到期或超容量的删除批次.
 
-同一个定时循环还负责第一层来源库的两件维护事 (``run_sources_once``): 回收包超过 ``trash.retention_days`` 后真正删除,
-以及 ``sources.auto_purge`` 打开时的保留期清理 (每天最多一次).
+同一个定时循环还负责第一层来源库的维护事 (``run_sources_once``): 回收包超过 ``trash.retention_days`` 后真正删除,
+超过 24 小时没提交的清理残留 ``.part`` 删除, 以及 ``sources.auto_purge`` 打开时的保留期清理 (每天最多一次).
 """
 
 from __future__ import annotations
@@ -66,6 +66,10 @@ class TrashJanitor:
             await purger.expire(trash_retention_days=hot.trash.retention_days)
         except Exception:
             logger.warning("sources purge package expiry failed", exc_info=True)
+        try:
+            await purger.cleanup_stale_parts()
+        except Exception:
+            logger.warning("sources purge stale part cleanup failed", exc_info=True)
         await purger.run_auto(
             enabled=hot.sources.auto_purge,
             retention_months=hot.sources.retention_months,

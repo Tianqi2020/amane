@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,6 +42,7 @@ __all__ = ["SourcesBackfillHandler"]
 _PAGE = 200
 _TASK_PAGE = 500
 _BACKUP_KEEP = 5
+_ARCHIVE_BATCH = _PAGE * 5
 
 
 class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfillResult]):
@@ -121,19 +123,25 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         archive_dir = self._data_dir / ARCHIVE_DIRNAME if self._data_dir is not None else None
         if archive_dir is not None:
             files: set[str] = set()
-            batch: list[BackfillItem] = []
-            for name, _line, row in read_archive_rows(archive_dir):
-                files.add(name)
-                result.archive_rows += 1
-                item = item_from_archive_row(row)
-                if item is None:
-                    result.archive_skipped += 1
-                    continue
-                batch.append(item)
-                if len(batch) >= _PAGE * 5:
+            lines = read_archive_rows(archive_dir)
+            try:
+                while True:
+                    # 读 jsonl 是阻塞 IO, 一批一批放进线程里读, 不堵事件循环
+                    chunk = await asyncio.to_thread(lambda: list(islice(lines, _ARCHIVE_BATCH)))
+                    if not chunk:
+                        break
+                    batch: list[BackfillItem] = []
+                    for name, _line, row in chunk:
+                        files.add(name)
+                        result.archive_rows += 1
+                        item = item_from_archive_row(row)
+                        if item is None:
+                            result.archive_skipped += 1
+                            continue
+                        batch.append(item)
                     totals.add(await write_snapshots(store, batch))
-                    batch = []
-            totals.add(await write_snapshots(store, batch))
+            finally:
+                lines.close()
             result.archive_files = len(files)
 
         result.snapshots_empty = totals.empty

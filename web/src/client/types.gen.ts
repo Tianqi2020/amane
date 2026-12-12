@@ -8962,7 +8962,7 @@ export type PurgePackage = {
      *
      * available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了
      */
-    status: string;
+    status: 'available' | 'restored' | 'expired' | 'missing';
     /**
      * Archive Path
      */
@@ -9104,6 +9104,12 @@ export type PurgeReport = {
      * 行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)
      */
     pages_leftover?: number;
+    /**
+     * Orphan Pages
+     *
+     * ``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)
+     */
+    orphan_pages?: number;
 };
 
 /**
@@ -9583,6 +9589,12 @@ export type RestoreReport = {
     skipped_ids?: {
         [key: string]: Array<number>;
     };
+    /**
+     * Superseded On Restore
+     *
+     * 还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)
+     */
+    superseded_on_restore?: Array<number>;
 };
 
 /**
@@ -11679,7 +11691,7 @@ export type SourcesConfig = {
      */
     retention_months?: number;
     /**
-     * 清理范围. "superseded_only" (默认) 只清已被取代的旧快照; "all" 当前快照也可清 (等用户确认, 默认不用)
+     * 清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)
      */
     purge_scope?: SourcesPurgeScope;
     /**
@@ -11706,6 +11718,12 @@ export type SourcesPurgeListResponse = {
      * 回收包保留天数 (``trash.retention_days``); 0 表示不按时间到期
      */
     trash_retention_days: number;
+    /**
+     * Unrecorded Packages
+     *
+     * 回收包目录里清理记录没有登记的 ``purged-*.tar.zst`` (只列出, 不自动删: 可能是唯一的一份数据)
+     */
+    unrecorded_packages?: Array<string>;
 };
 
 /**
@@ -11718,6 +11736,22 @@ export type SourcesPurgeRequest = {
      * 为真只预览 (默认), 不改任何数据、不写回收包; 为假才真清
      */
     dry_run?: boolean;
+    /**
+     * Cutoff
+     *
+     * 真清必填: 预览返回的 ``cutoff``, 后端按它重算
+     */
+    cutoff?: string | null;
+    /**
+     * 真清必填: 预览返回的 ``scope``
+     */
+    scope?: SourcesPurgeScope | null;
+    /**
+     * Snapshots
+     *
+     * 真清必填: 预览返回的 ``snapshots``; 重算对不上就 409
+     */
+    snapshots?: number | null;
 };
 
 /**

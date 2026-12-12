@@ -28,6 +28,8 @@ from . import append_only as ao
 
 logger = structlog.get_logger()
 
+LINEAGE_DB_NAME = "lineage.db"
+
 _ROW_META_COLUMNS = frozenset({"id", *ao.COMMON_COLUMNS})
 JUDGMENTS = "identity_judgments"
 VERDICTS = "identity_site_verdicts"

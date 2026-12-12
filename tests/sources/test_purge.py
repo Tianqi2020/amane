@@ -10,27 +10,41 @@
 
 import asyncio
 import hashlib
+import io
+import os
 import sqlite3
 import tarfile
+from compression import zstd
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
 from amane.aggregate.models import FetchAttempt, SiteObservation
-from amane.config.manager import SourcesPurgeScope
+from amane.app.trash_janitor import TrashJanitor
+from amane.config.manager import SourcesConfig, SourcesPurgeScope
 from amane.crawlers.http import CapturedPage
 from amane.lineage import append_only as ao
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
-from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
+from amane.sources import purge as purge_module
 from amane.sources.purge import (
+    BLOCKED_SCOPE_ALL,
     PurgeAborted,
+    PurgeExpectation,
+    PurgeMismatch,
     PurgeNotFound,
+    PurgePackage,
+    PurgePackageCorrupt,
+    PurgePackageGone,
+    PurgePathInvalid,
     PurgeRefused,
     SourcesPurger,
     cutoff_for,
+    scope_blocked,
 )
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
@@ -479,7 +493,7 @@ async def test_restore_twice_unknown_and_tampered_are_refused(env: Env) -> None:
     data = package.read_bytes()
     package.write_bytes(data + b"x")  # 被改过
     before = await env.dump()
-    with pytest.raises(PurgeAborted):
+    with pytest.raises(PurgePackageCorrupt):
         await env.purger.restore(report.purge_id or 0)
     assert await env.dump() == before
     package.write_bytes(data)
@@ -518,7 +532,7 @@ async def test_missing_package_is_listed_as_missing(env: Env) -> None:
     report = await purge(env)
     (env.archive / str(report.archive_path)).unlink()
     assert [p.status for p in await env.purger.list_purges(trash_retention_days=30)] == ["missing"]
-    with pytest.raises(PurgeAborted):
+    with pytest.raises(PurgePackageGone):
         await env.purger.restore(report.purge_id or 0)
 
 
@@ -581,10 +595,6 @@ async def test_retention_months_setting_moves_the_cutoff(env: Env) -> None:
 
 @pytest.mark.asyncio
 async def test_janitor_expires_packages_and_runs_auto_purge_from_settings(env: Env) -> None:
-    from types import SimpleNamespace
-
-    from amane.app.trash_janitor import TrashJanitor
-
     await seed(env)
     hot = SimpleNamespace(
         trash=SimpleNamespace(retention_days=30),
@@ -600,3 +610,511 @@ async def test_janitor_expires_packages_and_runs_auto_purge_from_settings(env: E
     env.clock = datetime.now(UTC) + timedelta(days=31)
     await janitor.run_sources_once()
     assert [r["action"] for r in await ao.history_rows(conn, "purge_log")] == ["purge", "expire"]
+
+
+# ---------------------------------------------------------------- 审核第 1 轮: 必须修
+
+
+def _age(path: Path, when: datetime) -> None:
+    stamp = when.timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+def _packages(env: Env) -> list[Path]:
+    return sorted(env.archive.glob("purged-*.tar.zst")) if env.archive.exists() else []
+
+
+def _parts(env: Env) -> list[Path]:
+    return sorted(env.archive.glob("*.part")) if env.archive.exists() else []
+
+
+@pytest.mark.asyncio
+async def test_r1_cancelled_after_commit_keeps_the_package_and_the_log_points_at_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复现 R1: 提交已在 aiosqlite 线程里完成, 协程这时才被取消 -- 数据已删, 包必须还在, purge_log 指向它, 能还原."""
+    await seed(env)
+    before = await env.dump()
+    real = SourcesPurger._delete_rows
+
+    async def commit_then_cancel(self: SourcesPurger, *a: Any, **k: Any) -> int:
+        await real(self, *a, **k)  # 提交完成
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(SourcesPurger, "_delete_rows", commit_then_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await purge(env)
+    monkeypatch.undo()
+
+    (package,) = _packages(env)
+    assert not _parts(env)
+    conn = await env.store.connection()
+    (log,) = await ao.history_rows(conn, "purge_log")
+    assert log["archive_path"] == package.name and log["action"] == "purge"
+    assert await env.dump() != before  # 数据确实删了
+    assert not env.store.write_lock.locked()
+    restored = await env.purger.restore(log["id"])
+    assert restored.snapshots == 1 and await env.dump() == before
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_deleting_waits_for_the_commit_and_keeps_everything_consistent(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真正的取消 (不是模拟): 删行阶段被 cancel, 事务照常提交完 (shield), 写入锁在那之后才放, 包与记录齐全."""
+    await seed(env)
+    before = await env.dump()
+    real = SourcesPurger._delete_rows
+    started = asyncio.Event()
+
+    async def slow(self: SourcesPurger, *a: Any, **k: Any) -> int:
+        started.set()
+        await asyncio.sleep(0.2)
+        return await real(self, *a, **k)
+
+    monkeypatch.setattr(SourcesPurger, "_delete_rows", slow)
+    task = asyncio.create_task(purge(env))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.undo()
+    assert not env.store.write_lock.locked()
+    (package,) = _packages(env)
+    conn = await env.store.connection()
+    (log,) = await ao.history_rows(conn, "purge_log")
+    assert log["archive_path"] == package.name and await count(env, "purged_snapshots") == 1
+    assert await count(env, "snapshots") == 2
+    await env.purger.restore(log["id"])
+    assert await env.dump() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+async def test_failure_in_the_delete_step_removes_the_package_only_if_the_log_has_no_trace(
+    env: Env, monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    """改名成正式包之后出异常: 回滚后 purge_log 里没有这个包才删它; 已经提交 (有记录) 的包一定留着."""
+    await seed(env)
+    before = await env.dump()
+    real = SourcesPurger._delete_rows
+
+    async def fail(self: SourcesPurger, *a: Any, **k: Any) -> int:
+        if committed:
+            await real(self, *a, **k)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SourcesPurger, "_delete_rows", fail)
+    with pytest.raises(RuntimeError):
+        await purge(env)
+    monkeypatch.undo()
+    if committed:
+        assert len(_packages(env)) == 1 and await count(env, "purge_log") == 1
+    else:
+        assert not _packages(env) and await count(env, "purge_log") == 0
+        assert await env.dump() == before
+    assert not _parts(env)
+
+
+@pytest.mark.asyncio
+async def test_unlink_failure_does_not_mask_the_cancellation(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """清理 ``.part`` 时 unlink 失败 (被占用等) 不能盖掉原来的 CancelledError."""
+    await seed(env)
+
+    async def cancelled_after_partial_write(self: SourcesPurger, conn: Any, plan: Any, part: Path, **k: Any) -> str:
+        part.write_bytes(b"partial")
+        raise asyncio.CancelledError
+
+    real_unlink = Path.unlink
+
+    def locked(self: Path, *a: Any, **k: Any) -> None:
+        if self.name.endswith(".part"):
+            raise PermissionError("locked")
+        real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(SourcesPurger, "_write_package", cancelled_after_partial_write)
+    monkeypatch.setattr(Path, "unlink", locked)
+    with pytest.raises(asyncio.CancelledError):
+        await purge(env)
+    monkeypatch.undo()
+    assert await count(env, "snapshots") == 3 and await count(env, "purge_log") == 0
+
+
+@pytest.mark.asyncio
+async def test_rename_failure_becomes_purge_aborted_and_removes_the_part(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await seed(env)
+    before = await env.dump()
+    real_replace = Path.replace
+
+    def denied(self: Path, target: Any) -> Path:
+        if self.name.endswith(".part"):
+            raise PermissionError("denied")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", denied)
+    with pytest.raises(PurgeAborted, match="改名失败"):
+        await purge(env)
+    monkeypatch.undo()
+    assert not _parts(env) and not _packages(env)
+    assert await env.dump() == before and await count(env, "purge_log") == 0
+
+
+@pytest.mark.asyncio
+async def test_package_size_read_failure_does_not_report_nothing_was_deleted(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await seed(env)
+
+    def unreadable(_path: Path) -> int:
+        raise OSError("stat failed")
+
+    monkeypatch.setattr(purge_module, "_package_size", unreadable)
+    report = await purge(env)
+    assert report.purge_id is not None and report.archive_bytes is None and report.archive_path
+    assert await count(env, "snapshots") == 2 and len(_packages(env)) == 1
+
+
+@pytest.mark.asyncio
+async def test_part_is_flushed_before_rename_and_directory_after(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    await seed(env)
+    events: list[tuple[str, bool, list[str]]] = []
+
+    def flush_file(path: Path) -> None:
+        events.append(
+            ("file", path.name.endswith(".part") and path.is_file(), sorted(p.name for p in path.parent.iterdir()))
+        )
+
+    def flush_dir(path: Path) -> None:
+        events.append(("dir", True, sorted(p.name for p in path.iterdir())))
+
+    monkeypatch.setattr(purge_module, "_fsync_file", flush_file)
+    monkeypatch.setattr(purge_module, "_fsync_dir", flush_dir)
+    report = await purge(env)
+    assert [e[0] for e in events] == ["file", "dir"]
+    assert events[0][1] and events[0][2] == [f"{report.archive_path}.part"]  # 改名之前: 只有 .part
+    assert events[1][2] == [report.archive_path]  # 改名之后刷目录: 只有正式包
+
+
+def test_fsync_helpers_work_on_real_files_and_tolerate_directories_that_cannot_be_opened(tmp_path: Path) -> None:
+    target = tmp_path / "x.part"
+    target.write_bytes(b"data")
+    purge_module._fsync_file(target)
+    purge_module._fsync_dir(tmp_path)  # Windows 上打不开目录就跳过, 不能抛
+    purge_module._fsync_dir(tmp_path / "missing")
+
+
+@pytest.mark.asyncio
+async def test_r3_new_layer_two_reference_during_packaging_aborts_the_purge(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复现 R3: 清单算好之后、删行之前, 第二层新引用了要清的快照 -- 整次中止, 什么都没删, 不留包."""
+    hashes = await seed(env)
+    before = await env.dump()
+    real = SourcesPurger._verify_package
+
+    async def verify_then_get_referenced(self: SourcesPurger, path: Path, plan: Any) -> None:
+        await real(self, path, plan)
+        await env.reference(hashes["v1"])  # 打包与校验期间, 第二层写进了对它的引用
+
+    monkeypatch.setattr(SourcesPurger, "_verify_package", verify_then_get_referenced)
+    with pytest.raises(PurgeAborted, match="第二层新引用"):
+        await purge(env)
+    monkeypatch.undo()
+    assert await env.dump() == before
+    assert not _packages(env) and not _parts(env) and await count(env, "purge_log") == 0
+    again = await purge(env)  # 引用还在: 之后清理会把它列为在用而保留
+    assert again.snapshots == 0 and again.kept_in_use == 1
+
+
+@pytest.mark.asyncio
+async def test_r2_restoring_a_purged_current_row_never_makes_two_current_rows_for_one_key(env: Env) -> None:
+    """复现 R2: ``purge_scope = all`` 清掉了当前行, 之后同键有了新的当前行; 还原不能再造出第二条当前行."""
+    await env.record(_obs("dmm", "旧当前", b"p-old"))
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.commit()
+    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    assert purged.snapshots == 1 and await count(env, "snapshots") == 0
+    await env.record(_obs("dmm", "新当前", b"p-new"))  # 同键 (同站、同详情页) 又观测到了
+
+    restored = await env.purger.restore(purged.purge_id or 0)
+    rows = await ao.history_rows(conn, "snapshots")
+    current = [r for r in rows if r["superseded_by"] is None]
+    assert len(current) == 1 and decode_payload(current[0]["payload"])["title"] == "新当前"
+    old = next(r for r in rows if r["id"] != current[0]["id"])
+    assert (old["superseded_by"], old["superseded_at"]) == (current[0]["id"], NOW.isoformat(timespec="seconds"))
+    assert datetime.fromisoformat(old["superseded_at"]) >= datetime.fromisoformat(old["fetched_at"])
+    assert restored.snapshots == 1 and restored.superseded_on_restore == [old["id"]]
+    (restore_log,) = [r for r in await ao.history_rows(conn, "purge_log") if r["action"] == "restore"]
+    assert str(old["id"]) in (restore_log["note"] or "")
+
+
+@pytest.mark.asyncio
+async def test_restoring_a_purged_current_row_without_conflict_keeps_it_current(env: Env) -> None:
+    await env.record(_obs("dmm", "唯一", b"p"))
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.commit()
+    before = await env.dump()
+    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    restored = await env.purger.restore(purged.purge_id or 0)
+    assert restored.superseded_on_restore == [] and await env.dump() == before
+
+
+@pytest.mark.asyncio
+async def test_scope_all_is_hidden_and_refused_for_automatic_purges(env: Env) -> None:
+    """``all`` 在用户答复前: 设置藏起来; 自动清理遇到它什么都不做; 接口的拒绝见 tests/api/test_sources_purge.py."""
+    schema = SourcesConfig.model_json_schema()["properties"]["purge_scope"]
+    assert schema.get("x-hidden") is True and "待用户确认" in schema["description"]
+    assert scope_blocked(SourcesPurgeScope.ALL) == BLOCKED_SCOPE_ALL
+    assert scope_blocked(SourcesPurgeScope.SUPERSEDED_ONLY) is None
+    await seed(env)
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.commit()
+    before = await env.dump()
+    assert await env.purger.run_auto(enabled=True, retention_months=6, scope=SourcesPurgeScope.ALL) is None
+    assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env)
+
+
+# ---------------------------------------------------------------- 审核第 1 轮: 建议
+
+
+@pytest.mark.asyncio
+async def test_confirm_request_uses_the_previewed_cutoff_and_rejects_stale_expectations(env: Env) -> None:
+    await seed(env)
+    preview = await purge(env, dry_run=True)
+    expect = PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots)
+    before = await env.dump()
+
+    cases = {
+        "快照数对不上": PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=2),
+        "范围对不上": PurgeExpectation(cutoff=preview.cutoff, scope=SourcesPurgeScope.ALL, snapshots=1),
+        "分界时刻更晚": PurgeExpectation(
+            cutoff=(NOW + timedelta(days=1)).isoformat(), scope=preview.scope, snapshots=1
+        ),
+        "分界时刻坏了": PurgeExpectation(cutoff="not a time", scope=preview.scope, snapshots=1),
+    }
+    for label, wrong in cases.items():
+        with pytest.raises(PurgeMismatch):
+            await purge(env, expect=wrong)
+        assert await env.dump() == before, label
+    assert not _packages(env) and await count(env, "purge_log") == 0
+
+    env.clock = NOW + timedelta(hours=1)  # 确认时「现在」已经往后走了, 仍按预览的分界时刻执行
+    report = await purge(env, expect=expect)
+    assert report.snapshots == 1 and report.cutoff == preview.cutoff and report.purge_id is not None
+
+
+@pytest.mark.asyncio
+async def test_confirm_request_fails_when_data_changed_after_the_preview(env: Env) -> None:
+    await seed(env)
+    preview = await purge(env, dry_run=True)
+    await env.record(_obs("dmm", "v3", b"page-v3"))  # 预览之后又来了新内容: v2 被取代 (但取代时间是现在, 不在清单里)
+    conn = await env.store.connection()
+    await conn.execute(
+        "UPDATE snapshots SET superseded_at = ? WHERE superseded_at > ?", [OLD, "2026-06-01T00:00:00+00:00"]
+    )
+    await conn.commit()
+    with pytest.raises(PurgeMismatch, match="预览之后数据变了"):
+        await purge(
+            env, expect=PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots)
+        )
+    assert await count(env, "purge_log") == 0 and not _packages(env)
+
+
+def _rewrite_package(source: Path, target: Path, replace: dict[str, bytes]) -> None:
+    with tarfile.open(source, "r:zst") as src, tarfile.open(target, "w:zst") as dst:
+        for member in src:
+            handle = src.extractfile(member)
+            data = replace.get(member.name, handle.read() if handle else b"")
+            info = tarfile.TarInfo(member.name)
+            info.size = len(data)
+            dst.addfile(info, io.BytesIO(data))
+
+
+@pytest.mark.asyncio
+async def test_package_scan_streams_members_and_checks_every_page_hash(env: Env, tmp_path: Path) -> None:
+    await seed(env)
+    report = await purge(env)
+    package = env.archive / str(report.archive_path)
+    summary = purge_module._scan_package(package)
+    assert summary.manifest["counts"]["snapshots"] == 1 and len(summary.page_shas) == 1
+    assert not hasattr(summary, "pages") and not hasattr(summary, "rows")  # 概要里没有行内容与原文正文
+    (sha,) = summary.page_shas
+    tampered = tmp_path / "tampered.tar.zst"
+    _rewrite_package(package, tampered, {f"pages/{sha}.zst": zstd.compress(b"not the original page")})
+    with pytest.raises(ValueError, match="哈希对不上"):
+        purge_module._scan_package(tampered)
+    short = tmp_path / "short.tar.zst"
+    _rewrite_package(package, short, {"pages/index.jsonl": b""})
+    with pytest.raises(ValueError, match="原文条数与 manifest 不符"):
+        purge_module._scan_package(short)
+
+
+@pytest.mark.asyncio
+async def test_restore_works_member_by_member_in_small_page_batches(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    many = SiteObservation(
+        key="dmm",
+        payload={"number": "AAA-001", "title": "v1"},
+        detail_url="https://x.test/dmm/AAA-001",
+        fetched_at=NOW,
+        pages=[_page(b"page-a"), _page(b"page-b"), _page(b"page-c")],
+        duration_ms=1,
+    )
+    await env.record(many)
+    await env.record(_obs("dmm", "v2", b"page-shared"))
+    await env.age_superseded()
+    before = await env.dump()
+    report = await purge(env)
+    assert report.pages == 3
+    monkeypatch.setattr(purge_module, "_PAGE_BATCH", 1)
+    calls: list[int] = []
+    real = env.pages.restore_rows
+
+    async def spy(rows: Any) -> tuple[int, int]:
+        calls.append(len(rows))
+        return await real(rows)
+
+    monkeypatch.setattr(env.pages, "restore_rows", spy)
+    restored = await env.purger.restore(report.purge_id or 0)
+    assert restored.pages == 3 and calls == [1, 1, 1]
+    assert await env.dump() == before
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_packages_are_listed_but_never_deleted(env: Env) -> None:
+    await seed(env)
+    report = await purge(env)
+    assert await env.purger.list_unrecorded_packages() == []
+    stray = env.archive / "purged-20990101T000000Z.tar.zst"
+    stray.write_bytes((env.archive / str(report.archive_path)).read_bytes())
+    (env.archive / "notes.txt").write_text("not a package")
+    assert await env.purger.list_unrecorded_packages() == [stray.name]
+    env.purger._inflight.add(stray.name)  # 正在写的包不算残留
+    assert await env.purger.list_unrecorded_packages() == []
+    env.purger._inflight.clear()
+    assert await env.purger.cleanup_stale_parts() == [] and stray.is_file()  # 维护清理也不碰它
+    assert (await env.purger.expire(trash_retention_days=0)).expired == 0 and stray.is_file()
+
+
+@pytest.mark.asyncio
+async def test_stale_part_files_are_removed_after_24_hours(env: Env) -> None:
+    env.archive.mkdir(parents=True)
+    old, fresh, running = (env.archive / f"purged-{n}.tar.zst.part" for n in ("old", "fresh", "running"))
+    for part, age in ((old, timedelta(hours=30)), (fresh, timedelta(hours=1)), (running, timedelta(hours=30))):
+        part.write_bytes(b"x")
+        stamp = (NOW - age).timestamp()
+        os.utime(part, (stamp, stamp))
+    other = env.archive / "something.part"
+    other.write_bytes(b"x")
+    _age(other, NOW - timedelta(days=9))
+    env.purger._inflight.add("purged-running.tar.zst")
+    assert await env.purger.cleanup_stale_parts() == [old.name]
+    assert not old.exists() and fresh.exists() and running.exists() and other.exists()
+
+
+@pytest.mark.asyncio
+async def test_orphan_raw_pages_are_packed_with_the_next_purge_not_deleted_on_their_own(env: Env) -> None:
+    orphan = await env.pages.put(b"left behind by a crash")
+    nothing = await purge(env, dry_run=True)
+    assert nothing.snapshots == 0 and nothing.pages == 0 and nothing.orphan_pages == 0
+    assert (await purge(env)).purge_id is None and await env.pages.get(orphan) is not None  # 没有可清的快照: 不单独删
+
+    await seed(env)
+    before = await env.dump()
+    preview = await purge(env, dry_run=True)
+    assert preview.pages == 2 and preview.orphan_pages == 1  # v1 的 seen 原文 + 孤儿
+    report = await purge(env)
+    assert report.pages == 2 and report.orphan_pages == 1
+    assert await env.pages.get(orphan) is None
+    await env.purger.restore(report.purge_id or 0)
+    assert await env.pages.get(orphan) == b"left behind by a crash"
+    assert await env.dump() == before  # 孤儿原文也原样回来了
+
+
+@pytest.mark.asyncio
+async def test_preview_never_creates_the_databases(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    try:
+        report = await e.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+        assert report.dry_run and (report.snapshots, report.pages, report.bytes) == (0, 0, 0)
+        assert not (tmp_path / SOURCES_DB_NAME).exists() and not (tmp_path / RAW_PAGES_DB_NAME).exists()
+        e.test_mode = True
+        assert (
+            await e.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+        ).blocked == "test_mode"
+        assert not (tmp_path / SOURCES_DB_NAME).exists() and not (tmp_path / RAW_PAGES_DB_NAME).exists()
+    finally:
+        await e.close()
+
+
+def test_package_status_is_a_closed_set() -> None:
+    fields = {"id": 1, "created_at": "x", "archive_path": None, "archive_exists": False}
+    assert PurgePackage(status="available", **fields).status == "available"
+    with pytest.raises(ValueError):
+        PurgePackage(status="bogus", **fields)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.asyncio
+async def test_restore_error_kinds_are_distinct(env: Env) -> None:
+    await seed(env)
+    report = await purge(env)
+    purge_id = report.purge_id or 0
+    package = env.archive / str(report.archive_path)
+    data = package.read_bytes()
+    conn = await env.store.connection()
+
+    package.write_bytes(data + b"x")
+    with pytest.raises(PurgePackageCorrupt):
+        await env.purger.restore(purge_id)
+    package.unlink()
+    with pytest.raises(PurgePackageGone):
+        await env.purger.restore(purge_id)
+    await conn.execute("UPDATE purge_log SET archive_path = '../evil.tar.zst' WHERE id = ?", [purge_id])
+    await conn.commit()
+    with pytest.raises(PurgePathInvalid):
+        await env.purger.restore(purge_id)
+    assert all(issubclass(k, PurgeAborted) for k in (PurgePackageCorrupt, PurgePackageGone, PurgePathInvalid))
+
+
+@pytest.mark.asyncio
+async def test_janitor_removes_stale_parts_too(env: Env) -> None:
+    env.archive.mkdir(parents=True)
+    stale = env.archive / "purged-x.tar.zst.part"
+    stale.write_bytes(b"x")
+    _age(stale, NOW - timedelta(days=2))
+    hot = SimpleNamespace(
+        trash=SimpleNamespace(retention_days=30),
+        sources=SimpleNamespace(auto_purge=False, retention_months=6, purge_scope=SourcesPurgeScope.SUPERSEDED_ONLY),
+    )
+    janitor = TrashJanitor(None, SimpleNamespace(hot=hot), None, sources_purger=env.purger)  # pyright: ignore[reportArgumentType]
+    await janitor.run_sources_once()
+    assert not stale.exists()
+
+
+@pytest.mark.asyncio
+async def test_preview_counts_snapshots_when_the_raw_page_database_was_never_created(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    try:
+        for title in ("v1", "v2"):
+            await e.record(
+                SiteObservation(
+                    key="dmm",
+                    payload={"number": "AAA-001", "title": title},
+                    detail_url="https://x.test/dmm/AAA-001",
+                    fetched_at=NOW,
+                    pages=[],
+                    duration_ms=1,
+                )
+            )
+        await e.age_superseded()
+        await e.lineage.connection()
+        assert not (tmp_path / RAW_PAGES_DB_NAME).exists()
+        report = await e.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+        assert (report.snapshots, report.pages) == (1, 0)
+        assert not (tmp_path / RAW_PAGES_DB_NAME).exists()  # 预览不建它
+    finally:
+        await e.close()
