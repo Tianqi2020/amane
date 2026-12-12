@@ -13,7 +13,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
-from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -24,6 +23,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "SPECIAL_SUFFIXES",
+    "CidParts",
     "EditionBasis",
     "EditionKind",
     "EditionPick",
@@ -33,10 +33,14 @@ __all__ = [
     "classify",
     "edition_ref",
     "has_special_suffix",
+    "is_edition_of",
+    "parse_cid",
     "pick_by_duration",
     "sibling_refs",
     "special_marker",
     "special_title",
+    "strip_markers",
+    "tight",
 ]
 
 
@@ -94,6 +98,8 @@ class EditionProduct:
     runtime: int | None = None
     title: str | None = None
     release: date | None = None
+    evidence_only: bool = False
+    """只作证据 (记进 ``edition_candidates``), 不能被选为商品: 另起番号的特典版没有演员 / 标题 / 片长三项佐证时."""
 
     @property
     def is_standard(self) -> bool:
@@ -117,11 +123,14 @@ _FILENAME_MARKER = re.compile(
     re.IGNORECASE,
 )
 """文件名里番号后紧跟的 ``-V`` / ``V`` / ``-SP``; 要求后面不再接字母数字, ``SDDE-733.mp4`` 与 ``SDDE-733VR`` 不命中."""
+_BRACKETS = re.compile(r"【[^】]*】|[（(][^）)]*[）)]")
 _NUMBER = re.compile(r"([a-zA-Z]+)-?(\d+)")
 _TRAILING_SUFFIX = re.compile(r"^(?:-?(?P<suffix>[A-Z]+))?$")
 
 _TOLERANCE_MINUTES = 3
 _TOLERANCE_RATIO = 0.03
+_WEAK_RATIO = 0.10
+"""没有标题标记、后缀也不是 ``v`` / ``ex`` / ``sp`` 的商品比普通版长多少才算特典版."""
 
 
 def _nfkc(text: str | None) -> str:
@@ -131,6 +140,13 @@ def _nfkc(text: str | None) -> str:
 def special_title(text: str | None) -> bool:
     """标题带特典标记 (特典版 / 特典映像 / SP特典 ...)."""
     return _SPECIAL_TITLE.search(_nfkc(text)) is not None
+
+
+def strip_markers(title: str | None) -> str:
+    """标题去掉特典 / 重制标记、``【…】`` 与括号、空白后的全文 (NFKC): 比两个标题是不是同一部片."""
+    text = _BRACKETS.sub("", _nfkc(title))
+    text = _SPECIAL_TITLE.sub("", text)
+    return re.sub(r"\s+", "", text)
 
 
 def special_marker(text: str | None) -> str | None:
@@ -146,12 +162,6 @@ def special_marker(text: str | None) -> str | None:
     return None
 
 
-@lru_cache(maxsize=256)
-def _cid_pattern(prefix: str, digits: str) -> re.Pattern[str]:
-    # 厂商代码 (``1`` / ``118`` / ``h_068``) 可有可无, 番号数字前允许补零, 数字之后的字母是后缀.
-    return re.compile(rf"^(?:\d+|[a-z]_\d+)?{re.escape(prefix)}0*{re.escape(digits)}(?P<suffix>[a-z]*)$")
-
-
 def _parse_number(number: str) -> tuple[str, str] | None:
     match = _NUMBER.search(number)
     if match is None:
@@ -159,17 +169,50 @@ def _parse_number(number: str) -> tuple[str, str] | None:
     return match.group(1).lower(), match.group(2).lstrip("0") or "0"
 
 
+_CID = re.compile(r"^(?P<store>\d+|[a-z]_\d+)?(?P<body>[a-z]+?)0*(?P<digits>\d+)(?P<suffix>[a-z]*)$")
+
+
+@dataclass(frozen=True)
+class CidParts:
+    """商品编号的拆解 (全仓库唯一的 cid 解析): ``1sdde00733v`` → 店铺前缀 ``1``、字母前缀 ``sdde``、数字 ``733`` (去补零)、后缀 ``v``."""
+
+    store: str
+    prefix: str
+    digits: str
+    suffix: str
+
+
+def parse_cid(content_id: str) -> CidParts | None:
+    """拆商品编号; 拆不出 (没有字母前缀或没有数字) 返回 ``None``. 后缀是数字之后的全部字母, 不限长度."""
+    match = _CID.match(content_id.lower())
+    if match is None:
+        return None
+    return CidParts(match["store"] or "", match["body"], match["digits"].lstrip("0") or "0", match["suffix"])
+
+
+def is_edition_of(content_id: str, bases: Sequence[str]) -> bool:
+    """``content_id`` 与 ``bases`` 里某个 cid 同店铺前缀、同字母前缀、同数字 (只差补零与后缀); 索引键去 0 会撞号, 这里按原样核对."""
+    parts = parse_cid(content_id)
+    if parts is None:
+        return False
+    for base in bases:
+        other = parse_cid(base)
+        if other is not None and (other.store, other.prefix, other.digits) == (parts.store, parts.prefix, parts.digits):
+            return True
+    return False
+
+
 def cid_suffix(number: str, content_id: str) -> str | None:
     """商品编号是检索番号这个号的商品时返回数字之后的字母后缀 (没有后缀为空串), 不是这个号返回 ``None``.
 
-    数字比较去掉补零, 厂商代码任意; ``sdde733`` 与 ``1sdde00733v`` 对 ``SDDE-733`` 分别是 ``""`` 与 ``"v"``,
-    ``sdde7330`` 与 ``414sdde00733`` 以外的形态 (别的号) 不命中.
+    数字比较去掉补零, 店铺前缀任意; ``sdde733`` 与 ``1sdde00733v`` 对 ``SDDE-733`` 分别是 ``""`` 与 ``"v"``,
+    ``sdde7330`` 这类别的号不命中.
     """
     parsed = _parse_number(number)
-    if parsed is None:
+    parts = parse_cid(content_id)
+    if parsed is None or parts is None or (parts.prefix, parts.digits) != parsed:
         return None
-    match = _cid_pattern(*parsed).match(content_id.lower())
-    return match.group("suffix") if match is not None else None
+    return parts.suffix
 
 
 def dvd_id_suffix(number: str, dvd_id: str | None) -> str | None:
@@ -187,8 +230,8 @@ def dvd_id_suffix(number: str, dvd_id: str | None) -> str | None:
 
 def has_special_suffix(content_id: str) -> bool:
     """商品编号带 ``v`` / ``ex`` / ``sp`` 后缀 (旧 NFO 的 ``source_url`` 里的 cid 用它判)."""
-    match = re.match(r"^(?:\d+|[a-z]_\d+)?[a-z]+?0*\d+(?P<suffix>[a-z]+)$", content_id.lower())
-    return match is not None and match.group("suffix") in SPECIAL_SUFFIXES
+    parts = parse_cid(content_id)
+    return parts is not None and parts.suffix in SPECIAL_SUFFIXES
 
 
 def _reference(product: EditionProduct, standards: Sequence[EditionProduct]) -> EditionProduct | None:
@@ -200,12 +243,20 @@ def _reference(product: EditionProduct, standards: Sequence[EditionProduct]) -> 
     return min(usable, key=lambda s: (s.service != product.service, abs((s.runtime or 0) - runtime), s.product_id))
 
 
+def tight(product: EditionProduct, file_duration: FileDuration) -> bool:
+    """文件实测片长与商品标称片长贴合: 差不超过 ``max(3 分, 3%)``. 比用户设的容差 (默认 10% 与 5 分取大) 紧, 专用于在普通版与特典版之间分辨."""
+    if product.runtime is None or product.runtime <= 0:
+        return False
+    return _gap(product, file_duration) <= max(_TOLERANCE_MINUTES, product.runtime * _TOLERANCE_RATIO) * 60.0
+
+
 def classify(product: EditionProduct, standards: Sequence[EditionProduct]) -> EditionKind:
     """商品的版次.
 
     1. 同号无后缀: 普通版.
     2. 标题带特典标记: 特典版; 标题带 ``リマスター``: 重制版.
-    3. 与普通版片长比: 长出超过 ``max(3 分, 3%)`` 为特典版, 短出同样的量为分割版, 差在其内为包装 (内容相同).
+    3. 与普通版片长比: 短出超过 ``max(3 分, 3%)`` 为分割版; 长出超过门槛为特典版 (后缀是 ``v`` / ``ex`` / ``sp`` 时门槛同样是
+       ``max(3 分, 3%)``, 其余后缀与另起番号的商品没有标题标记佐证, 门槛提到 ``max(3 分, 10%)``), 差在其内为包装 (内容相同).
     4. 没有普通版片长可比时: ``v`` / ``ex`` / ``sp`` 后缀按特典版候选, 其余按包装 (不换版).
     """
     if product.is_standard:
@@ -219,10 +270,12 @@ def classify(product: EditionProduct, standards: Sequence[EditionProduct]) -> Ed
     if reference is None or reference.runtime is None or product.runtime is None:
         return EditionKind.SPECIAL if product.suffix in SPECIAL_SUFFIXES else EditionKind.PACKAGING
     delta = product.runtime - reference.runtime
-    tolerance = max(_TOLERANCE_MINUTES, reference.runtime * _TOLERANCE_RATIO)
-    if delta > tolerance:
+    shorter = max(_TOLERANCE_MINUTES, reference.runtime * _TOLERANCE_RATIO)
+    ratio = _TOLERANCE_RATIO if product.suffix in SPECIAL_SUFFIXES else _WEAK_RATIO
+    longer = max(_TOLERANCE_MINUTES, reference.runtime * ratio)
+    if delta > longer:
         return EditionKind.SPECIAL
-    if delta < -tolerance:
+    if delta < -shorter:
         return EditionKind.SPLIT
     return EditionKind.PACKAGING
 
@@ -235,37 +288,53 @@ def _order(product: EditionProduct, file_duration: FileDuration) -> tuple[float,
     return (_gap(product, file_duration), product.service != "digital", product.product_id)
 
 
+def _best_standard(standards: Sequence[EditionProduct], file_duration: FileDuration) -> EditionPick:
+    # 配信优先 (与 r18.dev 的主行选择一致), 其次最接近.
+    best = min(standards, key=lambda s: (s.service != "digital", _gap(s, file_duration), s.product_id))
+    return EditionPick(best, EditionKind.STANDARD)
+
+
+def _single_edition(
+    picks: Sequence[tuple[EditionProduct, EditionKind]], file_duration: FileDuration
+) -> EditionPick | None:
+    """候选都是同一个版次 (同一版次的配信与实体算一个) 时取最接近的 (配信优先), 否则 ``None``: 分不出该是哪一个就不选."""
+    if not picks or not _one_edition([p for p, _ in picks]):
+        return None
+    product, kind = min(picks, key=lambda item: _order(item[0], file_duration))
+    return EditionPick(product, kind)
+
+
 def pick_by_duration(
     standards: Sequence[EditionProduct], editions: Sequence[EditionProduct], file_duration: FileDuration
 ) -> EditionPick | None:
-    """按文件片长选商品; 没有结论返回 ``None`` (调用方保持原来的选择).
+    """按文件片长选商品; 没有结论返回 ``None`` (调用方保持原来的选择). 内容相同的包装版与重制版从不参与换版.
 
-    - 普通版有与文件吻合的: 选它 (配信优先, 其次最接近). 内容相同的包装版与重制版从不参与换版.
-    - 普通版都不吻合时, 在特典版与分割版里选吻合且最接近的; 并列的候选来自不同后缀 (分不出是哪一个) 时不选.
+    先用紧的口径 (``tight``, 差不超过 ``max(3 分, 3%)``): 用户设的容差 (默认 10%) 宽到普通版和特典版会同时吻合, 分不出文件是哪一个.
+
+    1. 有普通版贴合: 选它 (配信优先, 其次最接近).
+    2. 否则内容不同的版次 (特典版 / 分割版) 里贴合的: 恰好一个版次 (同一版次的配信与实体算一个) 才选它; 多个不同版次同时贴合不换.
+    3. 都不贴合时回落到用户的容差: 普通版吻合选普通版; 否则内容不同的版次里吻合的, 同样要求恰好一个版次; 否则不换.
     """
-    matching = [s for s in standards if file_duration.matches(s.runtime) is True]
-    if matching:
-        # 配信优先 (与 r18.dev 的主行选择一致), 其次最接近.
-        best = min(matching, key=lambda s: (s.service != "digital", _gap(s, file_duration), s.product_id))
-        return EditionPick(best, EditionKind.STANDARD)
-    candidates: list[tuple[EditionProduct, EditionKind]] = []
-    for product in editions:
-        kind = classify(product, standards)
-        if kind in (EditionKind.SPECIAL, EditionKind.SPLIT) and file_duration.matches(product.runtime) is True:
-            candidates.append((product, kind))
-    if not candidates:
-        return None
-    best_gap = min(_gap(p, file_duration) for p, _ in candidates)
-    tied = [(p, k) for p, k in candidates if _gap(p, file_duration) == best_gap]
-    if not _one_edition([p for p, _ in tied]):
-        return None
-    product, kind = min(tied, key=lambda item: _order(item[0], file_duration))
-    return EditionPick(product, kind)
+    different = [
+        (p, kind)
+        for p in editions
+        if not p.evidence_only and (kind := classify(p, standards)) in (EditionKind.SPECIAL, EditionKind.SPLIT)
+    ]
+    close = [s for s in standards if tight(s, file_duration)]
+    if close:
+        return _best_standard(close, file_duration)
+    close_different = [(p, k) for p, k in different if tight(p, file_duration)]
+    if close_different:
+        return _single_edition(close_different, file_duration)
+    within = [s for s in standards if file_duration.matches(s.runtime) is True]
+    if within:
+        return _best_standard(within, file_duration)
+    return _single_edition([(p, k) for p, k in different if file_duration.matches(p.runtime) is True], file_duration)
 
 
 def _one_edition(products: Sequence[EditionProduct]) -> bool:
     """并列的候选是同一个版次: 同号的候选后缀是同一个短后缀的延伸 (``sp`` 与带包装赠品的 ``sptk``; 同一商品的配信与实体两个柜台后缀相同),
-    另起番号的候选标题相同 (同一商品的两个柜台). 后缀互不相干 (``v`` 与 ``ex``) 就分不出是哪一个."""
+    另起番号的候选标题相同 (同一商品的两个柜台). 后缀互不相干 (``v`` 与 ``ex``, 分割版 ``a`` 与 ``b``) 就分不出是哪一个."""
     same = [p for p in products if p.same_number]
     other = [p for p in products if not p.same_number]
     if same and other:

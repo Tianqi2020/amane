@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -92,7 +93,12 @@ async def _ensure_appended_columns(conn: aiosqlite.Connection) -> None:
             have = {row[1] for row in await cur.fetchall()}
         for column, sql_type in columns.items():
             if column not in have:
-                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {ao._ident(column)} {sql_type}")
+                try:
+                    await conn.execute(f"ALTER TABLE {table} ADD COLUMN {ao._ident(column)} {sql_type}")
+                except sqlite3.OperationalError as exc:
+                    # 另一个连接 (别的进程同时打开同一个库) 刚把这一列加上: 目的已达到.
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
     await conn.commit()
 
 

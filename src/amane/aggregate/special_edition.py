@@ -5,7 +5,7 @@
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,10 @@ from typing import Any
 from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, special_marker
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..enums import MetadataField
+from .identity import WitnessDecision
 from .models import AggregatedMetadata, AggregateResult
+from .rescue import is_rescue_snapshot
+from .stale import IDENTITY_MARK
 
 __all__ = [
     "FILE_MEASURED_SOURCE",
@@ -27,19 +30,33 @@ __all__ = [
 SPECIAL_EDITION_TAG = "特典版"
 
 
-def has_special_edition(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata | None]) -> bool:
-    """标题或片长的取值来源选中的是特典版商品."""
+def has_special_edition(
+    result: AggregatedMetadata,
+    fetched: Mapping[str, MediaMetadata | None],
+    allowed_sites: Collection[str] | None = None,
+) -> bool:
+    """标题或片长的取值来源选中的是特典版商品 (``allowed_sites`` 给出时, 来源站名去掉语言后缀后要在其中)."""
     for field in (MetadataField.TITLE, MetadataField.RUNTIME):
         source = result.field_sources.get(field)
+        if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
+            continue
         snapshot = fetched.get(source) if source is not None else None
         if snapshot is not None and snapshot.edition is not None and snapshot.edition.kind is EditionKind.SPECIAL:
             return True
     return False
 
 
-def apply_special_edition_tag(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata | None]) -> bool:
-    """需要时把「特典版」追加到标签末尾 (已有则不重复); 返回是否追加."""
-    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched):
+def apply_special_edition_tag(
+    result: AggregatedMetadata,
+    fetched: Mapping[str, MediaMetadata | None],
+    *,
+    allowed_sites: Collection[str] | None = None,
+) -> bool:
+    """需要时把「特典版」追加到标签末尾 (已有则不重复); 返回是否追加.
+
+    ``allowed_sites`` 是标签字段链上的站 (``field_blacklist[tags]`` 剔除的站不在其中): 给出特典版的站不在链上时不加, 与别的标签一样受字段黑名单约束.
+    """
+    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched, allowed_sites):
         return False
     result.tags = [*result.tags, SPECIAL_EDITION_TAG]
     return True
@@ -69,6 +86,17 @@ def _used_special(field_sources: Mapping[str, str], raw: Mapping[str, Mapping[st
     return False
 
 
+def _usable_snapshots(result: AggregateResult) -> list[Mapping[str, Any]]:
+    """可作证据的来源快照: 不含旧 NFO、兜底来源 (``rescue``) 与带身份标记 (降级 / 存疑 / 放行) 的快照."""
+    return [
+        snapshot
+        for key, snapshot in result.raw.items()
+        if key.split(":", 1)[0] != _NFO_SOURCE
+        and IDENTITY_MARK not in snapshot
+        and not is_rescue_snapshot(key, snapshot)
+    ]
+
+
 def unfound_special_edition(
     result: AggregateResult,
     file_duration: FileDuration | None,
@@ -80,12 +108,16 @@ def unfound_special_edition(
     """文件比标称片长长 (超出容差), 且有特典版证据、而没有来源给出吻合的特典版商品时, 返回改写后的片长; 否则 ``None`` (照旧进「片长不符」待审).
 
     证据三选一: 文件名里的特典标记, 旧 NFO 的标题带特典标记或 ``source_url`` 的商品编号带 ``v`` / ``ex`` / ``sp`` 后缀, 来源记下了镜像里
-    这部片确有特典版商品 (``edition_candidates``). 只是更长、没有任何证据的 (可能是别的片) 不改.
+    这部片确有特典版商品 (``edition_candidates``; 只认标称片长为空或与文件吻合的, 片长对不上的特典版不是这个文件). 证据只看正常的来源快照:
+    身份存疑的 (``held_sources`` 非空, 或文件证据没有定论) 不改, 带降级 / 存疑标记的快照与兜底来源的快照不作证据.
+    只是更长、没有任何证据的不改.
     """
     runtime = result.metadata.runtime
     if file_duration is None or runtime is None or runtime <= 0 or file_duration.matches(runtime) is not False:
         return None
     if file_duration.seconds <= runtime * 60 or _used_special(result.field_sources, result.raw):
+        return None
+    if result.held_sources or (result.witness or {}).get("decision") == WitnessDecision.HELD:
         return None
     minutes = round(file_duration.seconds / 60)
     if (marker := special_marker(Path(file_name).name if file_name else None)) is not None:
@@ -95,10 +127,12 @@ def unfound_special_edition(
     cid = _CID.search(nfo_source_url or "")
     if cid is not None and has_special_suffix(cid.group(1)):
         return UnfoundSpecial(minutes, EditionBasis.LEGACY_NFO_CID, cid.group(1))
-    for key, snapshot in result.raw.items():
-        if key.split(":", 1)[0] == _NFO_SOURCE:
-            continue
+    for snapshot in _usable_snapshots(result):
         for candidate in snapshot.get("edition_candidates") or []:
-            if isinstance(candidate, Mapping) and candidate.get("kind") == EditionKind.SPECIAL:
+            if (
+                isinstance(candidate, Mapping)
+                and candidate.get("kind") == EditionKind.SPECIAL
+                and file_duration.matches(candidate.get("runtime")) is not False
+            ):
                 return UnfoundSpecial(minutes, EditionBasis.MIRROR_SIBLING, str(candidate.get("product_id")))
     return None
