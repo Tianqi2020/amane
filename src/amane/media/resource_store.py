@@ -1416,6 +1416,7 @@ class ResourceStore:
             await rc.note_resource_fetch(
                 url,
                 outcome,
+                kind=VIDEO_KIND if self._is_video(record, None) else None,
                 http_status=status,
                 content_type=content_type,
                 size=size,
@@ -1509,6 +1510,7 @@ class ResourceStore:
             await rc.note_resource_fetch(
                 url,
                 rc.OUTCOME_RESTORED,
+                kind=VIDEO_KIND if self._is_video(record, None) else None,
                 http_status=got_status,
                 content_type=got_type,
                 size=got_size,
