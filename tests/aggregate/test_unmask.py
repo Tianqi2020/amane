@@ -529,16 +529,32 @@ def test_swap_ignores_clean_and_restored_fields() -> None:
 
 
 def test_swap_works_on_plot_and_multi_language_key() -> None:
-    meta = _meta(plot="痴●電車に乗った。女子●生とJ●")
+    plot = "痴●電車に乗った。女子●生とJ●"
+    meta = _meta(plot=plot)
     meta.field_sources["plot"] = "dmm:ja"
-    raw = {
-        "dmm:ja": {"plot": "痴●電車に乗った。女子●生とJ●"},
-        "r18dev:zh_cn": {"plot": "乘坐了电车"},
-    }
+    zh = "乘坐了痴汉电车。和女子高中生与JK一起度过"
+    raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": zh}}
     _, remaining, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn"]})
-    assert meta.plot == "乘坐了电车"
+    assert meta.plot == zh
     assert meta.field_sources["plot"] == "r18dev:zh_cn"
     assert swaps[0].original == "dmm:ja" and remaining == []
+
+
+def test_swap_rejects_truncated_translation_but_prefers_aligned_same_language() -> None:
+    """中文候选明显比原值短 (两句只剩一句) 是残缺版, 不换; 链后面同语言对齐的候选优先于前面的中文译文 (M1)."""
+    plot = "痴●電車に乗った。女子●生とJ●"
+    meta = _meta(plot=plot)
+    meta.field_sources["plot"] = "dmm:ja"
+    raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": "乘坐了电车"}}
+    _, remaining, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn"]})
+    assert swaps == [] and "乘坐" not in meta.plot and remaining
+
+    meta = _meta(plot=plot)
+    meta.field_sources["plot"] = "dmm:ja"
+    zh = "乘坐了痴汉电车。和女子高中生与JK一起度过"
+    raw = {"dmm:ja": {"plot": plot}, "r18dev:zh_cn": {"plot": zh}, "javdb": {"plot": "痴漢電車に乗った。女子高生とJK"}}
+    _, _, swaps = _swap(meta, raw, {_PLOT: ["dmm:ja", "r18dev:zh_cn", "javdb"]})
+    assert [s.replacement for s in swaps] == ["javdb"]
 
 
 def test_swap_does_not_replace_values_taken_from_legacy_nfo() -> None:
