@@ -689,6 +689,7 @@ async def execute_graph(
         if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
+            state.field_notes.clear()
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
         await _load_actor_identity(load_actor_identity, graph, state)
@@ -2500,6 +2501,7 @@ async def _reassemble_on_demand(
         if result.field_sources.get(field) in keys:
             setattr(result, field, getattr(fresh, field))
             del result.field_sources[field]
+            state.field_notes.pop(str(field), None)
     for key in keys:
         result.external_ids.pop(key, None)
         result.source_urls.pop(key, None)

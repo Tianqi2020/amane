@@ -190,3 +190,42 @@ async def test_studio_and_publisher_romanized_not_demoted() -> None:
     assert result.metadata.studio == "Max A" and result.metadata.publisher == "Calen"
     assert result.field_sources["studio"] == str(DMM)
     assert not result.field_notes.get("studio") and not result.field_notes.get("publisher")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("SamoAri", True),
+        ("ＳａｍｏＡｒｉ", True),  # 全角拉丁字母
+        ("さもあり", False),
+        ("森田 Taro", False),  # 含汉字
+        ("X（エックス）", False),
+        ("12345", False),  # 没有字母
+        ("", False),
+    ],
+)
+def test_is_romanized(value: str, expected: bool) -> None:
+    from amane.utils.language import is_romanized
+
+    assert is_romanized(value) is expected
+
+
+@pytest.mark.asyncio
+async def test_romanized_mixed_list_with_japanese_name_is_not_romanized() -> None:
+    """名单里混有日文名: 整份不算罗马字, 照常按链序取 (all 不能写成 any)."""
+    result = await _run_chain(
+        [(LIB, _meta(directors=["SamoAri", "さもあり"])), (BUS, _meta(directors=["別人"]))], field_language=JP
+    )
+    assert result.metadata.directors == ["SamoAri", "さもあり"]
+    assert result.field_sources["directors"] == str(LIB)
+
+
+@pytest.mark.asyncio
+async def test_romanized_series_yields_to_later_japanese_source() -> None:
+    """前一个来源只有罗马字, 后一个来源有日文写法, 最终取日文, 且不留 romanized_only 说明."""
+    result = await _run_chain(
+        [(DMM, _meta()), (LIB, _meta(series="Roman Series")), (BUS, _meta(series="日本語シリーズ"))],
+        field_language=JP,
+    )
+    assert result.metadata.series == "日本語シリーズ"
+    assert not result.field_notes.get("series")
