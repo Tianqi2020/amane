@@ -54,6 +54,7 @@
       "discard": "Discard",
       "cleanup": "Legacy files & trash",
       "facet_dedup": "Duplicate names",
+      "facet_names": "Studio / label names",
       "library_view": "Library display & search",
       "llm": "Translation",
       "ruling": "LLM rulings & dedup",
