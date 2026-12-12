@@ -1,6 +1,8 @@
 """占位图: 疑似占位待审清单、用户裁决、已存资源的一次性扫描 (见 ``media/placeholders.py``)."""
 
-from fastapi import APIRouter
+import structlog
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ValidationError
 
 from ...media.placeholder_scan import ScanHit, scan_stored_resources
 from ...media.placeholders import size_policy_from_config
@@ -17,6 +19,8 @@ from ..models.placeholders import (
     SuspectedPlaceholder,
 )
 
+logger = structlog.get_logger()
+
 router = APIRouter(prefix="/placeholders", tags=["placeholders"])
 
 _LIST_LIMIT = 500
@@ -26,21 +30,42 @@ _LIST_LIMIT = 500
 async def get_placeholder_review(runtime: RuntimeDep) -> PlaceholderReview:
     """疑似占位待审清单 (新的在前) 与用户已裁决的哈希."""
     snap = runtime.resource_store.ledger.snapshot()
-    suspects = sorted(snap["suspects"].values(), key=lambda e: e.get("seen_at", ""), reverse=True)
-    return PlaceholderReview(
-        suspects=[SuspectedPlaceholder.model_validate(e) for e in suspects],
-        confirmed_placeholder=[ConfirmedHash(sha256=k, **v) for k, v in sorted(snap["confirmed_placeholder"].items())],
-        confirmed_normal=[ConfirmedHash(sha256=k, **v) for k, v in sorted(snap["confirmed_normal"].items())],
+    suspects = sorted(
+        (e for e in snap["suspects"].values() if isinstance(e, dict)),
+        key=lambda e: str(e.get("seen_at", "")),
+        reverse=True,
     )
+    return PlaceholderReview(
+        suspects=_valid(SuspectedPlaceholder, suspects),
+        confirmed_placeholder=_valid(ConfirmedHash, _hashed(snap["confirmed_placeholder"])),
+        confirmed_normal=_valid(ConfirmedHash, _hashed(snap["confirmed_normal"])),
+    )
+
+
+def _hashed(section: dict[str, object]) -> list[dict[str, object]]:
+    return [{**v, "sha256": k} for k, v in sorted(section.items()) if isinstance(v, dict)]
+
+
+def _valid[M: BaseModel](model: type[M], entries: list[dict[str, object]]) -> list[M]:
+    """清单里手工改坏的条目跳过 (记警告), 不让一条坏数据把整个列表变成 500."""
+    out: list[M] = []
+    for entry in entries:
+        try:
+            out.append(model.model_validate(entry))
+        except ValidationError as e:
+            logger.warning(
+                "placeholder review entry skipped", model=model.__name__, entry=str(entry)[:200], error=str(e)
+            )
+    return out
 
 
 @router.post("/verdict")
 async def set_placeholder_verdict(req: PlaceholderVerdictRequest, runtime: RuntimeDep) -> PlaceholderVerdictResponse:
     """把某个哈希确认为「占位图」或「正常图」; 清单里同哈希的疑似项随之移除. 存进项目数据, 不改代码."""
-    ledger = runtime.resource_store.ledger
-    snap = ledger.snapshot()
-    url = next((e["url"] for e in snap["suspects"].values() if e.get("sha256") == req.sha256), None)
-    removed = ledger.confirm(req.sha256, req.verdict, url=url)
+    try:
+        removed = runtime.resource_store.ledger.confirm(req.sha256, req.verdict)  # 网址与大小取自同哈希的疑似项
+    except OSError as e:  # 清单文件读不出 / 坏了又没能保留: 拒绝写, 不覆盖已有裁决
+        raise HTTPException(status_code=503, detail=f"待审清单暂时不能写入: {e}") from e
     return PlaceholderVerdictResponse(removed_suspects=removed)
 
 
@@ -72,5 +97,6 @@ async def scan_placeholders(
         scanned=report.scanned,
         placeholders=[_hit(h) for h in report.placeholders[:_LIST_LIMIT]],
         suspects=[_hit(h) for h in report.suspects[:_LIST_LIMIT]],
-        truncated=max(len(report.placeholders), len(report.suspects)) > _LIST_LIMIT,
+        shared_hash=[_hit(h) for h in report.shared[:_LIST_LIMIT]],
+        truncated=max(len(report.placeholders), len(report.suspects), len(report.shared)) > _LIST_LIMIT,
     )

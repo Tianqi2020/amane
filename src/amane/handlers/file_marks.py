@@ -19,6 +19,7 @@ from ..db.repository import Repository
 from ..library import TrashBatch, TrashBatchKind
 from ..media import ResourceStore
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_file_marks
+from ..media.placeholders import size_policy_from_config
 from ..net.http import WebClient
 from ..organize import ResolvedPaths, normalize_link_template, resolve_companion_paths
 from ..parsing import (
@@ -182,11 +183,16 @@ async def _update_images(
     existing = frozenset([p for p in (paths.thumb, paths.poster) if await path_exists(p)])
     thumb_urls, poster_urls = metadata.thumb_urls, metadata.poster_urls
     poster_local = None
+    policy = size_policy_from_config(config.scraping)  # 与刮削同一套判据: 疑似占位图不取
     if paths.poster in existing and poster_urls:
-        poster_local = await acquire_first_local(poster_urls, resource_store, web_client)
+        poster_local = await acquire_first_local(
+            poster_urls, resource_store, web_client, kind="poster", size_policy=policy
+        )
     needs_thumb = paths.thumb in existing or (paths.poster in existing and poster_local is None)
     thumb_local = (
-        await acquire_first_local(thumb_urls, resource_store, web_client) if needs_thumb and thumb_urls else None
+        await acquire_first_local(thumb_urls, resource_store, web_client, kind="cover", size_policy=policy)
+        if needs_thumb and thumb_urls
+        else None
     )
 
     reports = await _place_marked_covers(

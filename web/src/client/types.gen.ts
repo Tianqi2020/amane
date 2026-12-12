@@ -1446,6 +1446,12 @@ export type ConfirmedHash = {
      * Url
      */
     url?: string | null;
+    /**
+     * Size
+     *
+     * 确认时疑似项的字节数 (HEAD 只拿到长度时判断用)
+     */
+    size?: number | null;
 };
 
 /**
@@ -8495,6 +8501,8 @@ export type PathTemplateSchemaResponse = {
  *
  * 各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
  * 海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.
+ * 默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 1178 部有码, 封面几乎都来自 awsimgsrc);
+ * 其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」).
  */
 export type PlaceholderMinBytes = {
     /**
@@ -8558,7 +8566,7 @@ export type PlaceholderScanHit = {
     /**
      * Why
      *
-     * known_placeholder (哈希命中占位表) / min_bytes (小于所属类别的下限, 疑似)
+     * known_placeholder (哈希命中占位表) / min_bytes (小于所属类别的下限, 疑似) / shared_hash (同一哈希用在不同番号 / 演员名下, 线索)
      */
     why: string;
     /**
@@ -8611,6 +8619,12 @@ export type PlaceholderScanResponse = {
      * Suspects
      */
     suspects: Array<PlaceholderScanHit>;
+    /**
+     * Shared Hash
+     *
+     * 同一哈希出现在不同番号 / 演员名下的行 (占位图的典型特征, 待审线索)
+     */
+    shared_hash: Array<PlaceholderScanHit>;
     /**
      * Truncated
      *
@@ -11768,7 +11782,7 @@ export type SuspectedPlaceholder = {
     /**
      * Reason
      *
-     * min_bytes (小于类别下限) / ratio (重下时远小于旧文件)
+     * min_bytes (小于类别下限, 未采用) / ratio (重下时远小于旧文件, 未替换) / uncalibrated_small (未校准主机的小图, 已照常采用, 请裁决) / shared_hash (同一哈希出现在不同番号 / 演员名下, 线索)
      */
     reason: string;
     /**

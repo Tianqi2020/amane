@@ -26,10 +26,12 @@ from .images import (
     should_crop_poster,
     validate_crop_box,
 )
-from .placeholders import ResourceKind, size_policy_from_config
+from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, unscaled_size
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from ..config import HotSettings, SrConfig
     from ..net.http import WebClient
     from .placeholders import SizePolicy
@@ -135,10 +137,18 @@ async def _acquire_front(
     poster_ratio: float,
     recheck_hours: float | None = None,
     size_policy: SizePolicy | None = None,
+    sample_urls: Collection[str] = (),
 ) -> tuple[str | None, Path | None]:
-    """按序找第一张竖版、可直接当海报的图; 横版的跳过."""
+    """按序找第一张竖版、可直接当海报的图; 横版的跳过. ``sample_urls`` 是借来当海报候选的剧照首张:
+    它们按剧照的类别判大小 (DMM 的 ``-N.jpg`` 小样图本来就小), 其余按海报."""
     for url in urls:
-        local = await store.acquire(url, client, recheck_hours=recheck_hours, kind="poster", size_policy=size_policy)
+        local = await store.acquire(
+            url,
+            client,
+            recheck_hours=recheck_hours,
+            kind=extrafanart_kind(url) if url in sample_urls else "poster",
+            size_policy=size_policy,
+        )
         if local is None:
             continue
         size = probe_oriented_size(local)
@@ -282,13 +292,15 @@ async def materialize_images(
     cand_size: tuple[int, int] | None = None
     if DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
+        samples = _first_samples(extrafanart_urls)
         poster_winner, _ = await _acquire_front(
-            _first_samples(extrafanart_urls) + poster_urls,
+            samples + poster_urls,
             store,
             client,
             poster_ratio=config.scraping.poster_ratio,
             recheck_hours=recheck,
             size_policy=policy,
+            sample_urls=frozenset(samples),
         )
         if poster_winner is None:
             logger.warning("no portrait poster found", cover=thumb_src)
