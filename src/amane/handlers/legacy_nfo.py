@@ -20,7 +20,15 @@ from ..aggregate.reconcile import (
     norm_text,
 )
 from ..crawlers.models import FilmActor
-from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from ..db.models import (
+    LOCKED_FIELD_NOTE,
+    RULE_REASON_PREFIX,
+    IdentityVerdict,
+    Metadata,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
+)
 from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
@@ -61,8 +69,9 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     """判定行还原成当时的裁决, 供同样的两边值再来时沿用; 其余返回 ``None`` (当新冲突, 按当前规则重算).
 
     - 大模型 / 兜底规则的行: 选择照旧, 把握度照旧 (规则行没有把握度, 还原成 ``rule``).
-    - 待审行: 理由非空的 (大模型答了「拿不准」) 还原成「无法判断」, 仍待人工; 理由为空的 (没有大模型、请求失败) 不沿用:
-      带文件导入遇到它也是重新裁决 (没有大模型就照旧待审, 不套兜底规则), 两条路径才一致.
+    - 待审行: 大模型真答了「拿不准」的还原成「无法判断」, 仍待人工; 理由为空的 (没有大模型、请求失败) 和只盖了
+      「字段被手改」说明的 (锁着时补的, 解锁后已不成立) 不沿用: 带文件导入遇到它也是重新裁决 (没有大模型就照旧待审,
+      不套兜底规则), 两条路径才一致.
     - 规则层定值的行 (每次重算) 不沿用. 人工行也不沿用: 用户锁着的字段不进比对 (值就是人工选的), 解锁后的字段交还给程序,
       按当前规则取值; 人工行只作历史留着.
     """
@@ -75,7 +84,7 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     if review.status is NfoReviewStatus.MANUAL:
         return None
     if review.status is NfoReviewStatus.PENDING:
-        if not review.reason:
+        if not review.reason or review.reason == LOCKED_FIELD_NOTE:
             return None
         return Ruling(choice=Choice.UNDECIDED, confidence=review.confidence or 0, reason=review.reason)
     if review.choice is None:
