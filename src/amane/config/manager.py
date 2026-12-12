@@ -1925,6 +1925,14 @@ class MediaServerConfig(SettingsModel):
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
     )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
+    # (fork) 整理时带走 Emby 缩略图轨
+    carry_bif: bool = Field(
+        default=False,
+        description=(
+            "整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. "
+            "关闭时它留在源目录, Emby 会对新位置重新读视频生成"
+        ),
+    )
 
     @field_validator("url")
     @classmethod
