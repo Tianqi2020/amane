@@ -41,7 +41,7 @@ from ..r18dev.repository import R18Repository
 if TYPE_CHECKING:
     from ..r18dev import R18Database
 
-__all__ = ["EditionHooks", "mono_url", "resolve_edition", "url_cid"]
+__all__ = ["EditionHooks", "resolve_edition"]
 
 #: 同号候选最多抓几页找片长吻合的版本 (搜索结果里的候选).
 _SEARCH_PROBE_LIMIT = 4
@@ -49,18 +49,13 @@ _SEARCH_PROBE_LIMIT = 4
 _EDITION_PROBE_LIMIT = 3
 
 
-def mono_url(cid: str) -> str:
-    """通販 DVD 详情页地址."""
-    return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
-
-
 def _digital_url(cid: str) -> str:
     return f"https://video.dmm.co.jp/av/content/?id={cid}"
 
 
-def _product_url(product: EditionProduct) -> str:
+def _product_url(product: EditionProduct, hooks: EditionHooks) -> str:
     """商品详情页地址: 配信走新版详情页 (GraphQL), 实体走通販页."""
-    return mono_url(product.product_id) if product.service == "mono" else _digital_url(product.product_id)
+    return hooks.mono_url(product.product_id) if product.service == "mono" else _digital_url(product.product_id)
 
 
 @dataclass(frozen=True)
@@ -73,6 +68,8 @@ class EditionHooks:
     """详情页地址的柜台: ``digital`` (可作主来源合并通販页的) / ``mono`` / 其它为 ``None``."""
     merge: Callable[[MediaMetadata, MediaMetadata], MediaMetadata | None]
     """配信页与通販页合并; 不是同一部片时返回 ``None``."""
+    mono_url: Callable[[str], str]
+    """通販详情页地址 (上游 ``dmm._mono_url``)."""
     r18_db: R18Database | None
     logger: Any
 
@@ -261,7 +258,7 @@ async def _from_mirror(
         ),
     )
     for product in same[:_EDITION_PROBE_LIMIT]:
-        url = _product_url(product)
+        url = _product_url(product, hooks)
         pages = await _probe(query, [url], hooks, limit=1)
         if not pages or not _page_fits(pages[0][1], file_duration):
             continue
@@ -280,7 +277,8 @@ async def _from_derived(
     if base is None or service is None:
         return None
     urls = [
-        _digital_url(f"{base}{s}") if service == "digital" else mono_url(f"{base}{s}") for s in sorted(SPECIAL_SUFFIXES)
+        _digital_url(f"{base}{s}") if service == "digital" else hooks.mono_url(f"{base}{s}")
+        for s in sorted(SPECIAL_SUFFIXES)
     ]
     pages = await _probe(query, urls, hooks, limit=_EDITION_PROBE_LIMIT)
     found = _pick_page(query, result, pages, file_duration, hooks)
