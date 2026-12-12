@@ -26,7 +26,64 @@
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
     "trash": "回收站",
-    "sources": "来源库"
+    "sources": "来源库",
+    "r18": "r18.dev 数据库"
+  },
+  "layout": {
+    "groups": {
+      "scrape": "刮削",
+      "organize": "整理与写出",
+      "library": "片库",
+      "ai": "AI 服务",
+      "system": "系统",
+      "other": "其它"
+    },
+    "pages": {
+      "sources": "来源与取值",
+      "sites": "网站",
+      "unmask": "打码还原",
+      "actor_scraping": "演员",
+      "images": "图片与预告片",
+      "art": "水印与超分",
+      "nfo_import": "旧 NFO 导入",
+      "nfo": "NFO 内容",
+      "checks": "整理前检查",
+      "library_defaults": "媒体库默认模板",
+      "media_server": "媒体服务器",
+      "discard": "弃置",
+      "cleanup": "旧文件与回收站",
+      "facet_dedup": "重名查重",
+      "library_view": "片库显示与检索",
+      "llm": "翻译",
+      "ruling": "大模型裁决与查重",
+      "agent": "智能体",
+      "test_mode": "测试模式",
+      "network": "网络与浏览器",
+      "tasks": "任务与文件监控",
+      "data": "来源库与日志",
+      "r18": "r18.dev 数据库",
+      "other": "其它（未分组）"
+    },
+    "blocks": {
+      "sourceOrder": "来源顺序与取值",
+      "sites": "站点设置",
+      "hostRateLimits": "按主机限速",
+      "images": "图片与预告片",
+      "organizeChecks": "整理前检查",
+      "existingImages": "已有图片",
+      "ruling": "大模型裁决与查重"
+    },
+    "blockNotes": {
+      "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
+      "sites": "每个站的地址、代理、浏览器、限速与登录信息. 选一个站查看和修改它的各项.",
+      "hostRateLimits": "按主机名单独限速, 优先级高于「站点设置」里各站的限速, 一般不用填. 默认请求速率只管没有在这里和站点设置里单独设过的主机 (如图片 CDN).",
+      "images": "刮削时下载哪些图、怎样从封面裁切海报、怎样识别图源下架后换上的占位图, 以及预告片的本机缓存保留多久.",
+      "organizeChecks": "整理前发现下面的问题时, 这部影片暂不整理, 转入冲突审核.",
+      "existingImages": "整理时库路径上已有的图片怎么处理.",
+      "ruling": "旧 NFO 导入的冲突裁决与分类重名查重共用这一组大模型设置. 翻译用「翻译」页的设置, 智能体用「智能体」页的设置, 三组互不影响. 要不要用大模型裁决在「刮削 → 旧 NFO 导入」页里开关."
+    },
+    "advanced": "高级",
+    "otherNote": "这些设置还没有分到具体页面 (通常是新版本新加的), 先放在这里, 照常可以修改和保存."
   },
   "sections": {
     "trash": "删除文件与目录不再永久: 先同卷改名挪进媒体库根目录下的 .amane_trash (媒体库页面的「旧图片回收站」里按「删除」批次列出, 可还原), 到这里设的期限或容量才永久清理, 每次清理都写记录. 旧图片回收站里的其它批次不自动清理",
@@ -419,7 +476,8 @@
             "jp": "日语",
             "en": "英语"
           }
-        }
+        },
+        "description": "能选语言的站点 (多语言站) 按字段请求哪种语言的版本. 标题选日文时, 只像中文的写法不当作日文原名"
       },
       "site_config": {
         "label": "站点配置",
@@ -1094,7 +1152,8 @@
         "description": "API 端点. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "model": {
-        "label": "模型"
+        "label": "模型",
+        "description": "裁决用的模型名; 裁决方式为 API 时使用, 分类查重始终使用"
       },
       "rate_limit": {
         "label": "每秒请求上限",
@@ -1149,7 +1208,7 @@
     "network": {
       "proxy": {
         "label": "代理",
-        "description": "HTTP/SOCKS5 代理地址 (如 socks5://127.0.0.1:1080)"
+        "description": "HTTP/SOCKS5 代理地址 (如 socks5://127.0.0.1:1080); 各站可在「刮削 → 网站」里单独设代理或不走代理"
       },
       "timeout": {
         "label": "请求超时",
@@ -1216,6 +1275,10 @@
       "default_rate_limit": {
         "label": "默认请求速率",
         "description": "只对没有在「请求速率」和站点设置里单独配置过的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受此项影响"
+      },
+      "tls_insecure_hosts": {
+        "label": "不校验证书的主机",
+        "description": "这些主机名 (含子域名) 的 HTTPS 证书不校验. 默认为空: 所有站点都校验. 只在确认可信、证书又确实有问题的站点才填; 填了之后该站的连接不防中间人. 内网 http:// 服务不涉及证书, 不用填"
       }
     },
     "worker": {
@@ -1498,7 +1561,8 @@
           "WARNING": "警告",
           "ERROR": "错误",
           "CRITICAL": "严重"
-        }
+        },
+        "description": "日志记录的详细程度; 排查问题时可临时调到 DEBUG"
       },
       "debug_capture": {
         "label": "调试捕获",
@@ -1528,17 +1592,20 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "接口类型; 本机 Ollama 等 OpenAI 兼容服务选 Chat"
       },
       "base_url": {
         "label": "API 端点",
         "description": "OpenAI 兼容 API BASE URL"
       },
       "model": {
-        "label": "模型"
+        "label": "模型",
+        "description": "翻译用的模型名, 须是服务端已有的模型 (如 Ollama 里的模型标签)"
       },
       "rate_limit": {
-        "label": "每秒请求上限"
+        "label": "每秒请求上限",
+        "description": "每秒最多发出的翻译请求数"
       },
       "max_concurrency": {
         "label": "最大并发请求数",
@@ -1572,7 +1639,8 @@
         }
       },
       "system_prompt": {
-        "label": "系统提示词"
+        "label": "系统提示词",
+        "description": "翻译时发给模型的指令; 留空用内置指令. 可用 {target_lang} 代表目标语言名; 字段说明与输出格式要求由 Amane 另外追加"
       },
       "field_prompts": {
         "label": "字段提示词",
@@ -1583,7 +1651,8 @@
           "title": "标题",
           "tags": "标签",
           "plot": "剧情"
-        }
+        },
+        "description": "按字段 (标题、简介、标签) 替换内置的字段说明; 没列出或留空的字段用内置说明. 可用 {target_lang} 代表目标语言名"
       },
       "local_service": {
         "label": "本机翻译服务",
@@ -1628,13 +1697,16 @@
         }
       },
       "api_key": {
-        "label": "API 密钥"
+        "label": "API 密钥",
+        "description": "智能体用的密钥; 与翻译、裁决的密钥分开保存"
       },
       "base_url": {
-        "label": "API 端点"
+        "label": "API 端点",
+        "description": "智能体用的 API 端点"
       },
       "model": {
-        "label": "模型"
+        "label": "模型",
+        "description": "智能体用的模型名"
       },
       "retry_initial_s": {
         "label": "重试退避起始 (秒)",
@@ -1707,12 +1779,14 @@
         "description": "r18.dev 数据包下载地址. 留空表示不自动导入: 导入任务直接成功并跳过"
       },
       "psql_path": {
-        "label": "psql 路径"
+        "label": "psql 路径",
+        "description": "导入时调用的 psql 程序; 只写名字时在 PATH 里查找"
       }
     },
     "watermark": {
       "enabled": {
-        "label": "启用水印"
+        "label": "启用水印",
+        "description": "整理时按影片属性 (中字、无码、破解、流出、分辨率) 给封面和海报加角标; 原图另存, 关掉后重新整理即可去掉"
       },
       "scale": {
         "label": "水印大小",
@@ -1777,7 +1851,8 @@
         }
       },
       "download_images": {
-        "label": "下载头像"
+        "label": "下载头像",
+        "description": "刮削演员时下载头像"
       },
       "auto_scrape": {
         "label": "自动刮削",

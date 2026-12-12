@@ -26,7 +26,64 @@
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
-    "sources": "Sources"
+    "sources": "Sources",
+    "r18": "r18.dev database"
+  },
+  "layout": {
+    "groups": {
+      "scrape": "Scraping",
+      "organize": "Organize & output",
+      "library": "Library",
+      "ai": "AI services",
+      "system": "System",
+      "other": "Other"
+    },
+    "pages": {
+      "sources": "Sources & values",
+      "sites": "Sites",
+      "unmask": "Unmasking",
+      "actor_scraping": "Actors",
+      "images": "Images & trailers",
+      "art": "Watermark & upscaling",
+      "nfo_import": "Legacy NFO import",
+      "nfo": "NFO content",
+      "checks": "Pre-organize checks",
+      "library_defaults": "Library templates",
+      "media_server": "Media server",
+      "discard": "Discard",
+      "cleanup": "Legacy files & trash",
+      "facet_dedup": "Duplicate names",
+      "library_view": "Library display & search",
+      "llm": "Translation",
+      "ruling": "LLM rulings & dedup",
+      "agent": "Agent",
+      "test_mode": "Test mode",
+      "network": "Network & browser",
+      "tasks": "Tasks & file monitoring",
+      "data": "Sources DB & logs",
+      "r18": "r18.dev database",
+      "other": "Other (ungrouped)"
+    },
+    "blocks": {
+      "sourceOrder": "Source order & values",
+      "sites": "Site settings",
+      "hostRateLimits": "Per-host rate limits",
+      "images": "Images & trailers",
+      "organizeChecks": "Pre-organize checks",
+      "existingImages": "Existing images",
+      "ruling": "LLM rulings & dedup"
+    },
+    "blockNotes": {
+      "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
+      "sites": "Per-site address, proxy, browser, rate limit and login details. Pick a site to view and edit it.",
+      "hostRateLimits": "Per-hostname rate limits; they override the per-site rate limits under Site settings and are rarely needed. The default rate only applies to hosts not configured here or in site settings (e.g. image CDNs).",
+      "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
+      "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
+      "existingImages": "What to do with images already at the library path when organizing.",
+      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled under Scraping → Legacy NFO import."
+    },
+    "advanced": "Advanced",
+    "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
   },
   "sections": {
     "trash": "Deleting files and folders is no longer permanent: they are first renamed into .amane_trash under the library root (listed as Delete batches in the library's Replaced images trash, restorable) and purged for good only after the retention period or capacity set here; every purge is logged. Other batches in that trash are never purged automatically",
@@ -419,7 +476,8 @@
             "jp": "Japanese",
             "en": "English"
           }
-        }
+        },
+        "description": "Which language version to request per field from multi-language sites. When the title is set to Japanese, Chinese-looking titles are not taken as the Japanese original"
       },
       "site_config": {
         "label": "Site Configuration",
@@ -1094,7 +1152,8 @@
         "description": "API endpoint. Used when the method is API; facet dedup always uses this group of settings"
       },
       "model": {
-        "label": "Model"
+        "label": "Model",
+        "description": "Model used for rulings; used when the ruling method is API, always used for facet dedup"
       },
       "rate_limit": {
         "label": "Requests per second",
@@ -1149,7 +1208,7 @@
     "network": {
       "proxy": {
         "label": "Proxy",
-        "description": "HTTP/SOCKS5 proxy address (e.g. socks5://127.0.0.1:1080)"
+        "description": "HTTP/SOCKS5 proxy address (e.g. socks5://127.0.0.1:1080); individual sites can use their own proxy or none under Scraping → Sites"
       },
       "timeout": {
         "label": "Request Timeout",
@@ -1216,6 +1275,10 @@
       "default_rate_limit": {
         "label": "Default Rate Limit",
         "description": "Only applies to hosts that are not configured in Rate Limits or in a site's settings (such as image CDNs); most sites have their own default limit and are not affected"
+      },
+      "tls_insecure_hosts": {
+        "label": "Skip Certificate Check For Hosts",
+        "description": "Host names whose HTTPS certificate is not verified (subdomains included). Empty by default: every site is verified. Only add a site you trust whose certificate is broken; connections to it are then not protected against interception. Local http:// services are not affected"
       }
     },
     "worker": {
@@ -1498,7 +1561,8 @@
           "WARNING": "Warning",
           "ERROR": "Error",
           "CRITICAL": "Critical"
-        }
+        },
+        "description": "Log verbosity; switch to DEBUG temporarily when troubleshooting"
       },
       "debug_capture": {
         "label": "Debug Capture",
@@ -1528,17 +1592,20 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "API type; choose Chat for OpenAI-compatible services such as local Ollama"
       },
       "base_url": {
         "label": "API Endpoint",
         "description": "OpenAI-compatible API base URL"
       },
       "model": {
-        "label": "Model"
+        "label": "Model",
+        "description": "Model used for translation; must exist on the server (e.g. an Ollama model tag)"
       },
       "rate_limit": {
-        "label": "Max requests per second"
+        "label": "Max requests per second",
+        "description": "Maximum translation requests per second"
       },
       "max_concurrency": {
         "label": "Max concurrent requests",
@@ -1572,7 +1639,8 @@
         }
       },
       "system_prompt": {
-        "label": "System Prompt"
+        "label": "System Prompt",
+        "description": "Instructions sent to the model when translating; empty uses the built-in ones. {target_lang} stands for the target language; field notes and output rules are appended by Amane"
       },
       "field_prompts": {
         "label": "Field Prompts",
@@ -1583,7 +1651,8 @@
           "title": "Title",
           "tags": "Tags",
           "plot": "Plot"
-        }
+        },
+        "description": "Replace the built-in note for a field (title, plot, tags); unlisted or empty fields use the built-in note. {target_lang} stands for the target language"
       },
       "local_service": {
         "label": "Local translation service",
@@ -1628,13 +1697,16 @@
         }
       },
       "api_key": {
-        "label": "API Key"
+        "label": "API Key",
+        "description": "API key for the agent; stored separately from translation and ruling keys"
       },
       "base_url": {
-        "label": "API Endpoint"
+        "label": "API Endpoint",
+        "description": "API endpoint for the agent"
       },
       "model": {
-        "label": "Model"
+        "label": "Model",
+        "description": "Model used by the agent"
       },
       "thinking": {
         "label": "Default Thinking Level",
@@ -1707,12 +1779,14 @@
         "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
       },
       "psql_path": {
-        "label": "psql Path"
+        "label": "psql Path",
+        "description": "psql program used for imports; a bare name is looked up on PATH"
       }
     },
     "watermark": {
       "enabled": {
-        "label": "Enable watermark"
+        "label": "Enable watermark",
+        "description": "Stamp covers and posters with badges for movie attributes (subtitles, uncensored, cracked, leaked, resolution) when organizing; originals are kept, re-organize to remove"
       },
       "scale": {
         "label": "Watermark size",
@@ -1777,7 +1851,8 @@
         }
       },
       "download_images": {
-        "label": "Download Avatars"
+        "label": "Download Avatars",
+        "description": "Download actor photos when scraping actors"
       },
       "auto_scrape": {
         "label": "Auto-scrape",

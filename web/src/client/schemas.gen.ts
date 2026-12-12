@@ -1862,6 +1862,7 @@ export const Body_install_pluginSchema = {
             anyOf: [
                 {
                     type: 'string',
+                    format: 'binary',
                     contentMediaType: 'application/octet-stream'
                 },
                 {
@@ -8326,7 +8327,8 @@ export const HotSettingsSchema = {
                     timeout: 60000
                 },
                 rate_limits: {},
-                default_rate_limit: 5
+                default_rate_limit: 5,
+                tls_insecure_hosts: []
             }
         },
         sr: {
@@ -8597,6 +8599,18 @@ export const IdentityResolveRequestSchema = {
     properties: {
         action: {
             $ref: '#/components/schemas/IdentityAction'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
         }
     },
     type: 'object',
@@ -14571,6 +14585,13 @@ export const NetworkConfigSchema = {
             minimum: 0.1,
             title: 'Default Rate Limit',
             default: 5
+        },
+        tls_insecure_hosts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Tls Insecure Hosts'
         }
     },
     additionalProperties: false,
