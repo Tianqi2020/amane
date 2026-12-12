@@ -6593,6 +6593,18 @@ export type MetadataBatchScrapeRequest = {
      * 启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新
      */
     use_cache?: Array<CacheKind>;
+    /**
+     * Reimport Reset
+     *
+     * 旧 NFO 导入成功后清上一轮字段审核并给导入锁解锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用
+     */
+    reimport_reset?: boolean;
+    /**
+     * Reimport Fields
+     *
+     * 只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段
+     */
+    reimport_fields?: Array<MetadataField>;
 };
 
 /**
