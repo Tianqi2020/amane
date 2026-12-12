@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from ...net.errors import RequestError
 from ...secret_scrub import scrub_text
+from ...utils.process import kill_and_reap
 from .repository import R18Repository
 
 if TYPE_CHECKING:
@@ -195,7 +196,12 @@ class R18Importer:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
         )
-        _, stderr = await proc.communicate()
+        try:
+            _, stderr = await proc.communicate()
+        except asyncio.CancelledError:
+            # 导入任务被取消 (Q23): psql 不能留在后台继续往临时库写.
+            await kill_and_reap(proc)
+            raise
         if proc.returncode != 0:
             raise RuntimeError(f"psql 导入失败 (退出码 {proc.returncode}): {stderr.decode(errors='replace')[:2000]}")
         logger.info("r18 import psql done", db=db_name)
@@ -220,7 +226,16 @@ class R18Importer:
         engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT", hide_parameters=True)
         try:
             async with engine.connect() as conn:
+                # 官方 dump 已带的索引名是 PG 自动取的, 与这里的名字不同: 按定义里的表达式比, 已有同样表达式的索引就不再建.
+                existing = {
+                    R18Repository.index_signature(str(row[0]))
+                    for row in await conn.execute(
+                        text("SELECT indexdef FROM pg_indexes WHERE tablename = 'derived_video'")
+                    )
+                }
                 for statement in R18Repository.index_statements():
+                    if R18Repository.index_signature(statement) in existing:
+                        continue
                     await conn.execute(text(statement))
         except Exception:
             logger.warning("r18 import ensure indexes failed", db=db_name, exc_info=True)

@@ -63,14 +63,19 @@ def build_metadata_ops_capability() -> Capability[AgentDeps]:
 
     @cap.tool
     async def set_metadata_locks(
-        ctx: RunContext[AgentDeps], metadata_id: int, fields: list[MetadataField]
+        ctx: RunContext[AgentDeps],
+        metadata_id: int,
+        fields: list[MetadataField],
+        mark_user: list[MetadataField] | None = None,
     ) -> str | dict[str, Any]:
         """Replace the whole lock set; an empty list unlocks every field.
 
         Rescrape skips locked fields, and update_metadata locks what it writes — unlock here
-        before a rescrape can overwrite those fields.
+        before a rescrape can overwrite those fields. Newly added locks count as the user's;
+        a field that is already locked (an old lock left by a previous import) keeps counting
+        as a program lock unless it is also listed in mark_user (which must be inside fields).
         """
-        if await ctx.deps.repo.set_metadata_locks(metadata_id, fields) is None:
+        if await ctx.deps.repo.set_metadata_locks(metadata_id, fields, mark_user=mark_user or ()) is None:
             return {"error": f"metadata {metadata_id} 不存在"}
         return TOOL_OK
 

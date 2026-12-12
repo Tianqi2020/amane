@@ -85,6 +85,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 2. 若新字段影响限速 / HTTP / 爬虫 / LLM / handler 行为, 确认 `_rebuild()` 链能传播变更; 若影响 WatcherService 构造参数, 须标 `x-apply: restart`; 界面可改的字段必须有代码读取点, 不允许留下无效字段.
 3. `just generate` 同步前端 schema, 并补 `web/src/i18n/` 翻译, 否则构建失败.
 4. 设置字段 (`HotSettings` 叶子、`Library` 设置列、定时任务参数) 必须登记在 `tests/config/settings_coverage.py` 的 `BEHAVIOR` (配改值后行为变化的测试节点) 或 `EXEMPT` (写明无行为分支的理由); 总表测试 `tests/config/test_settings_coverage.py` 遍历全部字段, 未登记即失败. `PENDING` 是存量, 条数上限只许调低, 不得用于新字段.
+5. 在设置页登记表 `web/src/components/settings-layout/layout.ts` 里把新字段放进合适的页 (阈值、并发、重试一类放进该块的 `advanced`); 新增 section 时同时在 `settings.json` 的 `tabs` 补名字. 没登记时 `pnpm check` (tsc) 报出缺的路径, 见 [fork-settings-layout.md](fork-settings-layout.md).
 
 `x-frozen-keys` 全量 dict (`site_config` / `content_routes` / `field_language`): `default_factory` 只在整段缺席时生效; 文件里已有该字段但缺 key 时, 校验按代码枚举补默认并丢弃未知 key. UI 不能加 key, 不补则新项无法配置. `GET /api/config` 始终返回全集.
 
@@ -140,6 +141,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
+## `facet_names` (Hot)
+
+`enabled` (默认开, 关闭后「同步片商 / 厂牌名」任务只记日志, 已有的自动规则照常生效)、`studio_order` (默认 manual, en, ja)、`publisher_order` (默认 manual, ja)、`sync_after_r18_import` (默认开, r18dev 数据包导入成功后自动跑一次)、`exclude` (`studio` / `publisher` 各一份写法名单, 默认空: 列在里面的写法和只差全半角、标点 (比对键相同) 的写法都保持原样, 不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉, 库里已改的名字不改回). 取值顺序里 `manual` 是人手建的 alias 的目标 (以后加的中文名), `en` / `ja` 是 r18dev 牌子的英文 / 日文名, 取第一个有值的. 口径 (用户 12-12 定): 片商用英文名, 厂牌用日文名, 中文手动名优先; 系列、导演、演员不在此列. 没配置 r18dev 时整个功能不做事; 关闭 `enabled` 只是任务不做事, 已有的自动规则照常生效 (要某个写法保持原样用 `exclude`). 流程见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
+
 ## `unmask` (Hot)
 
 `enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`tags` (默认开, 补回来源站整词删掉的敏感类别; 只有一个收录站给的也补, 依据记下可撤回)、`minor_words` (默认开; 涉及未成年的词 中学生、JK、ロリ 等照常按依据还原, 只有多种写法时进审核; 关闭后不论依据一律进审核、标题里保持打码)、`tag_exclude_sources` (默认空; 补回被删的类别时不采信这些来源, 只有它们给了的类别不再补, 用来按来源撤回). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
@@ -147,6 +152,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `video_info` (Hot)
 
 `probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
+
+## `sources` (Hot)
+
+第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). `retention_months` (默认 6): 被新版本取代的旧快照按取代时间超过它才清, 默认范围 (`purge_scope = superseded_only`) 下每个对象每个站 (含规范化后的详情页网址) 的当前快照不清 (`resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `purge_scope = all` 当前快照也可清, **待用户确认**: 设置里藏起来, 确认前接口与自动清理遇到它一律拒绝; `auto_purge` (默认关) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
 
 ## `test_mode` (Hot)
 

@@ -8,13 +8,24 @@ scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路
 ``for_source`` 派生的视图带该来源的默认 cookie (``SiteConfig.cookie``): 视图上所有携带 cookie 的请求
 (含浏览器渲染与连通性探测) 在调用方未给时用默认值, 给了时按键合并, 调用方的同名键优先. 爬虫实现不必逐处传参.
 已过期的默认 cookie (``SiteConfig.cookie_expires``) 在每次请求发出前剔除, 不随时间推移才失效的设置重建.
+详情页截取: ``capture_detail()`` 打开一个 ``PageCapture``, 期间 ``get_text / get_html / _direct_html / post_html /
+get_json / post_json / _render`` 取到的文本类应答 (html / json / xml / text) 记成 ``CapturedPage``. 只记响应元信息与响应体,
+不记请求头、Cookie、Set-Cookie; 二进制 (``get_bytes`` / ``download``) 不截; 单个响应体超过 ``CAPTURE_MAX_BYTES``
+只留元信息并标 ``truncated``. 直连被拦截页判定为挑战而转浏览器时, 被拦的那份不留. 截取器按 ContextVar 生效, 对爬虫透明;
+页面的交付: ``Crawler.fetch`` 在详情阶段 (``_scrape``) 开 ``capture_detail()``, 结束时把页面并入外层; 调用方在
+``crawler.fetch`` 外面开 ``collect_details()`` 即可在 ``with`` 结束后取到该次详情阶段的全部页面 (``pages``); 搜索阶段的请求
+经 ``SearchTrace`` 另收在它的 ``search`` (只留最后 ``MAX_SEARCH_PAGES`` 份), 不进 ``pages``, 由调用方决定要不要 (引擎只在没找到时记). 不挂在 crawler 实例上 (实例被并发任务共用), 也不进 ``MediaMetadata`` 的序列化字段; 没有外层收集器时丢弃.
 视图同时把站点代理 (``SiteConfig.proxy``) 随渲染请求交给浏览器通道; 直连请求的代理由 ``WebClient`` 按 host 解析.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
-from dataclasses import dataclass
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -25,10 +36,12 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
-from .login_probe import LoginProbe, LoginState, detect_login_state
+from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
+from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
+from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -49,6 +62,173 @@ def _site_domains(urls: Iterable[str | None]) -> frozenset[str]:
         if host:
             domains.add(registered_domain(host))
     return frozenset(domains)
+
+
+CAPTURE_MAX_BYTES = 5 * 1024 * 1024
+"""单个响应体的截取上限; 超过只记元信息, 不存 body."""
+
+_TEXT_MARKERS = ("html", "json", "xml", "text", "javascript")
+
+
+@dataclass(frozen=True)
+class CapturedPage:
+    """一次详情阶段文本应答的快照. 不含请求头与 Cookie."""
+
+    method: str
+    url: str
+    final_url: str | None
+    http_status: int | None
+    content_type: str | None
+    fetched_at: datetime
+    rendered: bool
+    truncated: bool
+    body: bytes
+
+
+@dataclass
+class PageCapture:
+    pages: list[CapturedPage] = field(default_factory=list)
+
+    def __call__(
+        self,
+        *,
+        method: str,
+        url: str,
+        final_url: str | None,
+        http_status: int | None,
+        content_type: str | None,
+        body: bytes,
+        rendered: bool,
+    ) -> None:
+        if content_type and not any(marker in content_type.lower() for marker in _TEXT_MARKERS):
+            return
+        truncated = len(body) > CAPTURE_MAX_BYTES
+        self.pages.append(
+            CapturedPage(
+                method=method,
+                url=url,
+                final_url=final_url,
+                http_status=http_status,
+                content_type=content_type,
+                fetched_at=datetime.now(UTC),
+                rendered=rendered,
+                truncated=truncated,
+                body=b"" if truncated else body,
+            )
+        )
+
+
+MAX_SEARCH_PAGES = 4
+"""搜索阶段留下的页面数上限 (一次 miss 最多存最后这么多份搜索页)."""
+
+
+@dataclass
+class SearchTrace(PageCapture):
+    """搜索阶段 (``capture_detail()`` 之外) 的页面. 只在这次取回没找到时由引擎并进第一层 ``fetch_attempts``, 命中时丢弃."""
+
+    def __call__(self, **kwargs: Any) -> None:
+        super().__call__(**kwargs)
+        del self.pages[:-MAX_SEARCH_PAGES]  # 留最后几份: 搜索串往往逐个试, 最后一次最能说明为什么没找到
+
+
+@dataclass
+class DetailCollector(PageCapture):
+    """``collect_details()`` 的收集器: ``pages`` 是详情阶段的页面, ``search`` 是搜索阶段的页面."""
+
+    search: SearchTrace = field(default_factory=SearchTrace)
+
+
+_capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", default=None)
+
+
+def current_capture() -> PageCapture | None:
+    return _capture_ctx.get()
+
+
+@contextmanager
+def capture_detail() -> Generator[PageCapture]:
+    """打开详情页截取. 嵌套时内层结束把页面并入外层 (外层是调用方的收集器)."""
+    parent = _capture_ctx.get()
+    capture = PageCapture()
+    token = _capture_ctx.set(capture)
+    sink_token = bind_page_sink(capture)
+    try:
+        yield capture
+    finally:
+        reset_page_sink(sink_token)
+        _capture_ctx.reset(token)
+        if parent is not None:
+            parent.pages.extend(capture.pages)
+
+
+def discard_captured(pages: Iterable[CapturedPage]) -> None:
+    """把这些页面从外层收集器里撤掉: 详情阶段内试探过、最后被否决的页面 (比如同一站里品番对不上的候选页) 不算这部片的原文."""
+    outer = _capture_ctx.get()
+    if outer is not None:
+        gone = {id(page) for page in pages}
+        outer.pages[:] = [page for page in outer.pages if id(page) not in gone]
+
+
+@contextmanager
+def collect_details() -> Generator[DetailCollector]:
+    """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面.
+
+    它同时把 ``search`` (``SearchTrace``) 绑成默认 sink: ``capture_detail()`` 之外 (搜索阶段) 的请求记在 ``search.pages``,
+    不进 ``pages``; 没找到时调用方把它们一并记下, 事后能分清是「下架」还是「搜索串错了」.
+    """
+    collector = DetailCollector()
+    token = _capture_ctx.set(collector)
+    sink_token = bind_page_sink(collector.search)
+    try:
+        yield collector
+    finally:
+        reset_page_sink(sink_token)
+        _capture_ctx.reset(token)
+
+
+def _detail_sink() -> PageCapture | None:
+    """当前截取器: ``capture_detail()`` 绑定的 page sink (详情阶段), 或 ``collect_details()`` 绑定的 ``SearchTrace`` (搜索阶段, 记在
+    收集器的 ``search``, 不进 ``pages``). ``collect_details()`` 的外层收集器本身在 ``_capture_ctx`` 里但不是 sink, 它的 ``pages``
+    只接收内层 ``capture_detail()`` 并入的详情页."""
+    sink = get_page_sink()
+    return sink if isinstance(sink, PageCapture) else None
+
+
+def _captured_count() -> int:
+    capture = _detail_sink()
+    return len(capture.pages) if capture is not None else 0
+
+
+def _drop_captured_since(mark: int) -> None:
+    """丢掉 ``mark`` 之后记下的页面 (被判为拦截页、随后改走浏览器或报错的那份)."""
+    capture = _detail_sink()
+    if capture is not None:
+        del capture.pages[mark:]
+
+
+def capture_response(
+    *,
+    method: str,
+    url: str,
+    http_status: int | None,
+    content_type: str | None,
+    body: bytes,
+    final_url: str | None = None,
+    rendered: bool = False,
+) -> None:
+    """详情页应答的显式截取: 爬虫在详情阶段绕开 ``get_text / get_html / get_json`` (用 ``client.request`` 或 ``get_bytes``) 取页面时,
+    自己把这份应答交给当前详情阶段的截取器 (没有就什么都不做). 只收文本类, 与其它入口同一套规则 (5 MB 上限、不记头与 Cookie)."""
+    sink = _detail_sink()
+    if sink is not None:
+        sink(
+            method=method,
+            url=url,
+            final_url=final_url,
+            http_status=http_status,
+            content_type=content_type,
+            body=body,
+            rendered=rendered,
+        )
 
 
 # 渲染路径收尾前的网络静默上限: 挑战页与长轮询页面永远不会 idle, 到点就按当前正文继续.
@@ -100,10 +280,15 @@ class HttpClient:
         browser_proxy: str | None = None,
         cookie_domains: frozenset[str] = frozenset(),
         login_probe: LoginProbe | None = None,
+        sessions: SessionStore | None = None,
+        session: SiteSession | None = None,
     ):
         self._web = web
-        self._default_cookies = dict(default_cookies or {})
-        self._cookie_expires = dict(default_cookie_expires or {})
+        self._sessions = sessions
+        # 当前有效的 cookie 与登录熔断状态: 配了会话仓库的站点与仓库共享 (服务器下发的新值回写在这里), 否则只是构造时的一份快照.
+        self._session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
+        if login_probe is not None and login_probe.login_cookie_names:
+            self._session.login_names = frozenset(login_probe.login_cookie_names)
         self._warned_expired: set[str] = set()
         self._login_probe = login_probe
         self._warned_logged_out = False
@@ -119,6 +304,73 @@ class HttpClient:
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
         self._needs_browser = needs_browser
+
+    @property
+    def _default_cookies(self) -> dict[str, str]:
+        return self._session.values
+
+    @property
+    def _cookie_expires(self) -> dict[str, float]:
+        return self._session.expires
+
+    def login_circuit_open(self) -> bool:
+        """配了 cookie 的来源已判定登录失效: 刮削应直接跳过, 不再发请求 (见 ``net.site_session``)."""
+        return self._session.circuit_open()
+
+    def access_gate(self) -> tuple[str | None, bool]:
+        """发请求前的总闸 (账号停用 / 登录熔断 / 请求预算): ``(跳过原因的 detail, 是否是到期后的探测)``, 见 ``SiteSession.gate``."""
+        if self._sessions is not None and self._source is not None:
+            detail, probe = self._sessions.gate(self._source)
+        else:
+            detail, probe = self._session.gate(time.time())
+        if probe:
+            probe_active.set(True)  # 这个请求 (及它所在任务里的后续请求) 是到期后的探测: 只有它能解除停用
+        return detail, probe
+
+    def end_probe(self) -> None:
+        probe_active.set(False)
+        if self._sessions is not None and self._source is not None:
+            self._sessions.end_probe(self._source)
+        else:
+            self._session.end_probe()
+
+    def _check_suspension(self, url: str, html: str) -> None:
+        """页面是账号停用说明页: 立即熔断到页面写的恢复时间并抛 ``ACCOUNT_SUSPENDED`` (先于登录页判定, 停用页可能也带登录入口);
+        是正常页面时, 只有「到期后放行的那个探测请求」才能解除停用 (到期前来一张正常页面、别的请求取回的正常页面都不解除)."""
+        probe = self._login_probe
+        if probe is None or not probe.suspended_markers or not self._covers(url):
+            return
+        found = detect_suspension(html, probe)
+        if found is None:
+            if self._sessions is not None and self._source is not None:
+                self._sessions.confirm_probe(self._source)
+            else:
+                self._session.confirm_probe(time.time(), probe=probe_active.get())
+            return
+        if self._sessions is not None and self._source is not None:
+            self._sessions.suspend(self._source, found.until)
+        else:
+            now = time.time()
+            self._session.suspend(resolve_suspend_until(found.until, now), now)
+        raise SourceError(FailureReason.ACCOUNT_SUSPENDED, url=url, detail="suspended")
+
+    def issue_seq(self) -> int:
+        """领一个请求序号 (发出前调用): 重置 / 解除熔断之前发出的请求, 结果到了也不再触发熔断."""
+        return self._sessions.next_seq() if self._sessions is not None else 0
+
+    def trip_login_circuit(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
+        """判定登录失效: 进入熔断并通知界面; 没配登录 cookie 的来源不受影响. 弱信号的规则见 ``SiteSession.trip_login``."""
+        if self._sessions is not None and self._source is not None:
+            self._sessions.trip_login(self._source, detail, strong=strong, seq=seq)
+        else:
+            self._session.trip_login(detail, strong=strong, seq=seq)
+
+    def note_logged_in(self, seq: int | None = None) -> None:
+        """页面显示已登录 (本进程里确认过 cookie 有效)."""
+        if self._sessions is not None and self._source is not None:
+            self._sessions.note_logged_in(self._source, seq)
+        else:
+            self._session.note_logged_in(seq)
 
     @property
     def web_client(self) -> WebClient:
@@ -156,6 +408,8 @@ class HttpClient:
             browser_proxy=config.proxy,
             cookie_domains=_site_domains([*urls, config.base_url]),
             login_probe=login_probe,
+            sessions=self._sessions,
+            session=self._sessions.get(source) if self._sessions is not None else None,
         )
 
     def _valid_default_cookies(self) -> dict[str, str]:
@@ -186,7 +440,9 @@ class HttpClient:
         (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
         """
         if not self._default_cookies:
-            return dict(cookies) if cookies else None
+            stale = self._session.stale
+            kept = {k: v for k, v in (cookies or {}).items() if v not in stale.get(k, ())}
+            return kept or None
         if not self._covers(url):
             outside = {k: v for k, v in (cookies or {}).items() if self._default_cookies.get(k) != v}
             return outside or None
@@ -197,19 +453,32 @@ class HttpClient:
         defaults = {k: v for k, v in self._default_cookies.items() if k not in gone}
         # 来源实例构造时的 cookie 副本 (``Crawler.cookies``) 也会带上已过期的同值项, 一并去掉.
         given = {k: v for k, v in (cookies or {}).items() if not (k in gone and v == self._default_cookies.get(k))}
+        # 同样, 构造时拷贝的旧值 (已被服务器下发的新值取代) 不能盖过当前值; 已被服务器删除的名字一并丢弃.
+        stale = self._session.stale
+        given = {k: v for k, v in given.items() if v not in stale.get(k, ())}
         return {**defaults, **given} or None
+
+    def _cookie_source(self, url: str, cookies: Mapping[str, str] | None) -> Callable[[], dict[str, str] | None]:
+        """直连请求的 cookie: 占到并发名额、真正发出前才合并, 取当时的会话值 (排队期间服务器可能又下发了新值)."""
+        return lambda: self._merge_cookies(url, cookies)
 
     def cookie_names(self, url: str, cookies: Mapping[str, str] | None = None) -> list[str]:
         """请求 ``url`` 时实际会带上的 cookie 名 (已剔除过期项, 只有名字)."""
         return sorted(self._merge_cookies(url, cookies) or {})
 
-    def _note_login_state(self, url: str, html: str) -> None:
-        """配了 cookie 的来源, 页面上却只见未登录标记时警告一次 (cookie 失效或被站点拒绝)."""
+    def _note_login_state(self, url: str, html: str, seq: int | None = None) -> None:
+        """配了 cookie 的来源: 页面显示已登录就记下; 只见未登录标记时警告一次, 并按弱信号计入熔断 (见 ``SiteSession.trip_login``)."""
         probe = self._login_probe
-        if probe is None or self._warned_logged_out or not self._default_cookies or not self._covers(url):
+        if probe is None or not self._default_cookies or not self._covers(url):
             return
         state, marker = detect_login_state(html, probe)
+        if state is LoginState.LOGGED_IN:
+            self.note_logged_in(seq)
+            return
         if state is LoginState.LOGGED_OUT:
+            self.trip_login_circuit(f"logged_out:{marker}", strong=False, seq=seq)
+            if self._warned_logged_out:
+                return
             self._warned_logged_out = True
             logger.warning(
                 "site cookie configured but page looks logged out",
@@ -246,7 +515,7 @@ class HttpClient:
             method,
             url,
             headers=headers,
-            cookies=self._merge_cookies(url, cookies),
+            cookies=self._cookie_source(url, cookies),
             allow_redirects=allow_redirects,
             max_attempts=max_attempts,
         )
@@ -260,7 +529,7 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         return await self._web.get_text(
-            url, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+            url, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
 
     async def get_html(
@@ -273,8 +542,11 @@ class HttpClient:
         wait_for: str | None = None,
     ) -> str:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
+        last_send_seq.set(None)
         text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
-        self._note_login_state(url, text)
+        self._check_suspension(url, text)  # 先于登录判定: 停用页可能也带登录入口
+        # 页面是哪个序号的请求取回来的 (渲染路径没有序号 = None): 重置 / 解除之前发出的请求, 登录判定不认.
+        self._note_login_state(url, text, last_send_seq.get())
         return text
 
     async def _get_html(
@@ -320,11 +592,12 @@ class HttpClient:
         signature = self._signature()
         # 只有调用方真能转浏览器时, 直连层才对质询快速失败 (否则换指纹 / 重试照旧).
         fast = may_escalate and self._policy.can_escalate()
+        mark = _captured_count()
         try:
             text = await self._web.get_text(
                 url,
                 headers=headers,
-                cookies=self._merge_cookies(url, cookies),
+                cookies=self._cookie_source(url, cookies),
                 encoding=encoding,
                 challenge_fails_fast=fast,
             )
@@ -334,6 +607,8 @@ class HttpClient:
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
             raise
         reason = classify_block(text)
+        if reason is not None:
+            _drop_captured_since(mark)
         if reason is None:
             if wait_for is not None:
                 logger.debug("wait_for ignored on direct response", url=url, selector=wait_for)
@@ -352,11 +627,13 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
+        mark = _captured_count()
         text = await self._web.post_text(
-            url, data=data, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+            url, data=data, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
         reason = classify_block(text)
         if reason is not None:
+            _drop_captured_since(mark)
             raise SourceError(reason, detail=url)
         return text
 
@@ -369,9 +646,9 @@ class HttpClient:
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
         if fail_fast_statuses is None:
-            return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+            return await self._web.get_json(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_json(
-            url, headers=headers, cookies=self._merge_cookies(url, cookies), fail_fast_statuses=fail_fast_statuses
+            url, headers=headers, cookies=self._cookie_source(url, cookies), fail_fast_statuses=fail_fast_statuses
         )
 
     async def get_bytes(
@@ -383,9 +660,9 @@ class HttpClient:
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
         if fail_fast_statuses is None:
-            return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+            return await self._web.get_bytes(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_bytes(
-            url, headers=headers, cookies=self._merge_cookies(url, cookies), fail_fast_statuses=fail_fast_statuses
+            url, headers=headers, cookies=self._cookie_source(url, cookies), fail_fast_statuses=fail_fast_statuses
         )
 
     async def post_json(
@@ -396,7 +673,7 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.post_json(url, json=json, headers=headers, cookies=self._merge_cookies(url, cookies))
+        return await self._web.post_json(url, json=json, headers=headers, cookies=self._cookie_source(url, cookies))
 
     async def _render(
         self,
@@ -411,19 +688,21 @@ class HttpClient:
         # 未配置后端或获取失败抛 RequestError; 拦截页抛 SourceError.
         if self._browser is None:
             raise RequestError(url, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled"))
-        await self._web.acquire(url)
-        html, failure = await self._browser.get_page(
-            url,
-            scope=self._scope(url),
-            backend=self._browser_backend,
-            cookies=self._merge_cookies(url, cookies),
-            headers=headers,
-            wait_for=wait_for,
-            timeout=timeout if timeout is not None else self._browser_timeout,
-            # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
-            network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-            proxy=self._browser_proxy,
-        )
+        # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
+        async with self._render_slot(url):
+            await self._web.acquire(url)
+            html, failure = await self._browser.get_page(
+                url,
+                scope=self._scope(url),
+                backend=self._browser_backend,
+                cookies=self._merge_cookies(url, cookies),
+                headers=headers,
+                wait_for=wait_for,
+                timeout=timeout if timeout is not None else self._browser_timeout,
+                # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
+                network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
+                proxy=self._browser_proxy,
+            )
         if html is None:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
@@ -431,6 +710,17 @@ class HttpClient:
         reason = classify_block(html)
         if reason is not None:
             raise SourceError(reason, detail=url)
+        capture = _detail_sink()
+        if capture is not None:
+            capture(
+                method="GET",
+                url=url,
+                final_url=url,
+                http_status=None,
+                content_type="text/html",
+                body=html.encode("utf-8"),
+                rendered=True,
+            )
         return html
 
     async def check(
@@ -459,6 +749,16 @@ class HttpClient:
         except SourceError as exc:
             return ConnectivityOutcome.failed(exc.reason, url=exc.url or url, http_status=exc.http_status)
         return ConnectivityOutcome.ok(url, None)
+
+    def _render_slot(self, url: str) -> AbstractAsyncContextManager[Any]:
+        """渲染占的并发名额; 通道对象没有 ``slot`` (测试替身) 时不占."""
+        slot = getattr(self._web, "slot", None)
+        manager: Any = slot(url) if callable(slot) else None
+        if manager is None or not hasattr(manager, "__aenter__"):
+            if asyncio.iscoroutine(manager):
+                manager.close()
+            return nullcontext()
+        return manager
 
     def _scope(self, url: str) -> str:
         return self._source or urlparse(url).hostname or url

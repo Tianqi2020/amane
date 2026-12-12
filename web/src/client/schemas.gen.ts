@@ -557,6 +557,7 @@ export const ActorOverviewTranslateSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -649,6 +650,18 @@ export const ActorOverviewTranslationResponseSchema = {
                 }
             ],
             title: 'Error Status Code'
+        },
+        error_retry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Retry',
+            description: '失败前重问所用的策略 (换提示词、调温度); 没重问过为空'
         },
         attempts: {
             type: 'integer',
@@ -748,12 +761,19 @@ export const ActorPushSubmissionSchema = {
             description: '覆盖媒体服务器上已有的头像与人物字段',
             default: false
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'actor_push',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -1106,6 +1126,7 @@ export const ActorScrapeSubmissionSchema = {
             description: '启用的缓存种类 (metadata: 复用 Actor.raw; trans: 预留译文). 空集 = 全部强制刷新'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type',
@@ -1862,6 +1883,7 @@ export const Body_install_pluginSchema = {
             anyOf: [
                 {
                     type: 'string',
+                    format: 'binary',
                     contentMediaType: 'application/octet-stream'
                 },
                 {
@@ -2204,6 +2226,7 @@ export const CleanupSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -2451,6 +2474,48 @@ export const CompletenessStatsResponseSchema = {
     description: '口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化.'
 } as const;
 
+export const ConfirmedHashSchema = {
+    properties: {
+        sha256: {
+            type: 'string',
+            title: 'Sha256'
+        },
+        at: {
+            type: 'string',
+            title: 'At'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size',
+            description: '确认时疑似项的字节数 (HEAD 只拿到长度时判断用)'
+        }
+    },
+    type: 'object',
+    required: [
+        'sha256',
+        'at'
+    ],
+    title: 'ConfirmedHash'
+} as const;
+
 export const ConnectivityCheckRequestSchema = {
     properties: {
         source_ids: {
@@ -2658,6 +2723,17 @@ export const CookieImportResponseSchema = {
             },
             type: 'array',
             title: 'Skipped'
+        },
+        suspended_until: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suspended Until'
         }
     },
     type: 'object',
@@ -2827,6 +2903,17 @@ export const CookieTestResponseSchema = {
             type: 'array',
             title: 'Sent Cookies',
             default: []
+        },
+        suspended_until: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suspended Until'
         }
     },
     type: 'object',
@@ -3433,6 +3520,8 @@ export const DataUsageTypeSchema = {
         'unreferenced_resources',
         'untracked_resources',
         'archive',
+        'raw_pages',
+        'sources',
         'translation_cache',
         'semantic_index',
         'semantic_models',
@@ -3564,6 +3653,7 @@ export const DeleteSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -4388,6 +4478,11 @@ export const DuplicateResolveResponseSchema = {
             type: 'array',
             title: 'Scrape Task Ids',
             default: []
+        },
+        organize_manual: {
+            type: 'boolean',
+            title: 'Organize Manual',
+            default: false
         }
     },
     type: 'object',
@@ -4547,6 +4642,15 @@ export const DuplicateVersionSchema = {
     ],
     title: 'DuplicateVersion',
     description: '影片版本: 同一版本的文件才可能互为重复. 有码与类型未知都是普通版; 中文字幕不区分版本.'
+} as const;
+
+export const DurationGapKindSchema = {
+    type: 'string',
+    enum: [
+        'likely_extra',
+        'likely_trimmed'
+    ],
+    title: 'DurationGapKind'
 } as const;
 
 export const EmbeddingKindSchema = {
@@ -5157,6 +5261,7 @@ export const FacetDedupSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'kind',
@@ -5304,6 +5409,15 @@ export const FacetNameFilmItemSchema = {
     title: 'FacetNameFilmItem'
 } as const;
 
+export const FacetNameSourceNameSchema = {
+    type: 'string',
+    enum: [
+        'manual',
+        'en',
+        'ja'
+    ]
+} as const;
+
 export const FacetNameSourcesItemSchema = {
     properties: {
         total: {
@@ -5340,6 +5454,792 @@ export const FacetNameSourcesItemSchema = {
         'films'
     ],
     title: 'FacetNameSourcesItem'
+} as const;
+
+export const FacetNamesByFilmConflictSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        others: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Others'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        contested: {
+            type: 'boolean',
+            title: 'Contested',
+            default: false
+        },
+        samples: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Samples'
+        },
+        rule_removed: {
+            type: 'boolean',
+            title: 'Rule Removed',
+            default: false
+        },
+        moved: {
+            type: 'integer',
+            title: 'Moved',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'others',
+        'films'
+    ],
+    title: 'FacetNamesByFilmConflict',
+    description: '有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名.'
+} as const;
+
+export const FacetNamesByFilmRuleSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        resolved: {
+            type: 'integer',
+            title: 'Resolved'
+        },
+        not_in_r18: {
+            type: 'integer',
+            title: 'Not In R18'
+        },
+        no_brand: {
+            type: 'integer',
+            title: 'No Brand'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        },
+        twins: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Twins'
+        },
+        display_fallback: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FacetNamesFallbackEvidence'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'films',
+        'resolved',
+        'not_in_r18',
+        'no_brand'
+    ],
+    title: 'FacetNamesByFilmRule',
+    description: '这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半).'
+} as const;
+
+export const FacetNamesChangeSchema = {
+    properties: {
+        old: {
+            type: 'string',
+            title: 'Old'
+        },
+        new: {
+            type: 'string',
+            title: 'New'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        action: {
+            type: 'string',
+            enum: [
+                'rename',
+                'merge'
+            ],
+            title: 'Action'
+        }
+    },
+    type: 'object',
+    required: [
+        'old',
+        'new',
+        'films',
+        'action'
+    ],
+    title: 'FacetNamesChange',
+    description: '库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体.'
+} as const;
+
+export const FacetNamesConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效',
+            default: true
+        },
+        studio_order: {
+            items: {
+                $ref: '#/components/schemas/FacetNameSourceName'
+            },
+            type: 'array',
+            title: 'Studio Order',
+            description: '片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的'
+        },
+        publisher_order: {
+            items: {
+                $ref: '#/components/schemas/FacetNameSourceName'
+            },
+            type: 'array',
+            title: 'Publisher Order',
+            description: '厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用'
+        },
+        sync_after_r18_import: {
+            type: 'boolean',
+            title: 'Sync After R18 Import',
+            description: 'r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)',
+            default: true
+        },
+        exclude: {
+            $ref: '#/components/schemas/FacetNamesExclude',
+            description: '保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'FacetNamesConfig',
+    description: '片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.\n\n口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;\n认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.'
+} as const;
+
+export const FacetNamesDisplayFallbackSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        display: {
+            type: 'string',
+            title: 'Display'
+        },
+        wanted: {
+            type: 'string',
+            title: 'Wanted'
+        },
+        used: {
+            type: 'string',
+            title: 'Used'
+        },
+        wanted_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Wanted Name'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        }
+    },
+    type: 'object',
+    required: [
+        'names',
+        'display',
+        'wanted',
+        'used'
+    ],
+    title: 'FacetNamesDisplayFallback',
+    description: '显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法.'
+} as const;
+
+export const FacetNamesExcludeSchema = {
+    properties: {
+        studio: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Studio',
+            description: '片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样'
+        },
+        publisher: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Publisher',
+            description: '厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'FacetNamesExclude',
+    description: '按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回).'
+} as const;
+
+export const FacetNamesExtraRuleSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target'
+    ],
+    title: 'FacetNamesExtraRule',
+    description: '启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写).'
+} as const;
+
+export const FacetNamesFallbackEvidenceSchema = {
+    properties: {
+        wanted: {
+            type: 'string',
+            title: 'Wanted'
+        },
+        used: {
+            type: 'string',
+            title: 'Used'
+        },
+        contested_with: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Contested With'
+        }
+    },
+    type: 'object',
+    required: [
+        'wanted',
+        'used'
+    ],
+    title: 'FacetNamesFallbackEvidence',
+    description: '显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法.'
+} as const;
+
+export const FacetNamesFilmChangeSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        old: {
+            type: 'string',
+            title: 'Old'
+        },
+        new: {
+            type: 'string',
+            title: 'New'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'old',
+        'new'
+    ],
+    title: 'FacetNamesFilmChange',
+    description: '片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则).'
+} as const;
+
+export const FacetNamesKindOutcomeSchema = {
+    properties: {
+        brands: {
+            type: 'integer',
+            title: 'Brands',
+            default: 0
+        },
+        skipped_brands: {
+            type: 'integer',
+            title: 'Skipped Brands',
+            default: 0
+        },
+        rules_wanted: {
+            type: 'integer',
+            title: 'Rules Wanted',
+            default: 0
+        },
+        rules_added: {
+            type: 'integer',
+            title: 'Rules Added',
+            default: 0
+        },
+        rules_changed: {
+            type: 'integer',
+            title: 'Rules Changed',
+            default: 0
+        },
+        rules_removed: {
+            type: 'integer',
+            title: 'Rules Removed',
+            default: 0
+        },
+        entities_renamed: {
+            type: 'integer',
+            title: 'Entities Renamed',
+            default: 0
+        },
+        entities_merged: {
+            type: 'integer',
+            title: 'Entities Merged',
+            default: 0
+        },
+        films_changed: {
+            type: 'integer',
+            title: 'Films Changed',
+            default: 0
+        },
+        unmapped: {
+            type: 'integer',
+            title: 'Unmapped',
+            default: 0
+        },
+        unmapped_multiple: {
+            type: 'integer',
+            title: 'Unmapped Multiple',
+            default: 0
+        },
+        unmapped_manual_conflict: {
+            type: 'integer',
+            title: 'Unmapped Manual Conflict',
+            default: 0
+        },
+        unmapped_not_in_r18: {
+            type: 'integer',
+            title: 'Unmapped Not In R18',
+            default: 0
+        },
+        unmapped_no_brand_in_r18: {
+            type: 'integer',
+            title: 'Unmapped No Brand In R18',
+            default: 0
+        },
+        unmapped_contested_in_library: {
+            type: 'integer',
+            title: 'Unmapped Contested In Library',
+            default: 0
+        },
+        unmapped_split: {
+            type: 'integer',
+            title: 'Unmapped Split',
+            default: 0
+        },
+        unmapped_by_film_conflict: {
+            type: 'integer',
+            title: 'Unmapped By Film Conflict',
+            default: 0
+        },
+        unmapped_owner_mismatch: {
+            type: 'integer',
+            title: 'Unmapped Owner Mismatch',
+            default: 0
+        },
+        by_film_rules: {
+            type: 'integer',
+            title: 'By Film Rules',
+            default: 0
+        },
+        by_film_rule_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesByFilmRule'
+            },
+            type: 'array',
+            title: 'By Film Rule Items'
+        },
+        extra_rules: {
+            type: 'integer',
+            title: 'Extra Rules',
+            default: 0
+        },
+        extra_rule_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesExtraRule'
+            },
+            type: 'array',
+            title: 'Extra Rule Items'
+        },
+        twin_brands: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesTwin'
+            },
+            type: 'array',
+            title: 'Twin Brands'
+        },
+        twin_brands_total: {
+            type: 'integer',
+            title: 'Twin Brands Total',
+            default: 0
+        },
+        display_fallbacks: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesDisplayFallback'
+            },
+            type: 'array',
+            title: 'Display Fallbacks'
+        },
+        display_fallbacks_total: {
+            type: 'integer',
+            title: 'Display Fallbacks Total',
+            default: 0
+        },
+        film_changes: {
+            type: 'integer',
+            title: 'Film Changes',
+            default: 0
+        },
+        film_change_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesFilmChange'
+            },
+            type: 'array',
+            title: 'Film Change Items'
+        },
+        by_film_conflicts: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesByFilmConflict'
+            },
+            type: 'array',
+            title: 'By Film Conflicts'
+        },
+        by_film_conflicts_total: {
+            type: 'integer',
+            title: 'By Film Conflicts Total',
+            default: 0
+        },
+        changes: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesChange'
+            },
+            type: 'array',
+            title: 'Changes'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        },
+        rejected: {
+            type: 'integer',
+            title: 'Rejected',
+            default: 0
+        },
+        rejected_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesRejected'
+            },
+            type: 'array',
+            title: 'Rejected Items'
+        },
+        still_multiple: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesMultiple'
+            },
+            type: 'array',
+            title: 'Still Multiple'
+        },
+        still_multiple_total: {
+            type: 'integer',
+            title: 'Still Multiple Total',
+            default: 0
+        },
+        removed_targets_in_use: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesRemovedTarget'
+            },
+            type: 'array',
+            title: 'Removed Targets In Use'
+        },
+        manual_display: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesManualBrand'
+            },
+            type: 'array',
+            title: 'Manual Display'
+        },
+        manual_display_total: {
+            type: 'integer',
+            title: 'Manual Display Total',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'FacetNamesKindOutcome',
+    description: '片商或厂牌一类的结果.'
+} as const;
+
+export const FacetNamesManualBrandSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        display: {
+            type: 'string',
+            title: 'Display'
+        },
+        conflict: {
+            type: 'boolean',
+            title: 'Conflict',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'names',
+        'display'
+    ],
+    title: 'FacetNamesManualBrand',
+    description: '显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对).'
+} as const;
+
+export const FacetNamesMultipleSchema = {
+    properties: {
+        display: {
+            type: 'string',
+            title: 'Display'
+        },
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        }
+    },
+    type: 'object',
+    required: [
+        'display',
+        'names'
+    ],
+    title: 'FacetNamesMultiple',
+    description: '同步结束后自检: 同一个显示名在库里仍有多个名字.'
+} as const;
+
+export const FacetNamesRejectedSchema = {
+    properties: {
+        old: {
+            type: 'string',
+            title: 'Old'
+        },
+        new: {
+            type: 'string',
+            title: 'New'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'old',
+        'new',
+        'reason'
+    ],
+    title: 'FacetNamesRejected',
+    description: '库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试.'
+} as const;
+
+export const FacetNamesRemovedTargetSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'target',
+        'films'
+    ],
+    title: 'FacetNamesRemovedTarget',
+    description: '被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来.'
+} as const;
+
+export const FacetNamesSyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'facet_names_sync',
+            title: 'Type',
+            default: 'facet_names_sync'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'disabled',
+                        'r18_unavailable'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        },
+        refused: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Refused'
+        },
+        studio: {
+            $ref: '#/components/schemas/FacetNamesKindOutcome'
+        },
+        publisher: {
+            $ref: '#/components/schemas/FacetNamesKindOutcome'
+        }
+    },
+    type: 'object',
+    title: 'FacetNamesSyncResult'
+} as const;
+
+export const FacetNamesSyncSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库',
+            default: false
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'facet_names_sync',
+            title: 'Type'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'FacetNamesSyncSubmission'
+} as const;
+
+export const FacetNamesTwinSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ids'
+        },
+        display: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Display'
+        }
+    },
+    type: 'object',
+    required: [
+        'names',
+        'ids'
+    ],
+    title: 'FacetNamesTwin',
+    description: '两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子.'
 } as const;
 
 export const FacetRenameRequestSchema = {
@@ -5482,6 +6382,25 @@ export const FacetRuleResponseSchema = {
             ],
             title: 'Target Name'
         },
+        origin: {
+            type: 'string',
+            title: 'Origin',
+            description: 'manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的',
+            default: 'manual'
+        },
+        evidence: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Evidence',
+            description: '自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)'
+        },
         created_at: {
             anyOf: [
                 {
@@ -5542,6 +6461,7 @@ export const FailureReasonSchema = {
         'geo_restricted',
         'age_verification',
         'login_required',
+        'account_suspended',
         'empty_response',
         'no_usable_metadata',
         'parse_error',
@@ -6583,6 +7503,17 @@ export const GenreCanonicalizeResultSchema = {
             title: 'Dry Run',
             default: false
         },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        },
         tags_before: {
             type: 'integer',
             title: 'Tags Before',
@@ -6776,12 +7707,19 @@ export const GenreCanonicalizeSubmissionSchema = {
             title: 'Tags',
             description: '只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库'
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'genre_canonicalize',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -6888,6 +7826,94 @@ export const GenreMappingActionSchema = {
     ],
     title: 'GenreMappingAction',
     description: '标签写法落到 JavLibrary 类别表的处理方式.'
+} as const;
+
+export const GenreMappingDeleteResponseSchema = {
+    properties: {
+        removed: {
+            items: {
+                $ref: '#/components/schemas/GenreMappingDeleted'
+            },
+            type: 'array',
+            title: 'Removed'
+        },
+        current_action: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/GenreMappingAction'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        current_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Current Code'
+        },
+        current_origin: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/GenreMappingOrigin'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'removed'
+    ],
+    title: 'GenreMappingDeleteResponse'
+} as const;
+
+export const GenreMappingDeletedSchema = {
+    properties: {
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        action: {
+            $ref: '#/components/schemas/GenreMappingAction'
+        },
+        code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code'
+        },
+        keep_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Keep Name'
+        }
+    },
+    type: 'object',
+    required: [
+        'source_name',
+        'action'
+    ],
+    title: 'GenreMappingDeleted'
 } as const;
 
 export const GenreMappingOriginSchema = {
@@ -7136,8 +8162,19 @@ export const HotSettingsSchema = {
                 keep_existing_images: true,
                 trailer_keep_days: 3,
                 trailer_offload_video_threshold: 10000,
+                resource_recheck_hours: 24,
+                placeholder_min_bytes: {
+                    actor: 0,
+                    cover: 20000,
+                    fanart: 8000,
+                    other: 0,
+                    poster: 6000
+                },
+                placeholder_min_ratio: 0.5,
                 verify_cover: true,
                 poster_ratio: 0.7,
+                cover_ratio_tolerance: 0.03,
+                poster_ratio_tolerance: 0.05,
                 poster_crop_skip_ratio: 0.9,
                 jpeg_quality: 95,
                 content_routes: {
@@ -7245,6 +8282,13 @@ export const HotSettingsSchema = {
                 costar_supplement: true,
                 field_priority: {},
                 field_blacklist: {},
+                title_noise_patterns: [
+                    '[【\\[]\\s*圧倒的4K映像でヌク[!！]?\\s*[】\\]]',
+                    '[（(]\\s*BOD\\s*[）)]',
+                    '[【\\[]\\s*MGSだけのおまけ映像付き(?:\\s*[+＋]\\s*\\d+分)?\\s*[】\\]]',
+                    '[【\\[（(]\\s*[A-Za-z0-9\\s・]{0,12}(?:独占配信|先行配信|配信限定|限定配信|期間限定配信|期間限定|特典映像付き|特典付き|おまけ映像付き|特典DVD付き)[A-Za-z0-9\\s+＋]{0,6}[】\\]）)]',
+                    '[【\\[]\\s*(?:FANZA限定|激熱価格|コスパ最[強强])\\s*[】\\]]'
+                ],
                 field_language: {
                     actors: 'zh_cn',
                     directors: 'zh_cn',
@@ -7262,12 +8306,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7279,12 +8325,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7296,12 +8344,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7313,12 +8363,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7330,12 +8382,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7347,12 +8401,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7364,12 +8420,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7381,12 +8439,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7398,12 +8458,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7415,12 +8477,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7432,12 +8496,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7449,12 +8515,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7466,12 +8534,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7483,12 +8553,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7500,12 +8572,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7517,12 +8591,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7534,12 +8610,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7551,12 +8629,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7568,12 +8648,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7585,12 +8667,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7602,12 +8686,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7619,12 +8705,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7636,12 +8724,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7653,12 +8743,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7670,12 +8762,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7687,12 +8781,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7704,12 +8800,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7719,15 +8817,20 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        daily_limit: 2400,
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        hourly_limit: 240,
+                        jitter_seconds: 20,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
+                        max_concurrency: 1,
                         official_routes: {},
-                        rate_limit: 2,
+                        on_demand: true,
+                        rate_limit: 0.1,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -7736,15 +8839,20 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        daily_limit: 2000,
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        hourly_limit: 200,
+                        jitter_seconds: 10,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
+                        max_concurrency: 1,
                         official_routes: {},
-                        rate_limit: 2,
+                        on_demand: true,
+                        rate_limit: 0.1,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -7755,12 +8863,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7772,12 +8882,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7789,12 +8901,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7806,12 +8920,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7823,12 +8939,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.16666666666666666,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7840,12 +8958,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7857,12 +8977,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7874,12 +8996,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7891,12 +9015,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7908,12 +9034,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7925,12 +9053,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7942,12 +9072,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7959,12 +9091,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.33,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7976,12 +9110,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7993,12 +9129,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8010,12 +9148,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8027,12 +9167,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.25,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8044,12 +9186,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.25,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8061,12 +9205,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8078,12 +9224,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8116,7 +9264,8 @@ export const HotSettingsSchema = {
         media_server: {
             $ref: '#/components/schemas/MediaServerConfig',
             default: {
-                verify_tls: true
+                verify_tls: true,
+                carry_bif: false
             }
         },
         nfo: {
@@ -8200,6 +9349,9 @@ export const HotSettingsSchema = {
                 ]
             }
         },
+        facet_names: {
+            $ref: '#/components/schemas/FacetNamesConfig'
+        },
         video_info: {
             $ref: '#/components/schemas/VideoInfoConfig',
             default: {
@@ -8259,7 +9411,8 @@ export const HotSettingsSchema = {
                     timeout: 60000
                 },
                 rate_limits: {},
-                default_rate_limit: 5
+                default_rate_limit: 5,
+                tls_insecure_hosts: []
             }
         },
         sr: {
@@ -8400,6 +9553,9 @@ export const HotSettingsSchema = {
         trash: {
             $ref: '#/components/schemas/TrashConfig'
         },
+        sources: {
+            $ref: '#/components/schemas/SourcesConfig'
+        },
         plugins: {
             additionalProperties: {
                 $ref: '#/components/schemas/PluginConfig'
@@ -8493,6 +9649,25 @@ export const IdentityDifferenceSchema = {
     description: '旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.'
 } as const;
 
+export const IdentityDurationGapSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/DurationGapKind'
+        },
+        minutes: {
+            type: 'integer',
+            title: 'Minutes'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'minutes'
+    ],
+    title: 'IdentityDurationGap',
+    description: '片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短.'
+} as const;
+
 export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
@@ -8508,6 +9683,18 @@ export const IdentityResolveRequestSchema = {
     properties: {
         action: {
             $ref: '#/components/schemas/IdentityAction'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
         }
     },
     type: 'object',
@@ -8634,6 +9821,16 @@ export const IdentityReviewItemSchema = {
             },
             type: 'array',
             title: 'Differences'
+        },
+        duration_gap: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/IdentityDurationGap'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         updated_at: {
             type: 'string',
@@ -9738,6 +10935,7 @@ export const LegacyCleanupSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -11868,6 +13066,59 @@ export const LoggingConfigSchema = {
     title: 'LoggingConfig'
 } as const;
 
+export const LoginCircuitResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        open: {
+            type: 'boolean',
+            title: 'Open'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail'
+        },
+        since: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Since'
+        },
+        suspended_until: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suspended Until'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'open'
+    ],
+    title: 'LoginCircuitResponse',
+    description: '站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点.'
+} as const;
+
 export const LoginStateSchema = {
     type: 'string',
     enum: [
@@ -11885,7 +13136,8 @@ export const LoginUnknownReasonSchema = {
         'blocked',
         'no_marker',
         'no_cookie',
-        'unsupported'
+        'unsupported',
+        'suspended'
     ],
     title: 'LoginUnknownReason'
 } as const;
@@ -12545,6 +13797,12 @@ export const MediaServerConfigSchema = {
             title: 'Verify Tls',
             description: '校验 HTTPS 证书; 自签名证书可关闭',
             default: true
+        },
+        carry_bif: {
+            type: 'boolean',
+            title: 'Carry Bif',
+            description: '整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成',
+            default: false
         }
     },
     additionalProperties: false,
@@ -12685,6 +13943,20 @@ export const MetadataBatchScrapeRequestSchema = {
             uniqueItems: true,
             title: 'Use Cache',
             description: '启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新'
+        },
+        reimport_reset: {
+            type: 'boolean',
+            title: 'Reimport Reset',
+            description: '旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用',
+            default: false
+        },
+        reimport_fields: {
+            items: {
+                $ref: '#/components/schemas/MetadataField'
+            },
+            type: 'array',
+            title: 'Reimport Fields',
+            description: '只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段'
         }
     },
     type: 'object',
@@ -12767,6 +14039,17 @@ export const MetadataDetailResponseSchema = {
     properties: {
         metadata: {
             $ref: '#/components/schemas/MetadataResponse'
+        },
+        trailer_local_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trailer Local Url'
         },
         completeness: {
             items: {
@@ -13578,6 +14861,14 @@ export const MetadataLocksRequestSchema = {
             type: 'array',
             title: 'Fields',
             description: '锁定的字段集合; 空集解除全部锁定'
+        },
+        mark_user: {
+            items: {
+                $ref: '#/components/schemas/MetadataField'
+            },
+            type: 'array',
+            title: 'Mark User',
+            description: '明确要锁住的字段 (「全部锁定」): 不论原来是否已锁都记为用户加的锁, 旧版本导入留下的锁也转成用户锁'
         }
     },
     type: 'object',
@@ -14458,6 +15749,13 @@ export const NetworkConfigSchema = {
             minimum: 0.1,
             title: 'Default Rate Limit',
             default: 5
+        },
+        tls_insecure_hosts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Tls Insecure Hosts'
         }
     },
     additionalProperties: false,
@@ -15549,12 +16847,19 @@ export const NfoTagRepairResultSchema = {
 
 export const NfoTagRepairSubmissionSchema = {
     properties: {
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'nfo_tag_repair',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -15724,6 +17029,11 @@ export const OrganizeResultSchema = {
             type: 'integer',
             title: 'Legacy Cleanup Problems',
             default: 0
+        },
+        cancelled_after_finish: {
+            type: 'boolean',
+            title: 'Cancelled After Finish',
+            default: false
         }
     },
     type: 'object',
@@ -15814,6 +17124,7 @@ export const OrganizeSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -16042,6 +17353,287 @@ export const PathTemplateSchemaResponseSchema = {
     ],
     title: 'PathTemplateSchemaResponse',
     description: '与 ORGANIZE 实际使用的默认值同源; 路径模板由 resolve_paths 解析, 剧照文件名模板由写盘阶段渲染.'
+} as const;
+
+export const PlaceholderMinBytesSchema = {
+    properties: {
+        cover: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Cover',
+            description: '封面',
+            default: 20000
+        },
+        poster: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Poster',
+            description: '海报',
+            default: 6000
+        },
+        fanart: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Fanart',
+            description: '剧照',
+            default: 8000
+        },
+        actor: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Actor',
+            description: '演员头像 (正常头像本来就小, 默认不按大小判)',
+            default: 0
+        },
+        other: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Other',
+            description: '其他 (小样图等, 默认不按大小判)',
+            default: 0
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'PlaceholderMinBytes',
+    description: '各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、\n海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.\n默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 N 部有码, 封面几乎都来自 awsimgsrc);\n其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」).'
+} as const;
+
+export const PlaceholderReviewSchema = {
+    properties: {
+        suspects: {
+            items: {
+                $ref: '#/components/schemas/SuspectedPlaceholder'
+            },
+            type: 'array',
+            title: 'Suspects'
+        },
+        confirmed_placeholder: {
+            items: {
+                $ref: '#/components/schemas/ConfirmedHash'
+            },
+            type: 'array',
+            title: 'Confirmed Placeholder'
+        },
+        confirmed_normal: {
+            items: {
+                $ref: '#/components/schemas/ConfirmedHash'
+            },
+            type: 'array',
+            title: 'Confirmed Normal'
+        }
+    },
+    type: 'object',
+    required: [
+        'suspects',
+        'confirmed_placeholder',
+        'confirmed_normal'
+    ],
+    title: 'PlaceholderReview'
+} as const;
+
+export const PlaceholderScanHitSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        why: {
+            type: 'string',
+            title: 'Why',
+            description: 'known_placeholder (哈希命中占位表) / min_bytes (小于所属类别的下限, 疑似) / shared_hash (同一哈希用在不同番号 / 演员名下, 线索)'
+        },
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size'
+        },
+        sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Sha256'
+        },
+        usages: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderUsage'
+            },
+            type: 'array',
+            title: 'Usages'
+        },
+        marked: {
+            type: 'boolean',
+            title: 'Marked',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'why',
+        'usages'
+    ],
+    title: 'PlaceholderScanHit'
+} as const;
+
+export const PlaceholderScanRequestSchema = {
+    properties: {
+        mark: {
+            type: 'boolean',
+            title: 'Mark',
+            description: '为真才打标记 / 记进待审清单; 默认只出清单',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'PlaceholderScanRequest'
+} as const;
+
+export const PlaceholderScanResponseSchema = {
+    properties: {
+        scanned: {
+            type: 'integer',
+            title: 'Scanned'
+        },
+        placeholders: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderScanHit'
+            },
+            type: 'array',
+            title: 'Placeholders'
+        },
+        suspects: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderScanHit'
+            },
+            type: 'array',
+            title: 'Suspects'
+        },
+        shared_hash: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderScanHit'
+            },
+            type: 'array',
+            title: 'Shared Hash',
+            description: '同一哈希出现在不同番号 / 演员名下的行 (占位图的典型特征, 待审线索)'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            description: '清单超过 500 条时只返回前 500 条'
+        }
+    },
+    type: 'object',
+    required: [
+        'scanned',
+        'placeholders',
+        'suspects',
+        'shared_hash',
+        'truncated'
+    ],
+    title: 'PlaceholderScanResponse'
+} as const;
+
+export const PlaceholderUsageSchema = {
+    properties: {
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        actor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Actor'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'field'
+    ],
+    title: 'PlaceholderUsage'
+} as const;
+
+export const PlaceholderVerdictRequestSchema = {
+    properties: {
+        sha256: {
+            type: 'string',
+            pattern: '^[0-9a-f]{64}$',
+            title: 'Sha256'
+        },
+        verdict: {
+            type: 'string',
+            enum: [
+                'placeholder',
+                'normal'
+            ],
+            title: 'Verdict',
+            description: 'placeholder: 之后按占位图处理 (不采用、已存的行当作没有); normal: 白名单, 之后不再算疑似'
+        }
+    },
+    type: 'object',
+    required: [
+        'sha256',
+        'verdict'
+    ],
+    title: 'PlaceholderVerdictRequest'
+} as const;
+
+export const PlaceholderVerdictResponseSchema = {
+    properties: {
+        removed_suspects: {
+            type: 'integer',
+            title: 'Removed Suspects'
+        }
+    },
+    type: 'object',
+    required: [
+        'removed_suspects'
+    ],
+    title: 'PlaceholderVerdictResponse'
 } as const;
 
 export const PlaybackSourceListResponseSchema = {
@@ -16539,6 +18131,7 @@ export const PosterUpscaleSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -16740,6 +18333,333 @@ export const ProvenanceSummaryResponseSchema = {
     title: 'ProvenanceSummaryResponse'
 } as const;
 
+export const PurgePackageSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        created_at: {
+            type: 'string',
+            title: 'Created At'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'available',
+                'restored',
+                'expired',
+                'missing'
+            ],
+            title: 'Status',
+            description: 'available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了'
+        },
+        archive_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Path'
+        },
+        archive_exists: {
+            type: 'boolean',
+            title: 'Archive Exists'
+        },
+        archive_bytes: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Bytes'
+        },
+        expires_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expires At'
+        },
+        restored_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Restored At'
+        },
+        decided_by: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided By'
+        },
+        cutoff: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cutoff'
+        },
+        scope: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Scope'
+        },
+        snapshots: {
+            type: 'integer',
+            title: 'Snapshots',
+            default: 0
+        },
+        seen: {
+            type: 'integer',
+            title: 'Seen',
+            default: 0
+        },
+        page_fetches: {
+            type: 'integer',
+            title: 'Page Fetches',
+            default: 0
+        },
+        pages: {
+            type: 'integer',
+            title: 'Pages',
+            default: 0
+        },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'created_at',
+        'status',
+        'archive_path',
+        'archive_exists'
+    ],
+    title: 'PurgePackage',
+    description: '一次清理留下的回收包及其状态.'
+} as const;
+
+export const PurgeReportSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run'
+        },
+        cutoff: {
+            type: 'string',
+            title: 'Cutoff'
+        },
+        retention_months: {
+            type: 'integer',
+            title: 'Retention Months'
+        },
+        scope: {
+            $ref: '#/components/schemas/SourcesPurgeScope'
+        },
+        blocked: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Blocked',
+            description: '不能真清的原因 (``test_mode``); 预览仍给出会清多少'
+        },
+        snapshots: {
+            type: 'integer',
+            title: 'Snapshots',
+            default: 0
+        },
+        seen: {
+            type: 'integer',
+            title: 'Seen',
+            default: 0
+        },
+        page_fetches: {
+            type: 'integer',
+            title: 'Page Fetches',
+            default: 0
+        },
+        pages: {
+            type: 'integer',
+            title: 'Pages',
+            default: 0
+        },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes',
+            description: '会释放 / 已释放的字节 (快照正文 + 压缩原文)',
+            default: 0
+        },
+        kept_in_use: {
+            type: 'integer',
+            title: 'Kept In Use',
+            description: '因第二层当前行在用而保留的快照行数 (已过期但不清)',
+            default: 0
+        },
+        kept_in_use_hashes: {
+            type: 'integer',
+            title: 'Kept In Use Hashes',
+            default: 0
+        },
+        samples: {
+            items: {
+                $ref: '#/components/schemas/PurgeSample'
+            },
+            type: 'array',
+            title: 'Samples'
+        },
+        purge_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Purge Id'
+        },
+        archive_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Path'
+        },
+        archive_bytes: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Bytes'
+        },
+        ids_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids Digest',
+            description: '待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)'
+        },
+        pages_leftover: {
+            type: 'integer',
+            title: 'Pages Leftover',
+            description: '行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)',
+            default: 0
+        },
+        orphan_pages: {
+            type: 'integer',
+            title: 'Orphan Pages',
+            description: '``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'dry_run',
+        'cutoff',
+        'retention_months',
+        'scope'
+    ],
+    title: 'PurgeReport',
+    description: '预览与执行共用的结果. 预览 (``dry_run``) 时 ``purge_id`` / ``archive_path`` 为空, 没改任何数据.'
+} as const;
+
+export const PurgeSampleSchema = {
+    properties: {
+        site_key: {
+            type: 'string',
+            title: 'Site Key'
+        },
+        subject_kind: {
+            type: 'string',
+            title: 'Subject Kind'
+        },
+        subject_key: {
+            type: 'string',
+            title: 'Subject Key'
+        },
+        superseded_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded At'
+        }
+    },
+    type: 'object',
+    required: [
+        'site_key',
+        'subject_kind',
+        'subject_key'
+    ],
+    title: 'PurgeSample'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -16853,6 +18773,7 @@ export const R18ImportSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -17068,6 +18989,7 @@ export const RefreshSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -17268,6 +19190,7 @@ export const RescrapeSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -17399,6 +19322,13 @@ export const RescueSiteReportSchema = {
                 }
             ],
             title: 'Queue Seconds'
+        },
+        triggers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Triggers'
         }
     },
     type: 'object',
@@ -17438,6 +19368,70 @@ export const RestoreOutcomeSchema = {
         'failed'
     ],
     title: 'RestoreOutcome'
+} as const;
+
+export const RestoreReportSchema = {
+    properties: {
+        purge_id: {
+            type: 'integer',
+            title: 'Purge Id'
+        },
+        snapshots: {
+            type: 'integer',
+            title: 'Snapshots',
+            default: 0
+        },
+        seen: {
+            type: 'integer',
+            title: 'Seen',
+            default: 0
+        },
+        page_fetches: {
+            type: 'integer',
+            title: 'Page Fetches',
+            default: 0
+        },
+        pages: {
+            type: 'integer',
+            title: 'Pages',
+            default: 0
+        },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            description: '行 id 已存在而跳过的条数 (含原文已在库里的)',
+            default: 0
+        },
+        skipped_ids: {
+            additionalProperties: {
+                items: {
+                    type: 'integer'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Skipped Ids',
+            description: '跳过的行 id, 每张表最多列 50 个'
+        },
+        superseded_on_restore: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Superseded On Restore',
+            description: '还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)'
+        }
+    },
+    type: 'object',
+    required: [
+        'purge_id'
+    ],
+    title: 'RestoreReport'
 } as const;
 
 export const RestoreResultSchema = {
@@ -17493,8 +19487,15 @@ export const RetranslateRequestSchema = {
             title: 'Dry Run',
             description: '只统计并列出番号, 不建任务',
             default: false
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '不指定库 (全部库) 的真跑必须为真; 预演不需要',
+            default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'RetranslateRequest'
 } as const;
@@ -18016,6 +20017,7 @@ export const ScanInvalidSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -18095,6 +20097,7 @@ export const ScheduleCreateRequestSchema = {
             }
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'cron',
@@ -18317,6 +20320,7 @@ export const ScheduleUpdateRequestSchema = {
             description: '新的任务参数; type 须与原任务类型一致'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'ScheduleUpdateRequest',
     description: 'PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;\n修改 task_type 须删除后重建.'
@@ -18626,6 +20630,7 @@ export const ScrapeSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -18665,8 +20670,27 @@ export const ScrapingConfigSchema = {
             type: 'integer',
             minimum: 0,
             title: 'Trailer Offload Video Threshold',
-            description: '库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
+            description: '库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
             default: 10000
+        },
+        resource_recheck_hours: {
+            type: 'integer',
+            maximum: 87600,
+            minimum: 0,
+            title: 'Resource Recheck Hours',
+            description: '重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)',
+            default: 24
+        },
+        placeholder_min_bytes: {
+            $ref: '#/components/schemas/PlaceholderMinBytes'
+        },
+        placeholder_min_ratio: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Placeholder Min Ratio',
+            description: '同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判',
+            default: 0.5
         },
         verify_cover: {
             type: 'boolean',
@@ -18679,6 +20703,20 @@ export const ScrapingConfigSchema = {
             minimum: 0.3,
             title: 'Poster Ratio',
             default: 0.7
+        },
+        cover_ratio_tolerance: {
+            type: 'number',
+            maximum: 0.3,
+            minimum: 0,
+            title: 'Cover Ratio Tolerance',
+            default: 0.03
+        },
+        poster_ratio_tolerance: {
+            type: 'number',
+            maximum: 0.3,
+            minimum: 0,
+            title: 'Poster Ratio Tolerance',
+            default: 0.05
         },
         poster_crop_skip_ratio: {
             type: 'number',
@@ -19029,6 +21067,14 @@ export const ScrapingConfigSchema = {
             type: 'object',
             title: 'Field Blacklist'
         },
+        title_noise_patterns: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Title Noise Patterns',
+            description: '标题清洗词表 (正则, 每行一条): 来源站拼进标题的促销 / 配信 / 特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在聚合入口整段去掉, 只去命中的部分; 清完为空的标题不动'
+        },
         field_language: {
             additionalProperties: {
                 $ref: '#/components/schemas/Language'
@@ -19230,6 +21276,7 @@ export const SemanticBenchmarkSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -19494,6 +21541,7 @@ export const SemanticIndexSubmissionSchema = {
             title: 'Kinds'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -19999,6 +22047,11 @@ export const SeriesFolderResolveResponseSchema = {
             },
             type: 'array',
             title: 'Organize Task Ids'
+        },
+        organize_manual: {
+            type: 'boolean',
+            title: 'Organize Manual',
+            default: false
         }
     },
     type: 'object',
@@ -20285,6 +22338,7 @@ export const SeriesRefreshSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -20817,7 +22871,7 @@ export const SiteConfigSchema = {
                 {
                     type: 'number',
                     maximum: 100,
-                    minimum: 0.1
+                    minimum: 0.01
                 },
                 {
                     type: 'null'
@@ -20825,6 +22879,62 @@ export const SiteConfigSchema = {
             ],
             title: 'Rate Limit',
             default: 2
+        },
+        jitter_seconds: {
+            type: 'number',
+            maximum: 600,
+            minimum: 0,
+            title: 'Jitter Seconds',
+            description: '相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加',
+            default: 0
+        },
+        hourly_limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 100000,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hourly Limit',
+            description: '该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断'
+        },
+        daily_limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 1000000,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Daily Limit',
+            description: '该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断'
+        },
+        on_demand: {
+            type: 'boolean',
+            title: 'On Demand',
+            description: '按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求',
+            default: false
+        },
+        max_concurrency: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 64,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Max Concurrency',
+            description: '该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数'
         },
         languages: {
             items: {
@@ -20847,6 +22957,158 @@ export const SiteConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'SiteConfig'
+} as const;
+
+export const SiteGapItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant'
+        },
+        content_type: {
+            type: 'string',
+            title: 'Content Type'
+        },
+        state: {
+            type: 'string',
+            enum: [
+                'failed',
+                'missing',
+                'circuit_skipped'
+            ],
+            title: 'State'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        tried_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Tried At'
+        },
+        source: {
+            type: 'string',
+            enum: [
+                'raw',
+                'lineage'
+            ],
+            title: 'Source'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'variant',
+        'content_type',
+        'state',
+        'reason',
+        'tried_at',
+        'source'
+    ],
+    title: 'SiteGapItem'
+} as const;
+
+export const SiteGapsRescrapeRequestSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        states: {
+            items: {
+                type: 'string',
+                enum: [
+                    'failed',
+                    'missing',
+                    'circuit_skipped'
+                ]
+            },
+            type: 'array',
+            title: 'States'
+        },
+        numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Numbers'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'SiteGapsRescrapeRequest'
+} as const;
+
+export const SiteGapsResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/SiteGapItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'items',
+        'counts',
+        'truncated'
+    ],
+    title: 'SiteGapsResponse'
 } as const;
 
 export const SiteNameSchema = {
@@ -21189,6 +23451,295 @@ export const SourceSeriesInfoSchema = {
     description: '一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段.'
 } as const;
 
+export const SourcesBackfillResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 SOURCES_BACKFILL 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'SourcesBackfillResponse'
+} as const;
+
+export const SourcesBackfillResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'sources_backfill',
+            title: 'Type',
+            default: 'sources_backfill'
+        },
+        metadata_scanned: {
+            type: 'integer',
+            title: 'Metadata Scanned',
+            default: 0
+        },
+        snapshots_seen: {
+            type: 'integer',
+            title: 'Snapshots Seen',
+            default: 0
+        },
+        snapshots_empty: {
+            type: 'integer',
+            title: 'Snapshots Empty',
+            default: 0
+        },
+        written: {
+            type: 'integer',
+            title: 'Written',
+            default: 0
+        },
+        written_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Written By Basis'
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
+        },
+        archive_files: {
+            type: 'integer',
+            title: 'Archive Files',
+            default: 0
+        },
+        archive_rows: {
+            type: 'integer',
+            title: 'Archive Rows',
+            default: 0
+        },
+        archive_skipped: {
+            type: 'integer',
+            title: 'Archive Skipped',
+            default: 0
+        },
+        scrape_tasks: {
+            type: 'integer',
+            title: 'Scrape Tasks',
+            default: 0
+        },
+        totals_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Totals By Basis'
+        },
+        resources_scanned: {
+            type: 'integer',
+            title: 'Resources Scanned',
+            default: 0
+        },
+        resource_rows_seen: {
+            type: 'integer',
+            title: 'Resource Rows Seen',
+            default: 0
+        },
+        resource_written: {
+            type: 'integer',
+            title: 'Resource Written',
+            default: 0
+        },
+        resource_written_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Resource Written By Basis'
+        },
+        resource_duplicates: {
+            type: 'integer',
+            title: 'Resource Duplicates',
+            default: 0
+        },
+        resource_totals_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Resource Totals By Basis'
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        }
+    },
+    type: 'object',
+    title: 'SourcesBackfillResult'
+} as const;
+
+export const SourcesConfigSchema = {
+    properties: {
+        retention_months: {
+            type: 'integer',
+            maximum: 120,
+            minimum: 1,
+            title: 'Retention Months',
+            description: '被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理',
+            default: 6
+        },
+        purge_scope: {
+            $ref: '#/components/schemas/SourcesPurgeScope',
+            description: '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)',
+            default: 'superseded_only',
+            'x-hidden': true
+        },
+        auto_purge: {
+            type: 'boolean',
+            title: 'Auto Purge',
+            description: '自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭',
+            default: false
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'SourcesConfig',
+    description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
+} as const;
+
+export const SourcesPurgeListResponseSchema = {
+    properties: {
+        purges: {
+            items: {
+                $ref: '#/components/schemas/PurgePackage'
+            },
+            type: 'array',
+            title: 'Purges',
+            description: '每次清理一项, 新的在前; 含已还原 / 已到期的'
+        },
+        trash_retention_days: {
+            type: 'integer',
+            title: 'Trash Retention Days',
+            description: '回收包保留天数 (``trash.retention_days``); 0 表示不按时间到期'
+        },
+        unrecorded_packages: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unrecorded Packages',
+            description: '回收包目录里清理记录没有登记的 ``purged-*.tar.zst`` (只列出, 不自动删: 可能是唯一的一份数据)'
+        }
+    },
+    type: 'object',
+    required: [
+        'purges',
+        'trash_retention_days'
+    ],
+    title: 'SourcesPurgeListResponse'
+} as const;
+
+export const SourcesPurgeRequestSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '为真只预览 (默认), 不改任何数据、不写回收包; 为假才真清',
+            default: true
+        },
+        cutoff: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cutoff',
+            description: '真清必填: 预览返回的 ``cutoff``, 后端按它重算'
+        },
+        scope: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SourcesPurgeScope'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '真清必填: 预览返回的 ``scope``'
+        },
+        resource_fetches: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Resource Fetches',
+            description: '真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409'
+        },
+        snapshots: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshots',
+            description: '真清必填: 预览返回的 ``snapshots``; 重算对不上就 409'
+        },
+        ids_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids Digest',
+            description: '真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409'
+        },
+        retention_months: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retention Months',
+            description: '真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值'
+        }
+    },
+    type: 'object',
+    title: 'SourcesPurgeRequest'
+} as const;
+
+export const SourcesPurgeScopeSchema = {
+    type: 'string',
+    enum: [
+        'superseded_only',
+        'all'
+    ],
+    title: 'SourcesPurgeScope'
+} as const;
+
 export const SrConfigSchema = {
     properties: {
         enabled: {
@@ -21450,6 +24001,122 @@ export const StereoFormatSchema = {
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
 } as const;
 
+export const SuspectedPlaceholderSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind',
+            description: '图片类别: cover / poster / fanart / actor / other'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        },
+        sha256: {
+            type: 'string',
+            title: 'Sha256'
+        },
+        seen_at: {
+            type: 'string',
+            title: 'Seen At'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason',
+            description: 'min_bytes (小于类别下限, 未采用) / ratio (重下时远小于旧文件, 未替换) / uncalibrated_small (未校准主机的小图, 已照常采用, 请裁决) / shared_hash (同一哈希出现在不同番号 / 演员名下, 线索)'
+        },
+        old_size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Old Size'
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'size',
+        'sha256',
+        'seen_at',
+        'reason'
+    ],
+    title: 'SuspectedPlaceholder'
+} as const;
+
+export const SystemAlertResponseSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        severity: {
+            type: 'string',
+            enum: [
+                'warning',
+                'error'
+            ],
+            title: 'Severity'
+        },
+        params: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Params'
+        },
+        since: {
+            type: 'number',
+            title: 'Since'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'code',
+        'severity',
+        'params',
+        'since'
+    ],
+    title: 'SystemAlertResponse'
+} as const;
+
+export const SystemAlertsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/SystemAlertResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'SystemAlertsResponse'
+} as const;
+
 export const TagRestoreItemSchema = {
     properties: {
         status: {
@@ -21656,12 +24323,19 @@ export const TagTranslateLeftoverSubmissionSchema = {
             title: 'Dry Run',
             default: false
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'tag_translate_leftover',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -21813,12 +24487,19 @@ export const TagTranslationRepairResultSchema = {
 
 export const TagTranslationRepairSubmissionSchema = {
     properties: {
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'tag_translation_repair',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -22067,6 +24748,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/FacetNamesSyncSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/NfoTagRepairSubmission'
                     },
                     {
@@ -22091,6 +24775,7 @@ export const TaskBatchSubmitRequestSchema = {
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
+                        facet_names_sync: '#/components/schemas/FacetNamesSyncSubmission',
                         genre_canonicalize: '#/components/schemas/GenreCanonicalizeSubmission',
                         legacy_cleanup: '#/components/schemas/LegacyCleanupSubmission',
                         nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
@@ -22117,6 +24802,7 @@ export const TaskBatchSubmitRequestSchema = {
             title: 'Submissions'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'submissions'
@@ -23153,7 +25839,13 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/DiscardMovieNfoResult'
                         },
                         {
+                            $ref: '#/components/schemas/SourcesBackfillResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/FacetNamesSyncResult'
                         },
                         {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
@@ -23186,6 +25878,7 @@ export const TaskResponseSchema = {
                             discard_movie_nfo: '#/components/schemas/DiscardMovieNfoResult',
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
+                            facet_names_sync: '#/components/schemas/FacetNamesSyncResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
@@ -23200,6 +25893,7 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            sources_backfill: '#/components/schemas/SourcesBackfillResult',
                             tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
@@ -23388,7 +26082,9 @@ export const TaskTypeSchema = {
         'tag_translate_leftover',
         'actor_overview_translate',
         'legacy_cleanup',
-        'discard_movie_nfo'
+        'discard_movie_nfo',
+        'sources_backfill',
+        'facet_names_sync'
     ],
     title: 'TaskType'
 } as const;
@@ -23908,6 +26604,17 @@ export const TranslationFailureSchema = {
             ],
             title: 'Status Code'
         },
+        retry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retry'
+        },
         count: {
             type: 'integer',
             title: 'Count',
@@ -24250,6 +26957,168 @@ export const UndoReportItemSchema = {
         'reason'
     ],
     title: 'UndoReportItem'
+} as const;
+
+export const UnmappedByFilmSchema = {
+    properties: {
+        films: {
+            type: 'integer',
+            title: 'Films',
+            description: '库里带这个名字的片数'
+        },
+        resolved: {
+            type: 'integer',
+            title: 'Resolved',
+            description: '认到牌子的片数'
+        },
+        not_in_r18: {
+            type: 'integer',
+            title: 'Not In R18',
+            description: 'r18dev 没有的片数'
+        },
+        no_brand: {
+            type: 'integer',
+            title: 'No Brand',
+            description: 'r18dev 有片但没有牌子编号的片数'
+        },
+        brands: {
+            items: {
+                $ref: '#/components/schemas/UnmappedByFilmBrand'
+            },
+            type: 'array',
+            title: 'Brands',
+            description: '认到的牌子, 每个牌子几部片'
+        },
+        name_brands: {
+            type: 'integer',
+            title: 'Name Brands',
+            description: '名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字'
+        }
+    },
+    type: 'object',
+    required: [
+        'films',
+        'resolved',
+        'not_in_r18',
+        'no_brand',
+        'brands',
+        'name_brands'
+    ],
+    title: 'UnmappedByFilm',
+    description: '这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计.'
+} as const;
+
+export const UnmappedByFilmBrandSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name',
+            description: '牌子的显示名; 牌子被跳过时是它的第一个名字'
+        },
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ids',
+            description: 'r18dev 里的行 id (同一牌子的几行都列出)'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            description: '这个名字下指向这个牌子的片数'
+        },
+        usable: {
+            type: 'boolean',
+            title: 'Usable',
+            description: '牌子可用 (有唯一显示名, 或只因显示名被占而被跳过但争用的牌子不在库里); 为假的牌子不写规则、不改片'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'ids',
+        'films',
+        'usable'
+    ],
+    title: 'UnmappedByFilmBrand'
+} as const;
+
+export const UnmappedFacetNameSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count',
+            description: '影片数'
+        },
+        reason: {
+            type: 'string',
+            enum: [
+                'none',
+                'multiple',
+                'manual_conflict',
+                'not_in_r18',
+                'no_brand_in_r18',
+                'contested_in_library',
+                'split',
+                'by_film_conflict',
+                'owner_mismatch'
+            ],
+            title: 'Reason',
+            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改'
+        },
+        by_film: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/UnmappedByFilm'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'count',
+        'reason'
+    ],
+    title: 'UnmappedFacetName'
+} as const;
+
+export const UnmappedFacetResponseSchema = {
+    properties: {
+        available: {
+            type: 'boolean',
+            title: 'Available',
+            description: 'r18dev 已配置且可读; 否则清单为空'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnmappedFacetName'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'available',
+        'items',
+        'total'
+    ],
+    title: 'UnmappedFacetResponse',
+    description: '库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表).'
 } as const;
 
 export const UnmaskConfigSchema = {
@@ -24906,6 +27775,7 @@ export const UpscaleSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -25197,6 +28067,7 @@ export const VideoInfoBackfillSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'

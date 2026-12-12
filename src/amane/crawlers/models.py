@@ -6,8 +6,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
-from ..parsing.duration import judge_duration_group
+from ..parsing.duration import is_far_duration, judge_duration_group
 from ..utils.dates import normalize_calendar_date
+from .editions import EditionRef
 
 if TYPE_CHECKING:
     from ..aggregate import AggregatedMetadata
@@ -54,9 +55,9 @@ class FileDuration:
         """
         if runtime_minutes is None or runtime_minutes <= 0 or self.seconds <= 0:
             return None
-        expected = runtime_minutes * 60.0
-        tolerance = max(expected * self.tolerance_percent / 100, self.tolerance_minutes * 60.0)
-        return abs(self.seconds - expected) > max(expected * 0.3, 30 * 60.0, 2 * tolerance)
+        return is_far_duration(
+            runtime_minutes, self.seconds, percent=self.tolerance_percent, minutes=self.tolerance_minutes
+        )
 
 
 @dataclass
@@ -77,6 +78,11 @@ class SearchQuery:
 @dataclass
 class FetchOptions:
     language: Language | None = None
+    known_url: str | None = None
+    """库里已有该站快照、并记着详情页地址时由引擎给出; 声明 ``reuse_known_url`` 的来源直接请求它 (一部片 1 次请求), 404 或番号对不上再退回搜索."""
+    known_fields: tuple[str, ...] = ()
+    """旧快照里有值的关键字段 (标题 / 演员 / 片商); 已知地址取回的结果缺其中任何一个 (旧快照有、新结果没有) 才退回搜索.
+    旧快照本来就没有的字段 (FC2、素人片没有片商 / 演员) 不算缺, 免得每次都多发搜索与详情两次请求."""
 
 
 class ResponseModel(BaseModel):
@@ -194,6 +200,10 @@ class MediaMetadata(BaseModel):
     extrafanart: list[str] = Field(default_factory=list)
     # 来源页是网页存档里的快照时才有 (兜底来源); 旧快照没有该键.
     archive: ArchiveRef | None = None
+    # 来源选中的是同一部片的哪个商品 (特典版 / 分割版 ...): 只在来源按文件片长换了商品时才有; 旧快照没有该键.
+    edition: EditionRef | None = None
+    # 来源查到的同一部片里内容不同的其它商品 (特典版 / 分割版), 只在来源因文件片长与选中商品对不上而查过同号商品时才有.
+    edition_candidates: list[EditionRef] = Field(default_factory=list)
 
     @field_validator("actors", mode="before")
     @classmethod

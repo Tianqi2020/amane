@@ -26,6 +26,7 @@ from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
+from .placeholders import router as placeholders_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
 from .provenance import router as provenance_router
@@ -36,6 +37,7 @@ from .semantic import router as semantic_router
 from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
 from .site_cookies import router as site_cookies_router
+from .sources import router as sources_router
 from .sr import router as sr_router
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
@@ -59,6 +61,7 @@ router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
+router.include_router(placeholders_router)
 router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)
@@ -69,6 +72,7 @@ router.include_router(facet_dedup_reviews_router)
 router.include_router(costars_router)
 router.include_router(identity_reviews_router)
 router.include_router(lineage_router)
+router.include_router(sources_router)
 router.include_router(unmask_records_router)
 router.include_router(network_router)
 router.include_router(playback_router)

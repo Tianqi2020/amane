@@ -23,9 +23,69 @@
     "test_mode": "测试模式",
     "discard": "弃置",
     "facet_dedup": "重名查重",
+    "facet_names": "片商 / 厂牌名",
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
-    "trash": "回收站"
+    "trash": "回收站",
+    "sources": "来源库",
+    "r18": "r18.dev 数据库"
+  },
+  "layout": {
+    "groups": {
+      "scrape": "刮削",
+      "organize": "整理与写出",
+      "library": "片库",
+      "ai": "AI 服务",
+      "system": "系统",
+      "other": "其它"
+    },
+    "pages": {
+      "sources": "来源与取值",
+      "sites": "网站",
+      "unmask": "打码还原",
+      "actor_scraping": "演员",
+      "images": "图片与预告片",
+      "art": "水印与超分",
+      "nfo_import": "旧 NFO 导入",
+      "nfo": "NFO 内容",
+      "checks": "整理前检查",
+      "library_defaults": "媒体库默认模板",
+      "media_server": "媒体服务器",
+      "discard": "弃置",
+      "cleanup": "旧文件与回收站",
+      "facet_dedup": "重名查重",
+      "facet_names": "片商 / 厂牌名",
+      "library_view": "片库显示与检索",
+      "llm": "翻译",
+      "ruling": "大模型裁决与查重",
+      "agent": "智能体",
+      "test_mode": "测试模式",
+      "network": "网络与浏览器",
+      "tasks": "任务与文件监控",
+      "data": "来源库与日志",
+      "r18": "r18.dev 数据库",
+      "other": "其它（未分组）"
+    },
+    "blocks": {
+      "sourceOrder": "来源顺序与取值",
+      "sites": "站点设置",
+      "hostRateLimits": "按主机限速",
+      "images": "图片与预告片",
+      "organizeChecks": "整理前检查",
+      "existingImages": "已有图片",
+      "ruling": "大模型裁决与查重"
+    },
+    "blockNotes": {
+      "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
+      "sites": "每个站的地址、代理、浏览器、限速与登录信息. 选一个站查看和修改它的各项.",
+      "hostRateLimits": "按主机名单独限速, 优先级高于「站点设置」里各站的限速, 一般不用填. 默认请求速率只管没有在这里和站点设置里单独设过的主机 (如图片 CDN).",
+      "images": "刮削时下载哪些图、怎样从封面裁切海报、怎样识别图源下架后换上的占位图, 以及预告片的本机缓存保留多久.",
+      "organizeChecks": "整理前发现下面的问题时, 这部影片暂不整理, 转入冲突审核.",
+      "existingImages": "整理时库路径上已有的图片怎么处理.",
+      "ruling": "旧 NFO 导入的冲突裁决与分类重名查重共用这一组大模型设置. 翻译用「翻译」页的设置, 智能体用「智能体」页的设置, 三组互不影响. 要不要用大模型裁决在「刮削 → 旧 NFO 导入」页里开关."
+    },
+    "advanced": "高级",
+    "otherNote": "这些设置还没有分到具体页面 (通常是新版本新加的), 先放在这里, 照常可以修改和保存."
   },
   "sections": {
     "trash": "删除文件与目录不再永久: 先同卷改名挪进媒体库根目录下的 .amane_trash (媒体库页面的「旧图片回收站」里按「删除」批次列出, 可还原), 到这里设的期限或容量才永久清理, 每次清理都写记录. 旧图片回收站里的其它批次不自动清理",
@@ -34,7 +94,9 @@
     "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
-    "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出"
+    "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
+    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 清理只在「数据管理」页手动触发 (打开自动清理后每天最多一次); 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
+    "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -87,11 +149,51 @@
       },
       "trailer_offload_video_threshold": {
         "label": "预告片落盘即清的影片数",
-        "description": "库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数, 下次清理时直接删 (记录与下载网址保留)"
+        "description": "库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数, 下次清理时直接删 (记录与下载网址保留)"
+      },
+      "resource_recheck_hours": {
+        "label": "图片重刮核对间隔 (小时)",
+        "description": "重刮时, 已下载过的封面、海报与剧照距上次核对远端超过这么多小时, 才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下. 0 表示每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 还没核对过的图, 第一次重刮时每张各发一次 HEAD. 预告片不核对, 网址相同就跳过"
+      },
+      "placeholder_min_bytes": {
+        "label": "疑似占位图的大小下限 (字节)",
+        "description": "下载到的图小于所属类别的下限时, 当作疑似占位图 (图源下架后换上的 not found 图一般比正常图小得多): 首次下载不采用, 重下不替换旧文件, 并记进「疑似占位待审」清单, 由你确认是占位图还是正常图. 0 表示这一类不按大小判. 演员头像与小样图本来就小, 默认不按大小判, 只靠内容哈希认已知占位图. 这组默认值只在实测校准过的图源上拒绝小图 (DMM 系、up-timely、mgstage、prestige; 依据开发库 N 部有码的大小分布, 封面几乎都来自 awsimgsrc); 其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」), 由你裁决",
+        "cover": {
+          "label": "封面",
+          "description": "默认 20000"
+        },
+        "poster": {
+          "label": "海报",
+          "description": "默认 6000"
+        },
+        "fanart": {
+          "label": "剧照",
+          "description": "默认 8000"
+        },
+        "actor": {
+          "label": "演员头像",
+          "description": "默认 0 (不按大小判)"
+        },
+        "other": {
+          "label": "其他",
+          "description": "默认 0 (不按大小判)"
+        }
+      },
+      "placeholder_min_ratio": {
+        "label": "重下疑似占位的大小比例",
+        "description": "同一网址重下时, 新文件小于旧文件的这个比例, 就判为疑似占位图: 不替换旧文件, 并记进「疑似占位待审」清单. 0 表示不按比例判"
       },
       "verify_cover": {
         "label": "校验封面",
         "description": "挑选封面时检查是否为 DVD 封套扫描图, 不是则换其它来源; 都不是时不自动裁切海报"
+      },
+      "cover_ratio_tolerance": {
+        "label": "来源封面比例容差",
+        "description": "封面的来源排在 DMM 前面时, 宽高比与 DMM 封面相差超过此比例 (如 0.03 即 3%) 就改用后面的来源; DMM 没有可比的封面时与夹页标准范围比。读不到尺寸时不采用"
+      },
+      "poster_ratio_tolerance": {
+        "label": "来源海报比例容差",
+        "description": "来源海报 (非裁切) 的宽高比与 DMM 海报相差超过此比例就改用后面的来源; DMM 海报太小不作参照时与「海报裁剪宽高比」比。读不到尺寸时不采用"
       },
       "poster_crop_skip_ratio": {
         "label": "海报裁切跳过阈值比例",
@@ -231,6 +333,10 @@
             }
           }
         }
+      },
+      "title_noise_patterns": {
+        "label": "标题清洗词表",
+        "description": "正则, 每行一条. 来源站拼进标题的促销、配信、特典标记 (如【圧倒的4K映像でヌク！】、（BOD）) 在刮削时整段去掉, 只去命中的部分; 清完为空的标题不动"
       },
       "field_blacklist": {
         "label": "字段排除",
@@ -385,7 +491,8 @@
             "jp": "日语",
             "en": "英语"
           }
-        }
+        },
+        "description": "能选语言的站点 (多语言站) 按字段请求哪种语言的版本. 标题选日文时, 只像中文的写法不当作日文原名"
       },
       "site_config": {
         "label": "站点配置",
@@ -541,6 +648,26 @@
           "rate_limit": {
             "label": "速率限制",
             "description": "该站点每秒请求上限"
+          },
+          "max_concurrency": {
+            "label": "最大并发",
+            "description": "该站点同时在途的请求上限；0 = 明确不限，留空 = 站点默认（多数站不限，javdb 为 1）。与速率限制独立（速率限制管相邻请求开始的间隔）"
+          },
+          "jitter_seconds": {
+            "label": "间隔随机抖动",
+            "description": "相邻两次请求的间隔 = 基础间隔（1 / 速率限制）再加 0 到这个秒数之间的随机数，让节奏不呈固定节拍；0 = 不加"
+          },
+          "hourly_limit": {
+            "label": "每小时请求上限",
+            "description": "该站点滚动 60 分钟内最多发出的请求数；0 或留空 = 不限（javdb / javlibrary 留空为站点默认）。超出后该站这次刮削被跳过，不算失败也不熔断；计数跨重启保留"
+          },
+          "daily_limit": {
+            "label": "每天请求上限",
+            "description": "该站点滚动 24 小时内最多发出的请求数；0 或留空 = 不限（javdb / javlibrary 留空为站点默认）。超出后该站这次刮削被跳过，不算失败也不熔断；计数跨重启保留"
+          },
+          "on_demand": {
+            "label": "按需抓取",
+            "description": "开启后该站不在每部片的主流程里请求，改为第三段：只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或站点身份核对存疑时才请求；评分单独不触发"
           },
           "languages": {
             "label": "语言优先级",
@@ -960,6 +1087,10 @@
       "verify_tls": {
         "label": "校验证书",
         "description": "校验 HTTPS 证书; 自签名证书可关闭"
+      },
+      "carry_bif": {
+        "label": "整理时带走缩略图轨",
+        "description": "整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成"
       }
     },
     "nfo": {
@@ -1060,7 +1191,8 @@
         "description": "API 端点. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "model": {
-        "label": "模型"
+        "label": "模型",
+        "description": "裁决用的模型名; 裁决方式为 API 时使用, 分类查重始终使用"
       },
       "rate_limit": {
         "label": "每秒请求上限",
@@ -1115,7 +1247,7 @@
     "network": {
       "proxy": {
         "label": "代理",
-        "description": "HTTP/SOCKS5 代理地址 (如 socks5://127.0.0.1:1080)"
+        "description": "HTTP/SOCKS5 代理地址 (如 socks5://127.0.0.1:1080); 各站可在「刮削 → 网站」里单独设代理或不走代理"
       },
       "timeout": {
         "label": "请求超时",
@@ -1182,6 +1314,10 @@
       "default_rate_limit": {
         "label": "默认请求速率",
         "description": "只对没有在「请求速率」和站点设置里单独配置过的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受此项影响"
+      },
+      "tls_insecure_hosts": {
+        "label": "不校验证书的主机",
+        "description": "这些主机名 (含子域名) 的 HTTPS 证书不校验. 默认为空: 所有站点都校验. 只在确认可信、证书又确实有问题的站点才填; 填了之后该站的连接不防中间人. 内网 http:// 服务不涉及证书, 不用填"
       }
     },
     "worker": {
@@ -1229,7 +1365,9 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
+          "facet_names_sync": "同步片商 / 厂牌名",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1260,7 +1398,9 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
+            "facet_names_sync": "同步片商 / 厂牌名",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
@@ -1295,7 +1435,9 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
+          "facet_names_sync": "同步片商 / 厂牌名",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1328,7 +1470,9 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
+          "facet_names_sync": "同步片商 / 厂牌名",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1359,7 +1503,9 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
+            "facet_names_sync": "同步片商 / 厂牌名",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
@@ -1459,7 +1605,8 @@
           "WARNING": "警告",
           "ERROR": "错误",
           "CRITICAL": "严重"
-        }
+        },
+        "description": "日志记录的详细程度; 排查问题时可临时调到 DEBUG"
       },
       "debug_capture": {
         "label": "调试捕获",
@@ -1489,17 +1636,20 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "接口类型; 本机 Ollama 等 OpenAI 兼容服务选 Chat"
       },
       "base_url": {
         "label": "API 端点",
         "description": "OpenAI 兼容 API BASE URL"
       },
       "model": {
-        "label": "模型"
+        "label": "模型",
+        "description": "翻译用的模型名, 须是服务端已有的模型 (如 Ollama 里的模型标签)"
       },
       "rate_limit": {
-        "label": "每秒请求上限"
+        "label": "每秒请求上限",
+        "description": "每秒最多发出的翻译请求数"
       },
       "max_concurrency": {
         "label": "最大并发请求数",
@@ -1533,7 +1683,8 @@
         }
       },
       "system_prompt": {
-        "label": "系统提示词"
+        "label": "系统提示词",
+        "description": "翻译时发给模型的指令; 留空用内置指令. 可用 {target_lang} 代表目标语言名; 字段说明与输出格式要求由 Amane 另外追加"
       },
       "field_prompts": {
         "label": "字段提示词",
@@ -1544,7 +1695,8 @@
           "title": "标题",
           "tags": "标签",
           "plot": "剧情"
-        }
+        },
+        "description": "按字段 (标题、简介、标签) 替换内置的字段说明; 没列出或留空的字段用内置说明. 可用 {target_lang} 代表目标语言名"
       },
       "local_service": {
         "label": "本机翻译服务",
@@ -1589,13 +1741,16 @@
         }
       },
       "api_key": {
-        "label": "API 密钥"
+        "label": "API 密钥",
+        "description": "智能体用的密钥; 与翻译、裁决的密钥分开保存"
       },
       "base_url": {
-        "label": "API 端点"
+        "label": "API 端点",
+        "description": "智能体用的 API 端点"
       },
       "model": {
-        "label": "模型"
+        "label": "模型",
+        "description": "智能体用的模型名"
       },
       "retry_initial_s": {
         "label": "重试退避起始 (秒)",
@@ -1668,12 +1823,14 @@
         "description": "r18.dev 数据包下载地址. 留空表示不自动导入: 导入任务直接成功并跳过"
       },
       "psql_path": {
-        "label": "psql 路径"
+        "label": "psql 路径",
+        "description": "导入时调用的 psql 程序; 只写名字时在 PATH 里查找"
       }
     },
     "watermark": {
       "enabled": {
-        "label": "启用水印"
+        "label": "启用水印",
+        "description": "整理时按影片属性 (中字、无码、破解、流出、分辨率) 给封面和海报加角标; 原图另存, 关掉后重新整理即可去掉"
       },
       "scale": {
         "label": "水印大小",
@@ -1738,7 +1895,8 @@
         }
       },
       "download_images": {
-        "label": "下载头像"
+        "label": "下载头像",
+        "description": "刮削演员时下载头像"
       },
       "auto_scrape": {
         "label": "自动刮削",
@@ -1966,6 +2124,50 @@
         }
       }
     },
+    "facet_names": {
+      "enabled": {
+        "label": "同步片商 / 厂牌名",
+        "description": "允许「同步片商 / 厂牌名」任务改规则和库里的名字; 关闭后任务只记一条日志, 已有的自动规则照常生效"
+      },
+      "studio_order": {
+        "label": "片商显示名的顺序",
+        "description": "按顺序取第一个有值的: 手动 = 手动加的名字 (中文), 英文 = r18dev 英文名, 日文 = r18dev 日文名. 默认「手动、英文、日文」(用户定: 片商保留英文)",
+        "$": {
+          "options": {
+            "manual": "手动",
+            "en": "英文",
+            "ja": "日文"
+          }
+        }
+      },
+      "publisher_order": {
+        "label": "厂牌显示名的顺序",
+        "description": "写法同上. 默认「手动、日文」(用户定: 厂牌用日文; 日文名本来是英文字母的, 如 MOODYZ DIVA, 照原样)",
+        "$": {
+          "options": {
+            "manual": "手动",
+            "en": "英文",
+            "ja": "日文"
+          }
+        }
+      },
+      "sync_after_r18_import": {
+        "label": "r18dev 导入后自动同步",
+        "description": "r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启上面的总开关)"
+      },
+      "exclude": {
+        "label": "保持原样的名字",
+        "description": "按分类列出写法 (一行一个): 这个写法和只差全半角、标点的写法都保持原样, 不写自动规则、不改名不并入; 已有的这类自动规则下次同步时删掉 (库里已经改了的名字不会改回去). 用来让某个名字「保持原样」",
+        "studio": {
+          "label": "片商",
+          "description": "保持原样的片商写法"
+        },
+        "publisher": {
+          "label": "厂牌 (发行商)",
+          "description": "保持原样的厂牌写法"
+        }
+      }
+    },
     "unmask": {
       "enabled": {
         "label": "还原被打码的字词",
@@ -2095,6 +2297,24 @@
           }
         }
       }
+    },
+    "sources": {
+      "retention_months": {
+        "label": "保留月数",
+        "description": "被新版本取代的旧快照保留的月数, 取代时间早于它才会被清理"
+      },
+      "purge_scope": {
+        "label": "清理范围",
+        "description": "「只清已被取代的旧快照」(默认): 当前快照不清. 「含当前快照」: 超过保留期没再观测到的当前快照也可清 —— 待用户确认, 确认前手动清理与自动清理都会拒绝",
+        "options": {
+          "superseded_only": "只清已被取代的旧快照",
+          "all": "含当前快照"
+        }
+      },
+      "auto_purge": {
+        "label": "自动清理",
+        "description": "默认关闭. 开启后每天最多自动执行一次与「数据管理」页相同的清理 (先打回收包)"
+      }
     }
   },
   "testMode": {
@@ -2158,6 +2378,7 @@
     },
     "imported": "已导入 {{total}} 项",
     "skipped": "已跳过 (域名不符、格式不对或被同名 Cookie 覆盖): {{items}}",
+    "suspendedNote": "账号停用到 {{until}}，届时自动恢复。期间重新导入 Cookie 无效。",
     "importFailed": "导入失败",
     "testFailed": "测试登录失败",
     "expired": "以下 Cookie 已过期, 不再发送, 请重新导入: {{names}}",
@@ -2170,6 +2391,7 @@
       "blocked": "无法判断: 请求被站点拦截 ({{failure}})",
       "network": "无法判断: 请求失败 ({{failure}})",
       "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
+      "suspended": "账号停用到 {{until}}，届时自动恢复；本次没有发请求，期间重新导入 Cookie 无效",
       "sent": "本次请求带上的 Cookie: {{names}}"
     }
   },

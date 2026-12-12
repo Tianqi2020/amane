@@ -166,6 +166,7 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                     "prompt_digest",
                     "error_kind",
                     "error_status_code",
+                    "error_retry",
                     "translated_at",
                 ):
                     setattr(existing, name, getattr(record, name))

@@ -16,6 +16,8 @@ from alembic.util.exc import CommandError
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 
+from ..config.source_guard import ensure_outside_source_checkout
+
 logger = structlog.get_logger()
 
 _DEFAULT_KEEP = 5
@@ -66,7 +68,7 @@ def backup_sqlite_database(
 
     dest_dir = dest_dir if dest_dir is not None else db_path.parent
     dest_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")  # 带微秒: 同一秒内两次备份不互相覆盖
     safe_label = (label or "unknown").replace("/", "_")
     bak_path = dest_dir / f"{db_path.name}.pre-migrate-{safe_label}-{stamp}.bak"
 
@@ -205,6 +207,7 @@ def upgrade_sqlite_database(
     """
     script_location = script_location or migrations_dir()
     db_path = Path(db_path)
+    ensure_outside_source_checkout(db_path.parent)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not needs_upgrade(db_path, script_location=script_location):

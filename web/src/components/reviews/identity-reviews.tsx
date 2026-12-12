@@ -58,6 +58,9 @@ const VERDICT_I18N_KEY = exhaustiveRecord<IdentityVerdict>()({
   duration: "identity.verdict.duration",
 } as const satisfies Record<IdentityVerdict, ParseKeys<"nfoReviews">>);
 
+/** 与后端 `enums.FAILURE_REASON_PREFIX` 一致: 请求失败写下的理由前缀. */
+const FAILURE_REASON_PREFIX = "裁决请求失败：";
+
 const DASH = "—";
 
 function show(value: IdentityDifference["nfo"]): string {
@@ -217,6 +220,16 @@ function DurationDifference({ item }: { item: IdentityReviewItem }) {
           actual: show(diff?.online ?? null),
         })}
       </Text>
+      {item.duration_gap != null && (
+        <Text size="sm">
+          {t(
+            item.duration_gap.kind === "likely_extra"
+              ? "identity.durationGap.likelyExtra"
+              : "identity.durationGap.likelyTrimmed",
+            { minutes: item.duration_gap.minutes },
+          )}
+        </Text>
+      )}
       <Text size="xs" c="dimmed">
         {t("identity.durationHint")}
       </Text>
@@ -343,7 +356,9 @@ function ReviewRow({
                 : item.difference_reasons.length === 1 &&
                     item.difference_reasons[0] === "witness_override"
                   ? t("identity.witnessOverride")
-                  : t(VERDICT_I18N_KEY[item.verdict])}
+                  : item.verdict === "unavailable" && item.reason.startsWith(FAILURE_REASON_PREFIX)
+                    ? t("identity.requestFailed")
+                    : t(VERDICT_I18N_KEY[item.verdict])}
           </Badge>
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("source_conflict") && (

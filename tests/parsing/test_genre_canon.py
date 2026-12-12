@@ -28,7 +28,7 @@ def test_catalog_data_is_consistent() -> None:
     assert all(g.zh_cn_name and g.zh_tw_name for g in genres)
     codes = {g.code for g in genres}
     seed = load_seed()
-    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 345
+    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 353
     assert all(row.code in codes for row in seed if row.action is GenreMappingAction.MAP)
     assert all(row.keep_name for row in seed if row.action is GenreMappingAction.KEEP)
 
@@ -39,11 +39,14 @@ def test_catalog_data_is_consistent() -> None:
         ("寝取", Outcome.MAPPED, "NTR"),
         ("寝取·被寝取·NTR", Outcome.MAPPED, "NTR"),
         ("强迫口交", Outcome.KEPT, "强迫口交"),
-        ("羞辱", Outcome.REVIEW, "羞辱"),
+        ("羞辱", Outcome.MAPPED, "凌辱"),
         ("辱め", Outcome.REVIEW, "辱め"),
         ("高清", Outcome.ATTR, None),
         ("4K", Outcome.ATTR, None),
         ("独占配信", Outcome.ATTR, None),
+        ("サンプル動画", Outcome.ATTR, None),
+        ("サンプル動画 ", Outcome.ATTR, None),
+        ("ｻﾝﾌﾟﾙ動画", Outcome.ATTR, None),
         ("DMM独家", Outcome.ATTR, None),
         ("单体作品", Outcome.ATTR, None),
         ("帧率:60FPS", Outcome.ATTR, None),
@@ -290,3 +293,44 @@ def test_hidden_javlibrary_genres_codes() -> None:
     ]:
         assert canon.decide(tag).code == code
     assert canon.decide("AI生成作品").outcome is Outcome.ATTR
+
+
+def test_name_parts_split_on_slash() -> None:
+    """类别显示名用「／」或「/」连着两个说法时, 拆出的部分也能当建议命中 (Q107)."""
+    code = load_genres()[0].code
+    canon = GenreCanonicalizer(Language.ZH_CN, overrides={code: ("甲乙丙丁戊／己庚辛壬癸", None)})
+    assert canon._parts.get(genre_key("甲乙丙丁戊")) == code
+    assert canon._parts.get(genre_key("己庚辛壬癸")) == code
+    half = GenreCanonicalizer(Language.ZH_CN, overrides={code: ("子丑寅卯辰/巳午未申酉", None)})
+    assert half._parts.get(genre_key("巳午未申酉")) == code
+
+
+@pytest.mark.parametrize("name", ["VR視頻", "VR视频", "VR動画", "VR动画", "VR影片"])
+def test_vr_variant_spellings_map_to_vr(name: str) -> None:
+    """VR 的其它写法并进 VR 这个类别 (Q136: AJVR-217 同时有「VR视频」和「VR」); 站点固定写法 (VR専用) 仍原样保留."""
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    decision = canon.decide(name)
+    assert (decision.outcome, decision.name) == (Outcome.MAPPED, "VR")
+    assert canon.decide("VR専用").outcome is Outcome.PLAIN
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # Q131 D2: DMM 的合并写法.
+        ("寝取り・寝取られ・NTR", "NTR"),
+        ("盗撮・のぞき", "偷拍"),
+        ("盗撮·のぞき", "偷拍"),
+        ("マッサージ・リフレ", "按摩"),
+        # Q131 D5: 用户 12-12 定的映射 (原来是待审).
+        ("羞辱", "凌辱"),
+        ("职业装", "OL"),
+        ("偶像艺人", "偶像"),
+        ("修长", "高挑"),
+        ("野外露出", "户外"),
+        ("玩物", "玩具"),
+    ],
+)
+def test_q131_user_decided_mappings(name: str, expected: str) -> None:
+    decision = GenreCanonicalizer(Language.ZH_CN).decide(name)
+    assert (decision.outcome, decision.name) == (Outcome.MAPPED, expected)

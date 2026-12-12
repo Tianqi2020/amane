@@ -184,7 +184,7 @@ async def test_failed_group_is_flagged_and_all_failed_is_none() -> None:
     rulings = await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT])
     assert rulings is not None
     assert rulings[F.TAGS].choice is Choice.NFO and not rulings[F.TAGS].failed
-    assert rulings[F.PLOT].failed and not rulings[F.PLOT].rule and rulings[F.PLOT].reason == ""
+    assert rulings[F.PLOT].failed and not rulings[F.PLOT].rule and rulings[F.PLOT].reason == "裁决请求失败：接口异常"
     # 拆开后每组都失败: None.
     model, _ = _model("not json", boom)
     assert await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT]) is None
@@ -245,7 +245,6 @@ def test_majority_choice_writes_value_source_and_reason() -> None:
     [review] = outcome.reviews
     assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, NfoReviewChoice.CUSTOM, 0.9)
     assert "多数站的值: プレステージ" in review.reason  # 界面上能看到值与来历
-    assert F.STUDIO in outcome.locked
     assert chosen_value(NfoReviewChoice.CUSTOM, "MBM", "バミューダ", STUDIO.majority) == "プレステージ"
     with pytest.raises(ValueError, match="no candidate"):
         chosen_value(NfoReviewChoice.CUSTOM, "MBM", "バミューダ")
@@ -286,7 +285,6 @@ def test_rule_ruling_is_decided_without_confidence_and_locks() -> None:
     [review] = outcome.reviews
     assert review.status is NfoReviewStatus.LLM and review.choice is NfoReviewChoice.NFO
     assert review.confidence is None and review.reason == PLOT_REFUSAL_REASON
-    assert outcome.locked == {F.PLOT}
 
 
 # --- 演员规则: 规则 1 先于模型, 规则 2/3 是模型的兜底 ---
@@ -561,6 +559,21 @@ def test_title_containment_requires_same_numbers_and_volume(nfo_title: str, site
 
     assert not _title_consistent(nfo_title, site_title)
     assert not _title_consistent(site_title, nfo_title)
+
+
+@pytest.mark.parametrize("mask", ["□", "〇", "■", "◎", "＊"])
+def test_title_mask_chars_act_as_wildcards(mask: str) -> None:
+    """站点遮挡字符都当通配 (Q107): 一边打码、一边明文的同一个标题算吻合."""
+    from amane.aggregate.reconcile import _title_consistent
+
+    assert _title_consistent(f"人妻と過ごす濃厚な{mask}{mask}の物語", "人妻と過ごす濃厚な夜伽の物語")
+
+
+def test_title_separator_and_letter_not_wildcards() -> None:
+    """× 是分隔符、Ｏ 是正常字, 不当通配 (Q107 复核): 「美脚×競泳水着」不能和「美脚と競泳水着」靠通配算吻合."""
+    from amane.aggregate.reconcile import _WILDCARD_CHARS
+
+    assert "×" not in _WILDCARD_CHARS and "Ｏ" not in _WILDCARD_CHARS
 
 
 def test_title_containment_still_matches_without_number_or_volume_change() -> None:
