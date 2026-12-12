@@ -18,22 +18,31 @@ from ..db.raw_archive import ARCHIVE_DIRNAME
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..sources import runtime as sources_runtime
 from ..sources.backfill import (
+    DOWNLOAD_TASK_TYPES,
     BackfillCounts,
     BackfillItem,
+    ResourceBackfillItem,
     ScrapeRecord,
+    TaskWindowIndex,
+    UrlSubjects,
     detail_url_of,
     infer_fetch_time,
     item_from_archive_row,
     read_archive_rows,
+    resource_items,
     scrape_record_from_task,
+    task_window_from_task,
+    window_subject,
+    write_resource_fetches,
     write_snapshots,
 )
-from ..sources.store import SNAPSHOTS
+from ..sources.store import RESOURCE_FETCHES, SNAPSHOTS
 from .models import SourcesBackfillPayload, SourcesBackfillResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -65,6 +74,71 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                 result.scrape_tasks += 1
             after = page[-1].id
 
+    async def _task_windows(self) -> TaskWindowIndex:
+        windows = []
+        after = 0
+        while True:
+            page = await self._repo.list_done_task_windows(after, _TASK_PAGE, DOWNLOAD_TASK_TYPES)
+            if not page:
+                return TaskWindowIndex(windows)
+            for task in page:
+                window = task_window_from_task(
+                    task.id, task.started_at, task.finished_at, window_subject(task.type, task.result)
+                )
+                if window is not None:
+                    windows.append(window)
+            after = page[-1].id
+
+    async def _actor_urls(self, urls: UrlSubjects) -> None:
+        after = 0
+        while True:
+            page = await self._repo.list_backfill_actors(after, _PAGE)
+            if not page:
+                return
+            for actor in page:
+                urls.add_snapshots("actor", actor.id, actor.raw)
+            after = page[-1].id
+
+    async def _backfill_resources(self, store: SourcesStore, result: SourcesBackfillResult, urls: UrlSubjects) -> None:
+        """每行 ``resources`` 补下载记录 (当前版本 / 历史版本 / 取回原图); 规则见 ``sources.backfill.resource_items``."""
+        windows = await self._task_windows()
+        await self._actor_urls(urls)
+        total = await self._repo.count_resource_rows()
+        await self.report_progress(0, total, "resources")
+        counts = BackfillCounts()
+        after = 0
+        done = 0
+        while True:
+            page = await self._repo.list_backfill_resources(after, _PAGE)
+            if not page:
+                break
+            batch: list[ResourceBackfillItem] = []
+            for row in page:
+                batch.extend(
+                    resource_items(
+                        url=row.url,
+                        content_hash=row.content_hash,
+                        size=row.size,
+                        mime_type=row.mime_type,
+                        meta=row.meta,
+                        downloaded_at=row.downloaded_at,
+                        windows=windows,
+                        subjects=urls.of(row.url),
+                    )
+                )
+            result.resource_rows_seen += len(batch)
+            counts.add(await write_resource_fetches(store, batch))
+            result.resources_scanned += len(page)
+            after = page[-1].id
+            done += len(page)
+            await self.report_progress(done, total, "resources")
+        result.resource_written = counts.total_written
+        result.resource_written_by_basis = dict(sorted(counts.written.items()))
+        result.resource_duplicates = counts.duplicates
+        conn = await store.connection()
+        async with conn.execute(f"SELECT time_basis, COUNT(*) FROM {RESOURCE_FETCHES} GROUP BY time_basis") as cur:
+            result.resource_totals_by_basis = {str(basis): int(count) for basis, count in await cur.fetchall()}
+
     async def handle(self, payload: SourcesBackfillPayload) -> TaskResult[SourcesBackfillResult]:
         store = sources_runtime.get_store()
         if store is None:
@@ -83,6 +157,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             result.backup = str(backup) if backup is not None else None
 
         index = await self._scrape_index(result)
+        url_subjects = UrlSubjects()
         total = await self._repo.count_metadata_rows()
         await self.report_progress(0, total, "metadata")
         after = 0
@@ -94,6 +169,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             items: list[BackfillItem] = []
             for row in page:
                 records = index.get(row.id, [])
+                url_subjects.add_snapshots("movie", row.id, row.raw)
                 for site_key, snapshot in row.raw.items():
                     if not isinstance(snapshot, dict):
                         continue
@@ -143,6 +219,8 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             finally:
                 lines.close()
             result.archive_files = len(files)
+
+        await self._backfill_resources(store, result, url_subjects)
 
         result.snapshots_empty = totals.empty
         result.duplicates = totals.duplicates

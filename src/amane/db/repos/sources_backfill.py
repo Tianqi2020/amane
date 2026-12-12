@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import col, select
 
-from ..models import Metadata, Task, TaskStatus, TaskType
+from ..models import Actor, Metadata, Resource, Task, TaskStatus, TaskType
 from .base import RepositoryMixinBase
 
 
@@ -26,6 +26,32 @@ class BackfillTaskRow:
     started_at: datetime | None
     payload: dict[str, Any]
     result: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class BackfillResourceRow:
+    id: int
+    url: str
+    content_hash: str | None
+    size: int | None
+    mime_type: str | None
+    meta: dict[str, Any]
+    downloaded_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class BackfillWindowRow:
+    id: int
+    type: str
+    started_at: datetime | None
+    finished_at: datetime | None
+    result: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class BackfillActorRow:
+    id: int
+    raw: dict[str, Any]
 
 
 class SourcesBackfillRepoMixin(RepositoryMixinBase):
@@ -57,6 +83,50 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [
             BackfillTaskRow(int(t.id), t.created_at, t.started_at, dict(t.payload or {}), t.result)
+            for t in rows
+            if t.id is not None
+        ]
+
+    async def count_resource_rows(self) -> int:
+        async with self._session() as session:
+            return int((await session.exec(select(func.count()).select_from(Resource))).one())
+
+    async def list_backfill_resources(self, after_id: int, limit: int) -> list[BackfillResourceRow]:
+        """``id`` 大于 ``after_id`` 的资源行 (``derived:`` 与非 http(s) 网址除外), 按 id 升序一页; 只取回填要用的列."""
+        async with self._session() as session:
+            stmt = select(Resource).where(col(Resource.id) > after_id).order_by(col(Resource.id)).limit(limit)
+            rows = (await session.exec(stmt)).all()
+        return [
+            BackfillResourceRow(r.id, r.url, r.content_hash, r.size, r.mime_type, dict(r.meta or {}), r.downloaded_at)
+            for r in rows
+            if r.id is not None and r.url.startswith(("http://", "https://"))
+        ]
+
+    async def list_backfill_actors(self, after_id: int, limit: int) -> list[BackfillActorRow]:
+        """``id`` 大于 ``after_id`` 的演员 (只用 id 与 ``raw``), 按 id 升序一页."""
+        async with self._session() as session:
+            stmt = select(Actor).where(col(Actor.id) > after_id).order_by(col(Actor.id)).limit(limit)
+            rows = (await session.exec(stmt)).all()
+        return [BackfillActorRow(a.id, dict(a.raw or {})) for a in rows if a.id is not None]
+
+    async def list_done_task_windows(
+        self, after_id: int, limit: int, types: tuple[str, ...]
+    ) -> list[BackfillWindowRow]:
+        """状态为 DONE、类型在 ``types`` 里的任务的时间窗口与结果 (``id`` 大于 ``after_id``, 按 id 升序一页)."""
+        async with self._session() as session:
+            stmt = (
+                select(Task)
+                .where(
+                    col(Task.type).in_([TaskType(t) for t in types]),
+                    col(Task.status) == TaskStatus.DONE,
+                    col(Task.id) > after_id,
+                )
+                .order_by(col(Task.id))
+                .limit(limit)
+            )
+            rows = (await session.exec(stmt)).all()
+        return [
+            BackfillWindowRow(int(t.id), str(t.type), t.started_at, t.finished_at, t.result)
             for t in rows
             if t.id is not None
         ]

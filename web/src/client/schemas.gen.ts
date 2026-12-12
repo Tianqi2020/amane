@@ -18166,6 +18166,11 @@ export const RestoreReportSchema = {
             title: 'Pages',
             default: 0
         },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
         skipped: {
             type: 'integer',
             title: 'Skipped',
@@ -22053,6 +22058,40 @@ export const SourcesBackfillResultSchema = {
             },
             type: 'object',
             title: 'Totals By Basis'
+        },
+        resources_scanned: {
+            type: 'integer',
+            title: 'Resources Scanned',
+            default: 0
+        },
+        resource_rows_seen: {
+            type: 'integer',
+            title: 'Resource Rows Seen',
+            default: 0
+        },
+        resource_written: {
+            type: 'integer',
+            title: 'Resource Written',
+            default: 0
+        },
+        resource_written_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Resource Written By Basis'
+        },
+        resource_duplicates: {
+            type: 'integer',
+            title: 'Resource Duplicates',
+            default: 0
+        },
+        resource_totals_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Resource Totals By Basis'
         },
         backup: {
             anyOf: [
