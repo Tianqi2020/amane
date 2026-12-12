@@ -3475,6 +3475,8 @@ export const DataUsageTypeSchema = {
         'unreferenced_resources',
         'untracked_resources',
         'archive',
+        'raw_pages',
+        'sources',
         'translation_cache',
         'semantic_index',
         'semantic_models',
@@ -8464,6 +8466,9 @@ export const HotSettingsSchema = {
         },
         trash: {
             $ref: '#/components/schemas/TrashConfig'
+        },
+        sources: {
+            $ref: '#/components/schemas/SourcesConfig'
         },
         plugins: {
             additionalProperties: {
@@ -17134,6 +17139,333 @@ export const ProvenanceSummaryResponseSchema = {
     title: 'ProvenanceSummaryResponse'
 } as const;
 
+export const PurgePackageSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        created_at: {
+            type: 'string',
+            title: 'Created At'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'available',
+                'restored',
+                'expired',
+                'missing'
+            ],
+            title: 'Status',
+            description: 'available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了'
+        },
+        archive_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Path'
+        },
+        archive_exists: {
+            type: 'boolean',
+            title: 'Archive Exists'
+        },
+        archive_bytes: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Bytes'
+        },
+        expires_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expires At'
+        },
+        restored_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Restored At'
+        },
+        decided_by: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided By'
+        },
+        cutoff: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cutoff'
+        },
+        scope: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Scope'
+        },
+        snapshots: {
+            type: 'integer',
+            title: 'Snapshots',
+            default: 0
+        },
+        seen: {
+            type: 'integer',
+            title: 'Seen',
+            default: 0
+        },
+        page_fetches: {
+            type: 'integer',
+            title: 'Page Fetches',
+            default: 0
+        },
+        pages: {
+            type: 'integer',
+            title: 'Pages',
+            default: 0
+        },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'created_at',
+        'status',
+        'archive_path',
+        'archive_exists'
+    ],
+    title: 'PurgePackage',
+    description: '一次清理留下的回收包及其状态.'
+} as const;
+
+export const PurgeReportSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run'
+        },
+        cutoff: {
+            type: 'string',
+            title: 'Cutoff'
+        },
+        retention_months: {
+            type: 'integer',
+            title: 'Retention Months'
+        },
+        scope: {
+            $ref: '#/components/schemas/SourcesPurgeScope'
+        },
+        blocked: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Blocked',
+            description: '不能真清的原因 (``test_mode``); 预览仍给出会清多少'
+        },
+        snapshots: {
+            type: 'integer',
+            title: 'Snapshots',
+            default: 0
+        },
+        seen: {
+            type: 'integer',
+            title: 'Seen',
+            default: 0
+        },
+        page_fetches: {
+            type: 'integer',
+            title: 'Page Fetches',
+            default: 0
+        },
+        pages: {
+            type: 'integer',
+            title: 'Pages',
+            default: 0
+        },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes',
+            description: '会释放 / 已释放的字节 (快照正文 + 压缩原文)',
+            default: 0
+        },
+        kept_in_use: {
+            type: 'integer',
+            title: 'Kept In Use',
+            description: '因第二层当前行在用而保留的快照行数 (已过期但不清)',
+            default: 0
+        },
+        kept_in_use_hashes: {
+            type: 'integer',
+            title: 'Kept In Use Hashes',
+            default: 0
+        },
+        samples: {
+            items: {
+                $ref: '#/components/schemas/PurgeSample'
+            },
+            type: 'array',
+            title: 'Samples'
+        },
+        purge_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Purge Id'
+        },
+        archive_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Path'
+        },
+        archive_bytes: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive Bytes'
+        },
+        ids_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids Digest',
+            description: '待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)'
+        },
+        pages_leftover: {
+            type: 'integer',
+            title: 'Pages Leftover',
+            description: '行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)',
+            default: 0
+        },
+        orphan_pages: {
+            type: 'integer',
+            title: 'Orphan Pages',
+            description: '``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'dry_run',
+        'cutoff',
+        'retention_months',
+        'scope'
+    ],
+    title: 'PurgeReport',
+    description: '预览与执行共用的结果. 预览 (``dry_run``) 时 ``purge_id`` / ``archive_path`` 为空, 没改任何数据.'
+} as const;
+
+export const PurgeSampleSchema = {
+    properties: {
+        site_key: {
+            type: 'string',
+            title: 'Site Key'
+        },
+        subject_kind: {
+            type: 'string',
+            title: 'Subject Kind'
+        },
+        subject_key: {
+            type: 'string',
+            title: 'Subject Key'
+        },
+        superseded_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded At'
+        }
+    },
+    type: 'object',
+    required: [
+        'site_key',
+        'subject_kind',
+        'subject_key'
+    ],
+    title: 'PurgeSample'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -17832,6 +18164,70 @@ export const RestoreOutcomeSchema = {
         'failed'
     ],
     title: 'RestoreOutcome'
+} as const;
+
+export const RestoreReportSchema = {
+    properties: {
+        purge_id: {
+            type: 'integer',
+            title: 'Purge Id'
+        },
+        snapshots: {
+            type: 'integer',
+            title: 'Snapshots',
+            default: 0
+        },
+        seen: {
+            type: 'integer',
+            title: 'Seen',
+            default: 0
+        },
+        page_fetches: {
+            type: 'integer',
+            title: 'Page Fetches',
+            default: 0
+        },
+        pages: {
+            type: 'integer',
+            title: 'Pages',
+            default: 0
+        },
+        resource_fetches: {
+            type: 'integer',
+            title: 'Resource Fetches',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            description: '行 id 已存在而跳过的条数 (含原文已在库里的)',
+            default: 0
+        },
+        skipped_ids: {
+            additionalProperties: {
+                items: {
+                    type: 'integer'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Skipped Ids',
+            description: '跳过的行 id, 每张表最多列 50 个'
+        },
+        superseded_on_restore: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Superseded On Restore',
+            description: '还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)'
+        }
+    },
+    type: 'object',
+    required: [
+        'purge_id'
+    ],
+    title: 'RestoreReport'
 } as const;
 
 export const RestoreResultSchema = {
@@ -19059,7 +19455,7 @@ export const ScrapingConfigSchema = {
             type: 'integer',
             minimum: 0,
             title: 'Trailer Offload Video Threshold',
-            description: '库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
+            description: '库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
             default: 10000
         },
         resource_recheck_hours: {
@@ -21607,6 +22003,295 @@ export const SourceSeriesInfoSchema = {
     description: '一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段.'
 } as const;
 
+export const SourcesBackfillResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 SOURCES_BACKFILL 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'SourcesBackfillResponse'
+} as const;
+
+export const SourcesBackfillResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'sources_backfill',
+            title: 'Type',
+            default: 'sources_backfill'
+        },
+        metadata_scanned: {
+            type: 'integer',
+            title: 'Metadata Scanned',
+            default: 0
+        },
+        snapshots_seen: {
+            type: 'integer',
+            title: 'Snapshots Seen',
+            default: 0
+        },
+        snapshots_empty: {
+            type: 'integer',
+            title: 'Snapshots Empty',
+            default: 0
+        },
+        written: {
+            type: 'integer',
+            title: 'Written',
+            default: 0
+        },
+        written_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Written By Basis'
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
+        },
+        archive_files: {
+            type: 'integer',
+            title: 'Archive Files',
+            default: 0
+        },
+        archive_rows: {
+            type: 'integer',
+            title: 'Archive Rows',
+            default: 0
+        },
+        archive_skipped: {
+            type: 'integer',
+            title: 'Archive Skipped',
+            default: 0
+        },
+        scrape_tasks: {
+            type: 'integer',
+            title: 'Scrape Tasks',
+            default: 0
+        },
+        totals_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Totals By Basis'
+        },
+        resources_scanned: {
+            type: 'integer',
+            title: 'Resources Scanned',
+            default: 0
+        },
+        resource_rows_seen: {
+            type: 'integer',
+            title: 'Resource Rows Seen',
+            default: 0
+        },
+        resource_written: {
+            type: 'integer',
+            title: 'Resource Written',
+            default: 0
+        },
+        resource_written_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Resource Written By Basis'
+        },
+        resource_duplicates: {
+            type: 'integer',
+            title: 'Resource Duplicates',
+            default: 0
+        },
+        resource_totals_by_basis: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Resource Totals By Basis'
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        }
+    },
+    type: 'object',
+    title: 'SourcesBackfillResult'
+} as const;
+
+export const SourcesConfigSchema = {
+    properties: {
+        retention_months: {
+            type: 'integer',
+            maximum: 120,
+            minimum: 1,
+            title: 'Retention Months',
+            description: '被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理',
+            default: 6
+        },
+        purge_scope: {
+            $ref: '#/components/schemas/SourcesPurgeScope',
+            description: '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)',
+            default: 'superseded_only',
+            'x-hidden': true
+        },
+        auto_purge: {
+            type: 'boolean',
+            title: 'Auto Purge',
+            description: '自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭',
+            default: false
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'SourcesConfig',
+    description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
+} as const;
+
+export const SourcesPurgeListResponseSchema = {
+    properties: {
+        purges: {
+            items: {
+                $ref: '#/components/schemas/PurgePackage'
+            },
+            type: 'array',
+            title: 'Purges',
+            description: '每次清理一项, 新的在前; 含已还原 / 已到期的'
+        },
+        trash_retention_days: {
+            type: 'integer',
+            title: 'Trash Retention Days',
+            description: '回收包保留天数 (``trash.retention_days``); 0 表示不按时间到期'
+        },
+        unrecorded_packages: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unrecorded Packages',
+            description: '回收包目录里清理记录没有登记的 ``purged-*.tar.zst`` (只列出, 不自动删: 可能是唯一的一份数据)'
+        }
+    },
+    type: 'object',
+    required: [
+        'purges',
+        'trash_retention_days'
+    ],
+    title: 'SourcesPurgeListResponse'
+} as const;
+
+export const SourcesPurgeRequestSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '为真只预览 (默认), 不改任何数据、不写回收包; 为假才真清',
+            default: true
+        },
+        cutoff: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cutoff',
+            description: '真清必填: 预览返回的 ``cutoff``, 后端按它重算'
+        },
+        scope: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SourcesPurgeScope'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '真清必填: 预览返回的 ``scope``'
+        },
+        resource_fetches: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Resource Fetches',
+            description: '真清必填: 预览返回的 ``resource_fetches``; 重算对不上就 409'
+        },
+        snapshots: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshots',
+            description: '真清必填: 预览返回的 ``snapshots``; 重算对不上就 409'
+        },
+        ids_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids Digest',
+            description: '真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409'
+        },
+        retention_months: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retention Months',
+            description: '真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值'
+        }
+    },
+    type: 'object',
+    title: 'SourcesPurgeRequest'
+} as const;
+
+export const SourcesPurgeScopeSchema = {
+    type: 'string',
+    enum: [
+        'superseded_only',
+        'all'
+    ],
+    title: 'SourcesPurgeScope'
+} as const;
+
 export const SrConfigSchema = {
     properties: {
         enabled: {
@@ -23629,6 +24314,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/DiscardMovieNfoResult'
                         },
                         {
+                            $ref: '#/components/schemas/SourcesBackfillResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
@@ -23676,6 +24364,7 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            sources_backfill: '#/components/schemas/SourcesBackfillResult',
                             tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
@@ -23864,7 +24553,8 @@ export const TaskTypeSchema = {
         'tag_translate_leftover',
         'actor_overview_translate',
         'legacy_cleanup',
-        'discard_movie_nfo'
+        'discard_movie_nfo',
+        'sources_backfill'
     ],
     title: 'TaskType'
 } as const;
