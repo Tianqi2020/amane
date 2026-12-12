@@ -261,10 +261,19 @@ export function FacetNamesSyncCounts({
           </Badge>
         </Group>
       )}
+      {(result.refused ?? []).map((reason) => (
+        <Text key={reason} size="sm" c="red">
+          {t("result.facetNamesSync.refused", { value: reason })}
+        </Text>
+      ))}
       {(["studio", "publisher"] as const).map((kind) => {
         const part = result[kind];
         if (!part) return null;
         const changes = part.changes ?? [];
+        const manualBrands = part.manual_display ?? [];
+        const rejected = part.rejected_items ?? [];
+        const multiple = part.still_multiple ?? [];
+        const removedTargets = part.removed_targets_in_use ?? [];
         return (
           <Stack key={kind} gap={4}>
             <Group gap="xs">
@@ -294,6 +303,7 @@ export function FacetNamesSyncCounts({
                 {t("result.facetNamesSync.unmapped", {
                   value: part.unmapped ?? 0,
                   multiple: part.unmapped_multiple ?? 0,
+                  conflict: part.unmapped_manual_conflict ?? 0,
                 })}
               </Badge>
               {(part.skipped_brands ?? 0) > 0 && (
@@ -301,10 +311,15 @@ export function FacetNamesSyncCounts({
                   {t("result.facetNamesSync.skippedBrands", { value: part.skipped_brands })}
                 </Badge>
               )}
+              {(part.rejected ?? 0) > 0 && (
+                <Badge variant="filled" color="red">
+                  {t("result.facetNamesSync.rejected", { value: part.rejected })}
+                </Badge>
+              )}
             </Group>
             {changes.length > 0 && (
               <Stack gap={2}>
-                {changes.slice(0, 20).map((change) => (
+                {changes.map((change) => (
                   <Text key={`${change.old}->${change.new}`} size="xs" c="dimmed">
                     {change.old} → {change.new} ({t(`result.facetNamesSync.${change.action}`)},{" "}
                     {change.films})
@@ -312,9 +327,66 @@ export function FacetNamesSyncCounts({
                 ))}
                 {part.truncated && (
                   <Text size="xs" c="dimmed">
-                    {t("result.facetNamesSync.more", { value: 50 })}
+                    {t("result.facetNamesSync.more", { value: changes.length })}
                   </Text>
                 )}
+              </Stack>
+            )}
+            {rejected.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="red">
+                  {t("result.facetNamesSync.rejectedList")}
+                </Text>
+                {rejected.map((item) => (
+                  <Text key={`${item.old}->${item.new}`} size="xs" c="red">
+                    {item.old} → {item.new}: {item.reason}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {multiple.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.stillMultiple", {
+                    value: part.still_multiple_total ?? multiple.length,
+                  })}
+                </Text>
+                {multiple.map((item) => (
+                  <Text key={item.display} size="xs" c="orange">
+                    {item.display}: {item.names.join(" / ")}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {removedTargets.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.removedTargets")}
+                </Text>
+                {removedTargets.map((item) => (
+                  <Text key={item.source} size="xs" c="orange">
+                    {item.source} → {item.target} ({item.films})
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {manualBrands.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.manualDisplay", {
+                    value: part.manual_display_total ?? manualBrands.length,
+                  })}
+                </Text>
+                {manualBrands.map((brand) => (
+                  <Text
+                    key={`${brand.display}:${brand.names.join("|")}`}
+                    size="xs"
+                    c={brand.conflict ? "orange" : "dimmed"}
+                  >
+                    {brand.names.join(" / ")} → {brand.display}
+                    {brand.conflict ? ` (${t("result.facetNamesSync.manualConflict")})` : ""}
+                  </Text>
+                ))}
               </Stack>
             )}
           </Stack>

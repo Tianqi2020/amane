@@ -16910,12 +16910,40 @@
             "title": "Sync After R18 Import",
             "description": "r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)",
             "default": true
+          },
+          "exclude": {
+            "$ref": "#/components/schemas/FacetNamesExclude",
+            "description": "保持原样的名字 (按分类列原文): 不写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里已改的名字不改回)"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "FacetNamesConfig",
         "description": "片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.\n\n口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;\n认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事."
+      },
+      "FacetNamesExclude": {
+        "properties": {
+          "studio": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Studio",
+            "description": "片商里保持原样的写法 (原文)"
+          },
+          "publisher": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Publisher",
+            "description": "厂牌 (发行商) 里保持原样的写法 (原文)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FacetNamesExclude",
+        "description": "按分类列出的原文: 「同步片商 / 厂牌名」不给它们写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里的名字不改回)."
       },
       "FacetNamesKindOutcome": {
         "properties": {
@@ -16974,6 +17002,11 @@
             "title": "Unmapped Multiple",
             "default": 0
           },
+          "unmapped_manual_conflict": {
+            "type": "integer",
+            "title": "Unmapped Manual Conflict",
+            "default": 0
+          },
           "changes": {
             "items": {
               "$ref": "#/components/schemas/FacetNamesChange"
@@ -16985,11 +17018,151 @@
             "type": "boolean",
             "title": "Truncated",
             "default": false
+          },
+          "rejected": {
+            "type": "integer",
+            "title": "Rejected",
+            "default": 0
+          },
+          "rejected_items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesRejected"
+            },
+            "type": "array",
+            "title": "Rejected Items"
+          },
+          "still_multiple": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesMultiple"
+            },
+            "type": "array",
+            "title": "Still Multiple"
+          },
+          "still_multiple_total": {
+            "type": "integer",
+            "title": "Still Multiple Total",
+            "default": 0
+          },
+          "removed_targets_in_use": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesRemovedTarget"
+            },
+            "type": "array",
+            "title": "Removed Targets In Use"
+          },
+          "manual_display": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesManualBrand"
+            },
+            "type": "array",
+            "title": "Manual Display"
+          },
+          "manual_display_total": {
+            "type": "integer",
+            "title": "Manual Display Total",
+            "default": 0
           }
         },
         "type": "object",
         "title": "FacetNamesKindOutcome",
         "description": "片商或厂牌一类的结果."
+      },
+      "FacetNamesManualBrand": {
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "display": {
+            "type": "string",
+            "title": "Display"
+          },
+          "conflict": {
+            "type": "boolean",
+            "title": "Conflict",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "names",
+          "display"
+        ],
+        "title": "FacetNamesManualBrand",
+        "description": "显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对)."
+      },
+      "FacetNamesMultiple": {
+        "properties": {
+          "display": {
+            "type": "string",
+            "title": "Display"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          }
+        },
+        "type": "object",
+        "required": [
+          "display",
+          "names"
+        ],
+        "title": "FacetNamesMultiple",
+        "description": "同步结束后自检: 同一个显示名在库里仍有多个名字."
+      },
+      "FacetNamesRejected": {
+        "properties": {
+          "old": {
+            "type": "string",
+            "title": "Old"
+          },
+          "new": {
+            "type": "string",
+            "title": "New"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "old",
+          "new",
+          "reason"
+        ],
+        "title": "FacetNamesRejected",
+        "description": "库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试."
+      },
+      "FacetNamesRemovedTarget": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "target",
+          "films"
+        ],
+        "title": "FacetNamesRemovedTarget",
+        "description": "被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来."
       },
       "FacetNamesSyncResult": {
         "properties": {
@@ -17018,6 +17191,13 @@
               }
             ],
             "title": "Skipped"
+          },
+          "refused": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Refused"
           },
           "studio": {
             "$ref": "#/components/schemas/FacetNamesKindOutcome"
@@ -36699,10 +36879,11 @@
             "type": "string",
             "enum": [
               "none",
-              "multiple"
+              "multiple",
+              "manual_conflict"
             ],
             "title": "Reason",
-            "description": "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一"
+            "description": "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定"
           }
         },
         "type": "object",

@@ -1,4 +1,5 @@
-"""facet_rules 加来路与依据: ``origin`` (manual / r18dev, 旧行迁成 manual) 与 ``evidence`` (JSON, 可空).
+"""facet_rules 加来路与依据: ``origin`` (manual / r18dev, 旧行迁成 manual)、``evidence`` (JSON, 可空) 与 ``source_key``
+(自动规则来源名的比对键, 带索引, 刮削时按键找同键写法).
 
 「同步片商 / 厂牌名」按 r18dev 的牌子写 alias, 要和人手建的规则分开: 自动规则可整批重算, 手动规则一律不动.
 
@@ -30,11 +31,14 @@ def upgrade() -> None:
             )
         )
         batch_op.add_column(sa.Column("evidence", sa.JSON(), nullable=True))
+        batch_op.add_column(sa.Column("source_key", sa.String(), nullable=True))
+        batch_op.create_index("ix_facet_rules_source_key", ["source_key"])
 
 
 def downgrade() -> None:
-    # 自动规则是可重算的派生数据, 回退时连同依据一起丢掉; 手动规则保留.
-    op.execute(sa.text("DELETE FROM facet_rules WHERE origin = 'R18DEV'"))
+    # 只删三列, 行保留: 自动规则变成普通的 alias (库里已改成显示名的实体还在, 删规则会让新刮的片带着旧名回来).
     with op.batch_alter_table("facet_rules") as batch_op:
+        batch_op.drop_index("ix_facet_rules_source_key")
+        batch_op.drop_column("source_key")
         batch_op.drop_column("evidence")
         batch_op.drop_column("origin")

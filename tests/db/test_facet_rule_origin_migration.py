@@ -1,4 +1,4 @@
-"""迁移: facet_rules 加 origin (旧行迁成 manual) 与 evidence (可空)."""
+"""迁移: facet_rules 加 origin (旧行迁成 manual)、evidence (可空) 与带索引的 source_key; 回退只删列、保留行."""
 
 from __future__ import annotations
 
@@ -42,7 +42,8 @@ def test_old_rules_become_manual(alembic_cfg: Config) -> None:
         assert (row[0], row[1], row[2]) == ("MANUAL", None, "Old")
         # 唯一约束与索引保留 (batch 重建不丢).
         names = {i["name"] for i in inspect(conn).get_indexes("facet_rules")}
-        assert {"ix_facet_rules_kind", "ix_facet_rules_source_name"} <= names
+        assert {"ix_facet_rules_kind", "ix_facet_rules_source_name", "ix_facet_rules_source_key"} <= names
+        assert columns["source_key"]["nullable"] is True
     with engine.begin() as conn:
         conn.execute(text(_INSERT), {"name": "新规则", "target": "New"})
     with engine.connect() as conn:
@@ -52,7 +53,7 @@ def test_old_rules_become_manual(alembic_cfg: Config) -> None:
     engine.dispose()
 
 
-def test_downgrade_drops_auto_rules_and_keeps_manual(alembic_cfg: Config) -> None:
+def test_downgrade_drops_only_the_columns_and_keeps_every_row(alembic_cfg: Config) -> None:
     command.upgrade(alembic_cfg, _TARGET)
     url = alembic_cfg.get_main_option("sqlalchemy.url")
     assert url is not None
@@ -62,13 +63,18 @@ def test_downgrade_drops_auto_rules_and_keeps_manual(alembic_cfg: Config) -> Non
         conn.execute(text(_INSERT), {"name": "自动", "target": "A"})
         conn.execute(
             text(
-                "UPDATE facet_rules SET origin = 'R18DEV', evidence = '{\"table\": \"derived_maker\"}' WHERE source_name = '自动'"
+                "UPDATE facet_rules SET origin = 'R18DEV', source_key = 'zidong', "
+                "evidence = '{\"table\": \"derived_maker\"}' WHERE source_name = '自动'"
             )
         )
 
     command.downgrade(alembic_cfg, _PREVIOUS)
 
     with engine.connect() as conn:
-        assert "origin" not in {c["name"] for c in inspect(conn).get_columns("facet_rules")}
-        assert conn.execute(text("SELECT source_name FROM facet_rules")).scalars().all() == ["手动"]
+        columns = {c["name"] for c in inspect(conn).get_columns("facet_rules")}
+        assert not {"origin", "evidence", "source_key"} & columns
+        assert "ix_facet_rules_source_key" not in {i["name"] for i in inspect(conn).get_indexes("facet_rules")}
+        # 自动规则变成普通 alias, 不删: 库里已改成显示名的实体还在, 删了新刮的片会带着旧名回来.
+        rows = conn.execute(text("SELECT source_name, target_name FROM facet_rules ORDER BY source_name")).all()
+        assert [tuple(r) for r in rows] == [("手动", "M"), ("自动", "A")]
     engine.dispose()

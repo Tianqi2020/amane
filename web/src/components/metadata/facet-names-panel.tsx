@@ -2,7 +2,7 @@ import { Button, Group, Loader, Modal, Stack, Table, Tabs, Text } from "@mantine
 import { notifications } from "@mantine/notifications";
 import { IconLanguage } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getTaskOptions,
@@ -24,14 +24,17 @@ function SyncTab() {
     ...listTasksOptions({ query: { type: ["facet_names_sync"], limit: 1 } }),
     refetchInterval: 3_000,
   });
-  const lastDone = useQuery({
-    ...listTasksOptions({ query: { type: ["facet_names_sync"], status: ["done"], limit: 1 } }),
+  // 失败的任务 (备份失败、拒绝执行、有改名被拒绝) 也带结果, 取最近一次结束的.
+  const lastFinished = useQuery({
+    ...listTasksOptions({
+      query: { type: ["facet_names_sync"], status: ["done", "failed"], limit: 1 },
+    }),
     refetchInterval: 3_000,
   });
-  const doneId = lastDone.data?.items[0]?.id;
+  const finishedId = lastFinished.data?.items[0]?.id;
   const detail = useQuery({
-    ...getTaskOptions({ path: { task_id: doneId ?? 0 } }),
-    enabled: doneId != null,
+    ...getTaskOptions({ path: { task_id: finishedId ?? 0 } }),
+    enabled: finishedId != null,
   });
   const submit = useMutation({
     ...submitTaskMutation(),
@@ -47,11 +50,37 @@ function SyncTab() {
   });
   const latestTask = latest.data?.items[0];
   const running = latestTask?.status === "queued" || latestTask?.status === "running";
+  // 跑完后分类列表与未映射清单都要重新拉取.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listUnmappedFacets" }] });
+    }
+    wasRunning.current = running;
+  }, [running, queryClient]);
   const result = detail.data?.result;
+  const syncResult = result?.type === "facet_names_sync" ? result : undefined;
+  // 本轮的预演: 最近一次结束的任务是预演, 且没被拒绝 (执行过之后要重新预演).
+  const preview =
+    syncResult?.dry_run && !syncResult.skipped && (syncResult.refused ?? []).length === 0
+      ? syncResult
+      : undefined;
   const run = async () => {
+    if (!preview) return;
+    const parts = [preview.studio, preview.publisher].flatMap((part) => (part ? [part] : []));
+    const sum = (pick: (part: (typeof parts)[number]) => number | undefined) =>
+      parts.reduce((total, part) => total + (pick(part) ?? 0), 0);
     const ok = await confirm({
       title: t("facetNames.runTitle"),
-      message: t("facetNames.runBody"),
+      message: t("facetNames.runBody", {
+        added: sum((p) => p.rules_added),
+        changed: sum((p) => p.rules_changed),
+        removed: sum((p) => p.rules_removed),
+        renamed: sum((p) => p.entities_renamed),
+        merged: sum((p) => p.entities_merged),
+        films: sum((p) => p.films_changed),
+      }),
       confirmLabel: t("facetNames.run"),
     });
     if (ok) submit.mutate({ body: { type: "facet_names_sync", dry_run: false } });
@@ -71,7 +100,11 @@ function SyncTab() {
         >
           {t("facetNames.preview")}
         </Button>
-        <Button size="xs" disabled={running || submit.isPending} onClick={() => void run()}>
+        <Button
+          size="xs"
+          disabled={running || submit.isPending || !preview}
+          onClick={() => void run()}
+        >
           {t("facetNames.run")}
         </Button>
         {running && (
@@ -83,11 +116,16 @@ function SyncTab() {
           </Group>
         )}
       </Group>
+      {!preview && !running && (
+        <Text size="xs" c="dimmed">
+          {t("facetNames.previewFirst")}
+        </Text>
+      )}
       <Text size="sm" fw={500}>
         {t("facetNames.last")}
       </Text>
-      {result?.type === "facet_names_sync" ? (
-        <FacetNamesSyncCounts result={result} />
+      {syncResult ? (
+        <FacetNamesSyncCounts result={syncResult} />
       ) : (
         <Text size="sm" c="dimmed">
           {t("facetNames.none")}

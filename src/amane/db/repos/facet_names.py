@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import col, select
 
+from ...utils.name_key import match_key
 from ..facet_names import RuleDiff, diff_rules
 from ..facet_rules import RuleEntry
 from ..models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin
@@ -93,6 +94,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 row = by_name[name]
                 row.action = FacetRuleAction.ALIAS
                 row.target_name, row.evidence = usable[name]
+                row.source_key = match_key(name)
                 row.updated_at = now
                 session.add(row)
             for name in diff.added:
@@ -105,6 +107,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                         target_name=target,
                         origin=FacetRuleOrigin.R18DEV,
                         evidence=evidence,
+                        source_key=match_key(name),
                         created_at=now,
                         updated_at=now,
                     )

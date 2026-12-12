@@ -14,9 +14,12 @@ from amane.config import HotSettings
 from amane.crawlers.r18dev import R18Database
 from amane.db.facet_names import NameSource, UnmappedReason
 from amane.db.facet_rules import RuleEntry
-from amane.db.models import FacetKind, FacetRule, FacetRuleAction, Task, TaskType
+from amane.db.models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin, Task, TaskType
 from amane.handlers import FacetNamesSyncHandler, FacetNamesSyncPayload, R18ImportHandler, R18ImportPayload
 from amane.handlers.facet_names_sync import unmapped_names
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.store import LineageStore
+from amane.utils.name_key import match_key
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -225,10 +228,57 @@ async def test_no_nfo_sync_or_organize_tasks_are_submitted(repo: Repository, tmp
         assert (await session.exec(select(Task))).all() == []
 
 
-async def test_backup_is_taken_before_changing_names(repo: Repository, tmp_path: Path) -> None:
+async def test_backup_is_taken_before_rules_or_names_change(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    handler = _handler(repo, FakeR18(MAKERS, LABELS), tmp_path)
+    seen: list[tuple[dict[str, tuple[str | None, str]], dict[str, int]]] = []
+    real_backup = handler._backup
+
+    async def spy() -> Path | bool | None:
+        seen.append((await _rules(repo, FacetKind.STUDIO), await _names(repo, FacetKind.STUDIO)))
+        return await real_backup()
+
+    monkeypatch.setattr(handler, "_backup", spy)
+    await _run(handler)
+    # 备份发生时规则表是空的、名字还没改; 结束后两者都变了.
+    assert seen == [({}, {"マックスエー": 1})]
+    assert list((tmp_path / "backups" / "facet-names").glob("amane.db.pre-migrate-facet-names-*.bak"))
+    assert (await _rules(repo, FacetKind.STUDIO))["マックスエー"] == ("Max A", "r18dev")
+    assert await _names(repo, FacetKind.STUDIO) == {"Max A": 1}
+
+
+async def test_backup_failure_leaves_rules_and_names_untouched(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    handler = _handler(repo, FakeR18(MAKERS, LABELS), tmp_path)
+
+    async def failing() -> bool:
+        return False
+
+    monkeypatch.setattr(handler, "_backup", failing)
+    outcome = await handler.handle(FacetNamesSyncPayload())
+    assert not outcome.success and "备份" in (outcome.error or "")
+    assert await _rules(repo, FacetKind.STUDIO) == {}
+    assert await _rules(repo, FacetKind.PUBLISHER) == {}
+    assert await _names(repo, FacetKind.STUDIO) == {"マックスエー": 1}
+    # 之后新刮的片也不会掉进一半生效的规则: 仍是日文名, 没有「两个名字」.
+    created = await repo.upsert_metadata("MAX-2", studio="マックスエー")
+    assert created.studio == "マックスエー"
+
+
+async def test_backups_of_the_sync_rotate_apart_from_other_backups(repo: Repository, tmp_path: Path) -> None:
+    other = tmp_path / "backups"
+    other.mkdir()
+    for index in range(5):
+        (other / f"amane.db.pre-migrate-orphans-2026010{index}T000000Z.bak").write_bytes(b"x")
     await repo.upsert_metadata("MAX-1", studio="マックスエー")
     await _run(_handler(repo, FakeR18(MAKERS, LABELS), tmp_path))
-    assert list((tmp_path / "backups").glob("amane.db.pre-migrate-facet-names-*.bak"))
+    # 同步的备份在子目录里, 不挤掉孤儿清理那类备份 (共用轮换时 5 份上限会删掉最旧的一份).
+    assert len(list(other.glob("amane.db.pre-migrate-orphans-*.bak"))) == 5
+    assert len(list((other / "facet-names").glob("*.bak"))) == 1
 
 
 async def test_unconfigured_r18_does_nothing(repo: Repository) -> None:
@@ -313,3 +363,316 @@ async def test_r18_import_followup_follows_setting(tmp_path: Path, monkeypatch: 
         hot = HotSettings.model_validate({"facet_names": change})
         off = R18ImportHandler(cfg, AsyncMock(), tmp_path, hot_source=cast(Any, _Source(hot)))
         assert (await off.handle(R18ImportPayload(force=True))).followups == []
+
+
+# --- 审核修补 (r1) ---
+
+
+async def _seed_unaligned(repo: Repository, monkeypatch: pytest.MonkeyPatch, *films: tuple[str, str]) -> None:
+    """写入 (番号, 片商) 但不按比对键归到已有实体: 造出库里早就并存的同键写法."""
+    from amane.db.repos import facet_helpers
+
+    async def _noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(facet_helpers, "align_facets_to_existing", _noop)
+        for number, studio in films:
+            await repo.upsert_metadata(number, studio=studio)
+
+
+async def test_same_key_variants_already_in_the_library_join_the_display_name(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M2(b): 库里早就并存的同键写法 (エスワン / エス・ワン) 同步后并成显示名, 并为该原文写 r18dev 规则; 重跑零变化."""
+    assert match_key("エス・ワン") == match_key("エスワン") == match_key("エス ワン")
+    await _seed_unaligned(repo, monkeypatch, ("S1-1", "エスワン"), ("S1-2", "エスワン"), ("S1-3", "エス・ワン"))
+    assert await _names(repo, FacetKind.STUDIO) == {"エスワン": 2, "エス・ワン": 1}
+    handler = _handler(repo, FakeR18(MAKERS, LABELS))
+    first = await _run(handler)
+    assert await _names(repo, FacetKind.STUDIO) == {"S1 NO.1 STYLE": 3}
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert rules["エス・ワン"] == ("S1 NO.1 STYLE", "r18dev") and rules["エスワン"] == ("S1 NO.1 STYLE", "r18dev")
+    assert first.studio.entities_renamed == 1 and first.studio.entities_merged == 1
+    assert first.studio.unmapped == 0  # 同键且只属于一个牌子的写法算认得
+
+    second = await _run(handler)  # 实体没了, 规则靠「已有自动规则的来源名」保留: 不删, 不变
+    part = second.studio
+    assert part.rules_added == part.rules_changed == part.rules_removed == 0 and part.changes == []
+    assert (await _rules(repo, FacetKind.STUDIO))["エス・ワン"] == ("S1 NO.1 STYLE", "r18dev")
+
+
+async def test_same_key_variant_scraped_after_the_sync_lands_on_the_display_name(repo: Repository) -> None:
+    """M2(a): 日文实体改名后, 同键的其他写法 (库里没有、规则里也没有这个原文) 靠比对键找到自动规则的目标."""
+    await repo.upsert_metadata("S1-1", studio="エスワン")
+    before = await repo.upsert_metadata("S1-0", studio="エス・ワン")  # 同步前: 归到已有的同键实体
+    assert before.studio == "エスワン"
+    await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+    assert await _names(repo, FacetKind.STUDIO) == {"S1 NO.1 STYLE": 2}
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert "エス ワン" not in rules  # 没见过的写法
+    created = await repo.upsert_metadata("S1-2", studio="エス ワン")
+    assert created.studio == "S1 NO.1 STYLE"
+    assert await _names(repo, FacetKind.STUDIO) == {"S1 NO.1 STYLE": 3}
+
+
+async def test_same_key_lookup_ignores_manual_rules_and_ambiguous_targets(repo: Repository) -> None:
+    """按键找规则只认 origin=r18dev 且目标唯一的行."""
+    async with repo._write_session() as session:
+        for name, target, origin in (
+            ("エスワン", "T1", FacetRuleOrigin.MANUAL),
+            ("エス・ワン", "T2", FacetRuleOrigin.R18DEV),
+            ("エス ワン", "T3", FacetRuleOrigin.R18DEV),
+        ):
+            session.add(
+                FacetRule(
+                    kind=FacetKind.STUDIO,
+                    source_name=name,
+                    action=FacetRuleAction.ALIAS,
+                    target_name=target,
+                    origin=origin,
+                    source_key=match_key(name) if origin is FacetRuleOrigin.R18DEV else None,
+                )
+            )
+        await session.commit()
+    created = await repo.upsert_metadata("X-1", studio="エス-ワン")
+    assert created.studio == "エス-ワン"  # 两条自动规则目标不同 (T2 / T3): 不唯一, 不用
+
+
+async def test_rename_collision_with_a_concurrently_created_entity_becomes_a_merge(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """M3: 备份期间刮削新建了显示名的实体: 按现在的实体表重算, 并入而不是改名失败后静默跳过."""
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    handler = _handler(repo, FakeR18(MAKERS, LABELS), tmp_path)
+    real_backup = handler._backup
+
+    async def backup_with_scrape() -> Path | bool | None:
+        await repo.upsert_metadata("MAX-9", studio="Max A")  # 刮出来的片
+        return await real_backup()
+
+    monkeypatch.setattr(handler, "_backup", backup_with_scrape)
+    result = await _run(handler)
+    assert await _names(repo, FacetKind.STUDIO) == {"Max A": 2}
+    assert result.studio.entities_merged == 1 and result.studio.entities_renamed == 0
+    assert result.studio.rejected == 0 and result.studio.still_multiple == []
+
+
+async def test_rename_collision_after_the_fresh_read_falls_back_to_merge(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3: 重读实体之后、改名之前显示名又被占用 (改名抛 ValueError): 按显示名重新取实体并入."""
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    handler = _handler(repo, FakeR18(MAKERS, LABELS))
+    real_rename = handler._rename
+    injected: list[bool] = []
+
+    async def rename_after_scrape(kind: FacetKind, entity_id: int, target: str) -> None:
+        if not injected:
+            injected.append(True)
+            await repo.upsert_metadata("MAX-9", studio="Max A")
+        await real_rename(kind, entity_id, target)
+
+    monkeypatch.setattr(handler, "_rename", rename_after_scrape)
+    result = await _run(handler)
+    assert await _names(repo, FacetKind.STUDIO) == {"Max A": 2}
+    assert [(c.old, c.action) for c in result.studio.changes] == [("マックスエー", "merge")]
+
+
+async def test_rejected_change_fails_the_task_and_is_listed(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3: 被拒绝的改名 / 并入要计数, 任务标为失败; 自检列出同一显示名在库里仍有多个名字的牌子."""
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    await repo.upsert_metadata("MAX-2", studio="Max A")
+    handler = _handler(repo, FakeR18(MAKERS, LABELS))
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("来源实体已不存在")
+
+    monkeypatch.setattr(handler, "_merge", refuse)
+    outcome = await handler.handle(FacetNamesSyncPayload())
+    assert not outcome.success and "没能改名或并入" in (outcome.error or "")
+    assert outcome.result is not None
+    studio = outcome.result.studio
+    assert studio.rejected == 1 and studio.rejected_items[0].old == "マックスエー"
+    assert [(m.display, m.names) for m in studio.still_multiple] == [("Max A", ["Max A", "マックスエー"])]
+    assert await _names(repo, FacetKind.STUDIO) == {"マックスエー": 1, "Max A": 1}
+
+
+async def test_each_change_has_its_own_lineage_scope(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """S4: 后面的并入失败时, 前面已提交的改名仍有第二层记录."""
+    lineage = LineageStore(tmp_path / "lineage.db")
+    lineage_runtime.set_store(lineage)
+    try:
+        await _seed_unaligned(repo, monkeypatch, ("S1-1", "エスワン"), ("S1-2", "エスワン"), ("S1-3", "エス・ワン"))
+        handler = _handler(repo, FakeR18(MAKERS, LABELS))
+
+        async def refuse(*_args: Any, **_kwargs: Any) -> None:
+            raise ValueError("来源实体已不存在")
+
+        monkeypatch.setattr(handler, "_merge", refuse)
+        outcome = await handler.handle(FacetNamesSyncPayload())
+        assert not outcome.success
+        rows = await lineage.rows("field_values", {"number": "S1-1", "field": "studio"})
+        assert [(r["origin"], r["value"], r["before_value"]) for r in rows] == [
+            ("facet_names", '"S1 NO.1 STYLE"', '"エスワン"')
+        ]
+    finally:
+        lineage_runtime.set_store(None)
+        await lineage.close()
+
+
+async def test_lineage_records_before_and_after_for_renamed_films(repo: Repository, tmp_path: Path) -> None:
+    lineage = LineageStore(tmp_path / "lineage.db")
+    lineage_runtime.set_store(lineage)
+    try:
+        await repo.upsert_metadata("MAX-1", studio="マックスエー")
+        await repo.upsert_metadata("MAX-2", studio="Max A")
+        await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+        [row] = await lineage.rows("field_values", {"number": "MAX-1", "field": "studio"})
+        assert (row["origin"], row["decided_by"], row["value"], row["before_value"]) == (
+            "facet_names",
+            "system",
+            '"Max A"',
+            '"マックスエー"',
+        )
+    finally:
+        lineage_runtime.set_store(None)
+        await lineage.close()
+
+
+async def _add_manual_alias(repo: Repository, kind: FacetKind, source: str, target: str) -> None:
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=kind, source_name=source, action=FacetRuleAction.ALIAS, target_name=target))
+        await session.commit()
+
+
+async def test_manual_display_owned_by_another_brand_is_not_merged(repo: Repository) -> None:
+    """M4: 旧的错并规则「Max A → S1 NO.1 STYLE」(手动) 不能让マックスエー被并过去; 已有的自动规则行原样保留, 列为 manual_conflict."""
+    await _add_manual_alias(repo, FacetKind.STUDIO, "Max A", "S1 NO.1 STYLE")
+    await repo.replace_auto_rules(
+        FacetKind.STUDIO, {"マックスエー": ("Old Target", {"table": "derived_maker", "ids": [40046]})}
+    )
+    await repo.upsert_metadata("MAX-1", studio="Max A")  # 手动规则把它放到 S1 NO.1 STYLE
+    await repo.upsert_metadata("MAX-2", studio="マックスエー")  # 已有的自动规则把它放到 Old Target
+    await repo.upsert_metadata("S1-1", studio="S1 NO.1 STYLE")
+    result = await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert rules["マックスエー"] == ("Old Target", "r18dev")  # 原样保留, 不新写 S1 NO.1 STYLE, 也没有被并过去
+    assert await _names(repo, FacetKind.STUDIO) == {"Old Target": 1, "S1 NO.1 STYLE": 2}
+    assert result.studio.entities_merged == 0
+    assert [(m.display, m.conflict) for m in result.studio.manual_display] == [("S1 NO.1 STYLE", True)]
+    listed = await unmapped_names(repo, cast("R18Database", FakeR18(MAKERS, LABELS)), FacetKind.STUDIO, STUDIO_ORDER)
+    assert listed == [("Old Target", 1, UnmappedReason.NONE)]  # 清单按库里在用的名字列; 旧规则的假目标自然认不得
+
+
+async def test_manual_conflict_is_listed_and_nothing_is_written_for_the_brand(repo: Repository) -> None:
+    """M4: 没有已有规则时也一样: 不写规则、不并入, 原名列进未映射 (原因 manual_conflict)."""
+    await _add_manual_alias(repo, FacetKind.STUDIO, "Max A", "S1 NO.1 STYLE")
+    await repo.upsert_metadata("MAX-2", studio="マックスエー")
+    await repo.upsert_metadata("S1-1", studio="S1 NO.1 STYLE")
+    result = await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+    assert "マックスエー" not in await _rules(repo, FacetKind.STUDIO)
+    assert await _names(repo, FacetKind.STUDIO) == {"マックスエー": 1, "S1 NO.1 STYLE": 1}
+    assert result.studio.unmapped_manual_conflict == 1
+    listed = await unmapped_names(repo, cast("R18Database", FakeR18(MAKERS, LABELS)), FacetKind.STUDIO, STUDIO_ORDER)
+    assert listed == [("マックスエー", 1, UnmappedReason.MANUAL_CONFLICT)]
+
+
+async def test_dry_run_lists_brands_whose_display_name_is_manual(repo: Repository) -> None:
+    """S8: 预演里列出显示名来自手动规则的牌子, 真跑前给用户看."""
+    await repo.upsert_metadata("MAX-1", studio="Max A")
+    item = (await repo.list_facets(FacetKind.STUDIO, search="Max A"))[0][0]
+    await repo.rename_facet(FacetKind.STUDIO, item.id, "麦克斯A")
+    result = await _run(_handler(repo, FakeR18(MAKERS, LABELS)), dry_run=True)
+    assert [(m.names, m.display, m.conflict) for m in result.studio.manual_display] == [
+        (["マックスエー", "Max A"], "麦克斯A", False)
+    ]
+    assert result.studio.manual_display_total == 1
+
+
+async def test_manual_display_names_are_not_listed_as_unmapped(repo: Repository) -> None:
+    """S2: 手动加的显示名 (中文) 不会被列成「r18dev 里没有」."""
+    await repo.upsert_metadata("MAX-1", studio="Max A")
+    item = (await repo.list_facets(FacetKind.STUDIO, search="Max A"))[0][0]
+    await repo.rename_facet(FacetKind.STUDIO, item.id, "麦克斯A")
+    await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+    assert await _names(repo, FacetKind.STUDIO) == {"麦克斯A": 1}
+    listed = await unmapped_names(repo, cast("R18Database", FakeR18(MAKERS, LABELS)), FacetKind.STUDIO, STUDIO_ORDER)
+    assert listed == []
+
+
+async def test_empty_r18_table_refuses_to_delete_rules(repo: Repository) -> None:
+    """S1: r18dev 读到 0 行时拒绝删除自动规则: 真跑任务失败、规则表不变; 预演同样显示原因."""
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    r18 = FakeR18(MAKERS, LABELS)
+    handler = _handler(repo, r18)
+    await _run(handler)
+    before = await _rules(repo, FacetKind.STUDIO)
+    assert before["マックスエー"] == ("Max A", "r18dev")
+
+    r18.tables["derived_maker"] = []
+    preview = await _run(handler, dry_run=True)
+    assert preview.dry_run and len(preview.refused) == 1 and "0 行" in preview.refused[0]
+    outcome = await handler.handle(FacetNamesSyncPayload())
+    assert not outcome.success and "0 行" in (outcome.error or "")
+    assert await _rules(repo, FacetKind.STUDIO) == before
+    created = await repo.upsert_metadata("MAX-2", studio="マックスエー")
+    assert created.studio == "Max A"  # 规则还在, 不会回到日文名
+
+
+async def test_large_rule_removal_is_refused(repo: Repository) -> None:
+    """S1: 要删的自动规则超过 20% 且超过 50 条时拒绝; 删得少就照常删."""
+    makers = [(1000 + i, f"メーカー{i}", f"Maker {i}") for i in range(120)]
+    r18 = FakeR18(makers, [])
+    handler = _handler(repo, r18)
+    first = await _run(handler)
+    assert first.studio.rules_added == 120
+    r18.tables["derived_maker"] = makers[:50]  # 删 70 条 (58%)
+    outcome = await handler.handle(FacetNamesSyncPayload())
+    assert not outcome.success and outcome.result is not None and outcome.result.refused
+    assert len(await repo.list_auto_rules(FacetKind.STUDIO)) == 120
+    r18.tables["derived_maker"] = makers[:115]  # 删 5 条: 不够 50 条, 照常
+    ok = await _run(handler)
+    assert ok.studio.rules_removed == 5 and ok.refused == []
+
+
+async def test_removed_rules_whose_target_entity_still_exists_are_listed(repo: Repository) -> None:
+    """S1: 被删规则的目标在库里仍有实体 (删规则不会把名字改回去): 列在结果里."""
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    await repo.upsert_metadata("MAX-2", studio="マックスエー")
+    r18 = FakeR18(MAKERS, LABELS)
+    handler = _handler(repo, r18)
+    await _run(handler)
+    r18.tables["derived_maker"] = [row for row in MAKERS if row[0] != 40046]
+    result = await _run(handler)
+    assert [(r.source, r.target, r.films) for r in result.studio.removed_targets_in_use] == [
+        ("マックスエー", "Max A", 2)
+    ]
+    assert await _names(repo, FacetKind.STUDIO) == {"Max A": 2}
+
+
+async def test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule(repo: Repository) -> None:
+    """S3: 排除名单里的原文不写自动规则、不改名不并入; 已有的自动规则被删, 库里已改的名字不改回."""
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    await repo.upsert_metadata("KI-1", publisher="Everyone's Porn Star")
+    await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+    assert (await _rules(repo, FacetKind.STUDIO))["マックスエー"] == ("Max A", "r18dev")
+    assert (await _rules(repo, FacetKind.PUBLISHER))["Everyone's Porn Star"][1] == "r18dev"
+
+    hot = HotSettings.model_validate(
+        {"facet_names": {"exclude": {"studio": ["マックスエー"], "publisher": ["Everyone's Porn Star"]}}}
+    )
+    handler = _handler(repo, FakeR18(MAKERS, LABELS), hot=hot)
+    await _run(handler)
+    assert "マックスエー" not in await _rules(repo, FacetKind.STUDIO)
+    assert "Everyone's Porn Star" not in await _rules(repo, FacetKind.PUBLISHER)
+    assert await _names(repo, FacetKind.STUDIO) == {"Max A": 1}  # 不改回
+
+    await repo.upsert_metadata("MAX-2", studio="マックスエー")  # 排除后新刮的片保持原名
+    await repo.upsert_metadata("KI-2", publisher="Everyone's Porn Star")
+    result = await _run(handler)
+    assert await _names(repo, FacetKind.STUDIO) == {"Max A": 1, "マックスエー": 1}
+    assert await _names(repo, FacetKind.PUBLISHER) == {"みんなのキカタン": 1, "Everyone's Porn Star": 1}
+    assert result.studio.entities_merged == 0 and result.publisher.entities_merged == 0

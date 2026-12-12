@@ -41,6 +41,8 @@ class UnmappedReason(StrEnum):
     """r18dev 里没有这个名字."""
     MULTIPLE = "multiple"
     """名字对应多个牌子 (或所属牌子的显示名对应多个牌子), 对应关系不唯一."""
+    MANUAL_CONFLICT = "manual_conflict"
+    """所属牌子的显示名来自手动规则, 但这个名字还属于别的牌子 (或显示名自己有手动规则): 不新写规则、不合并, 交人定."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +75,17 @@ class PlannedRule:
     """规则依据的 r18dev id (同一牌子的几行都列出)."""
 
 
+@dataclass(frozen=True, slots=True)
+class ManualBrand:
+    """显示名来自手动规则的牌子 (预演里列给用户看, 因为手动规则可能是迁移前的旧规则或查重自动合并写的)."""
+
+    ids: tuple[int, ...]
+    names: tuple[str, ...]
+    display: str
+    conflict: bool
+    """显示名的比对键还属于别的牌子: 这个牌子不处理 (``manual_conflict``)."""
+
+
 @dataclass
 class NamePlan:
     kind: FacetKind
@@ -82,21 +95,39 @@ class NamePlan:
     """显示名对不上唯一牌子、或显示名自己有规则而整个不处理的牌子数."""
     contested: dict[str, UnmappedReason] = field(default_factory=dict)
     """对应不唯一而不当来源的名字 (按原写法)."""
+    rows_read: int = 0
+    """r18dev 读到的行数 (并行前)."""
+    displays: set[str] = field(default_factory=set)
+    """没被跳过的牌子的显示名 (库里用到它们算认得)."""
+    preserve: set[str] = field(default_factory=set)
+    """显示名来自手动规则、而其比对键还属于别的牌子的牌子的名字: 不新写规则、不合并, 已有的自动规则行原样保留."""
+    manual_brands: list[ManualBrand] = field(default_factory=list)
+    """显示名来自手动规则的牌子 (含被判为冲突的), 供预演里给用户看."""
     _owners: dict[str, set[int]] = field(default_factory=dict, repr=False)
     """名字比对键 → 拥有它的牌子序号."""
     _dropped: set[int] = field(default_factory=set, repr=False)
     """整个不处理的牌子序号."""
+    _conflicts: set[int] = field(default_factory=set, repr=False)
+    """整个不处理、原因要人定 (显示名来自手动规则却属于别的牌子, 或显示名自己有手动规则) 的牌子序号, 是 ``_dropped`` 的子集."""
+    _manual_targets: set[str] = field(default_factory=set, repr=False)
+    """手动规则的目标名 (库里用到它们算认得)."""
     _brands: list[Brand] = field(default_factory=list, repr=False)
 
     def classify(self, name: str, manual: Mapping[str, RuleEntry]) -> UnmappedReason | None:
-        """库里一个名字的归属: ``None`` 表示认得 (有唯一的牌子, 或已有手动规则); 否则返回原因."""
-        if name in manual:
+        """库里一个名字的归属: ``None`` 表示认得 (有唯一的牌子、已有手动规则、是手动规则的目标或没被跳过的牌子的显示名);
+        否则返回原因."""
+        if name in manual or name in self._manual_targets or name in self.displays:
             return None
         owners = self._owners.get(match_key(name), set())
-        exact = {i for i in owners if name in self._brands[i].names()}
-        if not exact:
-            return UnmappedReason.MULTIPLE if len(owners) > 1 else UnmappedReason.NONE
-        if len(owners) > 1 or exact & self._dropped:
+        if len(owners) > 1:
+            return UnmappedReason.MULTIPLE
+        if not owners:
+            return UnmappedReason.NONE
+        # 只有一个牌子拥有这个比对键: 写法完全相同或只差全半角 / 标点的写法都算这个牌子的名字.
+        (index,) = owners
+        if index in self._conflicts:
+            return UnmappedReason.MANUAL_CONFLICT
+        if index in self._dropped:
             return UnmappedReason.MULTIPLE
         return None
 
@@ -145,14 +176,25 @@ def plan_names(
     rows: Sequence[R18Row],
     order: Sequence[NameSource],
     manual: Mapping[str, RuleEntry],
+    *,
+    extra_names: Collection[str] = (),
+    exclude: Collection[str] = (),
 ) -> NamePlan:
-    """算出这一类的全部自动 alias. ``manual`` 是这一类里 origin=manual 的规则 (按来源名)."""
+    """算出这一类的全部自动 alias. ``manual`` 是这一类里 origin=manual 的规则 (按来源名).
+
+    ``extra_names``: 库里在用的名字与已有自动规则的来源名; 其中和某个牌子的名字比对键相同、而这个键只属于一个牌子的写法
+    (只差全半角、标点)  也并入显示名 (写成这个牌子的 alias), 否则改名之后这些写法在库里没有落点.
+    ``exclude``: 用户列出的原文, 不写自动规则 (不改名不并入).
+    """
     brands = build_brands(rows)
-    plan = NamePlan(kind=kind, brands=len(brands), _brands=brands)
+    plan = NamePlan(kind=kind, brands=len(brands), rows_read=len(rows), _brands=brands)
+    plan._manual_targets = {r.target_name for r in manual.values() if r.target_name}
+    excluded = set(exclude)
     for index, brand in enumerate(brands):
         for name in brand.names():
             plan._owners.setdefault(match_key(name), set()).add(index)
     contested_keys = {k for k, owners in plan._owners.items() if len(owners) > 1}
+    shown_of: dict[int, str] = {}
 
     for index, brand in enumerate(brands):
         names = brand.names()
@@ -165,20 +207,47 @@ def plan_names(
             plan._dropped.add(index)
             continue
         display, from_manual = shown
+        # 显示名来自手动规则、而它的比对键还属于别的牌子: 不新写规则、不新做合并, 已有的自动规则行原样保留, 交人定.
+        owners_of_display = plan._owners.get(match_key(display), set())
+        conflict = from_manual and bool(owners_of_display - {index})
+        if from_manual:
+            plan.manual_brands.append(ManualBrand(brand.ids, names, display, conflict))
+        if conflict:
+            plan.skipped_brands += 1
+            plan._dropped.add(index)
+            plan._conflicts.add(index)
+            plan.preserve.update(n for n in names if n not in excluded)
+            continue
         # 显示名对不上唯一的牌子 (别的牌子也叫这个名字) 或自己有规则: 整个牌子不处理.
         if display in manual or (not from_manual and match_key(display) in contested_keys):
             plan.skipped_brands += 1
             plan._dropped.add(index)
+            if display in manual:
+                plan._conflicts.add(index)
             continue
+        shown_of[index] = display
+        plan.displays.add(display)
         for name in names:
-            if name == display or name in manual or match_key(name) in contested_keys:
+            if name == display or name in manual or name in excluded or match_key(name) in contested_keys:
                 continue
             plan.rules[name] = PlannedRule(source=name, target=display, ids=brand.ids)
 
+    # 同键写法: 库里在用的、或以前写过自动规则的名字里, 和某牌子的名字同键且这个键只属于一个牌子的, 并入这个牌子的显示名.
+    for name in sorted(set(extra_names)):
+        if name in plan.rules or name in manual or name in excluded:
+            continue
+        owners = plan._owners.get(match_key(name), set())
+        if len(owners) != 1:
+            continue
+        (index,) = owners
+        display = shown_of.get(index)
+        if display is None or name == display or name in brands[index].names():
+            continue
+        plan.rules[name] = PlannedRule(source=name, target=display, ids=brands[index].ids)
+
     # 会形成多跳的规则丢掉. 先丢来源是某条手动规则的目标的 (手动规则不改, 它指向的名字不能再往别处指),
     # 再丢目标自己又是别的自动规则的来源的 (手动显示名恰好撞上别的牌子的名字).
-    manual_targets = {r.target_name for r in manual.values() if r.target_name}
-    for source in [s for s in plan.rules if s in manual_targets]:
+    for source in [s for s in plan.rules if s in plan._manual_targets]:
         del plan.rules[source]
         plan.contested[source] = UnmappedReason.MULTIPLE
     for source in [s for s, rule in plan.rules.items() if rule.target in plan.rules]:

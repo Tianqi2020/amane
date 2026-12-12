@@ -949,6 +949,8 @@ class FacetRule(SQLModel, table=True):
     """规则来路; 自动重算只动 R18DEV 行, MANUAL 行一律不动."""
     evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     """自动规则的依据 (r18dev 的表与 id、数据包导入时间、代码版本); 手动规则为空."""
+    source_key: str | None = Field(default=None, index=True)
+    """自动规则来源名的比对键 (``match_key``); 刮削时精确规则与实体都没命中的写法按它找同键的自动规则. 手动规则为空."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

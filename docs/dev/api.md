@@ -29,7 +29,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `series-catalogs` | `/series-catalogs` | 系列补全: 按 DMM 系列的作品清单对照本地片库 (总览按缺片降序并列出未找到系列 ID 的系列、按本地系列取清单、标为已看); 刷新经 `POST /tasks` 的 `series_refresh`, 缺片刮削经 `POST /tasks/batch/submit` 的 `scrape` (只给 number) |
 | `metadata` | `/metadata` | 番号条目 + 字段 merge / 条目 merge / crop / facet 筛选 / user-tag / batch / schema |
 | `actors` | `/actors` | 演员浏览 (含用户标签筛选)、人物 PATCH / 锁、批量性别与批量清空、用户标签挂载; 单条刮削与单条清空已弃用; 身份治理经由 facets |
-| `facets` | `/facets` | 分类目录与规则 (`GET /{kind}/unmapped` 列库里在用、r18dev 没有对应或对应不唯一的片商 / 发行商名, 须先于 `/{facet_id}` 注册; 规则项带 `origin` 与 `evidence`); 片商 / 发行商 / 系列 / 演员 / 标签的改名与合并 (标签的 `reorganize` 无效) 带 `reorganize`, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC` |
+| `facets` | `/facets` | 分类目录与规则 (`GET /{kind}/unmapped` 列库里在用、r18dev 没有对应 (`none`)、对应不唯一 (`multiple`) 或显示名来自手动规则却属于别的牌子 (`manual_conflict`) 的片商 / 发行商名, 须先于 `/{facet_id}` 注册; 规则项带 `origin` 与 `evidence`); 片商 / 发行商 / 系列 / 演员 / 标签的改名与合并 (标签的 `reorganize` 无效) 带 `reorganize`, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC` |
 | `tag-translations` | `/tag-translations` | 标签译名表: 列表 (`search` 匹配原文或译名、分页)、`PATCH /{id}` 改译名 (置手动; 库里用旧译名的标签改名或并入已有译名, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`) |
 | `comments` | `/comments` | 评论修改与删除; 新建经由 metadata |
 | `task-groups` | `/task-groups` | 任务页的请求分组 (见 [task-system.md](task-system.md)): 列表 (`status` / `kind` 可重复、分页; 每行带完成 / 失败 / 进行中 / 排队计数、百分比、预计剩余、分阶段计数、`organize_waiting`)、`/overview` (全局刮削 / 整理 / 演员剩余)、`/{id}`、`/{id}/tasks` (`view` = `films` / `all`、`status`、`phase`、分页)、`POST /clear` (按任务清除已完成 / 已取消的, `include_failed` 时含失败; 返回清空 / 保留的组数、`deleted_tasks` 与按原因的跳过计数); 每行另带 `cancelled` 计数与 `awaiting_review` (被审核拦下的整理数); 独立前缀, 不与 `/tasks/{task_id}` 冲突 |

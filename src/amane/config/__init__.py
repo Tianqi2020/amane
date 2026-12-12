@@ -1,4 +1,5 @@
 from .manager import (
+    DB_FILENAME,
     SAFE_DIRS_ALLOW_ALL,
     ActorScrapingConfig,
     AgentConfig,
@@ -10,6 +11,7 @@ from .manager import (
     DownloadableResource,
     FacetDedupConfig,
     FacetNamesConfig,
+    FacetNamesExclude,
     HotSettings,
     LegacyCleanupConfig,
     LLMConfig,
@@ -36,6 +38,7 @@ from .manager import (
 )
 
 __all__ = [
+    "DB_FILENAME",
     "SAFE_DIRS_ALLOW_ALL",
     "ActorScrapingConfig",
     "AgentConfig",
@@ -47,6 +50,7 @@ __all__ = [
     "DownloadableResource",
     "FacetDedupConfig",
     "FacetNamesConfig",
+    "FacetNamesExclude",
     "HotSettings",
     "LLMConfig",
     "LegacyCleanupConfig",

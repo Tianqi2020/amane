@@ -294,6 +294,10 @@ class R18Config(SettingsModel):
         )
 
 
+DB_FILENAME = "amane.db"
+"""主库文件名 (``ColdSettings.db_path`` 与按数据目录找主库的代码共用)."""
+
+
 class ColdSettings(BaseSettings):
     """仅从环境变量加载; 运行时不可更改, 须重启才生效."""
 
@@ -396,7 +400,7 @@ class ColdSettings(BaseSettings):
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "amane.db"
+        return self.data_dir / DB_FILENAME
 
 
 _PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
@@ -1885,6 +1889,18 @@ def _unique_order(value: list[FacetNameSourceName]) -> list[FacetNameSourceName]
     return value
 
 
+class FacetNamesExclude(SettingsModel):
+    """按分类列出的原文: 「同步片商 / 厂牌名」不给它们写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里的名字不改回)."""
+
+    studio: list[str] = Field(default_factory=list, description="片商里保持原样的写法 (原文)")
+    publisher: list[str] = Field(default_factory=list, description="厂牌 (发行商) 里保持原样的写法 (原文)")
+
+    @field_validator("studio", "publisher")
+    @classmethod
+    def _clean(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(name.strip() for name in value if name.strip()))
+
+
 class FacetNamesConfig(SettingsModel):
     """片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.
 
@@ -1906,6 +1922,11 @@ class FacetNamesConfig(SettingsModel):
     )
     sync_after_r18_import: bool = Field(
         default=True, description="r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)"
+    )
+
+    exclude: FacetNamesExclude = Field(
+        default_factory=FacetNamesExclude,
+        description="保持原样的名字 (按分类列原文): 不写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里已改的名字不改回)",
     )
 
     @field_validator("studio_order", "publisher_order")

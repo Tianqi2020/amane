@@ -393,11 +393,18 @@
       "renamed": "Renamed {{value}}",
       "merged": "Merged {{value}}",
       "films": "Films {{value}}",
-      "unmapped": "Unmapped {{value}} ({{multiple}} ambiguous)",
+      "unmapped": "Unmapped {{value}} ({{multiple}} ambiguous, {{conflict}} manual-name conflicts)",
       "skippedBrands": "Brands left alone {{value}}",
       "rename": "rename",
       "merge": "merge",
-      "more": "Only the first {{value}} are listed"
+      "more": "Only the first {{value}} are listed; see the task log for all",
+      "refused": "Refused; no rule was touched: {{value}}",
+      "rejected": "Rejected {{value}}",
+      "rejectedList": "These names could not be renamed or merged (kept as they are; a rerun retries them):",
+      "stillMultiple": "Brands whose display name still has several names in the library: {{value}}",
+      "removedTargets": "Targets of rules to be removed still have entities (removing a rule does not rename them back; newly scraped films come back with the old name):",
+      "manualDisplay": "Brands whose display name comes from a manual rule: {{value}} (the rule may be an old one or written by duplicate-name merging; please check):",
+      "manualConflict": "display name belongs to another brand; left alone"
     },
     "tagLeftover": {
       "dryRun": "Dry run, nothing changed",

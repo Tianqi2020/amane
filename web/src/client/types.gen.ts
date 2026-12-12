@@ -3247,6 +3247,30 @@ export type FacetNamesConfig = {
      * r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)
      */
     sync_after_r18_import?: boolean;
+    /**
+     * 保持原样的名字 (按分类列原文): 不写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里已改的名字不改回)
+     */
+    exclude?: FacetNamesExclude;
+};
+
+/**
+ * FacetNamesExclude
+ *
+ * 按分类列出的原文: 「同步片商 / 厂牌名」不给它们写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里的名字不改回).
+ */
+export type FacetNamesExclude = {
+    /**
+     * Studio
+     *
+     * 片商里保持原样的写法 (原文)
+     */
+    studio?: Array<string>;
+    /**
+     * Publisher
+     *
+     * 厂牌 (发行商) 里保持原样的写法 (原文)
+     */
+    publisher?: Array<string>;
 };
 
 /**
@@ -3300,6 +3324,10 @@ export type FacetNamesKindOutcome = {
      */
     unmapped_multiple?: number;
     /**
+     * Unmapped Manual Conflict
+     */
+    unmapped_manual_conflict?: number;
+    /**
      * Changes
      */
     changes?: Array<FacetNamesChange>;
@@ -3307,6 +3335,110 @@ export type FacetNamesKindOutcome = {
      * Truncated
      */
     truncated?: boolean;
+    /**
+     * Rejected
+     */
+    rejected?: number;
+    /**
+     * Rejected Items
+     */
+    rejected_items?: Array<FacetNamesRejected>;
+    /**
+     * Still Multiple
+     */
+    still_multiple?: Array<FacetNamesMultiple>;
+    /**
+     * Still Multiple Total
+     */
+    still_multiple_total?: number;
+    /**
+     * Removed Targets In Use
+     */
+    removed_targets_in_use?: Array<FacetNamesRemovedTarget>;
+    /**
+     * Manual Display
+     */
+    manual_display?: Array<FacetNamesManualBrand>;
+    /**
+     * Manual Display Total
+     */
+    manual_display_total?: number;
+};
+
+/**
+ * FacetNamesManualBrand
+ *
+ * 显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对).
+ */
+export type FacetNamesManualBrand = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Conflict
+     */
+    conflict?: boolean;
+};
+
+/**
+ * FacetNamesMultiple
+ *
+ * 同步结束后自检: 同一个显示名在库里仍有多个名字.
+ */
+export type FacetNamesMultiple = {
+    /**
+     * Display
+     */
+    display: string;
+    /**
+     * Names
+     */
+    names: Array<string>;
+};
+
+/**
+ * FacetNamesRejected
+ *
+ * 库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试.
+ */
+export type FacetNamesRejected = {
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+    /**
+     * Reason
+     */
+    reason: string;
+};
+
+/**
+ * FacetNamesRemovedTarget
+ *
+ * 被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来.
+ */
+export type FacetNamesRemovedTarget = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Films
+     */
+    films: number;
 };
 
 /**
@@ -3325,6 +3457,10 @@ export type FacetNamesSyncResult = {
      * Skipped
      */
     skipped?: 'disabled' | 'r18_unavailable' | null;
+    /**
+     * Refused
+     */
+    refused?: Array<string>;
     studio?: FacetNamesKindOutcome;
     publisher?: FacetNamesKindOutcome;
 };
@@ -14182,9 +14318,9 @@ export type UnmappedFacetName = {
     /**
      * Reason
      *
-     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定
      */
-    reason: 'none' | 'multiple';
+    reason: 'none' | 'multiple' | 'manual_conflict';
 };
 
 /**
