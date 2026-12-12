@@ -300,6 +300,18 @@ class TestSubmitTask:
         assert "confirm_all" not in response.json()["payload"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_actor_push_force_for_all_actors_requires_confirm_all(self, client: AsyncClient, stop_worker: None):
+        refused = await client.post("tasks", json={"type": "actor_push", "force": True})
+        assert refused.status_code == 422
+        assert "confirm_all" in json.dumps(refused.json(), ensure_ascii=False)
+        for body in (
+            {"type": "actor_push"},
+            {"type": "actor_push", "force": True, "actor_ids": [1]},
+            {"type": "actor_push", "force": True, "confirm_all": True},
+        ):
+            assert (await client.post("tasks", json=body)).status_code == 202
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_batch_submit_applies_the_same_checks(self, client: AsyncClient, stop_worker: None):
         response = await client.post("tasks/batch/submit", json={"submissions": [{"type": "genre_canonicalize"}]})
         assert response.status_code == 422

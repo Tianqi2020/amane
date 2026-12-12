@@ -749,6 +749,12 @@ export const ActorPushSubmissionSchema = {
             description: '覆盖媒体服务器上已有的头像与人物字段',
             default: false
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'actor_push',
@@ -6170,7 +6176,7 @@ export const FacetNamesSyncSubmissionSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
             default: false
         },
         type: {
@@ -7692,7 +7698,7 @@ export const GenreCanonicalizeSubmissionSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
             default: false
         },
         type: {
@@ -16832,7 +16838,7 @@ export const NfoTagRepairSubmissionSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
             default: false
         },
         type: {
@@ -24299,7 +24305,7 @@ export const TagTranslateLeftoverSubmissionSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
             default: false
         },
         type: {
@@ -24463,7 +24469,7 @@ export const TagTranslationRepairSubmissionSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
             default: false
         },
         type: {
