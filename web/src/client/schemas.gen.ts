@@ -19475,8 +19475,15 @@ export const RetranslateRequestSchema = {
             title: 'Dry Run',
             description: '只统计并列出番号, 不建任务',
             default: false
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '不指定库 (全部库) 的真跑必须为真; 预演不需要',
+            default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'RetranslateRequest'
 } as const;
@@ -20300,6 +20307,7 @@ export const ScheduleUpdateRequestSchema = {
             description: '新的任务参数; type 须与原任务类型一致'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'ScheduleUpdateRequest',
     description: 'PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;\n修改 task_type 须删除后重建.'
@@ -24781,6 +24789,7 @@ export const TaskBatchSubmitRequestSchema = {
             title: 'Submissions'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'submissions'

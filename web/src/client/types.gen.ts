@@ -10590,6 +10590,12 @@ export type RetranslateRequest = {
      * 只统计并列出番号, 不建任务
      */
     dry_run?: boolean;
+    /**
+     * Confirm All
+     *
+     * 不指定库 (全部库) 的真跑必须为真; 预演不需要
+     */
+    confirm_all?: boolean;
 };
 
 /**
