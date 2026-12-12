@@ -42,10 +42,19 @@ import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
+import { UnmaskReviews, useUnmaskPendingCount } from "@/components/reviews/unmask-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 
-const TABS = ["nfo", "series", "duplicates", "identity", "facetDedup", "costars"] as const;
+const TABS = [
+  "nfo",
+  "series",
+  "duplicates",
+  "identity",
+  "facetDedup",
+  "costars",
+  "unmask",
+] as const;
 
 const nfoReviewsSearchSchema = z.object({
   tab: z.enum(TABS).catch("nfo").default("nfo"),
@@ -241,6 +250,7 @@ function NfoReviewsPage() {
   const navigate = Route.useNavigate();
   const dedupPending = useFacetDedupPendingCount();
   const costarPending = useCostarPendingCount();
+  const unmaskPending = useUnmaskPendingCount();
   return (
     <Stack gap="md">
       <Title order={2}>{t("title")}</Title>
@@ -281,6 +291,18 @@ function NfoReviewsPage() {
           >
             {t("tabs.costars")}
           </Tabs.Tab>
+          <Tabs.Tab
+            value="unmask"
+            rightSection={
+              unmaskPending > 0 ? (
+                <Badge size="sm" circle>
+                  {unmaskPending}
+                </Badge>
+              ) : undefined
+            }
+          >
+            {t("tabs.unmask")}
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts />
@@ -299,6 +321,9 @@ function NfoReviewsPage() {
         </Tabs.Panel>
         <Tabs.Panel value="costars" pt="md">
           <CostarReviews />
+        </Tabs.Panel>
+        <Tabs.Panel value="unmask" pt="md">
+          <UnmaskReviews />
         </Tabs.Panel>
       </Tabs>
     </Stack>

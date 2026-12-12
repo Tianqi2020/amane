@@ -1,0 +1,458 @@
+import {
+  Badge,
+  Box,
+  Button,
+  Card,
+  Group,
+  SegmentedControl,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  listUnmaskRecordsOptions,
+  listUnmaskRecordsQueryKey,
+  resolveUnmaskRecordMutation,
+  unmaskTagSourcesOptions,
+} from "@/client/@tanstack/react-query.gen";
+import type {
+  TagRestoreItem,
+  UnmaskDecisionAction,
+  UnmaskDecisionView,
+  UnmaskRecordItem,
+  UnmaskSpan,
+} from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { extractErrorMessage } from "@/lib/api-error";
+
+const PAGE_SIZE = 30;
+const FILTERS = ["pending", "all"] as const;
+
+/** 待审的还原记录条数 (标签页徽标用). */
+export function useUnmaskPendingCount(): number {
+  const { data } = useQuery(
+    listUnmaskRecordsOptions({ query: { pending_only: true, offset: 0, limit: 1 } }),
+  );
+  return data?.total ?? 0;
+}
+
+type Decide = (
+  record: UnmaskRecordItem,
+  start: number,
+  masked: string,
+  action: UnmaskDecisionAction | null,
+  fill?: string,
+) => void;
+
+const STATUS_COLOR: Record<string, string> = {
+  applied: "teal",
+  review: "orange",
+  kept: "gray",
+  legacy: "grape",
+};
+
+/** 原文里把打码处标出来: 已还原的显示填的字, 其余显示打码字. */
+function MarkedText({ record }: { record: UnmaskRecordItem }) {
+  const spans = (record.spans ?? []).toSorted((a, b) => a.start - b.start);
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  for (const span of spans) {
+    if (span.start < at) continue;
+    parts.push(record.restored.slice(at, span.start));
+    parts.push(
+      <Text
+        key={span.start}
+        span
+        fw={700}
+        c={STATUS_COLOR[span.status] ?? "dimmed"}
+        style={{ textDecoration: span.status === "review" ? "underline wavy" : undefined }}
+      >
+        {record.restored.slice(span.start, span.end)}
+      </Text>,
+    );
+    at = span.end;
+  }
+  parts.push(record.restored.slice(at));
+  return (
+    <Text size="sm" style={{ wordBreak: "break-all" }} lineClamp={record.field === "plot" ? 4 : 2}>
+      {parts}
+    </Text>
+  );
+}
+
+function decisionOf(
+  decisions: UnmaskDecisionView[] | undefined,
+  start: number,
+  masked: string,
+): UnmaskDecisionView | undefined {
+  return (decisions ?? []).find((d) => d.start === start && d.masked === masked);
+}
+
+function SpanRow({
+  record,
+  span,
+  decide,
+  busy,
+}: {
+  record: UnmaskRecordItem;
+  span: UnmaskSpan;
+  decide: Decide;
+  busy: boolean;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const [custom, setCustom] = useState("");
+  const decided = decisionOf(record.decisions, span.start, span.masked);
+  const width = span.masked.length;
+  const options = span.options ?? [];
+  const sources = Object.entries(span.sources ?? {});
+  return (
+    <Stack gap={4} py={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+      <Group gap={6} wrap="wrap">
+        <Badge variant="light" color={STATUS_COLOR[span.status] ?? "gray"} tt="none">
+          {t(`unmask.status.${span.status}`)}
+        </Badge>
+        {span.method != null && (
+          <Badge variant="outline" size="sm" tt="none">
+            {t(`unmask.method.${span.method}`)}
+          </Badge>
+        )}
+        {span.grade != null && (
+          <Badge variant="outline" size="sm" color="gray" tt="none">
+            {t(`unmask.grade.${span.grade}`)}
+          </Badge>
+        )}
+        <Text size="sm" ff="monospace">
+          {span.context}
+        </Text>
+      </Group>
+      {(sources.length > 0 || span.word != null || span.seen != null || span.reason) && (
+        <Text size="xs" c="dimmed">
+          {sources.length > 0 &&
+            t("unmask.sources", { list: sources.map(([s, v]) => `${s}「${v}」`).join("、") })}
+          {span.word != null && ` ${t("unmask.word", { word: span.word })}`}
+          {span.seen != null && ` ${t("unmask.seen", { num: span.seen })}`}
+          {span.reason ? ` ${span.reason}` : ""}
+        </Text>
+      )}
+      <Group gap={4} wrap="wrap">
+        {options.map((option) => (
+          <Button
+            key={option}
+            size="compact-xs"
+            variant={span.suggestion === option ? "filled" : "light"}
+            disabled={busy || (decided?.action === "fill" && decided.fill === option)}
+            onClick={() => decide(record, span.start, span.masked, "fill", option)}
+          >
+            {t("unmask.actions.fill", { fill: option })}
+          </Button>
+        ))}
+        <TextInput
+          size="xs"
+          w={110}
+          placeholder={t("unmask.actions.customPlaceholder", { num: width })}
+          value={custom}
+          onChange={(e) => setCustom(e.currentTarget.value)}
+        />
+        <Button
+          size="compact-xs"
+          variant="light"
+          disabled={busy || [...custom].length !== width}
+          onClick={() => decide(record, span.start, span.masked, "fill", custom)}
+        >
+          {t("unmask.actions.fillCustom")}
+        </Button>
+        <Button
+          size="compact-xs"
+          variant="default"
+          disabled={busy || decided?.action === "keep_masked"}
+          onClick={() => decide(record, span.start, span.masked, "keep_masked")}
+        >
+          {t("unmask.actions.keep")}
+        </Button>
+        {decided != null && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            disabled={busy}
+            onClick={() => decide(record, span.start, span.masked, null)}
+          >
+            {t("unmask.actions.undo")}
+          </Button>
+        )}
+      </Group>
+    </Stack>
+  );
+}
+
+function TagRow({
+  record,
+  item,
+  decide,
+  busy,
+}: {
+  record: UnmaskRecordItem;
+  item: TagRestoreItem;
+  decide: Decide;
+  busy: boolean;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const decided = decisionOf(record.decisions, -1, item.code);
+  const sources = Object.entries(item.sources);
+  return (
+    <Group
+      gap={6}
+      py={4}
+      wrap="wrap"
+      style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
+    >
+      <Badge variant="light" color={STATUS_COLOR[item.status] ?? "gray"} tt="none">
+        {t(`unmask.status.${item.status}`)}
+      </Badge>
+      <Text size="sm" fw={600}>
+        {item.tag}
+      </Text>
+      <Badge variant="outline" size="sm" color="gray" tt="none">
+        {t(`unmask.grade.${item.grade}`)}
+      </Badge>
+      <Text size="xs" c="dimmed">
+        {t("unmask.sources", { list: sources.map(([s, v]) => `${s}「${v}」`).join("、") })}
+      </Text>
+      {decided == null ? (
+        <Button
+          size="compact-xs"
+          variant="default"
+          disabled={busy}
+          onClick={() => decide(record, -1, item.code, "skip_category")}
+        >
+          {t("unmask.actions.skipCategory")}
+        </Button>
+      ) : (
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          disabled={busy}
+          onClick={() => decide(record, -1, item.code, null)}
+        >
+          {t("unmask.actions.undo")}
+        </Button>
+      )}
+    </Group>
+  );
+}
+
+function TagSources() {
+  const { t } = useTranslation("nfoReviews");
+  const { data } = useQuery(unmaskTagSourcesOptions());
+  const items = data?.items ?? [];
+  if (items.length === 0) return null;
+  return (
+    <Card withBorder padding="sm">
+      <Stack gap={6}>
+        <Text size="sm" fw={600}>
+          {t("unmask.tagSources.title")}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {t("unmask.tagSources.hint")}
+        </Text>
+        <Group gap="xs">
+          {items.map((item) => (
+            <Badge
+              key={item.source}
+              variant={item.excluded ? "outline" : "light"}
+              color={item.excluded ? "gray" : "blue"}
+              tt="none"
+            >
+              {t("unmask.tagSources.item", {
+                source: item.source,
+                titles: item.titles,
+                categories: item.categories,
+              })}
+              {item.excluded ? ` · ${t("unmask.tagSources.excluded")}` : ""}
+            </Badge>
+          ))}
+        </Group>
+      </Stack>
+    </Card>
+  );
+}
+
+/** 打码还原的依据与人工审定. 给了 ``metadataId`` 时只列这部的全部记录 (影片页用), 否则是审核页的整页列表. */
+export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("pending");
+  const [page, setPage] = useState(1);
+  const single = metadataId != null;
+
+  const { data, isLoading } = useQuery(
+    listUnmaskRecordsOptions({
+      query: single
+        ? { metadata_id: metadataId, offset: 0, limit: 50 }
+        : {
+            pending_only: filter === "pending",
+            offset: (page - 1) * PAGE_SIZE,
+            limit: PAGE_SIZE,
+          },
+    }),
+  );
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+
+  const resolve = useMutation({
+    ...resolveUnmaskRecordMutation(),
+    onSuccess: (res) =>
+      notifications.show({
+        message: res.rescrape_task_id != null ? t("unmask.doneRescrape") : t("unmask.doneNoChange"),
+        color: "teal",
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listUnmaskRecordsQueryKey() }),
+  });
+  const decide: Decide = (record, start, masked, action, fill) =>
+    resolve.mutate({
+      path: { record_id: record.id },
+      body: {
+        decisions: [{ start, masked, action, fill: action === "fill" ? fill : null }],
+      },
+    });
+
+  if (single && items.length === 0) {
+    return isLoading ? null : (
+      <Text size="sm" c="dimmed">
+        {t("unmask.emptyForTitle")}
+      </Text>
+    );
+  }
+
+  return (
+    <Stack gap="md">
+      {!single && (
+        <>
+          <Text size="sm" c="dimmed">
+            {t("unmask.hint")}
+          </Text>
+          <TagSources />
+          <SegmentedControl
+            w="fit-content"
+            value={filter}
+            onChange={(v) => {
+              const next = FILTERS.find((f) => f === v);
+              if (next == null) return;
+              setFilter(next);
+              setPage(1);
+            }}
+            data={FILTERS.map((f) => ({ value: f, label: t(`unmask.filter.${f}`) }))}
+          />
+        </>
+      )}
+      {items.length === 0 && !isLoading ? (
+        <Text c="dimmed" ta="center" py="xl">
+          {t("unmask.empty")}
+        </Text>
+      ) : (
+        <Box style={{ overflowX: "auto" }}>
+          <Table verticalSpacing="sm" miw={900}>
+            <Table.Thead>
+              <Table.Tr>
+                {!single && <Table.Th w={170}>{t("columns.number")}</Table.Th>}
+                <Table.Th w={90}>{t("columns.field")}</Table.Th>
+                <Table.Th>{t("unmask.columns.evidence")}</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {items.map((record) => (
+                <Table.Tr key={record.id} style={{ verticalAlign: "top" }}>
+                  {!single && (
+                    <Table.Td>
+                      <Link
+                        to="/meta/$metadataId"
+                        params={{ metadataId: String(record.metadata_id) }}
+                        style={{
+                          color: "var(--mantine-color-anchor)",
+                          fontWeight: 600,
+                          fontSize: "var(--mantine-font-size-sm)",
+                        }}
+                      >
+                        {record.number}
+                      </Link>
+                      {record.title != null && (
+                        <Text size="xs" c="dimmed" lineClamp={2}>
+                          {record.title}
+                        </Text>
+                      )}
+                    </Table.Td>
+                  )}
+                  <Table.Td>
+                    <Stack gap={4}>
+                      <Badge variant="light" tt="none">
+                        {t(`fields.${record.field}`)}
+                      </Badge>
+                      {record.pending > 0 && (
+                        <Badge color="orange" variant="outline" size="sm" tt="none">
+                          {t("unmask.pending", { num: record.pending })}
+                        </Badge>
+                      )}
+                    </Stack>
+                  </Table.Td>
+                  <Table.Td>
+                    <Stack gap={4}>
+                      {record.field !== "tags" && <MarkedText record={record} />}
+                      {(record.spans ?? []).map((span) => (
+                        <SpanRow
+                          key={`${span.start}-${span.masked}`}
+                          record={record}
+                          span={span}
+                          decide={decide}
+                          busy={resolve.isPending}
+                        />
+                      ))}
+                      {(record.tag_items ?? []).map((item) => (
+                        <TagRow
+                          key={item.code}
+                          record={record}
+                          item={item}
+                          decide={decide}
+                          busy={resolve.isPending}
+                        />
+                      ))}
+                    </Stack>
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Box>
+      )}
+      {!single && <ListPagination totalPages={totalPages} page={page} onChange={setPage} />}
+    </Stack>
+  );
+}
+
+/** 影片页的打码还原依据卡片: 这部没有还原记录时不显示. */
+export function UnmaskEvidenceCard({ metadataId }: { metadataId: number }) {
+  const { t } = useTranslation("nfoReviews");
+  const { data } = useQuery(
+    listUnmaskRecordsOptions({ query: { metadata_id: metadataId, offset: 0, limit: 50 } }),
+  );
+  if ((data?.total ?? 0) === 0) return null;
+  return (
+    <Card withBorder radius="md" p="md">
+      <Text fw={600} mb="sm">
+        {t("unmask.cardTitle")}
+      </Text>
+      <UnmaskReviews metadataId={metadataId} />
+    </Card>
+  );
+}

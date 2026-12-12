@@ -5050,6 +5050,11 @@ export type LegacyNfoSummary = {
 export type LegacySkipReason = 'media_missing' | 'not_current' | 'video_missing' | 'nfo_missing' | 'source_video_present' | 'source_dir_missing' | 'outside_library' | 'neighbour_unresolved' | 'link_in_path' | 'other_version_present' | 'library_missing' | 'subtitle_left' | 'newer_than_organize' | 'shared_directory' | 'library_root' | 'link' | 'not_image' | 'nfo_retain_failed' | 'changed' | 'move_failed';
 
 /**
+ * LexiconClass
+ */
+export type LexiconClass = 'site' | 'maker';
+
+/**
  * LibraryAutomation
  *
  * 媒体库自动化级别 (只控制发现侧). 含更低级别的行为; 自动整理由 `Library.auto_organize` 单独控制.
@@ -10879,6 +10884,11 @@ export type SourceDescriptor = {
 };
 
 /**
+ * SourceGrade
+ */
+export type SourceGrade = 'maker' | 'archive' | 'archive_single' | 'store';
+
+/**
  * SourceKind
  *
  * 来源类别, 供展示分组用. 插件来源的 ID 由插件命名空间决定, 不能从名字反推.
@@ -11072,6 +11082,38 @@ export type StaleProvenanceResponse = {
  * 3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.
  */
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
+
+/**
+ * TagRestoreItem
+ *
+ * 一个被删的类别: 补没补、补了什么写法、哪些来源给了.
+ */
+export type TagRestoreItem = {
+    status: UnmaskStatus;
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Tag
+     */
+    tag: string;
+    grade: SourceGrade;
+    /**
+     * Sources
+     */
+    sources: {
+        [key: string]: string;
+    };
+    /**
+     * Reason
+     */
+    reason?: string;
+    /**
+     * Manual
+     */
+    manual?: boolean;
+};
 
 /**
  * TagTranslateLeftoverItem
@@ -12784,6 +12826,275 @@ export type UnmaskConfig = {
      * 涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码
      */
     minor_words?: boolean;
+    /**
+     * Tag Exclude Sources
+     *
+     * 补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效
+     */
+    tag_exclude_sources?: Array<SiteName>;
+};
+
+/**
+ * UnmaskDecisionAction
+ *
+ * 打码还原的人工判定动作 (第二层 ``unmask_decisions``).
+ */
+export type UnmaskDecisionAction = 'fill' | 'keep_masked' | 'skip_category';
+
+/**
+ * UnmaskDecisionRequestItem
+ *
+ * 对一处打码 (或一个类别) 的判定. ``action`` 为空表示撤销人工判定、回到自动判定.
+ */
+export type UnmaskDecisionRequestItem = {
+    /**
+     * Start
+     */
+    start: number;
+    /**
+     * Masked
+     */
+    masked: string;
+    action: UnmaskDecisionAction | null;
+    /**
+     * Fill
+     */
+    fill?: string | null;
+    /**
+     * Note
+     */
+    note?: string | null;
+};
+
+/**
+ * UnmaskDecisionView
+ *
+ * 一条当前有效的人工判定.
+ */
+export type UnmaskDecisionView = {
+    /**
+     * Start
+     */
+    start: number;
+    /**
+     * Masked
+     */
+    masked: string;
+    action: UnmaskDecisionAction;
+    /**
+     * Fill
+     */
+    fill: string | null;
+    /**
+     * Decided By
+     */
+    decided_by: string;
+    /**
+     * Note
+     */
+    note: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * UnmaskMethod
+ */
+export type UnmaskMethod = 'source' | 'lexicon' | 'context' | 'rule' | 'manual';
+
+/**
+ * UnmaskRecordItem
+ *
+ * 一部片一个字段当前的还原记录: 原文、还原后, 每处的判定与依据, 以及这份原文上的人工判定.
+ */
+export type UnmaskRecordItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    field: MetadataField;
+    /**
+     * Original
+     */
+    original: string;
+    /**
+     * Restored
+     */
+    restored: string;
+    /**
+     * Pending
+     */
+    pending: number;
+    /**
+     * Spans
+     */
+    spans?: Array<UnmaskSpan>;
+    /**
+     * Tag Items
+     */
+    tag_items?: Array<TagRestoreItem>;
+    /**
+     * Decisions
+     */
+    decisions?: Array<UnmaskDecisionView>;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * UnmaskRecordListResponse
+ */
+export type UnmaskRecordListResponse = {
+    /**
+     * Items
+     */
+    items: Array<UnmaskRecordItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * UnmaskResolveRequest
+ */
+export type UnmaskResolveRequest = {
+    /**
+     * Decisions
+     */
+    decisions: Array<UnmaskDecisionRequestItem>;
+    /**
+     * Rescrape
+     */
+    rescrape?: boolean;
+};
+
+/**
+ * UnmaskResolveResponse
+ */
+export type UnmaskResolveResponse = {
+    /**
+     * Written
+     */
+    written: number;
+    /**
+     * Rescrape Task Id
+     */
+    rescrape_task_id: number | null;
+    item: UnmaskRecordItem;
+};
+
+/**
+ * UnmaskSpan
+ *
+ * 一处打码的判定. ``start`` / ``end`` 是原值里的字符下标 (打码字之间夹着空白时只覆盖打码字本身).
+ */
+export type UnmaskSpan = {
+    /**
+     * Start
+     */
+    start: number;
+    /**
+     * End
+     */
+    end: number;
+    /**
+     * Masked
+     */
+    masked: string;
+    /**
+     * Context
+     */
+    context: string;
+    status: UnmaskStatus;
+    /**
+     * Fill
+     */
+    fill?: string | null;
+    method?: UnmaskMethod | null;
+    /**
+     * Word
+     */
+    word?: string | null;
+    word_class?: LexiconClass | null;
+    grade?: SourceGrade | null;
+    /**
+     * Sources
+     */
+    sources?: {
+        [key: string]: string;
+    };
+    /**
+     * Options
+     */
+    options?: Array<string>;
+    /**
+     * Suggestion
+     */
+    suggestion?: string | null;
+    /**
+     * Seen
+     */
+    seen?: number | null;
+    /**
+     * Reason
+     */
+    reason?: string;
+};
+
+/**
+ * UnmaskStatus
+ */
+export type UnmaskStatus = 'applied' | 'review' | 'kept' | 'legacy';
+
+/**
+ * UnmaskTagSourceCount
+ *
+ * 只有这一个收录站给了、因此补上的类别: 涉及多少部、多少个类别.
+ */
+export type UnmaskTagSourceCount = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Titles
+     */
+    titles: number;
+    /**
+     * Categories
+     */
+    categories: number;
+    /**
+     * Excluded
+     */
+    excluded: boolean;
+};
+
+/**
+ * UnmaskTagSourcesResponse
+ */
+export type UnmaskTagSourcesResponse = {
+    /**
+     * Items
+     */
+    items: Array<UnmaskTagSourceCount>;
 };
 
 /**
@@ -15612,6 +15923,98 @@ export type ResolveIdentityReviewResponses = {
 };
 
 export type ResolveIdentityReviewResponse = ResolveIdentityReviewResponses[keyof ResolveIdentityReviewResponses];
+
+export type ListUnmaskRecordsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Pending Only
+         */
+        pending_only?: boolean;
+        /**
+         * Field
+         */
+        field?: MetadataField | null;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/unmask-records';
+};
+
+export type ListUnmaskRecordsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListUnmaskRecordsError = ListUnmaskRecordsErrors[keyof ListUnmaskRecordsErrors];
+
+export type ListUnmaskRecordsResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskRecordListResponse;
+};
+
+export type ListUnmaskRecordsResponse = ListUnmaskRecordsResponses[keyof ListUnmaskRecordsResponses];
+
+export type UnmaskTagSourcesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/unmask-records/tag-sources';
+};
+
+export type UnmaskTagSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskTagSourcesResponse;
+};
+
+export type UnmaskTagSourcesResponse2 = UnmaskTagSourcesResponses[keyof UnmaskTagSourcesResponses];
+
+export type ResolveUnmaskRecordData = {
+    body: UnmaskResolveRequest;
+    path: {
+        /**
+         * Record Id
+         */
+        record_id: number;
+    };
+    query?: never;
+    url: '/api/unmask-records/{record_id}/resolve';
+};
+
+export type ResolveUnmaskRecordErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveUnmaskRecordError = ResolveUnmaskRecordErrors[keyof ResolveUnmaskRecordErrors];
+
+export type ResolveUnmaskRecordResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskResolveResponse;
+};
+
+export type ResolveUnmaskRecordResponse = ResolveUnmaskRecordResponses[keyof ResolveUnmaskRecordResponses];
 
 export type BrowserBackendsData = {
     body?: never;

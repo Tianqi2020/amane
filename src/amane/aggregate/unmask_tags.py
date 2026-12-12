@@ -12,6 +12,9 @@ Reluctant、G*******g、Groping、Training、H*******m、D***k Girl), 旧 NFO �
 
 补进去的是证据最强那个来源的原写法 (如官网的「レイプ」、r18dev 的「Reluctant」), 之后照常过类别收敛.
 标签自己的来源与旧 NFO 不当证据. 来源快照只读, 补了什么、凭什么都记下来, 可按快照重算.
+
+人工判定 (``DecisionAction.SKIP_CATEGORY``, 以类别代码为键, 同组任一代码对上即算) 让这一类不补, 记成 ``kept``;
+设置 ``unmask.tag_exclude_sources`` 里的来源由调用方从 ``others`` 里去掉, 只靠它们的类别因此不补.
 """
 
 from collections.abc import Mapping, Sequence
@@ -22,7 +25,7 @@ from ..enums import SiteName
 from .reconcile import base_site
 from .rescue import is_rescue_snapshot
 from .stale import is_identity_marked
-from .unmask import Lexicon, SourceGrade, UnmaskStatus, site_kind
+from .unmask import DecisionAction, Lexicon, SourceGrade, SpanDecision, UnmaskStatus, site_kind
 
 __all__ = ["TagRestore", "TagRestoreItem", "restore_censored_tags", "source_tags"]
 
@@ -44,6 +47,8 @@ class TagRestoreItem(BaseModel):
     sources: dict[str, str]
     """来源 → 它给的标签写法."""
     reason: str = ""
+    manual: bool = False
+    """按人工判定定的 (``kept`` = 人工定为不补)."""
 
 
 class TagRestore(BaseModel):
@@ -92,10 +97,12 @@ def restore_censored_tags(
     others: Mapping[str, Sequence[str]],
     codes: Mapping[str, str | None],
     lexicon: Lexicon,
+    decisions: Mapping[str, SpanDecision] | None = None,
 ) -> TagRestore | None:
     """补回 ``tags`` 缺的敏感类别. ``others`` = 来源 → 它的标签 (见 ``source_tags``); ``codes`` = 标签 → 类别代码.
+    ``decisions`` = 类别代码 → 人工判定.
 
-    没有可补也没有待审的类别时返回 ``None``.
+    没有可补、没有待审也没有人工判定过的类别时返回 ``None``.
     """
     have = {codes.get(tag) for tag in tags}
     added: list[str] = []
@@ -117,6 +124,23 @@ def restore_censored_tags(
         best = min(sites, key=lambda site: (_RANK[site_kind(site)], site))
         code = codes[sites[best]]
         assert code is not None
+        skipped = any(
+            (decision := (decisions or {}).get(c)) is not None and decision.action is DecisionAction.SKIP_CATEGORY
+            for c in group
+        )
+        if skipped:
+            items.append(
+                TagRestoreItem(
+                    status=UnmaskStatus.KEPT,
+                    code=code,
+                    tag=sites[best],
+                    grade=grade,
+                    sources=dict(sorted(sites.items())),
+                    reason="人工定为不补",
+                    manual=True,
+                )
+            )
+            continue
         items.append(
             TagRestoreItem(
                 status=UnmaskStatus.APPLIED,
