@@ -52,12 +52,24 @@ class _Run:
         return self.consecutive_failures >= _MAX_CONSECUTIVE_FAILURES
 
 
+def _snapshot_series_name(snapshot: dict[str, Any]) -> str | None:
+    value = snapshot.get("series")
+    return value if isinstance(value, str) and value else None
+
+
 def _raw_series_id(film: Metadata) -> str | None:
-    """刮削时记进来源快照的 DMM 系列 ID; 该字段只有新刮的片才有."""
-    for site in _RAW_SERIES_SITES:
-        snapshot: dict[str, Any] = current_sources(film.raw).get(site, {})
+    """刮削时记进来源快照的 DMM 系列 ID; 该字段只有新刮的片才有.
+
+    系列 ID 必须与库里的系列名同源: 只取「给出这个系列名」的快照里的 ID (被排除 / 定不下 / 存疑的站不在 ``current_sources`` 里),
+    系列名的来源站优先; 快照给的系列名与库里的不是同一个, 它的 ID 就是别的系列的, 不取.
+    """
+    sources = current_sources(film.raw)
+    chosen = (film.field_sources or {}).get("series")
+    order = [chosen.split(":", 1)[0]] if chosen else []
+    for site in (*order, *_RAW_SERIES_SITES):
+        snapshot: dict[str, Any] = sources.get(site, {})
         value = snapshot.get("series_id")
-        if isinstance(value, str) and value:
+        if isinstance(value, str) and value and _snapshot_series_name(snapshot) == film.series:
             return value
     return None
 
