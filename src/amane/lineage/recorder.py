@@ -161,9 +161,8 @@ def build_values(
                     steps.append(f"barred:{states[row_source]}")
             elif (
                 origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
-            ):
-                if snapshots[source].get(name) != item:
-                    steps.append("processed")
+            ) and snapshots[source].get(name) != item:
+                steps.append("processed")
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
