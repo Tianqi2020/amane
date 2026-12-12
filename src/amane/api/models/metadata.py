@@ -1,8 +1,8 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...db import Metadata
 from ...db.completeness import CompletenessState
@@ -124,6 +124,7 @@ PartialMetadata = create_partial_model(
         "field_sources",
         "lineage_judgment_id",
         "locked_fields",
+        "user_locked_fields",
         "rating",
         "release_physical",
         "release_digital",
@@ -185,6 +186,8 @@ class CompletenessStatsResponse(BaseModel):
 
 class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
+    trailer_local_url: str | None = None
+    """预告片已下载在本地资源库时的站内地址; 播放优先用它, 断网或换了出口也能看. 本地没有 (未下载 / 已清理) 为空."""
     completeness: list[CompletenessEntry] = []
     """全部检查项的逐项状态."""
     files: list[MediaFileResponse]
@@ -218,6 +221,10 @@ class MetadataLocksRequest(BaseModel):
     """整体替换锁定字段集合."""
 
     fields: list[MetadataField] = Field(default_factory=list, description="锁定的字段集合; 空集解除全部锁定")
+    mark_user: list[MetadataField] = Field(
+        default_factory=list,
+        description="明确要锁住的字段 (「全部锁定」): 不论原来是否已锁都记为用户加的锁, 旧版本导入留下的锁也转成用户锁",
+    )
 
 
 class CropPosterRequest(CropBoxRequest):
@@ -233,6 +240,21 @@ class MetadataBatchScrapeRequest(BaseModel):
         default_factory=lambda: {CacheKind.metadata, CacheKind.trans},
         description="启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新",
     )
+    reimport_reset: bool = Field(
+        default=False,
+        description="旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). "
+        "按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用",
+    )
+    reimport_fields: list[MetadataField] = Field(
+        default_factory=list,
+        description="只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段",
+    )
+
+    @model_validator(mode="after")
+    def _fields_need_reset(self) -> Self:
+        if self.reimport_fields and not self.reimport_reset:
+            raise ValueError("reimport_fields 只在 reimport_reset 开启时生效")
+        return self
 
 
 class MetadataBatchScrapeResponse(BaseModel):

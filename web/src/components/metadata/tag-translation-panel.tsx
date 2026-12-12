@@ -147,7 +147,7 @@ function RepairButton() {
       message: t("tagTranslation.repairBody"),
       confirmLabel: t("tagTranslation.repair"),
     });
-    if (ok) submit.mutate({ body: { type: "tag_translation_repair" } });
+    if (ok) submit.mutate({ body: { type: "tag_translation_repair", confirm_all: true } });
   };
   return (
     <Button
@@ -180,7 +180,7 @@ function NfoTagRepairButton() {
       message: t("tagTranslation.nfoRepairBody"),
       confirmLabel: t("tagTranslation.nfoRepair"),
     });
-    if (ok) submit.mutate({ body: { type: "nfo_tag_repair" } });
+    if (ok) submit.mutate({ body: { type: "nfo_tag_repair", confirm_all: true } });
   };
   return (
     <Button
@@ -220,7 +220,7 @@ function LeftoverButtons() {
       message: t("tagTranslation.leftoverBody"),
       confirmLabel: t("tagTranslation.leftover"),
     });
-    if (ok) submit.mutate({ body: { type: "tag_translate_leftover" } });
+    if (ok) submit.mutate({ body: { type: "tag_translate_leftover", confirm_all: true } });
   };
   return (
     <>

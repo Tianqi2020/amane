@@ -72,6 +72,7 @@ from ..repo_types import (
     _metadata_uncensored_predicate,
     _utcnow,
     check_user_rating,
+    user_evidence_fields,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
@@ -185,17 +186,25 @@ _LOCK_FIELD_COLUMN: dict[MetadataField, str] = {
 _LOCK_COLUMN_FIELD: dict[str, MetadataField] = {column: field for field, column in _LOCK_FIELD_COLUMN.items()}
 
 
-def _unchanged_since_plan(meta: Metadata, plan: Mapping[MetadataField, tuple[object, str | None]]) -> set[str]:
-    """规划解锁之后值或来源没有变过、也不是手动写入的字段名: 只有它们可以在写库事务里解锁."""
+def _unchanged_since_plan(
+    meta: Metadata, plan: Mapping[MetadataField, tuple[object, str | None]], manual_reviews: Collection[str] = ()
+) -> set[str]:
+    """规划解锁之后值或来源没有变过、也不是手动写入的字段名: 只有它们可以在写库事务里解锁.
+
+    用户证据 (``user_evidence_fields``: 用户记录 / 手动来源 / ``MANUAL`` 判定行 ``manual_reviews``) 在规划之后出现的也不解:
+    用户把锁解开再锁上 (值没变) 时, 值与来源都对得上, 只有用户记录能看出这把锁已经是用户的了.
+    """
     columns = {_LOCK_FIELD_COLUMN[name] for name in plan}
     values = meta.model_dump(include=columns)
     sources = meta.field_sources or {}
+    mine = user_evidence_fields(meta.user_locked_fields, sources, manual_reviews)
     return {
         str(name)
         for name, (value, source) in plan.items()
         if values.get(_LOCK_FIELD_COLUMN[name]) == value
         and sources.get(str(name)) == source
         and source != MANUAL_FIELD_SOURCE
+        and str(name) not in mine
     }
 
 
@@ -259,6 +268,34 @@ def _merge_auto_locks(fields: MetadataFields, locked: set[MetadataField]) -> lis
     """MANUAL 写入: 把本次写入的可锁列并入锁定集."""
     written = {_LOCK_COLUMN_FIELD[key] for key in fields if key in _LOCK_COLUMN_FIELD}
     return [str(field) for field in MetadataField if field in locked | written]
+
+
+def _set_locks(meta: Metadata, locked: Collection[str], *, user_added: Collection[str] = ()) -> None:
+    """写锁定集合, 并让 ``user_locked_fields`` 跟着: 只留仍锁着的; ``user_added`` 里的 (用户这次加的) 并入.
+
+    ``locked_fields`` 按 ``MetadataField`` 枚举顺序, 不认识的锁名 (旧版本遗留) 排在末尾并保持原来的先后; ``user_locked_fields`` 按字母序.
+    """
+    wanted = {*locked}
+    known = {str(field) for field in MetadataField}
+    legacy_names = [name for name in dict.fromkeys([*(meta.locked_fields or []), *locked]) if name not in known]
+    meta.locked_fields = [str(field) for field in MetadataField if str(field) in wanted] + [
+        name for name in legacy_names if name in wanted
+    ]
+    kept = {*(meta.user_locked_fields or []), *user_added} & wanted
+    meta.user_locked_fields = sorted(kept)
+
+
+async def _user_locked_names(session: AsyncSession, meta: Metadata) -> set[str]:
+    """库里仍锁着、且有用户证据的字段名 (同一事务里读; 口径见 ``user_evidence_fields``)."""
+    manual = (
+        await session.exec(
+            select(col(NfoFieldReview.field)).where(
+                col(NfoFieldReview.metadata_id) == meta.id, col(NfoFieldReview.status) == NfoReviewStatus.MANUAL
+            )
+        )
+    ).all()
+    evidence = user_evidence_fields(meta.user_locked_fields, meta.field_sources, [str(f) for f in manual])
+    return {name for name in meta.locked_fields or [] if name in evidence}
 
 
 _KANA = re.compile("[぀-ヿ]")
@@ -669,8 +706,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if existing:
                 before = _image_signature(existing)
                 if release_locks:
-                    drop = _unchanged_since_plan(existing, release_locks)
-                    existing.locked_fields = [f for f in existing.locked_fields or [] if f not in drop]
+                    manual_reviews = (
+                        await session.exec(
+                            select(col(NfoFieldReview.field)).where(
+                                col(NfoFieldReview.metadata_id) == existing.id,
+                                col(NfoFieldReview.status) == NfoReviewStatus.MANUAL,
+                            )
+                        )
+                    ).all()
+                    drop = _unchanged_since_plan(existing, release_locks, [str(f) for f in manual_reviews])
+                    _set_locks(existing, [f for f in existing.locked_fields or [] if f not in drop])
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
@@ -756,7 +801,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if mode is WriteMode.AUTO and not bypass_locks:
             updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
         else:
-            metadata.locked_fields = _merge_auto_locks(updates, locked)
+            merged = _merge_auto_locks(updates, locked)
+            # 手动写入随之加的锁是用户的; 程序改值 (bypass_locks) 加的不是.
+            written = {str(_LOCK_COLUMN_FIELD[key]) for key in updates if key in _LOCK_COLUMN_FIELD}
+            _set_locks(metadata, merged, user_added=written if mode is WriteMode.MANUAL else ())
         if mode is WriteMode.MANUAL:
             # 手动写入的字段 (含合并对话框选定的来源值) 一律记 manual 来源, 与站点来源区分; 合并带来的来源名在此被覆盖.
             marked = {str(_LOCK_COLUMN_FIELD[column]) for column in updates if column in _LOCK_COLUMN_FIELD}
@@ -985,8 +1033,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
     ) -> NfoFieldReview | None:
         """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
 
-        写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁, 写入后仍锁定;
-        ``unlock`` 为真 (按来源顺序规则定值的字段, 规则行不加锁) 时写入后解开该字段的锁;
+        写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁 (旧版本导入留下的锁), 写入后锁定状态回到写入前;
+        ``unlock`` 为真 (按来源顺序规则定值的字段) 时写入后解开该字段的锁. 该字段被用户锁着 (``_user_locked_names``) 而本次要写值或解锁时什么都不改, 返回 None;
         ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
         或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
         """
@@ -998,7 +1046,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
+            if (updates or unlock) and str(review.field) in await _user_locked_names(session, metadata):
+                # 用户锁着 (界面设锁 / 手改 / 人工判定): 不写值、不解锁, 记录也不动, 上层记为跳过 (只改理由状态的调用不受影响).
+                return None
             before = None
+            prior_locks = list(metadata.locked_fields or [])
             if updates:
                 fields = dict(_normalize_text_fields(updates))
                 if source is not None:
@@ -1017,9 +1069,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     actor_genders=actor_genders,
                     bypass_locks=True,
                 )
-            if unlock and str(review.field) in (metadata.locked_fields or []):
-                metadata.locked_fields = [f for f in metadata.locked_fields if f != str(review.field)]
-                session.add(metadata)
+            # 程序按判定改值不是用户加锁: 锁定状态回到写入前 (写入时已被锁的仍锁着), ``unlock`` 为真时再解开该字段.
+            _set_locks(metadata, [f for f in prior_locks if not (unlock and f == str(review.field))])
+            session.add(metadata)
             review.status = status
             review.choice = choice
             review.confidence = confidence
@@ -1263,6 +1315,27 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.refresh(metadata)
             return metadata
 
+    async def list_metadata_raw(self, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:
+        """站点快照状态用 (只读, 按 id 分页, 不含已弃置的): 条目的身份键、内容类型与全部站点快照 ``raw``."""
+        async with self._session() as session:
+            result = await session.exec(
+                select(Metadata)
+                .where(col(Metadata.discarded_at).is_(None))
+                .order_by(col(Metadata.id))
+                .offset(offset)
+                .limit(limit)
+            )
+            return [
+                {
+                    "id": m.id,
+                    "number": m.number,
+                    "variant": m.variant,
+                    "content_type": m.content_type,
+                    "raw": m.raw or {},
+                }
+                for m in result.all()
+            ]
+
     async def list_metadata_values(self, *, offset: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         """第二层自检用: 条目的身份键、第二层指针与全部登记的值列 (只读, 按 id 分页)."""
         from ...lineage.fields import RECORDED
@@ -1307,9 +1380,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 align_keys=True,
             )
             if not keep_locked:
-                metadata.locked_fields = [f for f in (metadata.locked_fields or []) if f != name]
+                _set_locks(metadata, [f for f in (metadata.locked_fields or []) if f != name])
             else:
-                metadata.locked_fields = sorted({*(metadata.locked_fields or []), name})
+                # 用户选了来源并要求保持锁定: 这把锁是用户的.
+                _set_locks(metadata, {*(metadata.locked_fields or []), name}, user_added=[name])
             session.add(metadata)
             note_source(
                 metadata.number,
@@ -1342,18 +1416,57 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
 
-    async def set_metadata_locks(self, metadata_id: int, fields: Collection[MetadataField]) -> Metadata | None:
-        """整体替换锁定字段集合, 不修改 ``updated_at``. 不存在返回 None."""
+    async def set_metadata_locks(
+        self,
+        metadata_id: int,
+        fields: Collection[MetadataField],
+        *,
+        by_user: bool = True,
+        mark_user: Collection[MetadataField] = (),
+    ) -> Metadata | None:
+        """整体替换锁定字段集合, 不修改 ``updated_at``. 不存在返回 None.
+
+        ``by_user`` (默认; 界面与助手工具走这里) 为真时, 相对现有锁**新增**的字段记入 ``user_locked_fields`` (重导时据此保留);
+        原来就锁着的不改记录 (整体替换时界面会把现有锁一并发回来). ``mark_user`` 里的字段 (界面「全部锁定」这类明确要锁住的动作) 不论原来是否已锁
+        都记为用户锁, 旧版本导入留下的锁也因此转成用户锁. 去掉的锁一并从记录里去掉. 程序自己调时传 ``by_user=False``.
+        先取写锁: 要读出现有的锁才算得出新增了哪些, 读写同在一个事务里, 不与刮削解锁、手改写入交错.
+        """
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
-            wanted = set(fields)
-            metadata.locked_fields = [str(field) for field in MetadataField if field in wanted]
+            wanted = {str(field) for field in fields}
+            added = (
+                (wanted - set(metadata.locked_fields or []) | {str(f) for f in mark_user}) & wanted
+                if by_user
+                else set()
+            )
+            _set_locks(metadata, wanted, user_added=added)
             session.add(metadata)
             await session.commit()
             await session.refresh(metadata)
             return metadata
+
+    async def release_stale_locks(self, metadata_id: int, fields: Collection[MetadataField]) -> set[str]:
+        """程序解开 ``fields`` 里已过时的锁 (旧译文留下的), 返回实际解开的字段名; 不修改 ``updated_at``.
+
+        在写事务里**重读**这一行: 只去掉 ``fields`` 里此刻没有用户证据的锁 (口径见 ``user_evidence_fields``), 别的锁与用户记录一概不动.
+        规划到写入之间用户新加的锁 (或把旧锁标成用户锁) 因此不会被覆盖. 条目不存在时返回空集.
+        """
+        wanted = {str(field) for field in fields}
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None:
+                return set()
+            drop = (wanted & set(metadata.locked_fields or [])) - await _user_locked_names(session, metadata)
+            if not drop:
+                return set()
+            _set_locks(metadata, [name for name in metadata.locked_fields or [] if name not in drop])
+            session.add(metadata)
+            await session.commit()
+            return drop
 
     async def delete_metadata(self, metadata_id: int) -> bool:
         """级联见 ``cascade_delete_metadata``. 不存在返回 False."""

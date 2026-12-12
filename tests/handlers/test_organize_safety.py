@@ -24,13 +24,13 @@ async def _assert_sidecars_pending(repo: Repository, media_id: int) -> None:
     assert [(i.media_file_id, i.phase) for i in intents] == [(media_id, INTENT_SIDECARS_PENDING)]
 
 
-async def _setup(repo: Repository, tmp_path: Path, *, write_nfo: bool = True):
+async def _setup(repo: Repository, tmp_path: Path, *, write_nfo: bool = True, auto_organize: bool = False):
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
     src = src_dir / "NSFS-039.mp4"
     src.write_bytes(b"video")
-    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=write_nfo)
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=write_nfo, auto_organize=auto_organize)
     assert lib.id is not None
     meta = await repo.upsert_metadata(number="NSFS-039", studio="Studio")
     assert meta.id is not None
@@ -70,7 +70,48 @@ async def test_post_move_error_still_commits_path(
 async def test_cancel_after_move_waits_for_commit(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """视频已挪走后任务被取消: 先把这个文件做完 (路径提交) 再传播取消."""
+    """视频已挪走后任务被取消, 且后面还有文件: 先把这个文件做完 (路径提交) 再传播取消, 后面的不动."""
+    lib, media, _src, dest = await _setup(repo, tmp_path)
+    assert lib.id is not None
+    later_src = Path(lib.path) / "incoming" / "ZZZ-001.mp4"
+    later_src.write_bytes(b"video")
+    later_meta = await repo.upsert_metadata(number="ZZZ-001", studio="Studio")
+    later = await repo.create_media_file(
+        lib.id, path=str(later_src), number="ZZZ-001", status=MediaFileStatus.SCRAPED, metadata_id=later_meta.id
+    )
+    in_nfo = asyncio.Event()
+
+    async def slow_nfo(*_a: object, **_k: object) -> None:
+        in_nfo.set()
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr("amane.handlers.file.write_nfo_file", slow_nfo)
+    task = asyncio.create_task(
+        OrganizeHandler(repo, HotSettings(), resource_store).handle(OrganizePayload(library_id=lib.id, path=lib.path))
+    )
+    later_dest = Path(lib.path) / "Studio" / "ZZZ-001" / "ZZZ-001.mp4"
+    await asyncio.wait_for(in_nfo.wait(), timeout=5)
+    # 处理顺序不在本测试范围内: 正在收尾的那个已挪走, 另一个原样.
+    moved = [(m, s, d) for m, s, d in ((media, _src, dest), (later, later_src, later_dest)) if d.exists()]
+    assert len(moved) == 1
+    (first,) = moved
+    second = (later, later_src, later_dest) if first[0] is media else (media, _src, dest)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for mf, path in ((first[0], first[2]), (second[0], second[1])):
+        assert mf.id is not None
+        row = await repo.get_media_file(mf.id)
+        assert row is not None and Path(row.path) == path
+    assert second[1].exists() and not second[2].exists()
+    assert await repo.list_organize_intents() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_after_last_file_settled_completes(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消落在最后一个文件已挪走之后 (Q100): 整理其实做完了, 任务按成功记, 不报「已由用户取消」."""
     lib, media, _src, dest = await _setup(repo, tmp_path)
     in_nfo = asyncio.Event()
 
@@ -84,10 +125,12 @@ async def test_cancel_after_move_waits_for_commit(
         OrganizeHandler(repo, HotSettings(), resource_store).handle(OrganizePayload(library_id=lib.id, path=lib.path))
     )
     await asyncio.wait_for(in_nfo.wait(), timeout=5)
-    assert dest.exists()
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    result = await asyncio.wait_for(task, timeout=5)
+    assert result.success is True and result.result is not None
+    assert (result.result.organized, result.result.failed) == (1, 0)
+    assert result.result.cancelled_after_finish is True
+    assert not task.cancelled()
     assert media.id is not None
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == dest
@@ -400,10 +443,10 @@ def test_staged_move_never_overwrites(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_reconcile_finishes_cross_volume_move(repo: Repository, tmp_path: Path) -> None:
-    """跨卷挪动只差删源: 两边大小一致 -> 删临时文件、补删源、提交路径, 并排一个补写 NFO 的整理任务."""
+    """跨卷挪动只差删源: 两边大小一致 -> 删临时文件、补删源、提交路径, 库开了自动整理时排一个补写 NFO 的整理任务."""
     from amane.enums import MoveMode
 
-    lib, media, src, dest = await _setup(repo, tmp_path)
+    lib, media, src, dest = await _setup(repo, tmp_path, auto_organize=True)
     assert media.id is not None
     await repo.begin_organize_intent(
         media.id,
@@ -426,6 +469,30 @@ async def test_reconcile_finishes_cross_volume_move(repo: Repository, tmp_path: 
     assert row is not None and Path(row.path) == dest
     tasks = await repo.list_tasks()
     assert any(str(t.type) == "organize" for t in tasks)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_leaves_sidecars_to_user_without_auto_organize(repo: Repository, tmp_path: Path) -> None:
+    """库没开自动整理 (Q130): 对账照样补提交路径, 但不自动排整理; 待补记录保留, 留给用户下次整理时补上."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    dest.parent.mkdir(parents=True)
+    src.rename(dest)
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == dest
+    assert not [t for t in await repo.list_tasks() if str(t.type) == "organize"]
+    await _assert_sidecars_pending(repo, media.id)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -519,10 +586,13 @@ async def test_cancel_after_move_records_worklog(
     )
     await asyncio.wait_for(in_nfo.wait(), timeout=5)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    # 唯一的文件已挪走: 任务按完成记 (Q100), 工作文件只记一行, 不重复.
+    result = await asyncio.wait_for(task, timeout=5)
+    assert result.success is True and result.result is not None and result.result.cancelled_after_finish
     csv_files = list(target_root.glob("*.csv"))
-    assert csv_files and "NSFS-039" in csv_files[0].read_text(encoding="utf-8-sig")
+    assert csv_files
+    rows = csv_files[0].read_text(encoding="utf-8-sig").splitlines()[1:]
+    assert len(rows) == 1 and ",NSFS-039," in rows[0]
 
 
 # --- 第二轮复核 ---
@@ -1051,7 +1121,7 @@ async def test_reconcile_cancelled_during_commit_still_queues_sidecars(
     from amane.db.models import TaskStatus, TaskType
     from amane.handlers.file import reconcile_organize_intent
 
-    lib, media, src, dest = await _setup(repo, tmp_path)
+    lib, media, src, dest = await _setup(repo, tmp_path, auto_organize=True)
     assert media.id is not None
     (src.parent / "NSFS-039.srt").write_text("subtitle")
     await repo.begin_organize_intent(
@@ -1270,3 +1340,95 @@ async def test_discard_and_library_delete_drop_intents(repo: Repository, tmp_pat
     assert [i.media_file_id for i in await repo.list_organize_intents()] == [other.id]
     await repo.delete_library(lib.id)
     assert await repo.list_organize_intents() == []
+
+
+# --- PR 100 复审遗留 (Q97 Q98 Q99) ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_intent_replanned_then_both_gone_is_cleared_with_worklog(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q97: 待补记录被补排的整理改写成新目标后, 视频在源 (库记录处) 和新目标都不在: 清记录、工作文件必留一行, 不再排整理."""
+    from amane.handlers.file import IntentOutcome, reconcile_organize_intent
+
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    replanned = dest.parent.parent / "NSFS-039 (new)" / "NSFS-039.mp4"
+    # 补排的整理写下新目标 (源是库记录的位置); 记录仍是待补.
+    await repo.begin_organize_intent(
+        media_id, source_path=str(dest), dest_path=str(replanned), library_root=lib.path, dest_library_id=None
+    )
+    await _assert_sidecars_pending(repo, media_id)
+    queued = await _organize_task_count(repo)
+    dest.unlink()
+    intent = await repo.get_organize_intent(media_id)
+    assert intent is not None
+    assert await reconcile_organize_intent(repo, intent) is IntentOutcome.CLEARED
+    assert await repo.list_organize_intents() == []
+    assert await _organize_task_count(repo) == queued
+    assert "源文件与目标都不在" in _worklog_text(Path(lib.path))
+
+
+async def _setup_copy_interrupted_after_subtitle(repo: Repository, tmp_path: Path, subtitle_at_target: bytes):
+    """复制方式整理在视频与字幕都落好之后、提交之前被打断: 源目录的视频和字幕都还在 (复制不删源)."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    (src.parent / "NSFS-039.srt").write_bytes(b"subtitle")
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.COPY),
+    )
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(src.read_bytes())
+    (dest.parent / "NSFS-039.srt").write_bytes(subtitle_at_target)
+    return lib, media, src, dest
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_mode_carry_over_skips_subtitle_already_placed(repo: Repository, tmp_path: Path) -> None:
+    """Q98: 复制方式下中断前字幕已落好 (内容相同), 对账补字幕不往工作文件写「字幕目标已被占用」."""
+    lib, _media, src, dest = await _setup_copy_interrupted_after_subtitle(repo, tmp_path, b"subtitle")
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert "字幕目标已被占用" not in _worklog_text(Path(lib.path))
+    assert (src.parent / "NSFS-039.srt").exists() and (dest.parent / "NSFS-039.srt").read_bytes() == b"subtitle"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_mode_carry_over_still_reports_different_subtitle(repo: Repository, tmp_path: Path) -> None:
+    """Q98 反例: 目标处是另一份字幕 (内容不同), 照样记冲突, 不覆盖."""
+    lib, _media, _src, dest = await _setup_copy_interrupted_after_subtitle(repo, tmp_path, b"other subtitle")
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert "字幕目标已被占用" in _worklog_text(Path(lib.path))
+    assert (dest.parent / "NSFS-039.srt").read_bytes() == b"other subtitle"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cross_library_carry_over_uses_source_library_subtitle_extensions(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q99: 跨库整理中断后补字幕, 发现字幕按源库的字幕扩展名, 落盘保留字幕自己的扩展名; 不看去向库的扩展名设置."""
+    lib, media, src, _dest = await _setup(repo, tmp_path)
+    assert lib.id is not None and media.id is not None
+    target_root = tmp_path / "target"
+    target_root.mkdir()
+    target = await repo.create_library(name="dst", path=str(target_root), write_nfo=False, subtitle_extensions=[".srt"])
+    assert target.id is not None
+    await repo.update_library(lib.id, organize_target_id=target.id, subtitle_extensions=[".ass"])
+    (src.parent / "NSFS-039.ass").write_bytes(b"ass subtitle")
+    (src.parent / "NSFS-039.srt").write_bytes(b"srt subtitle")  # 源库不认 .srt: 不该被带走
+    dest = target_root / "Studio" / "NSFS-039" / "NSFS-039.mp4"
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=target.path, dest_library_id=target.id
+    )
+    dest.parent.mkdir(parents=True)
+    src.rename(dest)
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert (dest.parent / "NSFS-039.ass").read_bytes() == b"ass subtitle"
+    assert not (dest.parent / "NSFS-039.srt").exists()
+    assert (src.parent / "NSFS-039.srt").exists() and not (src.parent / "NSFS-039.ass").exists()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -105,8 +106,8 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert first.success and first.result is not None
     assert await _tags_of(repo, "AAA-001") == ["NTR", "多P", "潮吹"]
     assert await _tags_of(repo, "AAA-002") == ["多P", "潮吹", "强迫口交", "拉拉队", "后宫"]
-    # 待判的 (羞辱、辱め) 与未知的按原名保留; 手动译名优先: 三种写法都是「臀控」.
-    assert await _tags_of(repo, "AAA-003") == ["羞辱", "辱め", "拉拉队", "NTR", "臀控"]
+    # 待判的 (辱め) 与未知的按原名保留; 羞辱 由用户定为凌辱 (Q131 D5); 手动译名优先: 三种写法都是「臀控」.
+    assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "臀控"]
     assert await _tags_of(repo, "AAA-004") == ["完全没见过的写法", "VR専用", "巨乳"]
     names = await _entity_names(repo)
     assert not names & {"高清", "4K", "中文字幕", "帧率:60FPS", "独占配信", "DMM独家", "单体作品", "寝取", "美臀"}
@@ -114,8 +115,8 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert result.films_changed == 3
     assert result.attr_dropped == 8
     assert result.mapped > 0 and result.kept > 0
-    assert result.pending_review == 3  # 羞辱、辱め、完全没见过的写法
-    assert result.seeded == 345
+    assert result.pending_review == 2  # 辱め、完全没见过的写法
+    assert result.seeded == 353
     assert result.tags_after < result.tags_before
     mapping = (await repo.get_genre_mappings([genre_key("完全没见过的写法")]))[genre_key("完全没见过的写法")]
     assert mapping.action is GenreMappingAction.REVIEW and mapping.origin is GenreMappingOrigin.RULE
@@ -131,7 +132,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     )
     assert second.result.seeded == 0
     assert second.result.tags_before == second.result.tags_after == result.tags_after
-    assert await _tags_of(repo, "AAA-003") == ["羞辱", "辱め", "拉拉队", "NTR", "臀控"]
+    assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "臀控"]
 
 
 async def test_canonicalize_never_creates_nfo_sync_tasks(repo: Repository) -> None:
@@ -259,7 +260,7 @@ async def test_seed_does_not_overwrite_existing_rows(repo: Repository) -> None:
 
     await repo.set_genre_mapping("羞辱", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="羞辱")
     added = await repo.seed_genre_mappings(load_seed())
-    assert added == 344
+    assert added == 352
     row: GenreMapping = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
     assert row.origin is GenreMappingOrigin.MANUAL and row.action is GenreMappingAction.KEEP
 
@@ -481,3 +482,100 @@ async def test_blocked_names_are_counted_apart_from_dropped_attributes(repo: Rep
     outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
     assert outcome.result is not None
     assert (outcome.result.blocked, outcome.result.attr_dropped) == (1, 1)
+
+
+async def test_real_run_backs_up_before_writing_and_dry_run_does_not(repo: Repository, tmp_path: Path) -> None:
+    await _seed(repo, FILMS)
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, state_dir=tmp_path)
+    backups = tmp_path / "backups" / "genre-canonicalize"
+
+    dry = await handler.handle(GenreCanonicalizePayload(use_llm=False, dry_run=True))
+    assert dry.success and dry.result is not None and dry.result.backup is None
+    assert not backups.exists()
+
+    real = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+    assert real.success and real.result is not None
+    assert len(list(backups.glob("amane.db.pre-migrate-genre-canonicalize-*.bak"))) == 1
+    assert real.result.backup is not None
+    assert Path(real.result.backup).parent == backups
+
+
+async def test_backup_failure_refuses_without_touching_the_library(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed(repo, FILMS)
+    before = await _tags_of(repo, "AAA-001")
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, state_dir=tmp_path)
+
+    async def failing() -> bool:
+        return False
+
+    monkeypatch.setattr(handler, "_backup", failing)
+    outcome = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+    assert not outcome.success
+    assert await _tags_of(repo, "AAA-001") == before
+
+
+async def _counts(repo: Repository) -> tuple[int, int]:
+    async with repo._session() as session:
+        return len((await session.exec(select(MetadataTag))).all()), len(
+            (await session.exec(select(GenreMapping))).all()
+        )
+
+
+def _backed_handler(repo: Repository, state_dir: Path) -> GenreCanonicalizeHandler:
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    return GenreCanonicalizeHandler(repo, hot, translator=None, state_dir=state_dir)
+
+
+async def test_scoped_real_run_takes_no_backup(repo: Repository, tmp_path: Path) -> None:
+    await _seed(repo, FILMS)
+    outcome = await _backed_handler(repo, tmp_path).handle(GenreCanonicalizePayload(use_llm=False, tags=["羞辱"]))
+    assert outcome.success and outcome.result is not None and outcome.result.backup is None
+    assert not (tmp_path / "backups").exists()
+
+
+@pytest.mark.parametrize("mode", ["raises", "missing_db"])
+async def test_backup_error_or_missing_db_fails_without_touching_rows(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from amane.handlers import genre_canon
+
+    await _seed(repo, FILMS)
+    before = await _counts(repo)
+    state_dir = tmp_path
+    if mode == "raises":
+
+        def boom(*_a: object, **_k: object) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(genre_canon, "backup_sqlite_database", boom)
+    else:
+        state_dir = tmp_path / "no-db-here"
+        state_dir.mkdir()
+    outcome = await _backed_handler(repo, state_dir).handle(GenreCanonicalizePayload(use_llm=False))
+    assert not outcome.success
+    assert await _counts(repo) == before
+
+
+async def test_repeated_real_runs_keep_only_five_backups(repo: Repository, tmp_path: Path) -> None:
+    await _seed(repo, FILMS)
+    handler = _backed_handler(repo, tmp_path)
+    for _ in range(6):
+        outcome = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+        assert outcome.success
+    assert len(list((tmp_path / "backups" / "genre-canonicalize").glob("*.bak"))) == 5
+
+
+async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repository) -> None:
+    """库里排队 / 重试 / 恢复的任务载荷可能带已废弃的字段; 读回来不能报错 (只有提交入口拒绝未知字段)."""
+    await _seed(repo, FILMS)
+    handler = _handler(repo)
+    stored = {"dry_run": True, "use_llm": False, "retired_option": 1, "payload": {"tags": ["x"]}}
+    outcome = await handler.handle(handler.parse_payload(stored))
+    assert outcome.success

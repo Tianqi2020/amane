@@ -97,6 +97,19 @@ async def test_values_are_recorded_per_item_with_their_sources(store: LineageSto
 
 
 @pytest.mark.asyncio
+async def test_field_notes_become_the_first_steps_of_the_value_row(store: LineageStore) -> None:
+    """片长改写成文件实测时, 依据 (``file_measured:<依据>``) 记进该字段的 steps; 没有备注的字段不受影响."""
+    raw = _raw()
+    meta = _meta(raw)
+    sources = {**_result().field_sources, "runtime": "file_measured"}
+    rows = build_values(meta, sources, raw, task_id=None, field_notes={"runtime": ["file_measured:filename_marker"]})
+    runtime = next(r for r in rows if r["field"] == "runtime")
+    assert runtime["origin"] == "file" and "file_measured:filename_marker" in (runtime["steps"] or "")
+    title = next(r for r in rows if r["field"] == "title")
+    assert "file_measured" not in (title["steps"] or "")
+
+
+@pytest.mark.asyncio
 async def test_excluded_site_never_supplies_an_item(store: LineageStore) -> None:
     """图片只在被排除的站里有 (泄漏): 值必须记到那个站名下并标 barred, 追溯 (按被排除的站查) 才找得出来; 不能改记成别的站."""
     raw = _raw()
@@ -215,9 +228,9 @@ async def test_selfcheck_lists_values_without_a_record(store: LineageStore) -> N
 
 
 def test_product_key_rule_is_generic() -> None:
-    assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") == "0:abcd:10:"
-    assert product_key_of_url("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abcd010/") == "1:abcd:10:"
-    assert product_key_of_url("https://pics.dmm.co.jp/digital/video/1abcd00010c/1abcd00010cpl.jpg") == "1:abcd:10:c"
+    assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") == "0:abcd10:"
+    assert product_key_of_url("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abcd010/") == "1:abcd10:"
+    assert product_key_of_url("https://pics.dmm.co.jp/digital/video/1abcd00010c/1abcd00010cpl.jpg") == "1:abcd10:c"
     assert product_key_of_url("https://other.example/?id=abcd00010") is None
     assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") != product_key_of_url(
         "https://pics.dmm.co.jp/digital/video/1abcd00010c/x.jpg"
@@ -288,3 +301,42 @@ async def test_reused_sites_are_matched_by_snapshot_key_with_language_suffix(sto
     )
     by_site = {v["site_key"]: v for v in await store.rows("identity_site_verdicts", {"number": "ABC-001"})}
     assert (by_site["siteA:ja"]["cached"], by_site["siteB:zh_cn"]["cached"]) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_child_rows_carry_metadata_id(store: LineageStore) -> None:
+    """Q154: 逐站结论与字段取值带上判定的条目 id."""
+    jid = await store.record_judgment(
+        {"metadata_id": 7, "number": "ABC-001", "variant": ""},
+        [{"site_key": "siteA", "verdict": "accepted"}],
+        [{"field": "title", "value": '"t"', "value_hash": "h", "origin": "site", "source_key": "siteA"}],
+        source="scrape",
+    )
+    conn = await store.connection()
+    for table in ("identity_site_verdicts", "field_values"):
+        rows = await (await conn.execute(f"SELECT metadata_id FROM {table} WHERE judgment_id = ?", (jid,))).fetchall()
+        assert rows and all(r[0] == 7 for r in rows), table
+
+
+@pytest.mark.asyncio
+async def test_child_metadata_id_backfilled_on_open(tmp_path: Path) -> None:
+    """Q154 存量: 旧版写下的子表空 metadata_id 在打开时按判定补上, 已有值不动."""
+    path = tmp_path / "lineage.db"
+    s = LineageStore(path)
+    jid = await s.record_judgment(
+        {"metadata_id": 9, "number": "ABC-002", "variant": ""},
+        [{"site_key": "siteA", "verdict": "accepted"}],
+        [{"field": "title", "value": '"t"', "value_hash": "h", "origin": "site", "source_key": "siteA"}],
+        source="scrape",
+    )
+    conn = await s.connection()
+    await conn.execute("UPDATE identity_site_verdicts SET metadata_id = NULL")
+    await conn.execute("UPDATE field_values SET metadata_id = NULL")
+    await conn.commit()
+    await s.close()
+    s2 = LineageStore(path)
+    conn2 = await s2.connection()
+    for table in ("identity_site_verdicts", "field_values"):
+        rows = await (await conn2.execute(f"SELECT metadata_id FROM {table} WHERE judgment_id = ?", (jid,))).fetchall()
+        assert rows and all(r[0] == 9 for r in rows), table
+    await s2.close()

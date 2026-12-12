@@ -296,6 +296,8 @@ class TaskType(StrEnum):
     ACTOR_OVERVIEW_TRANSLATE = "actor_overview_translate"
     LEGACY_CLEANUP = "legacy_cleanup"
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
+    SOURCES_BACKFILL = "sources_backfill"
+    FACET_NAMES_SYNC = "facet_names_sync"
 
 
 class GenreMappingAction(StrEnum):
@@ -327,3 +329,7 @@ class UnmaskDecisionAction(StrEnum):
     """这处打码保留, 不还原."""
     SKIP_CATEGORY = "skip_category"
     """(标签) 这个被删的类别不补."""
+
+
+FAILURE_REASON_PREFIX = "裁决请求失败："
+"""请求失败 (超时、CLI 报错、内容审核拦截) 或答复无法解析时写进判定记录的理由前缀; 与「模型判定定不下」(理由是模型自己写的) 区分."""

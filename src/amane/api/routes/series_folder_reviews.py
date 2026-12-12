@@ -187,16 +187,24 @@ async def resolve_series_folder_review(
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
-    # 系列文件夹复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
-    organize = await repo.enqueue_organize(
-        OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
-        group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
-    )
-    organize_ids = [t.id for t, _reused in organize if t.id is not None]
+    # 整理只由用户本人发起 (Q130): 所在库开了自动整理才接着排, 否则只提示用户自己发起.
+    organize_manual = not library.auto_organize
+    organize_ids: list[int] = []
+    if not organize_manual:
+        organize = await repo.enqueue_organize(
+            OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
+            group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
+        )
+        organize_ids = [t.id for t, _reused in organize if t.id is not None]
     logger.info(
-        "series folder review resolved", review_id=review_id, action=str(req.action), organize_tasks=organize_ids
+        "series folder review resolved",
+        review_id=review_id,
+        action=str(req.action),
+        organize_tasks=organize_ids,
+        organize_manual=organize_manual,
     )
     return SeriesFolderResolveResponse(
         review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path, raw=metadata.raw),
         organize_task_ids=organize_ids,
+        organize_manual=organize_manual,
     )

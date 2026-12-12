@@ -12,7 +12,7 @@ from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
-from ..enums import DownloadableResource
+from ..enums import DownloadableResource, MetadataField
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
@@ -117,13 +117,20 @@ class ScrapePayload(BaseModel):
     带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     fresh_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """不复用库里快照、强制重新请求的站 (站名, 带语言的节点按站名一并算): 来源追溯页「一键重刮」对可疑站用; 其余站照常用缓存. 默认空."""
+    only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
+    兜底来源也不请求. 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
-    """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关."""
+    """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关.
+    开启后既不链自动整理, 也不补排: 片长待审被这次刮削撤掉、或多段副本凑齐时都不为其余文件 / 分段排整理, 这些文件停在「已刮削未整理」, 等用户手动整理."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
-    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
-    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
     """「重新开始」重提的刮削带上: 旧 NFO 导入成功之后、写库之前, 清掉该片上一轮的字段审核 (待审 / 大模型判定的) 并给来自导入的锁解锁, 让新一轮判定写得进去.
     旧 NFO 找不到或解析失败 (退回普通刮削) 时什么也不动. 默认关, 旧载荷照常加载."""
+    reimport_fields: list[MetadataField] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """只在 ``reimport_reset`` 为真时生效: 清行与解锁只限这些字段, 范围外的字段上锁、审核行都原样保留 (也不走规则定值的解锁).
+    空 = 全部字段 (``reimport_reset`` 原有行为); 空时不序列化, 旧载荷照常加载."""
+    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
+    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -191,6 +198,8 @@ class RescueSiteReport(BaseModel):
     """这个站被采用 (含佐证) 的字段."""
     queue_seconds: float | None = Field(default=None, exclude_if=lambda v: v is None)
     """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
+    triggers: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """这个站这次为什么被请求 (触发原因, 如 ``primary_missing`` / ``no_thumb`` / ``identity_unsettled``); 没请求的站在 ``reason`` 里 (如 ``on_demand_not_triggered``)."""
 
 
 class RescueNote(BaseModel):
@@ -249,6 +258,8 @@ class TranslationFailure(BaseModel):
     kind: TranslationFailureKind
     status_code: int | None = Field(default=None, exclude_if=lambda v: v is None)
     """``kind`` 为 ``http_error`` 时的 HTTP 状态码."""
+    retry: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """失败前重问所用的策略 (换提示词、调温度); 没重问过时不出现."""
     count: int = 1
     """失败的请求次数 (标签按条各请求一次)."""
 
@@ -399,6 +410,8 @@ class OrganizeResult(BaseModel):
     """「整理成功后自动清除」挪进回收目录的旧文件数 (设置默认关闭)."""
     legacy_cleanup_problems: int = 0
     """自动清除没做完的影片数 (跳过 / 失败 / 出错); 原因见工作记录与任务日志, 不影响整理结果."""
+    cancelled_after_finish: bool = False
+    """用户取消时最后一个文件已经挪走并提交: 整理按完成记, 只是这部片的旧文件清除等收尾没做 (Q100)."""
 
 
 # --- SCAN INVALID ---
@@ -639,6 +652,52 @@ class DiscardMovieNfoResult(BaseModel):
     truncated: bool = False
 
 
+# --- SOURCES BACKFILL ---
+
+
+class SourcesBackfillPayload(BaseModel):
+    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行."""
+
+
+class SourcesBackfillResult(BaseModel):
+    type: Literal[TaskType.SOURCES_BACKFILL] = TaskType.SOURCES_BACKFILL
+    metadata_scanned: int = 0
+    """读过的影片数."""
+    snapshots_seen: int = 0
+    """这些影片的 ``raw`` 里站点快照总数."""
+    snapshots_empty: int = 0
+    """除番号外没有任何字段而没写的快照数."""
+    written: int = 0
+    """本次新写入 ``snapshots`` 的行数 (含归档导入)."""
+    written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的行数, 按时间依据 (``task`` / ``import_inferred`` / ``archive``)."""
+    duplicates: int = 0
+    """已有同样的行 (上次回填写过, 或与实时观测内容相同) 而没写的数."""
+    archive_files: int = 0
+    archive_rows: int = 0
+    """读到的归档行数."""
+    archive_skipped: int = 0
+    """缺对象 / 站键 / 载荷 / 归档时间而跳过的归档行数."""
+    scrape_tasks: int = 0
+    """读到的 DONE 的 SCRAPE 任务记录数 (用来补抓取时间)."""
+    totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``snapshots`` 里各时间依据的总行数."""
+    resources_scanned: int = 0
+    """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
+    resource_rows_seen: int = 0
+    """这些行补出的下载记录总数 (当前版本、``history`` 旧版本、``sr_legacy``)."""
+    resource_written: int = 0
+    """本次新写入 ``resource_fetches`` 的行数."""
+    resource_written_by_basis: dict[str, int] = Field(default_factory=dict)
+    """本次新写入的下载记录, 按时间依据 (``task`` / ``import_inferred``)."""
+    resource_duplicates: int = 0
+    """已有同样的下载记录 (上次回填写过) 而没写的数."""
+    resource_totals_by_basis: dict[str, int] = Field(default_factory=dict)
+    """回填结束时 ``resource_fetches`` 里各时间依据的总行数."""
+    backup: str | None = None
+    """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
+
+
 # --- CLEANUP ---
 
 
@@ -729,7 +788,7 @@ class PosterUpscalePayload(BaseModel):
 class PosterUpscaleResult(BaseModel):
     type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
     enabled: bool = True
-    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    """``sr.enabled`` 关闭时为假: 只做旧资源修复 (取回被就地覆盖的原图, 与超分开关无关), 不超分."""
     candidates: int = 0
     """待超分的海报资源数 (去重后)."""
     upscaled: int = 0
@@ -825,6 +884,226 @@ class R18ImportResult(BaseModel):
     """False 表示远程未变化而跳过, 不是导入失败."""
     etag: str | None = None
     """导入后记录的 dump ETag, 供下次比对."""
+
+
+# --- FACET NAMES SYNC ---
+
+FACET_NAMES_SAMPLE_LIMIT = 50
+"""结果里列出的库内改名 / 合并 / 被拒绝 / 自检等条数上限 (每类); 全量见任务日志 (改名与合并逐条记 info)."""
+
+
+class FacetNamesSyncPayload(BaseModel):
+    """片商 / 厂牌显示名映射 (只改数据库, 不写 NFO、不触发整理)."""
+
+    dry_run: bool = Field(
+        default=False, description="只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库"
+    )
+
+
+class FacetNamesChange(BaseModel):
+    """库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体."""
+
+    old: str
+    new: str
+    films: int
+    """用旧名的影片数."""
+    action: Literal["rename", "merge"]
+
+
+class FacetNamesRejected(BaseModel):
+    """库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试."""
+
+    old: str
+    new: str
+    reason: str
+
+
+class FacetNamesMultiple(BaseModel):
+    """同步结束后自检: 同一个显示名在库里仍有多个名字."""
+
+    display: str
+    names: list[str]
+
+
+class FacetNamesRemovedTarget(BaseModel):
+    """被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来."""
+
+    source: str
+    target: str
+    films: int
+
+
+class FacetNamesFallbackEvidence(BaseModel):
+    """显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法."""
+
+    wanted: str
+    """原来要的来源 (``en`` / ``ja``)."""
+    used: str
+    """实际用的来源."""
+    contested_with: list[int] = Field(default_factory=list)
+    """占着那个名字的别的牌子的 r18dev id."""
+
+
+class FacetNamesByFilmRule(BaseModel):
+    """这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半)."""
+
+    name: str
+    target: str
+    films: int
+    """库里带这个名字的总片数."""
+    resolved: int
+    """其中在 r18dev 里认到牌子的片数."""
+    not_in_r18: int
+    no_brand: int
+    contested_with: list[int] = Field(default_factory=list)
+    """牌子的所有显示名来源都被别的 r18dev 牌子占着、因这些牌子在库里都不存在才启用时, 它们的 r18dev id."""
+    twins: list[int] = Field(default_factory=list)
+    """牌子是两个孪生牌子并成的 (同一家的配信 / 通販两套编号): 并起来的全部 r18dev id."""
+    display_fallback: FacetNamesFallbackEvidence | None = None
+
+
+class FacetNamesExtraRule(BaseModel):
+    """启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写)."""
+
+    name: str
+    target: str
+    contested_with: list[int] = Field(default_factory=list)
+
+
+class FacetNamesTwin(BaseModel):
+    """两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子."""
+
+    names: list[str]
+    ids: list[int]
+    display: str | None = None
+    """并成之后的显示名 (没有显示名的牌子为空)."""
+
+
+class FacetNamesDisplayFallback(BaseModel):
+    """显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法."""
+
+    names: list[str]
+    display: str
+    wanted: str
+    """原来要的来源 (``en`` / ``ja``)."""
+    used: str
+    wanted_name: str | None = None
+    """原来要的那个名字."""
+    contested_with: list[int] = Field(default_factory=list)
+
+
+class FacetNamesFilmChange(BaseModel):
+    """片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则)."""
+
+    number: str
+    old: str
+    new: str
+
+
+class FacetNamesByFilmConflict(BaseModel):
+    """有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名."""
+
+    name: str
+    target: str
+    """规则现在指向的显示名."""
+    others: list[str]
+    """那些片指向的别的牌子 (显示名)."""
+    films: int
+    contested: bool = False
+    """那些牌子正是规则的牌子的争用对象 (争用牌子的片落进了启用牌子的显示名)."""
+    samples: list[str] = Field(default_factory=list)
+    """样例番号 (指向别的牌子的片)."""
+    rule_removed: bool = False
+    """这次同步已把这个名字的规则删掉 (原始快照证明来源名两家共用), 或根本没有规则可保留 (启用的争用牌子的显示名)."""
+    moved: int = 0
+    """``films`` 里已按片改成它自己牌子的显示名的部数 (其余没动)."""
+
+
+class FacetNamesManualBrand(BaseModel):
+    """显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对)."""
+
+    names: list[str]
+    display: str
+    conflict: bool = False
+    """显示名的比对键还属于别的牌子, 这个牌子不处理 (未映射原因 manual_conflict)."""
+
+
+class FacetNamesKindOutcome(BaseModel):
+    """片商或厂牌一类的结果."""
+
+    brands: int = 0
+    """r18dev 里的牌子数 (名字写法相同的行已并成一个)."""
+    skipped_brands: int = 0
+    """显示名对不上唯一牌子等原因, 整个不处理的牌子数."""
+    rules_wanted: int = 0
+    """这次算出的自动规则总数."""
+    rules_added: int = 0
+    rules_changed: int = 0
+    rules_removed: int = 0
+    entities_renamed: int = 0
+    entities_merged: int = 0
+    films_changed: int = 0
+    """库里改了名字的影片数 (实体改名 / 并入的 + 片级改动的)."""
+    unmapped: int = 0
+    """库里在用、但 r18dev 里没有对应或对应不唯一的名字数 (清单见 ``GET /facets/{kind}/unmapped``)."""
+    unmapped_multiple: int = 0
+    """其中对应不唯一 (多个牌子) 的名字数."""
+    unmapped_manual_conflict: int = 0
+    """其中显示名来自手动规则、却属于别的牌子 (不新写规则、不并入, 交人定) 的名字数."""
+    unmapped_not_in_r18: int = 0
+    """其中按片反查也没结论: 库里带这个名字的片 r18dev 都没有."""
+    unmapped_no_brand_in_r18: int = 0
+    """其中 r18dev 有这些片, 却没有牌子编号 (maker_id / label_id 为空)."""
+    unmapped_contested_in_library: int = 0
+    """其中片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有 (不猜)."""
+    unmapped_split: int = 0
+    """其中片指向多个牌子 (或认到的片太少不写名字级规则), 认到牌子的片已按片改了, 仍剩认不到的片."""
+    unmapped_by_film_conflict: int = 0
+    """其中已有按片规则的来源名又出现、却有片指向别的牌子 (规则保留、片不动)."""
+    unmapped_owner_mismatch: int = 0
+    """其中名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者, 不猜)."""
+    by_film_rules: int = 0
+    """这次按片新写 (或改) 的名字级规则数 (名字下的片全指向同一个牌子; 已有的原样保留不计)."""
+    by_film_rule_items: list[FacetNamesByFilmRule] = Field(default_factory=list)
+    extra_rules: int = 0
+    """启用争用牌子后补写 (或改) 的规则数 (没有按片依据)."""
+    extra_rule_items: list[FacetNamesExtraRule] = Field(default_factory=list)
+    twin_brands: list[FacetNamesTwin] = Field(default_factory=list)
+    """库里用到的名字所在的孪生牌子 (只列前若干个)."""
+    twin_brands_total: int = 0
+    display_fallbacks: list[FacetNamesDisplayFallback] = Field(default_factory=list)
+    """库里用到的名字所在、显示名退位的牌子 (只列前若干个)."""
+    display_fallbacks_total: int = 0
+    film_changes: int = 0
+    """片级改动数: 名字下的片指向两个及以上牌子, 每部认到牌子的片改成自己牌子的显示名 (也计入 ``films_changed``)."""
+    film_change_items: list[FacetNamesFilmChange] = Field(default_factory=list)
+    by_film_conflicts: list[FacetNamesByFilmConflict] = Field(default_factory=list)
+    """已有按片规则的来源名又出现、且有片指向别的牌子的名字 (规则保留、片不动, 只列前若干个)."""
+    by_film_conflicts_total: int = 0
+    changes: list[FacetNamesChange] = Field(default_factory=list)
+    truncated: bool = False
+    rejected: int = 0
+    """真跑时被拒绝的改名 / 并入数 (有拒绝时任务标为失败); 预演恒为 0."""
+    rejected_items: list[FacetNamesRejected] = Field(default_factory=list)
+    still_multiple: list[FacetNamesMultiple] = Field(default_factory=list)
+    """真跑结束后自检: 同一显示名在库里仍有多个名字的牌子 (只列前若干个)."""
+    still_multiple_total: int = 0
+    removed_targets_in_use: list[FacetNamesRemovedTarget] = Field(default_factory=list)
+    """要删 / 被删的自动规则里, 目标在库里仍有实体的 (只列前若干个)."""
+    manual_display: list[FacetNamesManualBrand] = Field(default_factory=list)
+    """显示名来自手动规则的牌子 (只列前若干个)."""
+    manual_display_total: int = 0
+
+
+class FacetNamesSyncResult(BaseModel):
+    type: Literal[TaskType.FACET_NAMES_SYNC] = TaskType.FACET_NAMES_SYNC
+    dry_run: bool = False
+    skipped: Literal["disabled", "r18_unavailable"] | None = None
+    """没做事的原因: 设置里关了 (``facet_names.enabled``) / r18dev 没配置或读不了."""
+    refused: list[str] = Field(default_factory=list)
+    """拒绝执行的原因 (r18dev 读到 0 行、要删的规则太多, 或真跑前的数据库备份失败); 有值时一条规则也没动, 真跑任务失败."""
+    studio: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
+    publisher: FacetNamesKindOutcome = Field(default_factory=FacetNamesKindOutcome)
 
 
 # --- ACTOR SCRAPE ---
@@ -1115,6 +1394,8 @@ class GenreCanonicalizePayload(BaseModel):
 class GenreCanonicalizeResult(BaseModel):
     type: Literal[TaskType.GENRE_CANONICALIZE] = TaskType.GENRE_CANONICALIZE
     dry_run: bool = False
+    backup: str | None = None
+    """真跑前的数据库备份路径 (dry_run 不备份; 没有数据目录时为空)."""
     tags_before: int = 0
     """处理范围内影片在用的不同标签数 (收敛前)."""
     tags_after: int = 0

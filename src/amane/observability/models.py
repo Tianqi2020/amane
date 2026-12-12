@@ -118,6 +118,9 @@ class TaskSummary(BaseModel):
     """演员刮削: 因性别未知而放行、页面没给作品番号 (未经身份核对) 的站点; 其头像与资料没有写入, 只留 raw 快照待审."""
     outcomes: dict[str, SiteOutcomeRecord] = Field(default_factory=dict)
     """key = cache_key; 仅 record_site_outcome 写入."""
+    on_demand_triggers: dict[str, dict[str, int]] = Field(default_factory=dict)
+    """按需抓取站 (``SiteConfig.on_demand``) 这次的触发情况: 站名 -> {触发原因: 次数}; 没触发记 ``not_triggered``, 因别的原因没请求记那个原因
+    (一个任务就是一部片, 次数是 0 / 1; 批量统计时把各任务的字典相加)."""
     failed_sites: list[str] | None = None
     """仅 RECORD_VERSION 1 写入; 新记录留空, 读取时用于降级投影."""
     cache_hits: list[str] | None = None

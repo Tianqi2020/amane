@@ -64,13 +64,17 @@ FILM_LIST_LIMIT = 20
 _LIST_FIELDS = frozenset({"actors", "directors", "tags"})
 
 
+SNAPSHOT_LIVE_SQL = "json_extract(je.value, '$._stale') IS NULL AND (json_extract(je.value, '$._identity') IS NULL OR json_extract(je.value, '$._identity.state') = 'released')"
+"""``json_each(metadata.raw)`` 的一行 (别名 je) 是有效快照: 不过期, 身份已放行."""
+
+
 def _snapshot_match_sql(field: str) -> str:
     """``json_each(metadata.raw)`` 的一行 (别名 je, 一个站点的快照) 里, 该字段含 ``:names`` 中任一写法的条件.
 
     只在 SQL 里取这一个字段, 不把整份 raw 读进 Python. 演员元素是 ``{name: ...}`` 或字符串.
     """
     # 带 _stale 的旧快照、带 _identity 的快照 (被排除 / 身份未定, 可能是另一部片) 都不当证据 (aggregate/stale.py)
-    live = "json_extract(je.value, '$._stale') IS NULL AND (json_extract(je.value, '$._identity') IS NULL OR json_extract(je.value, '$._identity.state') = 'released') AND "
+    live = SNAPSHOT_LIVE_SQL + " AND "
     if field == "actors":
         return live + (
             "EXISTS (SELECT 1 FROM json_each(je.value, '$.actors') t WHERE "
