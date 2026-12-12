@@ -235,7 +235,8 @@
       "rule": "Similar names",
       "llm": "Model judgment",
       "sougouwiki": "Source: sougouwiki",
-      "manual": "Manual action"
+      "manual": "Manual action",
+      "unmask": "Masked spelling matches a full one"
     },
     "status": {
       "pending": "To review",

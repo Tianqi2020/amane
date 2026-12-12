@@ -64,6 +64,7 @@ const SOURCE_I18N_KEY = exhaustiveRecord<FacetDedupSource>()({
   llm: "facetDedup.source.llm",
   sougouwiki: "facetDedup.source.sougouwiki",
   manual: "facetDedup.source.manual",
+  unmask: "facetDedup.source.unmask",
 } as const satisfies Record<FacetDedupSource, ParseKeys<"nfoReviews">>);
 
 const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
