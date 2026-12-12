@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "5d2b8f4a6c19"
+_PREVIOUS = "cdcad1ca2a6f"
 _TARGET = "b3e8d2a47c15"
 
 
