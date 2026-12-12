@@ -1,7 +1,9 @@
 """JavLibrary 类别表: 查看与改显示名、待审映射的列表与改判. 改名只改库, 不写 NFO."""
 
+from typing import Annotated
+
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetKind, GenreMapping
 from ...db.repo_types import MetadataFacetChange
@@ -13,6 +15,8 @@ from ..deps import ConfigDep, RepoDep
 from ..models.genres import (
     GenreCatalogResponse,
     GenreItem,
+    GenreMappingDeleted,
+    GenreMappingDeleteResponse,
     GenreMappingRequest,
     GenreNameRequest,
     GenreNameResponse,
@@ -273,6 +277,42 @@ async def _keep_group(repo: RepoDep, source_name: str, keep_as: str | None) -> s
     if match is None:
         raise HTTPException(status_code=400, detail="保留组不存在 (只能并入已有的保留组)")
     return match
+
+
+@router.delete("/mappings")
+async def delete_genre_mapping(
+    repo: RepoDep, source_name: Annotated[str, Query(min_length=1)]
+) -> GenreMappingDeleteResponse:
+    """撤销一个标签写法的人工判定: 删掉它 (及 ``PUT`` 时一并写上的原文) 的手动行, 再灌一次内置种子, 让种子 / 规则重新生效.
+
+    只删手动行, 种子、规则、大模型写的行不动; 没有手动行返回 404. 对库里已有影片的生效仍由 ``genre_canonicalize`` 任务按标签重算.
+    """
+    source = source_name.strip()
+    existing = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
+    names = [source, *(existing.raw_names if existing is not None else [])]
+    removed = await repo.delete_manual_genre_mappings(names)
+    if not removed:
+        raise HTTPException(status_code=404, detail="这个写法没有人工判定")
+    await repo.seed_genre_mappings(load_seed())
+    # 删前的值全记进日志: 测试模式下映射写入不进还原账本, 光看日志也能恢复.
+    logger.info(
+        "manual genre mapping deleted",
+        source_name=source,
+        removed=[
+            {"source_name": row.source_name, "action": str(row.action), "code": row.code, "keep_name": row.keep_name}
+            for row in removed
+        ],
+    )
+    current = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
+    return GenreMappingDeleteResponse(
+        removed=[
+            GenreMappingDeleted(source_name=row.source_name, action=row.action, code=row.code, keep_name=row.keep_name)
+            for row in removed
+        ],
+        current_action=current.action if current is not None else None,
+        current_code=current.code if current is not None else None,
+        current_origin=current.origin if current is not None else None,
+    )
 
 
 @router.put("/mappings", status_code=204)
