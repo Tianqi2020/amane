@@ -60,7 +60,8 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
 
     测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.
     清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.
-    真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches``: 后端按同一个分界时刻重算, 对不上 409, 什么都没删.
+    真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches`` / ``ids_digest`` / ``retention_months``: 后端按同一个分界时刻重算,
+    条数或待删行的 id 集合摘要对不上 409, 什么都没删.
     """
     settings = config.hot.sources
     purger = _purger(runtime)
@@ -79,6 +80,8 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
             and body.scope is not None
             and body.snapshots is not None
             and body.resource_fetches is not None
+            and body.ids_digest is not None
+            and body.retention_months is not None
         )
         return await purger.purge(
             retention_months=settings.retention_months,
@@ -88,6 +91,8 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
                 scope=body.scope,
                 snapshots=body.snapshots,
                 resource_fetches=body.resource_fetches,
+                ids_digest=body.ids_digest,
+                retention_months=body.retention_months,
             ),
         )
     except PurgeError as exc:

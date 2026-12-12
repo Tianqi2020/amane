@@ -133,7 +133,9 @@ class Env:
         out: dict[str, Any] = {}
         for table in SUPERSEDED:
             async with conn.execute(f"SELECT * FROM {table} ORDER BY id") as cur:
-                out[table] = [tuple(r) for r in await cur.fetchall()]
+                names = [d[0] for d in cur.description]
+                keep = [i for i, n in enumerate(names) if n != "restored_at"]  # 还原时才写的标记, 不算内容
+                out[table] = [tuple(r[i] for i in keep) for r in await cur.fetchall()]
         async with conn.execute("SELECT * FROM fetch_attempts ORDER BY id") as cur:
             out["fetch_attempts"] = [tuple(r) for r in await cur.fetchall()]
         pconn = await self.pages._ensure()
@@ -158,9 +160,11 @@ async def env(tmp_path: Path):
 
 
 async def seed(env: Env) -> dict[str, str]:
-    """dmm: v1 (被 v2 取代, 有自己的 seen 与原文) + v2 (当前, 与 v1 共用一份原文); javbus: 只有当前行."""
-    await env.record(_obs("dmm", "v1", b"page-shared"))
-    await env.record(_obs("dmm", "v1", b"page-v1-again"))  # v1 的 seen 行, 带另一份原文
+    """dmm: v1 (被 v2 取代, 有自己的 seen 与一份独有原文) + v2 (当前, 与 v1 共用一份原文); javbus: 只有当前行."""
+    first = _obs("dmm", "v1", b"page-shared")
+    first.pages.append(_page(b"page-v1-only"))  # v1 自己独有的一份原文
+    await env.record(first)
+    await env.record(_obs("dmm", "v1", b"page-v1-again"))  # v1 的 seen 行: 内容没变, 只记页面元信息, 不存正文
     await env.record(_obs("dmm", "v2", b"page-shared"), _obs("javbus", "j", b"page-j"))
     await env.age_superseded()
     conn = await env.store.connection()
@@ -186,7 +190,7 @@ async def purge(env: Env, **kw: Any):
 async def test_purges_only_expired_superseded_and_never_current_rows(env: Env) -> None:
     await seed(env)
     report = await purge(env)
-    assert (report.snapshots, report.seen, report.page_fetches) == (1, 1, 2)
+    assert (report.snapshots, report.seen, report.page_fetches) == (1, 1, 3)
     conn = await env.store.connection()
     rows = await ao.history_rows(conn, "snapshots")
     assert sorted(r["site_key"] for r in rows) == ["dmm", "javbus"]  # v1 没了, 两个当前行都在
@@ -279,7 +283,7 @@ async def test_pages_referenced_by_failed_attempts_are_not_purged(env: Env) -> N
         subject_kind="movie",
         subject_key="AAA-001",
         observations=[],
-        attempts=[FetchAttempt("heyzo", "miss", NOW, pages=[_page(b"page-v1-again")])],
+        attempts=[FetchAttempt("heyzo", "miss", NOW, pages=[_page(b"page-v1-only")])],
     )
     report = await purge(env)
     assert report.pages == 0  # 原文还被失败尝试引用
@@ -299,7 +303,7 @@ async def test_log_and_purged_snapshots_are_written(env: Env) -> None:
         "superseded_only",
         6,
     )
-    assert (log["snapshots"], log["seen"], log["page_fetches"], log["pages"]) == (1, 1, 2, 1)
+    assert (log["snapshots"], log["seen"], log["page_fetches"], log["pages"]) == (1, 1, 3, 1)
     assert log["bytes"] == report.bytes > 0
     assert log["archive_path"] == report.archive_path and log["archive_path"].startswith("purged-")
     assert log["archive_sha256"] and log["cutoff"] == cutoff_for(NOW, 6).isoformat(timespec="seconds")
@@ -405,7 +409,7 @@ async def test_restore_brings_back_identical_rows_and_pages(env: Env) -> None:
     assert (restored.snapshots, restored.seen, restored.page_fetches, restored.pages, restored.skipped) == (
         1,
         1,
-        2,
+        3,
         1,
         0,
     )
@@ -447,7 +451,7 @@ async def test_dry_run_changes_nothing(env: Env) -> None:
     logs_before = await count(env, "purge_log")
     preview = await purge(env, dry_run=True)
     assert preview.dry_run and preview.purge_id is None and preview.archive_path is None
-    assert (preview.snapshots, preview.seen, preview.page_fetches, preview.pages) == (1, 1, 2, 1)
+    assert (preview.snapshots, preview.seen, preview.page_fetches, preview.pages) == (1, 1, 3, 1)
     assert preview.bytes > 0 and preview.samples[0].site_key == "dmm"
     assert await env.dump() == before
     assert await count(env, "purge_log") == logs_before == 0 and await count(env, "purged_snapshots") == 0
@@ -477,7 +481,7 @@ async def test_restore_skips_conflicting_rows_and_reports_them(env: Env) -> None
     )
     await conn.commit()
     restored = await env.purger.restore(report.purge_id or 0)
-    assert restored.snapshots == 1 and restored.seen == 0 and restored.page_fetches == 2
+    assert restored.snapshots == 1 and restored.seen == 0 and restored.page_fetches == 3
     assert restored.skipped == 1 and restored.skipped_ids == {"snapshot_seen": [1]}
     async with conn.execute("SELECT snapshot_id FROM snapshot_seen WHERE id = 1") as cur:
         assert (await cur.fetchone() or (0,))[0] == 99  # 占位的行原样没动
@@ -882,27 +886,33 @@ async def test_scope_all_is_hidden_and_refused_for_automatic_purges(env: Env) ->
 # ---------------------------------------------------------------- 审核第 1 轮: 建议
 
 
+def _expect(preview, **override: Any) -> PurgeExpectation:
+    """确认请求: 带回预览得到的全部数字 (含 id 集合摘要与保留期); ``override`` 改其中几项造「对不上」."""
+    fields: dict[str, Any] = {
+        "cutoff": preview.cutoff,
+        "scope": preview.scope,
+        "snapshots": preview.snapshots,
+        "resource_fetches": preview.resource_fetches,
+        "ids_digest": preview.ids_digest,
+        "retention_months": preview.retention_months,
+    }
+    return PurgeExpectation(**{**fields, **override})
+
+
 @pytest.mark.asyncio
 async def test_confirm_request_uses_the_previewed_cutoff_and_rejects_stale_expectations(env: Env) -> None:
     await seed(env)
     preview = await purge(env, dry_run=True)
-    expect = PurgeExpectation(
-        cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots, resource_fetches=0
-    )
+    expect = _expect(preview)
     before = await env.dump()
 
     cases = {
-        "下载记录数对不上": PurgeExpectation(
-            cutoff=preview.cutoff, scope=preview.scope, snapshots=1, resource_fetches=3
-        ),
-        "快照数对不上": PurgeExpectation(cutoff=preview.cutoff, scope=preview.scope, snapshots=2, resource_fetches=0),
-        "范围对不上": PurgeExpectation(
-            cutoff=preview.cutoff, scope=SourcesPurgeScope.ALL, snapshots=1, resource_fetches=0
-        ),
-        "分界时刻更晚": PurgeExpectation(
-            cutoff=(NOW + timedelta(days=1)).isoformat(), scope=preview.scope, snapshots=1, resource_fetches=0
-        ),
-        "分界时刻坏了": PurgeExpectation(cutoff="not a time", scope=preview.scope, snapshots=1, resource_fetches=0),
+        "下载记录数对不上": _expect(preview, resource_fetches=3),
+        "快照数对不上": _expect(preview, snapshots=2),
+        "范围对不上": _expect(preview, scope=SourcesPurgeScope.ALL),
+        "分界时刻更晚": _expect(preview, cutoff=(NOW + timedelta(days=1)).isoformat()),
+        "分界时刻坏了": _expect(preview, cutoff="not a time"),
+        "id 集合摘要对不上": _expect(preview, ids_digest="0" * 64),
     }
     for label, wrong in cases.items():
         with pytest.raises(PurgeMismatch):
@@ -926,13 +936,43 @@ async def test_confirm_request_fails_when_data_changed_after_the_preview(env: En
     )
     await conn.commit()
     with pytest.raises(PurgeMismatch, match="预览之后数据变了"):
-        await purge(
-            env,
-            expect=PurgeExpectation(
-                cutoff=preview.cutoff, scope=preview.scope, snapshots=preview.snapshots, resource_fetches=0
-            ),
-        )
+        await purge(env, expect=_expect(preview))
     assert await count(env, "purge_log") == 0 and not _packages(env)
+
+
+@pytest.mark.asyncio
+async def test_confirm_with_same_counts_but_different_rows_is_a_mismatch(env: Env) -> None:
+    """建议 5: 预览返回待删 id 集合的摘要; 条数相同、行换了一批 (预览之后一份过期、另一份被新引用) 也要被发现, 返回 409 对应的 PurgeMismatch."""
+    await seed(env)
+    preview = await purge(env, dry_run=True)
+    assert preview.ids_digest and len(preview.ids_digest) == 64 and preview.snapshots == 1
+    conn = await env.store.connection()
+    # 换一批: 原来要清的 v1 (id 1) 变成当前行不可清的状态之外, 另一行 (javbus, id 3) 变成过期被取代 -> 条数仍是 1
+    await conn.execute("UPDATE snapshots SET superseded_at = NULL, superseded_by = NULL WHERE id = 1")
+    await conn.execute("UPDATE snapshots SET superseded_at = ?, superseded_by = 2 WHERE id = 3", [OLD])
+    await conn.commit()
+    now_preview = await purge(env, dry_run=True)
+    assert now_preview.snapshots == preview.snapshots and now_preview.ids_digest != preview.ids_digest
+    before = await env.dump()
+    with pytest.raises(PurgeMismatch, match="换了一批"):
+        await purge(env, expect=_expect(preview))
+    assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env)
+
+
+@pytest.mark.asyncio
+async def test_purge_log_records_the_previewed_retention_months(env: Env) -> None:
+    """小问题 5: 清理记录里的保留期是预览时的值 (分界时刻就是按它算的), 不是确认时设置里的当前值."""
+    await seed(env)
+    preview = await purge(env, dry_run=True)  # 预览时 6 个月
+    assert preview.retention_months == 6
+    report = await env.purger.purge(
+        retention_months=3,  # 预览之后设置改成 3 个月 (分界更晚, 预览的分界仍不晚于它, 可以确认)
+        scope=SourcesPurgeScope.SUPERSEDED_ONLY,
+        expect=_expect(preview),
+    )
+    assert report.retention_months == 6 and report.cutoff == preview.cutoff
+    (log,) = await ao.history_rows(await env.store.connection(), "purge_log")
+    assert log["retention_months"] == 6 and log["cutoff"] == preview.cutoff
 
 
 def _rewrite_package(source: Path, target: Path, replace: dict[str, bytes]) -> None:
@@ -1136,7 +1176,9 @@ async def test_preview_counts_snapshots_when_the_raw_page_database_was_never_cre
 async def _resource_dump(env: Env) -> list[tuple]:
     conn = await env.store.connection()
     async with conn.execute("SELECT * FROM resource_fetches ORDER BY id") as cur:
-        return [tuple(r) for r in await cur.fetchall()]
+        names = [d[0] for d in cur.description]
+        keep = [i for i, n in enumerate(names) if n != "restored_at"]  # 还原时才写的标记, 不算内容
+        return [tuple(r[i] for i in keep) for r in await cur.fetchall()]
 
 
 async def seed_resources(env: Env) -> None:
@@ -1326,3 +1368,74 @@ async def test_purge_itself_refuses_scope_all_unless_explicitly_allowed(env: Env
     assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env)
     preview = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, dry_run=True)
     assert preview.snapshots > 0  # 预览不受影响
+
+
+# ---------------------------------------------------------------- 第 2 轮: 建议与小问题
+
+
+@pytest.mark.asyncio
+async def test_restored_rows_are_exempt_from_the_next_purge_within_retention(env: Env) -> None:
+    """建议 1: 还原出来的行记 ``restored_at``, 保留期内不会被同一规则立即又清走 (快照与下载记录都适用); 过了保留期才能再清."""
+    await seed(env)
+    await seed_resources(env)
+    first = await purge(env)
+    assert first.snapshots == 1 and first.resource_fetches == 2
+    await env.purger.restore(first.purge_id or 0)
+    conn = await env.store.connection()
+    async with conn.execute("SELECT COUNT(*) FROM snapshots WHERE restored_at IS NOT NULL") as cur:
+        assert (await cur.fetchone() or (0,))[0] == 1
+    async with conn.execute("SELECT COUNT(*) FROM resource_fetches WHERE restored_at IS NOT NULL") as cur:
+        assert (await cur.fetchone() or (0,))[0] == 2
+    again = await purge(env, dry_run=True)
+    assert (again.snapshots, again.resource_fetches) == (0, 0)  # 立即重清: 豁免
+    assert (await purge(env)).purge_id is None
+    env.clock = NOW + timedelta(days=200)  # 过了保留期 (6 个月)
+    later = await purge(env, dry_run=True)
+    assert (later.snapshots, later.resource_fetches) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_list_purges_and_expire_do_not_create_the_database(tmp_path: Path) -> None:
+    """小问题 3: 来源库文件还不存在时 ``list_purges`` / ``expire`` 直接返回空, 不为列表建库."""
+    e = Env(tmp_path)
+    try:
+        assert await e.purger.list_purges(trash_retention_days=30) == []
+        assert (await e.purger.expire(trash_retention_days=30)).expired == 0
+        assert not (tmp_path / SOURCES_DB_NAME).exists()
+    finally:
+        await e.close()
+
+
+@pytest.mark.asyncio
+async def test_os_errors_while_packaging_become_purge_aborted_and_delete_nothing(env: Env, monkeypatch) -> None:
+    """小问题 4: 打包 / 刷盘 / 建目录 / 读哈希遇到 OSError 转成 PurgeAborted (接口 503), 不是 500, 什么也不删."""
+    await seed(env)
+    before = await env.dump()
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    for target, name in (
+        (tarfile, "open"),
+        (purge_module, "_fsync_file"),
+        (purge_module, "_file_sha256"),
+        (Path, "mkdir"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, boom)
+            with pytest.raises(PurgeAborted):
+                await purge(env)
+        assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env), name
+
+
+@pytest.mark.asyncio
+async def test_restore_hash_read_error_is_package_corrupt(env: Env, monkeypatch) -> None:
+    await seed(env)
+    report = await purge(env)
+
+    def boom(*_a: Any, **_k: Any) -> str:
+        raise OSError("read error")
+
+    monkeypatch.setattr(purge_module, "_file_sha256", boom)
+    with pytest.raises(PurgePackageCorrupt):
+        await env.purger.restore(report.purge_id or 0)

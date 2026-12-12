@@ -155,6 +155,12 @@ class PurgeExpectation(BaseModel):
     scope: SourcesPurgeScope = Field(description="预览返回的 ``scope``")
     snapshots: int = Field(ge=0, description="预览返回的 ``snapshots``")
     resource_fetches: int = Field(ge=0, description="预览返回的 ``resource_fetches``")
+    ids_digest: str = Field(
+        description="预览返回的 ``ids_digest``: 待删快照 id 与下载记录 id 集合的 sha256; 确认时按同一分界时刻重算再比一次, 对不上 409 (条数一样但换了一批行也能发现)"
+    )
+    retention_months: int = Field(
+        ge=0, description="预览返回的 ``retention_months``: 清理记录里记预览时的保留期, 与分界时刻一致"
+    )
 
 
 class PurgeReport(BaseModel):
@@ -177,6 +183,10 @@ class PurgeReport(BaseModel):
     purge_id: int | None = None
     archive_path: str | None = None
     archive_bytes: int | None = None
+    ids_digest: str | None = Field(
+        default=None,
+        description="待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)",
+    )
     pages_leftover: int = Field(default=0, description="行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)")
     orphan_pages: int = Field(
         default=0, description="``pages`` 里没有被任何记录引用的孤儿原文条数 (崩溃遗留, 跟着这次一并打包)"
@@ -320,6 +330,14 @@ class _Plan:
     def total_bytes(self) -> int:
         return self.snapshot_bytes + self.page_bytes
 
+    def ids_digest(self) -> str:
+        """待删快照 id 与下载记录 id 集合 (排序后) 的 sha256: 确认请求靠它发现「条数没变、行换了一批」."""
+        blob = json.dumps(
+            {"snapshots": sorted(self.snapshot_ids), "resource_fetches": sorted(self.resource_fetch_ids)},
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(blob.encode("ascii")).hexdigest()
+
 
 def scope_blocked(scope: SourcesPurgeScope) -> str | None:
     """范围 ``all`` 在用户确认前不让真清 (接口与自动清理用); 其余范围没有限制."""
@@ -411,7 +429,7 @@ class SourcesPurger:
         cut = _iso(cutoff)
         sql = (
             f"SELECT id, payload_sha256, site_key, subject_kind, subject_key, superseded_at, LENGTH(payload) FROM {SNAPSHOTS} "
-            "WHERE (superseded_at IS NOT NULL AND superseded_by IS NOT 0 AND superseded_at < ?)"
+            "WHERE ((superseded_at IS NOT NULL AND superseded_by IS NOT 0 AND superseded_at < ?)"
         )
         params: list[Any] = [cut]
         if scope is SourcesPurgeScope.ALL:
@@ -420,7 +438,9 @@ class SourcesPurger:
                 f"(SELECT MAX(seen_at) FROM {SNAPSHOT_SEEN} WHERE snapshot_id = {SNAPSHOTS}.id), '')) < ?)"
             )
             params.append(cut)
-        sql += " ORDER BY id"
+        # 还原出来的行在保留期内豁免 (``restored_at`` 不早于分界), 否则刚还原就又被清
+        sql += ") AND (restored_at IS NULL OR restored_at < ?) ORDER BY id"
+        params.append(cut)
         plan = _Plan()
         kept_hashes: set[str] = set()
         async with conn.execute(sql, params) as cur:
@@ -441,8 +461,8 @@ class SourcesPurger:
         # 下载记录: 只清被取代 (不是每个网址最新一条) 且取代时间早于分界的行; 当前行永不清.
         async with conn.execute(
             f"SELECT id FROM {RESOURCE_FETCHES} WHERE superseded_at IS NOT NULL AND superseded_by IS NOT 0 "
-            "AND superseded_at < ? ORDER BY id",
-            [cut],
+            "AND superseded_at < ? AND (restored_at IS NULL OR restored_at < ?) ORDER BY id",
+            [cut, cut],
         ) as cur:
             plan.resource_fetch_ids = [int(r[0]) for r in await cur.fetchall()]
         if not plan.snapshot_ids:
@@ -520,6 +540,7 @@ class SourcesPurger:
             pages=len(plan.page_shas),
             resource_fetches=len(plan.resource_fetch_ids),
             bytes=plan.total_bytes,
+            ids_digest=plan.ids_digest(),
             kept_in_use=plan.kept_in_use,
             kept_in_use_hashes=plan.kept_in_use_hashes,
             samples=plan.samples,
@@ -604,13 +625,18 @@ class SourcesPurger:
                     f"现在重算是 {len(plan.snapshot_ids)} 份、{len(plan.resource_fetch_ids)} 条), "
                     "没有删任何数据, 请重新预览"
                 )
-            report = self._report(
-                plan, dry_run=False, cutoff=cutoff, months=retention_months, scope=scope, blocked=None
-            )
+            if expect is not None and plan.ids_digest() != expect.ids_digest:
+                raise PurgeMismatch("预览之后待删的行换了一批 (条数相同、行不同), 没有删任何数据, 请重新预览")
+            # 清理记录里的保留期记预览时的值 (分界时刻就是按它算的), 不记确认时设置里的当前值
+            months = expect.retention_months if expect is not None else retention_months
+            report = self._report(plan, dry_run=False, cutoff=cutoff, months=months, scope=scope, blocked=None)
             if not plan.snapshot_ids and not plan.resource_fetch_ids:
                 return report
             archive_dir = self._archive()
-            archive_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                await asyncio.to_thread(archive_dir.mkdir, parents=True, exist_ok=True)
+            except OSError as exc:
+                raise PurgeAborted(f"回收包目录建不了, 没有删任何数据: {exc}") from exc
             final = self._unique_package_path(archive_dir, now)
             part = final.with_name(final.name + ".part")
             self._inflight.add(final.name)
@@ -659,7 +685,10 @@ class SourcesPurger:
             digest = await self._write_package(conn, plan, part, now=now, cutoff=cutoff, scope=scope)
             await self._verify_package(part, plan)
             await self._recheck_lineage(plan)
-            await asyncio.to_thread(_fsync_file, part)
+            try:
+                await asyncio.to_thread(_fsync_file, part)
+            except OSError as exc:
+                raise PurgeAborted(f"回收包刷盘失败, 没有删任何数据: {exc}") from exc
             try:
                 await asyncio.to_thread(part.replace, final)
             except OSError as exc:
@@ -743,7 +772,10 @@ class SourcesPurger:
         scope: SourcesPurgeScope,
     ) -> str:
         """写包到 ``part`` 并返回整个包文件的 sha256."""
-        tar = await asyncio.to_thread(tarfile.open, part, "w:zst")
+        try:
+            tar = await asyncio.to_thread(tarfile.open, part, "w:zst")
+        except OSError as exc:
+            raise PurgeAborted(f"回收包建不了, 没有删任何数据: {exc}") from exc
         try:
             members: dict[str, list[str]] = {}
 
@@ -794,7 +826,10 @@ class SourcesPurger:
             )
         finally:
             await asyncio.to_thread(tar.close)
-        return await asyncio.to_thread(_file_sha256, part)
+        try:
+            return await asyncio.to_thread(_file_sha256, part)
+        except OSError as exc:
+            raise PurgeAborted(f"回收包读回失败, 没有删任何数据: {exc}") from exc
 
     async def _verify_package(self, path: Path, plan: _Plan) -> None:
         """重新打开包, 流式核对行数、行 id 与每份原文的哈希; 与清单不一致就抛 ``PurgeAborted``."""
@@ -892,6 +927,8 @@ class SourcesPurger:
     # ---- 回收包列表 / 还原 / 到期 ----
 
     async def list_purges(self, *, trash_retention_days: int) -> list[PurgePackage]:
+        if not Path(self._store.path).is_file():  # 来源库文件还不存在 (从没写过): 没有记录, 不为列表建库
+            return []
         conn = await self._store.connection()
         rows = await ao.history_rows(conn, PURGE_LOG)
         follow: dict[int, dict[str, dict[str, Any]]] = {}
@@ -989,7 +1026,10 @@ class SourcesPurger:
             package = self._archive() / name
             if not await asyncio.to_thread(package.is_file):
                 raise PurgePackageGone(f"回收包不在了: {name}")
-            digest = await asyncio.to_thread(_file_sha256, package)
+            try:
+                digest = await asyncio.to_thread(_file_sha256, package)
+            except OSError as exc:
+                raise PurgePackageCorrupt(f"回收包读不出来, 没有还原任何东西: {exc}") from exc
             if entry["archive_sha256"] and digest != entry["archive_sha256"]:
                 raise PurgePackageCorrupt("回收包与清理时记下的哈希不一致 (被改过或损坏), 没有还原任何东西")
             try:
@@ -1000,7 +1040,7 @@ class SourcesPurger:
             stream = _iter_package(package, summary)
             try:
                 try:
-                    await self._restore_stream(conn, stream, report)
+                    await self._restore_stream(conn, stream, report, _iso(self._clock()))
                     await ao.append_row(
                         conn,
                         PURGE_LOG,
@@ -1042,7 +1082,7 @@ class SourcesPurger:
         return report
 
     async def _restore_stream(
-        self, conn: aiosqlite.Connection, stream: Iterator[_PackageItem], report: RestoreReport
+        self, conn: aiosqlite.Connection, stream: Iterator[_PackageItem], report: RestoreReport, restored_at: str
     ) -> None:
         """逐个成员把包里的东西放回: 行进同一个未提交的事务, 原文分批放回原文库."""
         pending: list[dict[str, Any]] = []
@@ -1065,6 +1105,13 @@ class SourcesPurger:
                 continue
             assert item.table is not None
             inserted_rows, skipped_ids = await self._insert_rows(conn, item.table, item.rows)
+            if item.table in (SNAPSHOTS, RESOURCE_FETCHES):
+                # 还原出来的行记 ``restored_at``: 保留期内不再被清 (见 ``_plan``), 否则刚还原就又被同一规则清走
+                for chunk in _chunks([int(r["id"]) for r in inserted_rows]):
+                    await conn.execute(
+                        f"UPDATE {item.table} SET restored_at = ? WHERE id IN ({_marks(len(chunk))})",
+                        [restored_at, *chunk],
+                    )
             if item.table == SNAPSHOTS:
                 report.snapshots += len(inserted_rows)
                 report.superseded_on_restore.extend(await self._yield_to_current(conn, inserted_rows))
@@ -1127,6 +1174,8 @@ class SourcesPurger:
         """回收包超过 ``trash.retention_days`` 就删掉包文件并记 ``expire`` 行; 0 不按时间到期; 测试模式开着时不动."""
         report = ExpireReport()
         if trash_retention_days <= 0 or await self._test_mode_active():
+            return report
+        if not Path(self._store.path).is_file():  # 来源库文件不存在: 没有回收包记录, 不建库
             return report
         conn = await self._store.connection()
         now = self._clock()
