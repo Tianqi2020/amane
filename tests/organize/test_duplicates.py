@@ -347,41 +347,46 @@ def test_different_version_but_different_content_is_duplicate(tmp_path: Path) ->
 # --- 特典版: NFO 带「特典版」标签的文件是单独的内容版次 (Q157) ---
 
 
-def _bak(video: Path, body: str) -> None:
-    """Amane 重写 NFO 前会把旧 NFO 备份成 ``.nfo.bak``: 有备份说明现在的 NFO 是 Amane 写的."""
-    video.with_suffix(".nfo.bak").write_text(f"<movie><title>old</title>{body}</movie>", encoding="utf-8")
-
-
 @pytest.mark.parametrize(
-    ("left_body", "left_bak", "right_body", "right_bak", "expected"),
+    ("left_body", "right_body", "left_min", "right_min", "expected"),
     [
-        # 一边是特典版, 另一边是 Amane 重写的 NFO 且没有标签: 两边都确定不是同一版次, 不算重复
-        ("<tag>特典版</tag>", False, "<tag>x</tag>", True, False),
-        ("<tag>x</tag>", True, "<genre>特典版</genre>", False, False),
-        # 另一边是别的工具写的旧 NFO (没有备份) 或没有 NFO: 判断不了, 照原规则 (版本相同即重复)
-        ("<tag>特典版</tag>", False, "<tag>x</tag>", False, True),
-        ("<tag>特典版</tag>", False, "", False, True),
-        # 两个都是特典版 / 都不是: 照普通规则
-        ("<tag>特典版</tag>", False, "<tag>特典版</tag>", True, True),
-        ("<tag>x</tag>", True, "<tag>x</tag>", True, True),
+        # 一边是特典版、另一边不是, 实测时长差超过 max(3 分, 3%): 不同的内容版次, 不算重复 (SDDE-733: 164 vs 149)
+        ("<tag>特典版</tag>", "<tag>x</tag>", 164, 149, False),
+        ("<tag>x</tag>", "<genre>特典版</genre>", 149, 164, False),
+        ("<tag>特典版</tag>", "", 164, 149, False),
+        # 时长差在窗口内 (3 分 / 3% 取大): 判断不了, 照原规则 (版本相同即重复)
+        ("<tag>特典版</tag>", "<tag>x</tag>", 150, 148, True),
+        ("<tag>特典版</tag>", "<tag>x</tag>", 152, 149, True),  # 差 3 分, 在 4.47 分的窗口内
+        ("<tag>特典版</tag>", "<tag>x</tag>", 154, 149, False),  # 差 5 分 > 3% x 149 = 4.47 分
+        ("<tag>特典版</tag>", "<tag>x</tag>", 309, 300, True),  # 3% 窗口 9 分: 差 9 分不超过
+        ("<tag>特典版</tag>", "<tag>x</tag>", 309.5, 300, False),
+        # 任一份时长缺失: 判断不了, 照原规则
+        ("<tag>特典版</tag>", "<tag>x</tag>", None, 149, True),
+        ("<tag>特典版</tag>", "<tag>x</tag>", 164, None, True),
+        # 两份都是特典版 (时长相同) 或都不是: 照普通规则
+        ("<tag>特典版</tag>", "<tag>特典版</tag>", 164, 164, True),
+        ("<tag>特典版</tag>", "<tag>特典版</tag>", 164, 149, True),
+        ("<tag>x</tag>", "<tag>x</tag>", 164, 149, True),
         # 特典版里的流出 / 破解版本照旧区分
-        ("<tag>特典版</tag><tag>流出</tag>", False, "<tag>特典版</tag>", False, False),
-        ("<tag>特典版</tag><tag>流出</tag>", False, "<tag>特典版</tag><tag>流出</tag>", False, True),
+        ("<tag>特典版</tag><tag>流出</tag>", "<tag>特典版</tag>", 164, 164, False),
+        ("<tag>特典版</tag><tag>流出</tag>", "<tag>特典版</tag><tag>流出</tag>", 164, 164, True),
         # 标签不是整项等于「特典版」(只是含有这几个字) 不算
-        ("<tag>特典版风格</tag>", False, "<tag>x</tag>", True, True),
+        ("<tag>特典版风格</tag>", "<tag>x</tag>", 164, 149, True),
     ],
 )
 def test_special_edition_is_its_own_version_for_duplicates(
-    tmp_path: Path, left_body: str, left_bak: bool, right_body: str, right_bak: bool, expected: bool
+    tmp_path: Path, left_body: str, right_body: str, left_min: float | None, right_min: float | None, expected: bool
 ) -> None:
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
-    for video, body, bak in ((left, left_body, left_bak), (right, right_body, right_bak)):
+    for video, body in ((left, left_body), (right, right_body)):
         if body:
             _write_nfo(video.with_suffix(".nfo"), body)
-        if bak:
-            _bak(video, "")
-    a = MediaFile(id=1, path=str(left), library_id=1, metadata_id=1)
-    b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1)
+    a = MediaFile(
+        id=1, path=str(left), library_id=1, metadata_id=1, duration=None if left_min is None else left_min * 60
+    )
+    b = MediaFile(
+        id=2, path=str(right), library_id=1, metadata_id=1, duration=None if right_min is None else right_min * 60
+    )
     assert are_duplicates(a, b, ContentType.CENSORED) is expected
     assert are_duplicates(b, a, ContentType.CENSORED) is expected
 
@@ -397,5 +402,3 @@ def test_special_edition_does_not_change_version_or_priority(tmp_path: Path) -> 
     found = file_version(media, ContentType.CENSORED)
     assert (found.version, found.source, found.special_edition) == (DuplicateVersion.LEAKED, VersionSource.NFO, True)
     assert nfo_version(video) is DuplicateVersion.LEAKED
-    _bak(video, "")
-    assert file_version(media, ContentType.CENSORED).amane_nfo is True

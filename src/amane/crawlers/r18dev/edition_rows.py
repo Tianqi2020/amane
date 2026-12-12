@@ -29,10 +29,14 @@ __all__ = [
     "BODY_LIMIT",
     "EVIDENCE_ONLY_KEY",
     "OTHER_NUMBER_SIMILARITY",
+    "VIDEO_COLS",
     "candidate_keys",
     "cid_regex",
     "dvd_id_bounds",
+    "norm_title",
     "other_number_specials",
+    "row_year",
+    "same_film",
     "sorted_rows",
     "strip_zeros",
     "title_core",
@@ -160,6 +164,41 @@ def other_number_specials(
 def _release(row: Mapping[str, Any]) -> date | None:
     released = row.get("release_date")
     return released if isinstance(released, date) else None
+
+
+VIDEO_COLS = (
+    "content_id, service_code, dvd_id, title_en, title_ja, comment_en, comment_ja, "
+    "runtime_mins, release_date, sample_url, maker_id, label_id, series_id, "
+    "jacket_full_url, jacket_thumb_url, gallery_full_first, gallery_full_last, "
+    "gallery_thumb_first, gallery_thumb_last"
+)
+"""``derived_video`` 查询的列 (与 ``R18Video`` 对应)."""
+
+TITLE_SIMILARITY = 0.5
+
+
+def norm_title(value: object) -> str:
+    text = unicodedata.normalize("NFKC", value if isinstance(value, str) else "").casefold()
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
+
+
+def same_film(main: dict, other: dict) -> bool:
+    """通販行与主行是同一部片: 厂商 ID 相同, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
+
+    同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部.
+    """
+    maker, other_maker = main.get("maker_id"), other.get("maker_id")
+    if maker is not None and maker == other_maker:
+        return True
+    a, b = norm_title(main.get("title_ja")), norm_title(other.get("title_ja"))
+    if not a or not b:
+        return False
+    return a[:6] == b[:6] or difflib.SequenceMatcher(None, a, b).ratio() >= TITLE_SIMILARITY
+
+
+def row_year(row: dict) -> int | None:
+    released = row.get("release_date")
+    return released.year if isinstance(released, date) else None
 
 
 EVIDENCE_ONLY_KEY = "_evidence_only"

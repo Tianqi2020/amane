@@ -1264,7 +1264,7 @@ async def test_derivation_only_when_the_file_is_longer(monkeypatch: pytest.Monke
 
 @pytest.mark.asyncio
 async def test_edition_page_conflicting_with_the_hint_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """有 hint (同号兄弟条目的年份 / 演员) 时, 与 hint 明显不是同一部片的特典版页面不采用."""
+    """有 hint 时, 与 hint 明显不是同一部片的特典版页面不采用: hint 年份与普通页一致, 只与特典页冲突 (年份差 24 年) -> 结果仍是普通页, 没有版次记录."""
     base = _DIGITAL_RESPONSE["data"]["ppvContent"]
     client = _edition_client((_DIGITAL_URL, _MONO_URL), v_minutes=180)
 
@@ -1272,7 +1272,12 @@ async def test_edition_page_conflicting_with_the_hint_is_skipped(monkeypatch: py
         if json["variables"]["id"] == "start00331v":
             return {
                 "data": {
-                    "ppvContent": {**base, "duration": 180 * 60, "title": "特典版", "makerReleasedAt": "2001-01-01"}
+                    "ppvContent": {
+                        **base,
+                        "duration": 180 * 60,
+                        "title": "特典版",
+                        "deliveryStartDate": "2001-01-01T00:00:00Z",
+                    }
                 }
             }
         return _DIGITAL_RESPONSE
@@ -1282,9 +1287,10 @@ async def test_edition_page_conflicting_with_the_hint_is_skipped(monkeypatch: py
     plain = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
     assert plain is not None and plain.edition is not None  # 没有 hint 时照常采用
     hinted = await DmmCrawler(client).fetch(
-        SearchQuery("START-331", file_duration=_file(180), hint=SearchHint(year=2030, actors=("別人",)))
+        SearchQuery("START-331", file_duration=_file(180), hint=SearchHint(year=2025))
     )
-    assert hinted is None or hinted.edition is None
+    assert hinted is not None  # 普通页与 hint 一致, 不会因特典页冲突而整个丢掉
+    assert hinted.edition is None and hinted.title != "特典版"
 
 
 @pytest.mark.asyncio
@@ -1388,3 +1394,43 @@ def test_selection_prefers_plain_cid_over_variant(number: str, urls: list[str], 
     exact_ids = DmmCrawler._exact_ids(number)
     chosen = max(urls, key=lambda u: DmmCrawler._selection_key(u, exact_ids))
     assert chosen == expected
+
+
+@pytest.mark.asyncio
+async def test_fetch_switches_even_when_the_standard_page_is_within_the_user_tolerance() -> None:
+    """普通版 120 分在用户容差 (10%) 内吻合 129 分的文件, 但不贴合 (3 分 / 3%); 特典版 130 分贴合且与普通版差 10 分: 换到特典版."""
+    assert _file(129).matches(120) is True
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=130)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(129)))
+    assert meta is not None
+    assert (meta.runtime, meta.title) == (130, "特典版")
+    assert meta.edition is not None and meta.edition.kind == "special"
+
+
+@pytest.mark.asyncio
+async def test_fetch_does_not_switch_when_the_two_editions_cannot_be_told_apart() -> None:
+    """普通 120 / 特典 125, 文件 123.7: 两版只差 5 分 (<= 2 x 贴合窗口), 分不开; 普通版在用户容差内, 不换."""
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=125)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(123.7)))
+    assert meta is not None and meta.title != "特典版" and meta.edition is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_makes_no_extra_requests_when_the_standard_page_is_tight() -> None:
+    client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=130)
+    await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(120)))
+    assert not any(
+        c.kwargs.get("json", {}).get("variables", {}).get("id") == "start00331v"
+        for c in client.post_json.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_page_cache_is_keyed_by_counter_and_cid_not_by_the_raw_url() -> None:
+    """搜索结果的网址带 ``&i3_ref``, 自拼的没有: 同一页只抓一次."""
+    page = _page(130)
+    crawler, scraped = _crawler_with_pages({"https://video.dmm.co.jp/av/content/?id=abcd00010": page}, [])
+    cache: dict = {}
+    await crawler._scrape_cached("https://video.dmm.co.jp/av/content/?id=abcd00010&i3_ref=search", None, cache)
+    await crawler._scrape_cached("https://video.dmm.co.jp/av/content/?id=abcd00010", None, cache)
+    assert len(scraped) == 1

@@ -171,6 +171,42 @@ class TestFindEditionRows:
         assert params["maker"] == 4469
         assert (params["until"] - params["since"]).days == 120  # 只用参照行的发行日
 
+    async def test_other_number_cast_is_the_union_of_the_known_rows_of_the_work(self) -> None:
+        """演员资料只挂在实体行上 (配信行没有): 参照行与同一部片已知各行的演员取并集, 仍能确认另号特典版."""
+        mono = {
+            **_row("cawb077", "mono", 150, date(2026, 10, 30), dvd_id="CAWB-077"),
+            "title_ja": _B_TITLE,
+            "maker_id": 4469,
+        }
+        session = _FakeSession(
+            by_dvd=[mono],
+            by_key=[_B_STANDARD, mono],
+            by_maker=[_B_SPECIAL, _B_STANDARD, mono],
+            cast=[("cawb077", 1), ("cawb00078", 1)],
+        )
+        rows = await R18Repository(session).find_edition_rows("CAWB-077", anchor=_B_STANDARD)  # type: ignore[arg-type]
+        special = next(r for r in rows if r["content_id"] == "cawb00078")
+        assert not special.get(EVIDENCE_ONLY_KEY)
+
+    async def test_reselect_failure_of_an_unexpected_kind_is_not_swallowed(self) -> None:
+        """只吞数据库 / 网络 / 超时一类的错; 代码错误 (如 ValueError) 照常抛出."""
+
+        class _Broken(_Detail):
+            async def find_video_rows(self, number: str) -> list[dict]:
+                return [_MONO]
+
+        session = _session()
+        original = session.execute
+
+        async def execute(statement: object, params: Mapping[str, Any] | None = None) -> object:
+            if "ANY(:keys)" in str(statement):
+                raise ValueError("bug")
+            return await original(statement, params)
+
+        session.execute = execute  # type: ignore[method-assign]
+        with pytest.raises(ValueError, match="bug"):
+            await _Broken(session, [_MONO]).get_detail("SDDE-733", None, _file(164))
+
     @pytest.mark.parametrize(
         ("special_patch", "cast"),
         [
@@ -203,7 +239,7 @@ class TestFindEditionRows:
         await R18Repository(session).find_edition_rows("SDDE-733")  # type: ignore[arg-type]
         sql, params = next(call for call in session.calls if "ANY(:keys)" in call[0])
         assert (
-            "content_id ~ :pattern" in sql and "ORDER BY release_date ASC NULLS LAST, content_id, service_code" in sql
+            "content_id ~* :pattern" in sql and "ORDER BY release_date ASC NULLS LAST, content_id, service_code" in sql
         )
         assert re.match(params["pattern"], "1sdde00733v") and not re.match(params["pattern"], "1sdde07330")
 
@@ -283,6 +319,38 @@ class TestGetDetailByDuration:
         assert detail is not None
         assert detail.video.content_id == "1sdde733" and detail.edition is None
         assert (session.savepoints, session.rolled_back) == (1, 1)
+
+    async def test_main_digital_standard_within_user_tolerance_still_switches_to_the_special(self) -> None:
+        """主行是配信普通版 149 分, 文件 163.6 分: 默认容差 (10% / 5 分) 下 149 分也算吻合, 但门槛是「贴合」(3 分 / 3%), 仍去找并换到特典版 (SDDE-733)."""
+        assert _file(163.6).matches(149) is True
+        session = _session()
+        detail = await _Detail(session, [_DIGITAL]).get_detail("SDDE-733", None, _file(163.6))
+        assert detail is not None
+        assert detail.video.content_id == "1sdde00733v" and detail.edition is not None
+        assert detail.edition.product_id == "1sdde00733v"
+
+    async def test_tight_main_row_is_not_reselected_and_costs_no_extra_query(self) -> None:
+        session = _session()
+        detail = await _Detail(session, [_DIGITAL]).get_detail("SDDE-733", None, _file(150))
+        assert detail is not None and detail.edition is None and detail.video.content_id == "1sdde00733"
+        assert not any("service_code" in sql and "ANY(:keys)" in sql for sql, _ in session.calls)
+
+    @pytest.mark.parametrize(
+        ("standard", "special", "minutes"),
+        [
+            # 普通 120 / 特典 125 的文件 123.7 分: 特典版单独贴合, 但两版片长差 5 分 <= 2 x 窗口 3.75, 分不开, 回落到容差: 普通版吻合, 不换
+            (120, 125, 123.7),
+            (120, 125, 124.5),
+        ],
+    )
+    async def test_indistinguishable_editions_are_not_switched(
+        self, standard: int, special: int, minutes: float
+    ) -> None:
+        std = _row("1abcd00001", "digital", standard, date(2024, 1, 1))
+        spc = _row("1abcd00001v", "digital", special, date(2024, 1, 1))
+        session = _FakeSession(by_dvd=[], by_key=[std, spc])
+        detail = await _Detail(session, [std]).get_detail("ABCD-001", None, _file(minutes))
+        assert detail is not None and detail.edition is None and detail.video.content_id == "1abcd00001"
 
     async def test_year_limits_the_reselect_to_products_released_within_a_year(self) -> None:
         """hint 给了年份: 别的年代的商品即使片长吻合也不能被选 (同号复用)."""
