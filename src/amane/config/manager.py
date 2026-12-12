@@ -651,6 +651,12 @@ class ScrapingConfig(SettingsModel):
         description="库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
     )
 
+    resource_recheck_hours: int = Field(
+        default=24,
+        ge=0,
+        description="重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对. 预告片不核对 (网址相同即跳过)",
+    )
+
     verify_cover: bool = True
     """有码与无码挑选封面时按宽高比检查是否为封套扫描图, 不是则换下一个来源, 都不是则不自动裁切海报."""
 

@@ -7135,6 +7135,7 @@ export const HotSettingsSchema = {
                 keep_existing_images: true,
                 trailer_keep_days: 3,
                 trailer_offload_video_threshold: 10000,
+                resource_recheck_hours: 24,
                 verify_cover: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
@@ -18666,6 +18667,13 @@ export const ScrapingConfigSchema = {
             title: 'Trailer Offload Video Threshold',
             description: '库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
             default: 10000
+        },
+        resource_recheck_hours: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Resource Recheck Hours',
+            description: '重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对. 预告片不核对 (网址相同即跳过)',
+            default: 24
         },
         verify_cover: {
             type: 'boolean',
