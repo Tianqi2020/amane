@@ -51,8 +51,6 @@ from .dmm_api import (
 )
 from .dmm_cdn import image_candidates, poster_candidates
 from .dmm_editions import EditionHooks, resolve_edition
-from .dmm_editions import mono_url as _mono_url
-from .dmm_editions import url_cid as _url_cid
 
 if TYPE_CHECKING:
     from ...config import SiteConfig
@@ -87,6 +85,11 @@ _CATEGORY_PRIORITY: dict[Category, int] = {
     Category.RENTAL: 30,
     Category.OTHER: 0,
 }
+
+
+def _mono_url(cid: str) -> str:
+    """通販 DVD 详情页地址."""
+    return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
 
 
 def _strip_cid_prefix(content_id: str) -> str:
@@ -570,6 +573,7 @@ class DmmCrawler(Crawler):
             scrape=lambda url: self._scrape_cached(url, options, cache),
             service_of=service_of,
             merge=merge,
+            mono_url=_mono_url,
             r18_db=self._r18_db,
             logger=self.logger,
         )
@@ -602,7 +606,7 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _cache_key(url: str) -> str:
         """缓存键: 柜台 + cid. 搜索结果里的网址带 ``&i3_ref`` 等参数, 自拼的网址没有, 按原网址记会把同一页抓两遍."""
-        cid = _url_cid(url)
+        cid = DmmCrawler._url_content_id(url)
         return url if cid is None else f"{_parse_category(url).name}:{cid}"
 
     async def _pick_by_hint(
@@ -780,7 +784,8 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _url_content_id(url: str) -> str | None:
         """从详情 URL 提取内容标识并转小写; 取 cid / id / content 查询参数."""
-        return _url_cid(url)
+        match = re.search(r"(?:cid|id|content)=([^/&?]+)", url)
+        return match.group(1).lower() if match else None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         category = _parse_category(url)

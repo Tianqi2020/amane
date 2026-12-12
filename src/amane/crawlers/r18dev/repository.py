@@ -3,7 +3,10 @@
 导入期用同款 SELECT 做 schema 探针; 列被删除或改名则拒绝换名.
 """
 
+import datetime
+import difflib
 import re
+import unicodedata
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -13,14 +16,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..editions import EditionRef, tight_runtime
-from .edition_lookup import EditionLookup
-from .edition_rows import VIDEO_COLS, row_year, same_film
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
 
 if TYPE_CHECKING:
     from ..models import FileDuration
 
 logger = structlog.get_logger(__name__)
+
+_TITLE_SIMILARITY = 0.5
 
 
 def _normalize(number: str) -> tuple[str, str] | None:
@@ -47,6 +50,30 @@ def content_id_candidates(number: str) -> list[str]:
     return out
 
 
+def _norm_title(value: object) -> str:
+    text = unicodedata.normalize("NFKC", value if isinstance(value, str) else "").casefold()
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
+
+
+def _same_film(main: dict, other: dict) -> bool:
+    """通販行与主行是同一部片: 厂商 ID 相同, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
+
+    同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部.
+    """
+    maker, other_maker = main.get("maker_id"), other.get("maker_id")
+    if maker is not None and maker == other_maker:
+        return True
+    a, b = _norm_title(main.get("title_ja")), _norm_title(other.get("title_ja"))
+    if not a or not b:
+        return False
+    return a[:6] == b[:6] or difflib.SequenceMatcher(None, a, b).ratio() >= _TITLE_SIMILARITY
+
+
+def _row_year(row: dict) -> int | None:
+    released = row.get("release_date")
+    return released.year if isinstance(released, datetime.date) else None
+
+
 def pick_rows(
     rows: list[dict], content_ids: Sequence[str] = (), year: int | None = None
 ) -> tuple[dict, dict | None] | None:
@@ -62,14 +89,14 @@ def pick_rows(
         return None
     exact = frozenset(content_ids)
     ordered = sorted(rows, key=lambda row: 0 if row.get("content_id") in exact else 1)
-    in_year = [row for row in ordered if year is not None and row_year(row) == year] or [
-        row for row in ordered if year is not None and (y := row_year(row)) is not None and abs(y - year) == 1
+    in_year = [row for row in ordered if year is not None and _row_year(row) == year] or [
+        row for row in ordered if year is not None and (y := _row_year(row)) is not None and abs(y - year) == 1
     ]
     if in_year:
         digital = next((row for row in in_year if row.get("service_code") == "digital"), None)
         if digital is not None:
             monos = [row for row in ordered if row.get("service_code") == "mono"]
-            return digital, next((row for row in monos if same_film(digital, row)), None)
+            return digital, next((row for row in monos if _same_film(digital, row)), None)
         mono_main = next((row for row in in_year if row.get("service_code") == "mono"), None)
         return (mono_main if mono_main is not None else in_year[0]), None
     digitals = [row for row in ordered if row.get("service_code") == "digital"]
@@ -80,13 +107,21 @@ def pick_rows(
         first = digitals[0]
         candidates = digitals[:1] if first.get("content_id") in exact else digitals
         for digital in candidates:
-            partner = next((row for row in monos if same_film(digital, row)), None)
+            partner = next((row for row in monos if _same_film(digital, row)), None)
             if partner is not None:
                 return digital, partner
         return first, None
     if monos:
         return monos[0], None
     return rows[0], None
+
+
+_VIDEO_COLS = (
+    "content_id, service_code, dvd_id, title_en, title_ja, comment_en, comment_ja, "
+    "runtime_mins, release_date, sample_url, maker_id, label_id, series_id, "
+    "jacket_full_url, jacket_thumb_url, gallery_full_first, gallery_full_last, "
+    "gallery_thumb_first, gallery_thumb_last"
+)
 
 
 class R18Repository:
@@ -98,7 +133,7 @@ class R18Repository:
         # 排序只为让结果确定: 最早发行的在前 (原版先于再发), 日期相同按 content_id.
         candidates = content_id_candidates(number)
         stmt = text(
-            f"SELECT {VIDEO_COLS} FROM derived_video "
+            f"SELECT {_VIDEO_COLS} FROM derived_video "
             "WHERE upper(dvd_id) = upper(:number) OR content_id = ANY(:cids) "
             "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 50"
         )
@@ -122,6 +157,8 @@ class R18Repository:
         self, number: str, *, anchor: dict | None = None, anchor_cid: str | None = None
     ) -> list[dict]:
         """同一部片的全部商品行 (见 ``EditionLookup.find_rows``)."""
+        from .edition_lookup import EditionLookup  # 延迟导入: edition_lookup 要用本模块的行辅助函数
+
         return await EditionLookup(self.session).find_rows(number, anchor=anchor, anchor_cid=anchor_cid)
 
     async def find_series(self, number: str) -> R18Named | None:
@@ -161,6 +198,8 @@ class R18Repository:
         candidates: list[EditionRef] = []
         runtime = row.get("runtime_mins")
         if file_duration is not None and runtime and runtime > 0 and not tight_runtime(runtime, file_duration):
+            from .edition_lookup import EditionLookup  # 延迟导入: edition_lookup 要用本模块的行辅助函数
+
             try:
                 # 重选的查询失败 (语句超时、连接断开) 不能连累主流程: savepoint 回滚后会话仍可用, 保持原来的主行.
                 async with self.session.begin_nested():
@@ -272,7 +311,7 @@ class R18Repository:
     def schema_probes() -> Sequence[str]:
         # 覆盖运行时实际依赖的表与列; 任一条失败则拒绝换名. 修改查询时必须同步修改此处.
         return (
-            f"SELECT {VIDEO_COLS} FROM derived_video LIMIT 1",
+            f"SELECT {_VIDEO_COLS} FROM derived_video LIMIT 1",
             "SELECT id, name_en, name_ja FROM derived_maker LIMIT 1",
             "SELECT id, name_en, name_ja FROM derived_label LIMIT 1",
             "SELECT id, name_en, name_ja FROM derived_series LIMIT 1",
