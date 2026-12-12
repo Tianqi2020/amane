@@ -23,6 +23,7 @@
     "test_mode": "测试模式",
     "discard": "弃置",
     "facet_dedup": "重名查重",
+    "facet_names": "片商 / 厂牌名",
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
     "trash": "回收站",
@@ -53,6 +54,7 @@
       "discard": "弃置",
       "cleanup": "旧文件与回收站",
       "facet_dedup": "重名查重",
+      "facet_names": "片商 / 厂牌名",
       "library_view": "片库显示与检索",
       "llm": "翻译",
       "ruling": "大模型裁决与查重",
@@ -93,7 +95,8 @@
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
     "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
-    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 清理只在「数据管理」页手动触发 (打开自动清理后每天最多一次); 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清"
+    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 清理只在「数据管理」页手动触发 (打开自动清理后每天最多一次); 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
+    "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -1328,6 +1331,7 @@
           "discard_movie_nfo": "补写 movie.nfo",
           "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
+          "facet_names_sync": "同步片商 / 厂牌名",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1360,6 +1364,7 @@
             "discard_movie_nfo": "补写 movie.nfo",
             "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
+            "facet_names_sync": "同步片商 / 厂牌名",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
@@ -1396,6 +1401,7 @@
           "discard_movie_nfo": "补写 movie.nfo",
           "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
+          "facet_names_sync": "同步片商 / 厂牌名",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1430,6 +1436,7 @@
           "discard_movie_nfo": "补写 movie.nfo",
           "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
+          "facet_names_sync": "同步片商 / 厂牌名",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1462,6 +1469,7 @@
             "discard_movie_nfo": "补写 movie.nfo",
             "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
+            "facet_names_sync": "同步片商 / 厂牌名",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
@@ -2077,6 +2085,50 @@
             "tag": "标签",
             "director": "导演"
           }
+        }
+      }
+    },
+    "facet_names": {
+      "enabled": {
+        "label": "同步片商 / 厂牌名",
+        "description": "允许「同步片商 / 厂牌名」任务改规则和库里的名字; 关闭后任务只记一条日志, 已有的自动规则照常生效"
+      },
+      "studio_order": {
+        "label": "片商显示名的顺序",
+        "description": "按顺序取第一个有值的: 手动 = 手动加的名字 (中文), 英文 = r18dev 英文名, 日文 = r18dev 日文名. 默认「手动、英文、日文」(用户定: 片商保留英文)",
+        "$": {
+          "options": {
+            "manual": "手动",
+            "en": "英文",
+            "ja": "日文"
+          }
+        }
+      },
+      "publisher_order": {
+        "label": "厂牌显示名的顺序",
+        "description": "写法同上. 默认「手动、日文」(用户定: 厂牌用日文; 日文名本来是英文字母的, 如 MOODYZ DIVA, 照原样)",
+        "$": {
+          "options": {
+            "manual": "手动",
+            "en": "英文",
+            "ja": "日文"
+          }
+        }
+      },
+      "sync_after_r18_import": {
+        "label": "r18dev 导入后自动同步",
+        "description": "r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启上面的总开关)"
+      },
+      "exclude": {
+        "label": "保持原样的名字",
+        "description": "按分类列出写法 (一行一个): 这个写法和只差全半角、标点的写法都保持原样, 不写自动规则、不改名不并入; 已有的这类自动规则下次同步时删掉 (库里已经改了的名字不会改回去). 用来让某个名字「保持原样」",
+        "studio": {
+          "label": "片商",
+          "description": "保持原样的片商写法"
+        },
+        "publisher": {
+          "label": "厂牌 (发行商)",
+          "description": "保持原样的厂牌写法"
         }
       }
     },

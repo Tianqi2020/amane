@@ -101,6 +101,7 @@
     "test_mode_undo": "Undo test mode",
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
+    "facet_names_sync": "Sync studio / label names",
     "nfo_field_sync": "Sync NFO names",
     "genre_canonicalize": "Canonicalize tags to genre table",
     "video_info_backfill": "Read video info",
@@ -379,6 +380,32 @@
       "blocked": "Blocked by rules {{value}}",
       "preview": "Preview (nothing written)"
     },
+    "facetNamesSync": {
+      "preview": "Preview (nothing written)",
+      "skipped": {
+        "disabled": "Turned off in settings; nothing done",
+        "r18_unavailable": "r18dev is not configured; nothing done"
+      },
+      "studio": "Studios",
+      "publisher": "Labels",
+      "brands": "Brands {{value}}",
+      "rules": "Rules +{{added}} / ~{{changed}} / -{{removed}}",
+      "renamed": "Renamed {{value}}",
+      "merged": "Merged {{value}}",
+      "films": "Films {{value}}",
+      "unmapped": "Unmapped {{value}} ({{multiple}} ambiguous, {{conflict}} manual-name conflicts)",
+      "skippedBrands": "Brands left alone {{value}}",
+      "rename": "rename",
+      "merge": "merge",
+      "more": "Only the first {{value}} are listed; see the task log for all",
+      "refused": "Refused; no rule was touched: {{value}}",
+      "rejected": "Rejected {{value}}",
+      "rejectedList": "These names could not be renamed or merged (kept as they are; a rerun retries them):",
+      "stillMultiple": "Brands whose display name still has several names in the library: {{value}}",
+      "removedTargets": "Targets of rules to be removed still have entities (removing a rule does not rename them back; newly scraped films come back with the old name):",
+      "manualDisplay": "Brands whose display name comes from a manual rule: {{value}} (the rule may be an old one or written by duplicate-name merging; please check):",
+      "manualConflict": "display name belongs to another brand; left alone"
+    },
     "tagLeftover": {
       "dryRun": "Dry run, nothing changed",
       "candidates": "Candidates {{value}}",
@@ -540,6 +567,7 @@
       "test_mode_undo": "Undo test mode",
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
+      "facet_names_sync": "Sync studio / label names",
       "nfo_field_sync": "Sync NFO names",
       "genre_canonicalize": "Canonicalize tags to genre table",
       "video_info_backfill": "Read video info",
@@ -905,6 +933,12 @@
           "tag": "Tag",
           "director": "Director"
         }
+      }
+    },
+    "facet_names_sync": {
+      "dry_run": {
+        "label": "Dry run",
+        "description": "Only work out the rules to add / change / remove and the library names to rename / merge; write nothing"
       }
     },
     "tag_translate_leftover": {

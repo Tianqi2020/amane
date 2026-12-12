@@ -5,9 +5,10 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
+from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_names
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     FacetBatchAction,
     FacetBatchRequest,
@@ -20,6 +21,8 @@ from ..models import (
     FacetRuleBatchResponse,
     FacetRuleListResponse,
     FacetRuleResponse,
+    UnmappedFacetName,
+    UnmappedFacetResponse,
     UserTagResponse,
     UserTagsCreateRequest,
     UserTagsCreateResponse,
@@ -63,6 +66,26 @@ async def list_facets(
     return FacetListResponse(items=[_facet_response(i) for i in items], total=total)
 
 
+@router.get("/{kind}/unmapped")
+async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeDep) -> UnmappedFacetResponse:
+    """库里在用的片商 / 发行商名字中, r18dev 没有对应或对应不唯一的 (影片多的在前); 只读, 不改库.
+
+    r18dev 没配置时 ``available`` 为假, 清单为空.
+    """
+    if kind not in NAME_KINDS:
+        raise HTTPException(status_code=400, detail="只有片商和发行商有显示名映射")
+    db = runtime.r18_db
+    if db is None:
+        return UnmappedFacetResponse(available=False, items=[], total=0)
+    names = runtime.config.hot.facet_names
+    rows = await unmapped_names(repo, db, kind, orders(names)[kind], excludes(names)[kind])
+    return UnmappedFacetResponse(
+        available=True,
+        items=[UnmappedFacetName(name=n, count=c, reason=r.value) for n, c, r in rows],
+        total=len(rows),
+    )
+
+
 @router.get("/{kind}/rules")
 async def list_facet_rules(kind: FacetKind, repo: RepoDep) -> FacetRuleListResponse:
     if kind not in SCRAPE_FACET_KINDS:
@@ -79,6 +102,8 @@ async def list_facet_rules(kind: FacetKind, repo: RepoDep) -> FacetRuleListRespo
                 source_name=r.source_name,
                 action=str(r.action),
                 target_name=r.target_name,
+                origin=str(r.origin),
+                evidence=r.evidence,
                 created_at=r.created_at,
                 updated_at=r.updated_at,
             )

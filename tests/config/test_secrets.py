@@ -47,6 +47,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",
+        "facet_names.exclude.publisher[]",
+        "facet_names.exclude.studio[]",
         "feature_tags.favorite",
         "library_defaults.extrafanart_name_template",
         "library_defaults.extrafanart_template",

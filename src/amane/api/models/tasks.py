@@ -23,6 +23,8 @@ from ...handlers import (
     DiscardResult,
     FacetDedupPayload,
     FacetDedupResult,
+    FacetNamesSyncPayload,
+    FacetNamesSyncResult,
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
     LegacyCleanupPayload,
@@ -95,6 +97,7 @@ TaskResultPayload = Annotated[
     | DiscardMovieNfoResult
     | SourcesBackfillResult
     | FacetDedupResult
+    | FacetNamesSyncResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
     | GenreCanonicalizeResult
@@ -372,6 +375,10 @@ class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
+class FacetNamesSyncSubmission(FacetNamesSyncPayload):
+    type: Literal["facet_names_sync"]
+
+
 class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
     type: Literal["video_info_backfill"]
 
@@ -442,6 +449,7 @@ TaskSubmission = Annotated[
     | SeriesRefreshSubmission
     | PosterUpscaleSubmission
     | FacetDedupSubmission
+    | FacetNamesSyncSubmission
     | NfoTagRepairSubmission
     | GenreCanonicalizeSubmission
     | VideoInfoBackfillSubmission

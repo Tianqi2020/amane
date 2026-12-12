@@ -222,6 +222,20 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_stage_name.py::test_name_check_follows_actor_name_check_setting",
     ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_names.enabled": ("tests/handlers/test_facet_names_sync.py::test_enabled_setting_gates_the_task",),
+    "facet_names.studio_order": ("tests/handlers/test_facet_names_sync.py::test_studio_order_changes_display_name",),
+    "facet_names.publisher_order": (
+        "tests/handlers/test_facet_names_sync.py::test_publisher_order_changes_display_name",
+    ),
+    "facet_names.exclude.studio": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.exclude.publisher": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.sync_after_r18_import": (
+        "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
+    ),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",

@@ -586,6 +586,35 @@
     "submitted": "已开始查找重复.",
     "openReviews": "去审核页「分类重名」查看"
   },
+  "facetNames": {
+    "open": "片商 / 厂牌名",
+    "title": "统一片商 / 厂牌名",
+    "tabs": {
+      "sync": "同步",
+      "unmapped": "未映射"
+    },
+    "syncIntro": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字: 片商用 r18dev 英文名, 厂牌用日文名, 手动加了中文名的中文优先. 认不出来或对应不唯一的保持原名. 只改数据库, 不写 NFO、不触发整理. 先预览再执行; 执行前会先备份数据库.",
+    "preview": "预览",
+    "run": "执行",
+    "runTitle": "同步片商 / 厂牌名",
+    "runBody": "预演结果: 规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}}; 库里改名 {{renamed}}、并入 {{merged}} (影片 {{films}} 部). 会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 继续吗?",
+    "previewFirst": "先点「预览」, 看过结果才能执行 (执行过之后要重新预览)",
+    "submitted": "已提交任务",
+    "running": "进行中…",
+    "last": "最近一次结果",
+    "none": "还没有结果, 先点「预览」",
+    "unavailable": "r18dev 本地库没有配置, 没有可对照的牌子",
+    "unmappedEmpty": "库里在用的名字都认得出来",
+    "unmappedIntro": "以下 {{total}} 个名字在 r18dev 里没有对应或对应不唯一, 保持原名:",
+    "name": "名字",
+    "films": "影片数",
+    "reason": "原因",
+    "reasons": {
+      "none": "r18dev 里没有",
+      "multiple": "对应多个牌子",
+      "manual_conflict": "手动显示名与别的牌子冲突, 待人定"
+    }
+  },
   "tagTranslation": {
     "open": "标签译名表",
     "title": "标签译名表",

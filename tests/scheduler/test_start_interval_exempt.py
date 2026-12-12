@@ -254,3 +254,31 @@ async def test_task_done_wakes_loop_instead_of_waiting_poll_interval(repo: Repos
     await stop_worker(worker)
     # 回归时第二、三个各要多等一个 poll_interval (共约 10 秒)
     assert elapsed < 4.0, elapsed
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_names_sync_runs_alone_and_excludes_facet_dedup(repo: Repository, tmp_path: Path) -> None:
+    """片商 / 厂牌名同步默认并发 1, 且与分类查重不同时跑 (两者都改名 / 并入分类实体与规则)."""
+    config = _config(tmp_path)
+    sync, dedup = _Gate(), _Gate()
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.FACET_NAMES_SYNC: sync, TaskType.FACET_DEDUP: dedup},
+        concurrency=10,
+        poll_interval=0.05,
+        get_hot=lambda: config.hot,
+    )
+    for _ in range(2):
+        await repo.create_task(TaskType.FACET_NAMES_SYNC, {})
+    await repo.create_task(TaskType.FACET_DEDUP, {})
+    worker.start()
+    await _until(lambda: sync.now == 1)
+    await asyncio.sleep(0.3)  # 反向检查: 第二个同步、查重都不该被领
+    assert (sync.now, dedup.now) == (1, 0)
+    sync.release.set()
+    await _until(lambda: dedup.now == 1)  # 同步放开后第二个同步被领、立即结束 (它的闸门已开); 同步都不在跑时查重才能领
+    assert sync.peak == 1
+    dedup.release.set()
+    await recv(worker, 3)
+    await stop_worker(worker)
+    assert sync.peak == 1 and dedup.peak == 1

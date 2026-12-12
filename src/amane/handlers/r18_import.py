@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..crawlers.r18dev import R18Importer, RemoteMeta
+from .facet_names_sync import facet_names_followup
+from .hot_source import HotSource
 from .models import R18ImportPayload, R18ImportResult
 from .protocol import TaskHandler, TaskResult
 
@@ -21,9 +23,12 @@ logger = structlog.get_logger()
 
 
 class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
-    def __init__(self, config: R18Config, web_client: WebClient, state_dir: Path):
+    def __init__(
+        self, config: R18Config, web_client: WebClient, state_dir: Path, *, hot_source: HotSource | None = None
+    ):
         super().__init__(payload_t=R18ImportPayload, result_t=R18ImportResult)
         self._config = config
+        self._hot_source = hot_source
         self._web = web_client
         self._state_path = state_dir / "r18_import.json"
 
@@ -61,4 +66,14 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         if meta is not None and imported:
             self._save_meta(meta)
 
-        return TaskResult(success=True, result=R18ImportResult(imported=imported, etag=meta.etag if meta else None))
+        # 数据包换了, 接着按新的牌子名字同步一次片商 / 厂牌名 (开关在 facet_names).
+        followups = []
+        if imported and self._hot_source is not None:
+            names = self._hot_source.hot().facet_names
+            if names.enabled and names.sync_after_r18_import:
+                followups.append(facet_names_followup())
+        return TaskResult(
+            success=True,
+            result=R18ImportResult(imported=imported, etag=meta.etag if meta else None),
+            followups=followups,
+        )

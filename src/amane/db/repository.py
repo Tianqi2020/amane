@@ -28,6 +28,7 @@ class Repository(
     repos.AgentRepoMixin,
     repos.DuplicateReviewsRepoMixin,
     repos.FacetDedupReviewsRepoMixin,
+    repos.FacetNamesRepoMixin,
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
     repos.GenresRepoMixin,
