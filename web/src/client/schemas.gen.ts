@@ -6948,6 +6948,94 @@ export const GenreMappingActionSchema = {
     description: '标签写法落到 JavLibrary 类别表的处理方式.'
 } as const;
 
+export const GenreMappingDeleteResponseSchema = {
+    properties: {
+        removed: {
+            items: {
+                $ref: '#/components/schemas/GenreMappingDeleted'
+            },
+            type: 'array',
+            title: 'Removed'
+        },
+        current_action: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/GenreMappingAction'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        current_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Current Code'
+        },
+        current_origin: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/GenreMappingOrigin'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'removed'
+    ],
+    title: 'GenreMappingDeleteResponse'
+} as const;
+
+export const GenreMappingDeletedSchema = {
+    properties: {
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        action: {
+            $ref: '#/components/schemas/GenreMappingAction'
+        },
+        code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code'
+        },
+        keep_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Keep Name'
+        }
+    },
+    type: 'object',
+    required: [
+        'source_name',
+        'action'
+    ],
+    title: 'GenreMappingDeleted'
+} as const;
+
 export const GenreMappingOriginSchema = {
     type: 'string',
     enum: [

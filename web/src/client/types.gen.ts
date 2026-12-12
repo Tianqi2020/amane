@@ -4081,6 +4081,41 @@ export type GenreKind = 'content' | 'attr';
 export type GenreMappingAction = 'map' | 'attr' | 'keep' | 'review';
 
 /**
+ * GenreMappingDeleteResponse
+ */
+export type GenreMappingDeleteResponse = {
+    /**
+     * Removed
+     */
+    removed: Array<GenreMappingDeleted>;
+    current_action?: GenreMappingAction | null;
+    /**
+     * Current Code
+     */
+    current_code?: string | null;
+    current_origin?: GenreMappingOrigin | null;
+};
+
+/**
+ * GenreMappingDeleted
+ */
+export type GenreMappingDeleted = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    action: GenreMappingAction;
+    /**
+     * Code
+     */
+    code?: string | null;
+    /**
+     * Keep Name
+     */
+    keep_name?: string | null;
+};
+
+/**
  * GenreMappingOrigin
  */
 export type GenreMappingOrigin = 'seed' | 'rule' | 'llm' | 'manual';
@@ -19163,6 +19198,36 @@ export type ListGenreReviewsResponses = {
 };
 
 export type ListGenreReviewsResponse = ListGenreReviewsResponses[keyof ListGenreReviewsResponses];
+
+export type DeleteGenreMappingData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Source Name
+         */
+        source_name: string;
+    };
+    url: '/api/genres/mappings';
+};
+
+export type DeleteGenreMappingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteGenreMappingError = DeleteGenreMappingErrors[keyof DeleteGenreMappingErrors];
+
+export type DeleteGenreMappingResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreMappingDeleteResponse;
+};
+
+export type DeleteGenreMappingResponse = DeleteGenreMappingResponses[keyof DeleteGenreMappingResponses];
 
 export type SetGenreMappingData = {
     body: GenreMappingRequest;
