@@ -956,6 +956,8 @@ class FacetNamesByFilmConflict(BaseModel):
     others: list[str]
     """那些片指向的别的牌子 (显示名)."""
     films: int
+    contested: bool = False
+    """那些牌子正是规则的牌子的争用对象 (r18dev 里同一个显示名的另一个牌子出现在库里了)."""
 
 
 class FacetNamesManualBrand(BaseModel):
@@ -993,6 +995,8 @@ class FacetNamesKindOutcome(BaseModel):
     """其中按片反查也没结论: 库里带这个名字的片 r18dev 都没有."""
     unmapped_no_brand_in_r18: int = 0
     """其中 r18dev 有这些片, 却没有牌子编号 (maker_id / label_id 为空)."""
+    unmapped_contested_in_library: int = 0
+    """其中片指向的牌子只因显示名被别的 r18dev 牌子占着而被跳过, 而争用的牌子在库里也有 (不猜)."""
     unmapped_split: int = 0
     """其中片指向多个牌子, 认到牌子的片已按片改了, 仍剩认不到的片."""
     by_film_rules: int = 0

@@ -84,12 +84,27 @@ def test_no_resolved_film_gives_not_in_r18_or_no_brand() -> None:
     assert out.rules == {} and out.film_changes == []
 
 
-def test_skipped_brand_keeps_the_original_reason() -> None:
-    out, reasons = _run({"撞名": [(_film(1), _id(5))]})
+def test_brand_skipped_for_a_manual_reason_keeps_the_original_reason() -> None:
+    from amane.db.facet_rules import RuleEntry
+    from amane.db.models import FacetRuleAction
+
+    manual = {"Alpha": RuleEntry(action=FacetRuleAction.BLOCK, target_name=None)}  # 显示名有手动规则: 不是争用
+    plan = plan_names(FacetKind.STUDIO, ROWS, ORDER, manual)
+    reasons = classify_library_names(plan, {"撞名": 1}, manual)
+    out = plan_by_film(plan, reasons, {"撞名": [(_film(1), _id(1))]}, present={"撞名": 1})
     assert out.rules == {} and out.film_changes == []
     assert out.unmapped_reasons(reasons) == {"撞名": UnmappedReason.NONE}
     [brand] = out.stats["撞名"].brands
     assert brand.usable is False
+
+
+def test_contesting_brands_both_in_the_library_are_not_guessed() -> None:
+    out, reasons = _run({"撞名": [(_film(1), _id(5))], "撞名2": [(_film(2), _id(6))]})
+    assert out.rules == {} and out.film_changes == []
+    assert out.unmapped_reasons(reasons) == {
+        "撞名": UnmappedReason.CONTESTED_IN_LIBRARY,
+        "撞名2": UnmappedReason.CONTESTED_IN_LIBRARY,
+    }
 
 
 def test_name_owned_by_brands_only_acts_when_films_point_to_its_owners() -> None:
@@ -145,3 +160,52 @@ def test_by_film_counts_take_part_in_the_rule_diff() -> None:
     c = {"table": "derived_maker", "ids": [1], "imported_at": "t2", "by_film": {"films": 2}}
     assert diff_rules({"x": ("T", a)}, {"x": ("T", b)}).total == 0
     assert diff_rules({"x": ("T", a)}, {"x": ("T", c)}).changed == ("x",)
+
+
+CONTEST_ROWS = [
+    R18Row(10, "アパッチ", "Apache"),
+    R18Row(11, "アパッチ（北）", "Apache\n"),
+    R18Row(12, "ロイヤル", "Royal"),
+    R18Row(13, "ROYAL", None),
+]
+
+
+def test_names_are_stripped_before_comparing_and_displaying() -> None:
+    plan = plan_names(FacetKind.STUDIO, CONTEST_ROWS, ORDER, {})
+    assert plan.brand_of(1).names() == ("アパッチ（北）", "Apache")
+    assert plan.contested_of(0) == ("Apache", frozenset({1}))  # 同一个英文名: 只因争用被跳过
+    assert plan.display_of(0) is None
+
+
+def _contest(
+    films: dict[str, list[tuple[FilmRef, FilmBrandId]]], present: dict[str, int] | None = None
+) -> tuple[ByFilmPlan, dict[str, UnmappedReason]]:
+    plan = plan_names(FacetKind.STUDIO, CONTEST_ROWS, ORDER, {})
+    in_use = present or {n: len(v) for n, v in films.items()}
+    reasons = classify_library_names(plan, in_use, {})
+    return plan_by_film(plan, reasons, films, present=in_use), reasons
+
+
+def test_contested_brand_is_usable_when_nothing_in_the_library_belongs_to_the_other() -> None:
+    out, reasons = _contest({"旧": [(_film(1), _id(10))]})
+    rule = out.rules["旧"]
+    assert (rule.target, rule.ids, rule.contested_with) == ("Apache", (10,), (11,))
+    assert out.extra_rules["アパッチ"].contested_with == (11,)  # 争用没占的日文名一并写
+    assert out.unmapped_reasons(reasons) == {}
+
+
+def test_contested_brand_is_blocked_when_a_film_or_a_name_of_the_other_is_in_the_library() -> None:
+    by_film, reasons = _contest({"旧": [(_film(1), _id(10))], "別": [(_film(2), _id(11))]})
+    assert by_film.rules == {} and by_film.extra_rules == {}
+    assert by_film.unmapped_reasons(reasons) == {
+        "旧": UnmappedReason.CONTESTED_IN_LIBRARY,
+        "別": UnmappedReason.CONTESTED_IN_LIBRARY,
+    }
+    # 11 号牌子在库里有只属于它的名字「アパッチ（北）」.
+    by_name, _ = _contest({"旧": [(_film(1), _id(10))]}, {"旧": 1, "アパッチ（北）": 1})
+    assert by_name.rules == {}
+
+
+def test_one_of_two_contested_brands_in_the_library_is_still_usable() -> None:
+    out, _ = _contest({"ロ1": [(_film(1), _id(12))], "ロ2": [(_film(2), _id(12))]})
+    assert out.rules["ロ1"].target == "Royal" and out.rules["ロ2"].contested_with == (13,)
