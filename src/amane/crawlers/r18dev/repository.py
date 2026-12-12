@@ -8,11 +8,24 @@ import difflib
 import re
 import unicodedata
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..editions import EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration
+from .edition_rows import (
+    BODY_LIMIT,
+    candidate_keys,
+    dvd_id_bounds,
+    other_number_specials,
+    sorted_rows,
+    to_product,
+)
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
+
+if TYPE_CHECKING:
+    from ..models import FileDuration
 
 _TITLE_SIMILARITY = 0.5
 
@@ -144,6 +157,83 @@ class R18Repository:
         )
         return [str(row[0]) for row in result.all() if row[0]]
 
+    async def find_edition_rows(self, number: str, *, anchor: dict | None = None) -> list[dict]:
+        """同一部片的全部商品行 (普通版、特典版、分割版、包装版...), 最早发行的在前, 至多 ``BODY_LIMIT`` 条. 全部走索引 (见 ``edition_rows``).
+
+        1. 同号商品: 品番前缀范围 (``SDDE-733`` 含 ``SDDE-733-V``) 找到实体商品, 再按它们的厂商代码与后缀拼出配信商品
+           (配信行带店铺前缀又没有品番, ``find_video_rows`` 找不到) 与通用后缀 ``v`` / ``ex`` / ``sp`` 的去零 cid 键, 等值查询;
+           查回来的行用 ``cid_suffix`` 严格过滤, 并要求与参照行是同一部片 (同一品番会被不同年代的作品复用).
+        2. 另起番号的特典版: 同片商、发行日前后 60 天的行里, 标题带特典标记且标题核心与参照行相同的.
+
+        ``anchor`` 是调用方已选中的主行, 作同一部片的参照; 没给时取品番精确命中的行.
+        """
+        bounds = dvd_id_bounds(number)
+        if not bounds:
+            return []
+        clause = " OR ".join(f"(upper(dvd_id) >= :lo{i} AND upper(dvd_id) < :hi{i})" for i in range(len(bounds)))
+        params: dict[str, object] = {}
+        for i, (low, high) in enumerate(bounds):
+            params[f"lo{i}"], params[f"hi{i}"] = low, high
+        by_dvd = await self.session.execute(
+            text(
+                f"SELECT {_VIDEO_COLS} FROM derived_video WHERE {clause} "
+                "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 60"
+            ),
+            params,
+        )
+        found = [dict(row) for row in by_dvd.mappings().all() if dvd_id_suffix(number, row.get("dvd_id")) is not None]
+        seeds = [*found, *([anchor] if anchor is not None else [])]
+        keys = candidate_keys(number, seeds)
+        by_key = await self.session.execute(
+            text(
+                f"SELECT {_VIDEO_COLS} FROM derived_video "
+                "WHERE lower(replace(replace(content_id, '0', ''), '-', '')) = ANY(:keys) "
+                "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 100"
+            ),
+            {"keys": keys},
+        )
+        rows = {
+            (row["content_id"], row["service_code"]): dict(row)
+            for row in by_key.mappings().all()
+            if cid_suffix(number, row["content_id"]) is not None
+        }
+        for row in found:
+            rows.setdefault((row["content_id"], row["service_code"]), row)
+        reference = anchor or next((r for r in found if dvd_id_suffix(number, r.get("dvd_id")) == ""), None)
+        if reference is None:
+            reference = next(iter(sorted_rows(list(rows.values()))), None)
+        if reference is not None:
+            # 同号商品要与参照行是同一部片: 品番被不同年代 / 不同片商的作品复用时, 别片的商品不能混进来.
+            rows = {key: row for key, row in rows.items() if row is reference or _same_film(reference, row)}
+        ordered = sorted_rows(list(rows.values()))
+        if reference is not None:
+            ordered.extend(await self._other_number_specials(number, reference, ordered))
+        return ordered[:BODY_LIMIT]
+
+    async def _other_number_specials(self, number: str, reference: dict, known: list[dict]) -> list[dict]:
+        """另起番号的特典版 (``CAWB-078`` 对 ``CAWD-077``): 同片商、同号各商品发行日前后 60 天内的行, 再按标题判定."""
+        maker = reference.get("maker_id")
+        dates = [d for row in known if isinstance(d := row.get("release_date"), datetime.date)]
+        if maker is None or not dates:
+            return []
+        window = datetime.timedelta(days=60)
+        stmt = text(
+            f"SELECT {_VIDEO_COLS} FROM derived_video WHERE maker_id = :maker "
+            "AND release_date >= :since AND release_date <= :until AND title_ja IS NOT NULL "
+            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 400"
+        )
+        result = await self.session.execute(
+            stmt, {"maker": maker, "since": min(dates) - window, "until": max(dates) + window}
+        )
+        return sorted_rows(
+            other_number_specials(
+                reference,
+                [dict(r) for r in result.mappings().all()],
+                number,
+                known=[str(r["content_id"]) for r in known],
+            )
+        )
+
     async def find_series(self, number: str) -> R18Named | None:
         """番号所在的系列; 配信与通販两种行任一带 ``series_id`` 即可, 都没有 (或系列表缺行) 返回 None."""
         candidates = content_id_candidates(number)
@@ -167,12 +257,19 @@ class R18Repository:
         rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
         return [R18SeriesWork.model_validate(dict(row)) for row in rows]
 
-    async def get_detail(self, number: str, year: int | None = None) -> R18VideoDetail | None:
+    async def get_detail(
+        self, number: str, year: int | None = None, file_duration: FileDuration | None = None
+    ) -> R18VideoDetail | None:
+        """同号的详情. ``file_duration`` 给出且选中的主行片长与文件对不上时, 在同一部片的全部商品里按文件片长重选
+        (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行."""
         rows = await self.find_video_rows(number)
         picked = pick_rows(rows, content_id_candidates(number), year)
         if picked is None:
             return None
         row, mono_row = picked
+        edition: EditionRef | None = None
+        if file_duration is not None and file_duration.matches(row.get("runtime_mins")) is False:
+            row, mono_row, edition = await self._reselect_by_duration(number, row, mono_row, file_duration)
 
         video = R18Video.model_validate(row)
         cid = video.content_id
@@ -197,7 +294,39 @@ class R18Repository:
             directors=directors,
             categories=categories,
             trailer_url=trailer or video.sample_url,
+            edition=edition,
         )
+
+    async def _reselect_by_duration(
+        self, number: str, row: dict, mono_row: dict | None, file_duration: FileDuration
+    ) -> tuple[dict, dict | None, EditionRef | None]:
+        """按文件片长在同一部片的全部商品里重选主行; 通販伙伴取同后缀、同一部片的实体行 (配不上就没有). 没有结论原样返回."""
+        found = await self.find_edition_rows(number, anchor=row)
+        products = {(p.product_id, p.service): (p, r) for r in found for p in (to_product(number, r),)}
+        standards = [p for p, _ in products.values() if p.is_standard]
+        others = [p for p, _ in products.values() if not p.is_standard]
+        pick = pick_by_duration(standards, others, file_duration)
+        if pick is None or (pick.product.product_id, pick.product.service) == (
+            row["content_id"],
+            row.get("service_code"),
+        ):
+            return row, mono_row, None
+        chosen = products[(pick.product.product_id, pick.product.service)][1]
+        partner: dict | None = None
+        if chosen.get("service_code") == "digital":
+            partner = next(
+                (
+                    r
+                    for p, r in products.values()
+                    if p.service == "mono"
+                    and p.same_number == pick.product.same_number
+                    and p.suffix == pick.product.suffix
+                    and _same_film(chosen, r)
+                ),
+                None,
+            )
+        ref = edition_ref(pick, dvd_id=chosen.get("dvd_id") or (partner or {}).get("dvd_id"))
+        return chosen, partner, ref
 
     async def _get_named(self, table: str, entity_id: int | None) -> R18Named | None:
         if entity_id is None:
@@ -251,7 +380,14 @@ class R18Repository:
     @staticmethod
     def index_statements() -> Sequence[str]:
         # find_video_rows 按 upper(dvd_id) 匹配, 没有表达式索引就是全表扫描 (百万行级约 6 秒); 导入器在换名前补建.
-        return ("CREATE INDEX IF NOT EXISTS derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))",)
+        # find_edition_rows 另按去零的 cid (``lower(replace(replace(content_id, '0', ''), '-', ''))``) 等值查询和按 maker_id 缩小范围;
+        # 官方 dump 已带这两个索引 (名字是 PG 自动取的 ``derived_video_lower_idx3``), 同名时这里不重复建.
+        return (
+            "CREATE INDEX IF NOT EXISTS derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))",
+            "CREATE INDEX IF NOT EXISTS derived_video_lower_idx3 ON derived_video "
+            "(lower(replace(replace(content_id, '0', ''), '-', '')))",
+            "CREATE INDEX IF NOT EXISTS derived_video_maker_id_idx ON derived_video (maker_id)",
+        )
 
     @staticmethod
     def schema_probes() -> Sequence[str]:

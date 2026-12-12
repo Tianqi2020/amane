@@ -1,0 +1,414 @@
+"""商品版次 (``crawlers/editions.py``) 与镜像行整理 (``crawlers/r18dev/edition_rows.py``): 分类、按文件片长选版、标记识别.
+
+商品数据取自 r18.dev 镜像里的真实商品 (片长、柜台与后缀); 通用规则不针对具体番号.
+"""
+
+from datetime import date
+
+import pytest
+
+from amane.crawlers.editions import (
+    EditionBasis,
+    EditionKind,
+    EditionProduct,
+    EditionRef,
+    cid_suffix,
+    classify,
+    dvd_id_suffix,
+    edition_ref,
+    has_special_suffix,
+    pick_by_duration,
+    special_marker,
+    special_title,
+)
+from amane.crawlers.models import FileDuration, MediaMetadata
+from amane.crawlers.r18dev.edition_rows import (
+    candidate_keys,
+    dvd_id_bounds,
+    other_number_specials,
+    sorted_rows,
+    strip_zeros,
+    title_core,
+    to_product,
+)
+
+
+def _file(minutes: float) -> FileDuration:
+    return FileDuration(minutes * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+
+
+def _p(cid: str, runtime: int | None, suffix: str = "", service: str = "digital", **extra: object) -> EditionProduct:
+    return EditionProduct(product_id=cid, suffix=suffix, service=service, runtime=runtime, **extra)  # type: ignore[arg-type]
+
+
+# SDDE-733: 配信 / 实体各有普通版与特典版 (真实数据).
+_SDDE_STANDARDS = [_p("1sdde00733", 149), _p("1sdde733", 145, service="mono")]
+_SDDE_SPECIALS = [
+    _p("1sdde00733v", 164, "v", title="【SP特典版】おいでよ 日本女子○生博覧会"),
+    _p("1sdde733v", 160, "v", service="mono", title="【SP特典版】おいでよ 日本女子○生博覧会"),
+]
+
+
+class TestClassify:
+    @pytest.mark.parametrize(
+        ("product", "standards", "expected"),
+        [
+            pytest.param(_p("1sdde00733", 149), [], EditionKind.STANDARD, id="standard"),
+            pytest.param(_SDDE_SPECIALS[0], _SDDE_STANDARDS, EditionKind.SPECIAL, id="sdde733-digital-v"),
+            pytest.param(_SDDE_SPECIALS[1], _SDDE_STANDARDS, EditionKind.SPECIAL, id="sdde733-mono-v"),
+            # 标题的特典标记优先于片长: 与普通版一样长也是特典版.
+            pytest.param(
+                _p("x00001ex", 120, "ex", title="作品（特典映像付き）"),
+                [_p("x00001", 120)],
+                EditionKind.SPECIAL,
+                id="marker-wins",
+            ),
+            # ex 类: 普通版 60 分, 带特典映像的 70 分 (+10 分).
+            pytest.param(_p("x00002ex", 70, "ex"), [_p("x00002", 60)], EditionKind.SPECIAL, id="ex-plus-10"),
+            # 新后缀也按片长认: zz 比普通版长 20 分.
+            pytest.param(_p("x00002zz", 80, "zz"), [_p("x00002", 60)], EditionKind.SPECIAL, id="unknown-suffix-longer"),
+            # 蓝光 / 数量限定: 与普通版一样长, 包装.
+            pytest.param(
+                _p("sone852bod", 130, "bod", service="mono"),
+                [_p("sone852", 130, service="mono")],
+                EditionKind.PACKAGING,
+                id="bod",
+            ),
+            pytest.param(
+                _p("sgki010tk", 115, "tk", service="mono"),
+                [_p("sgki010", 115, service="mono")],
+                EditionKind.PACKAGING,
+                id="tk",
+            ),
+            # 差在 3 分内仍算包装; 超出 max(3 分, 3%) 才算特典.
+            pytest.param(_p("x00003ab", 122, "ab"), [_p("x00003", 120)], EditionKind.PACKAGING, id="within-3-min"),
+            pytest.param(_p("x00003ab", 125, "ab"), [_p("x00003", 120)], EditionKind.SPECIAL, id="beyond-tolerance"),
+            # 分割版: 比普通版短 (SGKI-010 的 a / b / c 为 29 / 39 / 49 分, 普通版 117 分).
+            pytest.param(_p("1sgki00010a", 29, "a"), [_p("1sgki00010", 117)], EditionKind.SPLIT, id="split-a"),
+            pytest.param(_p("1sgki00010c", 49, "c"), [_p("1sgki00010", 117)], EditionKind.SPLIT, id="split-c"),
+            # 重制版: 标题带リマスター, 内容相同.
+            pytest.param(
+                _p("x00004ai", 120, "ai", title="【AIリマスター版】作品"),
+                [_p("x00004", 120)],
+                EditionKind.REMASTER,
+                id="remaster",
+            ),
+            # 没有普通版片长可比: v / ex / sp 按特典候选, 其余按包装 (不换版).
+            pytest.param(_p("x00005v", 100, "v"), [], EditionKind.SPECIAL, id="no-ref-v"),
+            pytest.param(_p("x00005sp", None, "sp"), [_p("x00005", None)], EditionKind.SPECIAL, id="no-runtime-sp"),
+            pytest.param(_p("x00005bod", 100, "bod"), [], EditionKind.PACKAGING, id="no-ref-other"),
+            # 另起番号的特典版 (B 类): 靠标题标记.
+            pytest.param(
+                EditionProduct(product_id="cawb00078", same_number=False, runtime=176, title="【特典版】新人デビュー"),
+                [_p("cawb00077", 146)],
+                EditionKind.SPECIAL,
+                id="other-number-marker",
+            ),
+        ],
+    )
+    def test_kind(self, product: EditionProduct, standards: list[EditionProduct], expected: EditionKind) -> None:
+        assert classify(product, standards) is expected
+
+    def test_reference_prefers_same_service(self) -> None:
+        """配信与实体的普通版片长不同 (149 / 145): 实体特典版 (160) 与实体普通版比, 配信特典版 (164) 与配信普通版比."""
+        standards = [_p("d", 140), _p("m", 158, service="mono")]
+        # 与配信普通版 (140) 比是 +20 -> 特典; 若误与实体普通版 (158) 比只差 2 分 -> 包装.
+        assert classify(_p("dv", 160, "v"), standards) is EditionKind.SPECIAL
+
+
+class TestPickByDuration:
+    @pytest.mark.parametrize(
+        ("standards", "editions", "minutes", "expected"),
+        [
+            # SDDE-733: 文件 164 分 = 配信特典版 (与配信普通版 149 差 15 分, 超出容差); 160 分仍在普通版容差内, 先认普通版.
+            pytest.param(_SDDE_STANDARDS, _SDDE_SPECIALS, 164, ("1sdde00733v", EditionKind.SPECIAL), id="sdde733-164"),
+            pytest.param(
+                _SDDE_STANDARDS,
+                _SDDE_SPECIALS,
+                160,
+                ("1sdde00733", EditionKind.STANDARD),
+                id="sdde733-160-within-tolerance",
+            ),
+            # 文件与普通版吻合: 选普通版 (配信优先), 不换特典.
+            pytest.param(_SDDE_STANDARDS, _SDDE_SPECIALS, 149, ("1sdde00733", EditionKind.STANDARD), id="sdde733-149"),
+            pytest.param(
+                _SDDE_STANDARDS,
+                _SDDE_SPECIALS,
+                145,
+                ("1sdde00733", EditionKind.STANDARD),
+                id="sdde733-145-both-standards",
+            ),
+            # FSDSS-887: 有 180 分的 SP 版, 文件 133 分 = 普通版, 不换.
+            pytest.param(
+                [_p("1fsdss00887", 133), _p("1fsdss887", 130, service="mono")],
+                [_p("1fsdss887sp", 180, "sp", service="mono"), _p("1fsdss887sptk", 180, "sptk", service="mono")],
+                133,
+                ("1fsdss00887", EditionKind.STANDARD),
+                id="fsdss887-standard",
+            ),
+            # 文件 180 分: sp 与带赠品的 sptk 并列, 取较短的后缀 (同一版次).
+            pytest.param(
+                [_p("1fsdss00887", 133), _p("1fsdss887", 130, service="mono")],
+                [_p("1fsdss887sp", 180, "sp", service="mono"), _p("1fsdss887sptk", 180, "sptk", service="mono")],
+                180,
+                ("1fsdss887sp", EditionKind.SPECIAL),
+                id="fsdss887-sp",
+            ),
+            # SGKI-010: a / b / c 分割版, 文件 117 分 = 普通版, 不换; 文件 49 分 = c 段.
+            pytest.param(
+                [_p("1sgki00010", 117)],
+                [_p("1sgki00010a", 29, "a"), _p("1sgki00010b", 39, "b"), _p("1sgki00010c", 49, "c")],
+                117,
+                ("1sgki00010", EditionKind.STANDARD),
+                id="sgki010-standard",
+            ),
+            pytest.param(
+                [_p("1sgki00010", 117)],
+                [_p("1sgki00010a", 29, "a"), _p("1sgki00010b", 39, "b"), _p("1sgki00010c", 49, "c")],
+                49,
+                ("1sgki00010c", EditionKind.SPLIT),
+                id="sgki010-c",
+            ),
+            # SONE-852: 蓝光 bod 与普通版一样长, 文件吻合普通版, 不换; 文件对不上任何一个也不去选 bod.
+            pytest.param(
+                [_p("sone00852", 135), _p("sone852", 130, service="mono")],
+                [_p("sone852bod", 130, "bod", service="mono")],
+                135,
+                ("sone00852", EditionKind.STANDARD),
+                id="sone852-standard",
+            ),
+            pytest.param(
+                [_p("sone00852", 135), _p("sone852", 130, service="mono")],
+                [_p("sone852bod", 130, "bod", service="mono")],
+                300,
+                None,
+                id="sone852-no-match",
+            ),
+            # ex 类 (+10 分): 文件 70 分对普通版 60 分 (容差 6 分) 不吻合, 选 ex.
+            pytest.param(
+                [_p("x00002", 60)], [_p("x00002ex", 70, "ex")], 70, ("x00002ex", EditionKind.SPECIAL), id="ex-plus-10"
+            ),
+            # 并列的候选后缀互不相干 (v 与 ex 同片长): 分不出, 不选.
+            pytest.param(
+                [_p("x00006", 60)], [_p("x00006v", 100, "v"), _p("x00006ex", 100, "ex")], 100, None, id="ambiguous"
+            ),
+            # 最接近的赢.
+            pytest.param(
+                [_p("x00007", 60)],
+                [_p("x00007v", 100, "v"), _p("x00007ex", 104, "ex")],
+                104,
+                ("x00007ex", EditionKind.SPECIAL),
+                id="closest",
+            ),
+            # 另起番号的特典版 (B 类).
+            pytest.param(
+                [_p("cawb00077", 146), _p("cawb077", 150, service="mono")],
+                [
+                    EditionProduct(
+                        product_id="cawb00078", same_number=False, service="digital", runtime=176, title="【特典版】A"
+                    ),
+                    EditionProduct(
+                        product_id="cawb078", same_number=False, service="mono", runtime=180, title="【特典版】A"
+                    ),
+                ],
+                176,
+                ("cawb00078", EditionKind.SPECIAL),
+                id="other-number",
+            ),
+            # 普通版没有片长 / 没有任何吻合.
+            pytest.param([_p("x00008", None)], [], 100, None, id="no-runtime"),
+            pytest.param([], [], 100, None, id="empty"),
+        ],
+    )
+    def test_pick(
+        self,
+        standards: list[EditionProduct],
+        editions: list[EditionProduct],
+        minutes: float,
+        expected: tuple[str, EditionKind] | None,
+    ) -> None:
+        pick = pick_by_duration(standards, editions, _file(minutes))
+        assert (None if pick is None else (pick.product.product_id, pick.kind)) == expected
+
+    def test_edition_ref_prefers_given_dvd_id(self) -> None:
+        pick = pick_by_duration(_SDDE_STANDARDS, _SDDE_SPECIALS, _file(164))
+        assert pick is not None
+        ref = edition_ref(pick, dvd_id="SDDE-733-V")
+        assert ref == EditionRef(
+            kind=EditionKind.SPECIAL,
+            product_id="1sdde00733v",
+            dvd_id="SDDE-733-V",
+            runtime=164,
+            basis=EditionBasis.FILE_DURATION,
+        )
+
+
+class TestMarkers:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("SDDE-733-V.mp4", "SDDE-733-V"),
+            ("sdde-733-v.mp4", "sdde-733-v"),
+            ("[SOD] STARS-859V 字幕.mkv", "STARS-859V"),
+            ("FSDSS-887-SP.mp4", "FSDSS-887-SP"),
+            ("【SP特典版】おいでよ", "SP特典"),
+            ("ＳＰ特典付き", "SP特典"),
+            ("作品名 特典映像収録", "特典映像"),
+            ("未公開映像あり", "未公開映像"),
+            # 不是特典标记.
+            ("SDDE-733.mp4", None),
+            ("SDDE-733-C.mp4", None),
+            ("SDDE-733VR.mp4", None),
+            ("SDDE-733-VR.mp4", None),
+            ("FANZA限定 特典付き", None),
+            ("EBWH-066 完全ノーカットスペシャル", None),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_special_marker(self, text: str | None, expected: str | None) -> None:
+        assert special_marker(text) == expected
+
+    def test_special_title(self) -> None:
+        assert special_title("【特典版】新人") is True
+        assert special_title("新人デビュー") is False
+
+    @pytest.mark.parametrize(
+        ("number", "cid", "expected"),
+        [
+            ("SDDE-733", "1sdde00733", ""),
+            ("SDDE-733", "1sdde00733v", "v"),
+            ("SDDE-733", "1sdde733sptk", "sptk"),
+            ("SDDE-733", "sdde733", ""),
+            ("MLDE-013", "mlde00013", ""),
+            ("ABC-1005", "abc01005", ""),
+            ("SDDE-733", "h_068sdde00733", ""),
+            # 别的号 / 别的前缀.
+            ("SDDE-733", "sdde7330", None),
+            ("SDDE-73", "sdde733", None),
+            ("SDDE-733", "xsdde00733", None),
+            ("SDDE-733", "sdde00734", None),
+            ("123", "sdde733", None),
+        ],
+    )
+    def test_cid_suffix(self, number: str, cid: str, expected: str | None) -> None:
+        assert cid_suffix(number, cid) == expected
+
+    @pytest.mark.parametrize(
+        ("number", "dvd_id", "expected"),
+        [
+            ("SDDE-733", "SDDE-733", ""),
+            ("SDDE-733", "SDDE-733-V", "v"),
+            ("SDDE-733", "STARS-859", None),
+            ("SDDE-733", None, None),
+            ("SDDE-733", "SDDE-7330", None),
+        ],
+    )
+    def test_dvd_id_suffix(self, number: str, dvd_id: str | None, expected: str | None) -> None:
+        assert dvd_id_suffix(number, dvd_id) == expected
+
+    @pytest.mark.parametrize(
+        ("cid", "expected"),
+        [
+            ("1sdde00733v", True),
+            ("ssis00497ex", True),
+            ("fsdss887sp", True),
+            ("1sdde00733", False),
+            ("sone852bod", False),
+            ("x", False),
+        ],
+    )
+    def test_has_special_suffix(self, cid: str, expected: bool) -> None:
+        assert has_special_suffix(cid) is expected
+
+
+class TestEditionRows:
+    def test_bounds_and_keys(self) -> None:
+        assert dvd_id_bounds("SDDE-733") == [("SDDE-733", "SDDE-734")]
+        # 补零写法给两组 (三位补零与原样).
+        assert dvd_id_bounds("MLDE-013") == [("MLDE-013", "MLDE-014")]
+        assert dvd_id_bounds("ZSND-01") == [("ZSND-001", "ZSND-002"), ("ZSND-01", "ZSND-02")]
+        assert dvd_id_bounds("123") == []
+
+    def test_candidate_keys_follow_the_index_expression(self) -> None:
+        keys = candidate_keys("SDDE-733", [{"content_id": "1sdde733"}, {"content_id": "1sdde733v"}])
+        assert strip_zeros("1sdde00733v") in keys
+        assert strip_zeros("sdde00733") in keys
+        assert strip_zeros("1sdde00733ex") in keys
+        assert strip_zeros("1sdde00733sp") in keys
+        assert candidate_keys("123", []) == []
+        # 厂商代码取自已找到的商品.
+        assert strip_zeros("h_068abc00001") in candidate_keys("ABC-001", [{"content_id": "h_068abc001"}])
+
+    @pytest.mark.parametrize(
+        ("title", "core"),
+        [
+            ("【特典版】kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー", "kawaii*20周"),
+            ("作品名（特典映像付き）", "作品名"),
+            (None, ""),
+        ],
+    )
+    def test_title_core(self, title: str | None, core: str) -> None:
+        assert title_core(title) == core
+
+    def test_other_number_specials(self) -> None:
+        reference = {"content_id": "cawb00077", "title_ja": "kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"}
+        rows = [
+            {"content_id": "cawb00078", "title_ja": "【特典版】kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"},
+            {"content_id": "cawb00079", "title_ja": "kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"},  # 无特典标记
+            {"content_id": "cawb00080", "title_ja": "【特典版】別の作品のタイトルがここに入る"},  # 标题核心不同
+            {
+                "content_id": "cawb00077v",
+                "title_ja": "【特典版】kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー",
+            },  # 同号, 不归这里
+        ]
+        found = other_number_specials(reference, rows, "CAWB-077")
+        assert [r["content_id"] for r in found] == ["cawb00078"]
+        assert other_number_specials(reference, rows, "CAWB-077", known=["cawb00078"]) == []
+        # 参照标题太短: 不认.
+        assert other_number_specials({"title_ja": "短い"}, rows, "CAWB-077") == []
+
+    def test_to_product(self) -> None:
+        digital = to_product(
+            "SDDE-733",
+            {
+                "content_id": "1sdde00733v",
+                "service_code": "digital",
+                "dvd_id": None,
+                "runtime_mins": 164,
+                "release_date": date(2024, 8, 6),
+                "title_ja": "【SP特典版】",
+            },
+        )
+        assert (digital.suffix, digital.same_number, digital.is_standard, digital.service, digital.runtime) == (
+            "v",
+            True,
+            False,
+            "digital",
+            164,
+        )
+        # cid 不规整但品番对得上的老片按品番取后缀.
+        odd = to_product("ABC-001", {"content_id": "n_617db0242", "service_code": "mono", "dvd_id": "ABC-001"})
+        assert (odd.same_number, odd.suffix) == (True, "")
+        # 都对不上: 另起番号的商品.
+        other = to_product("CAWB-077", {"content_id": "cawb00078", "dvd_id": None})
+        assert (other.same_number, other.is_standard) == (False, False)
+
+    def test_sorted_rows_is_deterministic(self) -> None:
+        rows = [
+            {"content_id": "b", "service_code": "mono", "release_date": date(2024, 9, 12)},
+            {"content_id": "a", "service_code": "digital", "release_date": date(2024, 8, 6)},
+            {"content_id": "c", "service_code": "mono", "release_date": None},
+        ]
+        assert [r["content_id"] for r in sorted_rows(rows)] == ["a", "b", "c"]
+
+
+def test_edition_is_kept_in_the_source_snapshot() -> None:
+    """版次随来源快照进 ``raw`` (``model_dump``), 重读 (``model_validate``) 原样还原; 旧快照没有该键时为 None."""
+    ref = EditionRef(kind=EditionKind.SPECIAL, product_id="1sdde00733v", dvd_id="SDDE-733-V", runtime=164)
+    meta = MediaMetadata(number="SDDE-733", title="【SP特典版】", runtime=164, edition=ref)
+    dumped = meta.model_dump()
+    assert dumped["edition"]["kind"] == "special"
+    assert MediaMetadata.model_validate(dumped).edition == ref
+    legacy = {key: value for key, value in dumped.items() if key != "edition"}
+    assert MediaMetadata.model_validate(legacy).edition is None

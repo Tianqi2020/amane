@@ -55,7 +55,7 @@ class R18DevCrawler(Crawler):
         try:
             async with self._db.session() as session:
                 detail = await R18Repository(session).get_detail(
-                    query.number, query.hint.year if query.hint is not None else None
+                    query.number, query.hint.year if query.hint is not None else None, query.file_duration
                 )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
@@ -77,6 +77,7 @@ class R18DevCrawler(Crawler):
             directors=len(detail.directors),
             categories=len(detail.categories),
             has_trailer=detail.trailer_url is not None,
+            edition=detail.edition.model_dump(mode="json") if detail.edition is not None else None,
         )
         self.logger.info("hit", content_id=detail.video.content_id, title=result.title, duration_s=elapsed)
         return result
