@@ -24,7 +24,7 @@ from functools import lru_cache
 from itertools import combinations
 
 from ..utils.name_key import match_key as _match_key
-from .facet_rules import RuleEntry
+from .facet_rules import PRIMARY_NAME_SITES, RuleEntry
 from .models import FacetKind, FacetRuleAction
 
 match_key = lru_cache(maxsize=262144)(_match_key)
@@ -843,10 +843,6 @@ class SitedName:
         return self.source is not None and self.site == self.source
 
 
-PRIMARY_SITES = frozenset({"dmm", "r18dev"})
-"""取值站是这些站时, 它和 r18dev 对牌子的说法不一致是两边数据的冲突 (交人看), 不是规则改错了片."""
-
-
 def classify_sited(row: SitedName, name: str, target: str | None) -> str | None:
     """一部片某个站快照里的写法 (名字 ``name`` 的某个写法) 当哪种证据:
 
@@ -859,7 +855,7 @@ def classify_sited(row: SitedName, name: str, target: str | None) -> str | None:
         return None
     if not row.sourced:
         return "side"
-    if row.site.split(":", 1)[0] in PRIMARY_SITES:
+    if row.site.split(":", 1)[0] in PRIMARY_NAME_SITES:
         return "conflict"
     if match_key(row.current) == match_key(name) or (target is not None and row.current == target):
         return "evidence"
@@ -1175,6 +1171,8 @@ def plan_by_film(
 
     raw_owner: dict[str, int] = {}
     """要按原始快照核对 (改回被规则改过名的别家的片) 的名字 → 它的牌子序号."""
+    raw_blocked: set[str] = set()
+    """已有规则的名字里, 只因原始快照里有别家的片才没法按名字并入的 (没有别的拦截原因): 规则原样保留, 别家的片逐片改."""
 
     activated_displays: dict[str, set[int]] = defaultdict(set)
     for index in inherited:
@@ -1301,6 +1299,15 @@ def plan_by_film(
             out._handled.add(name)
             continue
 
+        if (
+            rule_row is not None
+            and rule_index is not None
+            and rule_shown is not None
+            and not shared
+            and not (plan.owners_of(name) and rule_index not in plan.owners_of(name))
+            and raw_against(name, rule_index)
+        ):
+            raw_blocked.add(name)  # 没有别的拦截原因 (牌子还在、显示名算得出、名字不是多家共用), 只有原始快照里别家的片
         if not by_brand:
             out._override[name] = UnmappedReason.NO_BRAND_IN_R18 if no_brand else UnmappedReason.NOT_IN_R18
             continue
@@ -1318,6 +1325,8 @@ def plan_by_film(
                 continue
             (index,) = usable
             display = display_for(index) or ""
+            # 片指向的牌子不是这个名字的拥有者 (含守卫挡下的名字: 拥有者就是 guarded[name]): 别家的片只逐片改, 绝不写指向别家的名字级规则.
+            foreign = (bool(owners) and index not in owners) or (guarded is not None and guarded.get(name, index) != index)
             if name == display:
                 if plan.display_of(index) is None:
                     activated.add(index)
@@ -1327,6 +1336,7 @@ def plan_by_film(
                 and resolved * 2 >= len(entries)
                 and name not in generic_names
                 and not shared
+                and not foreign
                 and not raw_against(name, index)
             ):
                 if plan.display_of(index) is None:
@@ -1339,6 +1349,7 @@ def plan_by_film(
                     and resolved * 2 >= len(entries)
                     and name not in generic_names
                     and not shared
+                    and not foreign
                 ):
                     # 只因原始快照里有别家的片没按名字并入: 规则照写 (刮削核对牌子把别家的片挡在规则外), 但这个名字下的片逐片处理.
                     out.retained_rules[name] = make_rule(name, display, index, counts)
@@ -1359,8 +1370,9 @@ def plan_by_film(
             raw_owner[name] = index
 
     for name, owner in (guarded or {}).items():
-        if name not in out.rules and name not in raw_owner and name in existing:
-            raw_owner[name] = owner
+        if name not in out.rules and name in existing:
+            raw_blocked.add(name)  # 守卫挡下的名字: 名字比对本来要写的规则只被原始快照否掉
+            raw_owner.setdefault(name, owner)
 
     # 来源名已不在库里 (已改名) 的按片规则: 牌子还在、显示名算得出就保留.
     for name, (_target, evidence) in sorted(existing.items()):
@@ -1384,10 +1396,13 @@ def plan_by_film(
             continue  # 来源名现在属于别的牌子 (新数据包里出了同名牌子): 不保留, 否则会把别家的片并过来
         if raw_against(name, index):
             raw_owner[name] = index
+            raw_blocked.add(name)  # 来源名没被别家占用, 唯一的拦截原因是原始快照
             continue  # 原始快照证明来源名两家共用: 不保留名字级规则, 只逐片改
         if plan.display_of(index) is None:
             activated.add(index)
         out.rules[name] = make_rule(name, display, index, {str(k): int(v) for k, v in by_film.items()}, retained=True)
+
+    raw_kept_now = {name for name in raw_blocked if name in raw_owner and name in existing and name not in out.rules}
 
     # 会形成多跳的规则丢掉 (与名字比对同一套): 来源名是手动规则的目标的; 目标又是别的自动规则的来源的.
     plan_targets = {rule.target for rule in plan.rules.values()}
@@ -1400,7 +1415,7 @@ def plan_by_film(
 
     # 名字级规则 (含刚被证据挡下、已删掉的) 再按原始快照核对: 规则写进去之后新刮 / 导入的片会被规则直接改成目标, 库里已看不出原来的写法, 只有 raw 里还留着.
     # 来源名按比对键找片; 值等于规则目标 (规则改的) 且指向别的牌子的片按片改成它自己牌子的显示名, 值是别的 (用户或别的规则改过) 的不碰.
-    out.raw_kept = {name for name, owner in raw_owner.items() if name in existing and raw_against(name, owner)}
+    out.raw_kept = raw_kept_now
     changed_ids = {c.metadata_id for c in out.film_changes}
     fix_names: dict[str, tuple[int, set[str]]] = {}
     for name, rule in out.rules.items():
@@ -1432,7 +1447,7 @@ def plan_by_film(
                     others=tuple(brand_name(i) for i in sorted(away)),
                     films=sum(len(v) for v in away.values()),
                     samples=samples([raw.ref for i in sorted(away) for raw in away[i]]),
-                    keep_rule=True,
+                    keep_rule=name in out.rules or name in out.raw_kept,
                 )
             )
         moved_raw = 0
@@ -1455,7 +1470,7 @@ def plan_by_film(
             )
 
     # 以前靠已有规则启用的牌子: 启用它的规则这次留下 (规则在 out.rules, 或冲突里规则原样保留) 才继续启用.
-    kept_sources = {*out.rules, *(c.name for c in out.conflicts if c.keep_rule)}
+    kept_sources = {*out.rules, *out.raw_kept, *(c.name for c in out.conflicts if c.keep_rule)}
     activated |= {index for index, sources in inherited.items() if sources & kept_sources}
 
     # 用到了的争用牌子: 牌子里没被争用的名字也写规则 (库里有没有都写, 与普通牌子一样).
