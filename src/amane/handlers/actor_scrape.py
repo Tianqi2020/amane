@@ -521,6 +521,7 @@ async def _fetch_site(
 
     started_at = time.monotonic()
     attempted: list[bool] = []
+    skipped: list[bool] = []
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
         attempted.append(True)
@@ -541,7 +542,11 @@ async def _fetch_site(
         try:
             return await _lookup_names()
         except SourceError as exc:
-            if exc.detail not in SKIP_DETAILS:  # 熔断 / 停用 / 预算 / 闸门拦下 = 没真发请求, 第一层不记尝试
+            if (
+                exc.detail in SKIP_DETAILS
+            ):  # 熔断 / 停用 / 预算 / 闸门拦下 = 没真发请求, 第一层不记尝试 (后面也不补记 miss)
+                skipped.append(True)
+            else:
                 _attempt("miss" if exc.reason is FailureReason.NOT_FOUND else "error", str(exc.reason), exc.http_status)
             raise
         except Exception as exc:
@@ -573,7 +578,7 @@ async def _fetch_site(
 
     fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
-        if not attempted:
+        if not attempted and not skipped:
             _attempt("miss")
         return _fall_back() or (None, False)
     if fetched.source_url:

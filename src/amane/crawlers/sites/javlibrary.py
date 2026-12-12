@@ -19,7 +19,6 @@ JAVLIBRARY_LOGIN_PROBE = LoginProbe(
     suspended_markers=SUSPENDED_MARKERS,
     suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
     # 搜索 / 列表页的结果块 (div.video) 与详情页的标题 / 类别区: 有它们就是正常页面.
-    normal_page_markers=('class="video"', 'id="video_title"', 'id="video_genres"'),
 )
 
 _GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")

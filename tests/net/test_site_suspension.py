@@ -50,6 +50,7 @@ SUSPENDED = (
 )
 UNTIL = datetime(2026, 12, 13, 4, 2, tzinfo=UTC).timestamp()  # 12:02 (UTC+08:00)
 SEARCH = '<a class="box" href="/v/xyz"><div class="video-title"><strong>ABC-123</strong> t</div></a>'
+TIP = "帳號已被臨時停用：系統檢測到該帳號的瀏覽速度遠超正常用戶，判定為異常採集行為。將於 2026-12-13 12:02 (UTC+08:00) 自動恢復。"
 DETAIL = (
     '<a class="button is-white copy-to-clipboard" data-clipboard-text="ABC-123"></a>'
     '<h2 class="title is-4"><strong class="current-title">Title</strong></h2>'
@@ -106,14 +107,28 @@ class TestParse:
         assert found is not None and found.until is None
 
     def test_comment_mentioning_suspension_on_a_normal_page_is_not_suspension(self) -> None:
+        from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_PROBE
+
         comment = "<div class='comment'>我的帳號已被臨時停用 將於 2026-12-13 12:02 (UTC+08:00) 自動恢復</div>"
         assert detect_suspension(DETAIL + comment, JAVDB_LOGIN_PROBE) is None
         assert detect_suspension(SEARCH + comment, JAVDB_LOGIN_PROBE) is None
-        from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_PROBE
-
+        review = f"<div class='review-items'><article><p>{TIP}</p></article></div>"
+        assert detect_suspension(SEARCH + review, JAVDB_LOGIN_PROBE) is None
+        plot = f"<div class='plot-text'>{TIP}</div>"
+        assert detect_suspension(DETAIL + plot, JAVDB_LOGIN_PROBE) is None
         lib_detail = '<div id="video_title"><h3>t</h3></div>' + comment
         assert detect_suspension(lib_detail, JAVLIBRARY_LOGIN_PROBE) is None
-        assert detect_suspension(SUSPENDED, JAVLIBRARY_LOGIN_PROBE) is not None  # 没有正常内容的停用页照常判定
+        assert detect_suspension(SUSPENDED, JAVLIBRARY_LOGIN_PROBE) is not None  # 独立的停用页照常判定
+
+    def test_tip_in_the_flash_area_of_an_ordinary_search_page_still_counts(self) -> None:
+        """M-3: 页面有正常内容 (a.box 搜索结果) 也不豁免: 顶部 flash 区里的停用提示照样判停用."""
+        flash = f"<div class='flash notification is-danger'>{TIP}</div>"
+        found = detect_suspension(flash + SEARCH, JAVDB_LOGIN_PROBE)
+        assert found is not None and found.until == UNTIL
+        found = detect_suspension(f"<body>{flash}<div class='container'>{SEARCH}</div></body>", JAVDB_LOGIN_PROBE)
+        assert found is not None and found.until == UNTIL
+        # 同一份提示放在评论区里就不算
+        assert detect_suspension(f"{SEARCH}<div class='comments'>{TIP}</div>", JAVDB_LOGIN_PROBE) is None
 
     def test_resolved_until_is_capped_and_past_times_probe_in_an_hour(self) -> None:
         from amane.net.site_session import MAX_SUSPEND_SECONDS, PAST_SUSPEND_SECONDS, resolve_suspend_until
@@ -400,9 +415,38 @@ async def test_known_detail_url_result_missing_key_fields_falls_back_to_search(
     """旧地址取到的页面缺片商 / 演员 (改版 / 残缺页): 退回搜索, 用搜索命中的完整页面."""
     sess = _Sess({"/search": (200, SEARCH), "/v/old": (200, THIN_DETAIL), "/v/xyz": (200, DETAIL)})
     crawler, _ = _crawler(monkeypatch, tmp_path, sess, Clock())
-    found = await crawler.fetch(SearchQuery(number="ABC-123"), FetchOptions(known_url=f"{HOST}/v/old"))
+    options = FetchOptions(known_url=f"{HOST}/v/old", known_fields=("title", "actors", "studio"))
+    found = await crawler.fetch(SearchQuery(number="ABC-123"), options)
     assert found is not None and found.studio == "Studio" and found.actors
     assert [u.split(HOST)[1].split("?")[0] for u in sess.urls] == ["/v/old", "/search", "/v/xyz"]
+
+
+@pytest.mark.asyncio
+async def test_known_detail_url_result_without_fields_the_old_snapshot_never_had_is_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """L1: 旧快照本来就没有片商 / 演员 (FC2、素人片): 新结果也没有不算缺, 不退回搜索 (不多发 2 次请求)."""
+    sess = _Sess({"/search": (200, SEARCH), "/v/old": (200, THIN_DETAIL), "/v/xyz": (200, DETAIL)})
+    crawler, _ = _crawler(monkeypatch, tmp_path, sess, Clock())
+    found = await crawler.fetch(
+        SearchQuery(number="ABC-123"), FetchOptions(known_url=f"{HOST}/v/old", known_fields=("title",))
+    )
+    assert found is not None and found.studio is None
+    assert [u.split(HOST)[1].split("?")[0] for u in sess.urls] == ["/v/old"]
+
+
+@pytest.mark.asyncio
+async def test_abandoned_known_url_pages_are_not_captured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """L2: 已知地址被弃用 (退回搜索) 时, 已经截下的旧地址详情页不算这部片的原文, 丢掉; 只留搜索命中的那份详情页."""
+    from amane.crawlers.http import collect_details
+
+    sess = _Sess({"/search": (200, SEARCH), "/v/old": (200, THIN_DETAIL), "/v/xyz": (200, DETAIL)})
+    crawler, _ = _crawler(monkeypatch, tmp_path, sess, Clock())
+    options = FetchOptions(known_url=f"{HOST}/v/old", known_fields=("title", "actors", "studio"))
+    with collect_details() as collector:
+        await crawler.fetch(SearchQuery(number="ABC-123"), options)
+    urls = [(page.final_url or page.url).split(HOST)[1].split("?")[0] for page in collector.pages]
+    assert "/v/old" not in urls and urls == ["/v/xyz"]
 
 
 @pytest.mark.asyncio
@@ -605,3 +649,40 @@ class TestStateFile:
         (tmp_path / STATE_FILE).write_text('{"sites": [1, 2]}', encoding="utf-8")
         _store(tmp_path, Clock())
         assert any(p.name.startswith(f"{STATE_FILE}.bad-") for p in tmp_path.iterdir())
+
+
+class TestQueueClock:
+    @pytest.mark.asyncio
+    async def test_waiting_for_a_slot_is_counted_on_the_queue_clock(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """H3: WebClient 在等并发名额 / 限速许可期间, 当前上下文里的 QueueClock.waited() 增长 (第三段时限据此后移); 排完就停止增长."""
+        from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
+
+        store = _store(tmp_path, Clock())
+        limiters = RateLimiters.from_config(
+            {}, {"jd": SiteConfig(rate_limit=100, max_concurrency=1)}, {"jd": [HOST]}, default_rate=1000
+        )
+        web = WebClient(limiters=limiters, sessions=store)
+        session = _SlowSession()
+        stub_web_session(monkeypatch, web, session)
+        first = asyncio.create_task(web.get_text(f"{HOST}/a"))
+        await asyncio.sleep(0.05)  # 第一个请求占着唯一的名额
+        clock = QueueClock()
+        with bind_queue_clock(clock):
+            second = asyncio.create_task(web.get_text(f"{HOST}/b"))
+        await asyncio.sleep(0.25)
+        assert clock.queueing and clock.waited() >= 0.2
+        session.release.set()
+        await asyncio.gather(first, second)
+        settled = clock.waited()
+        assert not clock.queueing and settled >= 0.2
+        await asyncio.sleep(0.05)
+        assert clock.waited() == settled
+
+
+def test_text_right_after_a_comment_container_is_not_swallowed() -> None:
+    """评论容器后面紧跟的文字不属于它: 停用提示直接写在评论块后面 (没有自己的容器) 仍判停用."""
+    html = f"<body><div class='comment'>别人的话</div>{TIP}</body>"
+    found = detect_suspension(html, JAVDB_LOGIN_PROBE)
+    assert found is not None and found.until == UNTIL

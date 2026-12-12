@@ -382,7 +382,8 @@ async def aggregate(
         if v is not None and k in state.excluded
     }
     # 本次实际请求过的兜底来源: 快照打标记, 下游 (证据过滤 / 旧 NFO 比对 / 审核重试) 据此判断, 不靠静态站名清单.
-    for key in state.rescue_requested:
+    # 按需站是主来源 (它的快照照常当证据用: 还原和谐字词、标签证据、和旧 NFO 比对), 不打兜底标记.
+    for key in _rescue_keys(state):
         if key in raw:
             raw[key][RESCUE_MARK] = True
 
@@ -1569,7 +1570,7 @@ def _gender_sources(state: ExecutionState) -> dict[SourceKey, MediaMetadata | No
 
     通过身份核对却没被采用的兜底结果不能决定任何人的性别 (同名不同人的站点把她标成男优, 会永久写进演员).
     """
-    rescue = set(state.rescue_requested)
+    rescue = _rescue_keys(state)
     adopted = set(state.rescue_field_sources.get(str(MetadataField.ACTORS), ()))
     return {key: data for key, data in state.usable.items() if key not in rescue or key in adopted}
 
@@ -1839,13 +1840,20 @@ def _known_url(snapshot: Any) -> str | None:
     return url if isinstance(url, str) and url else None
 
 
-def _with_known_url(options: FetchOptions | None, crawler: Any, known_url: str | None) -> FetchOptions | None:
-    """来源声明要用已知详情页地址 (``Crawler.wants_known_url``) 时, 把地址带进 ``options``; 其它来源的 ``options`` 原样."""
+_KNOWN_URL_KEY_FIELDS = ("title", "actors", "studio")
+
+
+def _with_known_url(
+    options: FetchOptions | None, crawler: Any, known_url: str | None, snapshot: Any = None
+) -> FetchOptions | None:
+    """来源声明要用已知详情页地址 (``Crawler.wants_known_url``) 时, 把地址与旧快照里有值的关键字段带进 ``options``; 其它来源的 ``options`` 原样."""
     if not known_url or not getattr(crawler, "wants_known_url", False):
         return options
-    return (
-        dataclasses.replace(options, known_url=known_url) if options is not None else FetchOptions(known_url=known_url)
+    present = (
+        tuple(name for name in _KNOWN_URL_KEY_FIELDS if snapshot.get(name)) if isinstance(snapshot, Mapping) else ()
     )
+    base = options if options is not None else FetchOptions()
+    return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
 async def _fetch_one(
@@ -1983,7 +1991,7 @@ async def _fetch_one(
         try:
             with collect_details() as collector:
                 try:
-                    found = await crawler.fetch(q, _with_known_url(options, crawler, known_url))
+                    found = await crawler.fetch(q, _with_known_url(options, crawler, known_url, stored))
                 finally:
                     captured.extend(collector.pages)
         except SourceError as exc:
@@ -2307,29 +2315,41 @@ async def _collect_rescue(
             queued={key: round(clocks[key].waited(), 1) for key in timed_out},
         )
     # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
+    reassemble: set[SourceKey] = set()
     for node in asked:
         key = node.cache_key
         task = tasks[key]
+        is_on_demand = node.site in on_demand
         if task.cancelled():
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "fetch_timeout")
+            _retain_on_demand(state, key, is_on_demand)
+            continue
+        error = task.exception()
+        if key in state.circuit_skipped:
+            # 熔断 / 账号停用 / 请求预算 / 逐请求闸门: 没发请求. 不算请求过 (不进 rescue_requested、不做身份核对), 报告记「跳过」和原因.
+            # 按需站的旧快照照旧留在聚合里 (冻结), 兜底站没有旧快照可留.
+            state.sites_queried.append(key)
+            if not is_on_demand:
+                state.fetched[key] = None
+            state.rescue_reports[key] = RescueSiteReport(
+                node.site, key, RescueStatus.SKIPPED, state.skip_reasons.get(node.site)
+            )
             continue
         state.sites_queried.append(key)
         state.rescue_requested.append(key)
-        error = task.exception()
         data = None if error is not None else task.result()[1]
         if error is not None:
             current().warning("rescue source raised", site=node.site, number=query.number, error=repr(error))
         if data is None:
-            state.fetched[key] = None
-            if key in state.circuit_skipped:
-                # 熔断 / 账号停用 / 请求预算: 没发请求, 报告记「跳过」和原因 (不是请求失败).
-                state.rescue_reports[key] = RescueSiteReport(
-                    node.site, key, RescueStatus.SKIPPED, state.skip_reasons.get(node.site)
-                )
-                continue
+            # 按需站请求失败: 前两段的旧快照继续参与聚合 (不丢字段), 记成沿用旧快照 (库里照旧保留并打失败标记).
+            retained = _retain_on_demand(state, key, is_on_demand)
+            if not is_on_demand:
+                state.fetched[key] = None
             # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
             missing = failures.get(key) is FailureReason.NOT_FOUND
-            if not missing and node.site not in state.frozen_sites:  # 熔断跳过没发请求, 也不算失败
+            if (
+                not missing and not retained and node.site not in state.frozen_sites
+            ):  # 沿用旧快照的记 stale_fallback, 不进 failed
                 state.failed.append(key)
             gate_reason = _gate_abort_reason(clocks[key], failures.get(key))
             if gate_reason == "queue_timeout":
@@ -2359,6 +2379,8 @@ async def _collect_rescue(
             exclusion.cache_keys.append(key)
             state.excluded[key] = exclusion
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.DISCARDED, str(verdict.reason))
+            if is_on_demand:
+                reassemble.add(key)  # 排除这个站: 它在聚合里给过的字段要重新取
             current().warning(
                 "rescue result discarded",
                 site=node.site,
@@ -2371,20 +2393,70 @@ async def _collect_rescue(
             continue
         state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
         state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
+        if is_on_demand:
+            reassemble.add(key)  # 新数据替换旧快照: 来源是这个站的字段要用新数据重新取
         current().info(
             "rescue result passed identity check",
             site=node.site,
             number=query.number,
             agree=[str(d) for d in verdict.agree],
         )
+    if reassemble:
+        await _reassemble_on_demand(graph, state, reassemble, load_rules, queried, rules)
     for key, why in trigger_by_key.items():
-        if (report := state.rescue_reports.get(key)) is not None:
-            report.triggers = why  # 这个站这次为什么被请求
+        report = state.rescue_reports.get(key)
+        if report is not None and report.status is not RescueStatus.SKIPPED:
+            report.triggers = why  # 这个站这次为什么被请求 (被熔断 / 停用 / 预算拦下没请求的不算)
     # 在共享主机门前排队的时间 (不计入取回时限) 记进报告, 方便看出是限速排队还是站点本身慢.
     for key, clock in clocks.items():
         report = state.rescue_reports.get(key)
         if report is not None and (queued := round(clock.waited(), 1)) > 0:
             report.queue_seconds = queued
+
+
+def _retain_on_demand(state: ExecutionState, key: SourceKey, is_on_demand: bool) -> bool:
+    """按需站这次没取到 (请求失败 / 超时): 前两段的旧快照继续参与聚合, 记入 ``stale_fallback`` (库里保留旧快照并打失败标记). 返回是否沿用了旧快照."""
+    if not is_on_demand or state.fetched.get(key) is None:
+        return False
+    state.stale_fallback.add(key)
+    return True
+
+
+async def _reassemble_on_demand(
+    graph: FetchGraph,
+    state: ExecutionState,
+    keys: set[SourceKey],
+    load_rules: LoadRules | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> None:
+    """按需站取回了新数据 (或被排除): 来源是它的字段按现在的数据重新取, 值、``field_sources`` 与 ``raw`` 里的快照保持一致.
+
+    只重取来源是这些站的字段: 别的站给的字段不动 (锁定 / 人工定的值不经引擎, 被字段黑名单与锁定字段减掉的字段本来就不在字段链上).
+    被排除的站不在 ``state.usable`` 里, 它给的字段按链上的下一个站重取.
+    """
+    fresh = AggregatedMetadata(number=state.number)
+    result = state.result
+    for field in SCALAR_FIELDS:
+        if result.field_sources.get(field) in keys:
+            setattr(result, field, getattr(fresh, field))
+            del result.field_sources[field]
+    for key in keys:
+        result.external_ids.pop(key, None)
+        result.source_urls.pop(key, None)
+    rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+    _resolve_scalars(graph, state, rules)
+    _assemble_aggregate_fields(graph, state)
+    for key in keys:
+        report = state.rescue_reports.get(key)
+        if report is None or report.status is RescueStatus.DISCARDED:
+            continue
+        report.fields = [str(field) for field, source in result.field_sources.items() if source == key]
+        if report.fields:
+            report.status = RescueStatus.ACCEPTED
+            if key not in state.rescue_accepted:
+                state.rescue_accepted.append(key)
+    current().info("on-demand sources reassembled", number=state.number, sources=sorted(keys))
 
 
 ON_DEMAND_NOT_TRIGGERED = "on_demand_not_triggered"
@@ -2433,6 +2505,11 @@ def _freeze_unrequested_on_demand(state: ExecutionState, snapshots: Mapping[Sour
         _add_score(state, site, data)
 
 
+def _rescue_keys(state: ExecutionState) -> set[SourceKey]:
+    """本次请求过的真正兜底来源 (按需站是主来源, 不算)."""
+    return {key for key in state.rescue_requested if key.split(":", 1)[0] not in state.on_demand_sites}
+
+
 def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str | None:
     """最终失败确实出在共享门上 (排队超限 / 限速冷却) 时给出原因; 门放弃过、但后来请求成功或别的原因失败时不算."""
     expected = {"queue_timeout": FailureReason.TIMEOUT, "cooldown": FailureReason.RATE_LIMITED}.get(clock.abort or "")
@@ -2441,7 +2518,7 @@ def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str 
 
 def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[SourceKey, list[FilmActor]]]:
     """前两段里给了演员名单的来源, 按路由顺序: 只用演员字段链上的节点 (``field_blacklist[actors]`` 排除的站不在链上, 不投票); 兜底来源不在内."""
-    rescue = set(state.rescue_requested)
+    rescue = _rescue_keys(state)
     usable = state.usable
     return [
         (node.cache_key, list(data.actors))
@@ -2686,6 +2763,8 @@ async def _adopt_rescue(
                         rescue_note(RescueNoteKind.SINGLE_SOURCE, str(MetadataField.ACTORS), listed, keys[0])
                     )
     for cand in cands:
+        if cand.node.site in state.on_demand_sites:
+            continue  # 按需站的字段已在 ``_reassemble_on_demand`` 里按字段链重取, 报告在那里写
         report = state.rescue_reports[cand.key]
         report.fields = [name for name, keys in contributors.items() if cand.key in keys]
         if report.fields:

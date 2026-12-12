@@ -589,7 +589,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
             rec.update_summary(sites_queried=list(result.sites_queried))
             if on_demand:
-                rec.update_summary(on_demand_triggers=_on_demand_counts(result.rescue_report, on_demand))
+                rec.update_summary(
+                    on_demand_triggers=_on_demand_counts(
+                        result.rescue_report, [name for name in on_demand if name in crawlers]
+                    )
+                )
 
             legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
             legacy_failure: str | None = None
