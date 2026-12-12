@@ -3591,6 +3591,18 @@ export type FacetNamesKindOutcome = {
      */
     raw_guarded_total?: number;
     /**
+     * Side Evidence
+     */
+    side_evidence?: Array<FacetNamesSideEvidence>;
+    /**
+     * Side Evidence Total
+     */
+    side_evidence_total?: number;
+    /**
+     * Film Rules
+     */
+    film_rules?: number;
+    /**
      * Reverted Skip
      */
     reverted_skip?: Array<FacetNamesRevertedSkip>;
@@ -3920,6 +3932,14 @@ export type FacetNamesRevertKind = {
      */
     rules_recorded?: boolean;
     /**
+     * Film Rules Removed
+     */
+    film_rules_removed?: number;
+    /**
+     * Film Rules Restored
+     */
+    film_rules_restored?: number;
+    /**
      * Marked Names
      */
     marked_names?: number;
@@ -3961,6 +3981,34 @@ export type FacetNamesRevertedSkip = {
      * Ids
      */
     ids?: Array<number>;
+};
+
+/**
+ * FacetNamesSideEvidence
+ *
+ * 旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.
+ */
+export type FacetNamesSideEvidence = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Samples
+     */
+    samples?: Array<string>;
 };
 
 /**

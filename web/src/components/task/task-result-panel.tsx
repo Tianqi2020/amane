@@ -1,4 +1,14 @@
-import { Alert, Badge, Button, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Collapse,
+  Group,
+  ScrollArea,
+  Stack,
+  Text,
+  ThemeIcon,
+} from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -507,6 +517,17 @@ export function FacetNamesSyncCounts({
                 ))}
               </Stack>
             )}
+            {(part.side_evidence ?? []).length > 0 && (
+              <SideEvidenceList
+                items={part.side_evidence ?? []}
+                total={part.side_evidence_total ?? (part.side_evidence ?? []).length}
+              />
+            )}
+            {(part.film_rules ?? 0) > 0 && (
+              <Text size="xs" c="dimmed">
+                {t("result.facetNamesSync.filmRules", { value: part.film_rules })}
+              </Text>
+            )}
             {revertedSkip.length > 0 && (
               <Stack gap={2}>
                 <Text size="xs" c="orange">
@@ -642,6 +663,43 @@ export function FacetNamesSyncCounts({
   );
 }
 
+/** 没被采用的站给出的反证 (旁证不一致): 不挡规则, 默认折叠, 点开才列. */
+function SideEvidenceList({
+  items,
+  total,
+}: {
+  items: NonNullable<
+    NonNullable<Extract<TaskResult, { type: "facet_names_sync" }>["studio"]>["side_evidence"]
+  >;
+  total: number;
+}) {
+  const { t } = useTranslation("tasks");
+  const [opened, setOpened] = useState(false);
+  return (
+    <Stack gap={2}>
+      <Button variant="subtle" size="compact-xs" onClick={() => setOpened((value) => !value)}>
+        {t("result.facetNamesSync.sideEvidenceList", { value: total })}
+      </Button>
+      <Collapse expanded={opened}>
+        <Stack gap={2}>
+          {items.map((item) => (
+            <Text key={`${item.name}:${item.site}`} size="xs" c="dimmed">
+              {t("result.facetNamesSync.sideEvidenceItem", {
+                name: item.name,
+                target: item.target,
+                site: item.site,
+                films: item.films,
+              })}
+              {(item.samples ?? []).length > 0 &&
+                ` (${t("result.facetNamesSync.samples", { value: (item.samples ?? []).join(", ") })})`}
+            </Text>
+          ))}
+        </Stack>
+      </Collapse>
+    </Stack>
+  );
+}
+
 function FacetNamesRevertCounts({
   result,
   dryRun,
@@ -687,6 +745,14 @@ function FacetNamesRevertCounts({
                   untouched: (part.rules_untouched ?? []).length,
                 })}
               </Badge>
+              {((part.film_rules_removed ?? 0) > 0 || (part.film_rules_restored ?? 0) > 0) && (
+                <Badge variant="light" color="blue">
+                  {t("result.facetNamesSync.revertFilmRules", {
+                    removed: part.film_rules_removed ?? 0,
+                    restored: part.film_rules_restored ?? 0,
+                  })}
+                </Badge>
+              )}
               {part.rules_recorded === false && (
                 <Badge variant="light" color="orange">
                   {t("result.facetNamesSync.revertNoRuleRecords")}

@@ -87,7 +87,10 @@ async def test_dry_run_revert_changes_nothing_then_real_revert_restores_names_ru
     # 同步写规则时记下了前后值 (带任务号).
     async with repo._session() as session:
         changes = (await session.exec(select(FacetRuleChange).where(col(FacetRuleChange.task_id) == sync_id))).all()
-    assert {c.source_name for c in changes} >= {"マックスエー", "エスワン"} and {c.change for c in changes} == {"added"}
+    assert {c.source_name for c in changes} >= {"マックスエー", "エスワン"} and {c.change for c in changes} == {
+        "added",
+        "run",
+    }
 
     # 预演: 列出会改回的片与规则, 什么都不写.
     _id, preview, ok, _err = await _task(repo, handler, revert_task_id=sync_id, dry_run=True)
@@ -220,13 +223,14 @@ async def test_revert_restores_changed_and_removed_rules(
     assert first_id < second_id
 
 
-async def test_revert_of_an_old_task_without_rule_records_deletes_only_the_rules_created_in_its_window(
+async def test_revert_of_an_old_task_without_rule_records_only_restores_names_and_leaves_rules_alone(
     repo: Repository, tmp_path: Path, lineage: LineageStore
 ) -> None:
-    """旧版本跑的同步没有规则前后值记录、第二层记录也没有任务号: 按任务起止时间找, 只能删那段时间新建的规则, 结果里写明."""
+    """旧版本跑的同步 (如 9896) 没有规则前后值记录、第二层记录也没有任务号: 按任务起止时间找片, 只改回名字, 不删也不改规则, 结果里写明「规则没有恢复」; 标记照打."""
     handler, _ = await _setup(repo, tmp_path)
     sync_id, _r, ok, _e = await _task(repo, handler)
     assert ok
+    rules_after_sync = await _rules(repo, FacetKind.STUDIO)
     async with repo._write_session() as session:
         for change in (await session.exec(select(FacetRuleChange))).all():
             await session.delete(change)
@@ -240,10 +244,40 @@ async def test_revert_of_an_old_task_without_rule_records_deletes_only_the_rules
     assert done.revert is not None
     assert done.revert.studio.rules_recorded is False
     assert done.revert.studio.films_restored == 4
-    assert {"マックスエー", "エスワン"} <= set(done.revert.studio.rules_deleted)
-    assert any("前后值记录" in n for n in done.revert.notes)
+    assert done.revert.studio.rules_deleted == [] and done.revert.studio.rules_restored == []
+    assert any("规则没有恢复" in n for n in done.revert.notes)
     assert await _names(repo, FacetKind.STUDIO) == {"マックスエー": 3, "Max A": 1, "エスワン": 1}
-    assert not [r for r in (await _rules(repo, FacetKind.STUDIO)).values() if r[1] == "r18dev"]
+    assert await _rules(repo, FacetKind.STUDIO) == rules_after_sync  # 规则一条没动
+    assert [m.kind for m in await repo.list_reverts()] == [FacetKind.STUDIO]  # 标记照打
+
+
+async def test_reverting_an_old_task_after_a_newer_sync_does_not_delete_rules_the_newer_sync_wrote(
+    repo: Repository, tmp_path: Path, lineage: LineageStore
+) -> None:
+    """9896 这类旧任务之后又跑了新同步 (改过规则的目标): 撤回旧任务不会删掉、也不会改新同步写的规则; 预演里提示之后还有同步."""
+    handler, _ = await _setup(repo, tmp_path)
+    old_id, _r, ok, _e = await _task(repo, handler)
+    assert ok
+    async with repo._write_session() as session:
+        for change in (await session.exec(select(FacetRuleChange))).all():
+            await session.delete(change)
+        await session.commit()
+    conn = await lineage.connection()
+    await conn.execute("UPDATE field_values SET task_id = NULL")
+    await conn.commit()
+    hot = HotSettings.model_validate({"facet_names": {"studio_order": ["manual", "ja"]}})
+    newer_id, _r, ok, _e = await _task(repo, _handler(repo, FakeR18(MAKERS, LABELS), tmp_path, hot=hot))
+    assert ok
+    rules_now = await _rules(repo, FacetKind.STUDIO)
+    assert rules_now["Max A"][0] == "マックスエー"  # 新同步改了目标
+
+    _id, preview, ok, error = await _task(repo, handler, revert_task_id=old_id, dry_run=True)
+    assert ok, error
+    assert preview.revert is not None and preview.revert.studio.rules_deleted == []
+    assert any(str(newer_id) in n and "之后还有" in n for n in preview.revert.notes)
+    _id, _done, ok, error = await _task(repo, handler, revert_task_id=old_id)
+    assert ok, error
+    assert await _rules(repo, FacetKind.STUDIO) == rules_now
 
 
 async def test_revert_refuses_what_it_cannot_undo(repo: Repository, tmp_path: Path, lineage: LineageStore) -> None:
@@ -285,7 +319,7 @@ async def test_revert_rules_puts_a_changed_rule_back_and_leaves_rules_changed_si
     await repo.replace_auto_rules(FacetKind.STUDIO, {"x": ("A", evidence), "y": ("A", evidence)}, task_id=1)
     await repo.replace_auto_rules(FacetKind.STUDIO, {"x": ("B", evidence), "y": ("B", evidence)}, task_id=2)
     changes = await repo.list_rule_changes(FacetKind.STUDIO, 2)
-    assert {(c.source_name, c.change, c.before_target, c.after_target) for c in changes} == {
+    assert {(c.source_name, c.change, c.before_target, c.after_target) for c in changes if c.change != "run"} == {
         ("x", "changed", "A", "B"),
         ("y", "changed", "A", "B"),
     }
@@ -293,7 +327,9 @@ async def test_revert_rules_puts_a_changed_rule_back_and_leaves_rules_changed_si
         FacetKind.STUDIO, {"x": ("B", evidence), "y": ("C", evidence)}, task_id=3
     )  # y 之后又变了
 
-    deleted, restored, recreated, untouched = await repo.revert_rules(FacetKind.STUDIO, changes)
+    deleted, restored, recreated, untouched = await repo.revert_rules(
+        FacetKind.STUDIO, changes
+    )  # 含「run」记号行: 不当规则
 
     assert (deleted, restored, recreated, untouched) == ([], ["x"], [], ["y"])
     assert await _rules(repo, FacetKind.STUDIO) == {"x": ("A", "r18dev"), "y": ("C", "r18dev")}

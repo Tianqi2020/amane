@@ -84,7 +84,11 @@ async def test_m1_raw_check_finds_other_spellings_of_the_source_name_by_match_ke
     assert (await _rules(repo, FacetKind.STUDIO))["TAMEIKE"] == ("Tameike Goro", "r18dev")
 
     await repo.upsert_metadata(
-        "NPJ-009", studio="Tameike", raw={"local_nfo": {"studio": "Tameike"}}, release="2020-06-01"
+        "NPJ-009",
+        studio="Tameike",
+        raw={"local_nfo": {"studio": "Tameike"}},
+        field_sources={"studio": "local_nfo"},
+        release="2020-06-01",
     )
     assert await _names(repo, FacetKind.STUDIO) == {"Tameike Goro": 3}  # 刮削把它并进了目标
 
@@ -113,7 +117,9 @@ async def test_s2_name_proven_shared_by_the_raw_snapshots_is_not_merged_again_by
     await _run(handler)
     assert (await _rules(repo, FacetKind.STUDIO))["WANZ"] == ("WANZ FACTORY", "r18dev")
     raw: dict[str, dict[str, object]] = {"local_nfo": {"studio": "WANZ"}}
-    await repo.upsert_metadata("WANZ-009", studio="WANZ", raw=raw, release="2020-06-01")
+    await repo.upsert_metadata(
+        "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "local_nfo"}, release="2020-06-01"
+    )
 
     second = await _run(handler)
 
@@ -123,12 +129,17 @@ async def test_s2_name_proven_shared_by_the_raw_snapshots_is_not_merged_again_by
     [removed] = second.studio.by_film_conflicts
     assert removed.rule_removed and removed.moved == 1  # r5 S2: 规则已删、1 部已改回, 接口要说清
 
-    await repo.upsert_metadata("WANZ-009", studio="WANZ", raw=raw, release="2020-06-01")  # 再刮一次
-    assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 3, "WANZ": 1}  # 没有规则, 不会并成一个
+    await repo.upsert_metadata(
+        "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "local_nfo"}, release="2020-06-01"
+    )  # 再刮一次
+    assert await _names(repo, FacetKind.STUDIO) == {
+        "WANZ FACTORY": 3,
+        "NANPA JAPAN": 1,
+    }  # 没有名字级规则不会并成一个; 逐片结论让这部片重刮后仍是自己牌子的名字
 
     third = await _run(handler)
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 3, "NANPA JAPAN": 1}
-    assert third.studio.film_changes == 1
+    assert third.studio.film_changes == 0  # 逐片结论已让它重刮后就是自己牌子的名字, 无需再改
     _quiet(await _run(handler))
 
 
@@ -139,7 +150,11 @@ async def test_s2_name_rule_is_not_written_when_raw_snapshots_of_other_films_poi
     for number in ("WANZ-001", "WANZ-002"):
         await repo.upsert_metadata(number, studio="WANZ", release="2020-06-01")
     await repo.upsert_metadata(
-        "NPJ-009", studio="NANPA JAPAN", raw={"local_nfo": {"studio": "WANZ"}}, release="2020-06-01"
+        "NPJ-009",
+        studio="WANZ",
+        raw={"local_nfo": {"studio": "WANZ"}},
+        field_sources={"studio": "local_nfo"},
+        release="2020-06-01",
     )
     r18 = FakeR18(MAKERS, LABELS, [video("WANZ-001", maker=1), video("WANZ-002", maker=1), video("NPJ-009", maker=2)])
     handler = _handler(repo, r18, tmp_path)
@@ -148,7 +163,7 @@ async def test_s2_name_rule_is_not_written_when_raw_snapshots_of_other_films_poi
 
     assert "WANZ" not in await _rules(repo, FacetKind.STUDIO)
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 2, "NANPA JAPAN": 1}
-    assert first.studio.by_film_rules == 0 and first.studio.film_changes == 2
+    assert first.studio.by_film_rules == 0 and first.studio.film_changes == 3
     _quiet(await _run(handler))
 
 
@@ -335,7 +350,9 @@ async def test_r5_s1_rule_removed_in_this_sync_no_longer_keeps_the_contested_bra
     first_rules = await _rules(repo, FacetKind.PUBLISHER)
     assert "旧共有" in first_rules and "Own Name" in first_rules
     raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "旧共有"}}
-    await repo.upsert_metadata("PUB-009", publisher="旧共有", raw=raw, release="2020-06-01")
+    await repo.upsert_metadata(
+        "PUB-009", publisher="旧共有", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+    )
 
     second = await _run(handler)
 

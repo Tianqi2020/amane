@@ -167,7 +167,10 @@ def test_by_film_counts_take_part_in_the_rule_diff() -> None:
     b = {"table": "derived_maker", "ids": [1], "imported_at": "t2", "by_film": {"films": 1}}
     c = {"table": "derived_maker", "ids": [1], "imported_at": "t2", "by_film": {"films": 2}}
     assert diff_rules({"x": ("T", a)}, {"x": ("T", b)}).total == 0
-    assert diff_rules({"x": ("T", a)}, {"x": ("T", c)}).changed == ("x",)
+    # 只有依据变了 (目标没变) 不算规则「改」, 只更新依据 (stamped).
+    diff = diff_rules({"x": ("T", a)}, {"x": ("T", c)})
+    assert diff.changed == () and diff.stamped == ("x",) and diff.total == 0
+    assert diff_rules({"x": ("T", a)}, {"x": ("U", b)}).changed == ("x",)
 
 
 CONTEST_ROWS = [
@@ -376,10 +379,10 @@ def test_activated_display_name_with_films_of_the_contester_is_a_conflict() -> N
 
 def test_evidence_identity_includes_twins_and_display_fallback() -> None:
     a = {"table": "derived_maker", "ids": [1]}
-    assert diff_rules({"x": ("T", a)}, {"x": ("T", {**a, "twins": [1, 2]})}).changed == ("x",)
+    assert diff_rules({"x": ("T", a)}, {"x": ("T", {**a, "twins": [1, 2]})}).stamped == ("x",)
     assert diff_rules(
         {"x": ("T", a)}, {"x": ("T", {**a, "display_fallback": {"wanted": "en", "used": "ja"}})}
-    ).changed == ("x",)
+    ).stamped == ("x",)
     same = {**a, "display_fallback": {"wanted": "en", "used": "ja", "contested_with": [3]}, "imported_at": "t"}
     assert diff_rules({"x": ("T", same)}, {"x": ("T", {**same, "imported_at": "u"})}).total == 0
 

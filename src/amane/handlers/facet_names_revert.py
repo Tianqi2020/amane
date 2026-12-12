@@ -3,10 +3,11 @@
 - **片**: 第二层记录 (``field_values``, ``source='facet_names'``, 按任务号找; 老任务的记录没带任务号, 就按任务的起止时间找) 里每部片的前值 (``before_value``)
   是那次同步之前的写法. 只改回「现在的值仍等于那次同步写入的值」的片; 之后被别的程序或用户改过的不动, 列在结果里. 同一部片那次改了几次的取第一个前值、最后一个写入值.
   改回走现有的 ``set_film_scalar_name`` (被并掉的旧名字实体按需重建), 每部片一个 ``lineage_write("facet_names_revert")`` 范围, 第二层记录里查得到撤回.
-- **规则**: 那次同步新增的自动规则删掉、改过的改回、删掉的补回 (前后值在 ``facet_rule_changes``, 同步写规则时记下). 老任务没有这份记录: 只能把任务运行期间新建的
-  自动规则删掉, 修改与删除的无法恢复 (结果里 ``rules_recorded`` 为假). 规则现在已不是那次写下的状态的不动.
-- **撤销过标记**: 涉及的名字 (改前改后的写法、规则的来源名与目标) 的比对键记进 ``facet_name_reverts``; 之后的同步跳过名字落在其中的牌子 (不动规则、不改名,
-  结果里列为 ``reverted_skip``), 清掉标记 (``DELETE /facets/names/reverts/{id}``) 才重新处理. 撤回本身不改设置.
+- **规则**: 那次同步新增的自动规则删掉、改过的改回、删掉的补回 (前后值在 ``facet_rule_changes``, 同步写规则时记下; 「改」只指目标变了的, 只改了依据的没有记录);
+  规则现在已不是那次写下的状态的不动. 没有这份记录的旧任务 (旧版本跑的): 只改回名字, 不删也不改规则, 结果里 ``rules_recorded`` 为假, 写明「规则没有恢复」.
+  那次记下的逐片结论 (``facet_film_rules``) 一并恢复 (新建的删掉, 改写过的改回).
+- **撤销过标记**: 只标真有变化的牌子: 真改回了片的名字、或规则目标变了 / 删掉的牌子 (只新增了规则、只改了依据的不标); 涉及的名字的比对键记进 ``facet_name_reverts``; 之后的同步跳过名字落在其中的牌子 (不动规则、不改名,
+  结果里列为 ``reverted_skip``), 清掉标记 (``DELETE /facets/names-reverts/{id}``) 才重新处理. 撤回本身不改设置.
 """
 
 from __future__ import annotations
@@ -104,6 +105,8 @@ async def revert_sync(
     if task.status not in (TaskStatus.DONE, TaskStatus.FAILED) or task.started_at is None:
         raise RevertError(f"任务 {task_id} 还没跑完或没有开始, 不能撤回")
     finished = task.finished_at or datetime.now(UTC)
+    if any(marker.task_id == task_id for marker in await repo.list_reverts()):
+        raise RevertError(f"任务 {task_id} 已经撤回过 (撤销过标记还在); 要重新撤回请先清掉那个标记")
 
     result = FacetNamesRevertOutcome(task_id=task_id)
     rows = await _lineage_rows(task_id, task.started_at, finished)
@@ -121,7 +124,6 @@ async def revert_sync(
             before, written = chain[0]["before"], chain[-1]["value"]
             if before is None or written is None:
                 continue
-            names[kind].update((before, written))
             found = current.get((number, variant))
             now = found[1] if found is not None else None
             item = FacetNamesRevertFilm(number=number, current=now or "", restored_to=before, written=written)
@@ -133,6 +135,7 @@ async def revert_sync(
                 outcome.films_already += 1
             elif now == written:
                 outcome.films_restored += 1
+                names[kind].update((before, written))  # 只有真改回的片涉及的牌子才记「撤销过」
                 pending[kind].append((found[0], number, item))
                 if len(outcome.restored_items) < FACET_NAMES_SAMPLE_LIMIT:
                     outcome.restored_items.append(item)
@@ -141,40 +144,54 @@ async def revert_sync(
                 if len(outcome.changed_since_items) < FACET_NAMES_SAMPLE_LIMIT:
                     outcome.changed_since_items.append(item)
 
-    # 规则: 有前后值记录就按记录恢复; 老任务只能删任务运行期间新建的.
+    # 规则: 有前后值记录就按记录恢复 (「改」只指目标变了的; 只改了依据的没有记录). 没有记录的旧任务 (旧版本跑的, 如 9896) 只改回名字:
+    # 不删也不改规则 (之后的同步可能已经改过), 结果里写明「规则没有恢复」.
     changes = {kind: await repo.list_rule_changes(kind, task_id) for kind in NAME_KINDS}
-    legacy_names: dict[FacetKind, list[str]] = {}
+    film_rules: dict[FacetKind, tuple[int, int]] = {}
     for kind in NAME_KINDS:
         outcome = getattr(result, str(kind))
-        for change in changes[kind]:
-            names[kind].update(n for n in (change.source_name, change.before_target, change.after_target) if n)
-        if not changes[kind]:
-            created = await repo.auto_rules_created_between(kind, task.started_at, finished)
-            legacy_names[kind] = [r.source_name for r in created]
-            outcome.rules_recorded = False
-            for rule in created:
-                names[kind].update(n for n in (rule.source_name, rule.target_name) if n)
-        if changes[kind]:
-            deleted, restored, recreated, untouched = await repo.revert_rules(kind, changes[kind], apply=False)
+        outcome.rules_recorded = any(c.change == "run" for c in changes[kind])
+        film_rules[kind] = await repo.revert_film_rules(kind, task_id, apply=False)
+        if not outcome.rules_recorded:
+            continue
+        real = [c for c in changes[kind] if c.change != "run"]
+        for change in real:
+            if change.change != "added":  # 只新增了规则、库里没有片受影响的牌子不标
+                names[kind].update(n for n in (change.source_name, change.before_target, change.after_target) if n)
+        if real:
+            deleted, restored, recreated, untouched = await repo.revert_rules(kind, real, apply=False)
             outcome.rules_deleted, outcome.rules_restored = deleted, restored
             outcome.rules_recreated, outcome.rules_untouched = recreated, untouched
-        else:
-            outcome.rules_deleted = sorted(legacy_names[kind])
+        outcome.film_rules_removed, outcome.film_rules_restored = film_rules[kind]
 
     anything = any(
         pending[kind]
         or getattr(result, str(kind)).rules_deleted
         or getattr(result, str(kind)).rules_restored
         or getattr(result, str(kind)).rules_recreated
+        or any(film_rules[kind])
         for kind in NAME_KINDS
     )
     result.notes = [
-        "撤回后之后的同步会跳过涉及的牌子 (结果里列为 reverted_skip): 不动规则、也不改名. 清掉「撤销过」标记才会重新按规则处理 (DELETE /facets/names/reverts/{id}).",
+        "撤回后之后的同步会跳过涉及的牌子 (结果里列为 reverted_skip): 不动规则、也不改名. 只标真有改名、合并、改片或规则目标变了的牌子. 清掉「撤销过」标记才会重新按规则处理 (DELETE /facets/names-reverts/{id}).",
         "撤回本身不改设置; 被并掉的实体按需重建 (实体上的收藏等标记以合并时的结果为准, 不会拆回去).",
     ]
     if not all(getattr(result, str(k)).rules_recorded for k in NAME_KINDS):
         result.notes.append(
-            "这次同步没有留下规则的前后值记录 (旧版本跑的): 只把任务运行期间新建的自动规则删掉, 修改过与删掉的规则无法恢复."
+            "规则没有恢复: 这次同步没有留下规则的前后值记录 (旧版本跑的), 只把片的名字改回, 不删也不改规则 (之后的同步可能已经改过它们); 撤销过标记照打."
+        )
+    later = [
+        t.id
+        for t in await repo.list_tasks(task_types=[TaskType.FACET_NAMES_SYNC], limit=200)
+        if t.id is not None
+        and t.id > task_id
+        and t.status == TaskStatus.DONE
+        and not t.payload.get("dry_run")
+        and t.payload.get("revert_task_id") is None
+    ]
+    if later:
+        result.notes.append(
+            f"之后还有真跑过的同步任务 {', '.join(map(str, later[:5]))}: 撤回较早的任务只改回它改过而之后没再变的片与规则; 建议从最新的往回撤."
         )
     if dry_run or not anything:
         for kind in NAME_KINDS:
@@ -204,12 +221,14 @@ async def revert_sync(
                 old=item.written,
                 new=item.restored_to,
             )
-        if changes[kind]:
-            deleted, restored, recreated, untouched = await repo.revert_rules(kind, changes[kind], apply=True)
+        real = [c for c in changes[kind] if c.change != "run"] if outcome.rules_recorded else []
+        if real:
+            deleted, restored, recreated, untouched = await repo.revert_rules(kind, real, apply=True)
             outcome.rules_deleted, outcome.rules_restored = deleted, restored
             outcome.rules_recreated, outcome.rules_untouched = recreated, untouched
-        else:
-            outcome.rules_deleted = await repo.delete_auto_rules_by_name(kind, legacy_names[kind])
+        outcome.film_rules_removed, outcome.film_rules_restored = await repo.revert_film_rules(
+            kind, task_id, apply=True
+        )
         if restored_from:  # 规则先恢复: 还是规则目标的显示名实体 (别的牌子在用的) 孤儿判定会留着
             outcome.entities_removed = await repo.delete_unused_scalar_entities(kind, restored_from)
         if names[kind]:
