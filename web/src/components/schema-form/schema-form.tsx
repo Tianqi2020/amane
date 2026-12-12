@@ -1,4 +1,5 @@
-import { Box, Button, Group, SimpleGrid, Stack } from "@mantine/core";
+import { Box, Button, Collapse, Group, SimpleGrid, Stack, UnstyledButton } from "@mantine/core";
+import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useForm } from "@tanstack/react-form";
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -157,6 +158,13 @@ interface SchemaFormProps {
    * 显示在对应字段下; 只用来显示 (不参与校验, 不锁保存按钮); 表单里任何值一变就整体清掉. 表单里找不到的字段忽略 (调用方另行提示).
    */
   serverErrors?: Record<string, string>;
+  /**
+   * (fork) 放进底部「高级」折叠区 (默认收起) 的字段名; 不给或为空时不显示折叠区.
+   * 只影响显示位置, 表单值与提交不变.
+   */
+  advancedKeys?: readonly string[];
+  /** (fork) 折叠区标题, 给了 advancedKeys 时必填. */
+  advancedLabel?: string;
 }
 
 const NO_ERRORS: Record<string, string> = {};
@@ -174,15 +182,31 @@ export function SchemaForm({
   submitDisabled = false,
   fieldLayout = "stack",
   serverErrors,
+  advancedKeys,
+  advancedLabel,
 }: SchemaFormProps) {
   const { t } = useTranslation("common");
   const formId = useId();
   const properties = useMemo(() => schema.properties ?? {}, [schema.properties]);
   const isCreate = mode === "create";
+  const [basicProps, advancedProps] = useMemo(() => {
+    if (!advancedKeys || advancedKeys.length === 0) return [properties, null];
+    const adv = new Set(advancedKeys);
+    const basic: typeof properties = {};
+    const more: typeof properties = {};
+    for (const [key, value] of Object.entries(properties))
+      (adv.has(key) ? more : basic)[key] = value;
+    return [basic, Object.keys(more).length > 0 ? more : null];
+  }, [properties, advancedKeys]);
   const rows = useMemo(
-    () => layoutFieldRows(properties, fieldLayout === "grid"),
-    [properties, fieldLayout],
+    () => layoutFieldRows(basicProps, fieldLayout === "grid"),
+    [basicProps, fieldLayout],
   );
+  const advancedRows = useMemo(
+    () => (advancedProps ? layoutFieldRows(advancedProps, fieldLayout === "grid") : []),
+    [advancedProps, fieldLayout],
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Build defaultValues as { [prefix]: { field1: val1, field2: val2, ... } }
   // TanStack Form resolves dot-path names like "prefix.field1" to this nested object.
@@ -306,36 +330,45 @@ export function SchemaForm({
     </form.Subscribe>
   );
 
-  const fieldBlocks: ReactNode[] = rows.map((row, rowIdx) => {
-    const fields = row.map(({ key, schema: fieldSchema }) => (
-      <FieldRouter
-        key={key}
-        name={`${prefix}.${key}`}
-        schema={fieldSchema}
-        form={form}
-        i18nPrefix={i18nPrefix}
-      />
-    ));
-    const rowStyle =
-      rowIdx > 0 ? { borderTop: "1px solid var(--mantine-color-default-border)" } : undefined;
-    if (row.length === 1) {
+  const renderRows = (list: FieldNode[][]): ReactNode[] =>
+    list.map((row, rowIdx) => {
+      const fields = row.map(({ key, schema: fieldSchema }) => (
+        <FieldRouter
+          key={key}
+          name={`${prefix}.${key}`}
+          schema={fieldSchema}
+          form={form}
+          i18nPrefix={i18nPrefix}
+        />
+      ));
+      const rowStyle =
+        rowIdx > 0 ? { borderTop: "1px solid var(--mantine-color-default-border)" } : undefined;
+      if (row.length === 1) {
+        return (
+          <Box key={row[0].key} style={rowStyle}>
+            {fields[0]}
+          </Box>
+        );
+      }
       return (
-        <Box key={row[0].key} style={rowStyle}>
-          {fields[0]}
-        </Box>
+        <SimpleGrid
+          key={`row-${rowIdx}-${row[0].key}`}
+          cols={{ base: 1, sm: 2 }}
+          spacing="md"
+          style={rowStyle}
+        >
+          {fields}
+        </SimpleGrid>
       );
-    }
-    return (
-      <SimpleGrid
-        key={`row-${rowIdx}-${row[0].key}`}
-        cols={{ base: 1, sm: 2 }}
-        spacing="md"
-        style={rowStyle}
-      >
-        {fields}
-      </SimpleGrid>
+    });
+  const fieldBlocks = renderRows(rows);
+  const advancedHasServerError =
+    advancedProps !== null &&
+    Object.keys(shownErrors).some((path) =>
+      Object.keys(advancedProps).some(
+        (key) => path === `${prefix}.${key}` || path.startsWith(`${prefix}.${key}.`),
+      ),
     );
-  });
 
   return (
     <Stack
@@ -349,6 +382,26 @@ export function SchemaForm({
     >
       <ServerErrorsContext.Provider value={shownErrors}>
         <Stack gap={0}>{fieldBlocks}</Stack>
+        {advancedRows.length > 0 && (
+          <Box style={{ borderTop: "1px solid var(--mantine-color-default-border)" }} pt="sm">
+            <UnstyledButton type="button" onClick={() => setAdvancedOpen((open) => !open)}>
+              <Group gap={4} c="dimmed">
+                {advancedOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                <span style={{ fontSize: "var(--mantine-font-size-sm)" }}>
+                  {advancedLabel} ({advancedRows.flat().length})
+                </span>
+              </Group>
+            </UnstyledButton>
+            {/* 折叠区里有字段报错 (服务端或校验没过) 时强制展开, 免得保存按钮灰了却看不到原因. */}
+            <form.Subscribe selector={(st) => st.isValid}>
+              {(isValid) => (
+                <Collapse expanded={advancedOpen || !isValid || advancedHasServerError}>
+                  <Stack gap={0}>{renderRows(advancedRows)}</Stack>
+                </Collapse>
+              )}
+            </form.Subscribe>
+          </Box>
+        )}
       </ServerErrorsContext.Provider>
       {actions}
     </Stack>
