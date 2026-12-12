@@ -259,7 +259,7 @@ def test_s4_primary_member_wins_inside_the_same_source() -> None:
 def test_s5_overlap_only_counts_the_same_film() -> None:
     from amane.db.facet_names import DvdFilm
 
-    def same(a: DvdFilm, b: DvdFilm) -> bool:
+    def same(a: DvdFilm, b: DvdFilm, loose: bool) -> bool:
         return a.year == b.year
 
     a = {"MBR-006": (DvdFilm("通販", 2004, None),), "X-1": (DvdFilm("x", 2020, None),)}

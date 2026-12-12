@@ -372,6 +372,7 @@ async def test_new_film_pointing_to_another_brand_keeps_the_rule_and_lists_a_con
         ("WANZ", "WANZ FACTORY", ["NANPA JAPAN"])
     ]
     assert result.studio.by_film_conflicts_total == 1
+    assert not result.studio.by_film_conflicts[0].rule_removed and result.studio.by_film_conflicts[0].moved == 0
     assert result.studio.unmapped_by_film_conflict == 1  # 新原因, 不再显示成「r18dev 里没有」
     assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 2, "WANZ": 1}
 
@@ -623,7 +624,7 @@ async def test_films_pointing_to_the_same_brand_resolve_a_contested_pair(repo: R
 
 
 async def test_twin_brands_with_overlapping_dvd_ids_are_one_brand(repo: Repository, tmp_path: Path) -> None:
-    """口径 1: 12 / 13 号 (ロイヤル / ROYAL) 的 dvd_id 重合够多 -> 并成一个牌子 (配信 / 通販两套编号), 显示名从片数多的 13 号取; 依据记 twins."""
+    """口径 1: 12 / 13 号 (ロイヤル / ROYAL) 的 dvd_id 重合够多 -> 并成一个牌子 (配信 / 通販两套编号), 显示名按来源顺序 (英文优先) 再按成员取, 即 12 号的英文名 Royal; 依据记 twins."""
     await _film(repo, "ROY-001", "ロイヤル")
     await _film(repo, "ROY-002", "ROYAL")
     await _film(repo, "ROY-003", "Royal")

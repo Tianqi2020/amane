@@ -6,9 +6,8 @@ from collections.abc import Collection
 
 from sqlalchemy import text
 
-from ...db.facet_names import R18_TABLES, DvdFilm, FilmBrandId, FilmRef, Ids, R18Row, build_brands
+from ...db.facet_names import R18_TABLES, DvdFilm, FilmBrandId, FilmRef, Ids, R18Row, build_brands, match_key
 from ...db.models import FacetKind
-from ...utils.name_key import match_key
 from .database import R18Database
 from .repository import R18Repository, _same_film, content_id_candidates, pick_rows, year_matched
 
@@ -53,14 +52,14 @@ async def load_dvd_ids(
     return {ids: {d: tuple(rows) for d, rows in found.get(ids, {}).items()} for ids in brands}
 
 
-def same_dvd_film(a: DvdFilm, b: DvdFilm) -> bool:
+def same_dvd_film(a: DvdFilm, b: DvdFilm, year_counts: bool = True) -> bool:
     """同一个 dvd_id 在两个牌子下的两行是同一部片: 片商相同、日文标题相似 (与刮削配通販行同一套 ``_same_film``), 或发行年相差不超过 1
-    (配信行常没有标题). 被不同年代复用的番号不算."""
+    (配信行常没有标题; ``year_counts`` 为假时不凭这一条, 极小的牌子用). 被不同年代复用的番号不算."""
     if a.maker is not None and a.maker == b.maker:
         return True
     if _same_film({"maker_id": None, "title_ja": a.title}, {"maker_id": None, "title_ja": b.title}):
         return True
-    return a.year is not None and b.year is not None and abs(a.year - b.year) <= 1
+    return year_counts and a.year is not None and b.year is not None and abs(a.year - b.year) <= 1
 
 
 async def generic_keys(db: R18Database, kind: FacetKind) -> frozenset[str]:
