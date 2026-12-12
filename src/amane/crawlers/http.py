@@ -8,13 +8,23 @@ scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路
 ``for_source`` 派生的视图带该来源的默认 cookie (``SiteConfig.cookie``): 视图上所有携带 cookie 的请求
 (含浏览器渲染与连通性探测) 在调用方未给时用默认值, 给了时按键合并, 调用方的同名键优先. 爬虫实现不必逐处传参.
 已过期的默认 cookie (``SiteConfig.cookie_expires``) 在每次请求发出前剔除, 不随时间推移才失效的设置重建.
+详情页截取: ``capture_detail()`` 打开一个 ``PageCapture``, 期间 ``get_text / get_html / _direct_html / post_html /
+get_json / post_json / _render`` 取到的文本类应答 (html / json / xml / text) 记成 ``CapturedPage``. 只记响应元信息与响应体,
+不记请求头、Cookie、Set-Cookie; 二进制 (``get_bytes`` / ``download``) 不截; 单个响应体超过 ``CAPTURE_MAX_BYTES``
+只留元信息并标 ``truncated``. 直连被拦截页判定为挑战而转浏览器时, 被拦的那份不留. 截取器按 ContextVar 生效, 对爬虫透明;
+页面的交付: ``Crawler.fetch`` 在详情阶段 (``_scrape``) 开 ``capture_detail()``, 结束时把页面并入外层; 调用方在
+``crawler.fetch`` 外面开 ``collect_details()`` (只收集、自己不记录, 搜索阶段的请求不会进来) 即可在 ``with`` 结束后取到该次
+详情阶段的全部页面. 不挂在 crawler 实例上 (实例被并发任务共用), 也不进 ``MediaMetadata`` 的序列化字段; 没有外层收集器时丢弃.
 视图同时把站点代理 (``SiteConfig.proxy``) 随渲染请求交给浏览器通道; 直连请求的代理由 ``WebClient`` 按 host 解析.
 """
 
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -25,10 +35,11 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
+from ..net.recording import bind_page_sink, reset_page_sink
 from .login_probe import LoginProbe, LoginState, detect_login_state
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -49,6 +60,106 @@ def _site_domains(urls: Iterable[str | None]) -> frozenset[str]:
         if host:
             domains.add(registered_domain(host))
     return frozenset(domains)
+
+
+CAPTURE_MAX_BYTES = 5 * 1024 * 1024
+"""单个响应体的截取上限; 超过只记元信息, 不存 body."""
+
+_TEXT_MARKERS = ("html", "json", "xml", "text", "javascript")
+
+
+@dataclass(frozen=True)
+class CapturedPage:
+    """一次详情阶段文本应答的快照. 不含请求头与 Cookie."""
+
+    method: str
+    url: str
+    final_url: str | None
+    http_status: int | None
+    content_type: str | None
+    fetched_at: datetime
+    rendered: bool
+    truncated: bool
+    body: bytes
+
+
+@dataclass
+class PageCapture:
+    pages: list[CapturedPage] = field(default_factory=list)
+
+    def __call__(
+        self,
+        *,
+        method: str,
+        url: str,
+        final_url: str | None,
+        http_status: int | None,
+        content_type: str | None,
+        body: bytes,
+        rendered: bool,
+    ) -> None:
+        if content_type and not any(marker in content_type.lower() for marker in _TEXT_MARKERS):
+            return
+        truncated = len(body) > CAPTURE_MAX_BYTES
+        self.pages.append(
+            CapturedPage(
+                method=method,
+                url=url,
+                final_url=final_url,
+                http_status=http_status,
+                content_type=content_type,
+                fetched_at=datetime.now(UTC),
+                rendered=rendered,
+                truncated=truncated,
+                body=b"" if truncated else body,
+            )
+        )
+
+
+_capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", default=None)
+
+
+def current_capture() -> PageCapture | None:
+    return _capture_ctx.get()
+
+
+@contextmanager
+def capture_detail() -> Generator[PageCapture]:
+    """打开详情页截取. 嵌套时内层结束把页面并入外层 (外层是调用方的收集器)."""
+    parent = _capture_ctx.get()
+    capture = PageCapture()
+    token = _capture_ctx.set(capture)
+    sink_token = bind_page_sink(capture)
+    try:
+        yield capture
+    finally:
+        reset_page_sink(sink_token)
+        _capture_ctx.reset(token)
+        if parent is not None:
+            parent.pages.extend(capture.pages)
+
+
+@contextmanager
+def collect_details() -> Generator[PageCapture]:
+    """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面."""
+    collector = PageCapture()
+    token = _capture_ctx.set(collector)
+    try:
+        yield collector
+    finally:
+        _capture_ctx.reset(token)
+
+
+def _captured_count() -> int:
+    capture = _capture_ctx.get()
+    return len(capture.pages) if capture is not None else 0
+
+
+def _drop_captured_since(mark: int) -> None:
+    """丢掉 ``mark`` 之后记下的页面 (被判为拦截页、随后改走浏览器或报错的那份)."""
+    capture = _capture_ctx.get()
+    if capture is not None:
+        del capture.pages[mark:]
 
 
 # 渲染路径收尾前的网络静默上限: 挑战页与长轮询页面永远不会 idle, 到点就按当前正文继续.
@@ -320,6 +431,7 @@ class HttpClient:
         signature = self._signature()
         # 只有调用方真能转浏览器时, 直连层才对质询快速失败 (否则换指纹 / 重试照旧).
         fast = may_escalate and self._policy.can_escalate()
+        mark = _captured_count()
         try:
             text = await self._web.get_text(
                 url,
@@ -334,6 +446,8 @@ class HttpClient:
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
             raise
         reason = classify_block(text)
+        if reason is not None:
+            _drop_captured_since(mark)
         if reason is None:
             if wait_for is not None:
                 logger.debug("wait_for ignored on direct response", url=url, selector=wait_for)
@@ -352,11 +466,13 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
+        mark = _captured_count()
         text = await self._web.post_text(
             url, data=data, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
         )
         reason = classify_block(text)
         if reason is not None:
+            _drop_captured_since(mark)
             raise SourceError(reason, detail=url)
         return text
 
@@ -431,6 +547,17 @@ class HttpClient:
         reason = classify_block(html)
         if reason is not None:
             raise SourceError(reason, detail=url)
+        capture = _capture_ctx.get()
+        if capture is not None:
+            capture(
+                method="GET",
+                url=url,
+                final_url=url,
+                http_status=None,
+                content_type="text/html",
+                body=html.encode("utf-8"),
+                rendered=True,
+            )
         return html
 
     async def check(

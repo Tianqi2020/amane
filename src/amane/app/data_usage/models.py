@@ -28,6 +28,7 @@ class DataUsageType(StrEnum):
     UNREFERENCED_RESOURCES = "unreferenced_resources"
     UNTRACKED_RESOURCES = "untracked_resources"
     ARCHIVE = "archive"
+    RAW_PAGES = "raw_pages"
     TRANSLATION_CACHE = "translation_cache"
     SEMANTIC_INDEX = "semantic_index"
     SEMANTIC_MODELS = "semantic_models"
@@ -61,6 +62,7 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     DataUsageType.OTHER_DATA: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.UNTRACKED_RESOURCES: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.ARCHIVE: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.RAW_PAGES: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.LIBRARY_UNDO: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.DATABASE_BACKUP: TypePolicy(DataUsageLevel.SAFE),
     DataUsageType.UNREFERENCED_RESOURCES: TypePolicy(DataUsageLevel.SAFE, needs_idle_worker=True),
@@ -93,6 +95,7 @@ DATA_TYPES = frozenset(
         DataUsageType.UNREFERENCED_RESOURCES,
         DataUsageType.UNTRACKED_RESOURCES,
         DataUsageType.ARCHIVE,
+        DataUsageType.RAW_PAGES,
         DataUsageType.TRANSLATION_CACHE,
         DataUsageType.SEMANTIC_INDEX,
         DataUsageType.SEMANTIC_MODELS,

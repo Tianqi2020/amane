@@ -1966,7 +1966,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -9649,7 +9649,7 @@ export type ScrapingConfig = {
     /**
      * Trailer Offload Video Threshold
      *
-     * 库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
+     * 库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)
      */
     trailer_offload_video_threshold?: number;
     /**

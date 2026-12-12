@@ -109,6 +109,10 @@
       "name": "Snapshot archive and change log",
       "note": "Per-site raw data saved before it was overwritten or removed, plus before/after records of field changes (monthly jsonl files). Needed for later migration. Cannot be cleared."
     },
+    "raw_pages": {
+      "name": "Detail page originals",
+      "note": "Raw detail pages from each site (zstd-compressed, de-duplicated by content, raw-pages.db). May contain login account info; stays on this machine and is excluded from exports and backups. Cannot be cleared."
+    },
     "translation_cache": {
       "name": "Translation cache",
       "note": "Texts already translated. Clearing means translating them again, which uses LLM quota, and a different model may not reproduce the same translations."

@@ -14,6 +14,7 @@ from ..plugins.manager import PluginManager
 from ..plugins.models import PluginConfig, SourceDescriptor
 from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
 from .base import Crawler
+from .http import capture_detail
 from .registry import registry
 from .series import SeriesCatalogSource
 from .sites import DmmCrawler, LocalNfoCrawler, R18DevCrawler
@@ -52,7 +53,9 @@ class _PluginProviderAdapter(FilmSourceProvider):
         self._descriptor = descriptor
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        result = await self._provider.fetch(query, options)
+        # 详情阶段截取: 插件经共享的 HttpClient 发出的文本应答一并记下.
+        with capture_detail():
+            result = await self._provider.fetch(query, options)
         if result is None or isinstance(result, MediaMetadata):
             return result
         return MediaMetadata.model_validate(result)

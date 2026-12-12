@@ -648,7 +648,7 @@ class ScrapingConfig(SettingsModel):
     trailer_offload_video_threshold: int = Field(
         default=10000,
         ge=0,
-        description="库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
+        description="库里的影片数 (只数盘上存在、未标为跳过的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)",
     )
 
     verify_cover: bool = True
