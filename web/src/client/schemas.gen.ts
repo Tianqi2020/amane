@@ -6632,7 +6632,6 @@ export const FacetNamesSyncSubmissionSchema = {
             description: '只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库',
             default: false
         },
-<<<<<<< HEAD
         revert_task_id: {
             anyOf: [
                 {
@@ -6645,13 +6644,12 @@ export const FacetNamesSyncSubmissionSchema = {
             ],
             title: 'Revert Task Id',
             description: '撤回这个任务号的同步 (而不是做同步): 逐片按第二层记录的前值改回、规则恢复原状, 并给涉及的牌子记「撤销过」标记 (之后的同步跳过它们). 先预演 (dry_run) 再执行'
-=======
+        },
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
             description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
             default: false
->>>>>>> origin/main
         },
         type: {
             type: 'string',
