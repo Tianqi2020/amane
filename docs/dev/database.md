@@ -105,7 +105,7 @@ SQLite 没有原生 enum, 列仍是 VARCHAR. 不能使用 `Column(String)` 或 `
 
 ## 路径与配置
 
-`alembic.ini` 只提供 `script_location`; CLI 迁移所需的库路径由 `env.py` 按 `AMANE_DATA_DIR` (默认 `./data`) 计算, 该目录不存在时先创建. 应用启动不读 ini, 脚本目录与 URL 由 `sqlite_migrate.upgrade_sqlite_database` 直接给出.
+`alembic.ini` 只提供 `script_location`; CLI 迁移所需的库路径由 `env.py` 按 `AMANE_DATA_DIR` (默认 `./data`) 计算, 该目录不存在时先创建. 从源码检出运行时, 数据目录 (含默认的 `./data`) 若落在仓库里, `env.py`、`upgrade_sqlite_database` 与 `ConfigManager.with_cold` 都直接报错、不建任何文件 (`config/source_guard.py`); 开发时用 `AMANE_DATA_DIR` 指到仓库外. 应用启动不读 ini, 脚本目录与 URL 由 `sqlite_migrate.upgrade_sqlite_database` 直接给出.
 
 ## 迁移工作流
 

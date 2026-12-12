@@ -26,6 +26,7 @@ import {
 import type { DataClearResult } from "@/client/types.gen";
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
+import { PlaceholderReviewCard } from "@/components/data-usage/placeholder-review-card";
 import { UsageTable } from "@/components/data-usage/usage-table";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useDataUsage } from "@/hooks/use-data-usage";
@@ -160,6 +161,8 @@ export function DataUsagePanel() {
           </Tooltip>
         </Group>
       </Group>
+
+      <PlaceholderReviewCard />
 
       {error ? (
         <Alert icon={<IconAlertCircle size={18} />} color="red" variant="light">

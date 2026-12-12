@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from ...net.errors import RequestError
 from ...secret_scrub import scrub_text
+from ...utils.process import kill_and_reap
 from .repository import R18Repository
 
 if TYPE_CHECKING:
@@ -195,7 +196,12 @@ class R18Importer:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
         )
-        _, stderr = await proc.communicate()
+        try:
+            _, stderr = await proc.communicate()
+        except asyncio.CancelledError:
+            # 导入任务被取消 (Q23): psql 不能留在后台继续往临时库写.
+            await kill_and_reap(proc)
+            raise
         if proc.returncode != 0:
             raise RuntimeError(f"psql 导入失败 (退出码 {proc.returncode}): {stderr.decode(errors='replace')[:2000]}")
         logger.info("r18 import psql done", db=db_name)

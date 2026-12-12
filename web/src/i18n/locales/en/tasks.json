@@ -270,7 +270,8 @@
       "legacyCleaned_one": "Legacy files cleared {{count}}",
       "legacyCleaned_other": "Legacy files cleared {{count}}",
       "legacyProblems_one": "Legacy cleanup incomplete for {{count}} film",
-      "legacyProblems_other": "Legacy cleanup incomplete for {{count}} films"
+      "legacyProblems_other": "Legacy cleanup incomplete for {{count}} films",
+      "cancelledAfterFinish": "Cancel arrived after every file was organized; counted as completed"
     },
     "detailTruncated": "Truncated",
     "staleFallback": "old snapshot used",

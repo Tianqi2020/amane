@@ -9,7 +9,7 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urljoin
 
 from parsel import Selector
@@ -34,6 +34,7 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
+from ..r18dev.repository import R18Repository
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -49,6 +50,11 @@ from .dmm_api import (
     series_works_payload,
 )
 from .dmm_cdn import image_candidates, poster_candidates
+
+if TYPE_CHECKING:
+    from ...config import SiteConfig
+    from ..http import HttpClient
+    from ..r18dev import R18Database
 
 #: 同号有兄弟条目时, 为找到与 hint 吻合的页面最多抓取的候选页数.
 _HINT_PROBE_LIMIT = 4
@@ -78,6 +84,11 @@ _CATEGORY_PRIORITY: dict[Category, int] = {
     Category.RENTAL: 30,
     Category.OTHER: 0,
 }
+
+
+def _mono_url(cid: str) -> str:
+    """通販 DVD 详情页地址."""
+    return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
 
 
 def _parse_category(url: str) -> Category:
@@ -251,6 +262,11 @@ def _digital_extrafanart(images: Sequence[_DigitalSampleImage]) -> list[str]:
 class DmmCrawler(Crawler):
     """``base_url`` 只决定检索页 (``/search/``) 与连通性探测的主机; GraphQL 接口与详情页主机取自检索结果与固定地址."""
 
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, r18_db: R18Database | None = None):
+        super().__init__(client, config)
+        # 只读 r18 镜像: 检索结果里没有实体版时, 按 dvd_id 对应关系取通販 cid (Q105); 未配置时只靠推导.
+        self._r18_db = r18_db
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -408,16 +424,12 @@ class DmmCrawler(Crawler):
             return None
         if file_duration.far_from(primary.runtime) is not True:
             return None
-        derived = partner_url is None
+        derived = False
         if partner_url is None:
-            partner_url = self._physical_url(query.number)
-            if partner_url is None:
+            found = await self._find_mono_page(query.number, file_duration, options, cache)
+            if found is None:
                 return None
-            try:
-                partner = await self._scrape_cached(partner_url, options, cache)
-            except Exception as exc:
-                self.logger.warning("derived mono page failed", url=partner_url, error=str(exc))
-                return None
+            partner_url, partner, derived = found
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
             return None
         if query.hint is not None and (reason := hint_conflict(partner, query.hint)) is not None:
@@ -442,6 +454,40 @@ class DmmCrawler(Crawler):
             return merge_digital_mono(primary, partner).model_copy(update={"runtime": partner.runtime})
         return partner
 
+    async def _find_mono_page(
+        self,
+        number: str,
+        file_duration: FileDuration,
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> tuple[str, MediaMetadata, bool] | None:
+        """检索结果里没有实体版时找通販页: 先按 r18 镜像的 dvd_id 对应关系取 cid (厂牌前缀推不出来的也能找到),
+        都不吻合再按番号推导一个 cid 兜底. 返回第一个片长与文件吻合的 (网址, 页面, 是否推导所得); 都不吻合返回 None (Q105)."""
+        candidates = [(_mono_url(cid), False) for cid in await self._r18_mono_cids(number)]
+        derived_url = self._physical_url(number)
+        if derived_url is not None and all(url != derived_url for url, _ in candidates):
+            candidates.append((derived_url, True))
+        for url, derived in candidates:
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("mono page failed", url=url, derived=derived, error=str(exc))
+                continue
+            if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
+                return url, page, derived
+        return None
+
+    async def _r18_mono_cids(self, number: str) -> list[str]:
+        """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""
+        if self._r18_db is None:
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                return await R18Repository(session).find_mono_content_ids(number)
+        except Exception as exc:
+            self.logger.warning("r18 mono lookup failed", number=number, error=str(exc))
+            return []
+
     @staticmethod
     def _physical_url(number: str) -> str | None:
         """番号 → 通販页 cid 推导 (``1`` + 小写前缀 + 至少 3 位数字, 如 MOON-003 → 1moon003); 番号拆不出前缀与数字时没有."""
@@ -451,7 +497,7 @@ class DmmCrawler(Crawler):
         prefix, digits = match.groups()
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
-        return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1{prefix}{digits.zfill(3)}/"
+        return _mono_url(f"1{prefix}{digits.zfill(3)}")
 
     def _primary_candidates(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
         """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个;

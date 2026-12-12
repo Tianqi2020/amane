@@ -385,6 +385,7 @@ class TestTaskResult:
                     "pruned_dirs": 0,
                     "legacy_cleaned": 0,
                     "legacy_cleanup_problems": 0,
+                    "cancelled_after_finish": False,
                     "conflicts": [
                         {
                             "path": "/lib/incoming/NSFS-039.mp4",

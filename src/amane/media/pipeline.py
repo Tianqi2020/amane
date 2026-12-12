@@ -4,6 +4,7 @@
 """
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,11 +27,15 @@ from .images import (
     should_crop_poster,
     validate_crop_box,
 )
-from .resource_store import RESOURCE_URL_PREFIX, unscaled_size
+from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
+from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, unscaled_size
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from ..config import HotSettings, SrConfig
     from ..net.http import WebClient
+    from .placeholders import SizePolicy
     from .resource_store import ResourceStore
 
 logger = structlog.get_logger()
@@ -61,11 +66,29 @@ TRAILER_MAX_BYTES = 2 * 1024**3
 
 
 async def _acquire_first(
-    urls: list[str], store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+    urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    max_bytes: int | None = None,
+    recheck_hours: float | None = None,
+    kind: ResourceKind | None = None,
+    size_policy: SizePolicy | None = None,
 ) -> tuple[str | None, Path | None]:
-    """按序尝试候选, 命中即停. 候选是同一张图的回退链, 逐个下载只会把它在 Resource 里存成多份."""
+    """按序尝试候选, 命中即停. 候选是同一张图的回退链, 逐个下载只会把它在 Resource 里存成多份.
+
+    视频候选已知「本机文件被主动清掉」(``known_offloaded``) 时同样停在这一条, 返回 ``(url, None)``:
+    换下一个候选网址只会再下一份. 调用方按 ``url`` 把它当 winner 前置, 预告片网址原样留着.
+    这一条先对全部候选扫一遍再下载: 已知被清的在后面的候选上, 也不能先去下前面那个新网址."""
+    if kind == VIDEO_KIND:
+        for url in urls:
+            if await store.known_offloaded(url, kind=kind):
+                logger.info("trailer known offloaded, not downloading again", url=url)
+                return url, None
     for url in urls:
-        local = await store.acquire(url, client, max_bytes=max_bytes)
+        local = await store.acquire(
+            url, client, max_bytes=max_bytes, recheck_hours=recheck_hours, kind=kind, size_policy=size_policy
+        )
         if local:
             return url, local
     return None, None
@@ -76,7 +99,13 @@ _COVER_FALLBACK_ORDER: tuple[CoverKind, ...] = (CoverKind.FRONT, CoverKind.NOT_J
 
 
 async def _acquire_cover(
-    urls: list[str], store: ResourceStore, client: WebClient, *, poster_ratio: float
+    urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    poster_ratio: float,
+    recheck_hours: float | None = None,
+    size_policy: SizePolicy | None = None,
 ) -> tuple[str | None, Path | None, CoverKind | None]:
     """按序找封套扫描图, 命中即停; 都不是时按 ``_COVER_FALLBACK_ORDER`` 退回.
 
@@ -85,7 +114,7 @@ async def _acquire_cover(
     """
     fallback: tuple[str, Path, CoverKind] | None = None
     for url in urls:
-        local = await store.acquire(url, client)
+        local = await store.acquire(url, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy)
         if local is None:
             continue
         kind = await asyncio.to_thread(assess_cover, local, poster_ratio=poster_ratio)
@@ -102,11 +131,25 @@ async def _acquire_cover(
 
 
 async def _acquire_front(
-    urls: list[str], store: ResourceStore, client: WebClient, *, poster_ratio: float
+    urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    poster_ratio: float,
+    recheck_hours: float | None = None,
+    size_policy: SizePolicy | None = None,
+    sample_urls: Collection[str] = (),
 ) -> tuple[str | None, Path | None]:
-    """按序找第一张竖版、可直接当海报的图; 横版的跳过."""
+    """按序找第一张竖版、可直接当海报的图; 横版的跳过. ``sample_urls`` 是借来当海报候选的剧照首张:
+    它们按剧照的类别判大小 (DMM 的 ``-N.jpg`` 小样图本来就小), 其余按海报."""
     for url in urls:
-        local = await store.acquire(url, client)
+        local = await store.acquire(
+            url,
+            client,
+            recheck_hours=recheck_hours,
+            kind=extrafanart_kind(url) if url in sample_urls else "poster",
+            size_policy=size_policy,
+        )
         if local is None:
             continue
         size = probe_oriented_size(local)
@@ -155,6 +198,8 @@ async def _tall_poster_candidate(
     thumb_height: int,
     skip_ratio: float,
     current: tuple[str | None, tuple[int, int] | None],
+    recheck_hours: float | None = None,
+    size_policy: SizePolicy | None = None,
 ) -> tuple[str | None, tuple[int, int] | None]:
     """首位候选不够高时按优先级继续找, 命中即停, 返回选中的候选与尺寸.
 
@@ -170,7 +215,7 @@ async def _tall_poster_candidate(
     if winner is None:
         return winner, size
     for url in urls[urls.index(winner) + 1 :]:
-        local = await store.acquire(url, client)
+        local = await store.acquire(url, client, recheck_hours=recheck_hours, kind="poster", size_policy=size_policy)
         if local is None:
             continue
         candidate = await _sizes_unscaled(store, url, local)
@@ -190,6 +235,7 @@ async def materialize_images(
     *,
     content_type: ContentType,
     extrafanart_urls: dict[str, list[str]] | None = None,
+    fallback_poster_urls: Sequence[str] = (),
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -197,15 +243,28 @@ async def materialize_images(
     extrafanart 仅下载到 Resource, 站点分组结构不重排.
     海报裁切只对 ``allows_poster_crop`` 放行的类型执行; 开启 ``verify_cover`` 时封面按
     ``_acquire_cover`` 挑选, 选不出封套扫描图就不裁切, 海报改取剧照首张或来源海报中的竖版图.
+    ``fallback_poster_urls`` 是降级站 (同作品、不同商品) 的海报: 只在上面的流程走完海报仍是空的 (没有来源海报, 且裁切没成功、
+    关了 ``crop_poster`` 或没开海报下载) 时作为最后的候选, 开着海报下载时按序下载, 没开时原样给地址; 裁切成功就不用.
     """
     kinds = set(config.scraping.download_resources)
     crop_enabled = config.scraping.crop_poster and allows_poster_crop(content_type)
     verify_cover = config.scraping.verify_cover and allows_poster_crop(content_type)
+    recheck = config.scraping.resource_recheck_hours
+    policy = size_policy_from_config(config.scraping)
 
     async def acquire_thumb() -> tuple[str | None, Path | None, CoverKind | None]:
         if verify_cover:
-            return await _acquire_cover(thumb_urls, store, client, poster_ratio=config.scraping.poster_ratio)
-        url, local = await _acquire_first(thumb_urls, store, client)
+            return await _acquire_cover(
+                thumb_urls,
+                store,
+                client,
+                poster_ratio=config.scraping.poster_ratio,
+                recheck_hours=recheck,
+                size_policy=policy,
+            )
+        url, local = await _acquire_first(
+            thumb_urls, store, client, recheck_hours=recheck, kind="cover", size_policy=policy
+        )
         return url, local, None
 
     # 下载 thumb. 裁切判据用超分前的尺寸: 超分就地放大盘上字节, 拿放大后的高度比会把来源海报一概判矮.
@@ -237,13 +296,22 @@ async def materialize_images(
     cand_size: tuple[int, int] | None = None
     if DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
+        samples = _first_samples(extrafanart_urls)
         poster_winner, _ = await _acquire_front(
-            _first_samples(extrafanart_urls) + poster_urls, store, client, poster_ratio=config.scraping.poster_ratio
+            samples + poster_urls,
+            store,
+            client,
+            poster_ratio=config.scraping.poster_ratio,
+            recheck_hours=recheck,
+            size_policy=policy,
+            sample_urls=frozenset(samples),
         )
         if poster_winner is None:
             logger.warning("no portrait poster found", cover=thumb_src)
     elif DownloadableResource.poster in kinds:
-        poster_winner, poster_candidate_local = await _acquire_first(poster_urls, store, client)
+        poster_winner, poster_candidate_local = await _acquire_first(
+            poster_urls, store, client, recheck_hours=recheck, kind="poster", size_policy=policy
+        )
         cand_size = await _sizes_unscaled(store, poster_winner, poster_candidate_local)
         # 首位偏矮时按优先级继续找够高的候选: 字段优先级只决定尝试顺序, 不保证首位就是这批里最高的.
         if crop_enabled and thumb_size is not None:
@@ -254,6 +322,8 @@ async def materialize_images(
                 thumb_height=thumb_size[1],
                 skip_ratio=config.scraping.poster_crop_skip_ratio,
                 current=(poster_winner, cand_size),
+                recheck_hours=recheck,
+                size_policy=policy,
             )
 
     if DownloadableResource.poster in kinds:
@@ -277,16 +347,26 @@ async def materialize_images(
                 result_poster_urls = _winner_first(poster_urls, poster_winner)
         else:
             result_poster_urls = _winner_first(poster_urls, poster_winner)
+        if not result_poster_urls and fallback_poster_urls:
+            fallback = list(fallback_poster_urls)
+            fallback_winner, _ = await _acquire_first(
+                fallback, store, client, recheck_hours=recheck, kind="poster", size_policy=policy
+            )
+            result_poster_urls = _winner_first(fallback, fallback_winner)
+    elif not result_poster_urls and fallback_poster_urls:
+        result_poster_urls = list(fallback_poster_urls)  # 没开海报下载: 不下载, 原样给地址 (与没物化成的路径一致)
 
     # 下载预告片.
     trailer_winner: str | None = None
     if DownloadableResource.trailer in kinds:
-        trailer_winner, _ = await _acquire_first(trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES)
+        trailer_winner, _ = await _acquire_first(
+            trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND
+        )
 
     # 下载剧照: 按站点优先级, 有结果即停.
     if DownloadableResource.extrafanart in kinds and extrafanart_urls:
         priority = list(extrafanart_urls.keys())
-        await store.acquire_extrafanart(extrafanart_urls, priority, client)
+        await store.acquire_extrafanart(extrafanart_urls, priority, client, recheck_hours=recheck, size_policy=policy)
 
     out = MaterializedImages(
         poster_urls=result_poster_urls,

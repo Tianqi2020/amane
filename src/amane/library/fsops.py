@@ -59,6 +59,22 @@ def is_cross_device(exc: OSError) -> bool:
     return sys.platform == "win32" and getattr(exc, "winerror", None) == _WIN_NOT_SAME_DEVICE
 
 
+def rebased_link_target(source: Path, dest: Path) -> Path:
+    """把 ``source`` 这个符号链接挪到 ``dest`` 时, 新链接该写的目标, 使它仍指向原来的东西 (Q82).
+
+    绝对目标原样保留. 相对目标是相对链接所在目录的: 先按 ``source`` 的目录算出它指向的绝对位置 (只做路径运算, 不解析
+    链接, 目标不存在也一样), 再换成相对 ``dest`` 目录的写法; 两者不在同一个盘 (Windows 跨盘符) 时只能写绝对路径.
+    """
+    target = link_target(source)
+    if target.is_absolute():
+        return target
+    pointed = os.path.normpath(source.parent.absolute() / target)
+    try:
+        return Path(os.path.relpath(pointed, dest.parent.absolute()))
+    except ValueError:
+        return Path(pointed)
+
+
 def raw_move(source: Path, dest: Path) -> None:
     """不记账的挪动, 绝不覆盖: 目标已存在一律抛 ``FileExistsError``.
 
@@ -75,7 +91,7 @@ def raw_move(source: Path, dest: Path) -> None:
     else:
         return
     if source.is_symlink():
-        dest.symlink_to(link_target(source))
+        dest.symlink_to(rebased_link_target(source, dest))
         source.unlink()
         return
     if source.is_dir():
@@ -116,7 +132,7 @@ def staged_move(source: Path, dest: Path) -> None:
     else:
         return
     if source.is_symlink():
-        dest.symlink_to(link_target(source))
+        dest.symlink_to(rebased_link_target(source, dest))
         source.unlink()
         return
     if source.is_dir():

@@ -86,3 +86,17 @@ async def test_browser_pool_keeps_global_proxy():
     assert stack.browser._proxy == _GLOBAL_PROXY
     await stack.web_client.close()
     await stack.browser.close()
+
+
+@pytest.mark.asyncio
+async def test_javdb_image_host_follows_site_proxy():
+    """javdb 的图片在独立图床 c0.jdbstatic.com 上, 和站点一样拒日本出口: 必须跟站点代理走, 不走全局代理 (Q46)."""
+    hot = HotSettings()
+    hot.network.proxy = _GLOBAL_PROXY
+    hot.scraping.site_config["javdb"] = SiteConfig(proxy=_SITE_PROXY)
+
+    stack = build_network_stack(hot)
+
+    assert stack.web_client._proxy_for("c0.jdbstatic.com") == _SITE_PROXY
+    assert stack.web_client._proxy_for("never-configured.example.com") == _GLOBAL_PROXY
+    await stack.web_client.close()
