@@ -158,11 +158,19 @@ _KANA_RESIDUE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc]{4,}")
 """译文里残留的连续假名 (4 个起; 中点「・」不算, 名字按它拆开后多半不到 4 个): 去掉片内人名后还有, 说明有一段没译 (Q129)."""
 
 
+_KANA_READING = re.compile(r"(?<=[\u3400-\u9fff々])[（(][\u3041-\u309f\u30fc・ ]{2,16}[）)]")
+"""汉字名后括号里的纯平假名读音 (「堀田真央（ほったまお）」): 名字的注音, 不是漏译的句子."""
+
+
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
-    """译文去掉这部片的人名 (必需与别名) 后残留的连续假名段."""
+    """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段.
+
+    只由长音符「ー」组成的不算 (分隔线「ーーーー」, SONE-544).
+    """
     for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
         text = compiled_term(name).sub("", text)
-    return _KANA_RESIDUE.findall(text)
+    text = _KANA_READING.sub("", text)
+    return [run for run in _KANA_RESIDUE.findall(text) if run.strip("ー")]
 
 
 UNAVAILABLE_STREAK_LOG_EVERY = 50
