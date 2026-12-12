@@ -53,7 +53,6 @@ export type PanelOnlyTaskType =
   | "delete"
   | "legacy_cleanup"
   | "discard_movie_nfo"
-  | "sources_backfill"
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
