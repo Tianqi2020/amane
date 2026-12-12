@@ -2,10 +2,11 @@
 
 import pytest
 
-from amane.crawlers.models import MediaMetadata
+from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.r18dev.repository import content_id_candidates
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.work_number import split_cid_number, split_digital_cid
+from tests.crawlers.test_dmm import _DIGITAL_URL, _dmm_client
 
 
 @pytest.mark.parametrize(
@@ -103,13 +104,30 @@ def test_digital_cid_to_number(cid: str, number: str) -> None:
 @pytest.mark.parametrize(
     ("scraped", "asked", "expected"),
     [
-        ("T-2800595", "T28-595", "T28-595"),
+        ("T-2800595", "T28-595", "T-2800595"),
         ("T-28595", "T28-595", "T28-595"),
         ("SSIS-497", "SSIS-497", "SSIS-497"),
         ("SSIS-497", "ssis-0497", "SSIS-497"),
+        # 形态对不上的差异原样保留
+        ("SSNI-999", "SSIS-100", "SSNI-999"),
+        ("T-12345", "T28-595", "T-12345"),
     ],
 )
 def test_dmm_number_aligned_to_search_number(scraped: str, asked: str, expected: str) -> None:
     got = DmmCrawler._align_number(MediaMetadata(number=scraped), asked)
     assert got is not None and got.number == expected
     assert DmmCrawler._align_number(None, asked) is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_applies_number_alignment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``fetch`` 出结果前经 ``_align_number``, 传入检索时的番号."""
+    seen: list[str] = []
+
+    def fake(result: MediaMetadata | None, number: str) -> MediaMetadata | None:
+        seen.append(number)
+        return result and result.model_copy(update={"number": "ALIGNED-1"})
+
+    monkeypatch.setattr(DmmCrawler, "_align_number", staticmethod(fake))
+    meta = await DmmCrawler(_dmm_client((_DIGITAL_URL,), mono_html="")).fetch(SearchQuery("START-331"))
+    assert meta is not None and meta.number == "ALIGNED-1" and seen == ["START-331"]
