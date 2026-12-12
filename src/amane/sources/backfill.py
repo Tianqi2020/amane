@@ -48,7 +48,7 @@ import json
 from bisect import bisect_right
 from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
@@ -384,6 +384,9 @@ def item_from_archive_row(row: Mapping[str, Any]) -> BackfillItem | None:
 # Resource 回填
 # ---------------------------------------------------------------------------------------------------------------------
 
+_SAME_DOWNLOAD_SLACK = timedelta(seconds=1)
+"""回填行与已有 GET 行判为「同一次下载」的时间容差."""
+
 DOWNLOAD_TASK_TYPES = ("scrape", "rescrape", "actor_scrape", "organize", "poster_upscale")
 """会下载图片 / 预告的任务类型 (``TaskType`` 的取值), 用来给 Resource 下载时刻找任务."""
 OVERLAP_NOTE = "多个任务时间重叠, 无法确定是哪个"
@@ -638,6 +641,8 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
 
     同一网址的回填行与库里已有的 GET 行 (实时观测或上次回填) 合在一起按抓取时间排成一条链: 每行被下一行取代, 最新的一行是当前行.
     已有 (同 ``fetched_at`` / ``outcome`` / ``sha256`` / ``method=GET``, 来源为回填) 的回填行不重复写, 计入 ``duplicates``.
+    **回填不顶替实时行**: 同网址已有任何来源的 GET 行, ``sha256`` 相同、回填时间不晚于它 (或相差 1 秒内) 的, 跳过 (同一次下载, 计入 ``duplicates``);
+    回填时间先截到秒再合链, 时间打平时已有行排后、作为当前行.
     """
     counts = BackfillCounts()
     if not items:
@@ -654,10 +659,18 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                 known = {
                     (r["fetched_at"], r["outcome"], r["sha256"]) for r in existing if r["source"] == BACKFILL_SOURCE
                 }
+                # 同网址已有任何来源的 GET 行 (实时观测或上次回填), 哈希相同、且这条回填不比它晚 (或相差 1 秒内): 同一次下载, 跳过
+                seen_hashes = [
+                    (_utc(datetime.fromisoformat(r["fetched_at"])), r["sha256"]) for r in existing if r["sha256"]
+                ]
                 fresh: list[tuple[ResourceBackfillItem, int]] = []
                 for item in members:
                     key = (_iso(item.fetched_at), item.outcome, item.sha256)
-                    if key in known:
+                    own = _utc(item.fetched_at).replace(microsecond=0)
+                    if key in known or (
+                        item.sha256
+                        and any(sha == item.sha256 and own <= at + _SAME_DOWNLOAD_SLACK for at, sha in seen_hashes)
+                    ):
                         counts.duplicates += 1
                         continue
                     known.add(key)
@@ -694,18 +707,19 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
                 if not fresh:
                     continue
                 fresh_ids = {row_id for _item, row_id in fresh}
-                # (抓取时间, 已有排前 / 新增在后, id, 是新增, 已被取代)
+                # (抓取时间, 新增排前 / 已有在后, id, 是新增, 已被取代)
                 merged: list[tuple[datetime, int, int, bool, bool]] = [
                     (
                         _utc(datetime.fromisoformat(row["fetched_at"])),
-                        0,
+                        1,
                         int(row["id"]),
                         False,
                         row["superseded_by"] is not None,
                     )
                     for row in existing
                 ]
-                merged.extend((_utc(item.fetched_at), 1, row_id, True, False) for item, row_id in fresh)
+                # 回填时间先截到秒 (库里的时间都是秒); 时间打平时实时行 / 已有行排后, 作为当前行 (回填行不顶替它)
+                merged.extend((_utc(item.fetched_at).replace(microsecond=0), 0, row_id, True, False) for item, row_id in fresh)
                 merged.sort(key=lambda m: (m[0], m[1], m[2]))
                 for (_at, _rank, row_id, is_new, superseded), (next_at, _r, next_id, _n, _s) in pairwise(merged):
                     if is_new or (not superseded and next_id in fresh_ids):
