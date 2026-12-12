@@ -109,6 +109,14 @@
       "name": "Snapshot archive and change log",
       "note": "Per-site raw data saved before it was overwritten or removed, plus before/after records of field changes (monthly jsonl files). Needed for later migration. Cannot be cleared."
     },
+    "raw_pages": {
+      "name": "Detail page originals",
+      "note": "Raw detail pages from each site (zstd-compressed, de-duplicated by content, raw-pages.db). May contain login account info; stays on this machine and is excluded from exports and backups. Cannot be cleared."
+    },
+    "sources": {
+      "name": "Source observations",
+      "note": "Per-site snapshot observations, page response records and failed attempts (sources.db, append-only). Works together with the detail page originals. Cannot be cleared."
+    },
     "translation_cache": {
       "name": "Translation cache",
       "note": "Texts already translated. Clearing means translating them again, which uses LLM quota, and a different model may not reproduce the same translations."
@@ -169,6 +177,60 @@
       "name": "Test mode undo area",
       "note": "Original files kept by test mode, needed to undo. Cannot be cleared here; handle it in the Test mode section of Settings."
     }
+  },
+  "sourcesPurge": {
+    "open": "Source history cleanup",
+    "title": "Source history cleanup",
+    "intro": "Removes old site snapshots in the source store that were superseded by newer ones and are past the retention period (with their page records and detail-page originals no longer referenced), plus superseded image / trailer download records past the retention period. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on; rows restored from a recovery package are exempt for one retention period so they are not removed again right away. Retention and scope are set under Sources in Settings. The content is packed into a recovery package first and can be restored in one click while the package is retained.",
+    "preview": "Preview",
+    "previewTitle": "Preview for {{months}} months retention, scope: {{scope}}",
+    "scope": {
+      "superseded_only": "superseded snapshots only",
+      "all": "including current snapshots"
+    },
+    "blocked": {
+      "test_mode": "Test mode is on, so nothing can be removed now (turn it off and settle the ledger first).",
+      "scope_all_unconfirmed": "The scope \"including current snapshots\" has not been confirmed by the user yet, so nothing can be removed now (set it back to the default in Settings).",
+      "other": "Cleanup is not possible right now."
+    },
+    "counts": "{{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} detail-page originals, {{resourceFetches}} download records",
+    "freeSize": "About {{size}} will be freed",
+    "keptInUse": "Kept because the second layer still references them: {{rows}} snapshots ({{hashes}} distinct contents)",
+    "nothing": "Nothing to clean up",
+    "recoverable": "On confirm a recovery package is written first, then the data is removed; restore it from the list below.",
+    "confirm": "Confirm cleanup",
+    "doneTitle": "Cleaned up",
+    "done": "Removed {{counts}}, freed {{size}}; package {{file}}",
+    "pagesLeftover": "{{value}} originals could not be deleted and remain in the originals store (they are also in the package); no data is affected",
+    "packages": "Recovery packages",
+    "noPackages": "No recovery packages yet",
+    "retention": "Packages are kept for {{days}} days and then deleted automatically (see Trash in Settings)",
+    "retentionNever": "Packages never expire by age",
+    "columns": {
+      "time": "Cleaned at",
+      "content": "Content",
+      "status": "Status"
+    },
+    "packageSize": "package {{size}}",
+    "status": {
+      "available": "Restorable",
+      "restored": "Restored",
+      "expired": "Expired and deleted",
+      "missing": "Package file missing"
+    },
+    "expiresAt": "expires {{time}}",
+    "restoredAt": "restored {{time}}",
+    "restore": "Restore",
+    "restoredTitle": "Restored",
+    "restored": "Put back {{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} originals, {{resourceFetches}} download records",
+    "restoredSkipped": "{{value}} items were skipped because their ids are already taken: {{detail}}",
+    "restoredSuperseded": "{{value}} snapshots already had a current snapshot for the same key and were restored as superseded older versions",
+    "orphanPages": "{{value}} of the originals are not referenced by any record (leftovers) and are packed along",
+    "unrecordedPackages": "{{value}} packages in the recovery folder are not registered in the cleanup log (listed only, never deleted automatically, please check by hand): {{names}}",
+    "previewError": "Preview failed",
+    "purgeError": "Cleanup failed; nothing was removed",
+    "restoreError": "Restore failed; nothing was put back",
+    "listError": "Failed to load recovery packages"
   },
   "placeholders": {
     "title": "Suspected placeholders to review",

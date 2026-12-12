@@ -26,7 +26,13 @@ URL = "https://www.mousouzoku-av.com/works/detail/dpmx001/"
 
 def _crawler(status: int, text: str = "") -> tuple[MousouzokuCrawler, AsyncMock]:
     web = AsyncMock()
-    web.request.return_value = SimpleNamespace(status_code=status, text=text, headers={"Location": "/404.html"})
+    web.request.return_value = SimpleNamespace(
+        status_code=status,
+        text=text,
+        content=text.encode("utf-8"),
+        url=URL,
+        headers={"Location": "/404.html", "Content-Type": "text/html; charset=utf-8"},
+    )
     return MousouzokuCrawler(HttpClient(web=web)), web
 
 
@@ -143,8 +149,9 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 async def test_trailer_is_the_dmm_mp4_in_data_movie_path() -> None:
     """试看动画取 ``data-movie-path`` (DMM 的 mp4 文件地址). ``avsa001_trailer.html`` 是手作的最小页面, 题名与人名架空."""
     web = AsyncMock()
+    html = (FIXTURES / "avsa001_trailer.html").read_text(encoding="utf-8")
     web.request.return_value = SimpleNamespace(
-        status_code=200, text=(FIXTURES / "avsa001_trailer.html").read_text(encoding="utf-8")
+        status_code=200, text=html, content=html.encode("utf-8"), url=URL, headers={"Content-Type": "text/html"}
     )
     crawler = MousouzokuCrawler(HttpClient(web=web))
 
@@ -169,3 +176,15 @@ async def test_page_without_number_field_is_rejected() -> None:
     crawler, _ = _crawler(200, page)
 
     assert await crawler.fetch(SearchQuery(number="DPMX-001")) is None
+
+
+@pytest.mark.asyncio
+async def test_m3_detail_page_is_captured_with_the_request_client() -> None:
+    """M3: ``client.request`` 取的详情页要显式交给截取器 (它绕开了 get_html)."""
+    from amane.crawlers.http import collect_details
+
+    html = (FIXTURES / "dpmx001.html").read_text(encoding="utf-8")
+    crawler, _web = _crawler(200, html)
+    with collect_details() as capture:
+        assert await crawler.fetch(SearchQuery(number="DPMX-001")) is not None
+    assert [(p.method, p.url, p.http_status, p.body) for p in capture.pages] == [("GET", URL, 200, html.encode())]

@@ -11,6 +11,7 @@ from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..r18dev import R18Repository, content_id_candidates, to_metadata
 
@@ -39,6 +40,11 @@ class R18DevCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         if self._db is None:
             self.logger.debug("disabled (no db), skip")
             return None

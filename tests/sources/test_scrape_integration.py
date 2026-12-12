@@ -1,0 +1,332 @@
+"""集成: 假爬虫跑一次刮削, sources.db 有快照、页面和观测记录; 缓存模式再刮不新增快照; 第二层引用的哈希都找得到."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, Iterable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import pytest_asyncio
+
+from amane.config import HotSettings
+from amane.crawlers.http import capture_detail
+from amane.crawlers.models import MediaMetadata, SearchHint
+from amane.db import raw_archive
+from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers import scrape as scrape_module
+from amane.handlers.models import CacheKind
+from amane.lineage import append_only as ao
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.store import LineageStore
+from amane.parsing import ContentType
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources import runtime as sources_runtime
+from tests.aggregate.moon_data import with_extras, yonaka
+from tests.media.test_pipeline import FakeClient  # noqa: F401  (fixture 依赖)
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+DMM, BUS, DB, MISSING = "dmm", "javbus", "javdb", "heyzo"
+NUMBER = "MOON-003"
+
+
+class _PageCrawler:
+    def __init__(self, site: str, meta: MediaMetadata | None) -> None:
+        self.site, self.meta, self.calls = site, meta, 0
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        self.calls += 1
+        with capture_detail() as cap:
+            cap(
+                method="GET",
+                url=f"https://{self.site}.test/{query.number}",
+                final_url=None,
+                http_status=200 if self.meta else 404,
+                content_type="text/html",
+                body=f"<html>{self.site}</html>".encode(),
+                rendered=False,
+            )
+            return self.meta
+
+
+class _Factory:
+    def __init__(self, data: dict[str, MediaMetadata | None]) -> None:
+        self.crawlers = {site: _PageCrawler(site, meta) for site, meta in data.items()}
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict[str, Any]:
+        return {name: self.crawlers[name] for name in names if name in self.crawlers}
+
+
+def _config() -> HotSettings:
+    cfg = HotSettings()
+    cfg.scraping.content_routes = {ContentType.CENSORED: [DMM, BUS, DB, MISSING]}
+    return cfg
+
+
+@pytest_asyncio.fixture
+async def stores(tmp_path: Path) -> AsyncGenerator[tuple[SourcesStore, LineageStore]]:
+    pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
+    sources = SourcesStore(tmp_path / SOURCES_DB_NAME, pages)
+    lineage = LineageStore(tmp_path / "lineage.db")
+    sources_runtime.set_store(sources)
+    lineage_runtime.set_store(lineage)
+    yield sources, lineage
+    sources_runtime.set_store(None)
+    lineage_runtime.set_store(None)
+    await sources.close()
+    await pages.close()
+    await lineage.close()
+
+
+@pytest.mark.asyncio
+async def test_scrape_writes_sources_and_second_layer_hashes_resolve(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+) -> None:
+    sources, lineage = stores
+    data: dict[str, MediaMetadata | None] = {
+        site: with_extras(yonaka(), site).model_copy(update={"trailer_urls": [f"http://{site}/v.mp4"]})
+        for site in (DMM, BUS, DB)
+    }
+    data[MISSING] = None
+    factory = _Factory(data)
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=_config())
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+
+    async def scrape(**kw: Any) -> None:
+        result = await handler.handle(
+            ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, **kw)
+        )
+        assert result.success
+
+    await scrape()
+    conn = await sources.connection()
+    snaps = await ao.history_rows(conn, "snapshots")
+    assert {s["site_key"] for s in snaps} == {DMM, BUS, DB}
+    assert all(
+        s["subject_kind"] == "movie" and s["subject_key"] == NUMBER and s["superseded_by"] is None for s in snaps
+    )
+    assert all(s["task_id"] is None or isinstance(s["task_id"], int) for s in snaps)
+    fetches = await ao.history_rows(conn, "page_fetches")
+    assert len(fetches) == 4  # 三个快照各一页 + 没找到的站一页
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert [(a["site_key"], a["outcome"], a["http_status"]) for a in attempts] == [(MISSING, "miss", 404)]
+    assert fetches[0]["page_sha256"]
+
+    # 第二层引用的每个 payload_sha256 都能在来源库找到
+    known = {s["payload_sha256"] for s in snaps}
+    values = await lineage.rows("field_values", {"number": NUMBER})
+    verdicts = await lineage.rows("identity_site_verdicts", {"number": NUMBER})
+    cited = {r["payload_sha256"] for r in (*values, *verdicts) if r["payload_sha256"]}
+    assert cited and cited <= known
+
+    # 缓存模式再刮一次: 只用库里快照, 不请求、不新增快照 (没取到的站会再请求一次, 记一条尝试)
+    calls = {site: c.calls for site, c in factory.crawlers.items()}
+    await scrape(use_cache={CacheKind.metadata, CacheKind.trans})
+    assert {s: c.calls for s, c in factory.crawlers.items() if s != MISSING} == {
+        s: n for s, n in calls.items() if s != MISSING
+    }
+    assert len(await ao.history_rows(conn, "snapshots")) == 3
+    assert len(await ao.history_rows(conn, "snapshot_seen")) == 0
+
+    # 不用缓存重刮: 站点内容没变 -> 只写 seen, 快照数不变
+    await scrape(use_cache={CacheKind.trans})
+    assert len(await ao.history_rows(conn, "snapshots")) == 3
+    assert len(await ao.history_rows(conn, "snapshot_seen")) == 3
+    values = await lineage.rows("field_values", {"number": NUMBER})
+    assert {r["payload_sha256"] for r in values if r["payload_sha256"]} <= known
+
+
+# ---------------------------------------------------------------- M2: 任务级观测收集器
+
+
+class _TitleShifter(_PageCrawler):
+    """第二次请求起返回不同标题, 窄化重聚合的快照因此与主聚合的不同."""
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        meta = self.meta
+        if meta is not None and self.calls >= 1:
+            self.meta = meta.model_copy(update={"title": f"{meta.title}-第{self.calls + 1}次"})
+        try:
+            return await super().fetch(query, options)
+        finally:
+            self.meta = meta
+
+
+async def _handler(repo, resource_store, data, **kw):
+    factory = _Factory(data)
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=_config(), **kw)
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    return handler, factory, media
+
+
+@pytest.mark.asyncio
+async def test_m2_all_sites_failing_still_records_attempts(
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    javdb_always_requested: None,  # javdb 默认按需 (没触发就没请求, 也不记尝试); 这里要它照常当主来源请求
+) -> None:
+    sources, _ = stores
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, DB: None, MISSING: None})
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert not result.success  # 全部失败 (提前返回)
+    conn = await sources.connection()
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert {a["site_key"] for a in attempts} == {DMM, BUS, DB, MISSING}
+    assert all(a["outcome"] == "miss" and a["subject_key"] == NUMBER for a in attempts)
+    assert len(await ao.history_rows(conn, "page_fetches")) == 4
+
+
+@pytest.mark.asyncio
+async def test_m2_first_layer_is_written_before_post_aggregate_steps_can_fail(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    sources, _ = stores
+    data = {site: with_extras(yonaka(), site) for site in (DMM, BUS)}
+    handler, _factory, media = await _handler(repo, resource_store, data)
+
+    async def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("translate exploded")
+
+    monkeypatch.setattr(ScrapeHandler, "_release_stale_locks", boom)  # 翻译步之后、写库之前的步骤
+    with pytest.raises(RuntimeError, match="exploded"):
+        await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    snaps = await ao.history_rows(await sources.connection(), "snapshots")
+    assert {s["site_key"] for s in snaps} == {DMM, BUS}
+
+
+@pytest.mark.asyncio
+async def test_m2_local_nfo_fallback_keeps_the_failed_sites_attempts(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+
+    sources, _ = stores
+    nfo = with_extras(yonaka(), "local_nfo")
+    handler, factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, "local_nfo": nfo})
+    factory.crawlers.pop(DB, None)
+
+    async def identify(self: Any, payload: Any, file: Any) -> Any:
+        return scrape_module._Identified(variant="", hint=SearchHint(year=2020), ambiguous=False)
+
+    monkeypatch.setattr(ScrapeHandler, "_identify", identify)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success
+    conn = await sources.connection()
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert {a["site_key"] for a in attempts} >= {DMM, BUS}  # 兜底前主聚合的失败尝试没丢
+    assert {s["site_key"] for s in await ao.history_rows(conn, "snapshots")} == {"local_nfo"}
+
+
+@pytest.mark.asyncio
+async def test_m2_narrowed_reaggregation_adds_its_observations(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    sources, _ = stores
+    handler, factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
+    factory.crawlers[DMM] = _TitleShifter(DMM, with_extras(yonaka(), DMM))
+    seen: list[Any] = []
+
+    async def fake_import(self: Any, number: Any, path: Any, result: Any, secs: Any, *, narrow: Any, **kw: Any) -> str:
+        seen.append(await narrow({DMM}, {}))  # 窄化重聚合: 重新请求 dmm, 得到不同标题的快照
+        return "试验: 不导入"
+
+    monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", fake_import)
+    await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, legacy_nfo=True)
+    )
+    assert seen and factory.crawlers[DMM].calls == 2
+    rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
+    assert len(rows) == 2 and sum(r["superseded_by"] is None for r in rows) == 1  # 窄化那份也进了来源库
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError("legacy import exploded"), asyncio.CancelledError()])
+async def test_first_layer_is_still_written_when_legacy_import_fails_or_is_cancelled(
+    failure: BaseException,
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    monkeypatch,
+) -> None:
+    """第 2 轮建议 1: 主聚合之后、第一层写入之前 (旧 NFO 导入 / 试判) 出异常或被取消, 已收集的观测 (含窄化那份) 照写."""
+    sources, _ = stores
+    handler, factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
+    factory.crawlers[DMM] = _TitleShifter(DMM, with_extras(yonaka(), DMM))
+
+    async def explode(self: Any, number: Any, path: Any, result: Any, secs: Any, *, narrow: Any, **kw: Any) -> str:
+        await narrow({DMM}, {})
+        raise failure
+
+    monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", explode)
+    with pytest.raises(type(failure)):
+        await handler.handle(
+            ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, legacy_nfo=True)
+        )
+    rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
+    assert len(rows) == 2  # 主聚合一份、窄化一份, 都写进来了
+
+
+@pytest.mark.asyncio
+async def test_local_nfo_fallback_that_finds_nothing_still_records_its_own_attempt(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    """第 2 轮建议 1: 旧 NFO 兜底也没取到数据直接返回时, 兜底那次的尝试 (local_nfo 的 miss) 也记进来源库."""
+    sources, _ = stores
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, "local_nfo": None})
+
+    async def identify(self: Any, payload: Any, file: Any) -> Any:
+        return scrape_module._Identified(variant="", hint=SearchHint(year=2020), ambiguous=False)
+
+    monkeypatch.setattr(ScrapeHandler, "_identify", identify)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert not result.success
+    attempts = await ao.history_rows(await sources.connection(), "fetch_attempts")
+    assert {a["site_key"] for a in attempts} >= {DMM, BUS, "local_nfo"}
+
+
+def test_layer_hash_check_warns_only_when_the_two_layers_disagree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """建议 9: 第一层写下的快照哈希与第二层 (meta.raw) 同站快照对不上时记 warning, 一致 (含只差标记键) 时不吭声."""
+
+    warnings: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        scrape_module,
+        "current",
+        lambda: SimpleNamespace(warning=lambda msg, **kw: warnings.append((msg, kw))),
+    )
+    snap = {"title": "t", "number": NUMBER}
+    meta = SimpleNamespace(
+        raw={"dmm": {**snap, "_stale": True}, "javbus": {"title": "changed"}, "other": "not a snapshot"}
+    )
+    hashes = {
+        "dmm": raw_archive.payload_sha256(snap),
+        "javbus": raw_archive.payload_sha256({"title": "t"}),
+        "gone": "x",
+    }
+    ScrapeHandler._check_layer_hashes(hashes, meta, NUMBER)  # type: ignore[arg-type]
+    assert warnings == [("sources and lineage snapshot hashes differ", {"number": NUMBER, "sites": ["javbus"]})]
+    warnings.clear()
+    ScrapeHandler._check_layer_hashes({"dmm": hashes["dmm"]}, meta, NUMBER)  # type: ignore[arg-type]
+    assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_on_demand_site_not_requested_writes_no_attempt(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+) -> None:
+    """默认配置下 javdb 按需: 全部失败时没有可核对的参照、第三段不请求它 -> 第一层 fetch_attempts 里没有 javdb (只记真发出去的请求)."""
+    sources, _ = stores
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, DB: None, MISSING: None})
+    await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    attempts = await ao.history_rows(await sources.connection(), "fetch_attempts")
+    assert DB not in {a["site_key"] for a in attempts}

@@ -138,11 +138,19 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         return out
 
     async def replace_nfo_reviews(
-        self, metadata_id: int, reviews: Sequence[NfoFieldReview], *, keep: Collection[MetadataField] = ()
+        self,
+        metadata_id: int,
+        reviews: Sequence[NfoFieldReview],
+        *,
+        keep: Collection[MetadataField] = (),
+        preserve: Collection[MetadataField] = (),
     ) -> None:
         """替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行.
 
         ``keep`` 里的字段 (本次规则要定值、但锁保持着的字段) 的旧行原样保留, 同字段的新行不再插入.
+
+        ``preserve`` 里的字段 (重导限定了字段范围, 这些是范围外被锁的) 只保留旧行、不插新行, 且不改旧行的任何字段 (含 reason),
+        与 ``keep`` 的区别是 ``keep`` 还会给没写原因的待审行补「已锁定」说明.
 
         人工处理过的行 (``MANUAL``, 含已不再冲突的字段) 原样保留, 同字段的新行不再插入: 用户选定的取值不被重刮改写.
         用户事后手动解锁该字段时, 重刮会写入新值, 但不再出待审行.
@@ -160,10 +168,13 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 ).all()
             )
             kept = set(keep)
+            preserved = set(preserve) - kept
             stmt = delete(NfoFieldReview).where(
                 col(NfoFieldReview.metadata_id) == metadata_id,
                 col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
             )
+            if preserved:
+                stmt = stmt.where(col(NfoFieldReview.field).not_in(preserved))
             if kept:
                 stmt = stmt.where(col(NfoFieldReview.field).not_in(kept))
                 # 保留的待审行写明原因: 没有它「重新裁决」会把它当成没经过大模型的行反复选中.
@@ -179,14 +190,19 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 )
             await session.exec(stmt)
             for review in reviews:
-                if review.field in manual or review.field in kept:
+                if review.field in manual or review.field in kept or review.field in preserved:
                     continue
                 review.metadata_id = metadata_id
                 session.add(review)
             await session.commit()
 
     async def clear_stale_field_reviews(
-        self, metadata_ids: Collection[int], *, may_unlock: Callable[[Metadata, NfoFieldReview], bool]
+        self,
+        metadata_ids: Collection[int],
+        *,
+        may_unlock: Callable[[Metadata, NfoFieldReview], bool],
+        fields: Collection[MetadataField] | None = None,
+        skip_fields: Collection[MetadataField] = (),
     ) -> int:
         """旧 NFO 导入成功、写库之前清掉上一轮的字段审核, 返回清掉的条数; 同一事务提交 (``ScrapeHandler`` 在 ``reimport_reset`` 时调用).
 
@@ -194,21 +210,26 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         - 解锁: 旧 NFO 导入会给冲突字段加锁, 不解锁新一轮判定就写不进去. 被清行的字段, 在该片同字段没有 ``MANUAL`` 行、
           且 ``may_unlock`` (``legacy_nfo.import_untouched``: 值与来源仍是导入写下的样子) 为真时从 ``locked_fields`` 去掉; 拿不准的保持锁定.
           规则定值的行 (``is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
+        - ``fields`` 给了 (非空) 时只处理这些字段的行与锁, 其余字段的审核行和锁原样保留; ``None`` 或空 = 全部字段.
+        - ``skip_fields`` 里的字段不处理 (规划时判为保持锁定的字段: 删了行锁还在, 会出现「锁着但没有审核行」).
         - 身份审核不动: 暂扣保持到重刮经 ``record_identity`` 重新判定.
         不动条目字段值、``raw`` 旧 NFO 快照、评分 / 标签 / 译文缓存.
         """
         cleared = 0
+        scope = set(fields) if fields else None
+        skipped = set(skip_fields)
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for chunk in chunks(sorted(set(metadata_ids))):
-                rows = (
-                    await session.exec(
-                        select(NfoFieldReview).where(
-                            col(NfoFieldReview.metadata_id).in_(chunk),
-                            col(NfoFieldReview.status).in_([NfoReviewStatus.PENDING, NfoReviewStatus.LLM]),
-                        )
-                    )
-                ).all()
+                stmt = select(NfoFieldReview).where(
+                    col(NfoFieldReview.metadata_id).in_(chunk),
+                    col(NfoFieldReview.status).in_([NfoReviewStatus.PENDING, NfoReviewStatus.LLM]),
+                )
+                if scope is not None:
+                    stmt = stmt.where(col(NfoFieldReview.field).in_(scope))
+                if skipped:
+                    stmt = stmt.where(col(NfoFieldReview.field).not_in(skipped))
+                rows = (await session.exec(stmt)).all()
                 if not rows:
                     continue
                 manual = set(

@@ -1292,3 +1292,44 @@ async def test_trailer_mark_failure_does_not_fail_organize(
     assert outcome is PlaceOutcome.PLACED
     assert paths.trailer.read_bytes() == b"video"
     assert calls == [TRAILER_URL]
+
+
+@pytest.mark.asyncio
+async def test_organize_image_downloads_carry_subject_and_site(resource_store: ResourceStore, tmp_path: Path):
+    """建议 8: 整理时补下载的图包也记下载记录, 带这部片 (番号、metadata_id) 与网址出自的站, 不是无主的."""
+    from amane.lineage import append_only as ao
+    from amane.sources import runtime as sources_runtime
+    from amane.sources.store import SourcesStore
+
+    store = SourcesStore(tmp_path / "sources.db")
+    sources_runtime.set_store(store)
+    try:
+        src = tmp_path / "src" / "MIDV-123.mp4"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(b"movie")
+        meta = Metadata(
+            id=42,
+            number="MIDV-123",
+            thumb_urls=["https://s/t.jpg"],
+            raw={"dmm": {"thumb_urls": ["https://s/t.jpg"]}},
+        )
+        result = await execute_file_operations(
+            media_file=MediaFile(path=str(src), library_id=1),
+            metadata=meta,
+            paths=_paths(tmp_path / "out"),
+            move_mode=MoveMode.COPY,
+            resource_store=resource_store,
+            file_info=parse_file_info(src),
+            web_client=cast("WebClient", FakeClient()),
+            config=HotSettings(),
+        )
+        assert result.outcome is PlaceOutcome.PLACED
+        await store.flush()
+        rows = await ao.history_rows(await store.connection(), "resource_fetches", {"url": "https://s/t.jpg"})
+        assert rows and all(
+            (r["subject_kind"], r["subject_key"], r["metadata_id"], r["site_key"]) == ("movie", "MIDV-123", 42, "dmm")
+            for r in rows
+        )
+    finally:
+        sources_runtime.set_store(None)
+        await store.close()

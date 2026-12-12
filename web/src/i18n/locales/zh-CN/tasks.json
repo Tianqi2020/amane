@@ -76,6 +76,7 @@
     "discard": "弃置影片",
     "discard_restore": "撤销弃置",
     "discard_movie_nfo": "补写 movie.nfo",
+    "sources_backfill": "补全来源库",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -433,6 +434,20 @@
         "failed": "失败"
       },
       "foreignNfo": "{{value}} 个文件夹里已有别人写的 movie.nfo, 没有补写: Emby 会读它, 看不到 Amane 的元数据和「弃置」标签. 确认不需要后删掉或改名它, 再点补写."
+    },
+    "sourcesBackfill": {
+      "written": "新写入 {{value}}",
+      "duplicates": "已有 {{value}}",
+      "empty": "空快照 {{value}}",
+      "scanned": "读过影片 {{value}} 部, 快照 {{snapshots}} 份",
+      "archive": "归档 {{rows}} 行 (跳过 {{skipped}})",
+      "basis": {
+        "task": "取自任务记录",
+        "import_inferred": "按导入推断",
+        "archive": "第 0 期归档",
+        "observed": "实时观测"
+      },
+      "backup": "回填前备份: {{path}}"
     }
   },
   "status": {
@@ -460,6 +475,7 @@
       "discard": "弃置影片",
       "discard_restore": "撤销弃置",
       "discard_movie_nfo": "补写 movie.nfo",
+      "sources_backfill": "补全来源库",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",

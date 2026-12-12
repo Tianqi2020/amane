@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 from weakref import WeakKeyDictionary
 
 from ..net.errors import FailureReason, RequestError, SourceError
+from .http import capture_response
 from .models import ArchiveRef, MediaMetadata
 from .queue_clock import current_queue_clock
 
@@ -231,6 +232,8 @@ async def fetch_snapshot_html(client: HttpClient, snapshot: Snapshot) -> str:
     raw = await _gated(client, lambda: client.get_bytes(snapshot.raw_url, fail_fast_statuses=_FAIL_FAST_429))
     if not raw:
         raise SourceError(FailureReason.EMPTY_RESPONSE, detail=snapshot.raw_url)
+    # 二进制通道取回的网页存档: 它就是详情页, 显式交给当前详情阶段的截取器 (``get_bytes`` 本身不截)
+    capture_response(method="GET", url=snapshot.raw_url, http_status=200, content_type="text/html", body=raw)
     return decode_html(raw)
 
 

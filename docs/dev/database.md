@@ -13,6 +13,8 @@
 | `translations.db` | SQLite | LLM 译文缓存 (会话级, 删文件即清空) | ❌ 自建表, 见 [llm.md](llm.md) |
 | `embeddings.db` | SQLite | 语义向量 sidecar (删文件即清空) | ❌ 自建表, 见 [data-model.md](data-model.md) |
 | `llm_rulings.db` | SQLite | 旧 NFO 冲突裁决的大模型答复留存 (只追加, 不可清) | ❌ 自建表, 见 [llm.md](llm.md) |
+| `raw-pages.db` | SQLite | 影片详情页原文 (按 sha256 去重, zstd; `sources/pages.py`), `PRAGMA user_version` 自管 | ❌ 数据管理页「受保护」, 导出 / 备份 / 诊断包一律不带 |
+| `sources.db` | SQLite | 第一层来源库: 站点快照观测 `snapshots` / 内容没变的 `snapshot_seen` / 页面应答 `page_fetches` / 失败尝试 `fetch_attempts` / 图片与预告逐网址的外部观测 `resource_fetches` (下载结果、被拒原因、HEAD 核对; 逻辑键 `(url, method)`, 每个网址最新的一条 GET 和一条 HEAD 各是当前行, 由 `ResourceStore` 经 `sources/resource_context.py` 写; 写入锁被占着时先进内存队列、之后每 200 条一批补写) / 保留期清理记录 `purge_log`、`purged_snapshots` (只追加, `sources/store.py`, 公共列同 lineage), `PRAGMA user_version` 自管 (v6 补列 `restored_at` 与 `page_fetches.size`; v5 `resource_fetches` 键改为 `(url, method)`; v4 新增 `resource_fetches`; v3: 快照逻辑键含规范化后的 `detail_url` (`net/urls.py::normalize_detail_url`, 实时与回填共用; 引擎 `_fetch()` 也用它规范化快照里的 `source_url`, 去掉 dmm 的 `i3_ord` 等搜索名次, 同一部片内容不变时哈希才稳定); **`snapshot_seen` 行可能没有原文**: 内容没变时只记页面元信息 (`page_fetches` 的网址、状态码、大小、正文哈希), 正文不再存; 当前行及其 seen 行都没存过正文时 (回填出来的行、原文库当时不可用) 这次照样存一份. **网址入库前打码** (userinfo、查询串与 fragment 里名字像密钥的参数值换成 `***`, 其余字节原样; 原始网址只在 `page_fetches.url` 里, 已是打码后的); 旧 NFO `local_nfo` 例外: 没有页面, 快照里的 `source_url` 是原网址, 不规范化; `raw-pages.db` 不可用时快照照写, 页面只记元信息、正文哈希为空; 清理见 `sources/purge.py`, 回收包 `archive/purged-*.tar.zst`) | ❌ 数据管理页「受保护」, 只提供保留期清理 |
 | r18.dev 镜像 | **PostgreSQL** | 外部只读数据源 (用户自备实例) | ❌ schema 由 r18 dump 决定, 项目不拥有 |
 
 r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Alembic** — 项目对其只读; 兼容性靠导入期探针校验, 不靠迁移, 见 [crawlers.md](crawlers.md).
