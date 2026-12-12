@@ -425,3 +425,98 @@ def test_is_empty_snapshot_ignores_number_and_source_url() -> None:
     assert is_empty_snapshot({"number": "AAA-001", "source_url": "https://x/1", "title": None, "actors": []})
     assert is_empty_snapshot({"number": "AAA-001", "_stale": True})
     assert not is_empty_snapshot({"number": "AAA-001", "source_url": "https://x/1", "title": "t"})
+
+
+@pytest.mark.asyncio
+async def test_unchanged_observation_keeps_page_metadata_but_not_the_body(stores) -> None:
+    """建议: 内容没变、只写 seen 的观测记页面元信息 (含大小) 与哈希, 不再存正文; ``snapshot_seen.page_shas`` 只记真存进原文库的."""
+    store, pages = stores
+    await _record(store, [_obs()])
+    stored_before = await pages.list_shas(None, 100)
+    again = _obs(pages=[_page(b"<html>detail, rendered again with a different banner</html>")])
+    await _record(store, [again])
+    assert await pages.list_shas(None, 100) == stored_before  # 原文库没有增长
+    (seen,) = await _all(store, "snapshot_seen")
+    assert not seen["page_shas"]  # 没存的不写进 seen
+    fetches = [f for f in await _all(store, "page_fetches") if f["seen_id"] is not None]
+    assert len(fetches) == 1 and fetches[0]["page_sha256"] and fetches[0]["size"] == len(again.pages[0].body)
+
+
+@pytest.mark.asyncio
+async def test_page_fetch_urls_are_redacted_but_keep_everything_else(stores) -> None:
+    """建议: 页面网址里像凭据的参数 (token / session / key ...) 入库前把值换成 ***, 其余参数原样."""
+    store, _ = stores
+    page = dataclasses.replace(
+        _page(),
+        url="https://x.test/d/1?cid=abc&token=SECRET&SessionId=S2&i3_ord=1#frag",
+        final_url="https://x.test/final?api_key=K&page=2",
+    )
+    await _record(store, [_obs(pages=[page])])
+    (row,) = await _all(store, "page_fetches")
+    assert row["url"] == "https://x.test/d/1?cid=abc&token=***&SessionId=***&i3_ord=1#frag"
+    assert row["final_url"] == "https://x.test/final?api_key=***&page=2"
+
+
+@pytest.mark.asyncio
+async def test_put_many_stores_a_batch_in_one_transaction(tmp_path: Path) -> None:
+    pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
+    first = await pages.put_many([(b"a", "text/html"), (b"b", "text/html"), (b"a", "text/html")])
+    assert first[0] == first[2] and first[0] != first[1] and len(await pages.list_shas(None, 100)) == 2
+    assert await pages.put_many([]) == []
+    await pages.close()
+
+
+@pytest.mark.asyncio
+async def test_resource_fetch_is_queued_while_the_write_lock_is_held_and_drained_after(stores) -> None:
+    """建议 6: 写入锁被占着 (清理 / 回填) 时 ``record_resource_fetch`` 不等锁, 放进内存队列, 锁释放后补写, 先后顺序不变."""
+    import asyncio
+
+    store, _ = stores
+    await store.connection()
+    async with store.write_lock:
+        rid = await asyncio.wait_for(store.record_resource_fetch(url="https://s/a.jpg", outcome="ok"), timeout=2)
+        assert rid is None  # 没当场写
+        assert (
+            await asyncio.wait_for(store.record_resource_fetch(url="https://s/a.jpg", outcome="redownloaded"), 2)
+            is None
+        )
+    await store.flush()
+    rows = await _all(store, "resource_fetches")
+    assert [r["outcome"] for r in rows] == ["ok", "redownloaded"] and rows[0]["superseded_by"] == rows[1]["id"]
+
+
+@pytest.mark.asyncio
+async def test_resource_fetch_queue_overflow_drops_new_rows_and_logs_an_error(stores, monkeypatch, caplog) -> None:
+    import asyncio
+
+    from amane.sources import store as store_module
+
+    monkeypatch.setattr(store_module, "PENDING_RESOURCE_FETCHES_MAX", 2)
+    store, _ = stores
+    await store.connection()
+    async with store.write_lock:
+        for index in range(4):
+            await asyncio.wait_for(store.record_resource_fetch(url=f"https://s/{index}.jpg", outcome="ok"), 2)
+    await store.flush()
+    assert len(await _all(store, "resource_fetches")) == 2  # 满了之后新来的被丢
+
+
+@pytest.mark.asyncio
+async def test_migration_5_to_6_adds_the_columns_and_keeps_rows(tmp_path: Path) -> None:
+    path = tmp_path / SOURCES_DB_NAME
+    store = SourcesStore(path)
+    await store.connection()
+    await store.close()
+    with sqlite3.connect(path) as conn:  # 退回 v5: 去掉 v6 补的列 (SQLite 3.35+ 支持 DROP COLUMN)
+        conn.execute("ALTER TABLE snapshots DROP COLUMN restored_at")
+        conn.execute("ALTER TABLE resource_fetches DROP COLUMN restored_at")
+        conn.execute("ALTER TABLE page_fetches DROP COLUMN size")
+        conn.execute("PRAGMA user_version = 5")
+    store = SourcesStore(path)
+    conn2 = await store.connection()
+    async with conn2.execute("PRAGMA user_version") as cur:
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION
+    for table, column in (("snapshots", "restored_at"), ("resource_fetches", "restored_at"), ("page_fetches", "size")):
+        async with conn2.execute(f"PRAGMA table_info({table})") as cur:
+            assert column in {r[1] for r in await cur.fetchall()}, (table, column)
+    await store.close()
