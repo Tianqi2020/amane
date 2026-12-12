@@ -385,7 +385,12 @@ def _display_candidates(brand: Brand, order: Sequence[NameSource], manual: Mappi
             elif source is NameSource.JA and ja:
                 out.append(_Candidate(ja, "ja", False))
     seen: set[str] = set()
-    return [c for c in out if not (c.name in seen or seen.add(c.name))]
+    unique: list[_Candidate] = []
+    for c in out:
+        if c.name not in seen:
+            seen.add(c.name)
+            unique.append(c)
+    return unique
 
 
 def plan_names(
