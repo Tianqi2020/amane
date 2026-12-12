@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,8 @@ from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
 
 if TYPE_CHECKING:
     from ..models import FileDuration
+
+logger = structlog.get_logger(__name__)
 
 _TITLE_SIMILARITY = 0.5
 
@@ -118,6 +121,29 @@ def pick_rows(
     if monos:
         return monos[0], None
     return rows[0], None
+
+
+_CID_PARTS = re.compile(r"^(?P<lead>[0-9a-z_]*?)(?P<prefix>[a-z]+)(?P<digits>\d+)(?P<suffix>[a-z]{0,3})$")
+
+
+def split_cid(content_id: str) -> tuple[str, str, int, str] | None:
+    """content_id → (厂牌前导, 字母前缀, 数字, 版本后缀); 拆不出时 None. ``1sdde00733v`` → (``1``, ``sdde``, 733, ``v``)."""
+    match = _CID_PARTS.match(content_id.lower())
+    if match is None:
+        return None
+    return match["lead"], match["prefix"], int(match["digits"]), match["suffix"]
+
+
+def is_edition_of(content_id: str, bases: Sequence[str]) -> bool:
+    """``content_id`` 与 ``bases`` 里某个 cid 同厂牌前导、同前缀、同数字 (只差零填充与版本后缀); 索引键去 0 会撞号, 这里按原样核对."""
+    parts = split_cid(content_id)
+    if parts is None:
+        return False
+    for base in bases:
+        other = split_cid(base)
+        if other is not None and other[:3] == parts[:3]:
+            return True
+    return False
 
 
 _VIDEO_COLS = (
@@ -326,6 +352,14 @@ class R18Repository:
                 None,
             )
         ref = edition_ref(pick, dvd_id=chosen.get("dvd_id") or (partner or {}).get("dvd_id"))
+        logger.info(
+            "edition chosen by file duration",
+            number=number,
+            content_id=chosen.get("content_id"),
+            kind=str(ref.kind),
+            replaced=row.get("content_id"),
+            runtime=chosen.get("runtime_mins"),
+        )
         return chosen, partner, ref
 
     async def _get_named(self, table: str, entity_id: int | None) -> R18Named | None:
