@@ -9335,6 +9335,12 @@ export type PurgeReport = {
      */
     archive_bytes?: number | null;
     /**
+     * Ids Digest
+     *
+     * 待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)
+     */
+    ids_digest?: string | null;
+    /**
      * Pages Leftover
      *
      * 行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)
@@ -12043,6 +12049,18 @@ export type SourcesPurgeRequest = {
      * 真清必填: 预览返回的 ``snapshots``; 重算对不上就 409
      */
     snapshots?: number | null;
+    /**
+     * Ids Digest
+     *
+     * 真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409
+     */
+    ids_digest?: string | null;
+    /**
+     * Retention Months
+     *
+     * 真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值
+     */
+    retention_months?: number | null;
 };
 
 /**
