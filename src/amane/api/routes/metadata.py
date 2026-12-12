@@ -13,6 +13,7 @@ from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (
+    MediaFile,
     Metadata,
     MetadataSortField,
     SavedQueryEntity,
@@ -337,6 +338,10 @@ async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: Confi
             return MetadataBatchResponse(deleted=deleted, missing=missing, skipped=skipped)
 
 
+def _media_id(media: MediaFile) -> int:
+    return media.id or 0
+
+
 @router.post("/batch/scrape", status_code=202)
 async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) -> MetadataBatchScrapeResponse:
     """以各自 number 重新刮削; 重复 id 去重后只提交一次."""
@@ -344,6 +349,12 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
     metadata_by_id = {meta.id: meta for meta in await repo.get_metadata_by_ids(ids) if meta.id is not None}
     missing = 0
     payloads: list[ScrapePayload] = []
+    # 旧 NFO 只能经文件找到 (载荷不带 media_file_id 就读不到, reimport_reset 会什么也不做): 开了重导的改带条目已绑定的第一个文件.
+    first_file: dict[int, int] = {}
+    if req.reimport_reset:
+        for media in sorted(await repo.list_media_files(metadata_ids=list(metadata_by_id), limit=None), key=_media_id):
+            if media.id is not None and media.metadata_id is not None:
+                first_file.setdefault(media.metadata_id, media.id)
     for metadata_id in ids:
         metadata = metadata_by_id.get(metadata_id)
         if metadata is None:
@@ -355,6 +366,9 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 content_type=req.content_type if req.content_type is not None else metadata.content_type,
                 use_cache=req.use_cache,
                 variant=metadata.variant,
+                media_file_id=first_file.get(metadata_id),
+                reimport_reset=req.reimport_reset,
+                reimport_fields=list(req.reimport_fields) if req.reimport_reset else [],
             )
         )
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销

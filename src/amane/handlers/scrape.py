@@ -613,10 +613,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 self._current_translator(),
             )
             ruled = {r.field for r in legacy[1].reviews if r.reason.startswith(RULE_REASON_PREFIX)}
+            if payload.reimport_reset and payload.reimport_fields:
+                # 指定了重导字段: 范围外的字段不走规则解锁, 锁与原审核行都原样保留 (新一轮的判定行不再替换它们).
+                in_scope = set(payload.reimport_fields)
+                ruled &= in_scope
+                held_by_lock = {MetadataField(f) for f in locked_now if MetadataField(f) not in in_scope}
             if ruled and locked_now:
-                released, held_by_lock = plan_lock_release(
-                    prior, [row.review for row in prior_rows], ruled, untouched_ctx
-                )
+                released, held_now = plan_lock_release(prior, [row.review for row in prior_rows], ruled, untouched_ctx)
+                held_by_lock |= held_now
                 released_locks = released
                 locked_now -= {str(f) for f in released}
                 if released or held_by_lock:
@@ -745,7 +749,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if existing is not None and existing.id is not None:
                 ctx = untouched_ctx
                 cleared_reviews = await self._repo.clear_stale_field_reviews(
-                    [existing.id], may_unlock=lambda meta, review: import_untouched(meta, review, ctx)
+                    [existing.id],
+                    may_unlock=lambda meta, review: import_untouched(meta, review, ctx),
+                    fields=payload.reimport_fields or None,
                 )
                 current().info("stale field reviews cleared", metadata_id=existing.id, cleared=cleared_reviews)
 
