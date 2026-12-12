@@ -174,24 +174,47 @@ async def _acquire_cover(
 # (fork) 来源取舍的海报判定, 见 ``cover_ratio``
 async def _judged_poster(
     urls: list[str],
+    winner: str,
     store: ResourceStore,
     client: WebClient,
     judge: RatioJudge,
     trace: RatioTrace,
     *,
+    winner_size: tuple[int, int] | None = None,
+    winner_measured: bool = False,
+    recheck_hours: float | None = None,
     size_policy: SizePolicy | None = None,
     front_ratio: float | None = None,
+    thumb_height: int | None = None,
+    skip_ratio: float = 0.9,
+    failed: set[str] | None = None,
 ) -> tuple[str | None, tuple[int, int] | None]:
-    """不裁切、要用来源海报时的挑选 (本 fork): 按序下载候选, 第一张过宽高比取舍的采用; 都没过时用第一张被拒的 (``used_rejected_fallback``).
-    ``front_ratio`` 给定时只收竖版正面图 (封面不是封套扫描图的路径)."""
+    """不裁切时要用的来源海报 (本 fork): 从前面挑出的 ``winner`` 起判宽高比, 合格就保留; 不合格只往后面的候选找, 不回头.
+
+    - ``winner_measured``: ``winner_size`` 已经量过 (前面的挑选下载过它), 不再 acquire 它;
+    - ``thumb_height`` 给定表示开着裁切、没找到合格的就会从封面裁: 后面的候选还要与 ``_tall_poster_candidate`` 同一口径够高
+      (高度 / 封面高度 >= ``skip_ratio``), 都找不到时返回 ``(None, None)`` 让调用方裁切; 不给 (不能裁切) 时都不合格就用第一张被拒的;
+    - ``front_ratio`` 给定时只收竖版正面图 (封面不是封套扫描图的路径);
+    - ``failed`` 是本轮已下载失败的地址, 不再请求.
+    """
+    failed = failed if failed is not None else set()
     rejected: tuple[str, tuple[int, int] | None] | None = None
-    for url in urls:
-        # 前面的挑选已经下载 / 核对过这批候选: 这里不再带 recheck_hours, 命中缓存就直接用, 不多发 HEAD
-        local = await store.acquire(url, client, kind="poster", size_policy=size_policy)
-        if local is None:
+    for url in urls[urls.index(winner) :]:
+        if url in failed:
             continue
-        size = await _sizes_unscaled(store, url, local)
+        if url == winner and winner_measured:
+            size = winner_size
+        else:
+            local = await store.acquire(
+                url, client, recheck_hours=recheck_hours, kind="poster", size_policy=size_policy
+            )
+            if local is None:
+                failed.add(url)
+                continue
+            size = await _sizes_unscaled(store, url, local)
         if front_ratio is not None and not (size is not None and is_front_shape(size, poster_ratio=front_ratio)):
+            continue
+        if thumb_height and (size is None or size[1] / thumb_height < skip_ratio):
             continue
         verdict = await judge.judge(url, size)
         if verdict.accept:
@@ -201,7 +224,7 @@ async def _judged_poster(
         logger.info("poster rejected by ratio", url=url, reason=verdict.reason, size=size, ref=verdict.ref_size)
         if rejected is None:
             rejected = (url, size)
-    if rejected is None:
+    if rejected is None or thumb_height:
         return None, None
     trace.use(judge, rejected[0], rejected[1], BASIS_USED_REJECTED_FALLBACK)
     return rejected
@@ -277,6 +300,7 @@ async def _tall_poster_candidate(
     current: tuple[str | None, tuple[int, int] | None],
     recheck_hours: float | None = None,
     size_policy: SizePolicy | None = None,
+    failed: set[str] | None = None,
 ) -> tuple[str | None, tuple[int, int] | None]:
     """首位候选不够高时按优先级继续找, 命中即停, 返回选中的候选与尺寸.
 
@@ -294,6 +318,8 @@ async def _tall_poster_candidate(
     for url in urls[urls.index(winner) + 1 :]:
         local = await store.acquire(url, client, recheck_hours=recheck_hours, kind="poster", size_policy=size_policy)
         if local is None:
+            if failed is not None:
+                failed.add(url)  # (fork) 本轮下载失败的地址, 来源取舍的海报判定不再请求
             continue
         candidate = await _sizes_unscaled(store, url, local)
         if candidate is not None and candidate[1] / thumb_height >= skip_ratio:
@@ -403,6 +429,8 @@ async def materialize_images(
     poster_candidate_local: Path | None = None
     result_poster_urls = list(poster_urls)
     cand_size: tuple[int, int] | None = None
+    poster_failed: set[str] = set()
+    sizes_measured = False
     if DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
         samples = _first_samples(extrafanart_urls)
@@ -422,6 +450,7 @@ async def materialize_images(
             poster_urls, store, client, recheck_hours=recheck, kind="poster", size_policy=policy
         )
         cand_size = await _sizes_unscaled(store, poster_winner, poster_candidate_local)
+        sizes_measured = True
         # 首位偏矮时按优先级继续找够高的候选: 字段优先级只决定尝试顺序, 不保证首位就是这批里最高的.
         if crop_enabled and thumb_size is not None:
             poster_winner, cand_size = await _tall_poster_candidate(
@@ -433,9 +462,12 @@ async def materialize_images(
                 current=(poster_winner, cand_size),
                 recheck_hours=recheck,
                 size_policy=policy,
+                failed=poster_failed,
             )
 
-    # (fork) 确定不裁切、要用来源海报之后才判宽高比 (会裁切的不判、不读参照图); 判完新选的若偏矮、要改走裁切, 留痕在输出时丢掉.
+    # (fork) 确定不裁切、要用来源海报之后才判宽高比 (会裁切的不判、不读参照图). 从前面挑出的那张起判, 合格就保留, 不合格只往后找
+    # (开着裁切时后面的还要够高), 都找不到就裁切; 改走裁切时留痕在输出时丢掉.
+    crop_possible = bool(crop_enabled and thumb_local and thumb_size is not None and thumb_size[1] > 0)
     if (
         poster_judge is not None
         and poster_winner is not None
@@ -448,15 +480,24 @@ async def materialize_images(
     ):
         judged_url, judged_size = await _judged_poster(
             poster_urls,
+            poster_winner,
             store,
             client,
             poster_judge,
             poster_trace,
+            winner_size=cand_size,
+            winner_measured=sizes_measured,
+            recheck_hours=recheck,
             size_policy=policy,
             front_ratio=config.scraping.poster_ratio if cover_rejected else None,
+            thumb_height=thumb_size[1] if crop_possible and thumb_size is not None else None,
+            skip_ratio=config.scraping.poster_crop_skip_ratio,
+            failed=poster_failed,
         )
         if judged_url is not None:
             poster_winner, cand_size = judged_url, judged_size
+        elif crop_possible:
+            poster_winner, cand_size = None, None  # 来源海报都不合格: 改从封面裁切
 
     if DownloadableResource.poster in kinds:
         if (
