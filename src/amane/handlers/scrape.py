@@ -1131,7 +1131,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             lambda field, text: acceptable_text(field, text, field_language, strict=True),
             fields=fields,
             nfo_fallback=order is not None,
-            clean_title=lambda title: strip_title_noise(title, hot.scraping.title_noise_patterns),
+            clean_title=lambda title: strip_title_noise(title, hot.scraping.title_noise_patterns) or title,
         )
         for swap in swaps:
             if outcome is not None:
