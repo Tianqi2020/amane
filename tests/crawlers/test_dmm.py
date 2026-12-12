@@ -6,7 +6,7 @@
 import gzip
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from parsel import Selector
@@ -1017,3 +1017,76 @@ async def test_fetch_keeps_first_candidate_when_none_matches_the_file() -> None:
     crawler, _ = _crawler_with_pages({_SPLIT: _page(49, "分割版"), _NORMAL: _page(117, "本編")}, [_SPLIT, _NORMAL])
     meta = await crawler.fetch(SearchQuery("ABCD-010", file_duration=_file(300)))
     assert meta is not None and meta.runtime == 49
+
+
+_R18_MONO_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=h_9999moon003/"
+
+
+def _moon_r18_client(served_mono: str) -> AsyncMock:
+    """检索结果只有配信页; 只有 ``served_mono`` 这个通販地址给出真实页面, 别的通販地址抛错."""
+    digital = json.loads((_FIXTURES / "dmm" / "digital_moon00003.json").read_text(encoding="utf-8"))
+    mono_html = gzip.decompress((_FIXTURES / "dmm" / "mono_1moon003.html.gz").read_bytes()).decode("utf-8")
+    client = AsyncMock(spec=HttpClient)
+
+    async def get_html(url: str, **_: object) -> str:
+        if "/search/" in url:
+            return _search_page(_MOON_DIGITAL_URL)
+        if url == served_mono:
+            return mono_html
+        raise RequestError(url, "not found")
+
+    client.get_html.side_effect = get_html
+    client.post_json.return_value = digital
+    return client
+
+
+@pytest.mark.asyncio
+async def test_fetch_finds_mono_cid_from_r18_when_prefix_not_derivable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """厂牌前缀推不出来的通販 cid (h_ 一类) 从 r18 镜像的 dvd_id 对应关系取 (Q105); 推导的 1moon003 不再需要."""
+    client = _moon_r18_client(_R18_MONO_URL)
+    crawler = DmmCrawler(client)
+
+    async def r18_cids(number: str) -> list[str]:
+        assert number == "MOON-003"
+        return ["h_9999moon003"]
+
+    monkeypatch.setattr(crawler, "_r18_mono_cids", r18_cids)
+    meta = await crawler.fetch(SearchQuery("MOON-003", file_duration=_file(147)))
+    assert meta is not None and meta.runtime == 140
+    mono_requests = [c.args[0] for c in client.get_html.await_args_list if "/mono/" in c.args[0]]
+    assert mono_requests == [_R18_MONO_URL]
+
+
+@pytest.mark.asyncio
+async def test_fetch_falls_back_to_derived_cid_when_r18_pages_do_not_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    """r18 给的 cid 抓不到 (或片长对不上) 时再按番号推导兜底."""
+    client = _moon_r18_client(_MOON_MONO_URL)
+    crawler = DmmCrawler(client)
+
+    async def r18_cids(_number: str) -> list[str]:
+        return ["h_9999moon003"]
+
+    monkeypatch.setattr(crawler, "_r18_mono_cids", r18_cids)
+    meta = await crawler.fetch(SearchQuery("MOON-003", file_duration=_file(147)))
+    assert meta is not None and meta.runtime == 140
+    mono_requests = [c.args[0] for c in client.get_html.await_args_list if "/mono/" in c.args[0]]
+    assert mono_requests == [_R18_MONO_URL, _MOON_MONO_URL]
+
+
+@pytest.mark.asyncio
+async def test_r18_mono_lookup_failure_is_logged_not_raised() -> None:
+    """镜像查询出错只记日志, 返回空列表 (刮削照常走推导)."""
+    from contextlib import asynccontextmanager
+
+    from amane.crawlers.r18dev import R18Database
+
+    @asynccontextmanager
+    async def broken_session():
+        raise RuntimeError("db down")
+        yield
+
+    database = MagicMock(spec=R18Database)
+    database.session.side_effect = broken_session
+    crawler = DmmCrawler(AsyncMock(spec=HttpClient), r18_db=database)
+    assert await crawler._r18_mono_cids("MOON-003") == []
+    assert await DmmCrawler(AsyncMock(spec=HttpClient))._r18_mono_cids("MOON-003") == []

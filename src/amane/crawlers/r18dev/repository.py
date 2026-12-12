@@ -131,6 +131,19 @@ class R18Repository:
         result = await self.session.execute(stmt, {"number": number, "cids": candidates})
         return [dict(row) for row in result.mappings().all()]
 
+    async def find_mono_content_ids(self, number: str, limit: int = 3) -> list[str]:
+        """番号的通販 (mono) 行 cid, 最早发行的在前. 通販 cid 带厂牌前缀 (``1moon003``、``h_1234abc123`` 一类),
+        前缀从番号推不出来, 靠镜像里 dvd_id 与 cid 的对应关系取 (Q105)."""
+        stmt = text(
+            "SELECT content_id FROM derived_video "
+            "WHERE service_code = 'mono' AND (upper(dvd_id) = upper(:number) OR content_id = ANY(:cids)) "
+            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT :limit"
+        )
+        result = await self.session.execute(
+            stmt, {"number": number, "cids": content_id_candidates(number), "limit": limit}
+        )
+        return [str(row[0]) for row in result.all() if row[0]]
+
     async def find_series(self, number: str) -> R18Named | None:
         """番号所在的系列; 配信与通販两种行任一带 ``series_id`` 即可, 都没有 (或系列表缺行) 返回 None."""
         candidates = content_id_candidates(number)

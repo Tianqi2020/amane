@@ -55,6 +55,7 @@
   "empty_value": "空",
   "resolved": "已选定",
   "organizeQueued": "已提交 {{num}} 个整理任务",
+  "organizeManual": "这个库没开自动整理, 没有排整理; 要整理请自己发起",
   "pageSize": "每页",
   "tabs": {
     "nfo": "NFO 冲突",

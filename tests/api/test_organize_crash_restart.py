@@ -51,7 +51,7 @@ _CRASH_SCRIPT = textwrap.dedent(
         src.write_bytes(b"video")
         (src.parent / "NSFS-039.srt").write_text("subtitle")
         lib = await repo.create_library(
-            name="t", path=LIB_ROOT, write_nfo=True, link_template=LINK_TEMPLATE or None
+            name="t", path=LIB_ROOT, write_nfo=True, link_template=LINK_TEMPLATE or None, auto_organize=True
         )
         meta = await repo.upsert_metadata(number="NSFS-039", studio="Studio", title="T")
         await repo.create_media_file(

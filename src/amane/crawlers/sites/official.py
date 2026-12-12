@@ -12,6 +12,7 @@ from parsel import Selector
 
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, probe_get
+from ...net.errors import FailureReason, SourceError
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
@@ -312,6 +313,24 @@ def _poster_urls(thumb_url: str | None) -> list[str]:
     return []
 
 
+_SOFT_404_TITLE = re.compile(r"^\s*404\s*[|｜]")
+_SOFT_404_TEXT = "お探しのページは、移動または削除された可能性があります"
+
+
+def is_soft_404(text: str) -> bool:
+    """集团官网 CMS 对不存在 / 已撤下的作品返回 200 的「404」页: ``<title>404 | …`` 且正文是「お探しのページは…」.
+
+    两者同时满足才算, 免得作品标题恰好以 404 开头的详情页被误判 (详情页总带「品番」栏).
+    """
+    html = Selector(text=text)
+    title = (html.xpath("//title/text()").get() or "").strip()
+    if not _SOFT_404_TITLE.match(title):
+        return False
+    if html.xpath('//div[@class="th"][contains(text(),"品番")]'):
+        return False
+    return _SOFT_404_TEXT in " ".join(html.xpath("//body//text()").getall())
+
+
 class OfficialCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -352,9 +371,13 @@ class OfficialCrawler(Crawler):
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url)
+        if is_soft_404(text):
+            # 官网撤下的旧作: 状态码 200 的「404」页, 是确定的「站内没有」, 不是解析失败 (Q45); 存档兜底据此放行.
+            self.logger.info("official page not found (soft 404)", url=url)
+            raise SourceError(FailureReason.NOT_FOUND, detail=url)
         result = self.parse_detail_page(text, url)
         if result is None:
-            self.logger.warning("extract number failed")
+            self.logger.warning("extract number failed", url=url)
         return result
 
     @classmethod

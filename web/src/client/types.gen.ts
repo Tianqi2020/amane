@@ -2567,6 +2567,10 @@ export type DuplicateResolveResponse = {
      * Scrape Task Ids
      */
     scrape_task_ids?: Array<number>;
+    /**
+     * Organize Manual
+     */
+    organize_manual?: boolean;
 };
 
 /**
@@ -8280,6 +8284,10 @@ export type OrganizeResult = {
      * Legacy Cleanup Problems
      */
     legacy_cleanup_problems?: number;
+    /**
+     * Cancelled After Finish
+     */
+    cancelled_after_finish?: boolean;
 };
 
 /**
@@ -10782,6 +10790,10 @@ export type SeriesFolderResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Organize Manual
+     */
+    organize_manual?: boolean;
 };
 
 /**
