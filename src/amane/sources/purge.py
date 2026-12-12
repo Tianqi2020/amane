@@ -1195,7 +1195,8 @@ class SourcesPurger:
             for row in rows:
                 if row["action"] != ACTION_PURGE or row["id"] in done:
                     continue
-                if datetime.fromisoformat(row["created_at"]) + timedelta(days=trash_retention_days) > now:
+                created: datetime = datetime.fromisoformat(row["created_at"])
+                if created + timedelta(days=trash_retention_days) > now:
                     continue
                 name = row["archive_path"]
                 try:
@@ -1247,8 +1248,9 @@ class SourcesPurger:
             return None
         conn = await self._store.connection()
         rows = await ao.history_rows(conn, PURGE_LOG, {"action": ACTION_PURGE, "decided_by": DECIDED_AUTO})
-        if rows and now - datetime.fromisoformat(rows[-1]["created_at"]) < _AUTO_INTERVAL:
-            self._last_auto = datetime.fromisoformat(rows[-1]["created_at"])
+        last_created: datetime | None = datetime.fromisoformat(rows[-1]["created_at"]) if rows else None
+        if last_created is not None and now - last_created < _AUTO_INTERVAL:
+            self._last_auto = last_created
             return None
         self._last_auto = now
         try:
