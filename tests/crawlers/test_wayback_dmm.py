@@ -191,3 +191,18 @@ class TestCrawler:
         web.get_bytes.return_value = body.replace('<meta charset="UTF-8">', '<meta charset="EUC-JP">').encode("euc_jp")
         meta = await _crawler(web).fetch(SearchQuery("TST-123"))
         assert meta is not None and meta.title == "朝の散歩と夏の約束"
+
+
+@pytest.mark.asyncio
+async def test_m3_archived_detail_page_is_captured_but_the_lookup_is_not() -> None:
+    """M3: ``get_bytes`` 取回的存档页是详情页, 要进截取器; 前面的可用性查询 (get_json) 属搜索阶段, 不进."""
+    from amane.crawlers.http import collect_details
+
+    web = AsyncMock()
+    web.get_json.return_value = _snapshot()
+    web.get_bytes.return_value = _page().encode()
+    with collect_details() as capture:
+        assert await _crawler(web).fetch(SearchQuery("TST-123")) is not None
+    assert [(p.method, p.url, p.http_status, p.body) for p in capture.pages] == [
+        ("GET", f"https://web.archive.org/web/20190608123456id_/{DIGITAL}", 200, _page().encode())
+    ]
