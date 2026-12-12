@@ -8,7 +8,7 @@ downgrade: NFO / ONLINE 的 resolution 改回 CONFIRMED, 去掉 raw 快照里 ``
 再删两列.
 
 Revision ID: e1f4a9c7b3d2
-Revises: d7a3e9b1c4f6
+Revises: 666eb4005246
 Create Date: 2026-12-11 22:00:00.000000
 """
 
@@ -20,7 +20,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "e1f4a9c7b3d2"
-down_revision: str | None = "d7a3e9b1c4f6"
+down_revision: str | None = "666eb4005246"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -50,8 +50,10 @@ from ..aggregate.stale import (
 )
 from ..aggregate.unmask import (
     SWAP_FIELDS,
+    Decisions,
     FieldUnmask,
     SourceSwap,
+    SpanDecision,
     UnmaskOptions,
     UnmaskStatus,
     load_lexicon,
@@ -77,6 +79,7 @@ from ..db.models import (
     TaskType,
 )
 from ..db.repo_types import MANUAL_FIELD_SOURCE, parse_genre_codes
+from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
@@ -612,8 +615,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         kept=sorted(map(str, held_by_lock)),
                     )
 
-        # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出.
-        unmasked = self._unmask(result, start_hot)
+        # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出. 人工判定 (第二层) 优先.
+        text_decisions, tag_decisions = decisions_by_field(
+            await self._repo.list_unmask_decisions(prior.id)
+            if start_hot.unmask.enabled and prior is not None and prior.id is not None
+            else []
+        )
+        unmasked = self._unmask(result, start_hot, text_decisions)
         unmasked = self._swap_masked_sources(
             result,
             unmasked,
@@ -622,8 +630,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             start_hot,
             locked=locked_now,
             legacy=(order, legacy[1]) if legacy is not None else None,
+            decisions=text_decisions,
         )
-        restored_tags = await self._restore_tags(result, start_hot)
+        restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
@@ -925,6 +934,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         *,
         locked: Collection[str] = (),
         legacy: tuple[OrderRule, ImportOutcome] | None = None,
+        decisions: Decisions | None = None,
     ) -> list[FieldUnmask]:
         """标题或简介的打码还原不了时, 沿该字段的站点链换到第一个干净的来源 (见 ``swap_masked_sources``); 换了的记警告.
 
@@ -968,7 +978,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 换成旧 NFO 的值要按旧 NFO 的规矩再还原一遍 (MDCx 按字典猜补的字), 判定记录 (自动还原 / 待审) 照常留下.
         to_nfo = [swap.field for swap in swaps if swap.replacement == NFO_SOURCE]
         if to_nfo:
-            rejudged = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), to_nfo)
+            rejudged = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), to_nfo, decisions)
             remaining = [*remaining, *rejudged]
             if outcome is not None:
                 for item in rejudged:
@@ -1185,11 +1195,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 out[site] = fields
         return out
 
-    async def _restore_tags(self, result: AggregateResult, hot: HotSettings) -> TagRestore | None:
-        """按设置补回来源站整词删掉的敏感类别 (见 ``aggregate/unmask_tags.py``), 在类别收敛之前. 出错只记警告, 标签不动."""
+    async def _restore_tags(
+        self, result: AggregateResult, hot: HotSettings, decisions: Mapping[str, SpanDecision] | None = None
+    ) -> TagRestore | None:
+        """按设置补回来源站整词删掉的敏感类别 (见 ``aggregate/unmask_tags.py``), 在类别收敛之前. 出错只记警告, 标签不动.
+
+        ``unmask.tag_exclude_sources`` 里的来源不当证据 (按来源撤回); ``decisions`` 是这部按类别代码的人工判定.
+        """
         if not (hot.unmask.enabled and hot.unmask.tags):
             return None
-        others = source_tags(result.raw, result.field_sources.get(MetadataField.TAGS))
+        excluded = set(hot.unmask.tag_exclude_sources)
+        others = {
+            key: names
+            for key, names in source_tags(result.raw, result.field_sources.get(MetadataField.TAGS)).items()
+            if base_site(key) not in excluded
+        }
         if not others:
             return None
         target = hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
@@ -1199,7 +1219,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception as e:
             current().warning("censored tag restore failed, tags unchanged", error=str(e))
             return None
-        restore = restore_censored_tags(result.metadata.tags, others, codes, load_lexicon())
+        restore = restore_censored_tags(result.metadata.tags, others, codes, load_lexicon(), decisions)
         if restore is None:
             return None
         result.metadata.tags = restore.tags
@@ -1211,11 +1231,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return restore
 
     @staticmethod
-    def _unmask(result: AggregateResult, hot: HotSettings) -> list[FieldUnmask]:
+    def _unmask(result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None) -> list[FieldUnmask]:
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
         if not hot.unmask.enabled:
             return []
-        unmasked = unmask_metadata(result.metadata, result.raw, _unmask_options(hot))
+        unmasked = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), decisions=decisions)
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
             current().info(
