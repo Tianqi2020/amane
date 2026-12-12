@@ -1,7 +1,10 @@
 """详情页截取器: 只截文本类应答、不记请求头与 Cookie、5 MB 上限、嵌套并入外层; 重写 fetch 的爬虫必须调 capture_detail."""
 
+import ast
 import inspect
 import json
+import sys
+import textwrap
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -186,8 +189,43 @@ async def test_crawler_fetch_captures_detail_stage_only() -> None:
     assert [p.url for p in capture.pages] == ["https://example.com/detail"]
 
 
+def _calls_of(node: ast.AST) -> list[ast.Call]:
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call)]
+
+
+def _attr_call_name(call: ast.Call) -> str | None:
+    return call.func.attr if isinstance(call.func, ast.Attribute) else None
+
+
+def _call_name(call: ast.Call) -> str | None:
+    func = call.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _opens_capture_detail(func: ast.AST) -> bool:
+    """函数里有 ``with capture_detail():`` (AST 判断, 注释和字符串里的名字不算)."""
+    for node in ast.walk(func):
+        if isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                expr = item.context_expr
+                if isinstance(expr, ast.Call) and _call_name(expr) == "capture_detail":
+                    return True
+    return False
+
+
+def _crawler_modules() -> list[Any]:
+    from amane.crawlers import archive, factory  # noqa: F401  (注册全部爬虫)
+
+    modules = {archive}
+    for site in registry.sites():
+        cls = registry.get(site)
+        assert cls is not None
+        modules.update(sys.modules[c.__module__] for c in cls.__mro__ if c.__module__.startswith("amane.crawlers"))
+    return sorted(modules, key=lambda m: m.__name__)
+
+
 def test_every_film_crawler_overriding_fetch_captures_detail() -> None:
-    """合同: 重写了 ``fetch`` 的影片爬虫, 源码里必须调用 ``capture_detail`` (否则详情页不进原文库)."""
+    """合同 (AST): 重写了 ``fetch`` 的影片爬虫, 定义它的类里必须有 ``with capture_detail():`` (在 ``fetch`` 或它调用的详情阶段方法里) (否则详情页不进原文库)."""
     from amane.crawlers import factory  # noqa: F401  (注册全部爬虫)
 
     missing = []
@@ -199,10 +237,43 @@ def test_every_film_crawler_overriding_fetch_captures_detail() -> None:
             continue
         checked += 1
         owner = next(c for c in cls.__mro__ if "fetch" in vars(c))  # 实际定义 fetch 的那个类
-        if "capture_detail" not in inspect.getsource(owner):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(owner)))  # 整个类: dmm 的 capture_detail 在 fetch 调用的 _scrape_cached 里
+        if not _opens_capture_detail(tree):
             missing.append(site)
     assert checked > 0
-    assert not missing, f"重写 fetch 却没调用 capture_detail: {missing}"
+    assert not missing, f"重写 fetch 却没有 with capture_detail(): {missing}"
+
+
+# 不是详情页的二进制 / 原始请求 (年龄确认入口、站点地图、HEAD 探测), 不要求截取
+_NOT_DETAIL_PAGES = frozenset(
+    {
+        ("amane.crawlers.sites.giga", "_request_age_gate"),
+        ("amane.crawlers.sites.mgstage", "_refresh_index"),
+        ("amane.crawlers.sites.prestige", "_refresh_index"),
+    }
+)
+
+
+def test_detail_paths_using_raw_requests_capture_explicitly() -> None:
+    """合同 (AST): 影片爬虫里直接用 ``client.request(`` / ``get_bytes(`` 取页面的函数 (它们绕开 get_html / get_json 的自动截取),
+    必须在同一函数里显式调 ``capture_response(...)``; 不是详情页的请求列入 ``_NOT_DETAIL_PAGES``. 演员爬虫不在范围内 (D1=a 只存影片详情页)."""
+    offenders: list[str] = []
+    seen_allowed: set[tuple[str, str]] = set()
+    for module in _crawler_modules():
+        if ".actor." in module.__name__ or ".r18dev.importer" in module.__name__:
+            continue
+        tree = ast.parse(inspect.getsource(module))
+        for func in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
+            raw = {_attr_call_name(c) for c in _calls_of(func)}  # 只看 ``x.request(`` / ``x.get_bytes(`` 形式
+            if not raw & {"request", "get_bytes"} or "capture_response" in {_call_name(c) for c in _calls_of(func)}:
+                continue
+            key = (module.__name__, func.name)
+            if key in _NOT_DETAIL_PAGES:
+                seen_allowed.add(key)
+            else:
+                offenders.append(f"{module.__name__}.{func.name}")
+    assert not offenders, f"直接取页面却没有显式截取 (capture_response): {offenders}"
+    assert seen_allowed <= _NOT_DETAIL_PAGES
 
 
 def _always_render_client(pages: dict[str, str]) -> HttpClient:

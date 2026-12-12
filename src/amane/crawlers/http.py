@@ -169,6 +169,31 @@ def _drop_captured_since(mark: int) -> None:
         del capture.pages[mark:]
 
 
+def capture_response(
+    *,
+    method: str,
+    url: str,
+    http_status: int | None,
+    content_type: str | None,
+    body: bytes,
+    final_url: str | None = None,
+    rendered: bool = False,
+) -> None:
+    """详情页应答的显式截取: 爬虫在详情阶段绕开 ``get_text / get_html / get_json`` (用 ``client.request`` 或 ``get_bytes``) 取页面时,
+    自己把这份应答交给当前详情阶段的截取器 (没有就什么都不做). 只收文本类, 与其它入口同一套规则 (5 MB 上限、不记头与 Cookie)."""
+    sink = _detail_sink()
+    if sink is not None:
+        sink(
+            method=method,
+            url=url,
+            final_url=final_url,
+            http_status=http_status,
+            content_type=content_type,
+            body=body,
+            rendered=rendered,
+        )
+
+
 # 渲染路径收尾前的网络静默上限: 挑战页与长轮询页面永远不会 idle, 到点就按当前正文继续.
 _NETWORK_IDLE_TIMEOUT_MS = 3000.0
 
