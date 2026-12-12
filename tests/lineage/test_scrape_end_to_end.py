@@ -13,6 +13,7 @@ from PIL import Image
 
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
+from amane.enums import MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.lineage import runtime
 from amane.lineage.store import LineageStore
@@ -386,14 +387,61 @@ class _PeekingClient(FakeClient):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lock_thumbs", [False, True], ids=["unlocked", "thumb_urls_locked"])
 async def test_ratio_gate_notes_reach_field_values_steps(
-    repo: Repository, resource_store: ResourceStore, store: LineageStore
+    repo: Repository, resource_store: ResourceStore, store: LineageStore, lock_thumbs: bool
 ) -> None:
-    """javbus 排在 dmm 前面, 它的封面 (16:9) 与 dmm 的夹页比例不符: 库里封面首选换成 dmm, 第二层 steps 记着取舍 (用的、被换掉的)."""
+    """javbus 排在 dmm 前面, 它的封面 (16:9) 与 dmm 的夹页比例不符: 库里封面首选换成 dmm, 第二层 steps 记着取舍 (用的、被换掉的).
+    第一次只走 dmm (没有取舍, 无留痕); ``thumb_urls`` 被锁定时第二次刮不改它, 留痕也不并进来."""
     sizes = {f"http://{BUS}/t.jpg": (1920, 1080), f"http://{DMM}/t.jpg": (800, 538)}
     sizes |= {f"http://{s}/p.jpg": (380, 540) for s in (BUS, DMM)}
     cfg = _config()
+    data = {site: _extras(yonaka(runtime=147), site) for site in (BUS, DMM)}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory(data),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=_PeekingClient(sizes),  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    payload = ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    cfg.scraping.content_routes = {ContentType.CENSORED: [DMM]}
+    first = await handler.handle(payload)
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    if lock_thumbs:
+        await repo.set_metadata_locks(first.result.metadata_id, [MetadataField.THUMB_URLS])
     cfg.scraping.content_routes = {ContentType.CENSORED: [BUS, DMM]}
+    result = await handler.handle(payload)
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    meta = await repo.get_metadata(result.result.metadata_id)
+    assert meta is not None
+    assert meta.thumb_urls[0] == f"http://{DMM}/t.jpg"
+    rows = [r for r in await _rows(store) if r["field"] == "thumb_urls"]
+    steps = "".join(str(r["steps"]) for r in rows)
+    if lock_thumbs:
+        assert "ratio_gate" not in steps
+        return
+    assert rows
+    assert "ratio_gate:used:dmm:is_dmm:800x538:" in steps
+    assert "ratio_gate:rejected:javbus:ratio_mismatch:1920x1080:vs:dmm:800x538:" in steps
+    assert not [
+        r for r in await _rows(store) if r["field"] == "poster_urls" and "ratio_gate:rejected" in str(r["steps"])
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("poster_tol", "first_site"), [(0.05, BUS), (0.03, DMM)], ids=["within", "outside"])
+async def test_poster_gate_uses_the_poster_tolerance_not_the_cover_one(
+    repo: Repository, resource_store: ResourceStore, poster_tol: float, first_site: str
+) -> None:
+    """海报与 dmm 的比例差约 4%: 封面容差 (0.03) 不变, 海报容差 0.05 时留用 javbus 的, 0.03 时换回 dmm."""
+    sizes = {f"http://{s}/t.jpg": (800, 538) for s in (BUS, DMM)}
+    sizes |= {f"http://{BUS}/p.jpg": (600, 900), f"http://{DMM}/p.jpg": (500, 720)}
+    cfg = _config()
+    cfg.scraping.content_routes = {ContentType.CENSORED: [BUS, DMM]}
+    cfg.scraping.cover_ratio_tolerance = 0.03
+    cfg.scraping.poster_ratio_tolerance = poster_tol
     data = {site: _extras(yonaka(runtime=147), site) for site in (BUS, DMM)}
     handler = ScrapeHandler(
         repo=repo,
@@ -409,12 +457,4 @@ async def test_ratio_gate_notes_reach_field_values_steps(
     assert result.success and result.result is not None and result.result.metadata_id is not None
     meta = await repo.get_metadata(result.result.metadata_id)
     assert meta is not None
-    assert meta.thumb_urls[0] == f"http://{DMM}/t.jpg"
-    rows = [r for r in await _rows(store) if r["field"] == "thumb_urls"]
-    assert rows
-    steps = "".join(str(r["steps"]) for r in rows)
-    assert "ratio_gate:used:dmm:is_dmm:800x538:" in steps
-    assert "ratio_gate:rejected:javbus:ratio_mismatch:1920x1080:vs:dmm:800x538:" in steps
-    assert not [
-        r for r in await _rows(store) if r["field"] == "poster_urls" and "ratio_gate:rejected" in str(r["steps"])
-    ]
+    assert meta.poster_urls[0] == f"http://{first_site}/p.jpg"
