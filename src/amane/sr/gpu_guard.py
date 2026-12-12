@@ -36,6 +36,7 @@ _NON_LLM_TASKS = (
     "discard",
     "discard_restore",
     "r18_import",
+    "facet_names_sync",
     "nfo_field_sync",
     "semantic_benchmark",
 )
