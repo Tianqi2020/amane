@@ -131,14 +131,36 @@ class FacetRuleListResponse(BaseModel):
     items: list[FacetRuleResponse]
 
 
+class UnmappedByFilmBrand(BaseModel):
+    name: str = Field(description="牌子的显示名; 牌子被跳过时是它的第一个名字")
+    ids: list[int] = Field(description="r18dev 里的行 id (同一牌子的几行都列出)")
+    films: int = Field(description="这个名字下指向这个牌子的片数")
+    usable: bool = Field(description="牌子没被跳过 (有唯一显示名); 为假的牌子不写规则、不改片")
+
+
+class UnmappedByFilm(BaseModel):
+    """这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计."""
+
+    films: int = Field(description="库里带这个名字的片数")
+    resolved: int = Field(description="认到牌子的片数")
+    not_in_r18: int = Field(description="r18dev 没有的片数")
+    no_brand: int = Field(description="r18dev 有片但没有牌子编号的片数")
+    brands: list[UnmappedByFilmBrand] = Field(description="认到的牌子, 每个牌子几部片")
+
+
 class UnmappedFacetName(BaseModel):
     name: str
     count: int = Field(description="影片数")
-    reason: Literal["none", "multiple", "manual_conflict"] = Field(
+    reason: Literal["none", "multiple", "manual_conflict", "not_in_r18", "no_brand_in_r18", "split"] = Field(
         description=(
             "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
-            "manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定"
+            "manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; "
+            "not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; "
+            "split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片"
         )
+    )
+    by_film: UnmappedByFilm | None = Field(
+        default=None, description="按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空"
     )
 
 

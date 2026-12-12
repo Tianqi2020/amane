@@ -1281,8 +1281,9 @@ export const listFacets = <ThrowOnError extends boolean = false>(options: Option
 /**
  * List Unmapped Facets
  *
- * 库里在用的片商 / 发行商名字中, r18dev 没有对应或对应不唯一的 (影片多的在前); 只读, 不改库.
+ * 库里在用的片商 / 发行商名字中, r18dev 没有对应、对应不唯一或按片反查也认不回的 (影片多的在前); 只读, 不改库.
  *
+ * 名字比对认不出来的名字会再逐片按番号查 r18dev 的牌子 (按片认得的不列出), 每个名字附上按片统计.
  * r18dev 没配置时 ``available`` 为假, 清单为空.
  */
 export const listUnmappedFacets = <ThrowOnError extends boolean = false>(options: Options<ListUnmappedFacetsData, ThrowOnError>): RequestResult<ListUnmappedFacetsResponses, ListUnmappedFacetsErrors, ThrowOnError> => (options.client ?? client).get<ListUnmappedFacetsResponses, ListUnmappedFacetsErrors, ThrowOnError>({ url: '/api/facets/{kind}/unmapped', ...options });

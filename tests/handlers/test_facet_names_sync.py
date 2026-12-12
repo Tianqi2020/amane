@@ -31,34 +31,59 @@ PUBLISHER_ORDER = [NameSource.MANUAL, NameSource.JA]
 
 
 class _Rows:
-    def __init__(self, rows: Sequence[tuple[int, str | None, str | None]]) -> None:
+    def __init__(self, rows: Sequence[Any]) -> None:
         self._rows = rows
 
-    def all(self) -> Sequence[tuple[int, str | None, str | None]]:
+    def all(self) -> Sequence[Any]:
         return self._rows
+
+    def mappings(self) -> _Rows:
+        return self
 
 
 class _Session:
-    def __init__(self, tables: dict[str, Sequence[tuple[int, str | None, str | None]]]) -> None:
-        self._tables = tables
+    def __init__(self, r18: FakeR18) -> None:
+        self._r18 = r18
 
-    async def execute(self, stmt: object) -> _Rows:
+    async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _Rows:
         sql = str(stmt)
+        if "derived_video" in sql:
+            return _Rows(self._r18.find_videos(params or {}))
         table = "derived_maker" if "derived_maker" in sql else "derived_label"
-        return _Rows(self._tables[table])
+        return _Rows(self._r18.tables[table])
 
 
 class FakeR18:
-    """``R18Database`` 的替身: 只有 ``session()``, 按表名返回 (id, name_ja, name_en)."""
+    """``R18Database`` 的替身: 只有 ``session()``. 牌子表按表名返回 (id, name_ja, name_en); ``videos`` 是 derived_video 的行
+    (dict, 列同 ``_VIDEO_COLS``), 按 ``find_video_rows`` 的条件 (dvd_id 或 content_id 候选) 过滤."""
 
     def __init__(
-        self, makers: Sequence[tuple[int, str | None, str | None]], labels: Sequence[tuple[int, str | None, str | None]]
+        self,
+        makers: Sequence[tuple[int, str | None, str | None]],
+        labels: Sequence[tuple[int, str | None, str | None]],
+        videos: Sequence[dict[str, Any]] = (),
     ):
         self.tables = {"derived_maker": makers, "derived_label": labels}
+        self.videos = list(videos)
+        self.video_queries: list[str] = []
+        self.fail_videos = False
+
+    def find_videos(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if self.fail_videos:
+            raise RuntimeError("r18dev 连接中断")
+        number = str(params["number"])
+        self.video_queries.append(number)
+        cids = set(params["cids"])
+        rows = [
+            row
+            for row in self.videos
+            if str(row.get("dvd_id") or "").upper() == number.upper() or row["content_id"] in cids
+        ]
+        return sorted(rows, key=lambda r: (r.get("release_date") is None, r.get("release_date"), r["content_id"]))
 
     @asynccontextmanager
     async def session(self):
-        yield _Session(self.tables)
+        yield _Session(self)
 
 
 def _handler(repo: Repository, r18: FakeR18 | None, state_dir: Path | None = None, hot: HotSettings | None = None):
@@ -136,15 +161,16 @@ async def test_same_japanese_name_with_different_english_is_unmapped(repo: Repos
     result = await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
     assert "ダブり" not in await _rules(repo, FacetKind.STUDIO)
     assert await _names(repo, FacetKind.STUDIO) == {"ダブり": 1}
-    assert result.studio.unmapped_multiple == 1
+    # 名字对应多个牌子, 按片反查时这部片 r18dev 没有 (按片也没结论): 原因细分为 not_in_r18 (按片的情形见 test_facet_names_by_film).
+    assert result.studio.unmapped_not_in_r18 == 1 and result.studio.unmapped_multiple == 0
     listed = await unmapped_names(repo, cast("R18Database", FakeR18(MAKERS, LABELS)), FacetKind.STUDIO, STUDIO_ORDER)
-    assert listed == [("ダブり", 1, UnmappedReason.MULTIPLE)]
+    assert listed == [("ダブり", 1, UnmappedReason.NOT_IN_R18)]
 
 
 async def test_unknown_name_is_listed_without_match(repo: Repository) -> None:
     await repo.upsert_metadata("NEW-1", studio="どこにもない")
     listed = await unmapped_names(repo, cast("R18Database", FakeR18(MAKERS, LABELS)), FacetKind.STUDIO, STUDIO_ORDER)
-    assert listed == [("どこにもない", 1, UnmappedReason.NONE)]
+    assert listed == [("どこにもない", 1, UnmappedReason.NOT_IN_R18)]  # 片 r18dev 没有: 按片反查细分的原因
 
 
 async def test_manual_name_wins_and_manual_rows_stay(repo: Repository) -> None:
@@ -567,7 +593,7 @@ async def test_manual_display_owned_by_another_brand_is_not_merged(repo: Reposit
     assert result.studio.entities_merged == 0
     assert [(m.display, m.conflict) for m in result.studio.manual_display] == [("S1 NO.1 STYLE", True)]
     listed = await unmapped_names(repo, cast("R18Database", FakeR18(MAKERS, LABELS)), FacetKind.STUDIO, STUDIO_ORDER)
-    assert listed == [("Old Target", 1, UnmappedReason.NONE)]  # 清单按库里在用的名字列; 旧规则的假目标自然认不得
+    assert listed == [("Old Target", 1, UnmappedReason.NOT_IN_R18)]  # 清单按库里在用的名字列; 旧规则的假目标自然认不得
 
 
 async def test_manual_conflict_is_listed_and_nothing_is_written_for_the_brand(repo: Repository) -> None:

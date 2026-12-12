@@ -274,6 +274,9 @@ export function FacetNamesSyncCounts({
         const rejected = part.rejected_items ?? [];
         const multiple = part.still_multiple ?? [];
         const removedTargets = part.removed_targets_in_use ?? [];
+        const byFilmRules = part.by_film_rule_items ?? [];
+        const filmChanges = part.film_change_items ?? [];
+        const byFilmConflicts = part.by_film_conflicts ?? [];
         return (
           <Stack key={kind} gap={4}>
             <Group gap="xs">
@@ -304,8 +307,21 @@ export function FacetNamesSyncCounts({
                   value: part.unmapped ?? 0,
                   multiple: part.unmapped_multiple ?? 0,
                   conflict: part.unmapped_manual_conflict ?? 0,
+                  notInR18: part.unmapped_not_in_r18 ?? 0,
+                  noBrand: part.unmapped_no_brand_in_r18 ?? 0,
+                  split: part.unmapped_split ?? 0,
                 })}
               </Badge>
+              {(part.by_film_rules ?? 0) > 0 && (
+                <Badge variant="light" color="teal">
+                  {t("result.facetNamesSync.byFilmRules", { value: part.by_film_rules })}
+                </Badge>
+              )}
+              {(part.film_changes ?? 0) > 0 && (
+                <Badge variant="light" color="teal">
+                  {t("result.facetNamesSync.filmChanges", { value: part.film_changes })}
+                </Badge>
+              )}
               {(part.skipped_brands ?? 0) > 0 && (
                 <Badge variant="light" color="gray">
                   {t("result.facetNamesSync.skippedBrands", { value: part.skipped_brands })}
@@ -330,6 +346,61 @@ export function FacetNamesSyncCounts({
                     {t("result.facetNamesSync.more", { value: changes.length })}
                   </Text>
                 )}
+              </Stack>
+            )}
+            {byFilmRules.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.byFilmRuleList")}
+                </Text>
+                {byFilmRules.map((rule) => (
+                  <Text key={rule.name} size="xs" c="dimmed">
+                    {t("result.facetNamesSync.byFilmRuleItem", {
+                      name: rule.name,
+                      target: rule.target,
+                      films: rule.films,
+                      resolved: rule.resolved,
+                      notInR18: rule.not_in_r18,
+                      noBrand: rule.no_brand,
+                    })}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {filmChanges.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.filmChangeList")}
+                </Text>
+                {filmChanges.map((change) => (
+                  <Text key={`${change.number}:${change.old}`} size="xs" c="dimmed">
+                    {change.number}: {change.old} → {change.new}
+                  </Text>
+                ))}
+                {(part.film_changes ?? 0) > filmChanges.length && (
+                  <Text size="xs" c="dimmed">
+                    {t("result.facetNamesSync.more", { value: filmChanges.length })}
+                  </Text>
+                )}
+              </Stack>
+            )}
+            {byFilmConflicts.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.byFilmConflicts", {
+                    value: part.by_film_conflicts_total ?? byFilmConflicts.length,
+                  })}
+                </Text>
+                {byFilmConflicts.map((conflict) => (
+                  <Text key={conflict.name} size="xs" c="orange">
+                    {t("result.facetNamesSync.byFilmConflictItem", {
+                      name: conflict.name,
+                      target: conflict.target,
+                      films: conflict.films,
+                      others: conflict.others.join(" / "),
+                    })}
+                  </Text>
+                ))}
               </Stack>
             )}
             {rejected.length > 0 && (
