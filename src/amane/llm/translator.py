@@ -99,6 +99,7 @@ _ECHO_WINDOW = 12
 """提示词回显判据: 译文里出现提示词里连续这么多个字 (去掉空白与标点后), 而原文里没有."""
 _LENGTH_MAX_RATIO = 6
 _LENGTH_MAX_MIN_CHARS = 60
+_ENGLISH_LENGTH_SCALE = 4
 _LENGTH_MIN_RATIO = 0.08
 _LENGTH_MIN_SOURCE_CHARS = 40
 
@@ -107,11 +108,14 @@ def _squash(text: str) -> str:
     return _NORMALIZE.sub("", text)
 
 
-def invalid_translation_reason(result: str, source: str, system_prompt: str) -> str | None:
+def invalid_translation_reason(
+    result: str, source: str, system_prompt: str, target: Language | None = None
+) -> str | None:
     """译文明显不是原文的翻译时给出原因, 否则 ``None``.
 
     - ``prompt_echo``: 模型把提示词原样吐回来 (译文里有提示词里一段连续的字, 而原文里没有; 原文自己带的不算);
     - ``length_mismatch``: 译文长度与原文极不相称 (长过原文 6 倍且超过 60 字, 或原文够长而译文不足其 8%).
+      目标语言是英文时字母数远多于日文字数, 上限放宽到 4 倍 (24 倍且超过 240 字).
     """
     out, src, prompt = _squash(result), _squash(source), _squash(system_prompt)
     if len(prompt) >= _ECHO_WINDOW:
@@ -119,7 +123,8 @@ def invalid_translation_reason(result: str, source: str, system_prompt: str) -> 
             window = prompt[i : i + _ECHO_WINDOW]
             if window in out and window not in src:
                 return "prompt_echo"
-    if len(out) > _LENGTH_MAX_MIN_CHARS and len(out) > _LENGTH_MAX_RATIO * max(len(src), 1):
+    scale = _ENGLISH_LENGTH_SCALE if target is Language.EN else 1
+    if len(out) > _LENGTH_MAX_MIN_CHARS * scale and len(out) > _LENGTH_MAX_RATIO * scale * max(len(src), 1):
         return "length_mismatch"
     if len(src) >= _LENGTH_MIN_SOURCE_CHARS and len(out) < _LENGTH_MIN_RATIO * len(src):
         return "length_mismatch"
@@ -248,20 +253,20 @@ class LLMTranslator:
                 cached is not None
                 and not is_garbled(cached)
                 and not is_refusal(cached)
-                and invalid_translation_reason(cached, text, system_prompt) is None
+                and invalid_translation_reason(cached, text, system_prompt, target) is None
             ):
                 return cached
         result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         if not result:
             return None
-        invalid = invalid_translation_reason(result, text, system_prompt)
+        invalid = invalid_translation_reason(result, text, system_prompt, target)
         if invalid is not None:
             # 提示词回显或长度悬殊: 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             logger.warning("translation looks invalid, retrying once", field=str(field), reason=invalid)
             result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
             if not result:
                 return None
-            invalid = invalid_translation_reason(result, text, system_prompt)
+            invalid = invalid_translation_reason(result, text, system_prompt, target)
             if invalid is not None:
                 logger.warning("translation still invalid, dropped", field=str(field), reason=invalid)
                 record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
