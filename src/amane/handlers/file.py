@@ -44,7 +44,8 @@ from ..media import (
 from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
-from ..media.resource_store import internal_url_hash
+from ..media.placeholders import size_policy_from_config
+from ..media.resource_store import VIDEO_KIND, internal_url_hash
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
@@ -103,6 +104,7 @@ if TYPE_CHECKING:
     from ..db.models import Metadata
     from ..db.repository import Repository
     from ..media import ResourceStore
+    from ..media.placeholders import ResourceKind, SizePolicy
     from ..net.http import WebClient
 
 logger = structlog.get_logger()
@@ -1091,27 +1093,49 @@ async def commit_organized_media_file(
 
 
 async def _resolve_local(
-    url: str, store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+    url: str,
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    max_bytes: int | None = None,
+    kind: ResourceKind | None = None,
+    size_policy: SizePolicy | None = None,
 ) -> Path | None:
-    """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    path = await store.acquire(url, client, max_bytes=max_bytes)
+    """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出).
+
+    ``kind`` / ``size_policy`` 与刮削用同一套判据 (疑似占位图不采用, 见 ``ResourceStore.acquire``): 刮削没采用的疑似图,
+    整理落盘时同样不能被取来放上 NAS."""
+    path = await store.acquire(url, client, max_bytes=max_bytes, kind=kind, size_policy=size_policy)
     # 整理落盘与写入库内的海报 / 封面: 有有效的超分成品就用成品, 否则是原图.
     return await store.preferred(url, path) if path is not None else None
 
 
 async def _acquire_first_hit(
-    urls: list[str], store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+    urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    max_bytes: int | None = None,
+    kind: ResourceKind | None = None,
+    size_policy: SizePolicy | None = None,
 ) -> tuple[str | None, Path | None]:
     """按序取第一个能拿到本地文件的候选, 连同命中的 URL 一起返回."""
     for url in urls:
-        path = await _resolve_local(url, store, client, max_bytes=max_bytes)
+        path = await _resolve_local(url, store, client, max_bytes=max_bytes, kind=kind, size_policy=size_policy)
         if path:
             return url, path
     return None, None
 
 
-async def acquire_first_local(urls: list[str], store: ResourceStore, client: WebClient) -> Path | None:
-    return (await _acquire_first_hit(urls, store, client))[1]
+async def acquire_first_local(
+    urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    kind: ResourceKind | None = None,
+    size_policy: SizePolicy | None = None,
+) -> Path | None:
+    return (await _acquire_first_hit(urls, store, client, kind=kind, size_policy=size_policy))[1]
 
 
 def _write_into_library(source: Path, target: Path, library_root: Path | None = None) -> None:
@@ -1508,14 +1532,19 @@ async def _download_images_via_store(
     剧照文件名在这里渲染: 补零宽度取决于本轮剧照数量, 只有拿到文件列表后才定得下来.
     """
 
-    async def online_local(urls: list[str]) -> Path | None:
+    # 与刮削同一套判据: 刮削没采用的疑似占位图, 整理时也不取.
+    policy = size_policy_from_config(config.scraping) if config is not None else None
+
+    async def online_local(urls: list[str], kind: ResourceKind) -> Path | None:
         if not urls:
             return None
         # 没有网络客户端时只查缓存 (含内部 /api/resources 资源): 缓存里有就是线上有.
-        return await acquire_first_local(urls, store, client) if client else await _cached_first_local(urls, store)
+        if not client:
+            return await _cached_first_local(urls, store)
+        return await acquire_first_local(urls, store, client, kind=kind, size_policy=policy)
 
-    thumb_local = await online_local(metadata.thumb_urls) if DownloadableResource.thumb in kinds else None
-    poster_local = await online_local(metadata.poster_urls) if DownloadableResource.poster in kinds else None
+    thumb_local = await online_local(metadata.thumb_urls, "cover") if DownloadableResource.thumb in kinds else None
+    poster_local = await online_local(metadata.poster_urls, "poster") if DownloadableResource.poster in kinds else None
 
     trailer_url: str | None = None
     trailer_local = None
@@ -1534,7 +1563,7 @@ async def _download_images_via_store(
             and not await _is_nonempty_file(paths.trailer)
         ):
             trailer_url, trailer_local = await _acquire_first_hit(
-                metadata.trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES
+                metadata.trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND
             )
 
     extrafanart: list[Path] = []
@@ -1542,7 +1571,7 @@ async def _download_images_via_store(
         extrafanart_by_site = metadata.extrafanart_urls
         if extrafanart_by_site and client is not None:
             priority = list(extrafanart_by_site.keys())
-            extrafanart = await store.acquire_extrafanart(extrafanart_by_site, priority, client)
+            extrafanart = await store.acquire_extrafanart(extrafanart_by_site, priority, client, size_policy=policy)
 
     # 线上没拿到的类别回退到源目录旧资源 (只补新位置缺的; 线上有就不用旧的, 剧照部分下载成功也算有).
     thumb_legacy = poster_legacy = fanart_from_thumb = False
