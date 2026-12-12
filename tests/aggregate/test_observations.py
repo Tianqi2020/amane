@@ -5,9 +5,9 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import build_graph, execute_graph
-from amane.aggregate.engine import aggregate
+from amane.aggregate.engine import _normalize_source_text, aggregate
 from amane.crawlers.http import capture_detail
-from amane.crawlers.models import FilmActor, SearchHint, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchHint, SearchQuery
 from amane.net.errors import FailureReason, SourceError
 from tests.aggregate.test_engine import DB, DMM, K1, K2, MockCrawler, _full_metadata, compile_priority
 
@@ -261,3 +261,20 @@ async def test_known_url_detail_page_is_captured(monkeypatch: pytest.MonkeyPatch
     with collect_details() as collector:
         found = await crawler._fetch_known(SearchQuery("X"), FetchOptions(known_url="https://x.test/v/1"))
     assert found is not None and len(collector.pages) == 1
+
+
+@pytest.mark.parametrize(
+    ("number", "title", "expected"),
+    [
+        ("RBD-582", "RBD-582 標題", "標題"),
+        ("T28-595", "T28-595 びしょ濡れ", "びしょ濡れ"),
+        ("RBD-582", "別の作品 RBD-582", "別の作品 RBD-582"),
+        ("RBD-582", None, None),
+    ],
+)
+def test_source_text_normalization_strips_number_prefix_from_title(
+    number: str, title: str | None, expected: str | None
+) -> None:
+    """任何站的标题开头是本片番号都在聚合入口剥掉, 不只 javlibrary."""
+    meta = MediaMetadata(number=number, title=title)
+    assert _normalize_source_text(meta).title == expected
