@@ -1,0 +1,104 @@
+# 同步上游与 fork 改动规范
+
+> 本仓库 (`Tianqi2020/amane`) 是 `sqzw-x/amane` 的 fork. 本文规定两件事: 上游更新如何并入, 以及 fork 内的改动如何写才能让以后的合并保持低冲突. 设置页的专项说明见 [fork-settings-layout.md](fork-settings-layout.md).
+
+## 现状量化
+
+fork 相对上游的分叉规模随时用命令取得, 本文不记录数字:
+
+```bash
+git remote add upstream https://github.com/sqzw-x/amane.git   # 只需一次
+git fetch upstream --tags
+BASE=$(git merge-base origin/main upstream/main)
+git log --oneline $BASE..upstream/main                        # 待并入的上游提交
+git diff --name-status $BASE origin/main | cut -c1 | sort | uniq -c   # A=fork 新增, M=修改了上游文件
+# 两边都修改过的文件 = 本次合并的冲突候选
+comm -12 <(git diff --name-only $BASE origin/main | sort) <(git diff --name-only $BASE upstream/main | sort)
+```
+
+云端克隆默认是浅克隆, `merge-base` 为空时先 `git fetch --unshallow origin`.
+
+## 节奏
+
+- 每周检查一次 `git log $BASE..upstream/main`; 上游发版 (`release: x.y.z` 提交或 `vX.Y.Z` tag) 时安排一次合并.
+- 按上游的发版点合并, 不逐个提交合并. 发版点之前若急需某个修复, 合并到该修复所在提交 (仍用 merge), 不用 cherry-pick: cherry-pick 产生的副本提交在下次合并时会与原提交重复冲突.
+- 合入 GitHub `main` 不受开发版运行状态限制; 安装到用户本机开发版仍按统一重启流程, 有任务运行时不得更新本机主检出.
+
+## 合并方式: merge, 禁止 rebase 与 squash
+
+1. 从最新 `main` 创建分支 `sync/upstream-<上游版本>`, 执行 `git merge --no-ff <上游发版提交或 tag>`.
+2. 经 PR 合入 `main` 时**必须选「Create a merge commit」**. squash 与 rebase 会丢掉上游提交这一父节点, git 不再认为这些上游提交已经并入, 下一次合并会把同一批改动重新冲突一遍.
+3. 禁止把 fork 的提交 rebase 到上游之上: fork 的提交数量远大于上游增量, rebase 改写 `main` 的全部历史, 所有分支、worktree 与本机检出随之失效, 且同一处冲突要按提交逐个重复解决.
+
+## 冲突处理
+
+| 文件类别 | 处理方式 |
+|---|---|
+| 生成文件: `web/openapi.json`、`web/src/client/*.gen.ts`、`web/src/client/@tanstack/*`、`web/src/routeTree.gen.ts` | 不手工合并. 任取一边解决冲突标记后执行 `just generate`, 以生成结果为准 |
+| 锁文件: `uv.lock`、`web/pnpm-lock.yaml` | 先合并 `pyproject.toml` / `web/package.json` 中两边的依赖, 再执行 `uv lock` 与 `pnpm install` 重新生成. 自动合并成功的锁文件也必须通过 `uv lock --check` 与 `pnpm install --frozen-lockfile` |
+| i18n JSON | 两边的键都保留. fork 的键集中写入独立分组或文件末尾, 减少相邻行冲突 |
+| fork 修改过的上游源码 | 保留上游改动, 再把 fork 的接入点 (带 `(fork)` 注释的行) 恢复. 两边修改了同一段逻辑时, 以上游的新结构为准重写 fork 的改动, 不得为保留 fork 写法回退上游修复 |
+| `docs/dev/*.md` | 两边的事实都保留; fork 的例外条款 (见下节) 不得被上游文本覆盖 |
+| 迁移脚本 | 见下一节 |
+
+上游升级 ruff / ty / pyright / tsc 等检查工具时, fork 新增的代码可能出现新的检查错误. 这类错误在同步分支内修复, 算作合并工作量的一部分.
+
+## 迁移链
+
+fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线. 上游新增迁移后, 合并结果出现两个 head (`test_migration_heads.py` 失败).
+
+- **用 `uv run alembic merge heads -m "merge upstream <版本>"` 生成合并 revision** (ID 由工具生成, 不属于手写). 合并 revision 之后, 已升级到 fork head 的库在下次启动时只补充执行上游新增的迁移.
+- 禁止修改上游迁移文件 (含 `down_revision`): 文件与上游不一致会在以后每次合并时冲突.
+- 禁止把 fork 某条迁移的 `down_revision` 改为上游新 head: 已升级到 fork head 的库会把上游迁移视为已执行而跳过, 表结构缺失.
+- [amane-pr](../../.agents/skills/amane-pr/SKILL.md) 「修改 `down_revision`, 不用 `alembic merge`」的规则只适用于尚未合入的 PR 分支, 不适用于上游迁移.
+- 上游迁移与 fork 迁移操作同一张表或同一列时, 合并 revision 之外还需人工核对两边的 DDL 是否冲突; 必须在用户开发版数据库的副本上执行一次升级 (`AMANE_DATA_DIR` 指向副本目录, `uv run alembic upgrade head`).
+
+## 合并后的检查
+
+依次执行, 全部通过才能开 PR:
+
+1. `uv run alembic heads` 只有一个 head.
+2. `just generate` 后 `git diff --exit-code web/openapi.json web/src/client` 无差异.
+3. `just check` (lint、format、ty、pyright、web check、测试). 失败项与 `main` 上同一命令的结果对比, 只有 `main` 上同样失败的才算既有失败.
+4. 有迁移时: 空库升级与开发版库副本升级各执行一次.
+5. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
+6. PR 正文列出: 上游提交范围、冲突文件与解决方式、为适配上游而修改的 fork 代码、迁移处理.
+
+同步 PR 改动面大, 合入前经用户确认, 不按「测试通过即自动合并」处理.
+
+## 回退
+
+- 合入 `main` 前: 删除同步分支即可, `main` 未受影响.
+- 合入 `main` 后: `git revert -m 1 <合并提交>`. revert 之后 git 仍认为这些上游提交已经并入, 重新合并前必须先 revert 这次 revert, 否则上游改动不会回来.
+- 数据库: 已执行上游迁移的库不能被旧代码打开 (`sqlite_migrate.needs_upgrade` 拒绝高于代码的 revision). 回退代码时同时用启动迁移前自动留的 `amane.db.pre-migrate-*.bak` 恢复数据库, 或把迁移的 `downgrade` 执行到合并前的 revision.
+
+## fork 有意偏离上游之处
+
+上游在下列方向上的改动需要逐项判断, 不能直接接受上游写法. 每一项的契约在括号内的文档里.
+
+| 偏离 | 上游的规则或计划 | 文档 |
+|---|---|---|
+| 旧 NFO 导入: 从本地 NFO 读取并参与字段裁决 | 不从 NFO 反推 Metadata; 读取本地 NFO 列为范围外 | [data-model.md](data-model.md), [decisions.md](decisions.md) |
+| 同号兄弟条目 (`Metadata.variant`, 唯一键 `(number, variant)`) | 同一番号多个条目已立项 (#556), 上游实现时表结构与查询接口会与 fork 重叠 | [data-model.md](data-model.md) |
+| NFO 按类别设定标签写法与写入元素 (`HotSettings.nfo`) | NFO 内容自定义已排期 (#102) | [decisions.md](decisions.md) |
+| 超分成品另存 `resources-sr/`, 原图保留 | 超分就地覆盖原图 | [architecture.md](architecture.md), [data-model.md](data-model.md) |
+| 下载改为单连接流式, 删除分块下载配置 | 分块下载 | [decisions.md](decisions.md) |
+| 综合评分按人数加权并做贝叶斯修正 (`Metadata.rating`) | 评分取来源顺序第一个 | [data-model.md](data-model.md) |
+| 测试模式账本 `library/journal.py` 为进程级单例 | 禁止全局变量 | [architecture.md](architecture.md) |
+| 数据三层的独立存储 (`sources.db`、`raw-pages.db`、`lineage.db`) 与 `raw` 快照的保留规则 | 无对应设计; 上游修改刮削写库与 `raw` 合并时受影响 | [database.md](database.md), [lineage.md](lineage.md) |
+| 设置页布局登记表 | 设置页按 section 平铺 | [fork-settings-layout.md](fork-settings-layout.md) |
+
+新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
+
+## fork 内改动的写法
+
+目标是让上游文件里的 fork 改动尽量少、尽量集中, 合并时可据此识别.
+
+- **新功能实现在新模块**: 在 fork 自有的文件或子包里实现 (现有的如 `src/amane/lineage/`、`src/amane/sources/`), 上游文件只保留一处调用、注册或登记.
+- **上游文件里的接入点标注 `(fork)` 注释**: 注释写明接入的功能, 合并冲突时据此识别哪些行属于 fork. 新增的可选参数默认值保持上游原行为.
+- **不在上游文件里附带修改无关代码**: 不重排、不重命名、不重新格式化、不调整导入顺序. 上游文件的缺陷修复保持最小改动, 有条件时同时向上游提 Issue 或 PR.
+- **配置只增不改**: 新字段或新 section 按 [config.md](config.md) 增补; 不修改上游字段的名字、类型与默认值. 必须改变上游默认行为时, 新增开关并在 fork 的默认配置里打开.
+- **不删除上游文件或字段**: 不再使用的上游配置与代码保留到上游自己删除; 确需删除时在上节登记.
+- **迁移**: fork 迁移照常用 `alembic revision` 生成, 不修改上游迁移.
+- **文档**: fork 专属的机制写入 fork 新增的文档或现有文档的独立段落, 不改写上游段落的原句; 例外条款写在上游规则所在的同一句或紧随其后.
+- **前端**: 新组件写入新文件; 上游组件只增加可选属性, 不传时行为与上游一致. i18n 键写入独立分组.

@@ -238,3 +238,70 @@ async def test_confirm_returns_organize_to_holding_group(
     task = await repo.get_task(task_id)
     assert task is not None and task.group_id == group.id
     assert task.payload["media_file_ids"] == [media.id] and task.payload["skip_organized"] is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirm_without_auto_organize_queues_nothing(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    """Q130 同类: 库没开自动整理时, 确认片长不符只记下结论、提示可以去整理, 不替用户排整理 (整理只由用户本人发起)."""
+    from amane.db.models import MediaFileStatus, TaskType
+
+    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=False)
+    meta = await repo.upsert_metadata(number="LLL-002", runtime=120)
+    assert lib.id is not None and meta.id is not None
+    media = await repo.create_media_file(
+        lib.id,
+        path=str(tmp_path / "LLL-002.mp4"),
+        metadata_id=meta.id,
+        duration=60 * 60.0,
+        status=MediaFileStatus.SCRAPED,
+    )
+    assert media.id is not None
+    await check_durations(repo, VideoInfoConfig())
+    review = await repo.get_identity_review_by_media(media.id, IdentityReviewKind.DURATION)
+    assert review is not None
+
+    response = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "same"})
+
+    assert response.status_code == 200
+    assert response.json()["organize_task_ids"] == []
+    assert response.json()["organize_ready"] is True
+    assert not await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    assert (
+        await repo.get_identity_review_by_media(media.id, IdentityReviewKind.DURATION)
+    ).resolution is IdentityResolution.CONFIRMED  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirm_records_user_note_in_lineage(client: AsyncClient, repo: Repository, app: FastAPI) -> None:
+    """确认片长不符时用户的说明 (``note``) 记进第二层, ``decided_by=user``; 不排重刮."""
+    from amane.db.models import TaskType
+    from amane.lineage.store import JUDGMENTS
+
+    media_id = await _film(repo, "CCC-002", 100, 130)
+    await check_durations(repo, VideoInfoConfig())
+    review = await repo.get_identity_review_by_media(media_id, IdentityReviewKind.DURATION)
+    assert review is not None
+    store = app.state.runtime.lineage_store
+
+    response = await client.post(
+        f"identity-reviews/{review.id}/resolve", json={"action": "same", "note": "用户原话: 确认是同一部"}
+    )
+
+    assert response.status_code == 200
+    current = await store.rows(JUDGMENTS, {"number": "CCC-002"})
+    assert [(r["decided_by"], r["witness_decision"], r["review_id"], r["note"]) for r in current] == [
+        ("user", "user_same", review.id, "用户原话: 确认是同一部")
+    ]
+    assert not await repo.list_tasks(task_types=[TaskType.SCRAPE])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_note_is_length_limited(client: AsyncClient, repo: Repository) -> None:
+    media_id = await _film(repo, "CCC-003", 100, 130)
+    await check_durations(repo, VideoInfoConfig())
+    review = await repo.get_identity_review_by_media(media_id, IdentityReviewKind.DURATION)
+    assert review is not None
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "same", "note": "x" * 501})
+    assert resp.status_code == 422
