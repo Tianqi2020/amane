@@ -7086,6 +7086,48 @@
         }
       }
     },
+    "/api/facets/{kind}/unmapped": {
+      "get": {
+        "tags": [
+          "facets"
+        ],
+        "summary": "List Unmapped Facets",
+        "description": "库里在用的片商 / 发行商名字中, r18dev 没有对应、对应不唯一或按片反查也认不回的 (影片多的在前); 只读, 不改库.\n\n名字比对认不出来的名字会再逐片按番号查 r18dev 的牌子 (按片认得的不列出), 每个名字附上按片统计.\nr18dev 没配置时 ``available`` 为假, 清单为空.",
+        "operationId": "list_unmapped_facets",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/FacetKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmappedFacetResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/facets/{kind}/rules": {
       "get": {
         "tags": [
@@ -9679,6 +9721,9 @@
                     "$ref": "#/components/schemas/FacetDedupSubmission"
                   },
                   {
+                    "$ref": "#/components/schemas/FacetNamesSyncSubmission"
+                  },
+                  {
                     "$ref": "#/components/schemas/NfoTagRepairSubmission"
                   },
                   {
@@ -9715,6 +9760,7 @@
                     "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
                     "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                     "facet_dedup": "#/components/schemas/FacetDedupSubmission",
+                    "facet_names_sync": "#/components/schemas/FacetNamesSyncSubmission",
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairSubmission",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeSubmission",
                     "video_info_backfill": "#/components/schemas/VideoInfoBackfillSubmission",
@@ -17059,6 +17105,14 @@
         ],
         "title": "FacetNameFilmItem"
       },
+      "FacetNameSourceName": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "en",
+          "ja"
+        ]
+      },
       "FacetNameSourcesItem": {
         "properties": {
           "total": {
@@ -17095,6 +17149,768 @@
           "films"
         ],
         "title": "FacetNameSourcesItem"
+      },
+      "FacetNamesByFilmConflict": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "others": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Others"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films"
+          },
+          "contested": {
+            "type": "boolean",
+            "title": "Contested",
+            "default": false
+          },
+          "samples": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "rule_removed": {
+            "type": "boolean",
+            "title": "Rule Removed",
+            "default": false
+          },
+          "moved": {
+            "type": "integer",
+            "title": "Moved",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "target",
+          "others",
+          "films"
+        ],
+        "title": "FacetNamesByFilmConflict",
+        "description": "有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名."
+      },
+      "FacetNamesByFilmRule": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films"
+          },
+          "resolved": {
+            "type": "integer",
+            "title": "Resolved"
+          },
+          "not_in_r18": {
+            "type": "integer",
+            "title": "Not In R18"
+          },
+          "no_brand": {
+            "type": "integer",
+            "title": "No Brand"
+          },
+          "contested_with": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Contested With"
+          },
+          "twins": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Twins"
+          },
+          "display_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FacetNamesFallbackEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "target",
+          "films",
+          "resolved",
+          "not_in_r18",
+          "no_brand"
+        ],
+        "title": "FacetNamesByFilmRule",
+        "description": "这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子 (认到的片 >= 2 且不少于总片数的一半)."
+      },
+      "FacetNamesChange": {
+        "properties": {
+          "old": {
+            "type": "string",
+            "title": "Old"
+          },
+          "new": {
+            "type": "string",
+            "title": "New"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "rename",
+              "merge"
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "old",
+          "new",
+          "films",
+          "action"
+        ],
+        "title": "FacetNamesChange",
+        "description": "库内一个名字会被改掉: 改名 (显示名在库里还没有实体) 或并入已有的显示名实体."
+      },
+      "FacetNamesConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效",
+            "default": true
+          },
+          "studio_order": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNameSourceName"
+            },
+            "type": "array",
+            "title": "Studio Order",
+            "description": "片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的"
+          },
+          "publisher_order": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNameSourceName"
+            },
+            "type": "array",
+            "title": "Publisher Order",
+            "description": "厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用"
+          },
+          "sync_after_r18_import": {
+            "type": "boolean",
+            "title": "Sync After R18 Import",
+            "description": "r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)",
+            "default": true
+          },
+          "exclude": {
+            "$ref": "#/components/schemas/FacetNamesExclude",
+            "description": "保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FacetNamesConfig",
+        "description": "片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.\n\n口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;\n认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事."
+      },
+      "FacetNamesDisplayFallback": {
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "display": {
+            "type": "string",
+            "title": "Display"
+          },
+          "wanted": {
+            "type": "string",
+            "title": "Wanted"
+          },
+          "used": {
+            "type": "string",
+            "title": "Used"
+          },
+          "wanted_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wanted Name"
+          },
+          "contested_with": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Contested With"
+          }
+        },
+        "type": "object",
+        "required": [
+          "names",
+          "display",
+          "wanted",
+          "used"
+        ],
+        "title": "FacetNamesDisplayFallback",
+        "description": "显示名退位的牌子: 想用的名字被别的 (非孪生) r18dev 牌子占着, 改用下一个不被占的写法."
+      },
+      "FacetNamesExclude": {
+        "properties": {
+          "studio": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Studio",
+            "description": "片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+          },
+          "publisher": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Publisher",
+            "description": "厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FacetNamesExclude",
+        "description": "按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回)."
+      },
+      "FacetNamesExtraRule": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "contested_with": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Contested With"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "target"
+        ],
+        "title": "FacetNamesExtraRule",
+        "description": "启用了争用牌子后, 牌子里没被争用的名字补写的规则 (没有按片依据, 库里有没有这个名字都写)."
+      },
+      "FacetNamesFallbackEvidence": {
+        "properties": {
+          "wanted": {
+            "type": "string",
+            "title": "Wanted"
+          },
+          "used": {
+            "type": "string",
+            "title": "Used"
+          },
+          "contested_with": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Contested With"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wanted",
+          "used"
+        ],
+        "title": "FacetNamesFallbackEvidence",
+        "description": "显示名退位: 设置顺序里想用的来源的名字被别的 r18dev 牌子占着, 退到下一个不被占的写法."
+      },
+      "FacetNamesFilmChange": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "old": {
+            "type": "string",
+            "title": "Old"
+          },
+          "new": {
+            "type": "string",
+            "title": "New"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "old",
+          "new"
+        ],
+        "title": "FacetNamesFilmChange",
+        "description": "片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则)."
+      },
+      "FacetNamesKindOutcome": {
+        "properties": {
+          "brands": {
+            "type": "integer",
+            "title": "Brands",
+            "default": 0
+          },
+          "skipped_brands": {
+            "type": "integer",
+            "title": "Skipped Brands",
+            "default": 0
+          },
+          "rules_wanted": {
+            "type": "integer",
+            "title": "Rules Wanted",
+            "default": 0
+          },
+          "rules_added": {
+            "type": "integer",
+            "title": "Rules Added",
+            "default": 0
+          },
+          "rules_changed": {
+            "type": "integer",
+            "title": "Rules Changed",
+            "default": 0
+          },
+          "rules_removed": {
+            "type": "integer",
+            "title": "Rules Removed",
+            "default": 0
+          },
+          "entities_renamed": {
+            "type": "integer",
+            "title": "Entities Renamed",
+            "default": 0
+          },
+          "entities_merged": {
+            "type": "integer",
+            "title": "Entities Merged",
+            "default": 0
+          },
+          "films_changed": {
+            "type": "integer",
+            "title": "Films Changed",
+            "default": 0
+          },
+          "unmapped": {
+            "type": "integer",
+            "title": "Unmapped",
+            "default": 0
+          },
+          "unmapped_multiple": {
+            "type": "integer",
+            "title": "Unmapped Multiple",
+            "default": 0
+          },
+          "unmapped_manual_conflict": {
+            "type": "integer",
+            "title": "Unmapped Manual Conflict",
+            "default": 0
+          },
+          "unmapped_not_in_r18": {
+            "type": "integer",
+            "title": "Unmapped Not In R18",
+            "default": 0
+          },
+          "unmapped_no_brand_in_r18": {
+            "type": "integer",
+            "title": "Unmapped No Brand In R18",
+            "default": 0
+          },
+          "unmapped_contested_in_library": {
+            "type": "integer",
+            "title": "Unmapped Contested In Library",
+            "default": 0
+          },
+          "unmapped_split": {
+            "type": "integer",
+            "title": "Unmapped Split",
+            "default": 0
+          },
+          "unmapped_by_film_conflict": {
+            "type": "integer",
+            "title": "Unmapped By Film Conflict",
+            "default": 0
+          },
+          "unmapped_owner_mismatch": {
+            "type": "integer",
+            "title": "Unmapped Owner Mismatch",
+            "default": 0
+          },
+          "by_film_rules": {
+            "type": "integer",
+            "title": "By Film Rules",
+            "default": 0
+          },
+          "by_film_rule_items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesByFilmRule"
+            },
+            "type": "array",
+            "title": "By Film Rule Items"
+          },
+          "extra_rules": {
+            "type": "integer",
+            "title": "Extra Rules",
+            "default": 0
+          },
+          "extra_rule_items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesExtraRule"
+            },
+            "type": "array",
+            "title": "Extra Rule Items"
+          },
+          "twin_brands": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesTwin"
+            },
+            "type": "array",
+            "title": "Twin Brands"
+          },
+          "twin_brands_total": {
+            "type": "integer",
+            "title": "Twin Brands Total",
+            "default": 0
+          },
+          "display_fallbacks": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesDisplayFallback"
+            },
+            "type": "array",
+            "title": "Display Fallbacks"
+          },
+          "display_fallbacks_total": {
+            "type": "integer",
+            "title": "Display Fallbacks Total",
+            "default": 0
+          },
+          "film_changes": {
+            "type": "integer",
+            "title": "Film Changes",
+            "default": 0
+          },
+          "film_change_items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesFilmChange"
+            },
+            "type": "array",
+            "title": "Film Change Items"
+          },
+          "by_film_conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesByFilmConflict"
+            },
+            "type": "array",
+            "title": "By Film Conflicts"
+          },
+          "by_film_conflicts_total": {
+            "type": "integer",
+            "title": "By Film Conflicts Total",
+            "default": 0
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "rejected": {
+            "type": "integer",
+            "title": "Rejected",
+            "default": 0
+          },
+          "rejected_items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesRejected"
+            },
+            "type": "array",
+            "title": "Rejected Items"
+          },
+          "still_multiple": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesMultiple"
+            },
+            "type": "array",
+            "title": "Still Multiple"
+          },
+          "still_multiple_total": {
+            "type": "integer",
+            "title": "Still Multiple Total",
+            "default": 0
+          },
+          "removed_targets_in_use": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesRemovedTarget"
+            },
+            "type": "array",
+            "title": "Removed Targets In Use"
+          },
+          "manual_display": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesManualBrand"
+            },
+            "type": "array",
+            "title": "Manual Display"
+          },
+          "manual_display_total": {
+            "type": "integer",
+            "title": "Manual Display Total",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "FacetNamesKindOutcome",
+        "description": "片商或厂牌一类的结果."
+      },
+      "FacetNamesManualBrand": {
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "display": {
+            "type": "string",
+            "title": "Display"
+          },
+          "conflict": {
+            "type": "boolean",
+            "title": "Conflict",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "names",
+          "display"
+        ],
+        "title": "FacetNamesManualBrand",
+        "description": "显示名来自手动规则的牌子 (手动规则可能是迁移前的旧规则或重名查重的自动合并写的, 真跑前请核对)."
+      },
+      "FacetNamesMultiple": {
+        "properties": {
+          "display": {
+            "type": "string",
+            "title": "Display"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          }
+        },
+        "type": "object",
+        "required": [
+          "display",
+          "names"
+        ],
+        "title": "FacetNamesMultiple",
+        "description": "同步结束后自检: 同一个显示名在库里仍有多个名字."
+      },
+      "FacetNamesRejected": {
+        "properties": {
+          "old": {
+            "type": "string",
+            "title": "Old"
+          },
+          "new": {
+            "type": "string",
+            "title": "New"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "old",
+          "new",
+          "reason"
+        ],
+        "title": "FacetNamesRejected",
+        "description": "库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试."
+      },
+      "FacetNamesRemovedTarget": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "target",
+          "films"
+        ],
+        "title": "FacetNamesRemovedTarget",
+        "description": "被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来."
+      },
+      "FacetNamesSyncResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "facet_names_sync",
+            "title": "Type",
+            "default": "facet_names_sync"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "r18_unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
+          },
+          "refused": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Refused"
+          },
+          "studio": {
+            "$ref": "#/components/schemas/FacetNamesKindOutcome"
+          },
+          "publisher": {
+            "$ref": "#/components/schemas/FacetNamesKindOutcome"
+          }
+        },
+        "type": "object",
+        "title": "FacetNamesSyncResult"
+      },
+      "FacetNamesSyncSubmission": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库",
+            "default": false
+          },
+          "type": {
+            "type": "string",
+            "const": "facet_names_sync",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "FacetNamesSyncSubmission"
+      },
+      "FacetNamesTwin": {
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Ids"
+          },
+          "display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display"
+          }
+        },
+        "type": "object",
+        "required": [
+          "names",
+          "ids"
+        ],
+        "title": "FacetNamesTwin",
+        "description": "两个 r18dev 牌子名字比对键争用、dvd_id 重合够多 (同一家的配信 / 通販两套编号), 并成一个牌子."
       },
       "FacetRenameRequest": {
         "properties": {
@@ -17230,6 +18046,25 @@
               }
             ],
             "title": "Target Name"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "description": "manual 人手建的; r18dev 「同步片商 / 厂牌名」按 r18dev 牌子算出的",
+            "default": "manual"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence",
+            "description": "自动规则的依据 (r18dev 的表与 id、导入时间、代码版本)"
           },
           "created_at": {
             "anyOf": [
@@ -20110,6 +20945,9 @@
                 "actor"
               ]
             }
+          },
+          "facet_names": {
+            "$ref": "#/components/schemas/FacetNamesConfig"
           },
           "video_info": {
             "$ref": "#/components/schemas/VideoInfoConfig",
@@ -35119,6 +35957,9 @@
                   "$ref": "#/components/schemas/FacetDedupSubmission"
                 },
                 {
+                  "$ref": "#/components/schemas/FacetNamesSyncSubmission"
+                },
+                {
                   "$ref": "#/components/schemas/NfoTagRepairSubmission"
                 },
                 {
@@ -35143,6 +35984,7 @@
                   "cleanup": "#/components/schemas/CleanupSubmission",
                   "delete": "#/components/schemas/DeleteSubmission",
                   "facet_dedup": "#/components/schemas/FacetDedupSubmission",
+                  "facet_names_sync": "#/components/schemas/FacetNamesSyncSubmission",
                   "genre_canonicalize": "#/components/schemas/GenreCanonicalizeSubmission",
                   "legacy_cleanup": "#/components/schemas/LegacyCleanupSubmission",
                   "nfo_tag_repair": "#/components/schemas/NfoTagRepairSubmission",
@@ -36190,6 +37032,9 @@
                     "$ref": "#/components/schemas/FacetDedupResult"
                   },
                   {
+                    "$ref": "#/components/schemas/FacetNamesSyncResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/NfoFieldSyncResult"
                   },
                   {
@@ -36220,6 +37065,7 @@
                     "discard_movie_nfo": "#/components/schemas/DiscardMovieNfoResult",
                     "discard_restore": "#/components/schemas/DiscardRestoreResult",
                     "facet_dedup": "#/components/schemas/FacetDedupResult",
+                    "facet_names_sync": "#/components/schemas/FacetNamesSyncResult",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeResult",
                     "legacy_cleanup": "#/components/schemas/LegacyCleanupResult",
                     "nfo_field_sync": "#/components/schemas/NfoFieldSyncResult",
@@ -36418,7 +37264,8 @@
           "actor_overview_translate",
           "legacy_cleanup",
           "discard_movie_nfo",
-          "sources_backfill"
+          "sources_backfill",
+          "facet_names_sync"
         ],
         "title": "TaskType"
       },
@@ -37249,6 +38096,164 @@
           "reason"
         ],
         "title": "UndoReportItem"
+      },
+      "UnmappedByFilm": {
+        "properties": {
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "description": "库里带这个名字的片数"
+          },
+          "resolved": {
+            "type": "integer",
+            "title": "Resolved",
+            "description": "认到牌子的片数"
+          },
+          "not_in_r18": {
+            "type": "integer",
+            "title": "Not In R18",
+            "description": "r18dev 没有的片数"
+          },
+          "no_brand": {
+            "type": "integer",
+            "title": "No Brand",
+            "description": "r18dev 有片但没有牌子编号的片数"
+          },
+          "brands": {
+            "items": {
+              "$ref": "#/components/schemas/UnmappedByFilmBrand"
+            },
+            "type": "array",
+            "title": "Brands",
+            "description": "认到的牌子, 每个牌子几部片"
+          },
+          "name_brands": {
+            "type": "integer",
+            "title": "Name Brands",
+            "description": "名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字"
+          }
+        },
+        "type": "object",
+        "required": [
+          "films",
+          "resolved",
+          "not_in_r18",
+          "no_brand",
+          "brands",
+          "name_brands"
+        ],
+        "title": "UnmappedByFilm",
+        "description": "这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计."
+      },
+      "UnmappedByFilmBrand": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "牌子的显示名; 牌子被跳过时是它的第一个名字"
+          },
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Ids",
+            "description": "r18dev 里的行 id (同一牌子的几行都列出)"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "description": "这个名字下指向这个牌子的片数"
+          },
+          "usable": {
+            "type": "boolean",
+            "title": "Usable",
+            "description": "牌子可用 (有唯一显示名, 或只因显示名被占而被跳过但争用的牌子不在库里); 为假的牌子不写规则、不改片"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "ids",
+          "films",
+          "usable"
+        ],
+        "title": "UnmappedByFilmBrand"
+      },
+      "UnmappedFacetName": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "影片数"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "none",
+              "multiple",
+              "manual_conflict",
+              "not_in_r18",
+              "no_brand_in_r18",
+              "contested_in_library",
+              "split",
+              "by_film_conflict",
+              "owner_mismatch"
+            ],
+            "title": "Reason",
+            "description": "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改"
+          },
+          "by_film": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnmappedByFilm"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "count",
+          "reason"
+        ],
+        "title": "UnmappedFacetName"
+      },
+      "UnmappedFacetResponse": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "r18dev 已配置且可读; 否则清单为空"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnmappedFacetName"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "items",
+          "total"
+        ],
+        "title": "UnmappedFacetResponse",
+        "description": "库里在用的片商 / 厂牌名中没有 r18dev 对应或对应不唯一的 (保持原名, 待人工补表)."
       },
       "UnmaskConfig": {
         "properties": {
