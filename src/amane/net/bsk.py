@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
+from ..utils.process import kill_and_reap
 from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestFailure, classify_block
 
 if TYPE_CHECKING:
@@ -257,9 +258,9 @@ async def _run(path: str, args: Sequence[str], timeout_s: float = 30.0) -> dict[
         raise BskError(f"无法启动 bsk: {exc}", code="spawn_failed") from exc
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
+    except TimeoutError, asyncio.CancelledError:
+        # 超时或任务被取消 (Q23): 都要杀掉子进程再往上抛.
+        await kill_and_reap(proc)
         raise
     text = stdout.decode("utf-8", errors="replace").strip()
     if not text:
