@@ -167,6 +167,10 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 - **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的刮削, `images` 为带两种缓存的刮削, `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 刮削每次都重新记录聚合步骤, 因此 `translate` / `images` 的重做在复用来源缓存时, 聚合记录随之更新为当前设置. 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行 (例如翻译已关闭) 时, 重做刮削会删掉该步骤的旧记录, 该片不再算受影响, 也不会一直重做不掉.
 - **接口**: `GET /api/provenance/summary`、`GET /api/provenance/stale` 与 `POST /api/provenance/redo`, 见 [api.md](api.md).
 
+## 第一层来源库的取代链
+
+`sources.db` 的 `snapshots.superseded_by` 指向取代它的新行. 清理 (purge) 把旧行打包移走后, 链上可能出现指向不存在的行的断头指针; 目前 src 里没有代码按 `superseded_by` 去取目标行. 以后做时间线时, 要能跳过不存在的目标行 (取不到就当链在此处结束), 不能把它当错误.
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
