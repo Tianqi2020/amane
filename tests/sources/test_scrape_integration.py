@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 from amane.config import HotSettings
-from amane.crawlers.http import capture_detail
+from amane.crawlers.http import capture_detail, capture_response
 from amane.crawlers.models import MediaMetadata, SearchHint
 from amane.db import raw_archive
 from amane.handlers import ScrapeHandler, ScrapePayload
@@ -330,3 +331,51 @@ async def test_on_demand_site_not_requested_writes_no_attempt(
     await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
     attempts = await ao.history_rows(await sources.connection(), "fetch_attempts")
     assert DB not in {a["site_key"] for a in attempts}
+
+
+class _SearchPageCrawler(_PageCrawler):
+    """先发一次搜索请求 (``capture_detail`` 之外), 再按有没有数据决定要不要取详情页."""
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        capture_response(
+            method="GET",
+            url=f"https://{self.site}.test/search?q={query.number}",
+            http_status=200,
+            content_type="text/html",
+            body=f"<html>search {self.site}</html>".encode(),
+        )
+        if self.meta is None:
+            return None
+        return await super().fetch(query, options)
+
+
+@pytest.mark.asyncio
+async def test_miss_keeps_search_pages_but_hit_does_not(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+) -> None:
+    """没找到的站把搜索请求 (网址、状态码、页面) 记进 ``fetch_attempts`` / ``page_fetches``; 命中的站只有详情页."""
+    sources, _ = stores
+    data: dict[str, MediaMetadata | None] = {site: with_extras(yonaka(), site) for site in (DMM, BUS, DB)}
+    data[MISSING] = None
+    factory = _Factory({})
+    crawlers: dict[str, _PageCrawler] = {site: _SearchPageCrawler(site, meta) for site, meta in data.items()}
+    factory.crawlers = crawlers
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=_config())
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success
+
+    conn = await sources.connection()
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert [(a["site_key"], a["outcome"]) for a in attempts] == [(MISSING, "miss")]
+    fetches = await ao.history_rows(conn, "page_fetches")
+    by_attempt = [f for f in fetches if f["attempt_id"] == attempts[0]["id"]]
+    assert [(f["url"], f["http_status"]) for f in by_attempt] == [(f"https://{MISSING}.test/search?q={NUMBER}", 200)]
+    assert by_attempt[0]["page_sha256"]
+    assert json.loads(attempts[0]["page_shas"]) == [by_attempt[0]["page_sha256"]]
+    # 命中的站: 页面只有详情页, 没有搜索页
+    assert sorted(f["url"] for f in fetches if f["snapshot_id"] is not None) == sorted(
+        f"https://{site}.test/{NUMBER}" for site in (DMM, BUS, DB)
+    )

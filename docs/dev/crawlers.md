@@ -70,7 +70,7 @@ CrawlerFactory (缓存实例)
 
 `Crawler.check_connectivity` / `ActorCrawler.check_connectivity` 是「网络检测」页的逐来源探测点, 缺省 GET `base_url` 并带上已合并的 cookies 与 headers, 与刮削同用一条 HTTP 通道 (代理 / 指纹 / 限速 / 同源 Referer), 判定复用 `net/errors.py` 的拦截分类. **入口不是 `base_url`、或失效域名仍回 200 跳转壳的来源必须覆盖它**: 前者否则误报不可达 (入口 404 / 是 API 端点), 后者否则误报可达; 缺凭据的来源返回 `SKIPPED` 并给出 `SkipReason`. 探测是单次尝试 (重试只会把同一个结论拖长), 编排与端点见 [api.md](api.md) 的 `/network/check`.
 
-**详情页截取**: `crawlers/http.py::capture_detail` 在详情阶段按 ContextVar 记下文本类应答 (不含请求头与 Cookie), `Crawler.fetch` 包住 `_scrape`, 搜索阶段不记; 调用方用 `collect_details` 在 `fetch` 外取页面. 重写 `fetch` 的爬虫必须自己调 `capture_detail` (`tests/crawlers/test_page_capture.py` 合同测试). 页面存入 `sources/pages.py::RawPageStore`.
+**详情页截取**: `crawlers/http.py::capture_detail` 在详情阶段按 ContextVar 记下文本类应答 (不含请求头与 Cookie), `Crawler.fetch` 包住 `_scrape`, 搜索阶段不进详情页; 调用方用 `collect_details` 在 `fetch` 外取页面, 它的 `search` 收搜索阶段的请求 (`capture_detail` 之外, 至多 `MAX_SEARCH_PAGES` 份). 引擎只在 outcome 为 `miss` 时把它们并进 `fetch_attempts` 的页面 (经 `page_fetches.attempt_id` 关联), 命中不存; 据此分清「已下架」与「搜索串错了」. 重写 `fetch` 的爬虫必须自己调 `capture_detail` (`tests/crawlers/test_page_capture.py` 合同测试). 页面存入 `sources/pages.py::RawPageStore`.
 
 **站点 Cookie**: `site_config.<站>.cookie` 经 `HttpClient.for_source` 并入该站所有请求 (直连、渲染、solver 请求体与复用 clearance 的直连同一份合并结果, 只发往站点域名). `cookie_expires` (隐藏字段, 键随 `cookie` 裁剪; 某项的值被改而补丁没带新的过期时间时, `config/manager.py::_drop_stale_cookie_expires` 同步删掉该项记录) 记导入时的过期时间, `HttpClient._merge_cookies` 每次发请求前剔除已过期项, 来源实例自己的副本 (`Crawler.cookies`) 同样处理; 不靠设置重建. 导入解析在 `net/cookie_import.py` (纯函数, 不含值的错误与跳过报告; cookie 的 domain 须是站点主机或不短于注册域的父域, 公共后缀不收; 同名重复时更具体的域生效, 被覆盖的那份报 `overridden`), 接口在 `api/routes/site_cookies.py`, 写入走 `config.py::save_config_patch`. 站点在 `CrawlerProfile.login_probe` 声明探测页与已登录 / 未登录标记, 「测试登录」与刮削中的未登录警告 (`HttpClient._note_login_state`) 共用 `crawlers/login_probe.py`; 标记依据公开页面结构, 未经真实账号验证, 改标记须有新证据.
 
@@ -94,6 +94,7 @@ CrawlerFactory (缓存实例)
 - 番号: 站内 ID 带 `-` 时, 入参 `HEYZO-3607` 与 `HEYZO3607` 都应能对上 (大小写, 短横线与空格不参与比对). 两侧都带短横线时位置须一致, 折叠后同串不算命中. 不允许把 `_` 改写为 `-`, 除非该站把两种当成同一部. 欧美日期号 (`Studio.YY.MM.DD`) 的年份 2 位与 4 位写法, 以及 FC2 的 `FC2-PPV-<id>` 与 `FC2-<id>` (官方电子市场只写带 `PPV` 的写法, 索引站多写不带的写法), 都视为同一番号. 比对与归一用 `crawlers/parsing.py` 的 `fold_number` / `is_same_number` / `fc2_article_id` / `leading_token`.
 - 检索形态: 站内写法省略番号开头的数字段时比对放宽到「仅差数字段」, 由 `select_number_index` 取条目 (精确优先, 仅差数字段者唯一时才取). 检索词与 URL 随形态而变的来源按 `crawlers/parsing.py::number_variants` 逐个形态尝试, 命中即止; 候选只由 FC2 的两种写法, 站点省略的数字段与素人系标签 (`parsing/file_info.py::SUREN_LABELS`) 三处产生. 已知站内只写某一种写法的来源把该写法排在首位 (如 airav 的 `FC2-PPV-<id>`), 少发一次请求.
 - 演员: 检索行或实体的名字 (含别名) 与查找名相等才算命中, 用 `normalize_name` / `fold_name` / `is_same_name`; 站内的注记括号, 拆名规则由各站自行剥离.
+- cid 与检索串: 由番号推 DMM / r18dev 的 cid 一律用 `crawlers/work_number.py::split_cid_number` 拆前缀与数字 (分隔符前的整段是前缀, 数字也算, 开头的纯数字门店码丢掉), 不要各写正则; 单用 `[a-z]+` 会把带数字的前缀截断.
 - 确认不了的结果视为该来源无此番号 / 无此演员, 不允许回退首条. 检索列表命中不构成确认: 重定向对爬虫不可见, 站点可能把入参转到相近番号的另一部, 因此跳转后的详情页须再按页面自报的番号 (`canonical`) 确认一次. 站点特例见 [content-routes.md](content-routes.md).
 - 未命中的记法: 站点明确回答「没有这个番号」(404 / 空结果) 是未命中, 返回 `None`; 只有取不到答复 (超时 / 5xx / 拦截页) 才是来源失败并冒泡 `SourceError`. 多候选逐个尝试时, 全部候选「不存在」不构成失败, 不得把最后一个 `RequestError` 当作来源结果抛出.
 - 站点私有形态: 站内番号特有的前后缀只在来源内剥离, 不进入 `parsing.py` 的跨来源判等与 `number_variants`; 还原成番号后再交给 `number_match` / `select_number_index` 核对. 同一来源的检索与详情共用同一套还原与取舍规则, 否则详情产出的 `number` 与检索用的键会分叉.
