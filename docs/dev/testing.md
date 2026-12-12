@@ -45,3 +45,25 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 必须覆盖: 校验拒绝与报错信息; 旧字段 / 迁移; DB 真正强制的唯一 / 检查约束; 解析 / 分类的边界与非法输入; 加枚举成员时必须补齐的 frozen-dict / 路由资格; 易被无意改动的表面 (SDK 按 identity 再导出、capability 工具名集合). 路径拼接若只是 `data_dir / "config.toml"` 一句话, 也不能单开测试. 表测试优先; 合法路径之外必须有非法 / 空输入. 发现玩具测试直接删除, 不能改成「断言得更细的同一回声」.
 
 **不为 `scripts/` 下的脚本创建测试.** 它们由维护者手动运行, 没有对外契约, 内部结构可随时重写, 正确性只在真实运行中确认; 已有的测试等同「实现复述」, 直接删除.
+
+## 测试排队 (全机名额)
+
+本机常有多个线程 / 子代理同时跑 pytest, 满核并行 (`-n logical` / `-n auto`) 会把大家一起拖慢并互相超时. 仓库内置插件 `tests/pytest_slot_queue.py`, 由根目录 `conftest.py` 的 `pytest_plugins` 加载, 所以 `pytest` / `uv run pytest` / `python -m pytest` / `just test` 在本仓库里都会生效, 不靠口头约定:
+
+- **并行数**: `-n auto` / `-n logical` / 大于 4 的 `-n` 一律改成 `-n 4` 并打印一行中文说明; 不传 `-n` 或 `-n 0` 不改, `--dist` 照常.
+- **全机名额**: 最多 3 组同时跑. 名额是锁目录下的 `slot-0..2.lock` 文件锁 (Windows `msvcrt.locking`, posix `fcntl.flock`); 进程退出或崩溃时由操作系统释放, 不会留下死锁. 单进程也占名额. 抢不到就排队, 每隔几秒重试并打印「排队中: 前面还有 N 组在跑」, 超过最长等待时间 (默认 2 小时) 报错退出.
+- **只有 xdist 主控进程抢名额**, worker 不抢; 拿到名额后在环境变量 `AMANE_PYTEST_SLOT_HELD` 记下自己的 pid, 子进程继承到就不再排队 (测试里用 subprocess / pytester 起的嵌套 pytest 否则会和父进程互相等死; `-n` 仍照常改写), 释放名额时清掉该变量; `--collect-only` 不占名额.
+- **例外**: `CI` / `GITHUB_ACTIONS` 环境下不排队、不改 `-n`; `AMANE_PYTEST_NO_QUEUE=1` 是逃生开关, **只在排查插件本身的问题时用**, 平时不要设.
+- **锁目录**: 默认为系统临时目录下的 `amane-pytest-slots` (不放 `%LOCALAPPDATA%\Amane`, 那是正式版数据目录), 所有线程共用; 可用 `AMANE_PYTEST_SLOT_DIR` 统一指定; 锁文件第 16 字节起写着持有者 pid 与命令行, 排队提示里会带出.
+
+| 环境变量 | 默认 | 作用 |
+|---|---|---|
+| `AMANE_PYTEST_NO_QUEUE` | 空 | 非空且不为 `0` 时关闭排队与 `-n` 改写 (逃生用) |
+| `AMANE_PYTEST_SLOT_DIR` | 见上 | 锁目录 (测试用临时目录, 别指到真实名额) |
+| `AMANE_PYTEST_SLOTS` | 3 | 全机同时运行的组数 |
+| `AMANE_PYTEST_WORKERS` | 4 | 每组最多的 xdist 进程数 |
+| `AMANE_PYTEST_QUEUE_TIMEOUT` | 7200 | 最长排队秒数, 超时报错 |
+| `AMANE_PYTEST_QUEUE_POLL` | 3 | 排队重试间隔秒数 |
+| `AMANE_PYTEST_SLOT_HELD` | 自动 | 内部标记, 不要手设: 持有名额进程的 pid, 子进程据此不排队 |
+
+限制: 只约束本仓库的 pytest (其它仓库、非 pytest 的重负载不受管); 插件测试见 `tests/test_pytest_slot_queue.py`, 一律用临时锁目录.

@@ -1,0 +1,57 @@
+"""商品编号的通用规则: 从来源网址和图片网址里提取 DMM 一系的 cid, 拆成「厂牌前缀数字 + 字母 + 数字 + 后缀」.
+
+``1moon003`` -> ``1:moon:3:``, ``moon00003`` -> ``0:moon:3:``, ``1sgki00010c`` -> ``1:sgki:10:c``.
+数字按整数比 (补零不同算同一个); 厂牌前缀数字或后缀不同算不同商品; 别的站各自的编号体系只在同站内比较, 所以只对 DMM 一系的网址取编号.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+_CID = re.compile(r"^(\d*)([a-z]+)_?(\d+)([a-z]*)$")
+_PATH_CID = re.compile(r"/(?:digital|mono)/(?:video|dvd)/([a-z0-9_]+)/")
+_DMM_HOSTS = ("dmm.co.jp", "dmm.com", "dmm.top")
+
+
+def _normalize(cid: str) -> str | None:
+    match = _CID.match(cid.lower())
+    if match is None:
+        return None
+    prefix, letters, number, suffix = match.groups()
+    return f"{int(prefix or 0)}:{letters}:{int(number)}:{suffix}"
+
+
+def product_key_of_url(url: str) -> str | None:
+    """DMM 一系网址里的商品编号 (规范化); 不是 DMM 一系或取不出返回 None."""
+    if not isinstance(url, str):
+        return None
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    if not any(host == h or host.endswith("." + h) for h in _DMM_HOSTS):
+        return None
+    query = parse_qs(parsed.query)
+    for key in ("id", "cid"):
+        if key in query:
+            return _normalize(query[key][0])
+    match = re.search(r"cid=([a-z0-9_]+)", parsed.path.lower()) or _PATH_CID.search(parsed.path.lower())
+    return _normalize(match.group(1)) if match else None
+
+
+def product_key_of_snapshot(snapshot: Mapping[str, Any]) -> str | None:
+    """一份快照的商品编号: 先看来源网址, 再看封面 / 预览图 / 预告片网址 (取到的第一个)."""
+    candidates: list[str] = []
+    urls = snapshot.get("source_urls")
+    if isinstance(urls, Mapping):
+        candidates.extend(str(u) for u in urls.values())
+    for name in ("poster_urls", "thumb_urls", "trailer_urls"):
+        value = snapshot.get(name)
+        if isinstance(value, Iterable) and not isinstance(value, str | bytes | Mapping):
+            candidates.extend(str(u) for u in value)
+    for url in candidates:
+        key = product_key_of_url(url)
+        if key:
+            return key
+    return None
