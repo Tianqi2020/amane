@@ -4308,7 +4308,7 @@
           "identity-reviews"
         ],
         "summary": "Resolve Identity Review",
-        "description": "处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
+        "description": "处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):\n旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by=user``.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
         "operationId": "resolve_identity_review",
         "parameters": [
           {
@@ -19676,7 +19676,8 @@
                 "timeout": 60000
               },
               "rate_limits": {},
-              "default_rate_limit": 5.0
+              "default_rate_limit": 5.0,
+              "tls_insecure_hosts": []
             }
           },
           "sr": {
@@ -19942,6 +19943,18 @@
         "properties": {
           "action": {
             "$ref": "#/components/schemas/IdentityAction"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           }
         },
         "type": "object",
@@ -25803,6 +25816,13 @@
             "minimum": 0.1,
             "title": "Default Rate Limit",
             "default": 5
+          },
+          "tls_insecure_hosts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tls Insecure Hosts"
           }
         },
         "additionalProperties": false,

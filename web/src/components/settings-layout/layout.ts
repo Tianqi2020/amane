@@ -1,0 +1,341 @@
+/**
+ * 设置页的页面布局登记表 (本 fork 自加, 上游没有).
+ *
+ * 配置文件的结构 (HotSettings 的顶层 section) 不变, 这里只决定界面上:
+ * - 左侧导航分哪几个大类 (group), 每类有哪些页 (page);
+ * - 每页由哪些「块」组成: 一个块 = 某个 section 的一部分字段 (省略 fields 表示整个 section);
+ * - 哪些字段放进块底部默认收起的「高级」里.
+ *
+ * 保存仍按 section 部分提交 (PATCH `{section: {改了的字段}}`), 键名与已保存的值不受影响.
+ *
+ * 上游新增 / 改名设置时:
+ * - 编译期: 下面的 `coverageCheck` 检查要求 HotSettings 里每个可见字段恰好登记一次;
+ *   上游加了字段而这里没登记, `pnpm check` (tsc) 会报出缺的路径.
+ * - 运行期: 万一 schema 比登记表新 (插件、没重新生成客户端), 没登记的字段落到「其它」页显示, 不会看不到.
+ * 处理办法见 docs/dev/fork-settings-layout.md.
+ */
+
+import type * as schemas from "@/client/schemas.gen";
+
+type HotSettings = typeof schemas.HotSettingsSchema;
+type HotProps = HotSettings["properties"];
+
+type RefName<R> = R extends `#/components/schemas/${infer N}` ? N : never;
+type SchemaOf<P> = P extends { $ref: infer R extends string }
+  ? `${RefName<R>}Schema` extends keyof typeof schemas
+    ? (typeof schemas)[`${RefName<R>}Schema`]
+    : never
+  : never;
+
+/** 界面上可见的 section (顶层 x-hidden 的如 plugins 不算). */
+export type SectionName = {
+  [K in keyof HotProps & string]: HotProps[K] extends { "x-hidden": true } ? never : K;
+}[keyof HotProps & string];
+
+type SectionProps<S extends SectionName> =
+  SchemaOf<HotProps[S]> extends { properties: infer P extends Record<string, unknown> } ? P : never;
+
+/** section 下可见的顶层字段. */
+export type VisibleField<S extends SectionName> = {
+  [K in keyof SectionProps<S> & string]: SectionProps<S>[K] extends { "x-hidden": true }
+    ? never
+    : K;
+}[keyof SectionProps<S> & string];
+
+type BlockOf<S extends SectionName> = {
+  section: S;
+  /** 本块包含的字段, 按登记顺序显示; 省略 = 整个 section 的全部字段 (按 schema 顺序). */
+  fields?: readonly VisibleField<S>[];
+  /** 放进「高级」(默认收起) 的字段; 须是本块的字段. */
+  advanced?: readonly VisibleField<S>[];
+  /** 块标题的 i18n 键 (settings:layout.blocks.*); 省略时用 section 名 (settings:tabs.*). */
+  title?: string;
+};
+
+export type LayoutBlock = { [S in SectionName]: BlockOf<S> }[SectionName];
+
+export interface LayoutPage {
+  /** 页 id, 也是网址参数 `?section=`; 与 section 同名的页, 旧链接 `?section=<section>` 直接落在这里. */
+  id: string;
+  blocks: readonly LayoutBlock[];
+}
+
+export interface LayoutGroup {
+  id: string;
+  pages: readonly LayoutPage[];
+}
+
+export const SETTINGS_LAYOUT = [
+  {
+    id: "scrape",
+    pages: [
+      {
+        id: "sources",
+        blocks: [
+          {
+            section: "scraping",
+            title: "sourceOrder",
+            fields: [
+              "content_routes",
+              "preferred_sites",
+              "preferred_fields",
+              "rescue_routes",
+              "costar_supplement",
+              "field_priority",
+              "field_blacklist",
+              "field_language",
+            ],
+            advanced: ["field_language"],
+          },
+          {
+            section: "rating",
+            advanced: ["prior_mean", "min_votes", "assumed_votes", "max_votes_per_site"],
+          },
+        ],
+      },
+      {
+        id: "sites",
+        blocks: [
+          { section: "scraping", title: "sites", fields: ["site_config"] },
+          {
+            section: "network",
+            title: "hostRateLimits",
+            fields: ["rate_limits", "default_rate_limit"],
+            advanced: ["rate_limits", "default_rate_limit"],
+          },
+        ],
+      },
+      {
+        id: "unmask",
+        blocks: [{ section: "unmask", advanced: ["tag_exclude_sources"] }],
+      },
+      {
+        id: "actor_scraping",
+        blocks: [{ section: "actor_scraping", advanced: ["gfriends_repo"] }],
+      },
+      {
+        id: "images",
+        blocks: [
+          {
+            section: "scraping",
+            title: "images",
+            fields: [
+              "download_resources",
+              "crop_poster",
+              "verify_cover",
+              "trailer_keep_days",
+              "poster_ratio",
+              "poster_crop_skip_ratio",
+              "placeholder_min_bytes",
+              "placeholder_min_ratio",
+              "resource_recheck_hours",
+              "trailer_offload_video_threshold",
+            ],
+            advanced: [
+              "poster_ratio",
+              "poster_crop_skip_ratio",
+              "placeholder_min_bytes",
+              "placeholder_min_ratio",
+              "resource_recheck_hours",
+              "trailer_offload_video_threshold",
+            ],
+          },
+        ],
+      },
+      {
+        id: "art",
+        blocks: [
+          { section: "watermark" },
+          {
+            section: "sr",
+            advanced: [
+              "max_dim_threshold",
+              "max_bytes_threshold",
+              "min_short_side",
+              "tile",
+              "jpeg_quality",
+              "concurrency",
+            ],
+          },
+        ],
+      },
+      {
+        id: "nfo_import",
+        blocks: [
+          {
+            section: "nfo_import",
+            fields: ["auto_on_scrape", "llm_enabled", "order_fields"],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "organize",
+    pages: [
+      {
+        id: "nfo",
+        blocks: [
+          {
+            section: "nfo",
+            fields: ["tags", "write_set", "male_actors", "lockdata", "mpaa", "backup_existing"],
+          },
+        ],
+      },
+      {
+        id: "checks",
+        blocks: [
+          {
+            section: "nfo",
+            title: "organizeChecks",
+            fields: ["duplicate_check", "series_folder_check"],
+          },
+          { section: "video_info", advanced: ["probe_concurrency"] },
+          { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
+        ],
+      },
+      { id: "library_defaults", blocks: [{ section: "library_defaults" }] },
+      { id: "media_server", blocks: [{ section: "media_server" }] },
+      { id: "discard", blocks: [{ section: "discard", advanced: ["recovery_percent"] }] },
+      {
+        id: "cleanup",
+        blocks: [{ section: "legacy_cleanup" }, { section: "trash" }],
+      },
+    ],
+  },
+  {
+    id: "library",
+    pages: [
+      { id: "facet_dedup", blocks: [{ section: "facet_dedup", advanced: ["min_confidence"] }] },
+      {
+        id: "library_view",
+        blocks: [{ section: "completeness" }, { section: "feature_tags" }, { section: "semantic" }],
+      },
+    ],
+  },
+  {
+    id: "ai",
+    pages: [
+      {
+        id: "llm",
+        blocks: [
+          {
+            section: "llm",
+            advanced: [
+              "system_prompt",
+              "field_prompts",
+              "rate_limit",
+              "max_concurrency",
+              "timeout",
+            ],
+          },
+        ],
+      },
+      {
+        id: "ruling",
+        blocks: [
+          {
+            section: "nfo_import",
+            title: "ruling",
+            fields: [
+              "provider",
+              "api_key",
+              "api_type",
+              "base_url",
+              "model",
+              "cli_path",
+              "min_confidence",
+              "rate_limit",
+              "cli_max_concurrency",
+              "cli_timeout",
+              "cli_workdir",
+            ],
+            advanced: ["rate_limit", "cli_max_concurrency", "cli_timeout", "cli_workdir"],
+          },
+        ],
+      },
+      {
+        id: "agent",
+        blocks: [{ section: "agent", advanced: ["max_tokens", "retry_initial_s", "retry_max_s"] }],
+      },
+    ],
+  },
+  {
+    id: "system",
+    pages: [
+      { id: "test_mode", blocks: [{ section: "test_mode" }] },
+      {
+        id: "network",
+        blocks: [
+          {
+            section: "network",
+            fields: ["proxy", "timeout", "max_retries", "browser"],
+            advanced: ["max_retries"],
+          },
+        ],
+      },
+      {
+        id: "tasks",
+        blocks: [
+          { section: "worker", advanced: ["start_interval_exempt_types", "type_concurrency"] },
+          { section: "watcher", advanced: ["debounce_seconds"] },
+        ],
+      },
+      {
+        id: "data",
+        blocks: [
+          { section: "sources" },
+          { section: "logging", advanced: ["debug_capture_images", "debug_capture_videos"] },
+        ],
+      },
+      {
+        id: "r18",
+        blocks: [
+          {
+            section: "r18",
+            advanced: ["db_name", "read_user", "read_password", "read_timeout", "psql_path"],
+          },
+        ],
+      },
+    ],
+  },
+] as const satisfies readonly LayoutGroup[];
+
+// ==================== 编译期: 每个可见字段恰好登记一次 ====================
+
+type AllBlocks = (typeof SETTINGS_LAYOUT)[number]["pages"][number]["blocks"][number];
+
+type AssignedFields<S extends SectionName> =
+  Extract<AllBlocks, { section: S }> extends infer B
+    ? B extends { fields: readonly (infer F)[] }
+      ? F
+      : B extends { section: S }
+        ? VisibleField<S>
+        : never
+    : never;
+
+type Missing = {
+  [S in SectionName]: `${S}.${Exclude<VisibleField<S>, AssignedFields<S>>}`;
+}[SectionName];
+
+/** 整块 (不写 fields) 的 section 不能再拆出别的块, 否则同一字段出现两次. */
+type WholeTwice = {
+  [S in SectionName]: Extract<AllBlocks, { section: S }> extends infer B
+    ? [B] extends [never]
+      ? never
+      : Extract<B, { fields: readonly unknown[] }> extends never
+        ? never
+        : Exclude<B, { fields: readonly unknown[] }> extends never
+          ? never
+          : S
+    : never;
+}[SectionName];
+
+/**
+ * 报错时把鼠标放在 `coverageCheck` 上看缺的是哪些路径 (形如 `scraping.new_field`),
+ * 把它们登记到上面合适的页里.
+ */
+const coverageCheck: [Missing] extends [never] ? true : Missing = true;
+const wholeTwiceCheck: [WholeTwice] extends [never] ? true : WholeTwice = true;
+void coverageCheck;
+void wholeTwiceCheck;
