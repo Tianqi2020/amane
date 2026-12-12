@@ -174,3 +174,19 @@ async def test_romanized_preference_only_for_japanese_language_fields() -> None:
     )
     assert result.metadata.directors == ["SamoAri"]
     assert DIRECTORS not in result.field_notes or not result.field_notes["directors"]
+
+
+PUBLISHER = MetadataField.PUBLISHER
+
+
+@pytest.mark.asyncio
+async def test_studio_and_publisher_romanized_not_demoted() -> None:
+    """片商 / 发行商按中 > 英 > 日取, 不套罗马字降级: 前面来源的英文写法照常胜出."""
+    field_language = {**JP, PUBLISHER: Language.JP}
+    result = await _run_chain(
+        [(DMM, _meta(studio="Max A", publisher="Calen")), (LIB, _meta(studio="マックスエー", publisher="カレン"))],
+        field_language=field_language,
+    )
+    assert result.metadata.studio == "Max A" and result.metadata.publisher == "Calen"
+    assert result.field_sources["studio"] == str(DMM)
+    assert not result.field_notes.get("studio") and not result.field_notes.get("publisher")

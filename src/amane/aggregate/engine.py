@@ -1377,10 +1377,9 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             _fill_scalar(state.result, field, fallback[1], fallback[0])
 
 
-JP_PREFERRED_FIELDS: frozenset[MetadataField] = frozenset(
-    {MetadataField.DIRECTORS, MetadataField.SERIES, MetadataField.STUDIO, MetadataField.PUBLISHER}
-)
-"""日文口径 (``field_language`` 为 jp) 时, 罗马字写法排在含日文写法之后的字段 (演员走名单合并, 不在此列)."""
+JP_PREFERRED_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.DIRECTORS, MetadataField.SERIES})
+"""日文口径 (``field_language`` 为 jp) 时, 罗马字写法排在含日文写法之后的字段. 演员走名单合并, 不在此列;
+片商 / 发行商按「中文 > 英文 > 日文」取, 显示名由片商映射统一, 不在此列."""
 
 
 def _romanized(resolved: ResolvedField) -> bool:
