@@ -226,7 +226,16 @@ class R18Importer:
         engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT", hide_parameters=True)
         try:
             async with engine.connect() as conn:
+                # 官方 dump 已带的索引名是 PG 自动取的, 与这里的名字不同: 按定义里的表达式比, 已有同样表达式的索引就不再建.
+                existing = {
+                    R18Repository.index_signature(str(row[0]))
+                    for row in await conn.execute(
+                        text("SELECT indexdef FROM pg_indexes WHERE tablename = 'derived_video'")
+                    )
+                }
                 for statement in R18Repository.index_statements():
+                    if R18Repository.index_signature(statement) in existing:
+                        continue
                     await conn.execute(text(statement))
         except Exception:
             logger.warning("r18 import ensure indexes failed", db=db_name, exc_info=True)

@@ -499,6 +499,7 @@
     "loadAllImages": "加载全部图片",
     "useAll": "整列采用 {{source}}",
     "manualCurrent": "当前值为手改",
+    "fileMeasuredCurrent": "当前值取自文件实测片长",
     "staleSource": "旧数据"
   },
   "lock": {
