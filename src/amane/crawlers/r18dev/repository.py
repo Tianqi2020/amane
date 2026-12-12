@@ -107,6 +107,14 @@ def pick_rows(
     return rows[0], None
 
 
+def year_matched(rows: Sequence[dict], year: int | None) -> bool:
+    """``pick_rows`` 会不会按年份选行: 有发行年份相符 (没有就差一年) 的行."""
+    if year is None:
+        return False
+    years = [_row_year(row) for row in rows]
+    return any(y == year for y in years) or any(y is not None and abs(y - year) == 1 for y in years)
+
+
 _VIDEO_COLS = (
     "content_id, service_code, dvd_id, title_en, title_ja, comment_en, comment_ja, "
     "runtime_mins, release_date, sample_url, maker_id, label_id, series_id, "
