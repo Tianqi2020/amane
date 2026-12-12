@@ -10,7 +10,6 @@
 多个不同版次同时贴合时不换. 这里只放 DMM 页面这一侧的流程, 与站点无关的规则都在 ``editions``.
 """
 
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -28,6 +27,8 @@ from ..editions import (
     parse_cid,
     pick_by_duration,
     special_title,
+    tight_runtime,
+    url_cid,
 )
 from ..hint import hint_conflict
 from ..models import FileDuration, MediaMetadata, SearchQuery
@@ -43,14 +44,6 @@ __all__ = ["EditionHooks", "mono_url", "resolve_edition", "url_cid"]
 _SEARCH_PROBE_LIMIT = 4
 #: 镜像给出的 / 推导出的候选最多抓几页.
 _EDITION_PROBE_LIMIT = 3
-
-_URL_CID = re.compile(r"(?:cid|id|content)=([^/&?]+)")
-
-
-def url_cid(url: str) -> str | None:
-    """详情页地址里的内容标识 (小写); 取 cid / id / content 查询参数."""
-    match = _URL_CID.search(url)
-    return match.group(1).lower() if match else None
 
 
 def mono_url(cid: str) -> str:
@@ -149,7 +142,7 @@ def _pick_page(
 
 
 async def _with_partner(
-    url: str, page: MediaMetadata, partner_urls: Sequence[str], hooks: EditionHooks, *, number: str
+    url: str, page: MediaMetadata, partner_urls: Sequence[str], hooks: EditionHooks
 ) -> MediaMetadata:
     """配信页与同版本 (同店铺前缀以外的前缀 / 数字 / 后缀都相同) 的通販页合并; 通販页抓不到或不是同一部片时只用配信页."""
     if hooks.service_of(url) != "digital":
@@ -171,9 +164,7 @@ async def _with_partner(
     return page
 
 
-def _finish(
-    query: SearchQuery, base: MediaMetadata, page: MediaMetadata, pick: EditionPick, dvd_id: str | None = None
-) -> MediaMetadata:
+def _finish(base: MediaMetadata, page: MediaMetadata, pick: EditionPick, dvd_id: str | None = None) -> MediaMetadata:
     ref = edition_ref(pick, dvd_id=dvd_id)
     return page.model_copy(update={"edition": ref, "number": base.number})
 
@@ -200,9 +191,9 @@ async def _from_search(
     if found is None:
         return None
     url, page, pick = found
-    merged = await _with_partner(url, page, related, hooks, number=query.number)
+    merged = await _with_partner(url, page, related, hooks)
     hooks.logger.info("edition chosen by file duration", url=url, replaced=primary, runtime=page.runtime)
-    return url, _finish(query, result, merged, pick)
+    return url, _finish(result, merged, pick)
 
 
 async def _mirror_products(
@@ -218,6 +209,11 @@ async def _mirror_products(
         logger.warning("r18 edition lookup failed", number=number, error=str(exc))
         return None
     return [to_product(number, row) for row in rows]
+
+
+def _page_fits(page: MediaMetadata, file_duration: FileDuration) -> bool:
+    """抓到的页面片长与文件相符: 贴合或在用户容差内任一."""
+    return tight_runtime(page.runtime, file_duration) or file_duration.matches(page.runtime) is True
 
 
 def _same_edition(first: EditionProduct, other: EditionProduct) -> bool:
@@ -248,12 +244,12 @@ async def _from_mirror(
     for product in same[:_EDITION_PROBE_LIMIT]:
         url = _product_url(product)
         pages = await _probe(query, [url], hooks, limit=1)
-        if not pages or file_duration.matches(pages[0][1].runtime) is not True:
+        if not pages or not _page_fits(pages[0][1], file_duration):
             continue
         page = pages[0][1]
         partner_dvd = next((p.dvd_id for p in same if p.dvd_id), None)
         hooks.logger.info("edition page matches file", number=query.number, url=url, kind=str(pick.kind))
-        return url, _finish(query, result, page, EditionPick(product, pick.kind), product.dvd_id or partner_dvd)
+        return url, _finish(result, page, EditionPick(product, pick.kind), product.dvd_id or partner_dvd)
     return None
 
 
@@ -274,7 +270,7 @@ async def _from_derived(
     url, page, pick = found
     # 推导出的页面标题与片长同样要满足版次规则 (``classify`` 在 ``pick_by_duration`` 里已判过).
     hooks.logger.info("derived edition page matches file", number=query.number, url=url, kind=str(pick.kind))
-    return url, _finish(query, result, page, pick)
+    return url, _finish(result, page, pick)
 
 
 async def resolve_edition(
@@ -292,16 +288,17 @@ async def resolve_edition(
     if file_duration is None:
         return primary, result
     verdict = file_duration.matches(result.runtime)
-    if verdict is True:
-        return primary, _annotate_special_page(query, result)
     if verdict is None:
         return primary, result
+    # 门槛是「文件与选定页贴合」, 不是用户容差: 默认容差 (10% / 5 分) 下 149 分的普通版也算吻合 163.6 分的文件, 但文件其实是 164 分的特典版.
+    if tight_runtime(result.runtime, file_duration):
+        return primary, _annotate_special_page(query, result)
     found = await _from_search(query, primary, urls, result, file_duration, hooks)
     if found is None:
         products = await _mirror_products(hooks.r18_db, query.number, url_cid(primary), hooks.logger)
         if products is not None:
             found = await _from_mirror(query, result, products, file_duration, hooks)
-        elif file_duration.seconds > (result.runtime or 0) * 60:
-            # 镜像用不了才推导; 文件比标称短的不会是特典版 (分割版也只在镜像里有数据时才判).
+        elif verdict is False and file_duration.seconds > (result.runtime or 0) * 60:
+            # 镜像用不了才推导 (多发请求, 仍用用户容差当门槛); 文件比标称短的不会是特典版 (分割版也只在镜像里有数据时才判).
             found = await _from_derived(query, primary, result, file_duration, hooks)
     return found if found is not None else (primary, result)

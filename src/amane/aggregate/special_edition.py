@@ -4,15 +4,15 @@
 (``keep``), 类别收敛 (``handlers/genre_canon.py``) 因此原样保留它, 不翻译、不送待审.
 """
 
-import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, special_marker
-from ..crawlers.models import FileDuration, MediaMetadata
+from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, special_marker, url_cid
+from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..enums import MetadataField
+from ..observability import current
 from .identity import WitnessDecision
 from .models import AggregatedMetadata, AggregateResult
 from .rescue import is_rescue_snapshot
@@ -23,6 +23,7 @@ __all__ = [
     "SPECIAL_EDITION_TAG",
     "UnfoundSpecial",
     "apply_special_edition_tag",
+    "apply_unfound_special_edition",
     "has_special_edition",
     "unfound_special_edition",
 ]
@@ -65,7 +66,6 @@ def apply_special_edition_tag(
 FILE_MEASURED_SOURCE = "file_measured"
 """``field_sources`` 里片长取自文件实测的记法 (与 ``manual`` / ``local_nfo`` 一样不是站点键)."""
 _NFO_SOURCE = "local_nfo"
-_CID = re.compile(r"(?:cid|id)=([a-z0-9_]+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -124,9 +124,9 @@ def unfound_special_edition(
         return UnfoundSpecial(minutes, EditionBasis.FILENAME_MARKER, marker)
     if (marker := special_marker(nfo_title)) is not None:
         return UnfoundSpecial(minutes, EditionBasis.LEGACY_NFO_CID, marker)
-    cid = _CID.search(nfo_source_url or "")
-    if cid is not None and has_special_suffix(cid.group(1)):
-        return UnfoundSpecial(minutes, EditionBasis.LEGACY_NFO_CID, cid.group(1))
+    cid = url_cid(nfo_source_url or "")
+    if cid is not None and has_special_suffix(cid):
+        return UnfoundSpecial(minutes, EditionBasis.LEGACY_NFO_CID, cid)
     for snapshot in _usable_snapshots(result):
         for candidate in snapshot.get("edition_candidates") or []:
             if (
@@ -136,3 +136,38 @@ def unfound_special_edition(
             ):
                 return UnfoundSpecial(minutes, EditionBasis.MIRROR_SIBLING, str(candidate.get("product_id")))
     return None
+
+
+def apply_unfound_special_edition(
+    result: AggregateResult,
+    query: SearchQuery,
+    file_name: str | None,
+    nfo: MediaMetadata | None,
+    number: str,
+) -> UnfoundSpecial | None:
+    """找不到商品的特典版: 把片长改写成文件实测分钟数, 来源记 ``file_measured``, 依据写进 ``field_notes`` (判定见 ``unfound_special_edition``).
+
+    ``file_name`` 是文件路径 (绑定的文件优先), ``nfo`` 是旧 NFO 的内容. 返回判定结果, 没有改动返回 ``None``.
+    """
+    found = unfound_special_edition(
+        result,
+        query.file_duration,
+        file_name=file_name,
+        nfo_title=nfo.title if nfo is not None else None,
+        nfo_source_url=nfo.source_url if nfo is not None else None,
+    )
+    if found is None:
+        return None
+    field_name = str(MetadataField.RUNTIME)
+    result.metadata.runtime = found.minutes
+    result.metadata.field_sources[field_name] = FILE_MEASURED_SOURCE
+    result.field_sources[field_name] = FILE_MEASURED_SOURCE
+    result.field_notes[field_name] = [f"{FILE_MEASURED_SOURCE}:{found.basis}"]
+    current().warning(
+        "special edition not found in any source, runtime taken from the file",
+        number=number,
+        runtime=found.minutes,
+        basis=str(found.basis),
+        evidence=found.evidence,
+    )
+    return found
