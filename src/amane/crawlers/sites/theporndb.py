@@ -17,6 +17,7 @@ from ...net.errors import FailureReason, RequestError, parse_detail
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import fold_number, fold_studio, is_same_number, parse_western_number
 from .kin8 import movie_id as kin8_movie_id
@@ -68,6 +69,11 @@ class ThePornDBCrawler(Crawler):
         return await self.client.check(f"{self.base_url}/auth/user", headers=self._headers(token))
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         """指纹优先于番号检索; 命中判据一律经 `pick_record`."""
         token = self._token()
         if not token:

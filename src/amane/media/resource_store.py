@@ -30,6 +30,7 @@ from ..db.repos.base import acquire_write_lock
 from ..db.shielded import new_session
 from ..net.egress import EgressPolicy
 from ..net.http import RemoteInfo, _replace_with_retry
+from ..sources import resource_context as rc
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
@@ -451,8 +452,28 @@ class ResourceStore:
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
 
-        async def rejected(check: str, info: dict[str, object]) -> Path | None:
-            """这次下载不采用: 现有文件与记录原样保留, 记下核对时间, 同一网址按核对间隔节流 (不每次重下)."""
+        async def rejected(
+            check: str,
+            info: dict[str, object],
+            outcome: str,
+            *,
+            status: int | None = None,
+            content_type: str | None = None,
+            size: int | None = None,
+            sha256: str | None = None,
+        ) -> Path | None:
+            """这次下载不采用: 现有文件与记录原样保留, 记下核对时间, 同一网址按核对间隔节流 (不每次重下).
+            ``outcome`` 等是给第一层 ``resource_fetches`` 的观测 (不影响判定)."""
+            await rc.note_resource_fetch(
+                url,
+                outcome,
+                kind=kind,
+                http_status=status,
+                content_type=content_type,
+                size=size,
+                sha256=sha256,
+                detail={"check": check, **info},
+            )
             await self._note_rejected(
                 url,
                 placeholder_row=placeholder_row,
@@ -496,25 +517,43 @@ class ResourceStore:
             ):
                 if placeholder:
                     logger.warning("resource is upstream placeholder", url=url, final_url=placeholder[0])
-                    return await rejected(CHECK_SOURCE_GONE, {"final_url": placeholder[0]})
+                    return await rejected(
+                        CHECK_SOURCE_GONE,
+                        {"final_url": placeholder[0]},
+                        rc.OUTCOME_PLACEHOLDER_REJECTED,
+                        status=statuses[-1] if statuses else None,
+                    )
                 logger.warning("resource download failed", url=url, host=urlsplit(url).hostname)
                 gone = next((c for c in statuses if is_source_gone(url, c, None)), None)
                 if gone is not None:
-                    return await rejected(CHECK_SOURCE_GONE, {"status": gone})
+                    return await rejected(CHECK_SOURCE_GONE, {"status": gone}, rc.OUTCOME_HTTP_ERROR, status=gone)
                 return await rejected(
-                    CHECK_CHANGED_UNFETCHED, {"download": "failed", "status": statuses[-1] if statuses else None}
+                    CHECK_CHANGED_UNFETCHED,
+                    {"download": "failed", "status": statuses[-1] if statuses else None},
+                    rc.OUTCOME_HTTP_ERROR,
+                    status=statuses[-1] if statuses else None,
                 )
             mime = detect_media_type(tmp)
             if image_only and not is_image_mime(mime):
                 logger.warning("resource is not an image", url=url, mime=mime)
-                return await rejected(CHECK_CHANGED_UNFETCHED, {"mime": mime})
+                return await rejected(CHECK_CHANGED_UNFETCHED, {"mime": mime}, rc.OUTCOME_NOT_IMAGE, content_type=mime)
             remote = self._remote_meta(info_out[0], CHECK_DOWNLOADED) if info_out else None
             new_hash = self._hash_file(tmp)
             new_size = tmp.stat().st_size
+            seen_status = info_out[0].status if info_out else None
+            seen_type = (info_out[0].content_type if info_out else None) or mime
             # 哈希是占位图的主判据: 占位图可能出现在任意网址 (含原网址直接回 200 的 printing.jpg).
             if is_placeholder_sha256(new_hash, self._ledger.confirmed_placeholder()):
                 logger.warning("resource content is a known placeholder image", url=url, sha256=new_hash)
-                return await rejected(CHECK_SOURCE_GONE, {"placeholder_sha256": new_hash})
+                return await rejected(
+                    CHECK_SOURCE_GONE,
+                    {"placeholder_sha256": new_hash},
+                    rc.OUTCOME_PLACEHOLDER_REJECTED,
+                    status=seen_status,
+                    content_type=seen_type,
+                    size=new_size,
+                    sha256=new_hash,
+                )
             # 大小兜底: 只对图片; 视频 (预告片) 不按大小判.
             uncalibrated: dict[str, object] | None = None
             if is_image_mime(mime) and kind != VIDEO_KIND:
@@ -535,7 +574,15 @@ class ResourceStore:
                     # 没带大小判据的入口 (图片代理、``resolve_source`` 等) 遇到清单里同网址同哈希、还没判为正常的疑似项, 同样不采用.
                     # (带了判据的以判据为准: 用户把下限调低后, 同一张图就该能被采用.)
                     logger.warning("resource is a listed suspect placeholder, not adopted", url=url, sha256=new_hash)
-                    return await rejected(CHECK_CHANGED_UNFETCHED, {"suspect": "listed", "size": new_size})
+                    return await rejected(
+                        CHECK_CHANGED_UNFETCHED,
+                        {"suspect": "listed", "size": new_size},
+                        rc.OUTCOME_SUSPECT_REJECTED,
+                        status=seen_status,
+                        content_type=seen_type,
+                        size=new_size,
+                        sha256=new_hash,
+                    )
                 if suspect is not None and new_hash not in self._ledger.confirmed_normal():
                     logger.warning(
                         "resource looks like a placeholder (small), not adopted",
@@ -546,11 +593,23 @@ class ResourceStore:
                         why=suspect,
                     )
                     self._note_suspect(url, kind, new_size, new_hash, suspect, old_size)
-                    return await rejected(CHECK_CHANGED_UNFETCHED, {"suspect": suspect, "size": new_size})
+                    return await rejected(
+                        CHECK_CHANGED_UNFETCHED,
+                        {"suspect": suspect, "size": new_size},
+                        rc.OUTCOME_SUSPECT_REJECTED,
+                        status=seen_status,
+                        content_type=seen_type,
+                        size=new_size,
+                        sha256=new_hash,
+                    )
             unchanged = False
+            had_row = False
+            prior_hash: str | None = None
             async with self._write_session() as session:
                 # 同 URL 已有记录 (文件丢了 / 被主动清掉) 时更新原行并把旧内容记进 history, 不插新行 (url 唯一).
                 row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+                had_row = row is not None
+                prior_hash = row.content_hash if row is not None else None
                 if row is None:
                     row = Resource(
                         url=url,
@@ -585,6 +644,24 @@ class ResourceStore:
                 await session.flush()
                 await _replace_with_retry(tmp, dest)
                 await session.commit()
+            # 第一层观测 (旁路, 失败只记 error): 首次采用 ok; 已有记录的重下按内容有没有变分开记.
+            await rc.note_resource_fetch(
+                url,
+                rc.OUTCOME_OK
+                if not had_row
+                else (rc.OUTCOME_CONTENT_UNCHANGED if unchanged else rc.OUTCOME_REDOWNLOADED),
+                kind=kind,
+                http_status=seen_status,
+                content_type=seen_type,
+                size=new_size,
+                sha256=new_hash,
+                prior_sha256=prior_hash if had_row else None,
+                detail=(
+                    {"reason": REASON_PLACEHOLDER_REPLACED if placeholder_row else (reason or "local_missing")}
+                    if had_row
+                    else None
+                ),
+            )
             if uncalibrated is not None:
                 logger.warning("small image from uncalibrated host adopted, listed for review", url=url, **uncalibrated)
                 self._note_suspect(url, kind, new_size, new_hash, REASON_UNCALIBRATED, None)
@@ -745,6 +822,20 @@ class ResourceStore:
         if not self._recheck_due(remote, recheck_hours):
             return None, None
         info = await self._probe(url, client, egress)
+
+        async def head(outcome: str, detail: dict[str, object] | None = None) -> None:
+            """HEAD 核对也是对外站的观测: 记进第一层 (``method = HEAD``), 不影响下面的判定."""
+            await rc.note_resource_fetch(
+                url,
+                outcome,
+                method="HEAD",
+                kind=kind,
+                http_status=info.status if info is not None else None,
+                content_type=info.content_type if info is not None else None,
+                size=info.length if info is not None else None,
+                detail={"local_sha256": record.content_hash, **(detail or {})},
+            )
+
         if info is not None:
             if is_source_gone(url, info.status, info.content_type) or (
                 info.final_url and _is_placeholder_url(info.final_url)
@@ -752,6 +843,7 @@ class ResourceStore:
                 logger.info(
                     "resource gone upstream, keeping local file", url=url, status=info.status, final=info.final_url
                 )
+                await head(rc.HEAD_SOURCE_GONE, {"final_url": info.final_url})
                 await self._note_remote_check(
                     url,
                     CHECK_SOURCE_GONE,
@@ -759,6 +851,7 @@ class ResourceStore:
                 )
                 return None, None
             if info.status is not None and info.status >= 400:
+                await head(rc.HEAD_UNVERIFIABLE)
                 await self._note_remote_check(url, CHECK_UNVERIFIABLE, detail={"status": info.status})
                 return None, None
         changed = self._remote_diff(record, remote, info) if info is not None else None
@@ -767,9 +860,11 @@ class ResourceStore:
                 placeholder_sizes(url) | self._ledger.confirmed_placeholder_sizes()
             ):
                 # HEAD 拿不到内容: 长度恰等于该主机某张已知占位图的大小, 宁可不换.
+                await head(rc.HEAD_SOURCE_GONE, {"length": info.length})
                 await self._note_remote_check(url, CHECK_SOURCE_GONE, detail={"length": info.length})
                 return None, None
             logger.info("resource changed upstream, downloading again", url=url, changed=sorted(changed))
+            await head(rc.HEAD_CHANGED, {"changed": changed})
             return REASON_REMOTE_CHANGED, changed
         compared = info is not None and bool(
             info.length is not None
@@ -777,6 +872,7 @@ class ResourceStore:
             or (info.last_modified and remote.get("last_modified"))
         )
         check = CHECK_SAME if compared else CHECK_UNVERIFIABLE
+        await head(rc.HEAD_UNCHANGED if compared else rc.HEAD_UNVERIFIABLE)
         merged = {k: v for k, v in remote.items() if k not in {"detail", "pending"}}
         merged.update({"checked_at": datetime.now(UTC).isoformat(), "check": check})
         if compared and info is not None:
@@ -1298,12 +1394,40 @@ class ResourceStore:
         part = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
         placeholder: list[str] = []
         statuses: list[int] = []
+        info_out: list[RemoteInfo] = []
 
         def reject_placeholder(final_url: str) -> bool:
             if _is_placeholder_url(final_url):
                 placeholder.append(final_url)
                 return True
             return False
+
+        # 记录的 kind 沿用这个网址最近一条 GET 观测的 (取回原图时已不知道当初是海报还是预告); 没有就按记录判视频
+        observed_kind = await rc.inherited_kind(url) or (VIDEO_KIND if self._is_video(record, None) else None)
+
+        async def failed(
+            failure: RestoreFailure,
+            outcome: str,
+            *,
+            status: int | None = None,
+            content_type: str | None = None,
+            size: int | None = None,
+            sha256: str | None = None,
+            detail: dict[str, object] | None = None,
+        ) -> RestoreFailure:
+            """取回原图在外站一侧的失败也是观测: 记进第一层 (不影响判定)."""
+            await rc.note_resource_fetch(
+                url,
+                outcome,
+                kind=observed_kind,
+                http_status=status,
+                content_type=content_type,
+                size=size,
+                sha256=sha256,
+                prior_sha256=record.content_hash,
+                detail={"restore": True, "reason": str(failure), **(detail or {})},
+            )
+            return failure
 
         try:
             if not await client.download(
@@ -1313,20 +1437,56 @@ class ResourceStore:
                 max_bytes=IMAGE_FETCH_MAX_BYTES,
                 reject_final_url=reject_placeholder,
                 status_out=statuses,
+                info_out=info_out,
             ):
+                status = statuses[-1] if statuses else None
                 if placeholder:
-                    return RestoreFailure("上游已把该图换成占位图", permanent=True)
+                    return await failed(
+                        RestoreFailure("上游已把该图换成占位图", permanent=True),
+                        rc.OUTCOME_PLACEHOLDER_REJECTED,
+                        status=status,
+                        detail={"final_url": placeholder[0]},
+                    )
                 if any(code in (404, 410) for code in statuses):
-                    return RestoreFailure(f"上游已没有该图 (HTTP {statuses[-1]})", permanent=True)
-                return RestoreFailure("重新下载失败", download=True)
+                    return await failed(
+                        RestoreFailure(f"上游已没有该图 (HTTP {statuses[-1]})", permanent=True),
+                        rc.OUTCOME_HTTP_ERROR,
+                        status=status,
+                    )
+                return await failed(RestoreFailure("重新下载失败", download=True), rc.OUTCOME_HTTP_ERROR, status=status)
             mime = detect_media_type(part)
+            got_status = info_out[0].status if info_out else None
+            got_type = (info_out[0].content_type if info_out else None) or mime
+            got_size = part.stat().st_size
             if not is_image_mime(mime):
-                return RestoreFailure("下载到的不是图片", permanent=True)
-            if is_placeholder_sha256(self._hash_file(part), self._ledger.confirmed_placeholder()):
-                return RestoreFailure("上游已把该图换成占位图", permanent=True)
+                return await failed(
+                    RestoreFailure("下载到的不是图片", permanent=True),
+                    rc.OUTCOME_NOT_IMAGE,
+                    status=got_status,
+                    content_type=got_type,
+                    size=got_size,
+                )
+            got_hash = self._hash_file(part)
+            if is_placeholder_sha256(got_hash, self._ledger.confirmed_placeholder()):
+                return await failed(
+                    RestoreFailure("上游已把该图换成占位图", permanent=True),
+                    rc.OUTCOME_PLACEHOLDER_REJECTED,
+                    status=got_status,
+                    content_type=got_type,
+                    size=got_size,
+                    sha256=got_hash,
+                )
             got = probe_size(part)
             if expected is not None and not self._size_matches(got, expected):
-                return RestoreFailure(f"尺寸与原图不符 (下载 {got}, 应为 {expected})", permanent=True)
+                return await failed(
+                    RestoreFailure(f"尺寸与原图不符 (下载 {got}, 应为 {expected})", permanent=True),
+                    rc.OUTCOME_SIZE_MISMATCH,
+                    status=got_status,
+                    content_type=got_type,
+                    size=got_size,
+                    sha256=got_hash,
+                    detail={"got": got, "expected": expected},
+                )
             try:
                 archived = self._archive_legacy_product(record, dest)  # 写回原图前另存超分结果 (Q148)
             except OSError as exc:
@@ -1350,6 +1510,17 @@ class ResourceStore:
                 except OSError as exc:
                     return RestoreFailure(f"写回原图失败: {exc}")
                 await session.commit()
+            await rc.note_resource_fetch(
+                url,
+                rc.OUTCOME_RESTORED,
+                kind=observed_kind,
+                http_status=got_status,
+                content_type=got_type,
+                size=got_size,
+                sha256=got_hash,
+                prior_sha256=record.content_hash,
+                detail={"restore": True},
+            )
             return None
         finally:
             with suppress(OSError):
