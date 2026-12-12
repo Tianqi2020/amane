@@ -169,5 +169,21 @@
       "name": "Test mode undo area",
       "note": "Original files kept by test mode, needed to undo. Cannot be cleared here; handle it in the Test mode section of Settings."
     }
+  },
+  "placeholders": {
+    "title": "Suspected placeholders to review",
+    "hint": "A downloaded image smaller than the size floor of its category (adjustable in settings), or far smaller than the old file on re-download, was not adopted (not stored on first download, does not replace on re-download). Confirm as placeholder: treated as a placeholder from then on; confirm as normal: no longer suspected.",
+    "empty": "Nothing to review",
+    "loadError": "Failed to load the review list",
+    "url": "URL",
+    "kind": "Category",
+    "size": "Size (old size)",
+    "reason": "Reason",
+    "reasons": {
+      "min_bytes": "Below category floor",
+      "ratio": "Far smaller than the old file"
+    },
+    "confirmPlaceholder": "Placeholder",
+    "confirmNormal": "Normal image"
   }
 }
