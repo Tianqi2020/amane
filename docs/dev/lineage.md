@@ -30,7 +30,7 @@
 - 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
 - 文件出处证据 (用户 12-11 预告: 以后接入视频下载来源 (论坛), 那里一般有视频名称等信息): 作为与旧 NFO 并列的「用户文件这边的证据」接入 `FileWitness` (新视图种类, 如 `download_source`), 参与 `duration_screen` / `compare_views` 的吻合组; 第二层里记成独立的来源类别 (`origin='file_provenance'`, `source_key` 为出处站键), 帖子快照同样按 `payload_sha256` 归第一层. 接口不用改表结构.
 - 文件时长对不上任何站时的细分 (用户 12-11): **已做 (本 PR)**. `parsing.explain_duration_gap`: `sync_duration_review` 写「片长不符」待审时, 取库里当前有效的站快照 (`current_sources`, 去掉过时与身份核对打了标记的站) 的标称片长; 每个给了片长的站都「差一点」(超出片长核对容差、没到 `is_far_duration`, 即 `FileDuration.far_from` 的口径) 且方向一致时, 在待审的 `differences` 里追加一项 `context` 条目 `{context: duration_gap, kind: likely_extra | likely_trimmed, minutes}` (`minutes` 取各站差距最小值: 是「不论以哪个站为准至少差这么多」的下限, 不被离群站拉扯); 有站已吻合 / 已 FAR / 方向不一致 / 没有站给片长就不加. `context` 条目不进接口的差异列表, 接口另给 `duration_gap`, 前端待审卡片显示「文件比各站标称长 (短) 约 N 分钟, 可能含预告或特典 (被剪短)」. 阈值全部复用片长核对容差, 没有新配置、没有迁移. 只用于展示: 不改任何判定; 待确认的待审在说明变了时刷新, 人工确认过的不因说明变化退回待审.
-- 降级站海报兜底: 非降级站有封面时海报留空靠物化裁切; 物化 / 裁切失败或关了 `crop_poster` 时海报为空. 应把降级站海报作为物化的最后候选.
+- 降级站海报兜底: **已做 (本 PR)**. 非降级站有封面时 `poster_urls` 仍留空靠物化裁切, 引擎把降级站的海报记进 `AggregatedMetadata.poster_fallback` (地址 -> 来源站键, 不进 `item_sources`); `materialize_images(fallback_poster_urls=…)` 在海报下载开着、裁切成功就不用, 海报仍为空 (裁切失败 / 关了 `crop_poster` / 类型不裁切) 时把它们当最后候选 (下载失败也保留地址); 整个物化没做成时 `ScrapeHandler` 同样退到它. 真用上的地址由 `_note_fallback_posters` 补记进 `item_sources["poster_urls"]`, 第二层照常记来源站 (不会落成 unsourced).
 
 ## 写库守卫与契约测试
 
@@ -53,7 +53,7 @@
 
 **来源怎么记** (第 1 轮修补): 引擎取值时逐项记下列表字段每一项来自哪个站 (`AggregatedMetadata.item_sources`: 图片 / 预告逐个地址, 演员逐个人名), 物化 (裁切海报) 产生的本地地址记在 `item_origins` (本地地址 -> 原网址), 第二层直接用, 不事后按值反推; 没有逐项记录的项 (标签翻译后、库里保留的旧值) 才在快照里按值找支持它的站, 先找没被禁用的站, 找不到再找被禁用的站——值万一进了库, 记到那个站名下并标 `barred:<状态>`, `trace(verdicts=["excluded"])` 就查得出来. 降级站的商品图片 / 预告只在别的站都没有值时才兜底 (`_assemble_url_fields`, 段间调用同样传 `demoted`).
 
-**海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不拿降级站 (另一个商品) 的海报兜底; 只有别的站海报和封面都没有时才轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
+**海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不先拿降级站 (另一个商品) 的海报; 裁切没成功或关了 `crop_poster` 时降级站海报是最后候选 (`poster_fallback`); 别的站海报和封面都没有时直接轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
 
 **点选不排整理**: 身份待审上的「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
 

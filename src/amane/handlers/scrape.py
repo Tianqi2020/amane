@@ -705,6 +705,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     self._resource_store.data_dir,
                     content_type=content_type,
                     extrafanart_urls=result.metadata.extrafanart_urls,
+                    fallback_poster_urls=list(result.metadata.poster_fallback),
                 )
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
@@ -713,6 +714,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 images_materialized = True
             except Exception:
                 current().warning("image materialization failed, keeping raw urls", number=payload.number)
+
+        if not images_materialized and not poster_out:
+            poster_out = list(result.metadata.poster_fallback)  # 没物化成: 海报留空的话, 降级站的海报是最后的候选
+        self._note_fallback_posters(result.metadata, poster_out)
 
         await self.report_progress(len(SCALAR_FIELDS) + 1, progress_total, "materialize")
 
@@ -1624,6 +1629,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             online_found=online_found,
         )
         return summary, outcome
+
+    @staticmethod
+    def _note_fallback_posters(metadata: AggregatedMetadata, poster_urls: Sequence[str]) -> None:
+        """海报真用上了降级站的地址 (裁切没成功 / 关了裁切 / 没物化成): 第二层照常要来源站, 在这里补记进 ``item_sources``."""
+        for url in poster_urls:
+            source = metadata.poster_fallback.get(url)
+            if source is not None:
+                metadata.item_sources.setdefault("poster_urls", {})[url] = source
 
     @staticmethod
     def _note_materialized_origins(metadata: AggregatedMetadata, origins: Mapping[str, str]) -> None:
