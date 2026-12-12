@@ -104,6 +104,7 @@ from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
 from ..plugins.models import SourceDescriptor, SourceTrait
+from ..sources import runtime as sources_runtime
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import looks_repetitive, strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
@@ -735,6 +736,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
         stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted)
+        # 第一层 (来源库): 本次真请求的快照 / 页面 / 失败尝试; 在进入第二层 lineage_write 的范围之前写, 不进它的事务.
+        # 返回的 ``{站键: payload_sha256}`` 与第二层按 raw 快照现算的哈希同口径 (``raw_archive.payload_sha256``), 见 ``_record_sources``.
+        await self._record_sources(result, payload, latest)
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -993,6 +997,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return
         await self._repo.reopen_identity(review.id)
         current().warning("identity release invalidated, review reopened", review_id=review.id, sites=dict(invalid))
+
+    async def _record_sources(self, result: AggregateResult, payload: ScrapePayload, prior: Metadata | None) -> None:
+        """第一层: 这次刮削真请求到的站点快照、详情页与失败尝试写进来源库. 写失败只记 error, 不挡刮削.
+
+        TODO: 演员刮削 (``handlers/actor_scrape.py``) 同样要接入 (subject_kind=actor), 本期不做.
+        """
+        store = sources_runtime.get_store()
+        if store is None or not (result.observations or result.attempts):
+            return
+        await store.record_observations(
+            subject_kind="movie",
+            subject_key=payload.number,
+            observations=result.observations,
+            attempts=result.attempts,
+            metadata_id=prior.id if prior is not None else None,
+            task_id=get_task_id(),
+        )
 
     async def _record_lineage(
         self, meta: Metadata, result: AggregateResult, bound: MediaFile | None, payload: ScrapePayload

@@ -99,6 +99,8 @@ async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: 
     _write(data_dir / "archive" / "raw-snapshots-202611.jsonl", 10)
     _write(data_dir / "raw-pages.db", 300)
     _write(data_dir / "raw-pages.db-wal", 20)
+    _write(data_dir / "sources.db", 150)
+    _write(data_dir / "sources.db-wal", 10)
 
     # 日志目录: 当前日志 + 轮转备份 + 三个任务目录.
     _write(log_dir / "app.log", 700)
@@ -163,6 +165,8 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
         "data_dir/archive": (100, 2, "protected"),
         # 详情页原文库 (含 WAL 旁路文件): 显示大小, 受保护.
         "data_dir/raw_pages": (320, 2, "protected"),
+        # 来源库 (第一层观测, 含 WAL 旁路文件): 同样显示大小、受保护.
+        "data_dir/sources": (160, 2, "protected"),
         "log_dir/app_logs": (1110, 4, "safe"),
         # 执行中与排队中的任务日志不计入, 只剩已完成的那个.
         "log_dir/task_logs": (800, 1, "safe"),
@@ -205,6 +209,15 @@ async def test_raw_pages_is_protected_and_cannot_be_cleared(client: AsyncClient,
     assert (world.data_dir / "raw-pages.db").exists()
     # 整批先校验: 受保护的拒绝时, 同批里可清的也没有动.
     assert len(list(world.data_dir.glob("amane.db.pre-migrate-*.bak"))) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sources_is_protected_and_cannot_be_cleared(client: AsyncClient, world: World) -> None:
+    items = _by_key((await client.get("data-usage")).json())
+    assert items["data_dir/sources"]["clearable"] is False
+    response = await client.post("data-usage/clear", json={"keys": ["data_dir/sources"]})
+    assert response.status_code >= 400
+    assert (world.data_dir / "sources.db").exists()
 
 
 def test_cache_levels_mean_may_not_come_back() -> None:

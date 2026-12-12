@@ -48,7 +48,8 @@ from ..scheduler.feeds import FeedService
 from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
-from ..sources import RAW_PAGES_DB_NAME, RawPageStore
+from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from ..sources import runtime as sources_runtime
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -134,6 +135,10 @@ class AppSession:
             await self.runtime.translation_cache.close()
         if self.runtime.ruling_store is not None:
             await self.runtime.ruling_store.close()
+        if self.runtime.sources_store is not None:
+            if sources_runtime.get_store() is self.runtime.sources_store:
+                sources_runtime.set_store(None)
+            await self.runtime.sources_store.close()
         if self.runtime.raw_page_store is not None:
             await self.runtime.raw_page_store.close()
         if self.runtime.lineage_store is not None:
@@ -220,6 +225,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
     # 详情页原文库 (第一层): 独立 SQLite, 不经 Alembic, 数据管理页归「受保护」, 导出与备份不带. 惰性建连.
     raw_page_store = RawPageStore(cold.data_dir / RAW_PAGES_DB_NAME)
+    # 来源库 (第一层: 站点快照观测、页面观测、失败尝试): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
+    sources_store = SourcesStore(cold.data_dir / SOURCES_DB_NAME, raw_page_store)
+    sources_runtime.set_store(sources_store)
     # 第二层 (字段来源、身份判定记录): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
     lineage_store = LineageStore(cold.data_dir / "lineage.db")
     lineage_runtime.set_store(lineage_store)
@@ -397,6 +405,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         translation_coalescer=translation_coalescer,
         ruling_store=ruling_store,
         raw_page_store=raw_page_store,
+        sources_store=sources_store,
         lineage_store=lineage_store,
         hot_source=hot_source,
         r18_db=r18_db,

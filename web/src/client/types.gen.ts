@@ -1966,7 +1966,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'sources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult

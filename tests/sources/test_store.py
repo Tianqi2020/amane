@@ -1,0 +1,214 @@
+"""来源库 (sources.db): 建表、同哈希只写 seen、内容变化取代旧行、失败不顶替、事务、返回哈希、表结构版本."""
+
+import dataclasses
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from amane.aggregate.models import FetchAttempt, SiteObservation
+from amane.crawlers.http import CapturedPage
+from amane.db import raw_archive
+from amane.lineage import append_only as ao
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
+from amane.sources.store import SCHEMA_VERSION, is_sources_file
+
+NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
+
+
+def _page(body: bytes = b"<html>detail</html>", status: int = 200, **kw) -> CapturedPage:
+    return CapturedPage(
+        method="GET",
+        url="https://x.test/d/1",
+        final_url=None,
+        http_status=status,
+        content_type="text/html",
+        fetched_at=NOW,
+        rendered=False,
+        truncated=False,
+        body=body,
+        **kw,
+    )
+
+
+def _obs(key: str = "dmm", title: str = "标题", pages: list[CapturedPage] | None = None, **extra) -> SiteObservation:
+    return SiteObservation(
+        key=key,
+        payload={"number": "AAA-001", "title": title, **extra},
+        detail_url="https://x.test/d/1",
+        fetched_at=NOW,
+        pages=pages if pages is not None else [_page()],
+        duration_ms=12,
+    )
+
+
+@pytest.fixture
+def stores(tmp_path: Path) -> tuple[SourcesStore, RawPageStore]:
+    pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
+    return SourcesStore(tmp_path / SOURCES_DB_NAME, pages), pages
+
+
+async def _record(store: SourcesStore, observations=(), attempts=(), **kw) -> dict[str, str]:
+    return await store.record_observations(
+        subject_kind="movie", subject_key="AAA-001", observations=observations, attempts=attempts, task_id=7, **kw
+    )
+
+
+async def _all(store: SourcesStore, table: str) -> list[dict]:
+    conn = await store.connection()
+    return await ao.history_rows(conn, table)
+
+
+@pytest.mark.asyncio
+async def test_creates_tables_and_version(tmp_path: Path) -> None:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    assert not (tmp_path / SOURCES_DB_NAME).exists()  # 惰性建连
+    await store.connection()
+    await store.close()
+    with sqlite3.connect(tmp_path / SOURCES_DB_NAME) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)")}
+    assert {"snapshots", "snapshot_seen", "page_fetches", "fetch_attempts"} <= tables
+    assert not tables & {"resource_fetches", "purge_log", "purged_snapshots"}
+    assert set(ao.COMMON_COLUMNS) <= cols and {"payload_sha256", "payload", "time_basis", "page_shas"} <= cols
+
+
+@pytest.mark.asyncio
+async def test_newer_schema_version_is_refused(tmp_path: Path) -> None:
+    with sqlite3.connect(tmp_path / SOURCES_DB_NAME) as conn:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    with pytest.raises(RuntimeError, match="比本程序认识的新"):
+        await store.connection()
+    # 记录接口不抛 (旁路): 只记 error, 返回空
+    assert await _record(store, [_obs()]) == {}
+
+
+@pytest.mark.asyncio
+async def test_first_write_returns_hashes_and_stores_canonical_payload(stores) -> None:
+    store, pages = stores
+    hashes = await _record(store, [_obs("dmm"), _obs("javdb:zh_cn", title="另一个")], metadata_id=5)
+    assert set(hashes) == {"dmm", "javdb:zh_cn"}
+    rows = {r["site_key"]: r for r in await _all(store, "snapshots")}
+    assert (
+        rows["dmm"]["payload_sha256"]
+        == hashes["dmm"]
+        == raw_archive.payload_sha256({"number": "AAA-001", "title": "标题"})
+    )
+    assert decode_payload(rows["dmm"]["payload"]) == {"number": "AAA-001", "title": "标题"}
+    assert rows["dmm"]["metadata_id"] == 5 and rows["dmm"]["task_id"] == 7 and rows["dmm"]["time_basis"] == "observed"
+    assert rows["dmm"]["superseded_by"] is None and rows["dmm"]["http_status"] == 200
+    fetches = await _all(store, "page_fetches")
+    assert len(fetches) == 2 and fetches[0]["snapshot_id"] == rows["dmm"]["id"]
+    assert await pages.get(fetches[0]["page_sha256"]) == b"<html>detail</html>"
+    await store.close()
+    await pages.close()
+
+
+@pytest.mark.asyncio
+async def test_marks_do_not_change_hash(stores) -> None:
+    store, _ = stores
+    a = await _record(store, [_obs()])
+    b = await _record(store, [_obs(_identity={"state": "held"})])
+    assert a == b
+    assert len(await _all(store, "snapshots")) == 1
+
+
+@pytest.mark.asyncio
+async def test_same_hash_only_writes_seen(stores) -> None:
+    store, _ = stores
+    first = await _record(store, [_obs()])
+    second = await _record(store, [_obs()])
+    assert first == second
+    snaps = await _all(store, "snapshots")
+    seen = await _all(store, "snapshot_seen")
+    assert len(snaps) == 1 and len(seen) == 1
+    assert seen[0]["snapshot_id"] == snaps[0]["id"] and seen[0]["task_id"] == 7
+    # 页面观测照记, 指向当前快照与 seen 行
+    fetches = await _all(store, "page_fetches")
+    assert len(fetches) == 2 and fetches[1]["seen_id"] == seen[0]["id"] and fetches[1]["snapshot_id"] == snaps[0]["id"]
+    assert fetches[0]["page_sha256"] == fetches[1]["page_sha256"]
+
+
+@pytest.mark.asyncio
+async def test_changed_content_supersedes_old_row(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="旧")])
+    await _record(store, [_obs(title="新")])
+    old, new = await _all(store, "snapshots")
+    assert old["superseded_by"] == new["id"] and old["superseded_at"] is not None
+    assert new["superseded_by"] is None
+    assert decode_payload(old["payload"])["title"] == "旧"  # 旧行保留
+    conn = await store.connection()
+    current = await ao.current_rows(conn, "snapshots", {"subject_key": "AAA-001", "site_key": "dmm"})
+    assert [r["id"] for r in current] == [new["id"]]
+    # 别的站互不影响
+    await _record(store, [_obs("javdb", title="旧")])
+    assert len([r for r in await _all(store, "snapshots") if r["superseded_by"] is None]) == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_or_empty_never_supersede(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs()])
+    empty = SiteObservation("dmm", {"number": "AAA-001", "title": None, "actors": [], "tags": []}, None, NOW, [_page()])
+    attempts = [
+        FetchAttempt("javdb", "miss", NOW, pages=[_page(status=404)]),
+        FetchAttempt("javbus", "clue_mismatch", NOW),
+        FetchAttempt("r18dev", "error", NOW, reason="timeout"),
+        FetchAttempt("heyzo", "miss", NOW, pages=[_page(status=503)]),
+    ]
+    hashes = await _record(store, [empty], attempts)
+    assert hashes == {}
+    snaps = await _all(store, "snapshots")
+    assert len(snaps) == 1 and snaps[0]["superseded_by"] is None
+    got = {r["site_key"]: r for r in await _all(store, "fetch_attempts")}
+    assert got["dmm"]["outcome"] == "empty"
+    assert got["javdb"]["outcome"] == "miss" and got["javdb"]["http_status"] == 404
+    assert got["javbus"]["outcome"] == "clue_mismatch"
+    assert got["r18dev"]["outcome"] == "error" and got["r18dev"]["reason"] == "timeout"
+    assert got["heyzo"]["outcome"] == "http_error" and got["heyzo"]["http_status"] == 503
+    assert len(await _all(store, "snapshot_seen")) == 0
+
+
+@pytest.mark.asyncio
+async def test_truncated_page_is_recorded_without_body(stores) -> None:
+    store, pages = stores
+    big = dataclasses.replace(_page(body=b""), truncated=True)
+    await _record(store, [_obs(pages=[big])])
+    (fetch,) = await _all(store, "page_fetches")
+    assert fetch["truncated"] == 1 and fetch["page_sha256"] is None
+    (snap,) = await _all(store, "snapshots")
+    assert snap["page_shas"] is None
+    await pages.close()
+
+
+@pytest.mark.asyncio
+async def test_one_transaction_rolls_back_everything(stores, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, _ = stores
+    await _record(store, [_obs("dmm")])
+    real = ao.append_row
+    calls = {"n": 0}
+
+    async def flaky(conn, table, values, **kw):
+        if table == "snapshots":
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise sqlite3.OperationalError("disk full")
+        return await real(conn, table, values, **kw)
+
+    monkeypatch.setattr(ao, "append_row", flaky)
+    result = await _record(store, [_obs("dmm", title="变了"), _obs("javdb")], [FetchAttempt("heyzo", "miss", NOW)])
+    assert result == {}  # 失败只记 error, 不抛
+    monkeypatch.undo()
+    snaps = await _all(store, "snapshots")
+    assert [(r["site_key"], r["superseded_by"]) for r in snaps] == [("dmm", None)]  # 第一个站的改动也回滚了
+    assert await _all(store, "fetch_attempts") == []
+    # 之后仍可正常写
+    assert set(await _record(store, [_obs("javdb")])) == {"javdb"}
+
+
+def test_is_sources_file() -> None:
+    assert is_sources_file("sources.db") and is_sources_file("SOURCES.DB-wal") and not is_sources_file("raw-pages.db")

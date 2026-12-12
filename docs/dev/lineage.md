@@ -13,7 +13,7 @@
 | `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced)、`source_key`、`payload_sha256`、`steps`、`locked` |
 | `field_disagreements` | 字段分歧清单 (只记录, 不改值) | `field`、`chosen_source`、`majority`、`values_by_site` |
 
-**写入顺序**: 第一层 (raw 快照) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
+**写入顺序**: 第一层 (来源库 `sources.db`: 刮削真请求到的快照、页面、失败尝试, `SourcesStore.record_observations`; 哈希口径 `raw_archive.payload_sha256` 去掉顶层 `_` 标记键, 第二层引用它) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
 
 ## 通用只追加底座
 
