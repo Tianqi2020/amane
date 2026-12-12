@@ -1237,12 +1237,15 @@ class DmmCrawler(Crawler):
 
     @staticmethod
     def _align_number(result: MediaMetadata | None, number: str) -> MediaMetadata | None:
-        """通販 cid 推不出前缀里的数字 (``t2800595`` 无从知道是 T28-595); 候选页已按检索番号的 cid 形态筛过, 前缀对不上时
+        """通販 cid 推不出前缀里的数字 (``t2800595`` 无从知道是 T28-595); 候选页已按检索番号的 cid 形态筛过, 拼起来的 cid 与检索番号一致而前缀拆法不同时
         直接用检索时的番号."""
         if result is None:
             return None
         asked, got = split_cid_number(number), split_cid_number(result.number)
-        if asked is None or got is None or asked[0] == got[0]:
+        if asked is None or got is None:
+            return result
+        # 只有两边拼起来的 cid 形态一致 (t + 28595 与 t28 + 595) 才是同一部片被拆错了前缀; 别的差异原样保留.
+        if got[0] + got[1].lstrip("0") != asked[0] + asked[1].lstrip("0") or got[0] == asked[0]:
             return result
         return result.model_copy(update={"number": f"{asked[0].upper()}-{asked[1].lstrip('0').zfill(3)}"})
 
