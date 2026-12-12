@@ -37,6 +37,13 @@ def test_no_note_when_conditions_fail(runtimes: list[int | None], minutes: float
     assert _gap(runtimes, minutes) is None
 
 
+def test_gap_that_rounds_to_zero_minutes_is_not_reported() -> None:
+    assert explain_duration_gap([120], 120 * 60.0 + 20, percent=0.0, minutes=0.0) is None
+    assert explain_duration_gap([120], 121 * 60.0, percent=0.0, minutes=0.0) == DurationGap(
+        DurationGapKind.LIKELY_EXTRA, 1
+    )
+
+
 def test_sites_without_runtime_are_ignored() -> None:
     assert _gap([None, 120], 135) == DurationGap(DurationGapKind.LIKELY_EXTRA, 15)
 

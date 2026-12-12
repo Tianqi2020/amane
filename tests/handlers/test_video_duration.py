@@ -1036,26 +1036,64 @@ async def test_gap_note_ignores_barred_sites_and_refreshes_pending_review(repo: 
         raw={"a": {"runtime": 110}, "c": {"runtime": 30, "_identity": {"state": "excluded"}}},
     )
     summary = await check_durations(repo, DEFAULT)
-    assert summary.refreshed == 1
+    # 标称与实际都没变, 只是说明变了: 就地更新说明, 不算刷新, 更新时间与分组都不动.
+    assert (summary.refreshed, summary.created) == (0, 0)
     second = await _dur(repo, media_id)
     assert second is not None and second.differences[-1] == {
         "context": "duration_gap",
         "kind": "likely_extra",
         "minutes": 25,
     }
+    assert (second.id, second.updated_at, second.group_id) == (first.id, first.updated_at, first.group_id)
+    assert second.status is IdentityReviewStatus.PENDING
 
 
 @pytest.mark.asyncio
 async def test_confirmed_review_stays_confirmed_when_only_gap_note_changes(repo: Repository, tmp_path: Path) -> None:
-    _, media_id = await _film_with_raw(repo, tmp_path, "GAP-005", 120, 135 * 60.0, {"a": 120})
+    meta_id, media_id = await _film_with_raw(repo, tmp_path, "GAP-005", 120, 135 * 60.0, {"a": 120})
     await check_durations(repo, DEFAULT)
     review = await _dur(repo, media_id)
     assert review is not None and review.id is not None
     await repo.resolve_identity(review.id, IdentityResolution.CONFIRMED)
+    confirmed = await _dur(repo, media_id)
+    assert confirmed is not None
     await repo.upsert_metadata(number="GAP-005", merge_raw=True, raw={"a": {"runtime": 110}})
-    await check_durations(repo, DEFAULT)
+    # 预筛会跳过这种已确认且数字没变的: 直接调写事务里的核对.
+    synced = await repo.sync_duration_review(
+        meta_id,
+        tolerance_percent=DEFAULT.duration_tolerance_percent,
+        tolerance_minutes=DEFAULT.duration_tolerance_minutes,
+    )
+    assert (synced.created, synced.refreshed) == (0, 0)
     after = await _dur(repo, media_id)
     assert after is not None and (after.status, after.resolution) == (
         IdentityReviewStatus.RESOLVED,
         IdentityResolution.CONFIRMED,
     )
+    # 状态与更新时间不动, 展示用的说明跟着更新.
+    assert after.updated_at == confirmed.updated_at
+    assert after.differences[-1] == {"context": "duration_gap", "kind": "likely_extra", "minutes": 25}
+
+
+@pytest.mark.asyncio
+async def test_gap_note_ignores_legacy_nfo_and_demoted_or_disputed_sites(repo: Repository, tmp_path: Path) -> None:
+    """旧 NFO 是用户文件这边的证据, 不算站 (它与文件吻合也不影响说明); 降级 / 存疑的站是另一个商品, 片长不进计算."""
+    _, nfo_id = await _film_with_raw(
+        repo, tmp_path, "GAP-006", 120, 135 * 60.0, {"dmm": 120, "javbus": 118, "local_nfo": 135}
+    )
+    _, demoted_id = await _film_with_raw(repo, tmp_path, "GAP-007", 120, 135 * 60.0, {"dmm": 120, "javbus": 118})
+    await repo.upsert_metadata(
+        number="GAP-007",
+        merge_raw=True,
+        raw={
+            "dmm": {"runtime": 120},
+            "javbus": {"runtime": 118},
+            "r18dev": {"runtime": 49, "_identity": {"state": "demoted"}},
+            "javdb": {"runtime": 30, "_identity": {"state": "disputed"}},
+        },
+    )
+    await check_durations(repo, DEFAULT)
+    for media_id in (nfo_id, demoted_id):
+        review = await _dur(repo, media_id)
+        assert review is not None
+        assert review.differences[-1] == {"context": "duration_gap", "kind": "likely_extra", "minutes": 15}
