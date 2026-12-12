@@ -2806,5 +2806,13 @@
   "keep_name": null,
   "confidence": 1.0,
   "reason": "DMM 的合并写法, 即 マッサージ (按摩) (Q131 D2)"
+ },
+ {
+  "alias": "特典版",
+  "action": "keep",
+  "code": null,
+  "keep_name": "特典版",
+  "confidence": 1.0,
+  "reason": "商品版次标签: 文件对应的是内容不同的特典版商品 (程序自己写入, 不是来源站的分类)"
  }
 ]

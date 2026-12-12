@@ -215,6 +215,7 @@ def build_verdicts(
                 "basis": info.get("basis"),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
+                "edition": dumps(snap.get("edition")) if isinstance(snap, Mapping) else None,
             }
         )
     return out

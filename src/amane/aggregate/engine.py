@@ -108,6 +108,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
+from .special_edition import apply_special_edition_tag
 from .stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, identity_mark, retry_decision
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -367,6 +368,7 @@ async def aggregate(
         if key in raw:
             raw[key][RESCUE_MARK] = True
 
+    apply_special_edition_tag(state.result, state.usable)
     _sanitize_aggregated_lists(state.result)
     warnings = actor_completeness_warnings(
         raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors
