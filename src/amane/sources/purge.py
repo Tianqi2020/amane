@@ -12,7 +12,7 @@
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
-``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET 和最新的一条 HEAD (当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
+``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET、最新的一条 HEAD 和最新的一条 PEEK (读尺寸, 当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
 ``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``restore`` / ``expire``), 都只追加.
 
@@ -1047,6 +1047,8 @@ class SourcesPurger:
             stream = _iter_package(package, summary)
             try:
                 try:
+                    # 注意: 原文 (原文库) 在 _restore_stream 里是分批先提交的, 主库的行事务在后面才提交; 若中途失败主库回滚,
+                    # 已放回原文库的原文会成为孤儿原文. 下次保留期清理会把孤儿原文带走; 代价只是 restore 报告里的 pages 数会偏高.
                     await self._restore_stream(conn, stream, report, _iso(self._clock()))
                     await ao.append_row(
                         conn,
@@ -1200,6 +1202,8 @@ class SourcesPurger:
                     continue
                 name = row["archive_path"]
                 try:
+                    # 顺序是有意的: 先删包、后写 expire 记录. 删包失败 (抛异常) 时不会留下「已到期」的假记录 (那会让 restore 拒绝
+                    # 一个其实还在的包); 反过来包删了而记录没写成, 下次再跑 unlink(missing_ok) 无害, 记录补上即可.
                     if name and _PACKAGE_NAME.match(name):
                         (self._archive() / name).unlink(missing_ok=True)
                     await ao.append_row(

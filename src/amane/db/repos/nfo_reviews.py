@@ -1,15 +1,14 @@
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select, update
 
-from ...enums import MetadataField
+from ...enums import FAILURE_REASON_PREFIX, MetadataField
 from ...parsing import ContentType
 from ..models import (
     LOCKED_FIELD_NOTE,
-    RULE_REASON_PREFIX,
     Actor,
     ActorAlias,
     IdentityReview,
@@ -22,15 +21,6 @@ from ..models import (
     NfoReviewStatus,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-
-
-def is_rule_decided(review: NfoFieldReview) -> bool:
-    """规则定值的行 (``legacy_nfo.apply_import`` 的 ``RULED`` 分支): 导入时没有加锁, 清行时也不解锁."""
-    return (
-        review.status is NfoReviewStatus.LLM
-        and review.confidence is None
-        and review.reason.startswith(RULE_REASON_PREFIX)
-    )
 
 
 @dataclass(frozen=True)
@@ -59,9 +49,9 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         """待审记录里「没有经过大模型」的条目所关联的文件, 每个文件一行, 按文件 id 升序.
 
         「没有经过大模型」按记录本身判定, 大模型给出过结论 (哪怕把握低或判无法判断并写了理由) 的不算, 人工已处理的不算:
-        - 字段审核: ``PENDING`` 且 ``confidence`` 为空且 ``reason`` 为空. 裁决器缺失或请求失败 / 答复无法解析时
-          都是这样的记录 (``apply_import``); 大模型答 undecided 时 ``reason`` 通常有内容, 把握低时 ``confidence`` 有值;
-        - 身份审核: ``PENDING`` 且 verdict 为 ``UNAVAILABLE`` (没有裁决器), 或为 ``UNDECIDED`` 且 ``confidence`` 与 ``reason`` 都空.
+        - 字段审核: ``PENDING`` 且 ``confidence`` 为空且 ``reason`` 为空或以「裁决请求失败：」开头. 裁决器缺失 (理由空) 或请求失败 / 答复无法解析
+          (理由写失败类别) 时都是这样的记录 (``apply_import``); 大模型答 undecided 时 ``reason`` 通常有内容, 把握低时 ``confidence`` 有值;
+        - 身份审核: ``PENDING`` 且 verdict 为 ``UNAVAILABLE`` (没有裁决器, 或请求失败: 理由以「裁决请求失败：」开头), 或为 ``UNDECIDED`` 且 ``confidence`` 与 ``reason`` 都空.
         """
         field_stmt = (
             select(MediaFile, Metadata)
@@ -71,7 +61,10 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     select(col(NfoFieldReview.metadata_id)).where(
                         col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
                         col(NfoFieldReview.confidence).is_(None),
-                        col(NfoFieldReview.reason) == "",
+                        or_(
+                            col(NfoFieldReview.reason) == "",
+                            col(NfoFieldReview.reason).startswith(FAILURE_REASON_PREFIX),
+                        ),
                     )
                 )
             )
@@ -184,7 +177,10 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         col(NfoFieldReview.metadata_id) == metadata_id,
                         col(NfoFieldReview.field).in_(kept),
                         col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
-                        col(NfoFieldReview.reason) == "",
+                        or_(
+                            col(NfoFieldReview.reason) == "",
+                            col(NfoFieldReview.reason).startswith(FAILURE_REASON_PREFIX),
+                        ),
                     )
                     .values(reason=LOCKED_FIELD_NOTE)
                 )
@@ -200,18 +196,15 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         self,
         metadata_ids: Collection[int],
         *,
-        may_unlock: Callable[[Metadata, NfoFieldReview], bool],
         fields: Collection[MetadataField] | None = None,
         skip_fields: Collection[MetadataField] = (),
     ) -> int:
         """旧 NFO 导入成功、写库之前清掉上一轮的字段审核, 返回清掉的条数; 同一事务提交 (``ScrapeHandler`` 在 ``reimport_reset`` 时调用).
 
         - 只删 ``PENDING`` / ``LLM`` (大模型的判定也可能是错的); ``MANUAL`` 行保留.
-        - 解锁: 旧 NFO 导入会给冲突字段加锁, 不解锁新一轮判定就写不进去. 被清行的字段, 在该片同字段没有 ``MANUAL`` 行、
-          且 ``may_unlock`` (``legacy_nfo.import_untouched``: 值与来源仍是导入写下的样子) 为真时从 ``locked_fields`` 去掉; 拿不准的保持锁定.
-          规则定值的行 (``is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
-        - ``fields`` 给了 (非空) 时只处理这些字段的行与锁, 其余字段的审核行和锁原样保留; ``None`` 或空 = 全部字段.
-        - ``skip_fields`` 里的字段不处理 (规划时判为保持锁定的字段: 删了行锁还在, 会出现「锁着但没有审核行」).
+        - 不动锁: 旧 NFO 导入不加锁, 导入留下的旧锁由刮削在写库时按用户证据解开 (``untouched_context.plan_lock_release``).
+        - ``fields`` 给了 (非空) 时只处理这些字段的行, 其余字段的审核行原样保留; ``None`` 或空 = 全部字段.
+        - ``skip_fields`` 里的字段不处理 (规划时判为用户锁着的字段: 删了行锁还在, 会出现「锁着但没有审核行」).
         - 身份审核不动: 暂扣保持到重刮经 ``record_identity`` 重新判定.
         不动条目字段值、``raw`` 旧 NFO 快照、评分 / 标签 / 译文缓存.
         """
@@ -232,35 +225,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 rows = (await session.exec(stmt)).all()
                 if not rows:
                     continue
-                manual = set(
-                    (
-                        await session.exec(
-                            select(col(NfoFieldReview.metadata_id), col(NfoFieldReview.field)).where(
-                                col(NfoFieldReview.metadata_id).in_(chunk),
-                                col(NfoFieldReview.status) == NfoReviewStatus.MANUAL,
-                            )
-                        )
-                    ).all()
-                )
-                metas = {
-                    meta.id: meta
-                    for meta in (
-                        await session.exec(
-                            select(Metadata).where(col(Metadata.id).in_({row.metadata_id for row in rows}))
-                        )
-                    ).all()
-                }
                 for row in rows:
-                    meta = metas.get(row.metadata_id)
-                    if (
-                        meta is not None
-                        and (row.metadata_id, row.field) not in manual
-                        and str(row.field) in (meta.locked_fields or [])
-                        and not is_rule_decided(row)
-                        and may_unlock(meta, row)
-                    ):
-                        meta.locked_fields = [f for f in meta.locked_fields if f != str(row.field)]
-                        session.add(meta)
                     await session.delete(row)
                     cleared += 1
             await session.commit()

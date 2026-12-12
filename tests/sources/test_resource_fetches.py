@@ -4,10 +4,11 @@
 import asyncio
 import hashlib
 import io
+import json
 import sqlite3
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import pytest_asyncio
@@ -19,8 +20,9 @@ from amane.db.models import Resource
 from amane.lineage import append_only as ao
 from amane.media import ResourceStore
 from amane.media import placeholders as ph
+from amane.media.cover_ratio import SizeReader
 from amane.media.placeholders import HostRule, SizePolicy
-from amane.net.http import RemoteInfo
+from amane.net.http import PeekResult, RemoteInfo
 from amane.sources import SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources import runtime as sources_runtime
 from amane.sources.resource_context import (
@@ -36,7 +38,24 @@ from amane.sources.resource_context import (
 from amane.sources.store import RESOURCE_FETCHES, SCHEMA_VERSION
 from tests.media.test_resource_recheck import IMG, VID, _age_check, _Client, _png, _wc
 
+if TYPE_CHECKING:
+    from amane.net.http import WebClient
+
 pytestmark = pytest.mark.placeholder_size
+
+
+class _PeekOnce:
+    def __init__(self, result: PeekResult) -> None:
+        self._result = result
+
+    async def peek_bytes(self, *_a: object, **_k: object) -> PeekResult:
+        return self._result
+
+
+def _jpeg_bytes(size: tuple[int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, "blue").save(buf, "JPEG")
+    return buf.getvalue()
 
 
 def _sha(data: bytes) -> str:
@@ -549,3 +568,27 @@ async def test_concurrent_scrapes_do_not_mix_resource_context_or_captured_pages(
     gate.set()
     assert await first == ("AAA-001", ["https://AAA-001.test/d"])
     assert await second == ("BBB-002", ["https://BBB-002.test/d"])
+
+
+@pytest.mark.asyncio
+async def test_size_probe_row_does_not_supersede_the_download_row(
+    sources: SourcesStore, resource_store: ResourceStore
+) -> None:
+    """读尺寸 (只读文件头) 记成 ``method = PEEK`` / ``kind = size_probe``: 同网址的 GET 下载行与 HEAD 核对行仍是当前行, 站键取自上下文."""
+    await sources.record_resource_fetch(url=IMG, outcome="ok", sha256="h")
+    await sources.record_resource_fetch(url=IMG, outcome="unchanged", method="HEAD")
+    client = _PeekOnce(PeekResult(_jpeg_bytes((640, 480)), 206, IMG))
+    with resource_context(subject_kind="movie", subject_key="ABC-001", sites=ResourceSites({IMG: "mgs"})):
+        result = await SizeReader(resource_store, cast("WebClient", client)).read(IMG)
+    assert result.size == (640, 480)
+    found = await rows(sources, IMG)
+    current = {(r["method"], r["outcome"]) for r in found if r["superseded_by"] is None}
+    assert current == {("GET", "ok"), ("HEAD", "unchanged"), ("PEEK", "size_read")}
+    peek = next(r for r in found if r["method"] == "PEEK")
+    assert (peek["kind"], peek["site_key"], peek["subject_key"], peek["http_status"]) == (
+        "size_probe",
+        "mgs",
+        "ABC-001",
+        206,
+    )
+    assert json.loads(peek["detail"]) == {"width": 640, "height": 480, "status": "ok", "final_url": IMG}

@@ -88,6 +88,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_PIPELINE}::test_download_resources_gates_acquire",
         f"{_PIPELINE}::test_download_resources_extrafanart_only_skips_thumb",
     ),
+    "scraping.title_noise_patterns": (
+        "tests/aggregate/test_observations.py::test_title_noise_uses_configured_patterns",
+    ),
     "scraping.crop_poster": (
         f"{_FILE_OPS}::test_placer_cropped_poster_results",
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
@@ -112,6 +115,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/media/test_placeholders_pipeline.py::test_min_ratio_setting_decides_adoption",
     ),
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
+    "scraping.cover_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_cover_tolerance_decides",),
+    "scraping.poster_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_poster_tolerance_decides",),
     "scraping.poster_crop_skip_ratio": (
         f"{_BEHAVIOR_NEW}::test_poster_crop_skip_ratio_decides_whether_candidate_is_used",
     ),
@@ -236,6 +241,20 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_stage_name.py::test_name_check_follows_actor_name_check_setting",
     ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_names.enabled": ("tests/handlers/test_facet_names_sync.py::test_enabled_setting_gates_the_task",),
+    "facet_names.studio_order": ("tests/handlers/test_facet_names_sync.py::test_studio_order_changes_display_name",),
+    "facet_names.publisher_order": (
+        "tests/handlers/test_facet_names_sync.py::test_publisher_order_changes_display_name",
+    ),
+    "facet_names.exclude.studio": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.exclude.publisher": (
+        "tests/handlers/test_facet_names_sync.py::test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule",
+    ),
+    "facet_names.sync_after_r18_import": (
+        "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
+    ),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",

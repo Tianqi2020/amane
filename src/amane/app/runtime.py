@@ -30,6 +30,7 @@ from ..handlers import (
     DiscardMovieNfoHandler,
     DiscardRestoreHandler,
     FacetDedupHandler,
+    FacetNamesSyncHandler,
     GenreCanonicalizeHandler,
     LegacyCleanupHandler,
     LegacyCleanupStore,
@@ -998,6 +999,9 @@ def build_handlers(
             actor_factory=factory,
             reading_source=R18ReadingSource(factory.r18_db),
         ),
+        TaskType.FACET_NAMES_SYNC: FacetNamesSyncHandler(
+            repo, hot, r18_db=factory.r18_db, state_dir=state_dir, hot_source=hot_source
+        ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.GENRE_CANONICALIZE: GenreCanonicalizeHandler(
@@ -1005,6 +1009,7 @@ def build_handlers(
             hot,
             translator=translator,
             hot_source=hot_source,
+            state_dir=state_dir,
             # 每次任务按当时的设置现建判定器 (改设置立即生效), 用完关闭它的连接.
             judge_factory=lambda current: build_genre_judge(
                 current.nfo_import, proxy=current.network.proxy, cli_client=cli_client
@@ -1016,6 +1021,9 @@ def build_handlers(
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
-        config=hot.r18, web_client=web_client, state_dir=state_dir if state_dir is not None else Path("./data")
+        config=hot.r18,
+        web_client=web_client,
+        state_dir=state_dir if state_dir is not None else Path("./data"),
+        hot_source=hot_source,
     )
     return handlers

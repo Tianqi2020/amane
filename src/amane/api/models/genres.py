@@ -91,6 +91,22 @@ class LearnedGenreListResponse(BaseModel):
     total: int
 
 
+class GenreMappingDeleted(BaseModel):
+    source_name: str
+    action: GenreMappingAction
+    code: str | None = None
+    keep_name: str | None = None
+
+
+class GenreMappingDeleteResponse(BaseModel):
+    removed: list[GenreMappingDeleted]
+    """删掉的手动行 (删前的值)."""
+    current_action: GenreMappingAction | None = None
+    """删后这个写法的映射 (种子 / 规则); 都没有时为空, 下次遇到按未知标签处理."""
+    current_code: str | None = None
+    current_origin: GenreMappingOrigin | None = None
+
+
 class GenreMappingRequest(BaseModel):
     source_name: str = Field(min_length=1)
     action: GenreMappingAction = Field(description="map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃")

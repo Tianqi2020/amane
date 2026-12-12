@@ -20,7 +20,7 @@
 表结构版本用 ``PRAGMA user_version`` 自管; 会话级单连接, 首次用到才建文件.
 - ``purge_log`` / ``purged_snapshots``: 保留期清理的记录 (清理本身见 ``sources.purge``, 是唯一的删除路径).
 - ``resource_fetches``: 图片 / 预告逐个网址的外部观测 (下载结果、被拒的原因、HEAD 核对). 逻辑键 ``(url, method)``: 同网址同方法的新观测追加并取代旧行,
-  每个网址最新的一条 GET 和最新的一条 HEAD 各是一条当前行 (保留期清理永不清); HEAD 只是核对, 不顶替带内容哈希的 GET 行. ``method`` 是 ``GET`` / ``HEAD``; 视频只记地址、大小、类型、哈希, 不存文件. 裁切派生
+  每个网址最新的一条 GET 和最新的一条 HEAD 各是一条当前行 (保留期清理永不清); HEAD 只是核对, 不顶替带内容哈希的 GET 行. ``method`` 是 ``GET`` / ``HEAD`` / ``PEEK`` (只读文件头取图片尺寸, ``kind = size_probe``, 自成一组, 不取代 GET / HEAD 行); 视频只记地址、大小、类型、哈希, 不存文件. 裁切派生
   (``derived:``) 不是外部观测, 不记. 由 ``ResourceStore`` 在下载 / 取回原图 / HEAD 核对处写入 (``sources.resource_context``), 失败只记 error.
 
 表结构版本 (``PRAGMA user_version``): 1 = B1 初版; 2 = 快照逻辑键加入 ``detail_url`` (旧行的空 ``detail_url`` 改成空串, 重建键索引),
@@ -167,6 +167,10 @@ def _last_status(pages: Sequence[CapturedPage]) -> int | None:
     return next((p.http_status for p in reversed(pages) if p.http_status is not None), None)
 
 
+class StoreClosedError(RuntimeError):
+    """来源库已关闭后又被读写."""
+
+
 class SourcesStore:
     """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
 
@@ -179,6 +183,11 @@ class SourcesStore:
         self._pending: deque[dict[str, Any]] = deque()
         self._drain_task: asyncio.Task[None] | None = None
         self._dropped = 0
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     @property
     def path(self) -> str:
@@ -190,6 +199,8 @@ class SourcesStore:
         return self._lock
 
     async def connection(self) -> aiosqlite.Connection:
+        if self._closed:
+            raise StoreClosedError(f"{SOURCES_DB_NAME} 的连接已关闭, 不能再读写")
         if self._conn is None:
             async with self._lock:
                 if self._conn is None:
@@ -689,6 +700,7 @@ class SourcesStore:
             shas: Sequence[str | None],
             duration_ms: int | None,
             http_status: int | None = None,
+            kept: Sequence[str | None] | None = None,
         ) -> None:
             status = http_status if http_status is not None else _last_status(pages)
             if outcome == "miss" and status is not None and status >= 400 and status != 404:
@@ -707,7 +719,7 @@ class SourcesStore:
                     "http_status": status,
                     "fetched_at": _iso(moment),
                     "task_id": task_id,
-                    "page_shas": _json_list([s for s in shas if s]),
+                    "page_shas": _json_list([s for s in (shas if kept is None else kept) if s]),
                     "duration_ms": duration_ms,
                 },
                 source=source,
@@ -727,7 +739,7 @@ class SourcesStore:
                 page_shas[id(o)], stored_shas[id(o)] = await self._store_pages(
                     o.pages, keep_body=id(o) not in unchanged
                 )
-            attempt_shas = {id(a): (await self._store_pages(a.pages))[0] for a in attempts}
+            attempt_shas = {id(a): await self._store_pages(a.pages) for a in attempts}
             try:
                 for obs, (sha, blob) in zip(usable, encoded, strict=True):
                     shas = page_shas[id(obs)]
@@ -787,9 +799,10 @@ class SourcesStore:
                         att.reason,
                         att.fetched_at,
                         att.pages,
-                        attempt_shas[id(att)],
+                        attempt_shas[id(att)][0],
                         att.duration_ms,
                         att.http_status,
+                        attempt_shas[id(att)][1],
                     )
                 await conn.commit()
             except BaseException:
@@ -837,10 +850,14 @@ class SourcesStore:
             return await cur.fetchone() is not None
 
     async def close(self) -> None:
+        """关闭连接. 重复调用什么也不做; 关闭后再读写 (``connection()``) 抛 ``StoreClosedError``, 不会悄悄重新打开."""
+        if self._closed:
+            return
         try:
             with suppress(Exception):
                 await self.flush()
         finally:  # 被取消时也要关掉连接
+            self._closed = True
             if self._conn is not None:
                 conn, self._conn = self._conn, None
                 await asyncio.shield(conn.close())

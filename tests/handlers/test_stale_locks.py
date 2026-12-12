@@ -14,6 +14,7 @@ from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.llm.adjudicator import Choice, Ruling
 from amane.parsing import ContentType
+from tests.handlers.test_reimport_reset import legacy_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -91,10 +92,16 @@ async def _media(repo: Repository, tmp_path: Path, *, with_nfo: bool) -> int:
     return media.id
 
 
-async def _stored(repo: Repository, *, title: str, release: str, locked: list[MetadataField]) -> int:
+async def _stored(
+    repo: Repository, *, title: str, release: str, locked: list[MetadataField], legacy: bool = False
+) -> int:
+    """``legacy`` 为真: 锁是旧版本导入留下的 (没有用户记录); 否则是用户在界面上点的."""
     meta = await repo.upsert_metadata("ABC-123", title=title, release=release)
     assert meta.id is not None
-    await repo.set_metadata_locks(meta.id, locked)
+    if legacy:
+        await legacy_lock(repo, meta.id, *map(str, locked))
+    else:
+        await repo.set_metadata_locks(meta.id, locked)
     return meta.id
 
 
@@ -119,7 +126,7 @@ def _handler(
 async def test_locked_translated_title_is_replaced_by_japanese(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE])
+    await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE], legacy=True)
     media_id = await _media(repo, tmp_path, with_nfo=False)
 
     result = await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(
@@ -130,6 +137,21 @@ async def test_locked_translated_title_is_replaced_by_japanese(
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
     assert meta.title == JA_TITLE
+
+
+@pytest.mark.asyncio
+async def test_user_locked_translated_looking_title_is_never_replaced(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """用户在界面上锁了一个中文标题 (与旧译文长得一样): 没有旧导入的证据, 刮削不解锁、不换值, 用户记录也还在."""
+    meta_id = await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.title == ZH_TITLE
+    assert F.TITLE in meta.locked_fields and "title" in meta.user_locked_fields
 
 
 @pytest.mark.asyncio
@@ -162,7 +184,7 @@ async def test_locked_japanese_title_edited_by_user_stays(
 async def test_locked_digital_release_replaced_by_physical_on_legacy_import(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    await _stored(repo, title=JA_TITLE, release="2021-07-13", locked=[F.RELEASE])
+    await _stored(repo, title=JA_TITLE, release="2021-07-13", locked=[F.RELEASE], legacy=True)
     media_id = await _media(repo, tmp_path, with_nfo=True)
 
     await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
@@ -252,7 +274,7 @@ async def test_locked_title_equal_to_cached_translation_is_released(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     """库里的标题恰是翻译缓存里的一条标题译文 (即便是纯汉字): 认作旧译文, 解锁."""
-    await _stored(repo, title="東京の夜景", release="2021-07-13", locked=[F.TITLE])
+    await _stored(repo, title="東京の夜景", release="2021-07-13", locked=[F.TITLE], legacy=True)
     media_id = await _media(repo, tmp_path, with_nfo=False)
     translator = CachedOutputs({"東京の夜景"})
 

@@ -232,6 +232,10 @@ class TestBackupSqlite:
         assert bak is not None
         assert bak.is_file()
 
+        # 同一秒内连做两次也不互相覆盖 (文件名带微秒).
+        again = backup_sqlite_database(db, dest_dir=tmp_path, keep=5, label="v0")
+        assert again is not None and again != bak and bak.is_file()
+
         with closing(sqlite3.connect(bak)) as bak_conn:
             rows = bak_conn.execute("SELECT id, v FROM t ORDER BY id").fetchall()
         assert rows == [(1, "a"), (2, "b")]
