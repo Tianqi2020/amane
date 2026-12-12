@@ -66,7 +66,6 @@ JAVDB_LOGIN_PROBE = LoginProbe(
     suspended_markers=SUSPENDED_MARKERS,
     suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
     # 详情页有复制番号按钮, 搜索页有结果卡片 (a.box): 有它们就是正常页面, 评论里写着停用字样也不判停用.
-    normal_page_markers=("copy-to-clipboard", 'class="box"'),
 )
 
 
