@@ -1,0 +1,338 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  List,
+  Loader,
+  Modal,
+  Stack,
+  Table,
+  Text,
+} from "@mantine/core";
+import { IconAlertCircle } from "@tabler/icons-react";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  getDataUsageQueryKey,
+  listSourcePurgesOptions,
+  listSourcePurgesQueryKey,
+  purgeSourcesMutation,
+  restoreSourcePurgeMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type { PurgePackage, PurgeReport, RestoreReport } from "@/client/types.gen";
+import { useAppMutation } from "@/hooks/use-app-mutation";
+import { extractErrorMessage } from "@/lib/api-error";
+import { formatFileSize } from "@/lib/utils";
+
+const STATUS_COLOR = {
+  available: "green",
+  restored: "blue",
+  expired: "gray",
+  missing: "red",
+} as const;
+
+type PackageStatus = keyof typeof STATUS_COLOR;
+
+function statusOf(value: string): PackageStatus {
+  return value in STATUS_COLOR ? (value as PackageStatus) : "missing";
+}
+
+interface SourcesPurgeModalProps {
+  opened: boolean;
+  onClose: () => void;
+}
+
+/**
+ * 第一层历史清理: 先预览 (不改任何数据), 点确认才真清; 被清的内容先进回收包, 在下面的列表里可以还原.
+ * 清理范围与保留期来自设置的「来源库」一节.
+ */
+export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
+  const { t, i18n } = useTranslation("dataUsage");
+  const [preview, setPreview] = useState<PurgeReport | null>(null);
+  const [done, setDone] = useState<PurgeReport | null>(null);
+  const [restored, setRestored] = useState<RestoreReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const packages = useQuery({ ...listSourcePurgesOptions(), enabled: opened });
+
+  const previewMutation = useAppMutation({
+    mutationOptions: purgeSourcesMutation(),
+    errorMessage: (err) => {
+      setError(extractErrorMessage(err, t("sourcesPurge.previewError")));
+      return null;
+    },
+    onSuccess: (report) => {
+      setError(null);
+      setPreview(report);
+    },
+  });
+  const purgeMutation = useAppMutation({
+    mutationOptions: purgeSourcesMutation(),
+    invalidates: [listSourcePurgesQueryKey(), getDataUsageQueryKey()],
+    errorMessage: (err) => {
+      setError(extractErrorMessage(err, t("sourcesPurge.purgeError")));
+      return null;
+    },
+    onSuccess: (report) => {
+      setError(null);
+      setPreview(null);
+      setDone(report);
+    },
+  });
+  const restoreMutation = useAppMutation({
+    mutationOptions: restoreSourcePurgeMutation(),
+    invalidates: [listSourcePurgesQueryKey(), getDataUsageQueryKey()],
+    errorMessage: (err) => {
+      setError(extractErrorMessage(err, t("sourcesPurge.restoreError")));
+      return null;
+    },
+    onSuccess: (report) => {
+      setError(null);
+      setRestored(report);
+    },
+  });
+
+  function startPreview() {
+    setDone(null);
+    setRestored(null);
+    setError(null);
+    previewMutation.mutate({ body: { dry_run: true } });
+  }
+
+  function reset() {
+    setPreview(null);
+    setDone(null);
+    setRestored(null);
+    setError(null);
+  }
+
+  function formatTime(value: string | null | undefined): string {
+    return value ? new Date(value).toLocaleString(i18n.language) : "-";
+  }
+
+  function counts(entry: Pick<PurgeReport, "snapshots" | "seen" | "page_fetches" | "pages">) {
+    return t("sourcesPurge.counts", {
+      snapshots: entry.snapshots,
+      seen: entry.seen,
+      pageFetches: entry.page_fetches,
+      pages: entry.pages,
+    });
+  }
+
+  const busy = purgeMutation.isPending || restoreMutation.isPending;
+  const canPurge =
+    preview != null && preview.blocked == null && (preview.snapshots ?? 0) > 0 && !busy;
+
+  function packageRow(entry: PurgePackage) {
+    const status = statusOf(entry.status);
+    return (
+      <Table.Tr key={entry.id} data-purge-id={entry.id}>
+        <Table.Td>
+          <Text size="sm">{formatTime(entry.created_at)}</Text>
+          <Text size="xs" c="dimmed" ff="monospace">
+            {entry.archive_path ?? "-"}
+          </Text>
+        </Table.Td>
+        <Table.Td>
+          <Text size="xs">{counts(entry)}</Text>
+          <Text size="xs" c="dimmed">
+            {formatFileSize(entry.bytes)}
+            {entry.archive_bytes != null
+              ? ` · ${t("sourcesPurge.packageSize", { size: formatFileSize(entry.archive_bytes) })}`
+              : ""}
+          </Text>
+        </Table.Td>
+        <Table.Td>
+          <Badge color={STATUS_COLOR[status]} variant="light">
+            {t(`sourcesPurge.status.${status}`)}
+          </Badge>
+          {entry.expires_at && status !== "expired" ? (
+            <Text size="xs" c="dimmed">
+              {t("sourcesPurge.expiresAt", { time: formatTime(entry.expires_at) })}
+            </Text>
+          ) : null}
+          {entry.restored_at ? (
+            <Text size="xs" c="dimmed">
+              {t("sourcesPurge.restoredAt", { time: formatTime(entry.restored_at) })}
+            </Text>
+          ) : null}
+        </Table.Td>
+        <Table.Td ta="right">
+          <Button
+            size="compact-sm"
+            variant="light"
+            disabled={status !== "available" || busy}
+            loading={
+              restoreMutation.isPending && restoreMutation.variables?.path.purge_id === entry.id
+            }
+            onClick={() => restoreMutation.mutate({ path: { purge_id: entry.id } })}
+          >
+            {t("sourcesPurge.restore")}
+          </Button>
+        </Table.Td>
+      </Table.Tr>
+    );
+  }
+
+  return (
+    <Modal
+      opened={opened}
+      onClose={busy ? () => undefined : onClose}
+      onExitTransitionEnd={reset}
+      title={t("sourcesPurge.title")}
+      centered
+      size="xl"
+    >
+      <Stack gap="md">
+        <Text size="sm" c="dimmed">
+          {t("sourcesPurge.intro")}
+        </Text>
+
+        {error ? (
+          <Alert icon={<IconAlertCircle size={18} />} color="red" variant="light">
+            {error}
+          </Alert>
+        ) : null}
+
+        <Group>
+          <Button
+            variant="default"
+            onClick={startPreview}
+            loading={previewMutation.isPending}
+            disabled={busy}
+          >
+            {t("sourcesPurge.preview")}
+          </Button>
+        </Group>
+
+        {preview ? (
+          <Stack gap="xs" data-testid="sources-purge-preview">
+            <Text size="sm" fw={600}>
+              {t("sourcesPurge.previewTitle", {
+                months: preview.retention_months,
+                scope: t(`sourcesPurge.scope.${preview.scope}`),
+              })}
+            </Text>
+            {preview.blocked ? (
+              <Alert color="yellow" variant="light" icon={<IconAlertCircle size={18} />}>
+                {t(`sourcesPurge.blocked.${preview.blocked}`, {
+                  defaultValue: t("sourcesPurge.blocked.other"),
+                })}
+              </Alert>
+            ) : null}
+            <List size="sm" spacing={2}>
+              <List.Item>{counts(preview)}</List.Item>
+              <List.Item>
+                {t("sourcesPurge.freeSize", { size: formatFileSize(preview.bytes) })}
+              </List.Item>
+              <List.Item>
+                {t("sourcesPurge.keptInUse", {
+                  rows: preview.kept_in_use,
+                  hashes: preview.kept_in_use_hashes,
+                })}
+              </List.Item>
+            </List>
+            {preview.snapshots === 0 ? (
+              <Text size="sm" c="dimmed">
+                {t("sourcesPurge.nothing")}
+              </Text>
+            ) : (
+              <Text size="xs" c="dimmed">
+                {t("sourcesPurge.recoverable")}
+              </Text>
+            )}
+            <Group justify="flex-end">
+              <Button
+                color="red"
+                disabled={!canPurge}
+                loading={purgeMutation.isPending}
+                onClick={() => purgeMutation.mutate({ body: { dry_run: false } })}
+              >
+                {t("sourcesPurge.confirm")}
+              </Button>
+            </Group>
+          </Stack>
+        ) : null}
+
+        {done ? (
+          <Alert color="green" variant="light" title={t("sourcesPurge.doneTitle")}>
+            <Text size="sm">
+              {done.purge_id == null
+                ? t("sourcesPurge.nothing")
+                : t("sourcesPurge.done", {
+                    counts: counts(done),
+                    size: formatFileSize(done.bytes),
+                    file: done.archive_path ?? "",
+                  })}
+            </Text>
+            {(done.pages_leftover ?? 0) > 0 ? (
+              <Text size="xs" c="yellow">
+                {t("sourcesPurge.pagesLeftover", { value: done.pages_leftover })}
+              </Text>
+            ) : null}
+          </Alert>
+        ) : null}
+
+        {restored ? (
+          <Alert color="blue" variant="light" title={t("sourcesPurge.restoredTitle")}>
+            <Text size="sm">
+              {t("sourcesPurge.restored", {
+                snapshots: restored.snapshots,
+                seen: restored.seen,
+                pageFetches: restored.page_fetches,
+                pages: restored.pages,
+              })}
+            </Text>
+            {(restored.skipped ?? 0) > 0 ? (
+              <Text size="xs" c="yellow">
+                {t("sourcesPurge.restoredSkipped", {
+                  value: restored.skipped,
+                  detail: JSON.stringify(restored.skipped_ids),
+                })}
+              </Text>
+            ) : null}
+          </Alert>
+        ) : null}
+
+        <Divider label={t("sourcesPurge.packages")} labelPosition="left" />
+        {packages.isLoading ? (
+          <Group justify="center">
+            <Loader size="sm" />
+          </Group>
+        ) : packages.error ? (
+          <Text size="sm" c="red">
+            {extractErrorMessage(packages.error, t("sourcesPurge.listError"))}
+          </Text>
+        ) : (packages.data?.purges.length ?? 0) === 0 ? (
+          <Text size="sm" c="dimmed">
+            {t("sourcesPurge.noPackages")}
+          </Text>
+        ) : (
+          <>
+            <Text size="xs" c="dimmed">
+              {packages.data?.trash_retention_days
+                ? t("sourcesPurge.retention", { days: packages.data.trash_retention_days })
+                : t("sourcesPurge.retentionNever")}
+            </Text>
+            <Table.ScrollContainer minWidth={640}>
+              <Table verticalSpacing="xs">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>{t("sourcesPurge.columns.time")}</Table.Th>
+                    <Table.Th>{t("sourcesPurge.columns.content")}</Table.Th>
+                    <Table.Th>{t("sourcesPurge.columns.status")}</Table.Th>
+                    <Table.Th />
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>{(packages.data?.purges ?? []).map(packageRow)}</Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
+          </>
+        )}
+      </Stack>
+    </Modal>
+  );
+}
