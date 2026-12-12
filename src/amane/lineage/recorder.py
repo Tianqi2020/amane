@@ -13,11 +13,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import structlog
 
+from amane.aggregate.special_edition import FILE_MEASURED_SOURCE
 from amane.aggregate.stale import IDENTITY_MARK, is_stale
 from amane.build_info import code_version
 
@@ -91,6 +92,8 @@ def _origin_of(field: str, source: str | None, locked: bool) -> str:
         return "manual"
     if source == NFO:
         return "legacy_nfo"
+    if source == FILE_MEASURED_SOURCE:
+        return "file"
     if source:
         return "site"
     return "unsourced"
@@ -104,6 +107,7 @@ def build_values(
     task_id: int | None,
     item_sources: Mapping[str, Mapping[str, str]] | None = None,
     item_origins: Mapping[str, str] | None = None,
+    field_notes: Mapping[str, Sequence[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
@@ -126,7 +130,7 @@ def build_values(
         origin = _origin_of(name, source, name in locked)
         for index, group, item in items:
             row_source = source
-            steps: list[str] = []
+            steps: list[str] = list((field_notes or {}).get(name, ()))
             supporters: list[str] = []
             if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
                 row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
@@ -242,6 +246,7 @@ def build_verdicts(
                 "basis": _basis(info.get("basis"), skips.get(site), state),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
+                "edition": dumps(snap.get("edition")) if isinstance(snap, Mapping) else None,
             }
         )
     # 被熔断跳过、库里又没有快照的站也留一行: 补抓清单要靠它知道「这个站这次是因为登录失效被跳过的」.
@@ -342,6 +347,7 @@ async def record_scrape(
         task_id=task_id,
         item_sources=result.metadata.item_sources,
         item_origins=result.metadata.item_origins,
+        field_notes=result.field_notes,
     )
     judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
     # 字段分歧清单 (只记录, 不改值).

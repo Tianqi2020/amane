@@ -129,6 +129,8 @@ class AggregateResult:
     witness: dict[str, Any] | None = None
     """用户文件的证据参与判定的记录 (``identity.WitnessReport.to_dict``): ``decision`` / ``strength`` / ``supporting`` / ``opposing`` / ``note``;
     没有证据或没有对立站时为 None."""
+    field_notes: dict[str, list[str]] = field(default_factory=dict)
+    """字段 → 取值过程的补充说明 (第二层 ``field_values.steps`` 追加这些): 目前只有片长改写为文件实测时记依据 (``file_measured:<依据>``); 由刮削处理器填."""
     witness_filled: dict[str, str] = field(default_factory=dict)
     """用户文件的证据处置后没有站可取值的字段 → 改用的值 (``local_nfo`` 取旧 NFO / ``kept`` 保留库里原值); 由调用方 (刮削处理器) 填."""
     demoted_sources: list[dict[str, Any]] = field(default_factory=list)

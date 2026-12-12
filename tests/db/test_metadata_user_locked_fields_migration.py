@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "e1f4a9c7b3d2"
+_PREVIOUS = "a7c3e9d15b42"
 _TARGET = "5d2b8f4a6c19"
 
 
