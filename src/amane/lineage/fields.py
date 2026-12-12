@@ -45,6 +45,7 @@ EXEMPT: dict[str, str] = {
     "raw": "第一层的缓存 (来源快照), 不是库值",
     "lineage_judgment_id": "第二层的指针",
     "locked_fields": "用户的锁定状态, 记在 field_values.locked",
+    "user_locked_fields": "锁定状态的附注 (哪些锁是用户加的), 不是取值",
     "discarded_at": "弃置标记",
     "discard": "弃置记录",
     "created_at": "时间戳",

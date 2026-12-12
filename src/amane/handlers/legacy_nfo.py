@@ -51,7 +51,6 @@ class JudgeMemo:
 @dataclass
 class ImportOutcome:
     reviews: list[NfoFieldReview] = field(default_factory=list)
-    locked: set[MetadataField] = field(default_factory=set)
     identity: IdentityFinding | None = None
     """差别很大且没能确认是同一部片时有值; 其余为 None."""
     identity_confirmed: bool = False
@@ -193,13 +192,12 @@ def _same_value(name: MetadataField, current: object, expected: object, ctx: Unt
 
 
 def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedContext | None = None) -> bool:
-    """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过): 此时该字段的锁来自导入, 重新导入前可以解开.
+    """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过); 重试大模型判定时据此跳过用户动过的字段 (锁的去留不看它, 见 ``user_locked``).
 
     手动写入会在 ``field_sources`` 里记 ``MANUAL_FIELD_SOURCE``, 见到一律为假. 标题 / 简介的当前值是翻译缓存里的译文
     (``ctx.translated``) 时为真: 译文是程序写下的, 判定行存的却是翻译前的值. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
     (``_same_value``, 认导入自己做的标签收敛与打码还原):
-    来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (导入沿用旧 NFO 加锁后, 判定改选别的值也写不进锁住的字段;
-    旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
+    来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
     选网上的值要求值等于 ``online_value``; 取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
     """
     field = str(review.field)
@@ -255,7 +253,6 @@ def apply_import(
                 assert c.nfo is not None
                 set_field(meta, c.field, c.nfo)
                 meta.field_sources[str(c.field)] = NFO_SOURCE
-                outcome.locked.add(c.field)
             case Verdict.RULED:
                 assert c.nfo is not None and c.decided is not None
                 set_field(meta, c.field, c.decided)
@@ -301,7 +298,6 @@ def apply_import(
                         meta.field_sources[str(c.field)] = site
                 elif choice is not NfoReviewChoice.ONLINE:
                     meta.field_sources[str(c.field)] = NFO_SOURCE
-                outcome.locked.add(c.field)
                 outcome.reviews.append(
                     NfoFieldReview(
                         metadata_id=0,
