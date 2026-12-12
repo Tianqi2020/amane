@@ -50,6 +50,7 @@ from .dmm_api import (
     series_works_payload,
 )
 from .dmm_cdn import image_candidates, poster_candidates
+from .dmm_editions import EditionHooks, resolve_edition
 
 if TYPE_CHECKING:
     from ...config import SiteConfig
@@ -89,6 +90,18 @@ _CATEGORY_PRIORITY: dict[Category, int] = {
 def _mono_url(cid: str) -> str:
     """通販 DVD 详情页地址."""
     return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={cid}/"
+
+
+def _strip_cid_prefix(content_id: str) -> str:
+    """去掉内容标识前的站点前缀, 只留番号段.
+
+    DMM 的内容标识不是整齐的 ``番号 + 零填充``: 数字版常带 ``1`` 前缀 (``1sgki00013``),
+    有的带 ``118`` / ``13``, 月额与素人站带 ``h_086`` 一类. 不剥掉就和检索番号对不上,
+    同番号的旁支 (``1sgki00013c``) 反而因为字典序更大被选中.
+
+    只在前缀后面紧跟字母时剥离, 纯数字标识不受影响.
+    """
+    return re.sub(r"^(?:h_\d+|\d+)(?=[a-z])", "", content_id.lower())
 
 
 def _parse_category(url: str) -> Category:
@@ -390,11 +403,16 @@ class DmmCrawler(Crawler):
                 )
                 partner_result = fetched[-1]
                 primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
+                # 核对实体页后可能改选了另一个配信候选: 版次查询的锚点要跟着换, 否则会按排第一的别片去找特典版.
+                primary = primary_url
                 result = await self._physical_if_digital_differs(
                     query, primary_url, primary_result, partner, partner_result, options, cache
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        if result is not None and query.file_duration is not None:
+            # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
+            primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -543,6 +561,25 @@ class DmmCrawler(Crawler):
                 return url
         return None
 
+    def _edition_hooks(self, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]) -> EditionHooks:
+        def service_of(url: str) -> str | None:
+            category = _parse_category(url)
+            if category in _MERGEABLE_PRIMARY:
+                return "digital"
+            return "mono" if category is Category.MONO else None
+
+        def merge(digital: MediaMetadata, mono: MediaMetadata) -> MediaMetadata | None:
+            return merge_digital_mono(digital, mono) if _same_film(digital, mono) else None
+
+        return EditionHooks(
+            scrape=lambda url: self._scrape_cached(url, options, cache),
+            service_of=service_of,
+            merge=merge,
+            mono_url=_mono_url,
+            r18_db=self._r18_db,
+            logger=self.logger,
+        )
+
     def _pick_primary(
         self,
         candidates: Sequence[str],
@@ -562,10 +599,17 @@ class DmmCrawler(Crawler):
         self, url: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> MediaMetadata | None:
         """``_scrape`` 加本次抓取内的缓存: 成功的结果 (含没有数据) 按网址记下, 异常不记."""
-        if url not in cache:
+        key = self._cache_key(url)
+        if key not in cache:
             with capture_detail():
-                cache[url] = await self._scrape(url, options)
-        return cache[url]
+                cache[key] = await self._scrape(url, options)
+        return cache[key]
+
+    @staticmethod
+    def _cache_key(url: str) -> str:
+        """缓存键: 柜台 + cid. 搜索结果里的网址带 ``&i3_ref`` 等参数, 自拼的网址没有, 按原网址记会把同一页抓两遍."""
+        cid = DmmCrawler._url_content_id(url)
+        return url if cid is None else f"{_parse_category(url).name}:{cid}"
 
     async def _pick_by_hint(
         self,
@@ -730,12 +774,13 @@ class DmmCrawler(Crawler):
     def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, str]:
         """候选选择键, 值大者优先: 分类优先级 > 番号完全相等 > URL 字典序.
 
-        ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识与之完全相等时,
-        优先于 ``sora00652a`` 一类带后缀变体. 末位键保证同优先级同精确度下仍有确定结果.
+        ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识原样或去掉站点前缀后
+        与之相等时, 优先于 ``sora00652a`` / ``118abp313dod`` 一类带后缀变体. 末位键保证同优先级
+        同精确度下仍有确定结果.
         """
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
-        exact = 1 if content_id is not None and content_id in exact_ids else 0
+        exact = 1 if content_id is not None and {content_id, _strip_cid_prefix(content_id)} & exact_ids else 0
         return (priority, exact, url)
 
     @staticmethod

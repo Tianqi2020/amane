@@ -117,6 +117,9 @@ class ScrapePayload(BaseModel):
     带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     fresh_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """不复用库里快照、强制重新请求的站 (站名, 带语言的节点按站名一并算): 来源追溯页「一键重刮」对可疑站用; 其余站照常用缓存. 默认空."""
+    only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
+    兜底来源也不请求. 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
     """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关.
     开启后既不链自动整理, 也不补排: 片长待审被这次刮削撤掉、或多段副本凑齐时都不为其余文件 / 分段排整理, 这些文件停在「已刮削未整理」, 等用户手动整理."""
@@ -195,6 +198,8 @@ class RescueSiteReport(BaseModel):
     """这个站被采用 (含佐证) 的字段."""
     queue_seconds: float | None = Field(default=None, exclude_if=lambda v: v is None)
     """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
+    triggers: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """这个站这次为什么被请求 (触发原因, 如 ``primary_missing`` / ``no_thumb`` / ``identity_unsettled``); 没请求的站在 ``reason`` 里 (如 ``on_demand_not_triggered``)."""
 
 
 class RescueNote(BaseModel):

@@ -1862,6 +1862,7 @@ export const Body_install_pluginSchema = {
             anyOf: [
                 {
                     type: 'string',
+                    format: 'binary',
                     contentMediaType: 'application/octet-stream'
                 },
                 {
@@ -2700,6 +2701,17 @@ export const CookieImportResponseSchema = {
             },
             type: 'array',
             title: 'Skipped'
+        },
+        suspended_until: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suspended Until'
         }
     },
     type: 'object',
@@ -2869,6 +2881,17 @@ export const CookieTestResponseSchema = {
             type: 'array',
             title: 'Sent Cookies',
             default: []
+        },
+        suspended_until: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suspended Until'
         }
     },
     type: 'object',
@@ -5600,6 +5623,7 @@ export const FailureReasonSchema = {
         'geo_restricted',
         'age_verification',
         'login_required',
+        'account_suspended',
         'empty_response',
         'no_usable_metadata',
         'parse_error',
@@ -7417,12 +7441,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7434,12 +7460,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7451,12 +7479,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7468,12 +7498,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7485,12 +7517,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7502,12 +7536,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7519,12 +7555,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7536,12 +7574,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7553,12 +7593,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7570,12 +7612,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7587,12 +7631,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7604,12 +7650,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7621,12 +7669,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7638,12 +7688,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7655,12 +7707,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7672,12 +7726,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7689,12 +7745,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7706,12 +7764,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7723,12 +7783,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7740,12 +7802,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7757,12 +7821,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7774,12 +7840,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7791,12 +7859,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7808,12 +7878,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7825,12 +7897,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7842,12 +7916,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7859,12 +7935,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7874,15 +7952,20 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        daily_limit: 2400,
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        hourly_limit: 240,
+                        jitter_seconds: 20,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
+                        max_concurrency: 1,
                         official_routes: {},
-                        rate_limit: 2,
+                        on_demand: true,
+                        rate_limit: 0.1,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -7891,15 +7974,20 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        daily_limit: 2000,
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        hourly_limit: 200,
+                        jitter_seconds: 10,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
+                        max_concurrency: 1,
                         official_routes: {},
-                        rate_limit: 2,
+                        on_demand: true,
+                        rate_limit: 0.1,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -7910,12 +7998,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7927,12 +8017,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7944,12 +8036,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7961,12 +8055,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7978,12 +8074,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.16666666666666666,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -7995,12 +8093,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8012,12 +8112,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8029,12 +8131,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8046,12 +8150,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8063,12 +8169,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8080,12 +8188,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8097,12 +8207,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8114,12 +8226,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.33,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8131,12 +8245,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8148,12 +8264,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8165,12 +8283,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8182,12 +8302,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.25,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8199,12 +8321,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 0.25,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8216,12 +8340,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8233,12 +8359,14 @@ export const HotSettingsSchema = {
                         cookie_expires: {},
                         extra_number_prefixes: [],
                         fallback_route: true,
+                        jitter_seconds: 0,
                         languages: [
                             'zh',
                             'ja',
                             'en'
                         ],
                         official_routes: {},
+                        on_demand: false,
                         rate_limit: 2,
                         route_by_number: true,
                         use_browser: 'auto',
@@ -8271,7 +8399,8 @@ export const HotSettingsSchema = {
         media_server: {
             $ref: '#/components/schemas/MediaServerConfig',
             default: {
-                verify_tls: true
+                verify_tls: true,
+                carry_bif: false
             }
         },
         nfo: {
@@ -12068,6 +12197,59 @@ export const LoggingConfigSchema = {
     title: 'LoggingConfig'
 } as const;
 
+export const LoginCircuitResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        open: {
+            type: 'boolean',
+            title: 'Open'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail'
+        },
+        since: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Since'
+        },
+        suspended_until: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suspended Until'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'open'
+    ],
+    title: 'LoginCircuitResponse',
+    description: '站点登录失效熔断的状态. 熔断只针对配了 cookie 的站点.'
+} as const;
+
 export const LoginStateSchema = {
     type: 'string',
     enum: [
@@ -12085,7 +12267,8 @@ export const LoginUnknownReasonSchema = {
         'blocked',
         'no_marker',
         'no_cookie',
-        'unsupported'
+        'unsupported',
+        'suspended'
     ],
     title: 'LoginUnknownReason'
 } as const;
@@ -12745,6 +12928,12 @@ export const MediaServerConfigSchema = {
             title: 'Verify Tls',
             description: '校验 HTTPS 证书; 自签名证书可关闭',
             default: true
+        },
+        carry_bif: {
+            type: 'boolean',
+            title: 'Carry Bif',
+            description: '整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成',
+            default: false
         }
     },
     additionalProperties: false,
@@ -12981,6 +13170,17 @@ export const MetadataDetailResponseSchema = {
     properties: {
         metadata: {
             $ref: '#/components/schemas/MetadataResponse'
+        },
+        trailer_local_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trailer Local Url'
         },
         completeness: {
             items: {
@@ -18233,6 +18433,13 @@ export const RescueSiteReportSchema = {
                 }
             ],
             title: 'Queue Seconds'
+        },
+        triggers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Triggers'
         }
     },
     type: 'object',
@@ -21739,7 +21946,7 @@ export const SiteConfigSchema = {
                 {
                     type: 'number',
                     maximum: 100,
-                    minimum: 0.1
+                    minimum: 0.01
                 },
                 {
                     type: 'null'
@@ -21747,6 +21954,62 @@ export const SiteConfigSchema = {
             ],
             title: 'Rate Limit',
             default: 2
+        },
+        jitter_seconds: {
+            type: 'number',
+            maximum: 600,
+            minimum: 0,
+            title: 'Jitter Seconds',
+            description: '相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加',
+            default: 0
+        },
+        hourly_limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 100000,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hourly Limit',
+            description: '该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断'
+        },
+        daily_limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 1000000,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Daily Limit',
+            description: '该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断'
+        },
+        on_demand: {
+            type: 'boolean',
+            title: 'On Demand',
+            description: '按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求',
+            default: false
+        },
+        max_concurrency: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 64,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Max Concurrency',
+            description: '该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数'
         },
         languages: {
             items: {
@@ -21769,6 +22032,158 @@ export const SiteConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'SiteConfig'
+} as const;
+
+export const SiteGapItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant'
+        },
+        content_type: {
+            type: 'string',
+            title: 'Content Type'
+        },
+        state: {
+            type: 'string',
+            enum: [
+                'failed',
+                'missing',
+                'circuit_skipped'
+            ],
+            title: 'State'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        tried_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Tried At'
+        },
+        source: {
+            type: 'string',
+            enum: [
+                'raw',
+                'lineage'
+            ],
+            title: 'Source'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'variant',
+        'content_type',
+        'state',
+        'reason',
+        'tried_at',
+        'source'
+    ],
+    title: 'SiteGapItem'
+} as const;
+
+export const SiteGapsRescrapeRequestSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        states: {
+            items: {
+                type: 'string',
+                enum: [
+                    'failed',
+                    'missing',
+                    'circuit_skipped'
+                ]
+            },
+            type: 'array',
+            title: 'States'
+        },
+        numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Numbers'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'SiteGapsRescrapeRequest'
+} as const;
+
+export const SiteGapsResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/SiteGapItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'items',
+        'counts',
+        'truncated'
+    ],
+    title: 'SiteGapsResponse'
 } as const;
 
 export const SiteNameSchema = {
@@ -22717,6 +23132,64 @@ export const SuspectedPlaceholderSchema = {
         'reason'
     ],
     title: 'SuspectedPlaceholder'
+} as const;
+
+export const SystemAlertResponseSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        severity: {
+            type: 'string',
+            enum: [
+                'warning',
+                'error'
+            ],
+            title: 'Severity'
+        },
+        params: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Params'
+        },
+        since: {
+            type: 'number',
+            title: 'Since'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'code',
+        'severity',
+        'params',
+        'since'
+    ],
+    title: 'SystemAlertResponse'
+} as const;
+
+export const SystemAlertsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/SystemAlertResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'SystemAlertsResponse'
 } as const;
 
 export const TagRestoreItemSchema = {
