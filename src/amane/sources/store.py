@@ -15,13 +15,15 @@
 写入顺序: 第一层 -> 第二层 -> 主库. ``record_observations`` 一部片的全部观测在一个事务里写完; 写失败只记 error, 不抛 (不挡刮削).
 表结构版本用 ``PRAGMA user_version`` 自管; 会话级单连接, 首次用到才建文件.
 - ``purge_log`` / ``purged_snapshots``: 保留期清理的记录 (清理本身见 ``sources.purge``, 是唯一的删除路径).
-- ``resource_fetches``: 图片 / 预告逐个网址的外部观测 (下载结果、被拒的原因、HEAD 核对). 逻辑键 ``(url)``: 同网址新观测追加并取代旧行,
-  每个网址最新一条是当前行 (保留期清理永不清). ``method`` 是 ``GET`` / ``HEAD``; 视频只记地址、大小、类型、哈希, 不存文件. 裁切派生
+- ``resource_fetches``: 图片 / 预告逐个网址的外部观测 (下载结果、被拒的原因、HEAD 核对). 逻辑键 ``(url, method)``: 同网址同方法的新观测追加并取代旧行,
+  每个网址最新的一条 GET 和最新的一条 HEAD 各是一条当前行 (保留期清理永不清); HEAD 只是核对, 不顶替带内容哈希的 GET 行. ``method`` 是 ``GET`` / ``HEAD``; 视频只记地址、大小、类型、哈希, 不存文件. 裁切派生
   (``derived:``) 不是外部观测, 不记. 由 ``ResourceStore`` 在下载 / 取回原图 / HEAD 核对处写入 (``sources.resource_context``), 失败只记 error.
 
 表结构版本 (``PRAGMA user_version``): 1 = B1 初版; 2 = 快照逻辑键加入 ``detail_url`` (旧行的空 ``detail_url`` 改成空串, 重建键索引),
 并新增清理记录两张表; 3 = ``detail_url`` 按规范化规则重算 (同键出现多条当前行时, 抓取时间最晚的留作当前行, 其余被它取代);
-4 = 新增 ``resource_fetches`` 表 (``_create_tables`` 用 ``IF NOT EXISTS`` 建, 旧库打开时补上, 旧行不动).
+4 = 新增 ``resource_fetches`` 表 (``_create_tables`` 用 ``IF NOT EXISTS`` 建, 旧库打开时补上, 旧行不动);
+5 = ``resource_fetches`` 的逻辑键由 ``(url)`` 改成 ``(url, method)``, 按新键重算取代链 (``_migrate_4_to_5``). 单独升一版而不改 v4:
+版本号一旦在任何库上写过就不能再改含义, 升版本让已跑过 v4 的库也会补算.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SOURCES_DB_NAME = "sources.db"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -176,6 +178,8 @@ class SourcesStore:
                             await self._migrate_1_to_2(conn)
                         if 0 < version < 3:
                             await self._migrate_2_to_3(conn)
+                        if 0 < version < 5:
+                            await self._migrate_4_to_5(conn)
                         if version < SCHEMA_VERSION:
                             await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                             await conn.commit()
@@ -255,6 +259,37 @@ class SourcesStore:
         """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_4_to_5(conn: aiosqlite.Connection) -> None:
+        """v4 -> v5: ``resource_fetches`` 的取代链按 ``(url, method)`` 重算 (v4 按 ``url``, HEAD 行会顶掉 GET 行).
+
+        每组按 ``(fetched_at, id)`` 排序, 每行应被下一行取代, 最后一行是当前行. 指针本来就对的行不动 (保留原 ``superseded_at``);
+        指针不对的改成下一行, ``superseded_at`` 取两者抓取时间较晚者; 最后一行若被标为已取代, 改回当前. 可重复执行.
+        """
+        async with conn.execute(
+            f"SELECT id, url, method, fetched_at, superseded_by FROM {RESOURCE_FETCHES} ORDER BY url, method"
+        ) as cur:
+            rows = await cur.fetchall()
+        groups: dict[tuple[str, str], list[tuple[datetime, int, int | None]]] = {}
+        for row_id, url, method, fetched_at, superseded_by in rows:
+            groups.setdefault((url, method or "GET"), []).append(
+                (datetime.fromisoformat(fetched_at), int(row_id), superseded_by)
+            )
+        for members in groups.values():
+            members.sort(key=lambda m: (m[0], m[1]))
+            for (old_at, old_id, old_by), (new_at, new_id, _nb) in pairwise(members):
+                if old_by != new_id:
+                    await conn.execute(
+                        f"UPDATE {RESOURCE_FETCHES} SET superseded_by = ?, superseded_at = ? WHERE id = ?",
+                        [new_id, _iso(max(old_at, new_at)), old_id],
+                    )
+            _last_at, last_id, last_by = members[-1]
+            if last_by is not None:
+                await conn.execute(
+                    f"UPDATE {RESOURCE_FETCHES} SET superseded_by = NULL, superseded_at = NULL WHERE id = ?", [last_id]
+                )
         await conn.commit()
 
     @staticmethod
@@ -350,7 +385,7 @@ class SourcesStore:
                             "prior_sha256": prior_sha256,
                             "detail": json.dumps(detail, ensure_ascii=False, default=str) if detail else None,
                         },
-                        key={"url": url},
+                        key={"url": url, "method": method},
                         source=source,
                         decided_by=decided_by,
                         note=note,

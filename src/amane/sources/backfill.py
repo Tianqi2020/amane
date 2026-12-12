@@ -636,7 +636,7 @@ def resource_items(
 async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBackfillItem]) -> BackfillCounts:
     """把一批 Resource 回填行写进 ``resource_fetches`` (一个事务, 持写入锁); 幂等.
 
-    同一网址的回填行与库里已有的行 (实时观测或上次回填) 合在一起按抓取时间排成一条链: 每行被下一行取代, 最新的一行是当前行.
+    同一网址的回填行与库里已有的 GET 行 (实时观测或上次回填) 合在一起按抓取时间排成一条链: 每行被下一行取代, 最新的一行是当前行.
     已有 (同 ``fetched_at`` / ``outcome`` / ``sha256`` / ``method=GET``, 来源为回填) 的回填行不重复写, 计入 ``duplicates``.
     """
     counts = BackfillCounts()
@@ -649,11 +649,10 @@ async def write_resource_fetches(store: SourcesStore, items: Sequence[ResourceBa
     async with store.write_lock:
         try:
             for url, members in by_url.items():
-                existing = await ao.history_rows(conn, RESOURCE_FETCHES, {"url": url})
+                # 链按 (网址, 方法) 排: 回填行都是 GET, 只和已有的 GET 行合链, HEAD 核对行不参与
+                existing = await ao.history_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"})
                 known = {
-                    (r["fetched_at"], r["outcome"], r["sha256"])
-                    for r in existing
-                    if r["source"] == BACKFILL_SOURCE and r["method"] == "GET"
+                    (r["fetched_at"], r["outcome"], r["sha256"]) for r in existing if r["source"] == BACKFILL_SOURCE
                 }
                 fresh: list[tuple[ResourceBackfillItem, int]] = []
                 for item in members:

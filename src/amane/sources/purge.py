@@ -11,7 +11,7 @@
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
-``resource_fetches`` 同理按网址: 每个网址最新一条 (当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
+``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET 和最新的一条 HEAD (当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
 ``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``restore`` / ``expire``), 都只追加.
 
@@ -153,6 +153,7 @@ class PurgeExpectation(BaseModel):
     cutoff: str = Field(description="预览返回的 ``cutoff``")
     scope: SourcesPurgeScope = Field(description="预览返回的 ``scope``")
     snapshots: int = Field(ge=0, description="预览返回的 ``snapshots``")
+    resource_fetches: int = Field(ge=0, description="预览返回的 ``resource_fetches``")
 
 
 class PurgeReport(BaseModel):
@@ -587,9 +588,12 @@ class SourcesPurger:
             if expect is not None:
                 cutoff = self._confirmed_cutoff(expect, cutoff, scope)
             plan = await self._plan(conn, cutoff=cutoff, scope=scope)
-            if expect is not None and len(plan.snapshot_ids) != expect.snapshots:
+            if expect is not None and (
+                len(plan.snapshot_ids) != expect.snapshots or len(plan.resource_fetch_ids) != expect.resource_fetches
+            ):
                 raise PurgeMismatch(
-                    f"预览之后数据变了 (预览 {expect.snapshots} 份快照, 现在重算是 {len(plan.snapshot_ids)} 份), "
+                    f"预览之后数据变了 (预览 {expect.snapshots} 份快照、{expect.resource_fetches} 条下载记录, "
+                    f"现在重算是 {len(plan.snapshot_ids)} 份、{len(plan.resource_fetch_ids)} 条), "
                     "没有删任何数据, 请重新预览"
                 )
             report = self._report(
