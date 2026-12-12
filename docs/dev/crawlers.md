@@ -127,6 +127,21 @@ CrawlerFactory (缓存实例)
 
 `RateLimiters` (`net/http.py`) 为每个 host 维护独立的平滑漏桶, 优先级 (高 → 低): `network.rate_limits[host]` → `scraping.site_config[site].rate_limit` → `network.default_rate_limit`. host 是更精确的颗粒度 (多个站点可能共享同一 host), 因此 host 优先级高于 site. 实现是容量 1 的严格平滑桶, 不允许突发 — 突发会触发反爬检测.
 
+`rate_limit` 是**频率** (req/s), 不是间隔: `0.2` 即每 5 秒开始一个请求 (`AsyncLimiter(1, 1/rate)`). 它只管相邻请求**开始**的间隔; 站点设置 `max_concurrency` (默认空 = 不限, 即现状) 另管同一 host **同时在途**的请求个数 (`RateLimiters.slot`, 一个按 host 的信号量, 同 `rate_limit` 一样由站点 `base_url` 与来源 profile 的 host 决定, 占用到应答头回来为止; 流式下载的正文不占). **javdb** 的站点默认是 `rate_limit=0.2`、`max_concurrency=1` (2026-12 成批重刮以每 2 秒一次、并发不限连打约 190 次后, 站点把整站判为未登录). 迁移约定: 保存时与类默认值相同的字段被省略, 所以 javdb 已有条目缺 `rate_limit` / `max_concurrency` 键时一律补成站点默认 (`config/manager.py::_SITE_DEFAULTS_FILL_MISSING`; 想要别的值请填不同于 2.0 的数); 其它站点的已有设置不动.
+
+## 站点会话: Set-Cookie 回写与登录失效熔断
+
+代码: `net/site_session.py`. 配了 cookie (`SiteConfig.cookie`) 的站点各有一个 `SiteSession`, 保存「当前有效」的 cookie, `HttpClient._merge_cookies` 用它而不是设置里的旧值 (来源实例构造时拷贝的旧值也会被换成当前值).
+
+- **回写**: `WebClient._send` 在每次尝试发出前领一个单调序号, 应答回来后把 `Set-Cookie` (含重定向途中各跳) 交给 `SessionStore.observe`. 只更新请求主机落在该站点注册域内、且设置里配过 cookie 的站点 (按站隔离, `Domain=` 指向站外的忽略); 同名 cookie 只接受序号更大的更新, 先发出的请求晚到不会反向覆盖; `Max-Age<=0` / 已过期的 `Expires` 是删除, 留墓碑防止被更旧的下发复活. `Max-Age` / `Expires` 换算成 `cookie_expires` 里的 unix 秒, 会话 cookie 去掉过期记录.
+- **持久化**: 更新后的值经 `app.runtime.make_cookie_persister` 走 `ConfigManager.update` 写回 `SiteConfig.cookie` / `cookie_expires` (同设置保存, 值仍是密钥字段, 接口返回时遮蔽, 日志只记名字; 不触发网络栈重建). 去抖: 值与设置里已有的相同不写; 同一站点两次写盘至少隔 60 秒 (`DEFAULT_PERSIST_INTERVAL`), 间隔内的变更挂起、到点合并写一次; 进程退出时 `flush`. 会话仓库跨热重载保留; 重建时 `sync` 发现设置里的 cookie 与上次对齐的不同 (用户重新导入 / 手改) 才以设置为准重置, 否则保留内存里更新的值.
+- **熔断**: 配了 cookie 的站点一旦 `SourceError(LOGIN_REQUIRED)` (`reject_login_page`) 或 `_note_login_state` 判为 `LOGGED_OUT`, 会话进入 `login_lost`. 之后 `Crawler.fetch` / `ActorCrawler.fetch` 在发请求前直接抛 `SourceError(LOGIN_REQUIRED, detail="circuit_open")`, outcome 因此是 `login_required` 加 `detail=circuit_open` (与真正撞到登录墙的那一次区分), 不发任何请求. 没配 cookie 的站点不受影响. 解除: 该站 cookie 设置被更新 (导入 / 设置保存引起重建时 `sync` 重置会话), 或 `POST /api/config/sites/{site}/login-circuit/retry` (`GET .../login-circuit` 查状态); 重试后再撞登录墙会重新熔断. 注意 javdb 按 IP 限次时搜索页同样渲染登录面板, 也会触发熔断.
+- **界面**: 进程内告警栏 `app/alerts.py::AlertBoard`, `GET /api/system/alerts` 返回条目 (`code` / `severity` / `params`), 变化时广播一条 `log` 事件 (`data.type == "system.alerts"`); 前端 `SystemAlertsBanner` 在每页顶部显示 (熔断带「重试」与「打开设置」). 目前两类告警: `site_login_lost` (`params.site`) 与 `missing_dependency` (见下).
+
+### 启动时检查可选依赖
+
+`net/backends.py::missing_browser_packages`: 设置里用到本地浏览器引擎 (patchright / camoufox) 却 `importlib.util.find_spec` 找不到时 (典型: 在开发环境里跑了不带参数的 `uv sync`, 把 `browser` extra 删了), 启动 (`bootstrap`) 与每次热重建 (`AppRuntime._rebuild`) 打 warning 日志 (写明缺哪个包, 修复 `uv sync --all-extras` 或 `just sync`) 并登记 `missing_dependency` 告警; 不阻止启动. 「用到」: 站点 `use_browser` 不是 `off`, 且全局 `network.browser.backend` 或该站 `browser_backend` 写明了引擎, 或该站一定要过盾 (`use_browser=always`, 或 profile 声明 `needs_browser`, 如 javlibrary) 而走默认顺序. 注意全局首选后端缺包时设置校验本身就会拒绝 (`_require_browser_engine`).
+
 ## 代理
 
 `WebClient` 按 host 解析代理: `scraping.site_config[site].proxy` 覆盖全局 `network.proxy`; 站点 `use_proxy=false` 表示该站点的 host 直连, 站点代理与全局代理都不使用. host 取自来源 profile 的 URL 与配置的 `base_url`, 与限速器是同一份集合, 不在其中的 host (CDN 等) 仍走全局代理; 多个站点共享 host 时按注册顺序最后一次写入生效. 代理按请求传入, 会话与 cookie 不随代理拆分; 调用方传 `use_proxy=False` 时强制直连, 站点级配置不参与 (本机 solver 服务用).
