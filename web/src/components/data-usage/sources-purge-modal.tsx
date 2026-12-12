@@ -257,7 +257,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 disabled={!canPurge}
                 loading={purgeMutation.isPending}
                 onClick={() =>
-                  // 确认请求带上预览得到的数字, 后端按同一个分界时刻重算, 对不上就拒绝
+                  // 确认请求带上预览得到的数字与待删行 id 集合的摘要, 后端按同一个分界时刻重算, 对不上就拒绝 (409)
                   purgeMutation.mutate({
                     body: {
                       dry_run: false,
@@ -265,6 +265,8 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                       scope: preview.scope,
                       snapshots: preview.snapshots,
                       resource_fetches: preview.resource_fetches,
+                      ids_digest: preview.ids_digest,
+                      retention_months: preview.retention_months,
                     },
                   })
                 }

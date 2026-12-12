@@ -181,7 +181,7 @@
   "sourcesPurge": {
     "open": "Source history cleanup",
     "title": "Source history cleanup",
-    "intro": "Removes old site snapshots in the source store that were superseded by newer ones and are past the retention period (with their page records and detail-page originals no longer referenced). With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on. Retention and scope are set under Sources in Settings. The content is packed into a recovery package first and can be restored in one click while the package is retained.",
+    "intro": "Removes old site snapshots in the source store that were superseded by newer ones and are past the retention period (with their page records and detail-page originals no longer referenced), plus superseded image / trailer download records past the retention period. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on; rows restored from a recovery package are exempt for one retention period so they are not removed again right away. Retention and scope are set under Sources in Settings. The content is packed into a recovery package first and can be restored in one click while the package is retained.",
     "preview": "Preview",
     "previewTitle": "Preview for {{months}} months retention, scope: {{scope}}",
     "scope": {

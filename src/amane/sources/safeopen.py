@@ -25,7 +25,7 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 COOLDOWN_SECONDS = 600.0
 
 
-class DatabaseUnavailable(RuntimeError):  # noqa: N818
+class DatabaseUnavailable(RuntimeError):
     """库打不开 / 不安全: 旁路写入应放弃, 不重试."""
 
 

@@ -109,6 +109,26 @@ class RawPageStore:
             await conn.commit()
         return sha
 
+    async def put_many(self, items: Sequence[tuple[bytes, str | None]]) -> list[str]:
+        """一批原文一个事务存完 (压缩放线程池); 返回各自的 sha256, 已有同哈希的不重复存."""
+        if not items:
+            return []
+        packed = await asyncio.to_thread(lambda: [(sha256_hex(body), zstd.compress(body), len(body)) for body, _ in items])
+        conn = await self._ensure()
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
+        async with self._lock:
+            try:
+                for (sha, blob, size), (_body, content_type) in zip(packed, items, strict=True):
+                    await conn.execute(
+                        "INSERT OR IGNORE INTO pages (sha256, body_zst, size, content_type, first_seen_at) VALUES (?, ?, ?, ?, ?)",
+                        (sha, blob, size, content_type, stamp),
+                    )
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return [sha for sha, _blob, _size in packed]
+
     async def get(self, sha256: str) -> bytes | None:
         """按哈希取回原文; 没有返回 ``None``."""
         conn = await self._ensure()

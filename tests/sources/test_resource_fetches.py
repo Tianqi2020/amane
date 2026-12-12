@@ -112,7 +112,7 @@ async def test_v3_database_is_upgraded_in_place(tmp_path: Path) -> None:
     store = SourcesStore(path)
     conn2 = await store.connection()
     async with conn2.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 5
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 6
     assert await rows(store) == []
     assert await store.record_resource_fetch(url=IMG, outcome="ok") is not None
     async with conn2.execute("SELECT COUNT(*) FROM purge_log") as cur:
@@ -463,7 +463,7 @@ async def test_migration_4_to_5_rebuilds_chains_per_method(tmp_path: Path) -> No
     store = SourcesStore(path)
     conn2 = await store.connection()
     async with conn2.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 5
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 6
     got = {r["id"]: r for r in await ao.history_rows(conn2, RESOURCE_FETCHES)}
     assert (
         got[1]["superseded_by"] == 3 and got[1]["superseded_at"] == "2026-12-03T00:00:00+00:00"
