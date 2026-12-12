@@ -100,6 +100,7 @@ async def test_set_metadata_locks_releases_manual_lock(write_deps: AgentDeps) ->
     )
     row = await write_deps.repo.get_metadata(mid)
     assert row is not None and row.locked_fields == ["title", "plot"]
+    assert row.user_locked_fields == ["plot", "title"]  # 助理工具加的锁记为用户锁
 
     missing = await _tool_fn("set_metadata_locks")(ToolCallContext(write_deps), metadata_id=999999, fields=[])
     assert "error" in missing

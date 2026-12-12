@@ -1,7 +1,8 @@
-"""旧 NFO 导入: 把规则比对与大模型裁决落到聚合结果上, 并产出判定记录与需锁定的字段.
+"""旧 NFO 导入: 把规则比对与大模型裁决落到聚合结果上, 并产出判定记录.
 
-取值来自 NFO 的字段 (网上缺值、裁决选 NFO / 合并、待人工审核暂用 NFO) 与大模型裁决过的字段都加锁:
-否则下一次普通刮削会用网上值覆盖, 判定白做. 人工审核经 ``update_metadata(MANUAL)`` 写入, 不受锁影响.
+旧 NFO 只是排在最后的第一层来源; 导入不加锁, 大模型 / 规则的裁决是第二层记录 (``NfoFieldReview``), 每次按当前规则重算:
+网上没有值的字段取 NFO, 冲突字段按来源顺序规则或大模型定值. 只有用户加的锁才锁住字段 (人工审核经 ``update_metadata(MANUAL)`` 写入并加锁).
+没读旧 NFO 文件的普通刮削用库里存的 NFO 快照走同一套流程, 已有判定行的冲突沿用原判定 (``memo_from_reviews``).
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -46,6 +47,52 @@ class JudgeMemo:
     """那次比对得出的身份结论 (``ImportOutcome.identity``)."""
     rulings: dict[MetadataField, tuple[FieldValue | None, FieldValue | None, Ruling]] = field(default_factory=dict)
     """字段 → (旧 NFO 值, 网上值, 大模型的裁决): 两边的值都没变才复用."""
+
+
+_CHOICE_BACK: dict[NfoReviewChoice, Choice] = {
+    NfoReviewChoice.NFO: Choice.NFO,
+    NfoReviewChoice.ONLINE: Choice.ONLINE,
+    NfoReviewChoice.UNION: Choice.UNION,
+    NfoReviewChoice.CUSTOM: Choice.MAJORITY,
+}
+
+
+def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
+    """判定行还原成当时的裁决, 供同样的两边值再来时沿用; 规则层定值的行 (每次重算) 与没有可用选择的人工行返回 ``None``.
+
+    - 大模型 / 兜底规则的行: 选择照旧, 把握度照旧 (规则行没有把握度, 还原成 ``rule``); 待审行还原成「无法判断」, 仍待人工.
+    - 人工行: 用户选的是 NFO / 网上 / 并集的, 按原选择 (不再问大模型); 自己填值的 (``CUSTOM``) 不还原.
+    """
+    if (
+        review.reason.startswith(RULE_REASON_PREFIX)
+        and review.status is NfoReviewStatus.LLM
+        and review.confidence is None
+    ):
+        return None
+    if review.status is NfoReviewStatus.PENDING:
+        return Ruling(choice=Choice.UNDECIDED, confidence=review.confidence or 0, reason=review.reason)
+    if review.choice is None:
+        return None
+    if review.status is NfoReviewStatus.MANUAL:
+        if review.choice is NfoReviewChoice.CUSTOM:
+            return None
+        return Ruling(choice=_CHOICE_BACK[review.choice], confidence=1.0, reason=review.reason, rule=True)
+    return Ruling(
+        choice=_CHOICE_BACK[review.choice],
+        confidence=review.confidence if review.confidence is not None else 1.0,
+        reason=review.reason,
+        rule=review.confidence is None,
+    )
+
+
+def memo_from_reviews(reviews: Iterable[NfoFieldReview]) -> JudgeMemo:
+    """库里已有的判定行 → 比对答复备忘: 两边的值都没变的冲突沿用原判定, 不再问大模型 (身份不问)."""
+    memo = JudgeMemo()
+    for review in reviews:
+        ruling = ruling_from_review(review)
+        if ruling is not None and review.nfo_value is not None and review.online_value is not None:
+            memo.rulings[review.field] = (review.nfo_value, review.online_value, ruling)
+    return memo
 
 
 @dataclass
@@ -198,7 +245,7 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
     (``ctx.translated``) 时为真: 译文是程序写下的, 判定行存的却是翻译前的值. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
     (``_same_value``, 认导入自己做的标签收敛与打码还原):
     来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
-    选网上的值要求值等于 ``online_value``; 取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
+    选网上的值要求值等于 ``online_value``; 取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过.
     """
     field = str(review.field)
     sources = meta.field_sources or {}
