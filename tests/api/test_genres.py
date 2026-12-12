@@ -9,7 +9,7 @@ import pytest
 from amane.db.models import TaskType
 from amane.db.repo_types import GenreReviewDraft
 from amane.enums import GenreMappingAction, GenreMappingOrigin
-from amane.parsing.genre_canon import genre_key, load_genres
+from amane.parsing.genre_canon import genre_key, load_genres, load_seed
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -223,3 +223,32 @@ async def test_learned_genres_list_and_usable_as_target(client: AsyncClient, rep
     renamed = await client.put("genres/zzqq/name", json={"zh_cn": "新名字"})
     assert renamed.status_code == 200 and renamed.json()["item"]["zh_cn"] == "新名字"
     assert (await client.put("genres/nope/name", json={"zh_cn": "x"})).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_manual_mapping_restores_seed(client: AsyncClient, repo: Repository) -> None:
+    """撤销人工判定: 手动行删掉, 种子重新生效 (偶像艺人 种子是 mq; 手动写成别的代码后删除, 回到种子)."""
+    seed_code = next(row.code for row in load_seed() if row.alias == "偶像艺人")
+    assert (
+        await client.put("genres/mappings", json={"source_name": "偶像艺人", "action": "map", "code": NTR})
+    ).status_code == 204
+
+    resp = await client.delete("genres/mappings", params={"source_name": "偶像艺人"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["removed"] == [{"source_name": "偶像艺人", "action": "map", "code": NTR, "keep_name": None}]
+    assert (body["current_action"], body["current_code"], body["current_origin"]) == ("map", seed_code, "seed")
+    row = (await repo.get_genre_mappings([genre_key("偶像艺人")]))[genre_key("偶像艺人")]
+    assert (row.origin, row.code) == (GenreMappingOrigin.SEED, seed_code)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_only_touches_manual_rows(client: AsyncClient, repo: Repository) -> None:
+    await repo.set_genre_mapping("羞辱", GenreMappingAction.REVIEW, GenreMappingOrigin.LLM, code=NTR, confidence=0.5)
+
+    assert (await client.delete("genres/mappings", params={"source_name": "羞辱"})).status_code == 404
+    assert (await client.delete("genres/mappings", params={"source_name": "从没见过"})).status_code == 404
+    assert (await client.delete("genres/mappings", params={"source_name": ""})).status_code == 422
+    row = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
+    assert row.origin is GenreMappingOrigin.LLM
