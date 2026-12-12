@@ -7541,6 +7541,10 @@ export type NetworkConfig = {
      * Default Rate Limit
      */
     default_rate_limit?: number;
+    /**
+     * Tls Insecure Hosts
+     */
+    tls_insecure_hosts?: Array<string>;
 };
 
 /**
