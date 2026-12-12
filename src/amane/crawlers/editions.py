@@ -34,6 +34,7 @@ __all__ = [
     "edition_ref",
     "has_special_suffix",
     "pick_by_duration",
+    "sibling_refs",
     "special_marker",
     "special_title",
 ]
@@ -61,6 +62,8 @@ class EditionBasis(StrEnum):
     """旧 NFO 里的商品编号带特典后缀."""
     FILENAME_MARKER = "filename_marker"
     """文件名里的特典标记."""
+    MIRROR_SIBLING = "mirror_sibling"
+    """镜像里同一部片的内容不同商品, 只是记下它存在 (没有按它选版)."""
 
 
 class EditionRef(BaseModel):
@@ -271,6 +274,24 @@ def _one_edition(products: Sequence[EditionProduct]) -> bool:
         return len({p.title for p in other}) == 1
     base = min((p.suffix for p in same), key=len)
     return all(p.suffix.startswith(base) for p in same)
+
+
+def sibling_refs(standards: Sequence[EditionProduct], others: Sequence[EditionProduct]) -> list[EditionRef]:
+    """同一部片里内容不同的商品 (特典版与分割版) 的记录, 随来源快照一起存 (第一层): 之后没有商品与文件片长吻合时, 靠它认出「这部片确有特典版」."""
+    refs: list[EditionRef] = []
+    for product in others:
+        kind = classify(product, standards)
+        if kind in (EditionKind.SPECIAL, EditionKind.SPLIT):
+            refs.append(
+                EditionRef(
+                    kind=kind,
+                    product_id=product.product_id,
+                    dvd_id=product.dvd_id,
+                    runtime=product.runtime,
+                    basis=EditionBasis.MIRROR_SIBLING,
+                )
+            )
+    return refs
 
 
 def edition_ref(

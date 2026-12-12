@@ -121,4 +121,5 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         directors=directors,
         extrafanart=extrafanart,
         edition=detail.edition,
+        edition_candidates=detail.edition_candidates,
     )

@@ -14,7 +14,7 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..editions import EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration
+from ..editions import EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration, sibling_refs
 from .edition_rows import (
     BODY_LIMIT,
     candidate_keys,
@@ -294,8 +294,9 @@ class R18Repository:
             return None
         row, mono_row = picked
         edition: EditionRef | None = None
+        candidates: list[EditionRef] = []
         if file_duration is not None and file_duration.matches(row.get("runtime_mins")) is False:
-            row, mono_row, edition = await self._reselect_by_duration(number, row, mono_row, file_duration)
+            row, mono_row, edition, candidates = await self._reselect_by_duration(number, row, mono_row, file_duration)
 
         video = R18Video.model_validate(row)
         cid = video.content_id
@@ -321,22 +322,25 @@ class R18Repository:
             categories=categories,
             trailer_url=trailer or video.sample_url,
             edition=edition,
+            edition_candidates=candidates,
         )
 
     async def _reselect_by_duration(
         self, number: str, row: dict, mono_row: dict | None, file_duration: FileDuration
-    ) -> tuple[dict, dict | None, EditionRef | None]:
-        """按文件片长在同一部片的全部商品里重选主行; 通販伙伴取同后缀、同一部片的实体行 (配不上就没有). 没有结论原样返回."""
+    ) -> tuple[dict, dict | None, EditionRef | None, list[EditionRef]]:
+        """按文件片长在同一部片的全部商品里重选主行; 通販伙伴取同后缀、同一部片的实体行 (配不上就没有). 没有结论时主行不变.
+        第四项是同一部片里内容不同的商品 (特典版 / 分割版) 的记录, 无论有没有换商品都带出."""
         found = await self.find_edition_rows(number, anchor=row)
         products = {(p.product_id, p.service): (p, r) for r in found for p in (to_product(number, r),)}
         standards = [p for p, _ in products.values() if p.is_standard]
         others = [p for p, _ in products.values() if not p.is_standard]
         pick = pick_by_duration(standards, others, file_duration)
+        siblings = sibling_refs(standards, others)
         if pick is None or (pick.product.product_id, pick.product.service) == (
             row["content_id"],
             row.get("service_code"),
         ):
-            return row, mono_row, None
+            return row, mono_row, None, siblings
         chosen = products[(pick.product.product_id, pick.product.service)][1]
         partner: dict | None = None
         if chosen.get("service_code") == "digital":
@@ -360,7 +364,7 @@ class R18Repository:
             replaced=row.get("content_id"),
             runtime=chosen.get("runtime_mins"),
         )
-        return chosen, partner, ref
+        return chosen, partner, ref, siblings
 
     async def _get_named(self, table: str, entity_id: int | None) -> R18Named | None:
         if entity_id is None:
