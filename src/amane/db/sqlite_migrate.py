@@ -68,7 +68,7 @@ def backup_sqlite_database(
 
     dest_dir = dest_dir if dest_dir is not None else db_path.parent
     dest_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")  # 带微秒: 同一秒内两次备份不互相覆盖
     safe_label = (label or "unknown").replace("/", "_")
     bak_path = dest_dir / f"{db_path.name}.pre-migrate-{safe_label}-{stamp}.bak"
 
