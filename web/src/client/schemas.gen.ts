@@ -651,6 +651,18 @@ export const ActorOverviewTranslationResponseSchema = {
             ],
             title: 'Error Status Code'
         },
+        error_retry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Retry',
+            description: '失败前重问所用的策略 (换提示词、调温度); 没重问过为空'
+        },
         attempts: {
             type: 'integer',
             title: 'Attempts',
@@ -26591,6 +26603,17 @@ export const TranslationFailureSchema = {
                 }
             ],
             title: 'Status Code'
+        },
+        retry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retry'
         },
         count: {
             type: 'integer',
