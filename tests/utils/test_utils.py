@@ -140,6 +140,11 @@ def test_tag_needs_translation(s, target, expected):
         ("捜査", Language.ZH_CN, "搜查"),
         ("乗馬", Language.ZH_TW, "乘馬"),
         ("受付嬢", Language.ZH_CN, "受付嬢"),
+        # OpenCC 新旧字体表反推的字 (手写表之外, Q106); 中文常用字 (慎、芸) 不折.
+        ("対象様", Language.ZH_CN, "对象样"),
+        ("団体歳", Language.ZH_TW, "團體歲"),
+        ("涙・拠点", Language.ZH_CN, "泪・据点"),
+        ("慎重", Language.ZH_CN, "慎重"),
         ("内臓", Language.ZH_TW, "內臟"),
         ("内臓", Language.ZH_CN, "内脏"),
         ("発", Language.ZH_TW, "發"),

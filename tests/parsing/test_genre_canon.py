@@ -290,3 +290,13 @@ def test_hidden_javlibrary_genres_codes() -> None:
     ]:
         assert canon.decide(tag).code == code
     assert canon.decide("AI生成作品").outcome is Outcome.ATTR
+
+
+def test_name_parts_split_on_slash() -> None:
+    """类别显示名用「／」或「/」连着两个说法时, 拆出的部分也能当建议命中 (Q107)."""
+    code = load_genres()[0].code
+    canon = GenreCanonicalizer(Language.ZH_CN, overrides={code: ("甲乙丙丁戊／己庚辛壬癸", None)})
+    assert canon._parts.get(genre_key("甲乙丙丁戊")) == code
+    assert canon._parts.get(genre_key("己庚辛壬癸")) == code
+    half = GenreCanonicalizer(Language.ZH_CN, overrides={code: ("子丑寅卯辰/巳午未申酉", None)})
+    assert half._parts.get(genre_key("巳午未申酉")) == code
