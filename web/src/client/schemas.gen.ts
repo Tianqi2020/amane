@@ -12783,7 +12783,7 @@ export const MetadataBatchScrapeRequestSchema = {
         reimport_reset: {
             type: 'boolean',
             title: 'Reimport Reset',
-            description: '旧 NFO 导入成功后清上一轮字段审核并给导入锁解锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改用已绑定的第一个文件 (最小 id) 去读它旁边的旧 NFO; 没绑文件的条目照常按番号刮, 此项不起作用',
+            description: '旧 NFO 导入成功后清上一轮字段审核并给导入锁解锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用',
             default: false
         },
         reimport_fields: {

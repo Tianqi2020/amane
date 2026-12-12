@@ -26,6 +26,7 @@ from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem
 from ...handlers import DiscardMovieNfoPayload, DiscardPayload, DiscardRestorePayload, ScrapePayload
+from ...handlers.scrape import pick_bound_file
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
@@ -338,10 +339,6 @@ async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: Confi
             return MetadataBatchResponse(deleted=deleted, missing=missing, skipped=skipped)
 
 
-def _media_id(media: MediaFile) -> int:
-    return media.id or 0
-
-
 @router.post("/batch/scrape", status_code=202)
 async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) -> MetadataBatchScrapeResponse:
     """以各自 number 重新刮削; 重复 id 去重后只提交一次."""
@@ -349,12 +346,18 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
     metadata_by_id = {meta.id: meta for meta in await repo.get_metadata_by_ids(ids) if meta.id is not None}
     missing = 0
     payloads: list[ScrapePayload] = []
-    # 旧 NFO 只能经文件找到 (载荷不带 media_file_id 就读不到, reimport_reset 会什么也不做): 开了重导的改带条目已绑定的第一个文件.
-    first_file: dict[int, int] = {}
+    # 旧 NFO 只能经文件找到 (载荷不带 media_file_id 就读不到, reimport_reset 会什么也不做): 开了重导的改带条目已绑定的文件,
+    # 选法同按条目重刮 (优先能读出时长的); 同时强制读旧 NFO (不依赖 auto_on_scrape), 并且不排整理: 整理只由用户本人发起.
+    bound_file: dict[int, int] = {}
     if req.reimport_reset:
-        for media in sorted(await repo.list_media_files(metadata_ids=list(metadata_by_id), limit=None), key=_media_id):
-            if media.id is not None and media.metadata_id is not None:
-                first_file.setdefault(media.metadata_id, media.id)
+        by_metadata: dict[int, list[MediaFile]] = {}
+        for media in await repo.list_media_files(metadata_ids=list(metadata_by_id), limit=None):
+            if media.metadata_id is not None:
+                by_metadata.setdefault(media.metadata_id, []).append(media)
+        for mid, files in by_metadata.items():
+            picked = await pick_bound_file(repo, files)
+            if picked is not None and picked.id is not None:
+                bound_file[mid] = picked.id
     for metadata_id in ids:
         metadata = metadata_by_id.get(metadata_id)
         if metadata is None:
@@ -366,7 +369,9 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 content_type=req.content_type if req.content_type is not None else metadata.content_type,
                 use_cache=req.use_cache,
                 variant=metadata.variant,
-                media_file_id=first_file.get(metadata_id),
+                media_file_id=bound_file.get(metadata_id),
+                legacy_nfo=metadata_id in bound_file,
+                no_organize=req.reimport_reset,
                 reimport_reset=req.reimport_reset,
                 reimport_fields=list(req.reimport_fields) if req.reimport_reset else [],
             )
