@@ -5410,6 +5410,79 @@ export const FacetNameSourcesItemSchema = {
     title: 'FacetNameSourcesItem'
 } as const;
 
+export const FacetNamesByFilmConflictSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        others: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Others'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'others',
+        'films'
+    ],
+    title: 'FacetNamesByFilmConflict',
+    description: '已有的按片规则, 来源名又出现在库里、却有片指向别的牌子: 规则保留不删, 这些片没动, 请人看.'
+} as const;
+
+export const FacetNamesByFilmRuleSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        resolved: {
+            type: 'integer',
+            title: 'Resolved'
+        },
+        not_in_r18: {
+            type: 'integer',
+            title: 'Not In R18'
+        },
+        no_brand: {
+            type: 'integer',
+            title: 'No Brand'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'films',
+        'resolved',
+        'not_in_r18',
+        'no_brand'
+    ],
+    title: 'FacetNamesByFilmRule',
+    description: '这次按片写 (或改) 的名字级规则: 名字下的片在 r18dev 里全指向同一个牌子.'
+} as const;
+
 export const FacetNamesChangeSchema = {
     properties: {
         old: {
@@ -5510,6 +5583,31 @@ export const FacetNamesExcludeSchema = {
     description: '按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回).'
 } as const;
 
+export const FacetNamesFilmChangeSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        old: {
+            type: 'string',
+            title: 'Old'
+        },
+        new: {
+            type: 'string',
+            title: 'New'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'old',
+        'new'
+    ],
+    title: 'FacetNamesFilmChange',
+    description: '片级改动: 名字下的片指向两个及以上牌子, 这部片按它自己的牌子改名 (不写规则).'
+} as const;
+
 export const FacetNamesKindOutcomeSchema = {
     properties: {
         brands: {
@@ -5570,6 +5668,57 @@ export const FacetNamesKindOutcomeSchema = {
         unmapped_manual_conflict: {
             type: 'integer',
             title: 'Unmapped Manual Conflict',
+            default: 0
+        },
+        unmapped_not_in_r18: {
+            type: 'integer',
+            title: 'Unmapped Not In R18',
+            default: 0
+        },
+        unmapped_no_brand_in_r18: {
+            type: 'integer',
+            title: 'Unmapped No Brand In R18',
+            default: 0
+        },
+        unmapped_split: {
+            type: 'integer',
+            title: 'Unmapped Split',
+            default: 0
+        },
+        by_film_rules: {
+            type: 'integer',
+            title: 'By Film Rules',
+            default: 0
+        },
+        by_film_rule_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesByFilmRule'
+            },
+            type: 'array',
+            title: 'By Film Rule Items'
+        },
+        film_changes: {
+            type: 'integer',
+            title: 'Film Changes',
+            default: 0
+        },
+        film_change_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesFilmChange'
+            },
+            type: 'array',
+            title: 'Film Change Items'
+        },
+        by_film_conflicts: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesByFilmConflict'
+            },
+            type: 'array',
+            title: 'By Film Conflicts'
+        },
+        by_film_conflicts_total: {
+            type: 'integer',
+            title: 'By Film Conflicts Total',
             default: 0
         },
         changes: {
@@ -25870,6 +26019,85 @@ export const UndoReportItemSchema = {
     title: 'UndoReportItem'
 } as const;
 
+export const UnmappedByFilmSchema = {
+    properties: {
+        films: {
+            type: 'integer',
+            title: 'Films',
+            description: '库里带这个名字的片数'
+        },
+        resolved: {
+            type: 'integer',
+            title: 'Resolved',
+            description: '认到牌子的片数'
+        },
+        not_in_r18: {
+            type: 'integer',
+            title: 'Not In R18',
+            description: 'r18dev 没有的片数'
+        },
+        no_brand: {
+            type: 'integer',
+            title: 'No Brand',
+            description: 'r18dev 有片但没有牌子编号的片数'
+        },
+        brands: {
+            items: {
+                $ref: '#/components/schemas/UnmappedByFilmBrand'
+            },
+            type: 'array',
+            title: 'Brands',
+            description: '认到的牌子, 每个牌子几部片'
+        }
+    },
+    type: 'object',
+    required: [
+        'films',
+        'resolved',
+        'not_in_r18',
+        'no_brand',
+        'brands'
+    ],
+    title: 'UnmappedByFilm',
+    description: '这个名字下每部片按番号在 r18dev 里反查牌子 (maker_id / label_id) 的统计.'
+} as const;
+
+export const UnmappedByFilmBrandSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name',
+            description: '牌子的显示名; 牌子被跳过时是它的第一个名字'
+        },
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ids',
+            description: 'r18dev 里的行 id (同一牌子的几行都列出)'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            description: '这个名字下指向这个牌子的片数'
+        },
+        usable: {
+            type: 'boolean',
+            title: 'Usable',
+            description: '牌子没被跳过 (有唯一显示名); 为假的牌子不写规则、不改片'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'ids',
+        'films',
+        'usable'
+    ],
+    title: 'UnmappedByFilmBrand'
+} as const;
+
 export const UnmappedFacetNameSchema = {
     properties: {
         name: {
@@ -25886,10 +26114,24 @@ export const UnmappedFacetNameSchema = {
             enum: [
                 'none',
                 'multiple',
-                'manual_conflict'
+                'manual_conflict',
+                'not_in_r18',
+                'no_brand_in_r18',
+                'split'
             ],
             title: 'Reason',
-            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定'
+            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号; split: 片指向多个牌子, 认到牌子的片按片改, 仍剩认不到的片'
+        },
+        by_film: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/UnmappedByFilm'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空'
         }
     },
     type: 'object',
