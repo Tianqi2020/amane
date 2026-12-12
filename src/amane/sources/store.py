@@ -727,7 +727,7 @@ class SourcesStore:
                 page_shas[id(o)], stored_shas[id(o)] = await self._store_pages(
                     o.pages, keep_body=id(o) not in unchanged
                 )
-            attempt_shas = {id(a): (await self._store_pages(a.pages))[0] for a in attempts}
+            attempt_shas = {id(a): await self._attempt_page_shas(conn, base, a) for a in attempts}
             try:
                 for obs, (sha, blob) in zip(usable, encoded, strict=True):
                     shas = page_shas[id(obs)]
@@ -824,6 +824,28 @@ class SourcesStore:
                 out.add(id(obs))
             latest[key] = (sha, (has_body if prev_sha == sha else False) or carries_body)
         return out
+
+    async def _attempt_page_shas(
+        self, conn: aiosqlite.Connection, base: Mapping[str, str], attempt: FetchAttempt
+    ) -> list[str | None]:
+        """一次尝试各页的正文哈希. 没找到 (``miss``) 的搜索页: 同一「片 + 站」以前的尝试已存过同一网址的页面时只记元信息, 不再存正文.
+
+        同一个搜索网址反复没找到时, 原文库不因此一份份增长; 网址不同 (换了搜索串) 或以前没存成的照常存.
+        """
+        if attempt.outcome != "miss" or not attempt.pages:
+            return (await self._store_pages(attempt.pages))[0]
+        urls = sorted({redact_url(p.url) for p in attempt.pages})
+        async with conn.execute(
+            f"SELECT DISTINCT f.url FROM {PAGE_FETCHES} f JOIN {FETCH_ATTEMPTS} a ON a.id = f.attempt_id "
+            "WHERE a.subject_kind = ? AND a.subject_key = ? AND a.site_key = ? AND f.page_sha256 IS NOT NULL "
+            f"AND f.url IN (SELECT value FROM json_each(?))",
+            [base["subject_kind"], base["subject_key"], attempt.key, json.dumps(urls)],
+        ) as cur:
+            stored = {row[0] for row in await cur.fetchall()}
+        shas: list[str | None] = []
+        for page in attempt.pages:
+            shas.extend((await self._store_pages([page], keep_body=redact_url(page.url) not in stored))[0])
+        return shas
 
     @staticmethod
     async def _has_stored_body(conn: aiosqlite.Connection, snapshot: Mapping[str, Any]) -> bool:
