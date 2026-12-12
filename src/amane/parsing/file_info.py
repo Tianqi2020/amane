@@ -1033,10 +1033,14 @@ def _detect_cd_from_parent(parent: str) -> int | None:
     return n if n >= 1 else None
 
 
+# 只认成词的字幕标记: 单字「中」「文」「字」常见于演员名与片名 (中城、中出し、文字), 不能当中字.
+_SUBTITLE_WORD = re.compile(r"字幕|中字|中文|[简繁簡]中")
+
+
 def _detect_subtitle(basename: str) -> bool:
     if re.search(r"-U?C(?![A-Z0-9])", basename):
         return True
-    return bool(re.search(r"[字幕中文]", basename))
+    return bool(_SUBTITLE_WORD.search(basename))
 
 
 def _detect_mosaic(basename: str) -> Mosaic | None:

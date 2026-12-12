@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import httpx2
 import structlog
@@ -14,6 +15,9 @@ import structlog
 from ..enums import BrowserBackendName
 from ..secret_scrub import redact_text, redact_url
 from .bsk import probe_bsk
+
+if TYPE_CHECKING:
+    from ..config import HotSettings
 
 logger = structlog.get_logger()
 
@@ -142,3 +146,43 @@ async def probe_backends(*, solver_url: str, bsk_path: str | None = None) -> tup
     )
     probes.append(await probe_solver(solver_url))
     return tuple(probes)
+
+
+BROWSER_EXTRA_FIX = "uv sync --all-extras (或 just sync)"
+"""缺本地浏览器引擎时的修复命令: 不带参数的 ``uv sync`` 会把 browser extra 删掉."""
+
+
+def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName]:
+    """设置里要用到的本地浏览器引擎 (patchright / camoufox).
+
+    各站 ``use_browser`` 不是 ``off`` 时: 全局 ``network.browser.backend`` 非空用它 (压过各站), 否则用该站 ``browser_backend``;
+    两者都空时, 只有「一定要用浏览器过盾」的站 (``use_browser=always``, 或来源声明了 ``needs_browser``, 如 javlibrary)
+    才走默认顺序 (含两个引擎); 其余站 ``auto`` 且没指定后端的, 只在遇到挑战时才可能用到, 不算.
+    """
+    from ..crawlers import registry
+    from ..enums import BrowserMode
+    from .browser import DEFAULT_BACKEND_ORDER
+
+    wanted: set[BrowserBackendName] = set()
+    global_chain = [b for b in hot.network.browser.backend if b is not BrowserBackendName.OFF]
+    for site, cfg in hot.scraping.site_config.items():
+        if cfg.use_browser is BrowserMode.OFF:
+            continue
+        chain = global_chain or [b for b in cfg.browser_backend if b is not BrowserBackendName.OFF]
+        if not chain:
+            crawler_cls = registry.get(str(site))
+            must_render = cfg.use_browser is BrowserMode.ALWAYS or (
+                crawler_cls is not None and crawler_cls.profile().needs_browser
+            )
+            chain = list(DEFAULT_BACKEND_ORDER) if must_render else []
+        wanted.update(chain)
+    return frozenset(wanted & MODULE_BACKENDS.keys())
+
+
+def missing_browser_packages(hot: HotSettings) -> list[str]:
+    """设置里要用、但当前环境没装的本地浏览器引擎包名 (``importlib.util.find_spec`` 找不到的)."""
+    return sorted(
+        module
+        for backend, module in MODULE_BACKENDS.items()
+        if backend in configured_engine_backends(hot) and not module_available(module)
+    )
