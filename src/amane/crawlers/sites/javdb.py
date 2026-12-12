@@ -65,7 +65,9 @@ JAVDB_LOGIN_PROBE = LoginProbe(
     login_cookie_names=("remember_me_token",),
     suspended_markers=SUSPENDED_MARKERS,
     suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
-    # 详情页有复制番号按钮, 搜索页有结果卡片 (a.box): 有它们就是正常页面, 评论里写着停用字样也不判停用.
+    # 用户写的内容: 详情页下方的评论 / 短评列表. 精确选择器, 依据公开页面的常见结构推断, 没有对着 12-12 的真实页面核对 (当时没有原始页面库);
+    # 探测第一次撞到停用页时原始页要留存下来, 以后补成夹具再核对. 没有声明的容器不剥, 宁可多判停用也不漏判.
+    user_content_selectors=(".review-items", "#reviews", ".comment-list"),
 )
 
 
