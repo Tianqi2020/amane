@@ -303,7 +303,10 @@ async def test_migration_1_to_2_normalizes_detail_url_and_replaces_key_index(tmp
         ("https://x.test/d?flag=&id=1", "https://x.test/d?flag=&id=1"),  # 空值参数保留
         ("AAA-001", "AAA-001"),  # 不是网址的原样返回
         # 建议 2: 只删跟踪参数, 其余字节原样 (不重新编码)
-        ("https://x.test/d?q=%82%A0%82%A2&i3_ord=1&id=7", "https://x.test/d?q=%82%A0%82%A2&id=7"),  # 非 UTF-8 的百分号编码
+        (
+            "https://x.test/d?q=%82%A0%82%A2&i3_ord=1&id=7",
+            "https://x.test/d?q=%82%A0%82%A2&id=7",
+        ),  # 非 UTF-8 的百分号编码
         ("https://x.test/d?q=%E3%81%82&utm_x=1", "https://x.test/d?q=%E3%81%82"),
         ("https://x.test/d?flag&id=1&dmmref=a", "https://x.test/d?flag&id=1"),  # 只有键没有值
         ("https://x.test/d?a=1&&b&c=%2f%2F", "https://x.test/d?a=1&&b&c=%2f%2F"),  # 空段、大小写不同的编码都原样
