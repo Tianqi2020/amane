@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -481,3 +482,64 @@ async def test_blocked_names_are_counted_apart_from_dropped_attributes(repo: Rep
     outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
     assert outcome.result is not None
     assert (outcome.result.blocked, outcome.result.attr_dropped) == (1, 1)
+
+
+async def test_real_run_backs_up_before_writing_and_dry_run_does_not(repo: Repository, tmp_path: Path) -> None:
+    await _seed(repo, FILMS)
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, state_dir=tmp_path)
+    backups = tmp_path / "backups" / "genre-canonicalize"
+
+    dry = await handler.handle(GenreCanonicalizePayload(use_llm=False, dry_run=True))
+    assert dry.success and dry.result is not None and dry.result.backup is None
+    assert not backups.exists()
+
+    real = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+    assert real.success and real.result is not None
+    assert len(list(backups.glob("amane.db.pre-migrate-genre-canonicalize-*.bak"))) == 1
+    assert real.result.backup is not None
+    assert Path(real.result.backup).parent == backups
+
+
+async def test_backup_failure_refuses_without_touching_the_library(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed(repo, FILMS)
+    before = await _tags_of(repo, "AAA-001")
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, state_dir=tmp_path)
+
+    async def failing() -> bool:
+        return False
+
+    monkeypatch.setattr(handler, "_backup", failing)
+    outcome = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+    assert not outcome.success
+    assert await _tags_of(repo, "AAA-001") == before
+
+
+async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repository) -> None:
+    """库里排队 / 重试 / 恢复的任务载荷可能带已废弃的字段; 读回来不能报错 (只有提交入口拒绝未知字段)."""
+    await _seed(repo, FILMS)
+    handler = _handler(repo)
+    stored = {"dry_run": True, "use_llm": False, "retired_option": 1, "payload": {"tags": ["x"]}}
+    outcome = await handler.handle(handler.parse_payload(stored))
+    assert outcome.success
+
+
+def test_handler_payload_models_do_not_forbid_extra_fields() -> None:
+    from pydantic import BaseModel
+
+    from amane.handlers import models as handler_models
+
+    strict = [
+        name
+        for name, cls in vars(handler_models).items()
+        if isinstance(cls, type)
+        and issubclass(cls, BaseModel)
+        and name.endswith("Payload")
+        and cls.model_config.get("extra") == "forbid"
+    ]
+    assert strict == []

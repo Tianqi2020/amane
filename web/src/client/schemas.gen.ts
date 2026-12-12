@@ -557,6 +557,7 @@ export const ActorOverviewTranslateSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -754,6 +755,7 @@ export const ActorPushSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -1106,6 +1108,7 @@ export const ActorScrapeSubmissionSchema = {
             description: '启用的缓存种类 (metadata: 复用 Actor.raw; trans: 预留译文). 空集 = 全部强制刷新'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type',
@@ -2205,6 +2208,7 @@ export const CleanupSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -3631,6 +3635,7 @@ export const DeleteSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -5238,6 +5243,7 @@ export const FacetDedupSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'kind',
@@ -6161,12 +6167,19 @@ export const FacetNamesSyncSubmissionSchema = {
             description: '只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库',
             default: false
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'facet_names_sync',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -7472,6 +7485,17 @@ export const GenreCanonicalizeResultSchema = {
             title: 'Dry Run',
             default: false
         },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        },
         tags_before: {
             type: 'integer',
             title: 'Tags Before',
@@ -7665,12 +7689,19 @@ export const GenreCanonicalizeSubmissionSchema = {
             title: 'Tags',
             description: '只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库'
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'genre_canonicalize',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -10886,6 +10917,7 @@ export const LegacyCleanupSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -16797,12 +16829,19 @@ export const NfoTagRepairResultSchema = {
 
 export const NfoTagRepairSubmissionSchema = {
     properties: {
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'nfo_tag_repair',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -17067,6 +17106,7 @@ export const OrganizeSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -18073,6 +18113,7 @@ export const PosterUpscaleSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -18714,6 +18755,7 @@ export const R18ImportSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -18929,6 +18971,7 @@ export const RefreshSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -19129,6 +19172,7 @@ export const RescrapeSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -19948,6 +19992,7 @@ export const ScanInvalidSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'library_id',
@@ -20558,6 +20603,7 @@ export const ScrapeSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -21203,6 +21249,7 @@ export const SemanticBenchmarkSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -21467,6 +21514,7 @@ export const SemanticIndexSubmissionSchema = {
             title: 'Kinds'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -22263,6 +22311,7 @@ export const SeriesRefreshSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -24247,12 +24296,19 @@ export const TagTranslateLeftoverSubmissionSchema = {
             title: 'Dry Run',
             default: false
         },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'tag_translate_leftover',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -24404,12 +24460,19 @@ export const TagTranslationRepairResultSchema = {
 
 export const TagTranslationRepairSubmissionSchema = {
     properties: {
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '确认范围为空时对全库真跑; 预演 (dry_run) 不需要',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'tag_translation_repair',
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -27673,6 +27736,7 @@ export const UpscaleSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'
@@ -27964,6 +28028,7 @@ export const VideoInfoBackfillSubmissionSchema = {
             title: 'Type'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'type'

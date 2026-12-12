@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Annotated, Literal, Self
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
@@ -323,83 +323,112 @@ class ScrapeRequest(BaseModel):
         )
 
 
-class RefreshSubmission(RefreshPayload):
+class StrictSubmission(BaseModel):
+    """提交模型的基类: 未知字段一律 422. 多余的键 (如错包一层 ``payload``) 不能悄悄落成默认值去执行."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ConfirmAllSubmission(StrictSubmission):
+    """范围为空等于全库、又会真改库的任务: 真跑须显式带 ``confirm_all``; 预演 (``dry_run``) 不需要.
+
+    ``confirm_all`` 只在提交入口校验, 不进任务载荷.
+    """
+
+    confirm_all: bool = Field(default=False, description="确认范围为空时对全库真跑; 预演 (dry_run) 不需要")
+
+    def _whole_library(self) -> bool:
+        """范围是否等于全库; 无范围参数的任务恒为真, 有的覆盖."""
+        return True
+
+    @model_validator(mode="after")
+    def _require_confirm(self) -> Self:
+        if self.confirm_all or getattr(self, "dry_run", False) or not self._whole_library():
+            return self
+        hint = "请带 confirm_all 或先 dry_run" if hasattr(self, "dry_run") else "请带 confirm_all"
+        raise ValueError(f"范围为空会改全库, {hint}")
+
+
+class RefreshSubmission(StrictSubmission, RefreshPayload):
     type: Literal["refresh"]
 
 
-class OrganizeSubmission(OrganizePayload):
+class OrganizeSubmission(StrictSubmission, OrganizePayload):
     type: Literal["organize"]
 
 
-class ScanInvalidSubmission(ScanInvalidPayload):
+class ScanInvalidSubmission(StrictSubmission, ScanInvalidPayload):
     type: Literal["scan_invalid"]
 
 
-class DeleteSubmission(DeletePayload):
+class DeleteSubmission(StrictSubmission, DeletePayload):
     type: Literal["delete"]
 
 
-class LegacyCleanupSubmission(LegacyCleanupPayload):
+class LegacyCleanupSubmission(StrictSubmission, LegacyCleanupPayload):
     type: Literal["legacy_cleanup"]
 
 
-class ScrapeSubmission(ScrapeRequest):
+class ScrapeSubmission(StrictSubmission, ScrapeRequest):
     type: Literal["scrape"]
 
 
-class CleanupSubmission(CleanupPayload):
+class CleanupSubmission(StrictSubmission, CleanupPayload):
     type: Literal["cleanup"]
 
 
-class UpscaleSubmission(UpscalePayload):
+class UpscaleSubmission(StrictSubmission, UpscalePayload):
     type: Literal["upscale"]
 
 
-class R18ImportSubmission(R18ImportPayload):
+class R18ImportSubmission(StrictSubmission, R18ImportPayload):
     type: Literal["r18_import"]
 
 
-class RescrapeSubmission(RescrapePayload):
+class RescrapeSubmission(StrictSubmission, RescrapePayload):
     type: Literal["rescrape"]
 
 
-class SeriesRefreshSubmission(SeriesRefreshPayload):
+class SeriesRefreshSubmission(StrictSubmission, SeriesRefreshPayload):
     type: Literal["series_refresh"]
 
 
-class PosterUpscaleSubmission(PosterUpscalePayload):
+class PosterUpscaleSubmission(StrictSubmission, PosterUpscalePayload):
     type: Literal["poster_upscale"]
 
 
-class FacetDedupSubmission(FacetDedupPayload):
+class FacetDedupSubmission(StrictSubmission, FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
-class FacetNamesSyncSubmission(FacetNamesSyncPayload):
+class FacetNamesSyncSubmission(ConfirmAllSubmission, FacetNamesSyncPayload):
     type: Literal["facet_names_sync"]
 
 
-class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
+class VideoInfoBackfillSubmission(StrictSubmission, VideoInfoBackfillPayload):
     type: Literal["video_info_backfill"]
 
 
-class TagTranslationRepairSubmission(TagTranslationRepairPayload):
+class TagTranslationRepairSubmission(ConfirmAllSubmission, TagTranslationRepairPayload):
     type: Literal["tag_translation_repair"]
 
 
-class NfoTagRepairSubmission(NfoTagRepairPayload):
+class NfoTagRepairSubmission(ConfirmAllSubmission, NfoTagRepairPayload):
     type: Literal["nfo_tag_repair"]
 
 
-class GenreCanonicalizeSubmission(GenreCanonicalizePayload):
+class GenreCanonicalizeSubmission(ConfirmAllSubmission, GenreCanonicalizePayload):
     type: Literal["genre_canonicalize"]
 
+    def _whole_library(self) -> bool:
+        return self.tags is None
 
-class TagTranslateLeftoverSubmission(TagTranslateLeftoverPayload):
+
+class TagTranslateLeftoverSubmission(ConfirmAllSubmission, TagTranslateLeftoverPayload):
     type: Literal["tag_translate_leftover"]
 
 
-class SemanticIndexSubmission(BaseModel):
+class SemanticIndexSubmission(StrictSubmission):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
     force: bool = Field(default=False, description="忽略未变化的跳过判据, 全部重算")
@@ -409,11 +438,11 @@ class SemanticIndexSubmission(BaseModel):
     )
 
 
-class SemanticBenchmarkSubmission(BaseModel):
+class SemanticBenchmarkSubmission(StrictSubmission):
     type: Literal["semantic_benchmark"]
 
 
-class ActorScrapeSubmission(BaseModel):
+class ActorScrapeSubmission(StrictSubmission):
     type: Literal["actor_scrape"]
     actor_id: int = Field(description="Actor 实体 ID")
     use_cache: set[CacheKind] = Field(
@@ -422,11 +451,11 @@ class ActorScrapeSubmission(BaseModel):
     )
 
 
-class ActorOverviewTranslateSubmission(ActorOverviewTranslatePayload):
+class ActorOverviewTranslateSubmission(StrictSubmission, ActorOverviewTranslatePayload):
     type: Literal["actor_overview_translate"]
 
 
-class ActorPushSubmission(ActorPushPayload):
+class ActorPushSubmission(StrictSubmission, ActorPushPayload):
     type: Literal["actor_push"]
 
 
