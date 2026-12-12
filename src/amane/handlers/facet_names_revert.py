@@ -186,6 +186,7 @@ async def revert_sync(
         if t.id is not None
         and t.id > task_id
         and t.status in (TaskStatus.DONE, TaskStatus.FAILED)  # 失败的同步 (如有改名被拒绝) 多半也改过库
+        and not (t.result or {}).get("refused")  # 拒绝执行 (规则要删太多、备份失败) 的什么都没改
         and not t.payload.get("dry_run")
         and t.payload.get("revert_task_id") is None
     ]

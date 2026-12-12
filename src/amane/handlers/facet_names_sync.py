@@ -441,7 +441,7 @@ async def analyze_kind(
                     verdict = classify_sited(row, name, target)
                     if verdict is None:
                         continue
-                    raw = RawFilm(row.ref, row.current, await lookup.brand_id(kind, row.ref))
+                    raw = RawFilm(row.ref, row.current, await lookup.brand_id(kind, row.ref), row.spelling)
                     if verdict == "evidence":
                         out.evidence.setdefault(name, []).append(raw)
                     elif verdict == "conflict":
@@ -499,8 +499,8 @@ async def analyze_kind(
     changed = {c.metadata_id for c in by_film.film_changes}
     reverted = {index for index, _brand in plan.reverted_brands}
     for metadata_id, number, year, current, target in await repo.film_rule_states(kind):
-        if metadata_id in changed or current != target:
-            continue  # 已有改动 / 值已被别处改过 (用户或别的规则): 不碰
+        if metadata_id in changed or current != target or match_key(target) in excluded:
+            continue  # 已有改动 / 值已被别处改过 (用户或别的规则) / 目标写法在排除名单里: 不碰
         found = await lookup.brand_id(kind, FilmRef(metadata_id, number, year))
         index = plan.brand_index(found.brand_id) if found.in_r18 and found.brand_id is not None else None
         display = plan.display_of(index) if index is not None and index not in reverted else None

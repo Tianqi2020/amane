@@ -140,10 +140,10 @@ async def test_display_name_does_not_flip_back_and_forth_when_the_majority_shift
 # --- Q169 ---
 
 
-async def test_name_level_rule_is_not_written_when_a_raw_snapshot_says_another_brand_used_that_name(
+async def test_name_level_rule_is_kept_and_the_other_brands_film_goes_per_film_when_a_raw_snapshot_says_another_brand_used_that_name(
     repo: Repository, tmp_path: Path
 ) -> None:
-    """SHIGEKI→縛激 是按名字直接匹配写的; 可库里有一部片 (属于職業女子) 的旧 NFO 厂牌写的就是 SHIGEKI: 不写名字级规则, 只逐片改, 并列进结果."""
+    """SHIGEKI→縛激 是按名字直接匹配写的; 可库里有一部片 (属于職業女子) 的旧 NFO 厂牌写的就是 SHIGEKI: 规则保留, 这个名字下的片逐片改, 并列进结果."""
     await repo.upsert_metadata("SGKI-001", publisher="SHIGEKI", release="2020-06-01")
     await repo.upsert_metadata(
         "SGKI-010",

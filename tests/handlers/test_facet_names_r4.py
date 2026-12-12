@@ -340,10 +340,11 @@ async def test_excluding_the_source_of_a_by_film_rule_converges_in_one_sync(repo
     _quiet(await _run(handler))
 
 
-async def test_r5_s1_rule_removed_in_this_sync_no_longer_keeps_the_contested_brand_activated(
+async def test_r5_s1_rule_kept_against_a_raw_conflict_keeps_the_contested_brand_activated(
     repo: Repository, tmp_path: Path
 ) -> None:
-    """r5 S1 (P8): 来源名被 raw 证明两家共用、规则这次删掉 -> 争用牌子的启用也跟着没有, 补写的规则同一次同步里就删, 第二次零变化."""
+    """r5 S1 (P8, 第 7 轮改口径): 别家的片在原始快照里写了这个来源名: 规则保留 (原始快照是唯一拦截原因), 别家的片逐片改回, 规则维持争用牌子的启用,
+    补写的规则 (Own Name) 也保留; 之后零变化."""
     for number in ("PUB-001", "PUB-002"):
         await _film(repo, number, None, "旧共有")
     r18 = FakeR18(
@@ -361,13 +362,33 @@ async def test_r5_s1_rule_removed_in_this_sync_no_longer_keeps_the_contested_bra
     second = await _run(handler)
 
     rules = await _rules(repo, FacetKind.PUBLISHER)
-    assert "旧共有" in rules  # 规则保留, 别家的片逐片改回
+    assert "旧共有" in rules and "Own Name" in rules  # 规则保留 (连带补写的规则), 别家的片逐片改回
     assert second.publisher.by_film_conflicts
     assert not any(c.rule_removed for c in second.publisher.by_film_conflicts if c.name == "旧共有")  # 规则保留
     third = await _run(handler)  # 冲突清单每次都列 (交人看), 但库与规则不再有变化
     part = third.publisher
     assert part.rules_added == part.rules_changed == part.rules_removed == 0 and part.film_changes == 0
     assert await _rules(repo, FacetKind.PUBLISHER) == rules
+
+
+async def test_r7_rule_removed_for_another_reason_takes_the_contested_brands_activation_with_it(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """规则因别的原因 (来源名在新数据包里成了别的牌子的名字) 删掉 -> 争用牌子的启用也跟着没有, 补写的规则同一次同步里就删."""
+    for number in ("PUB-001", "PUB-002"):
+        await _film(repo, number, None, "旧共有")
+    r18 = FakeR18(MAKERS, CONTEST_LABELS, [video("PUB-001", label=31), video("PUB-002", label=31)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    first_rules = await _rules(repo, FacetKind.PUBLISHER)
+    assert "旧共有" in first_rules and "Own Name" in first_rules
+    r18.tables["derived_label"] = [*CONTEST_LABELS, (33, "旧共有", None)]  # 新数据包: 33 号牌子叫「旧共有」
+
+    await _run(handler)
+
+    rules = await _rules(repo, FacetKind.PUBLISHER)
+    assert rules.get("旧共有", (None,))[0] != "ミナミ共有"  # 不留指向别的牌子的名字级规则
+    assert "Own Name" not in rules  # 补写的规则同一次同步里删
 
 
 # --- 小问题 3: 对应多个牌子的名字, 片都不在 r18dev 时保留「几个牌子」 ---
