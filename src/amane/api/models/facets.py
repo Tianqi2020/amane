@@ -164,6 +164,7 @@ class UnmappedFacetName(BaseModel):
         "split",
         "by_film_conflict",
         "owner_mismatch",
+        "reverted_skip",
     ] = Field(
         description=(
             "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
@@ -173,7 +174,8 @@ class UnmappedFacetName(BaseModel):
             "contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; "
             "split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; "
             "by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; "
-            "owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改"
+            "owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改; "
+            "reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理"
         )
     )
     by_film: UnmappedByFilm | None = Field(
@@ -187,3 +189,18 @@ class UnmappedFacetResponse(BaseModel):
     available: bool = Field(description="r18dev 已配置且可读; 否则清单为空")
     items: list[UnmappedFacetName]
     total: int
+
+
+class FacetNameRevertResponse(BaseModel):
+    """撤回过某次「同步片商 / 厂牌名」的标记: 之后的同步跳过名字落在 ``names_sample`` 里 (按比对键) 的牌子."""
+
+    id: int
+    kind: str
+    task_id: int | None = Field(description="被撤回的同步任务号")
+    names_sample: list[str] = Field(description="涉及的名字样例")
+    name_count: int = Field(description="涉及的名字数 (比对键)")
+    created_at: datetime
+
+
+class FacetNameRevertListResponse(BaseModel):
+    items: list[FacetNameRevertResponse]

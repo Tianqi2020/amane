@@ -960,6 +960,41 @@ class FacetRule(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class FacetRuleChange(SQLModel, table=True):
+    """「同步片商 / 厂牌名」每次写自动规则时留下的前后值 (新增 / 修改 / 删除各一行), 撤回一次同步时按它把规则恢复原状."""
+
+    __tablename__ = "facet_rule_changes"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    task_id: int | None = Field(default=None, index=True)
+    """做这次改动的 FACET_NAMES_SYNC 任务号 (没有任务号时为空)."""
+    kind: FacetKind = Field(index=True)
+    source_name: str = Field(nullable=False)
+    change: str = Field(nullable=False)
+    """``added`` / ``changed`` / ``removed``."""
+    before_target: str | None = Field(default=None)
+    before_evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    after_target: str | None = Field(default=None)
+    after_evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class FacetNameRevert(SQLModel, table=True):
+    """撤回过某次同步的「撤销过」标记: 名字的比对键落在 ``name_keys`` 里的牌子, 之后的同步一律跳过 (不动规则、不改名), 清掉这行才重新处理."""
+
+    __tablename__ = "facet_name_reverts"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    task_id: int | None = Field(default=None, index=True)
+    """被撤回的 FACET_NAMES_SYNC 任务号."""
+    name_keys: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """那次同步改过的名字 (改前改后的写法、规则的来源名与目标) 的比对键."""
+    names_sample: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """给人看的名字样例 (最多 50 个)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class TagTranslation(SQLModel, table=True):
     """标签译名表: 同一个原文 (按比对键) 在同一目标语言下固定同一个译名.
 

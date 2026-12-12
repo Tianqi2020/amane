@@ -24,7 +24,7 @@ async def test_submit_facet_names_sync_dry_run(client: AsyncClient, stop_worker:
     assert response.status_code == 202
     body = response.json()
     assert body["type"] == "facet_names_sync"
-    assert body["payload"] == {"dry_run": True}
+    assert body["payload"] == {"dry_run": True, "revert_task_id": None}
 
 
 async def test_unmapped_list_needs_r18(client: AsyncClient) -> None:
@@ -101,3 +101,22 @@ async def test_unmapped_list_reports_by_film_reasons_and_stats(
         ("K M Produce", 1, True),
         ("Real Works", 1, True),
     ]
+
+
+async def test_submit_revert_of_a_sync_task(client: AsyncClient, stop_worker: None) -> None:
+    response = await client.post("tasks", json={"type": "facet_names_sync", "dry_run": True, "revert_task_id": 9896})
+
+    assert response.status_code == 202
+    assert response.json()["payload"] == {"dry_run": True, "revert_task_id": 9896}
+
+
+async def test_revert_markers_can_be_listed_and_cleared(client: AsyncClient, repo: Repository) -> None:
+    marker = await repo.add_revert(FacetKind.PUBLISHER, 9896, ["SODSTAR", "SOD star"])
+
+    listed = (await client.get("facets/names-reverts")).json()["items"]
+    assert [(i["id"], i["kind"], i["task_id"], i["name_count"]) for i in listed] == [(marker.id, "publisher", 9896, 1)]
+    assert sorted(listed[0]["names_sample"]) == ["SOD star", "SODSTAR"]
+
+    assert (await client.delete(f"facets/names-reverts/{marker.id}")).status_code == 204
+    assert (await client.get("facets/names-reverts")).json()["items"] == []
+    assert (await client.delete(f"facets/names-reverts/{marker.id}")).status_code == 404
