@@ -742,13 +742,13 @@ class DmmCrawler(Crawler):
     def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, str]:
         """候选选择键, 值大者优先: 分类优先级 > 番号完全相等 > URL 字典序.
 
-        ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识去掉站点前缀后
+        ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识原样或去掉站点前缀后
         与之相等时, 优先于 ``sora00652a`` / ``118abp313dod`` 一类带后缀变体. 末位键保证同优先级
         同精确度下仍有确定结果.
         """
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
-        exact = 1 if content_id is not None and _strip_cid_prefix(content_id) in exact_ids else 0
+        exact = 1 if content_id is not None and {content_id, _strip_cid_prefix(content_id)} & exact_ids else 0
         return (priority, exact, url)
 
     @staticmethod

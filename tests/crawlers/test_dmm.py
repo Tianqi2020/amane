@@ -1115,10 +1115,11 @@ def test_strip_cid_prefix(content_id: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("urls", "expected"),
+    ("number", "urls", "expected"),
     [
         # 同番号的旁支 (c 分卷) 不能因为字典序更大就胜出.
         (
+            "SGKI-013",
             [
                 "https://video.dmm.co.jp/av/content/?id=1sgki00013",
                 "https://video.dmm.co.jp/av/content/?id=1sgki00013a",
@@ -1129,15 +1130,42 @@ def test_strip_cid_prefix(content_id: str, expected: str) -> None:
         ),
         # 特典版 (dod) 同理.
         (
+            "ABP-313",
             [
                 "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp313dod/",
                 "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp313/",
             ],
             "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp313/",
         ),
+        # 番号本身以数字开头 (素人厂牌): 数字段与站点前缀同形, 剥掉后仍要压过旁支.
+        (
+            "300MIUM-123",
+            [
+                "https://video.dmm.co.jp/amateur/content/?id=300mium00123a",
+                "https://video.dmm.co.jp/amateur/content/?id=300mium00123",
+            ],
+            "https://video.dmm.co.jp/amateur/content/?id=300mium00123",
+        ),
+        (
+            "390JAC-045",
+            [
+                "https://www.dmm.co.jp/digital/videoc/-/detail/=/cid=390jac045dod/",
+                "https://www.dmm.co.jp/digital/videoc/-/detail/=/cid=390jac045/",
+            ],
+            "https://www.dmm.co.jp/digital/videoc/-/detail/=/cid=390jac045/",
+        ),
+        # 无前缀的内容标识原样相等.
+        (
+            "MIDV-018",
+            [
+                "https://video.dmm.co.jp/av/content/?id=midv00018b",
+                "https://video.dmm.co.jp/av/content/?id=midv00018",
+            ],
+            "https://video.dmm.co.jp/av/content/?id=midv00018",
+        ),
     ],
 )
-def test_selection_prefers_plain_cid_over_variant(urls: list[str], expected: str) -> None:
-    exact_ids = frozenset({"sgki00013", "sgki013", "abp00313", "abp313"})
+def test_selection_prefers_plain_cid_over_variant(number: str, urls: list[str], expected: str) -> None:
+    exact_ids = DmmCrawler._exact_ids(number)
     chosen = max(urls, key=lambda u: DmmCrawler._selection_key(u, exact_ids))
     assert chosen == expected
