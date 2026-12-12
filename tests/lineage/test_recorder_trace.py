@@ -215,9 +215,9 @@ async def test_selfcheck_lists_values_without_a_record(store: LineageStore) -> N
 
 
 def test_product_key_rule_is_generic() -> None:
-    assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") == "0:abcd:10:"
-    assert product_key_of_url("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abcd010/") == "1:abcd:10:"
-    assert product_key_of_url("https://pics.dmm.co.jp/digital/video/1abcd00010c/1abcd00010cpl.jpg") == "1:abcd:10:c"
+    assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") == "0:abcd10:"
+    assert product_key_of_url("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1abcd010/") == "1:abcd10:"
+    assert product_key_of_url("https://pics.dmm.co.jp/digital/video/1abcd00010c/1abcd00010cpl.jpg") == "1:abcd10:c"
     assert product_key_of_url("https://other.example/?id=abcd00010") is None
     assert product_key_of_url("https://video.dmm.co.jp/av/content/?id=abcd00010") != product_key_of_url(
         "https://pics.dmm.co.jp/digital/video/1abcd00010c/x.jpg"
