@@ -54,6 +54,8 @@ def _confirm(preview: dict[str, Any]) -> dict[str, Any]:
         "scope": preview["scope"],
         "snapshots": preview["snapshots"],
         "resource_fetches": preview["resource_fetches"],
+        "ids_digest": preview["ids_digest"],
+        "retention_months": preview["retention_months"],
     }
 
 
@@ -95,7 +97,14 @@ async def test_unreadable_lineage_is_503_and_nothing_is_deleted(client: AsyncCli
     for payload in (
         {"dry_run": True},
         _confirm(
-            {"cutoff": "2026-06-01T00:00:00+00:00", "scope": "superseded_only", "snapshots": 1, "resource_fetches": 0}
+            {
+                "cutoff": "2026-06-01T00:00:00+00:00",
+                "scope": "superseded_only",
+                "snapshots": 1,
+                "resource_fetches": 0,
+                "ids_digest": "0" * 64,
+                "retention_months": 6,
+            }
         ),
     ):
         resp = await client.post("sources/purge", json=payload)
@@ -165,11 +174,14 @@ async def test_real_purge_needs_the_preview_numbers_and_stale_ones_are_409(clien
     assert (
         await client.post("sources/purge", json=only_snapshots)
     ).status_code == 422  # 缺 resource_fetches, 与缺 snapshots 同样处理
+    no_digest = {k: v for k, v in _confirm(preview).items() if k != "ids_digest"}
+    assert (await client.post("sources/purge", json=no_digest)).status_code == 422  # 缺摘要 / 保留期同样 422
     for stale in (
         {**_confirm(preview), "snapshots": preview["snapshots"] + 1},
         {**_confirm(preview), "resource_fetches": preview["resource_fetches"] + 1},
         {**_confirm(preview), "scope": "all"},
         {**_confirm(preview), "cutoff": "2999-01-01T00:00:00+00:00"},
+        {**_confirm(preview), "ids_digest": "0" * 64},  # 条数对、待删行的 id 集合摘要对不上
     ):
         resp = await client.post("sources/purge", json=stale)
         assert resp.status_code == 409, stale
