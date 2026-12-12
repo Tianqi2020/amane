@@ -157,9 +157,15 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             library_id=payload.library_id, status=payload.scrape, limit=None
         )
 
-        # 扇出 SCRAPE; 只描述后继, 由完成事务创建.
+        # 扇出 SCRAPE; 只描述后继, 由完成事务创建. 扫描范围不限于本次目录 (按库内状态挑文件),
+        # 已有排队或运行中刮削的文件跳过, 否则连续提交多个目录的扫描会给上一批还在排队的文件重复派发.
+        busy = await self._repo.active_exclusive_ids(
+            (TaskType.SCRAPE,), "media_file_id", [f.id for f in media_files if f.id is not None]
+        )
         followups = []
         for f in media_files:
+            if f.id in busy:
+                continue
             parsed = parse_file_info(f.path)
             assert f.id is not None
             assert parsed.number is not None

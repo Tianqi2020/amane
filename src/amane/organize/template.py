@@ -254,6 +254,11 @@ def _clip_field(value: str) -> str:
     return PATH_FIELD_ELLIPSIS
 
 
+def _safe_join(names: Sequence[str]) -> str:
+    """多值字段逐个按 ``_safe`` 清理后以逗号连接; 清理后为空的名字丢弃."""
+    return ",".join(cleaned for name in names if (cleaned := _safe(name)))
+
+
 def _safe(value: str | None) -> str | None:
     """元数据字段写入路径段或模板正文: 控制字符与目录分隔符替换为空格, Windows 保留字符删除.
 
@@ -338,9 +343,9 @@ def _build_variables(
         "suffix": suffix,
         "title": _safe(metadata.title) or metadata.number,
         "actor": _safe(actor) or UNKNOWN_FIELD,
-        "actors": ",".join(metadata.actors) if metadata.actors else UNKNOWN_FIELD,
+        "actors": _safe_join(metadata.actors) or UNKNOWN_FIELD,
         "actress": _safe(actress) or UNKNOWN_FIELD,
-        "actresses": ",".join(actresses) if actresses else UNKNOWN_FIELD,
+        "actresses": _safe_join(actresses) or UNKNOWN_FIELD,
         "studio": _safe(metadata.studio) or UNKNOWN_FIELD,
         "publisher": _safe(metadata.publisher) or UNKNOWN_FIELD,
         "series": _safe(metadata.series) or UNKNOWN_FIELD,
