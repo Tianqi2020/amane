@@ -59,7 +59,10 @@ def reject_login_page(html: Selector, *, url: str) -> None:
 
 #: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 未用真实账号验证.
 JAVDB_LOGIN_PROBE = LoginProbe(
-    path="/", logged_in_markers=("/users/sign_out", "/users/profile"), logged_out_markers=("/login",)
+    path="/",
+    logged_in_markers=("/users/sign_out", "/users/profile"),
+    logged_out_markers=("/login",),
+    login_cookie_names=("remember_me_token", "_jdb_session"),
 )
 
 

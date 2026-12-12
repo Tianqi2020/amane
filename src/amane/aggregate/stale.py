@@ -299,6 +299,8 @@ class StalePlan:
     """本次是缓存命中的节点键: 库里的快照整份保留 (含内部键), 不打标记 (本来就带 ``_stale`` 的只更新 ``at``)."""
     retained_sites: Collection[str] = ()
     """本次重新请求失败、聚合退回使用旧快照的节点键: 库里的旧快照内容与内部键整份保留, ``_stale`` 换成本次的 ``marks``."""
+    frozen_sites: Collection[str] = ()
+    """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``."""
     exempt_sites: Collection[str] = ()
     """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
 
@@ -334,9 +336,13 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
     untouched = set(plan.untouched_sites)
     retained = set(plan.retained_sites)
     exempt = set(plan.exempt_sites)
+    frozen = set(plan.frozen_sites)
     merged: dict[str, Any] = {}
     for key, snap in kept.items():
         site = key.split(":", 1)[0]
+        if site in frozen:
+            merged[key] = snap  # 没发请求: 整份原样, 连 incoming 里的副本也不叠
+            continue
         if key in incoming and key not in untouched and key not in retained:
             continue  # 被本次新快照取代 (下面 update)
         if not isinstance(snap, Mapping):
@@ -362,5 +368,12 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
                 else plan.default_reason
             )
             merged[key] = {**snap, STALE_MARK: {"at": plan.at, "reason": reason}}
-    merged.update({key: snap for key, snap in incoming.items() if key not in kept or key not in (untouched | retained)})
+    merged.update(
+        {
+            key: snap
+            for key, snap in incoming.items()
+            if (key not in kept or key not in (untouched | retained))
+            and not (key in kept and key.split(":", 1)[0] in frozen)
+        }
+    )
     return merged

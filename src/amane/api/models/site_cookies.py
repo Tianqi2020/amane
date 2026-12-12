@@ -58,6 +58,6 @@ class LoginCircuitResponse(BaseModel):
     open: bool
     """``True`` = 登录已判定失效, 该站刮削被直接跳过 (outcome ``login_required`` / ``circuit_open``)."""
     detail: str | None = None
-    """触发时的原因 (页面标记或设置路径), 不含 cookie 值."""
+    """触发原因的类别: ``logged_out`` (页面显示未登录) / ``login_required`` (来源报要求登录); 固定文案, 不带来源给的文本."""
     since: float | None = None
     """触发时间 (unix 秒)."""

@@ -29,10 +29,15 @@ def guard_login_circuit(client: HttpClient | None, url: str) -> None:
         raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
 
 
-def note_login_failure(client: HttpClient | None, exc: SourceError) -> None:
-    """来源实际撞到登录墙 (不是被熔断跳过的那一次): 进入登录失效状态."""
+def login_seq(client: HttpClient | None) -> int | None:
+    """抓取开始时领的请求序号: 重置 / 解除熔断之前开始的抓取, 失败了也不再触发熔断."""
+    return client.issue_seq() if client is not None else None
+
+
+def note_login_failure(client: HttpClient | None, exc: SourceError, seq: int | None = None) -> None:
+    """来源实际撞到登录墙 (不是被熔断跳过的那一次): 强信号, 进入登录失效状态."""
     if client is not None and exc.reason is FailureReason.LOGIN_REQUIRED and exc.detail != CIRCUIT_OPEN_DETAIL:
-        client.trip_login_circuit(exc.detail)
+        client.trip_login_circuit(exc.detail, strong=True, seq=seq)
 
 
 @dataclass
@@ -125,11 +130,13 @@ class Crawler(ABC):
             return self._logger
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        guard_login_circuit(getattr(self, "client", None), getattr(self, "base_url", ""))
+        client = getattr(self, "client", None)
+        guard_login_circuit(client, getattr(self, "base_url", ""))
+        seq = login_seq(client)
         try:
             return await self._fetch(query, options)
         except SourceError as exc:
-            note_login_failure(getattr(self, "client", None), exc)
+            note_login_failure(client, exc, seq)
             raise
 
     async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:

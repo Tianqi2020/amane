@@ -39,7 +39,7 @@ async def test_persist_writes_settings_and_stays_masked(client: HttpxClient, app
     )
     assert resp.status_code == 200, resp.text
     other_before = runtime.config.hot.scraping.site_config["javlibrary"].model_dump()
-    make_cookie_persister(runtime.config)("javdb", {"sid": NEW}, {"sid": 4_000_000_000.0})
+    make_cookie_persister(runtime.config)("javdb", {"sid": NEW}, {"sid": 4_000_000_000.0}, None)
     cfg = runtime.config.hot.scraping.site_config["javdb"]
     assert cfg.cookie == {"sid": NEW} and cfg.cookie_expires == {"sid": 4_000_000_000.0}
     assert runtime.config.hot.scraping.site_config["javlibrary"].model_dump() == other_before  # 不碰别的站
@@ -70,7 +70,7 @@ async def test_login_circuit_alert_and_retry(client: HttpxClient, app: FastAPI) 
     items = await _login_alerts(client)
     assert [(i["code"], i["severity"], i["params"]) for i in items] == [("site_login_lost", "error", {"site": "javdb"})]
     state = (await client.get("config/sites/javdb/login-circuit")).json()
-    assert state["open"] is True and state["detail"] == "marker"
+    assert state["open"] is True and state["detail"] == "login_required"
     retried = await client.post("config/sites/javdb/login-circuit/retry")
     assert retried.json()["open"] is False
     assert await _login_alerts(client) == []
@@ -97,3 +97,70 @@ async def test_importing_cookies_releases_circuit(client: HttpxClient, app: Fast
     assert (await client.post("config/sites/javdb/cookies/import", json={"text": text})).status_code == 200
     assert runtime.sessions.get("javdb").circuit_open() is False
     assert await _login_alerts(client) == []
+
+
+async def _set_cookie(client: HttpxClient, app: FastAPI, cookie: dict[str, str]) -> None:
+    runtime = app.state.runtime
+    resp = await client.patch(
+        "config",
+        json={
+            "scraping": {
+                "site_config": {
+                    "javdb": {
+                        **runtime.config.hot.scraping.site_config["javdb"].model_dump(mode="json"),
+                        "cookie": cookie,
+                    }
+                }
+            }
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_importing_identical_cookie_value_still_releases_circuit(client: HttpxClient, app: FastAPI) -> None:
+    """导入的值与原来完全相同: 配置没变化, 重建里的 sync 不会重置会话, 但导入本身就要解除熔断."""
+    runtime = app.state.runtime
+    await _set_cookie(client, app, {"sid": "SAME-FAKE"})
+    runtime.sessions.trip_login("javdb")
+    assert runtime.sessions.get("javdb").circuit_open() is True
+    text = '{"url":"https://javdb.com","cookies":[{"name":"sid","value":"SAME-FAKE","domain":".javdb.com","path":"/"}]}'
+    assert (await client.post("config/sites/javdb/cookies/import", json={"text": text})).status_code == 200
+    assert runtime.sessions.get("javdb").circuit_open() is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_successful_login_test_releases_circuit(
+    client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amane.api.routes import site_cookies
+    from amane.crawlers.login_probe import LoginCheck, LoginState
+
+    runtime = app.state.runtime
+    await _set_cookie(client, app, {"sid": "S-FAKE"})
+    runtime.sessions.trip_login("javdb")
+
+    async def fake_check(*_: object, **__: object) -> LoginCheck:
+        return LoginCheck(LoginState.LOGGED_OUT)
+
+    monkeypatch.setattr(site_cookies, "check_login", fake_check)
+    assert (await client.post("config/sites/javdb/cookies/test")).status_code == 200
+    assert runtime.sessions.get("javdb").circuit_open() is True  # 仍是未登录: 不解除
+
+    async def fake_ok(*_: object, **__: object) -> LoginCheck:
+        return LoginCheck(LoginState.LOGGED_IN, marker="m")
+
+    monkeypatch.setattr(site_cookies, "check_login", fake_ok)
+    assert (await client.post("config/sites/javdb/cookies/test")).status_code == 200
+    assert runtime.sessions.get("javdb").circuit_open() is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_circuit_detail_is_a_fixed_category(client: HttpxClient, app: FastAPI) -> None:
+    """来源 (含插件) 给的 detail 文本不原样返回: 只有固定类别."""
+    runtime = app.state.runtime
+    await _set_cookie(client, app, {"sid": "S-FAKE"})
+    runtime.sessions.trip_login("javdb", "token=SECRET-FAKE-IN-DETAIL")
+    shown = await client.get("config/sites/javdb/login-circuit")
+    assert shown.json()["detail"] == "login_required"
+    assert "SECRET-FAKE-IN-DETAIL" not in shown.text
