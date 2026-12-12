@@ -104,6 +104,11 @@ class CrawlerFactory:
         self._instances: dict[str, Crawler | FilmSourceProvider] = {}
         self._actor_instances: dict[str, ActorCrawler] = {}
 
+    @property
+    def r18_db(self) -> R18Database | None:
+        """r18dev 本地库 (未配置为 None); 给查重取人名读音."""
+        return self._r18_db
+
     async def get(self, name: str) -> Crawler | FilmSourceProvider | None:
         """内置来源与插件来源共用一份实例缓存; 分派只在此处, 下游只依赖结构性协议."""
         cached = self._instances.get(name)

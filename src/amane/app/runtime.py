@@ -17,6 +17,7 @@ from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
 from ..crawlers.http import HttpClient
 from ..crawlers.r18dev import R18Database
+from ..crawlers.r18dev.readings import R18ReadingSource
 from ..db.models import TaskType
 from ..enums import MetadataField, SiteName
 from ..handlers import (
@@ -903,6 +904,7 @@ def build_handlers(
             hot,
             grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
             actor_factory=factory,
+            reading_source=R18ReadingSource(factory.r18_db),
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

@@ -62,7 +62,8 @@
     "duplicates": "重复影片",
     "identity": "视频身份",
     "facetDedup": "分类重名",
-    "costars": "共演补充"
+    "costars": "共演补充",
+    "unmask": "打码还原"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",
@@ -345,5 +346,57 @@
       "revoke": "撤回",
       "unrevoke": "撤销撤回"
     }
+  },
+  "unmask": {
+    "hint": "来源站把敏感字词打码 (●○ 等) 后, 刮削按别的来源、词表与规则还原; 这里列出每处用了什么依据. 定不下的 (几个词都能填) 留给你选: 选一个字、自己填、或保留打码. 判定存成单独的记录, 提交后这部会按缓存重刮一次, 库里的值由程序按判定重新生成, 以后重刮也照这个判定.",
+    "filter": {
+      "pending": "待审",
+      "all": "全部"
+    },
+    "columns": {
+      "evidence": "原文与依据"
+    },
+    "pending": "{{num}} 处待审",
+    "status": {
+      "applied": "已还原",
+      "review": "待审",
+      "kept": "保留打码",
+      "legacy": "沿用旧 NFO"
+    },
+    "method": {
+      "source": "别的来源明文",
+      "lexicon": "词表唯一",
+      "context": "按上下文",
+      "rule": "规则",
+      "manual": "人工审定"
+    },
+    "grade": {
+      "maker": "片商官网",
+      "archive": "两个以上收录站",
+      "archive_single": "只有一个收录站",
+      "store": "DMM 系 / MGS"
+    },
+    "sources": "来源: {{list}}",
+    "word": "词: {{word}}",
+    "seen": "r18dev 全库 {{num}} 部出现过这个打码样式",
+    "actions": {
+      "fill": "填「{{fill}}」",
+      "customPlaceholder": "自己填 {{num}} 个字",
+      "fillCustom": "填入",
+      "keep": "保留打码",
+      "skipCategory": "这类不补",
+      "undo": "撤销人工判定"
+    },
+    "tagSources": {
+      "title": "只有一个收录站给的补回分类",
+      "hint": "按来源统计. 发现某个来源的分类不可靠时, 在 设置 → 打码还原 → 补分类时不采信的来源 里加上它, 重刮后只靠它补的分类就不再补.",
+      "item": "{{source}}: {{titles}} 部 / {{categories}} 个分类",
+      "excluded": "已不采信"
+    },
+    "doneRescrape": "已记下判定, 这部已排队按缓存重刮",
+    "doneNoChange": "判定与之前相同, 没有改动",
+    "empty": "没有记录",
+    "emptyForTitle": "这部没有打码还原记录",
+    "cardTitle": "打码还原依据"
   }
 }
