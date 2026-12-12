@@ -36,6 +36,11 @@ function formatExpiry(expires: number | null | undefined): string {
 }
 
 /** 站点设置里每个站的 Cookie 区: 状态提示、导入弹窗、测试登录. 只显示名字与过期时间, 不显示值. */
+/** 停用到期时间 (unix 秒) 按本地时区显示. */
+function formatUntil(seconds: number | null | undefined): string {
+  return seconds != null ? new Date(seconds * 1000).toLocaleString() : "";
+}
+
 export function SiteCookiePanel({ site }: { site: string }) {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
@@ -89,6 +94,11 @@ export function SiteCookiePanel({ site }: { site: string }) {
         return { color: "gray", text: t("siteCookie.test.unsupported") };
       case "no_cookie":
         return { color: "yellow", text: t("siteCookie.test.noCookie") };
+      case "suspended":
+        return {
+          color: "red",
+          text: t("siteCookie.test.suspended", { until: formatUntil(test.suspended_until) }),
+        };
       case "blocked":
         return { color: "yellow", text: t("siteCookie.test.blocked", { failure: test.failure }) };
       case "network":
@@ -194,6 +204,11 @@ export function SiteCookiePanel({ site }: { site: string }) {
               { value: "merge", label: t("siteCookie.mode.merge") },
             ]}
           />
+          {result != null && result.suspended_until != null && (
+            <Text size="sm" c="red">
+              {t("siteCookie.suspendedNote", { until: formatUntil(result.suspended_until) })}
+            </Text>
+          )}
           {result != null && (
             <Stack gap={4}>
               <Text size="sm" fw={500}>

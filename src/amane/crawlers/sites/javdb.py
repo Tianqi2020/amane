@@ -1,12 +1,12 @@
 import re
-from urllib.parse import quote, urljoin
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from parsel import Selector
 
-from ...enums import ActorGender, SiteName
+from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
-from ..login_probe import LoginProbe
+from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
 
@@ -57,9 +57,17 @@ def reject_login_page(html: Selector, *, url: str) -> None:
         )
 
 
-#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 未用真实账号验证.
+#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 2026-12-12 开发版日志间接验证: 03:55 到 04:02 约 75 页正常页面没有触发一次未登录警告 (判定先看已登录标记), 真实已登录页面确实带这两个标记.
 JAVDB_LOGIN_PROBE = LoginProbe(
-    path="/", logged_in_markers=("/users/sign_out", "/users/profile"), logged_out_markers=("/login",)
+    path="/",
+    logged_in_markers=("/users/sign_out", "/users/profile"),
+    logged_out_markers=("/login",),
+    login_cookie_names=("remember_me_token",),
+    suspended_markers=SUSPENDED_MARKERS,
+    suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
+    # 用户写的内容: 详情页下方的评论 / 短评列表. 精确选择器, 依据公开页面的常见结构推断, 没有对着 12-12 的真实页面核对 (当时没有原始页面库);
+    # 探测第一次撞到停用页时原始页要留存下来, 以后补成夹具再核对. 没有声明的容器不剥, 宁可多判停用也不漏判.
+    user_content_selectors=(".review-items", "#reviews", ".comment-list"),
 )
 
 
@@ -72,7 +80,34 @@ class JavDBCrawler(Crawler):
             base_url="https://javdb.com",
             login_probe=JAVDB_LOGIN_PROBE,
             asset_domains=frozenset({"jdbstatic.com"}),
+            reuse_known_url=True,
+            # 按需抓取 (``SiteConfig.on_demand``, javdb 默认开) 时第三段能补的字段: 本站解析得出的; 简介与竖版封面本站没有.
+            # 评分 / 评分人数不在这里: 它们不是「补空字段」, 由引擎在采纳时单独并入评分表.
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.ACTORS,
+                    MetadataField.DIRECTORS,
+                    MetadataField.TAGS,
+                    MetadataField.SERIES,
+                    MetadataField.RELEASE,
+                    MetadataField.RUNTIME,
+                    MetadataField.PUBLISHER,
+                    MetadataField.STUDIO,
+                    MetadataField.THUMB_URLS,
+                    MetadataField.EXTRAFANART,
+                    MetadataField.TRAILER_URLS,
+                }
+            ),
         )
+
+    def _known_detail_url(self, url: str) -> str:
+        """旧地址统一补上 ``locale=zh`` (搜索页的地址带它, 详情页的栏位名按中文解析); 已带语言参数的不动."""
+        parts = urlsplit(url)
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        if any(key == "locale" for key, _ in query):
+            return url
+        return urlunsplit(parts._replace(query=urlencode([*query, ("locale", "zh")])))
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """结果番号取自条目声明的 ``div.video-title/strong``, 与入参同一部才命中.
