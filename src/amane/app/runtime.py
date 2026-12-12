@@ -55,6 +55,7 @@ from ..handlers import (
 from ..handlers.duration_review import check_durations
 from ..library import InventoryStore
 from ..library.journal import get_journal
+from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import build_adjudicator
 from ..llm.claude_cli import build_cli_client
@@ -323,6 +324,8 @@ class AppRuntime:
     translation_coalescer: TranslationCoalescer | None = None
     ruling_store: RulingStore | None = None
     """大模型裁决答复的留存 (``llm_rulings.db``); 会话级, 热重载时复用同一实例."""
+    lineage_store: LineageStore | None = None
+    """第二层 (``lineage.db``): 字段来源与身份判定记录; 会话级."""
     hot_source: LiveHotSource | None = None
     """注入各处理器: 任务中途重取最新设置与翻译器; 缺省按本运行时的配置建一个."""
     r18_db: R18Database | None = None

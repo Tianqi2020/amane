@@ -39,10 +39,37 @@ async def _series_id(repo: Repository, name: str) -> int:
 @pytest.mark.parametrize(
     ("film", "r18", "expected_id", "r18_called", "dmm_calls"),
     [
-        pytest.param({"raw": {"dmm": {"series_id": "111"}}}, SeriesRef(id="999"), "111", False, 0, id="raw-snapshot"),
-        pytest.param({"raw": {"r18dev": {"series_id": "222"}}}, None, "222", False, 0, id="raw-r18dev"),
+        pytest.param(
+            {"raw": {"dmm": {"series_id": "111", "series": "系列甲"}}},
+            SeriesRef(id="999"),
+            "111",
+            False,
+            0,
+            id="raw-snapshot",
+        ),
+        pytest.param(
+            {"raw": {"r18dev": {"series_id": "222", "series": "系列甲"}}}, None, "222", False, 0, id="raw-r18dev"
+        ),
         pytest.param({"raw": {"dmm": {"series_id": ""}}}, SeriesRef(id="333", name="r18 名"), "333", True, 0, id="r18"),
         pytest.param({"source_urls": {"dmm": DIGITAL_URL}}, None, "444", True, 1, id="dmm-digital-url"),
+        # 快照给的系列名与库里的不是同一个: 它的 ID 是别的系列的, 不取.
+        pytest.param(
+            {"raw": {"dmm": {"series_id": "555", "series": "别的系列"}}},
+            SeriesRef(id="333", name="r18 名"),
+            "333",
+            True,
+            0,
+            id="other-series-name",
+        ),
+        # 被排除的站的快照不供系列 ID.
+        pytest.param(
+            {"raw": {"dmm": {"series_id": "666", "series": "系列甲", "_identity": {"state": "excluded", "at": "t"}}}},
+            SeriesRef(id="333", name="r18 名"),
+            "333",
+            True,
+            0,
+            id="excluded-site",
+        ),
     ],
 )
 async def test_resolution_order(
@@ -125,7 +152,7 @@ async def test_network_failures_abort_after_consecutive_errors(repo: Repository)
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_refresh_flags_new_works_after_first_refresh(repo: Repository) -> None:
-    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "7"}})
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "7", "series": "系列甲"}})
     source = _source()
     handler = _handler(repo, source)
 
@@ -147,8 +174,8 @@ async def test_refresh_flags_new_works_after_first_refresh(repo: Repository) -> 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_refresh_is_recorded_and_others_continue(repo: Repository) -> None:
-    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
-    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2"}})
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1", "series": "系列甲"}})
+    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2", "series": "系列乙"}})
     source = _source()
     source.list_works.side_effect = [SourceError(FailureReason.TIMEOUT, detail="超时"), source.list_works.return_value]
 
@@ -167,7 +194,7 @@ async def test_failed_refresh_is_recorded_and_others_continue(repo: Repository) 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_empty_listing_is_an_error_not_a_mass_delisting(repo: Repository) -> None:
-    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1", "series": "系列甲"}})
     source = _source()
     handler = _handler(repo, source)
     await handler.handle(SeriesRefreshPayload())
@@ -185,8 +212,8 @@ async def test_empty_listing_is_an_error_not_a_mass_delisting(repo: Repository) 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_targets_limit_the_scope(repo: Repository) -> None:
-    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
-    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2"}})
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1", "series": "系列甲"}})
+    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2", "series": "系列乙"}})
     source = _source()
     handler = _handler(repo, source)
     await handler.handle(SeriesRefreshPayload())
@@ -215,8 +242,8 @@ async def _linked_series(repo: Repository, name: str) -> int:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_single_series_without_catalog_resolves_only_that_one(repo: Repository) -> None:
-    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
-    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2"}})
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1", "series": "系列甲"}})
+    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2", "series": "系列乙"}})
     source = _source()
 
     result = await _handler(repo, source).handle(SeriesRefreshPayload(series_id=await _series_id(repo, "系列甲")))
@@ -282,8 +309,8 @@ async def test_subscribed_only_refreshes_subscribed_and_skips_resolution(repo: R
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_subscribe_after_resolving(repo: Repository) -> None:
-    await repo.upsert_metadata("AAA-001", series="系列甲", raw={"dmm": {"series_id": "111"}})
-    await repo.upsert_metadata("BBB-001", series="系列乙", raw={"dmm": {"series_id": "222"}})
+    await repo.upsert_metadata("AAA-001", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    await repo.upsert_metadata("BBB-001", series="系列乙", raw={"dmm": {"series_id": "222", "series": "系列乙"}})
     series_id = await _series_id(repo, "系列甲")
 
     result = await _handler(repo, _source()).handle(SeriesRefreshPayload(series_id=series_id, subscribe=True))

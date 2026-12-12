@@ -63,4 +63,6 @@ class IdentityResolveRequest(BaseModel):
 class IdentityResolveResponse(BaseModel):
     review: IdentityReviewItem
     organize_task_ids: list[int]
-    """库开了自动整理时为该文件入队的整理任务."""
+    """只有「只放行整理」在库开了自动整理时才为该文件入队整理任务; 「是网上那部」「是旧 NFO 那部」不排整理."""
+    organize_ready: bool = False
+    """「是网上那部」「是旧 NFO 那部」已确认: 界面提示「已确认, 可以去整理」(整理只由用户本人发起, 且要等随后自动排的重刮写完新值)."""

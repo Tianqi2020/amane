@@ -57,20 +57,24 @@ from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
+    DurationRelation,
     FileWitness,
     Relation,
     SiteExclusion,
     SiteView,
     WitnessDecision,
     WitnessReport,
+    WitnessStrength,
     build_views,
     compare_views,
     decision_basis,
+    duration_screen,
     exclude_by_witness,
     exclusions_by_key,
     judge_new_sites,
     judge_sites,
     protected_first_site,
+    released_status,
     witness_excludes_new_sites,
     witness_relation,
 )
@@ -101,7 +105,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
-from .stale import IDENTITY_MARK, identity_mark, retry_decision
+from .stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, identity_mark, retry_decision
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -316,6 +320,7 @@ async def aggregate(
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
             clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
+            stale_fallback_keys=sorted(state.stale_fallback),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -336,6 +341,14 @@ async def aggregate(
     for key, exclusion in state.held.items():
         if key in raw:
             raw[key][IDENTITY_MARK] = identity_mark("held", stamp, _mark_details(exclusion))
+    # 降级 (同作品、不同商品) 与存疑的站: 数据照常当证据, 但缓存模式不复用它们 (复用缓存修不好错商品), 所以也打标记.
+    for key, exclusion in state.demoted.items():
+        if key in raw and IDENTITY_MARK not in raw[key]:
+            raw[key][IDENTITY_MARK] = identity_mark(IDENTITY_DEMOTED, stamp, _mark_details(exclusion))
+    for exclusion in state.disputed.values():
+        for key in raw:
+            if key.split(":", 1)[0] == exclusion.site and IDENTITY_MARK not in raw[key]:
+                raw[key][IDENTITY_MARK] = identity_mark(IDENTITY_DISPUTED, stamp, _mark_details(exclusion))
     identity_raw: dict[str, dict] = {
         k: {
             **v.model_dump(),
@@ -377,9 +390,14 @@ async def aggregate(
         ),
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
+        demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
+        duration_relations={site: str(rel) for site, rel in state.duration.items()},
+        released_invalid=dict(state.released_invalid),
+        main_sites=list(state.main_sites),
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
+        stale_fallback_keys=sorted(state.stale_fallback),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -494,6 +512,14 @@ class ExecutionState:
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     witness: FileWitness | None = None
     """用户文件的证据 (旧 NFO / 锁定值 / 文件时长 / 用户确认), 由调用方从库里构建; 没有时站级核对只看站与站."""
+    demoted: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """同作品、不同商品的节点 (片长与文件差很远、其余维度对得上或比不出): 取值时商品字段排到最后 (别的站都没有值才用它)."""
+    duration: dict[str, DurationRelation] = _f(default_factory=dict)
+    """每个站的片长与文件时长的关系 (文件时长未知时为空)."""
+    phase1_done: bool = False
+    """第一段完整核对已做过 (之后的新站先过文件时长初筛)."""
+    released_invalid: dict[str, list[str]] = _f(default_factory=dict)
+    """放行记录失效的站 → 冲突的维度 (站点换成了别的片): 调用方据此把待审转回待确认."""
     witness_report: WitnessReport | None = None
     """第一段核对时用户文件证据的判定; 第二段新站按它处置 (胜出 => 对立的新站排除; 定不下 => 对立的新站 held)."""
     held: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
@@ -607,7 +633,9 @@ async def execute_graph(
         # 链上未执行的节点会中断对应字段, 第二段结果不会被段间解析抢先定值.
         partial = copy.deepcopy(state.result)
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
-        _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
+        _assemble_url_fields(
+            graph, state.usable, partial, cache_keys={node.cache_key for node in first}, demoted=state.demoted
+        )
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
@@ -836,6 +864,17 @@ def _check_identity(
     keys = [(node.site, node.cache_key) for node in phase_nodes]
     forced: dict[str, SiteExclusion] = {}
     held: dict[str, SiteExclusion] = {}
+    if state.witness is not None:
+        all_views = build_views((n.site, state.fetched.get(n.cache_key)) for n in graph.nodes)
+        state.released_invalid.update(released_status(all_views, state.witness.released).invalid)
+    if state.phase1_done and state.witness is not None and state.witness.file_duration is not None:
+        # 第二段 / 兜底放行的新站: 先过文件时长初筛 (与第一段同口径, 参照系是已取到的全部站).
+        screen = duration_screen(all_views, state.witness)
+        here = {v.site for v in views}
+        state.duration.update({site: rel for site, rel in screen.relations.items() if site in here})
+        state.demoted.update(exclusions_by_key({s_: e for s_, e in screen.demoted.items() if s_ in here}, keys))
+        forced.update({s_: e for s_, e in screen.excluded.items() if s_ in here})
+        views = [v for v in views if v.site not in forced]
     if state.judged and state.witness is not None and state.witness_report is not None:
         # 第二段 / 兜底放行的新站: 与用户文件证据判为不同片的, 按第一段的处置办 (胜出 => 排除, 定不下 => held).
         rest: list[SiteView] = []
@@ -858,6 +897,14 @@ def _check_identity(
     if views:
         reopened, found, disputed = _judge_phase(graph, state, views, phase_nodes, crawlers)
     found = {**found, **forced}
+    if forced and state.witness_report is None:
+        state.witness_report = WitnessReport(
+            WitnessDecision.DURATION,
+            WitnessStrength.FILE,
+            [],
+            sorted(forced),
+            "文件时长与已取到的站吻合、与这些站差很远且判为不同片",
+        )
     state.excluded.update(exclusions_by_key(found, keys))
     state.disputed.update(disputed)
     state.held.update(exclusions_by_key(held, keys))
@@ -915,6 +962,9 @@ def _judge_phase(
         state.first_site = first
         state.deferred = dict(judgement.deferred)
         state.witness_report = judgement.witness
+        state.phase1_done = True
+        state.duration.update(judgement.duration)
+        state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
         state.judged = state.witness_decided
         state.held.update(exclusions_by_key(judgement.held, [(n.site, n.cache_key) for n in phase_nodes]))
         found, disputed = judgement.excluded, judgement.disputed
@@ -1181,6 +1231,29 @@ def pending_rule_names(
     return {kind: found for kind, found in names.items() if found}
 
 
+PRODUCT_FIELDS: frozenset[MetadataField] = frozenset(
+    {MetadataField.RUNTIME, MetadataField.RELEASE, MetadataField.STUDIO, MetadataField.PUBLISHER}
+)
+"""商品相关的标量字段: 同作品、不同商品 (降级) 的站不供这些字段, 除非别的站都没有值 (图片 / 预告 / 评分 / 外部 ID / 链接同理, 见
+``_demoted_last``). 标题、简介、标签、演员、导演、系列是作品相关的字段, 照取值顺序取."""
+
+
+def _demoted_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
+    """降级的节点排到链尾: 别的站有值就不取它, 都没有值时才用它."""
+    if not state.demoted:
+        return list(nodes)
+    return [n for n in nodes if n.cache_key not in state.demoted] + [n for n in nodes if n.cache_key in state.demoted]
+
+
+def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
+    """片长按取值顺序取**第一个与文件吻合**的值 (A5): 吻合的站在前, 其余照原顺序 (降级的最后); 文件时长未知时就是原顺序."""
+    ordered = _demoted_last(nodes, state)
+    if not state.duration:
+        return ordered
+    matched = [n for n in ordered if state.duration.get(n.site) is DurationRelation.MATCH]
+    return matched + [n for n in ordered if n not in matched]
+
+
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
     """沿字段链取第一个非空值. 链上仍有未处理节点时中断该字段, 不取后面已返回的站.
 
@@ -1197,7 +1270,12 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         # 严格判据拒掉的候选里排第一的; 链走完仍无合格候选时用它兜底, 不让字段落空.
         fallback: tuple[str, MediaMetadata] | None = None
         interrupted = False
-        for node in graph.field_chains[field]:
+        chain = graph.field_chains[field]
+        if field == MetadataField.RUNTIME:
+            chain = _runtime_chain(chain, state)
+        elif field in PRODUCT_FIELDS:
+            chain = _demoted_last(chain, state)
+        for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
                 interrupted = True
@@ -1252,6 +1330,10 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         kept = {item.name for item in merged.actors}
         merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
     state.result.actors = merged.actors
+    state.result.item_sources["actors"] = {
+        item.name: (merged.added_by[item.name][0] if merged.added_by.get(item.name) else merged.source)
+        for item in merged.actors
+    }
     state.result.field_sources[field] = merged.source
     state.primary_actors = [item.name for item in merged.primary_actors]
     state.actor_sources = merged.added_by
@@ -1487,13 +1569,17 @@ def _assemble_url_fields(
     fetched: Mapping[SourceKey, MediaMetadata | None],
     result: AggregatedMetadata,
     cache_keys: Collection[SourceKey] | None = None,
+    demoted: Collection[SourceKey] = (),
 ) -> None:
     """按各字段站点顺序拼接已抓结果的图片地址, 相同地址只保留首次出现. 空值与未返回的站跳过, 不改变相对顺序.
 
     ``cache_keys`` 限定参与拼接的节点, 段间注入只取第一段节点; 省略时取全部已抓结果.
     """
+    collected: dict[str, tuple[list[str], dict[str, str], list[tuple[str, str]]]] = {}
     for field, dst in URL_FIELD_MAP.items():
         urls: list[str] = []
+        sources: dict[str, str] = {}
+        late: list[tuple[str, str]] = []  # 降级站的地址: 前面没有任何站有值时才兜底
         for node in graph.field_chains[field]:
             if cache_keys is not None and node.cache_key not in cache_keys:
                 continue
@@ -1504,8 +1590,26 @@ def _assemble_url_fields(
             if not value:
                 continue
             items = [value] if isinstance(value, str) else value
-            urls.extend(v for v in items if v)
-        setattr(result, dst, list(dict.fromkeys(urls)))
+            for item in items:
+                if not item:
+                    continue
+                if node.cache_key in demoted:
+                    late.append((item, node.cache_key))
+                elif item not in sources:
+                    urls.append(item)
+                    sources[item] = node.cache_key
+        collected[dst] = (urls, sources, late)
+    for dst, (urls, sources, late) in collected.items():
+        # 降级 (同作品、不同商品) 的站的封面 / 预告只在别的站都没有时才用; 海报还要看封面: 别的站有封面就留空海报,
+        # 物化时从封面裁切, 不拿另一个商品的海报兜底 (没有可用的封面时才轮到降级站的海报).
+        covered = dst == "poster_urls" and bool(collected["thumb_urls"][0])
+        if not urls and not covered:
+            for item, key in late:
+                if item not in sources:
+                    urls.append(item)
+                    sources[item] = key
+        setattr(result, dst, urls)
+        result.item_sources[dst] = sources
 
 
 def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
@@ -1517,7 +1621,7 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     physical: tuple[str, SourceKey] | None = None
     digital: tuple[str, SourceKey] | None = None
     fetched = state.usable
-    for node in graph.field_chains[MetadataField.RELEASE]:
+    for node in _demoted_last(graph.field_chains[MetadataField.RELEASE], state):
         data = fetched.get(node.cache_key)
         if data is None:
             continue
@@ -1528,16 +1632,25 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     result = state.result
     result.release_physical = physical[0] if physical else None
     result.release_digital = digital[0] if digital else None
+    # 两个日期各自的来源 (``field_sources`` 只记 ``release`` 一个): 第二层逐项用.
+    result.item_sources["release_physical"] = {physical[0]: physical[1]} if physical else {}
+    result.item_sources["release_digital"] = {digital[0]: digital[1]} if digital else {}
     chosen = physical or digital
     if chosen is not None:
         result.release = chosen[0]
         result.field_sources[MetadataField.RELEASE] = chosen[1]
 
 
+def _without_demoted(values: dict[str, Any], state: ExecutionState) -> dict[str, Any]:
+    """去掉降级站 (同作品、不同商品) 给的按站存放的值; 去掉后一个都不剩时才保留它们."""
+    kept = {k: v for k, v in values.items() if k not in state.demoted}
+    return kept or values
+
+
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     fetched = state.usable
-    _assemble_url_fields(graph, fetched, state.result)
+    _assemble_url_fields(graph, fetched, state.result, demoted=state.demoted)
     _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}
@@ -1546,7 +1659,7 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.extrafanart:
             extrafanart[ck] = data.extrafanart
-    state.result.extrafanart_urls = extrafanart
+    state.result.extrafanart_urls = _without_demoted(extrafanart, state)
 
     scores: list[SourcedScore] = []
     for node in graph.field_chains[MetadataField.SCORE]:
@@ -1554,15 +1667,20 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
-    state.result.scores = scores
+    kept = [sc for sc in scores if sc.site not in state.demoted]
+    state.result.scores = kept or scores  # 降级站的评分是另一件商品的: 别的站都没有评分时才用
 
+    external_ids: dict[str, str] = {}
+    source_urls: dict[str, str] = {}
     for ck, data in fetched.items():
         if data is None:
             continue
         if data.external_id and ck not in state.result.external_ids:
-            state.result.external_ids[ck] = data.external_id
+            external_ids[ck] = data.external_id
         if data.source_url and ck not in state.result.source_urls:
-            state.result.source_urls[ck] = data.source_url
+            source_urls[ck] = data.source_url
+    state.result.external_ids.update(_without_demoted(external_ids, state))
+    state.result.source_urls.update(_without_demoted(source_urls, state))
 
 
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
@@ -2279,9 +2397,11 @@ async def _fill_from_rescue(
         result.release_digital = result.release_digital or data.release_digital
     if MetadataField.POSTER_URLS in fields and not result.poster_urls and data.poster_urls:
         result.poster_urls = list(dict.fromkeys(data.poster_urls))
+        result.item_sources["poster_urls"] = dict.fromkeys(result.poster_urls, key)
         filled.add(MetadataField.POSTER_URLS)
     if MetadataField.THUMB_URLS in fields and not result.thumb_urls and data.thumb_urls:
         result.thumb_urls = list(dict.fromkeys(data.thumb_urls))
+        result.item_sources["thumb_urls"] = dict.fromkeys(result.thumb_urls, key)
         filled.add(MetadataField.THUMB_URLS)
     if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}
