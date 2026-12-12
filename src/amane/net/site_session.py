@@ -78,6 +78,10 @@ SKIP_DETAILS = frozenset({CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_
 """outcome 的 detail 是这些之一 = 这次没发请求: 不算失败, 库里的快照原样保留, 聚合按「冻结」处理 (见 ``aggregate.engine``)."""
 
 DEFAULT_SUSPEND_SECONDS = 24 * 3600
+MAX_SUSPEND_SECONDS = 7 * 24 * 3600
+"""页面写的恢复时间最多信到这么远 (解析错 / 页面里别处的日期不能把一个站停上几年)."""
+PAST_SUSPEND_SECONDS = 3600
+"""页面写的恢复时间已经过去 (服务器时区解析偏差 / 时钟差): 1 小时后放一个探测去看看."""
 """停用页没写 (或没解析出) 恢复时间时按这么久算."""
 
 PROBE_TIMEOUT = 300.0
@@ -85,6 +89,9 @@ PROBE_TIMEOUT = 300.0
 
 HOUR = 3600.0
 DAY = 24 * 3600.0
+probe_active: ContextVar[bool] = ContextVar("site_probe_active", default=False)
+"""当前任务里的请求是不是账号停用到期后放行的那个探测 (``HttpClient.access_gate`` 置位, ``end_probe`` 清除): 只有探测请求才能解除停用."""
+
 STATE_FILE = "site_state.json"
 """数据目录下保存各站停用时间与请求时间的文件; 不放进 config.toml (不是用户设置, 也不该被设置接口读写)."""
 
@@ -151,6 +158,15 @@ def response_set_cookies(resp: Any) -> list[tuple[str, str]]:
 
 class SettingsChanged(Exception):
     """写回前发现设置里该站的 cookie 与上次对齐的不一致 (用户改过): 放弃这次写回, 由 ``SessionStore.sync`` 处理."""
+
+
+def resolve_suspend_until(until: float | None, now: float) -> float:
+    """页面解析出的恢复时间 -> 实际记下的: 没解析出按 24 小时; 已过去按 1 小时后探测; 最多 7 天."""
+    if until is None:
+        return now + DEFAULT_SUSPEND_SECONDS
+    if until <= now:
+        return now + PAST_SUSPEND_SECONDS
+    return min(until, now + MAX_SUSPEND_SECONDS)
 
 
 class SiteSession:
@@ -347,6 +363,23 @@ class SiteSession:
     def end_probe(self) -> None:
         self.probing_since = None
 
+    def request_gate(self, now: float, *, probe: bool) -> str | None:
+        """逐请求闸门 (已占到并发名额、取到限速许可, 马上要发出): 排队期间站点被停用 / 预算用完了就不发.
+
+        停用到期前一律不放行; 到期后只有探测请求自己放行. 返回跳过原因的 detail, ``None`` = 放行.
+        """
+        if self.suspended_until is not None and not (probe and now >= self.suspended_until):
+            return ACCOUNT_SUSPENDED_DETAIL
+        if self.budget_exhausted(now):
+            return BUDGET_EXHAUSTED_DETAIL
+        return None
+
+    def confirm_probe(self, now: float, *, probe: bool) -> bool:
+        """探测请求取回了正常页面: 停用已到期时才解除 (别的请求、到期前的正常页面都不能解除); 返回是否解除了."""
+        if probe and self.suspended_until is not None and now >= self.suspended_until:
+            return self.clear_suspension()
+        return False
+
     def release_login(self, floor: int | None = None) -> bool:
         was = self.login_lost
         if floor is not None:
@@ -473,13 +506,32 @@ class SessionStore:
         if session is not None:
             session.end_probe()
 
+    def request_gate(self, host: str) -> str | None:
+        """``SiteSession.request_gate`` 的入口: 覆盖这个 host 的站点会话里, 有一个不放行就返回它的原因."""
+        now = self.wall_clock()
+        probe = probe_active.get()
+        for session in self._sessions.values():
+            if session.covers(host) and (detail := session.request_gate(now, probe=probe)) is not None:
+                return detail
+        return None
+
+    def confirm_probe(self, site: str) -> bool:
+        """到期后的探测请求取回了正常页面: 解除停用 (只有探测请求能解除, 见 ``SiteSession.confirm_probe``)."""
+        session = self._sessions.get(site)
+        if session is None or not session.confirm_probe(self.wall_clock(), probe=probe_active.get()):
+            return False
+        self._save_state()
+        logger.info("site account suspension cleared by probe", site=site)
+        self._notify_suspension(site, None)
+        return True
+
     def suspend(self, site: str, until: float | None = None) -> float | None:
         """识别到账号停用页: 立即熔断到 ``until`` (没解析出恢复时间按 ``DEFAULT_SUSPEND_SECONDS`` 算); 返回实际记下的恢复时间."""
         session = self._sessions.get(site)
         if session is None:
             return None
         now = self.wall_clock()
-        target = until if until is not None and until > now else now + DEFAULT_SUSPEND_SECONDS
+        target = resolve_suspend_until(until, now)
         changed = session.suspend(target, now)
         self._save_state()
         if changed:
@@ -542,10 +594,26 @@ class SessionStore:
         except FileNotFoundError:
             return {}
         except OSError, ValueError:
-            logger.warning("site state file unreadable, starting empty", path=str(self._state_path))
+            self._keep_broken_state()
             return {}
         sites = data.get("sites") if isinstance(data, dict) else None
-        return {str(k): v for k, v in sites.items() if isinstance(v, dict)} if isinstance(sites, dict) else {}
+        if not isinstance(sites, dict):
+            self._keep_broken_state()  # 能解析但不是我们写的结构: 同样先留存再从空开始
+            return {}
+        return {str(k): v for k, v in sites.items() if isinstance(v, dict)}
+
+    def _keep_broken_state(self) -> None:
+        """状态文件解析失败: 先改名留存 (``site_state.json.bad-<时间>``, 免得下次保存把线索覆盖掉, 账号停用 / 预算记录丢了也能人工核对), 再从空开始."""
+        path = self._state_path
+        if path is None:
+            return
+        target = path.with_name(f"{path.name}.bad-{int(self.wall_clock())}")
+        try:
+            path.replace(target)
+        except OSError:
+            logger.warning("site state file unreadable and could not be set aside, starting empty", path=str(path))
+            return
+        logger.warning("site state file unreadable, set aside and starting empty", path=str(path), kept=str(target))
 
     def _apply_state(self, session: SiteSession) -> None:
         entry = self._state.get(session.site)

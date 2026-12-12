@@ -31,6 +31,7 @@ from amane.net.site_session import (
     PROBE_TIMEOUT,
     STATE_FILE,
     SessionStore,
+    probe_active,
 )
 from tests.helpers import stub_web_session
 
@@ -52,7 +53,14 @@ SEARCH = '<a class="box" href="/v/xyz"><div class="video-title"><strong>ABC-123<
 DETAIL = (
     '<a class="button is-white copy-to-clipboard" data-clipboard-text="ABC-123"></a>'
     '<h2 class="title is-4"><strong class="current-title">Title</strong></h2>'
+    '<div class="panel-block"><strong>片商:</strong><span class="value"><a href="/makers/1">Studio</a></span></div>'
+    '<div class="panel-block"><strong>演員:</strong><span class="value"><a class="actor-female" href="/a/1">Actress</a>'
+    "</span></div>"
     '<a href="/users/sign_out">out</a>'
+)
+THIN_DETAIL = (  # 关键字段 (片商 / 演员) 缺了的页面: 旧地址取到它就退回搜索
+    '<a class="button is-white copy-to-clipboard" data-clipboard-text="ABC-123"></a>'
+    '<h2 class="title is-4"><strong class="current-title">Title</strong></h2>'
 )
 
 
@@ -80,9 +88,41 @@ class TestParse:
         found = detect_suspension(short, JAVDB_LOGIN_PROBE)
         assert found is not None and found.until == UNTIL
 
-    def test_english_case_insensitive_and_no_time(self) -> None:
-        found = detect_suspension("<p>Your Account has been temporarily suspended.</p>", JAVDB_LOGIN_PROBE)
+    def test_english_needs_a_restore_time_nearby(self) -> None:
+        """英文措辞是推断的: 附近解析不出恢复时间不算停用 (免得误熔断); 有恢复时间才算, 且不区分大小写."""
+        assert detect_suspension("<p>Your Account has been temporarily suspended.</p>", JAVDB_LOGIN_PROBE) is None
+        text = "<p>Your Account has been temporarily suspended until 2026-12-13 12:02 (UTC+08:00).</p>"
+        found = detect_suspension(text, JAVDB_LOGIN_PROBE)
+        assert found is not None and found.until == UNTIL
+
+    def test_chinese_marker_without_time_still_counts(self) -> None:
+        found = detect_suspension("<p>帳號已被臨時停用</p>", JAVDB_LOGIN_PROBE)
         assert found is not None and found.until is None
+
+    def test_time_far_from_the_marker_is_not_used(self) -> None:
+        """不再兜底搜整页: 页面别处的日期 (远在 400 个字符之外) 不当恢复时间."""
+        far = "<p>帳號已被臨時停用</p>" + "x" * 1000 + "<p>2030-01-01 00:00 (UTC+08:00)</p>"
+        found = detect_suspension(far, JAVDB_LOGIN_PROBE)
+        assert found is not None and found.until is None
+
+    def test_comment_mentioning_suspension_on_a_normal_page_is_not_suspension(self) -> None:
+        comment = "<div class='comment'>我的帳號已被臨時停用 將於 2026-12-13 12:02 (UTC+08:00) 自動恢復</div>"
+        assert detect_suspension(DETAIL + comment, JAVDB_LOGIN_PROBE) is None
+        assert detect_suspension(SEARCH + comment, JAVDB_LOGIN_PROBE) is None
+        from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_PROBE
+
+        lib_detail = '<div id="video_title"><h3>t</h3></div>' + comment
+        assert detect_suspension(lib_detail, JAVLIBRARY_LOGIN_PROBE) is None
+        assert detect_suspension(SUSPENDED, JAVLIBRARY_LOGIN_PROBE) is not None  # 没有正常内容的停用页照常判定
+
+    def test_resolved_until_is_capped_and_past_times_probe_in_an_hour(self) -> None:
+        from amane.net.site_session import MAX_SUSPEND_SECONDS, PAST_SUSPEND_SECONDS, resolve_suspend_until
+
+        now = 1_800_000_000.0
+        assert resolve_suspend_until(None, now) == now + DEFAULT_SUSPEND_SECONDS
+        assert resolve_suspend_until(now + 3600, now) == now + 3600
+        assert resolve_suspend_until(now + 30 * 86400, now) == now + MAX_SUSPEND_SECONDS
+        assert resolve_suspend_until(now - 5, now) == now + PAST_SUSPEND_SECONDS
 
     def test_normal_pages_and_login_walls_are_not_suspension(self) -> None:
         assert detect_suspension(DETAIL, JAVDB_LOGIN_PROBE) is None
@@ -342,7 +382,27 @@ async def test_known_detail_url_needs_one_request(monkeypatch: pytest.MonkeyPatc
     crawler, _ = _crawler(monkeypatch, tmp_path, sess, clock)
     found = await crawler.fetch(SearchQuery(number="ABC-123"), FetchOptions(known_url=f"{HOST}/v/xyz"))
     assert found is not None and found.number == "ABC-123"
-    assert sess.urls == [f"{HOST}/v/xyz"]  # 1 次, 没有搜索
+    assert sess.urls == [f"{HOST}/v/xyz?locale=zh"]  # 1 次, 没有搜索; 旧地址统一补上 locale=zh
+
+
+@pytest.mark.asyncio
+async def test_known_detail_url_keeps_an_existing_locale(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sess = _Sess({"/search": (200, SEARCH), "/v/xyz": (200, DETAIL)})
+    crawler, _ = _crawler(monkeypatch, tmp_path, sess, Clock())
+    await crawler.fetch(SearchQuery(number="ABC-123"), FetchOptions(known_url=f"{HOST}/v/xyz?locale=en"))
+    assert sess.urls == [f"{HOST}/v/xyz?locale=en"]
+
+
+@pytest.mark.asyncio
+async def test_known_detail_url_result_missing_key_fields_falls_back_to_search(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """旧地址取到的页面缺片商 / 演员 (改版 / 残缺页): 退回搜索, 用搜索命中的完整页面."""
+    sess = _Sess({"/search": (200, SEARCH), "/v/old": (200, THIN_DETAIL), "/v/xyz": (200, DETAIL)})
+    crawler, _ = _crawler(monkeypatch, tmp_path, sess, Clock())
+    found = await crawler.fetch(SearchQuery(number="ABC-123"), FetchOptions(known_url=f"{HOST}/v/old"))
+    assert found is not None and found.studio == "Studio" and found.actors
+    assert [u.split(HOST)[1].split("?")[0] for u in sess.urls] == ["/v/old", "/search", "/v/xyz"]
 
 
 @pytest.mark.asyncio
@@ -419,3 +479,129 @@ class TestJitterLimiter:
         limiters = RateLimiters.from_config({}, cfgs, {"jd": [], "plain": []}, rng=random.Random(1))
         assert isinstance(limiters.get("jd.example.test"), SpacedLimiter)
         assert not isinstance(limiters.get("plain.example.test"), SpacedLimiter)
+
+
+class _SlowSession:
+    """第一个请求卡在门口 (等放行), 之后的立即返回; 记下真正发出的请求."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.urls: list[str] = []
+
+    async def request(self, method: str, url: str, **kw: Any) -> Any:
+        self.urls.append(url)
+        if len(self.urls) == 1:
+            await self.release.wait()
+        return SimpleNamespace(status_code=200, headers=Headers(), history=[], text="<html></html>", url=url)
+
+    async def close(self) -> None:
+        return None
+
+
+class TestRequestGate:
+    """逐请求闸门: 已占到名额、取到限速许可、马上要发出时再查一次停用与预算; 只有到期后的探测请求能解除停用."""
+
+    @pytest.mark.asyncio
+    async def test_queued_request_is_not_sent_once_the_site_is_suspended(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        clock = Clock()
+        store = _store(tmp_path, clock)
+        limiters = RateLimiters.from_config(
+            {}, {"jd": SiteConfig(rate_limit=100, max_concurrency=1)}, {"jd": [HOST]}, default_rate=1000
+        )
+        web = WebClient(limiters=limiters, sessions=store)
+        session = _SlowSession()
+        stub_web_session(monkeypatch, web, session)
+        first = asyncio.create_task(web.get_text(f"{HOST}/a"))
+        await asyncio.sleep(0.05)  # 第一个请求占着唯一的名额
+        second = asyncio.create_task(web.get_text(f"{HOST}/b"))
+        await asyncio.sleep(0.05)  # 第二个在名额前排队
+        store.suspend("jd", clock.now + 3600)  # 排队期间站点被停用
+        session.release.set()
+        await first
+        with pytest.raises(SourceError) as skipped:
+            await second
+        assert skipped.value.reason is FailureReason.ACCOUNT_SUSPENDED
+        assert skipped.value.detail == ACCOUNT_SUSPENDED_DETAIL
+        assert session.urls == [f"{HOST}/a"]  # 第二个根本没发出去
+
+    @pytest.mark.asyncio
+    async def test_budget_used_up_while_queued_stops_the_request(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        clock = Clock()
+        store = _store(tmp_path, clock, hourly=1)
+        web = WebClient(limiters=RateLimiters(default_rate=1000), sessions=store)
+        session = _SlowSession()
+        session.release.set()
+        stub_web_session(monkeypatch, web, session)
+        await web.get_text(f"{HOST}/a")  # 用掉唯一的名额 (记账在真正发出时)
+        with pytest.raises(SourceError) as skipped:
+            await web.get_text(f"{HOST}/b")
+        assert skipped.value.reason is FailureReason.RATE_LIMITED and skipped.value.detail == BUDGET_EXHAUSTED_DETAIL
+        assert session.urls == [f"{HOST}/a"]
+
+    def test_expired_suspension_only_lets_the_probe_through(self, tmp_path: Path) -> None:
+        clock = Clock()
+        store = _store(tmp_path, clock)
+        until = clock.now + 60
+        store.suspend("jd", until)
+        assert store.request_gate("jd.example.test") == ACCOUNT_SUSPENDED_DETAIL
+        clock.now = until + 1
+        assert store.request_gate("jd.example.test") == ACCOUNT_SUSPENDED_DETAIL  # 到期了, 但不是探测请求: 照样不放行
+        token = probe_active.set(True)
+        try:
+            assert store.request_gate("jd.example.test") is None
+        finally:
+            probe_active.reset(token)
+
+    def test_normal_page_does_not_lift_the_suspension_unless_it_is_the_probe(self, tmp_path: Path) -> None:
+        clock = Clock()
+        store = _store(tmp_path, clock)
+        until = clock.now + 60
+        store.suspend("jd", until)
+        cfg = SiteConfig(cookie=dict(COOKIE), base_url=HOST)
+        client = HttpClient(web=WebClient(limiters=RateLimiters(1000), sessions=store), sessions=store)
+        view = client.for_source("jd", cfg, [HOST], JAVDB_LOGIN_PROBE)
+        view._check_suspension(f"{HOST}/v/x", DETAIL)  # 停用期间来了一张正常页面 (别的渠道 / 缓存): 不解除
+        assert store.suspension("jd") == until
+        clock.now = until + 1
+        view._check_suspension(f"{HOST}/v/x", DETAIL)  # 到期了, 但这不是探测请求: 也不解除
+        assert store.get("jd").suspended_until == until  # type: ignore[union-attr]
+        token = probe_active.set(True)
+        try:
+            view._check_suspension(f"{HOST}/v/x", DETAIL)  # 到期后的探测取回正常页面: 解除
+        finally:
+            probe_active.reset(token)
+        assert store.get("jd").suspended_until is None  # type: ignore[union-attr]
+
+    def test_probe_before_expiry_cannot_lift_it_either(self, tmp_path: Path) -> None:
+        clock = Clock()
+        store = _store(tmp_path, clock)
+        until = clock.now + 60
+        store.suspend("jd", until)
+        token = probe_active.set(True)
+        try:
+            assert store.confirm_probe("jd") is False
+        finally:
+            probe_active.reset(token)
+        assert store.suspension("jd") == until
+
+
+class TestStateFile:
+    def test_broken_state_file_is_set_aside_not_overwritten(self, tmp_path: Path) -> None:
+        path = tmp_path / STATE_FILE
+        path.write_text("{ not json", encoding="utf-8")
+        clock = Clock()
+        store = _store(tmp_path, clock)
+        assert store.suspension("jd") is None  # 从空开始
+        kept = [p for p in tmp_path.iterdir() if p.name.startswith(f"{STATE_FILE}.bad-")]
+        assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "{ not json"  # 坏文件改名留存
+        store.suspend("jd", clock.now + 60)  # 之后照常保存, 不动留存的那份
+        assert path.exists() and kept[0].read_text(encoding="utf-8") == "{ not json"
+
+    def test_wrong_shape_is_also_set_aside(self, tmp_path: Path) -> None:
+        (tmp_path / STATE_FILE).write_text('{"sites": [1, 2]}', encoding="utf-8")
+        _store(tmp_path, Clock())
+        assert any(p.name.startswith(f"{STATE_FILE}.bad-") for p in tmp_path.iterdir())

@@ -203,6 +203,7 @@ class Crawler(ABC):
         known = options.known_url if options else None
         if not known or not self._profile.reuse_known_url or not known.startswith(self.base_url.rstrip("/") + "/"):
             return None
+        known = self._known_detail_url(known)
         try:
             result = await self._scrape(known, options)
         except SourceError as exc:
@@ -213,7 +214,17 @@ class Crawler(ABC):
         if result is None or select_number_index([result.number], query.number) is None:
             self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
             return None
+        if not (result.title and result.actors and result.studio):
+            # 关键字段明显变少 (旧地址指向的页面改版 / 变成了简化页): 退回搜索再取一次, 不拿残缺结果当这次的取回.
+            self.logger.info(
+                "known detail url result incomplete, falling back to search", number=query.number, url=known
+            )
+            return None
         return result
+
+    def _known_detail_url(self, url: str) -> str:
+        """快照里记的详情页地址 -> 实际请求的地址 (来源可覆盖, 例如统一补上语言参数); 默认原样."""
+        return url
 
     @property
     def wants_known_url(self) -> bool:

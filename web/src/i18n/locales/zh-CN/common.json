@@ -221,6 +221,10 @@
       "title": "{{site}} 账号被临时停用",
       "body": "{{site}} 账号停用到 {{until}}，届时自动恢复；期间该站直接跳过、不发请求。停用期间重新导入 Cookie 无效。"
     },
+    "onDemandFallback": {
+      "title": "按需来源退回成每部都请求：{{sites}}",
+      "body": "主路由一个来源都建不出来，{{sites}} 无法等到权威来源之后按需请求，这次改为每部都请求。请检查其它来源与插件；主路由恢复正常后的下一次刮削会自动清掉这条告警。"
+    },
     "missingDependency": {
       "title": "缺少可选依赖：{{package}}",
       "body": "设置里用到的浏览器后端需要 {{package}}，但当前环境没装（不带参数的 uv sync 会把 browser extra 删掉）。修复：{{fix}}。在此之前过盾会失败。"
