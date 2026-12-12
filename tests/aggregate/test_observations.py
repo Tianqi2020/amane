@@ -217,7 +217,7 @@ async def test_on_demand_site_not_triggered_writes_no_attempt_or_observation() -
     dmm = MockCrawler(_complete())
     odb = MockCrawler(_db_film())
     result = await _run({ODMM: dmm, ODB: odb}, route=[ODMM])
-    assert odb.calls == 0 if hasattr(odb, "calls") else True
+    assert odb.fetch_calls == []  # 没请求
     assert result.skip_reasons.get(ODB) == ON_DEMAND_NOT_TRIGGERED
     assert not [a for a in result.attempts if a.key == ODB]
     assert not [o for o in result.observations if o.key == ODB]

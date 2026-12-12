@@ -20,6 +20,7 @@ from amane.parsing import ContentType
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
     from amane.db.repository import Repository
     from amane.media import ResourceStore
@@ -178,3 +179,37 @@ async def test_main_route_unbuildable_falls_back_to_requesting_and_alerts(
     assert javdb.calls == 1  # 退回成每部都请求
     assert result.result.field_sources["title"] == "javdb"
     assert alerts == [("on_demand_fallback", {"key": "on_demand_fallback", "severity": "warning", "sites": "javdb"})]
+
+
+@pytest.mark.asyncio
+async def test_on_demand_triggers_are_written_into_the_task_summary(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """M5: 任务摘要里有按需站这次的触发原因计数 (请求了记各触发原因, 没触发记 not_triggered)."""
+    from amane.observability.recorder import Recorder, _recorder_ctx
+
+    def new_recorder(name: str) -> Recorder:
+        root = tmp_path / name
+        root.mkdir()
+        rec = Recorder(root, 1)
+        _recorder_ctx.set(rec)
+        return rec
+
+    javdb = _Crawler(_javdb_film())
+    handler = _handler(repo, resource_store, {"dmm": _Crawler(_film()), "javdb": javdb})  # dmm 没简介: 触发
+    token = _recorder_ctx.set(None)
+    try:
+        rec = new_recorder("t1")
+        assert (await handler.handle(_payload(cache=False))).success
+        triggers = rec.summary.on_demand_triggers
+        assert (
+            set(triggers) == {"javdb"} and triggers["javdb"] and all(count == 1 for count in triggers["javdb"].values())
+        )
+        assert "no_plot" in triggers["javdb"] or "no_poster" in triggers["javdb"]
+
+        handler2 = _handler(repo, resource_store, {"dmm": _Crawler(_complete()), "javdb": _Crawler(_javdb_film())})
+        rec = new_recorder("t2")
+        assert (await handler2.handle(_payload(cache=False))).success
+        assert rec.summary.on_demand_triggers == {"javdb": {"not_triggered": 1}}
+    finally:
+        _recorder_ctx.reset(token)
