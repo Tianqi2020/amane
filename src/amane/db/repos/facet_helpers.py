@@ -25,6 +25,7 @@ from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
     BRAND_ID_KEYS,
+    PRIMARY_NAME_SITES,
     FacetFieldValues,
     RuleEntry,
     RuleRow,
@@ -931,14 +932,21 @@ async def apply_facet_rules_to_metadata(
     *,
     align_keys: bool = False,
     tag_glyph_target: Language | None = None,
+    film_rules: bool = True,
 ) -> None:
-    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用.
+    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用. ``film_rules`` 为假 (手动写入) 时不套逐片结论.
 
     ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
     须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值. ``tag_glyph_target`` 见 ``align_facets_to_existing``.
     """
     # 名字级自动规则套用前核对牌子: r18dev 快照 (这次刮削本来就读了那一行) 说这部片属于别的牌子时, 这条规则不套用, 保留原名.
-    rules_by_kind, dropped = drop_foreign_brand_rules(rules_by_kind, r18_ids_from_snapshots(meta.raw or {}))
+    sources = meta.field_sources or {}
+    r18_ids = {
+        kind: found
+        for kind, found in r18_ids_from_snapshots(meta.raw or {}).items()
+        if str(sources.get(str(kind), "")).split(":", 1)[0] not in PRIMARY_NAME_SITES  # 取值站是 dmm / r18dev 的照常套
+    }
+    rules_by_kind, dropped = drop_foreign_brand_rules(rules_by_kind, r18_ids)
     for dropped_kind, source, target in dropped:
         if getattr(meta, str(dropped_kind), None) == source:
             logger.info(
@@ -948,7 +956,8 @@ async def apply_facet_rules_to_metadata(
                 source=source,
                 target=target,
             )
-    await apply_film_name_rules(session, meta)
+    if film_rules:
+        await apply_film_name_rules(session, meta)
     apply_metadata_facet_fields(meta, rules_by_kind)
     if align_keys:
         skip_keys = {(dropped_kind, compute_match_key(source)) for dropped_kind, source, _target in dropped}
@@ -1341,6 +1350,8 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     await session.exec(sqla_delete(MetadataTag).where(col(MetadataTag.metadata_id) == metadata_id))
     await session.exec(sqla_delete(MetadataUserTag).where(col(MetadataUserTag.metadata_id) == metadata_id))
     await session.exec(sqla_delete(Comment).where(col(Comment.metadata_id) == metadata_id))
+    # 逐片结论按影片 id 记: 编号会被复用, 不删会套到不相干的新片上.
+    await session.exec(sqla_delete(FacetFilmRule).where(col(FacetFilmRule.metadata_id) == metadata_id))
     await session.delete(metadata)
 
 

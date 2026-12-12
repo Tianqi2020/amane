@@ -58,6 +58,7 @@ def upgrade() -> None:
         sa.Column("target_name", sa.String(), nullable=False),
         sa.Column("task_id", sa.Integer(), nullable=True),
         sa.Column("previous_target", sa.String(), nullable=True),
+        sa.Column("previous_task_id", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.UniqueConstraint("kind", "metadata_id", "source_name", name="uq_facet_film_rules_key"),
     )

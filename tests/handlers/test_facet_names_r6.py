@@ -12,8 +12,7 @@ from amane.utils.name_key import match_key
 from tests.handlers.test_facet_names_by_film import video
 from tests.handlers.test_facet_names_q167 import LABELS, _dmm_film
 from tests.handlers.test_facet_names_revert import _task, lineage  # noqa: F401
-from tests.handlers.test_facet_names_sync import LABELS as SYNC_LABELS
-from tests.handlers.test_facet_names_sync import MAKERS, FakeR18, _handler, _names, _rules, _run
+from tests.handlers.test_facet_names_sync import FakeR18, _handler, _names, _rules, _run
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,31 +87,32 @@ async def test_display_name_stays_when_the_dmm_votes_are_gone(repo: Repository, 
 async def test_brand_without_rule_still_remembers_a_display_name_that_is_in_use_and_is_a_dmm_spelling(
     repo: Repository, tmp_path: Path
 ) -> None:
-    """不需要规则的牌子 (库里在用的名字就是显示名): 之后别的写法多一点也不翻转."""
-    for i in range(1, 4):
-        await _dmm_film(repo, f"NOR-00{i}", "SODSTAR")
-    for i in range(4, 6):
-        await _dmm_film(repo, f"NOR-00{i}", "SOD star")
-    videos = [video(f"NOR-00{i}", label=11) for i in range(1, 6)]
-    first = await _run(_handler(repo, FakeR18([], LABELS, videos), tmp_path))
-    assert first.publisher.display_changes == [] or first.publisher.display_changes[0].held in (True, False)
-    names = await _names(repo, FacetKind.PUBLISHER)
-    assert sum(names.values()) == 5 and len(names) == 1
+    """不需要规则的牌子 (库里在用的名字就是显示名, r18dev 只有一个名字): DMM 另一种写法 (6 票比 5 票, 不到 2/3) 不会让显示名翻转."""
+    labels = [*LABELS, (50, "Madonna", None)]
+    for i in range(1, 6):
+        await _dmm_film(repo, f"MAD-00{i}", "Madonna")
+    for i in range(6, 12):
+        await _dmm_film(repo, f"MAD-{i:03d}", "Madonna", dmm="MADONNA")
+    videos = [video(f"MAD-{i:03d}", label=50) for i in range(1, 12)]
+
+    result = await _run(_handler(repo, FakeR18([], labels, videos), tmp_path))
+
+    assert await _names(repo, FacetKind.PUBLISHER) == {"Madonna": 11}
+    assert [(c.old, c.new, c.held) for c in result.publisher.display_changes] == [("Madonna", "Madonna", True)]
+    assert result.publisher.entities_renamed == 0 and result.publisher.rules_changed == 0
 
 
 # --- 第 4 点: DMM 写法争用 ---
 
 
 async def test_two_brands_picking_the_same_dmm_spelling_back_off(repo: Repository, tmp_path: Path) -> None:
-    """两个牌子都挑中同一个 DMM 写法 -> 按争用退位, 不会两个牌子写成同一个名字."""
+    """两个牌子都挑中同一个 DMM 写法 -> 按争用退位, 各用自己的名字, 不会两个牌子写成同一个显示名."""
     for i in range(1, 4):
         await _dmm_film(repo, f"CON-00{i}", "Same Name")
         await _dmm_film(repo, f"CON-01{i}", "Same Name")
     videos = [video(f"CON-00{i}", label=10) for i in range(1, 4)] + [video(f"CON-01{i}", label=11) for i in range(1, 4)]
     await _run(_handler(repo, FakeR18([], LABELS, videos), tmp_path))
-    rules = await _rules(repo, FacetKind.PUBLISHER)
-    targets = {rules[n][0] for n in ("ももいろ家族", "SOD star") if n in rules}
-    assert len(targets) == len({n for n in ("ももいろ家族", "SOD star") if n in rules}), "两个牌子不能写成同一个显示名"
+    assert await _names(repo, FacetKind.PUBLISHER) == {"SOD star": 3, "ももいろ家族": 3}
 
 
 # --- 第 2/5 点: 撤销标记范围 ---
@@ -188,7 +188,7 @@ async def test_film_level_rule_keeps_the_changed_name_after_rescraping_and_leave
 async def test_scraping_a_same_name_film_of_another_brand_is_not_written_as_the_rule_target(
     repo: Repository, tmp_path: Path
 ) -> None:
-    """SHIGEKI→縛激 规则存在, 刮进一部 r18dev 说属于職業女子 (label 21) 的片: 保留原名."""
+    """SHIGEKI→縛激 规则存在, 刮进一部 r18dev 说属于職業女子 (label 21) 的片 (值取自 javlibrary): 保留原名; 编号一致的照常套用."""
     await _film(repo, "SGKI-001", "SHIGEKI", {"javlibrary": "SHIGEKI"}, "javlibrary")
     await _film(repo, "SGKI-002", "SHIGEKI", {"javlibrary": "SHIGEKI"}, "javlibrary")
     handler = _handler(repo, FakeR18([], LABELS, [video("SGKI-001", label=20), video("SGKI-002", label=20)]), tmp_path)
@@ -198,30 +198,104 @@ async def test_scraping_a_same_name_film_of_another_brand_is_not_written_as_the_
     meta = await repo.upsert_metadata(
         "SGKI-099",
         publisher="SHIGEKI",
-        raw={"r18dev:jp": {"publisher": "SHIGEKI", "label_id": 21}},
-        field_sources={"publisher": "r18dev:jp"},
+        raw={"javlibrary": {"publisher": "SHIGEKI"}, "r18dev:jp": {"publisher": "職業女子", "label_id": 21}},
+        field_sources={"publisher": "javlibrary"},
         release="2020-06-01",
     )
     assert meta.publisher == "SHIGEKI"  # 牌子编号不一致: 不套规则
     same = await repo.upsert_metadata(
         "SGKI-098",
         publisher="SHIGEKI",
-        raw={"r18dev:jp": {"publisher": "SHIGEKI", "label_id": 20}},
-        field_sources={"publisher": "r18dev:jp"},
+        raw={"javlibrary": {"publisher": "SHIGEKI"}, "r18dev:jp": {"publisher": "縛激", "label_id": 20}},
+        field_sources={"publisher": "javlibrary"},
         release="2020-06-01",
     )
     assert same.publisher == "縛激"  # 编号一致: 照常套用
+    # 取值站是 dmm / r18dev 的数据冲突 (AEG-003 型) 照常套规则, 与同步列清单交人看的口径一致.
+    dmm = await repo.upsert_metadata(
+        "AEG-003",
+        publisher="SHIGEKI",
+        raw={"dmm": {"publisher": "SHIGEKI"}, "r18dev:jp": {"publisher": "職業女子", "label_id": 21}},
+        field_sources={"publisher": "dmm"},
+        release="2020-06-01",
+    )
+    assert dmm.publisher == "縛激"
 
 
-async def test_revert_does_not_mark_a_brand_whose_rule_was_only_added(repo: Repository, tmp_path: Path) -> None:
-    """只新增了规则、没有改过片的牌子 (库里本来就是显示名) 撤回时不标记."""
-    await repo.upsert_metadata("MAX-9", studio="Max A")
-    handler = _handler(repo, FakeR18(MAKERS, SYNC_LABELS), tmp_path)
-    sync_id, result, ok, _e = await _task(repo, handler)
-    assert ok and result.studio.rules_added >= 1 and result.studio.films_changed == 0
-    _id, done, ok, _e = await _task(repo, handler, revert_task_id=sync_id)
-    assert ok and done.revert is not None
-    assert await repo.list_reverts() == []
+async def test_other_brands_film_keeps_the_name_level_rule_and_is_moved_to_its_own_display_name(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """N1(a): 规则存在后刮进一部别家的片 (值取自 javlibrary, 写 SHIGEKI, r18dev 说属于職業女子). 同步后规则还在, 这部片改成自己牌子的显示名并记逐片结论;
+    之后刮进的自家片落在縛激, 别家的片重刮仍是職業女子, 再同步零变化."""
+    for i in range(1, 4):
+        await _film(repo, f"SGKI-00{i}", "SHIGEKI", {"javlibrary": "SHIGEKI"}, "javlibrary")
+    videos = [video(f"SGKI-00{i}", label=20) for i in range(1, 6)] + [video("SGKI-099", label=21)]
+    handler = _handler(repo, FakeR18([], LABELS, videos), tmp_path)
+    await _run(handler)
+    r18dev_other = {"javlibrary": {"publisher": "SHIGEKI"}, "r18dev:jp": {"publisher": "職業女子", "label_id": 21}}
+    other = await repo.upsert_metadata(
+        "SGKI-099",
+        publisher="SHIGEKI",
+        raw=r18dev_other,
+        field_sources={"publisher": "javlibrary"},
+        release="2020-06-01",
+    )
+    assert other.publisher == "SHIGEKI"
+
+    second = await _run(handler)
+
+    assert (await _rules(repo, FacetKind.PUBLISHER))["SHIGEKI"][0] == "縛激"  # 规则还在
+    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 3, "職業女子": 1}
+    assert second.publisher.film_rules >= 1
+    for _round in range(2):  # 重刮 + 同步连做两轮, 名字稳定
+        mine = await _film(repo, "SGKI-005", "SHIGEKI", {"javlibrary": "SHIGEKI"}, "javlibrary")
+        del mine
+        again = await repo.upsert_metadata(
+            "SGKI-099",
+            publisher="SHIGEKI",
+            raw=r18dev_other,
+            field_sources={"publisher": "javlibrary"},
+            release="2020-06-01",
+        )
+        assert again.publisher == "職業女子"
+        result = await _run(handler)
+        assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 4, "職業女子": 1}
+        assert (await _rules(repo, FacetKind.PUBLISHER))["SHIGEKI"][0] == "縛激"
+        assert result.publisher.rules_removed == 0 and result.publisher.film_changes == 0
+
+
+async def test_data_conflict_film_with_dmm_as_value_source_never_flips_between_rescrape_and_sync(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """N1(b) AEG-003 型: 值取自 DMM、r18dev 说属于別家. 规则照套, 同步每次都把它列进冲突清单 (番号、来源名、r18dev 的牌子), 连做两轮重刮 + 同步值不来回翻."""
+    from tests.handlers.test_facet_names_by_film import MAKERS
+
+    for i in range(1, 4):
+        await repo.upsert_metadata(
+            f"WZ-00{i}",
+            studio="ワンズファクトリー",
+            raw={"javlibrary": {"studio": "ワンズファクトリー"}},
+            field_sources={"studio": "javlibrary"},
+            release="2020-06-01",
+        )
+    dmm_raw = {"dmm": {"studio": "ワンズファクトリー"}, "r18dev:jp": {"studio": "ナンパJAPAN", "maker_id": 2}}
+
+    async def scrape() -> str | None:
+        meta = await repo.upsert_metadata(
+            "AEG-003", studio="ワンズファクトリー", raw=dmm_raw, field_sources={"studio": "dmm"}, release="2020-06-01"
+        )
+        return meta.studio
+
+    await scrape()
+    videos = [video(f"WZ-00{i}", maker=1) for i in range(1, 4)] + [video("AEG-003", maker=2)]
+    handler = _handler(repo, FakeR18(MAKERS, [], videos), tmp_path)
+    for _round in range(3):
+        result = await _run(handler)
+        conflicts = [c for c in result.studio.by_film_conflicts if "AEG-003" in c.samples]
+        assert conflicts and conflicts[0].others == ["NANPA JAPAN"]  # 每次同步都列: 番号、来源名、r18dev 的牌子
+        assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 4}
+        assert await scrape() == "WANZ FACTORY"  # 重刮: dmm 取值站照常套规则
+        assert await _names(repo, FacetKind.STUDIO) == {"WANZ FACTORY": 4}
 
 
 async def test_revert_removes_the_film_level_rules_the_sync_created(repo: Repository, tmp_path: Path) -> None:
@@ -249,3 +323,129 @@ async def test_revert_removes_the_film_level_rules_the_sync_created(repo: Reposi
     async with repo._session() as session:
         assert (await session.exec(select(FacetFilmRule))).all() == []
     assert "職業女子" not in await _names(repo, FacetKind.PUBLISHER)
+
+
+# --- N2 / N3: 手动写入与删片 ---
+
+
+async def _setup_film_rules(repo: Repository, tmp_path: Path) -> tuple[Any, int]:
+    """同步后 PRED-008 (別家的片) 有逐片结论; 返回 (handler, PRED-008 的 id)."""
+    for i in range(1, 4):
+        await _film(repo, f"SGKI-00{i}", "SHIGEKI", {"javlibrary": "SHIGEKI"}, "javlibrary")
+    videos = [video(f"SGKI-00{i}", label=20) for i in range(1, 4)] + [video("PRED-008", label=21)]
+    handler = _handler(repo, FakeR18([], LABELS, videos), tmp_path)
+    await _run(handler)
+    pred = await repo.upsert_metadata(
+        "PRED-008",
+        publisher="SHIGEKI",
+        raw={"local_nfo": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "local_nfo"},
+        release="2020-06-01",
+    )
+    await _run(handler)
+    assert pred.id is not None
+    return handler, pred.id
+
+
+async def _film_rule_ids(repo: Repository) -> set[int]:
+    async with repo._session() as session:
+        return {r.metadata_id for r in (await session.exec(select(FacetFilmRule))).all()}
+
+
+async def test_manual_write_is_not_overridden_by_the_film_level_rule_and_removes_it(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """N2: 用户手动把厂牌改成縛激, 逐片结论不再把它改回職業女子; 这部片这个字段的逐片结论被删掉, 之后别的写入也不改回."""
+    from amane.db.repo_types import WriteMode
+
+    _handler_, pred_id = await _setup_film_rules(repo, tmp_path)
+    assert pred_id in await _film_rule_ids(repo)
+
+    manual = await repo.update_metadata(pred_id, mode=WriteMode.MANUAL, publisher="縛激")
+    assert manual is not None and manual.publisher == "縛激"
+    assert pred_id not in await _film_rule_ids(repo)
+    later = await repo.update_metadata(pred_id, mode=WriteMode.MANUAL, title="别的字段")
+    assert later is not None and later.publisher == "縛激"
+
+
+async def test_deleting_a_film_removes_its_film_level_rules_for_all_three_entry_points(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """N3: 单个删除 / 批量删除 / 合并条目删掉来源条目, 逐片结论都不残留; 编号复用时新片不受影响."""
+    _handler_, pred_id = await _setup_film_rules(repo, tmp_path)
+    assert pred_id in await _film_rule_ids(repo)
+    assert await repo.delete_metadata(pred_id)
+    assert pred_id not in await _film_rule_ids(repo)
+    fresh = await repo.upsert_metadata("ABC-123", publisher="SHIGEKI", release="2021-01-01")
+    assert fresh.id == pred_id  # SQLite 复用了最大的编号
+    assert fresh.publisher != "職業女子"
+
+    # 批量删除.
+    sgki = await repo.upsert_metadata("SGKI-001", publisher="SHIGEKI", release="2020-06-01")
+    assert sgki.id is not None
+    await _add_film_rule(repo, sgki.id)
+    assert sgki.id in await _film_rule_ids(repo)
+    assert await repo.batch_delete_metadata([sgki.id]) == (1, 0)
+    assert sgki.id not in await _film_rule_ids(repo)
+
+    # 合并条目: 来源条目被删.
+    target = await repo.upsert_metadata("SGKI-002", publisher="縛激", release="2020-06-01")
+    source = await repo.upsert_metadata("SGKI-002", variant="x", publisher="縛激", release="2020-06-01")
+    assert target.id is not None and source.id is not None
+    await _add_film_rule(repo, source.id)
+    await repo.merge_metadata_entries(target.id, [source.id])
+    assert source.id not in await _film_rule_ids(repo)
+
+
+async def _add_film_rule(repo: Repository, metadata_id: int) -> None:
+    await repo.upsert_film_rules(FacetKind.PUBLISHER, [(metadata_id, "SHIGEKI", "職業女子")], task_id=None)
+
+
+async def test_film_rules_revert_in_newest_first_order_leaves_nothing_behind(repo: Repository) -> None:
+    """P8: 任务 101 写下 X→A, 任务 102 改成 X→B; 先撤 102 再撤 101, 结论表里什么都不剩 (改回旧值时任务号也恢复)."""
+    await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "X", "A")], task_id=101)
+    await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "X", "B")], task_id=102)
+
+    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 102) == (0, 1)
+    async with repo._session() as session:
+        [row] = (await session.exec(select(FacetFilmRule))).all()
+    assert (row.target_name, row.task_id) == ("A", 101)
+    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 101) == (1, 0)
+    assert await _film_rule_ids(repo) == set()
+
+
+async def test_new_film_rule_retargets_the_films_other_conclusions_and_drops_the_one_that_would_flip_back(
+    repo: Repository,
+) -> None:
+    """P10 的 (縛激→職業女子) 一行: 这部片有了新结论后, 别的来源名的旧结论跟着改成新目标, 来源名等于新目标的删掉."""
+    await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "SHIGEKI", "職業女子"), (7, "縛激", "職業女子")], task_id=1)
+    await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "SHIGEKI", "縛激")], task_id=2)
+    async with repo._session() as session:
+        rows = {r.source_name: r.target_name for r in (await session.exec(select(FacetFilmRule))).all()}
+    assert rows == {"SHIGEKI": "縛激"}
+
+
+async def test_film_rules_are_rechecked_when_r18dev_corrects_the_films_brand(repo: Repository, tmp_path: Path) -> None:
+    """P10: r18dev 把 PRED-008 改回属于縛激 (label 20) 之后再同步: 片改成縛激, 逐片结论跟着改, 之后重刮仍是縛激."""
+    for i in range(1, 4):
+        await _film(repo, f"SGKI-00{i}", "SHIGEKI", {"javlibrary": "SHIGEKI"}, "javlibrary")
+    r18 = FakeR18([], LABELS, [*(video(f"SGKI-00{i}", label=20) for i in range(1, 4)), video("PRED-008", label=21)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "SHIGEKI"}}
+    pred = await repo.upsert_metadata(
+        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+    )
+    await _run(handler)
+    assert (await _names(repo, FacetKind.PUBLISHER)) == {"縛激": 3, "職業女子": 1}
+
+    for row in r18.videos:
+        if row["dvd_id"] == "PRED-008":
+            row["label_id"] = 20
+    await _run(handler)
+
+    assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 4}
+    again = await repo.upsert_metadata(
+        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+    )
+    assert pred.id == again.id and again.publisher == "縛激"

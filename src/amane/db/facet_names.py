@@ -975,6 +975,10 @@ class ByFilmPlan:
     conflicts: list[ByFilmConflict] = field(default_factory=list)
     stats: dict[str, ByFilmStats] = field(default_factory=dict)
     """每个做过按片反查的名字的统计."""
+    retained_rules: dict[str, ByFilmRule] = field(default_factory=dict)
+    """要写、但这个名字下的片逐片处理 (不参与实体的整体改名 / 并入) 的名字级规则: 只因原始快照里有别家的片没按名字并入."""
+    raw_kept: set[str] = field(default_factory=set)
+    """已有的按片规则被原始快照里别家的片挡下、这次不再按名字并入的名字: 规则行原样保留, 别家的片逐片改回自己牌子的名字."""
     _override: dict[str, UnmappedReason] = field(default_factory=dict, repr=False)
     """按片有结论的名字 (仍留在未映射里的) 的新原因."""
     _handled: set[str] = field(default_factory=set, repr=False)
@@ -1301,7 +1305,9 @@ def plan_by_film(
             out._override[name] = UnmappedReason.NO_BRAND_IN_R18 if no_brand else UnmappedReason.NOT_IN_R18
             continue
         owners = plan.owners_of(name)
-        if owners and not set(by_brand) <= owners:
+        if (
+            owners and not set(by_brand) <= owners and name not in (guarded or {})
+        ):  # 守卫挡下的名字: 别家的片有原始快照作证, 逐片改成它自己牌子的显示名
             out._override[name] = UnmappedReason.OWNER_MISMATCH  # 片指向的牌子不是这个名字的拥有者: 不猜
             continue
         usable = [i for i in sorted(by_brand) if display_for(i) is not None]
@@ -1328,6 +1334,14 @@ def plan_by_film(
                 out.rules[name] = make_rule(name, display, index, counts)
                 out._handled.add(name)
             else:
+                if (
+                    resolved >= MIN_RULE_FILMS
+                    and resolved * 2 >= len(entries)
+                    and name not in generic_names
+                    and not shared
+                ):
+                    # 只因原始快照里有别家的片没按名字并入: 规则照写 (刮削核对牌子把别家的片挡在规则外), 但这个名字下的片逐片处理.
+                    out.retained_rules[name] = make_rule(name, display, index, counts)
                 film_level(name, entries, by_brand, usable)  # 证据不够 / 泛称: 只改认到的片
             continue
         film_level(name, entries, by_brand, usable)
@@ -1386,6 +1400,7 @@ def plan_by_film(
 
     # 名字级规则 (含刚被证据挡下、已删掉的) 再按原始快照核对: 规则写进去之后新刮 / 导入的片会被规则直接改成目标, 库里已看不出原来的写法, 只有 raw 里还留着.
     # 来源名按比对键找片; 值等于规则目标 (规则改的) 且指向别的牌子的片按片改成它自己牌子的显示名, 值是别的 (用户或别的规则改过) 的不碰.
+    out.raw_kept = {name for name, owner in raw_owner.items() if name in existing and raw_against(name, owner)}
     changed_ids = {c.metadata_id for c in out.film_changes}
     fix_names: dict[str, tuple[int, set[str]]] = {}
     for name, rule in out.rules.items():
@@ -1417,7 +1432,7 @@ def plan_by_film(
                     others=tuple(brand_name(i) for i in sorted(away)),
                     films=sum(len(v) for v in away.values()),
                     samples=samples([raw.ref for i in sorted(away) for raw in away[i]]),
-                    keep_rule=False,
+                    keep_rule=True,
                 )
             )
         moved_raw = 0
@@ -1557,15 +1572,15 @@ def side_disagreements(
         owner = plan.brand_for_ids(ids)
         if owner is None:
             continue
-        per_site: dict[str, list[str]] = defaultdict(list)
+        per_site: dict[str, dict[str, None]] = defaultdict(dict)  # 番号去重 (按插入顺序, 查重 O(1))
         for site, raw in side.get(name, ()):
             if not raw.found.in_r18 or raw.found.brand_id is None:
                 continue
             found = plan.brand_index(raw.found.brand_id)
-            if found is not None and found != owner and raw.ref.number not in per_site[site]:
-                per_site[site].append(raw.ref.number)
+            if found is not None and found != owner:
+                per_site[site][raw.ref.number] = None
         out.extend(
-            SideEvidenceItem(name, target, site, len(numbers), tuple(numbers[:SAMPLE_NUMBERS]))
+            SideEvidenceItem(name, target, site, len(numbers), tuple(list(numbers)[:SAMPLE_NUMBERS]))
             for site, numbers in sorted(per_site.items())
         )
     return out
