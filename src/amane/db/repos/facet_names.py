@@ -88,6 +88,16 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             }
             diff = diff_rules(existing, usable)
             now = _utcnow()
+            # 没变的行也要把比对键补齐 / 刷新 (比对键的算法改过, 旧行的键对不上就找不到).
+            for name, row in by_name.items():
+                if (
+                    name in usable
+                    and name not in diff.changed
+                    and row.origin == FacetRuleOrigin.R18DEV
+                    and row.source_key != match_key(name)
+                ):
+                    row.source_key = match_key(name)
+                    session.add(row)
             for name in diff.removed:
                 await session.delete(by_name[name])
             for name in diff.changed:

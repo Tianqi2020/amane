@@ -1890,10 +1890,14 @@ def _unique_order(value: list[FacetNameSourceName]) -> list[FacetNameSourceName]
 
 
 class FacetNamesExclude(SettingsModel):
-    """按分类列出的原文: 「同步片商 / 厂牌名」不给它们写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里的名字不改回)."""
+    """按分类列出的写法: 它们和只差全半角、标点 (比对键相同) 的写法, 「同步片商 / 厂牌名」都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里的名字不改回)."""
 
-    studio: list[str] = Field(default_factory=list, description="片商里保持原样的写法 (原文)")
-    publisher: list[str] = Field(default_factory=list, description="厂牌 (发行商) 里保持原样的写法 (原文)")
+    studio: list[str] = Field(
+        default_factory=list, description="片商里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+    )
+    publisher: list[str] = Field(
+        default_factory=list, description="厂牌 (发行商) 里保持原样的写法; 只差全半角、标点的写法也一并保持原样"
+    )
 
     @field_validator("studio", "publisher")
     @classmethod
@@ -1926,7 +1930,7 @@ class FacetNamesConfig(SettingsModel):
 
     exclude: FacetNamesExclude = Field(
         default_factory=FacetNamesExclude,
-        description="保持原样的名字 (按分类列原文): 不写自动规则、不改名不并入; 已有的自动规则若来源名在这里, 同步时删掉 (库里已改的名字不改回)",
+        description="保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)",
     )
 
     @field_validator("studio_order", "publisher_order")

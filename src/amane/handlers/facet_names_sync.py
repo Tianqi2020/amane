@@ -114,8 +114,12 @@ async def _plan_kind(
     repo: Repository, db: R18Database, kind: FacetKind, order: list[NameSource], exclude: Collection[str] = ()
 ) -> NamePlan:
     rows = await load_brand_rows(db, kind)
-    # 候选名 = 库里在用的名字 ∪ 已有自动规则的来源名 (实体消失后规则也不会被删, 重跑结果不变).
-    extra = {*await repo.in_use_scalar_names(kind), *await repo.list_auto_rules(kind)}
+    # 候选名 = 库里在用的名字 ∪ 实体表里的名字 (含没有影片的孤儿实体) ∪ 已有自动规则的来源名 (实体消失后规则也不会被删, 重跑结果不变).
+    extra = {
+        *await repo.in_use_scalar_names(kind),
+        *await repo.scalar_entity_counts(kind),
+        *await repo.list_auto_rules(kind),
+    }
     return plan_names(kind, rows, order, await repo.list_manual_rules(kind), extra_names=extra, exclude=exclude)
 
 
@@ -254,13 +258,18 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
 
         if result.refused and not payload.dry_run:
             logger.warning("facet names sync refused", reasons=result.refused)
-            await self._fill(result, plans, diffs, desired, existing_of, entities0, {}, rejected, still)
+            await self._fill(result, plans, diffs, desired, existing_of, entities0, {}, rejected, still, applied=False)
             return TaskResult(success=False, result=result, error="; ".join(result.refused))
 
         if not payload.dry_run:
             # 备份先于任何写入: 备份不成功规则表与库都不动.
             if any(ops.values()) and await self._backup() is False:
-                return TaskResult(success=False, error="数据库备份失败, 规则与库里的名字都没有改动")
+                reason = "数据库备份失败, 规则与库里的名字都没有改动"
+                result.refused = [reason]
+                await self._fill(
+                    result, plans, diffs, desired, existing_of, entities0, {}, rejected, still, applied=False
+                )
+                return TaskResult(success=False, result=result, error=reason)
             await self.report_progress(2, 4, "写规则")
             for kind in NAME_KINDS:
                 await self._repo.replace_auto_rules(kind, desired[kind])
@@ -273,6 +282,15 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         else:
             for kind in NAME_KINDS:
                 done[kind] = _changes(ops[kind])
+                for change in done[kind]:
+                    logger.info(
+                        "facet names sync: planned change (dry run)",
+                        kind=str(kind),
+                        old=change.old,
+                        new=change.new,
+                        films=change.films,
+                        action=change.action,
+                    )
 
         await self._fill(result, plans, diffs, desired, existing_of, entities0, done, rejected, still)
         logger.info(
@@ -304,11 +322,16 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         done: Mapping[FacetKind, list[FacetNamesChange]],
         rejected: Mapping[FacetKind, list[FacetNamesRejected]],
         still: Mapping[FacetKind, list[FacetNamesMultiple]],
+        *,
+        applied: bool = True,
     ) -> None:
+        """``applied`` 为假 (拒绝执行或备份失败) 时规则一条也没写, 规则的增改删数置 0 (计划数只在预演里给)."""
         for kind in NAME_KINDS:
             outcome = await self._summarize(
                 kind, plans[kind], diffs[kind], desired[kind], done.get(kind, []), rejected[kind], still[kind]
             )
+            if not applied:
+                outcome.rules_added = outcome.rules_changed = outcome.rules_removed = 0
             outcome.removed_targets_in_use = _removed_targets(diffs[kind], existing[kind], entities[kind])[
                 :FACET_NAMES_SAMPLE_LIMIT
             ]

@@ -14,7 +14,7 @@ from amane.config import HotSettings
 from amane.crawlers.r18dev import R18Database
 from amane.db.facet_names import NameSource, UnmappedReason
 from amane.db.facet_rules import RuleEntry
-from amane.db.models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin, Task, TaskType
+from amane.db.models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin, Studio, Task, TaskType
 from amane.handlers import FacetNamesSyncHandler, FacetNamesSyncPayload, R18ImportHandler, R18ImportPayload
 from amane.handlers.facet_names_sync import unmapped_names
 from amane.lineage import runtime as lineage_runtime
@@ -261,6 +261,9 @@ async def test_backup_failure_leaves_rules_and_names_untouched(
     monkeypatch.setattr(handler, "_backup", failing)
     outcome = await handler.handle(FacetNamesSyncPayload())
     assert not outcome.success and "备份" in (outcome.error or "")
+    # r2 小问题 1: 结果里带上原因, 且规则一条也没写 (增改删数为 0).
+    assert outcome.result is not None and len(outcome.result.refused) == 1 and "备份" in outcome.result.refused[0]
+    assert outcome.result.studio.rules_added == 0
     assert await _rules(repo, FacetKind.STUDIO) == {}
     assert await _rules(repo, FacetKind.PUBLISHER) == {}
     assert await _names(repo, FacetKind.STUDIO) == {"マックスエー": 1}
@@ -632,6 +635,8 @@ async def test_large_rule_removal_is_refused(repo: Repository) -> None:
     r18.tables["derived_maker"] = makers[:50]  # 删 70 条 (58%)
     outcome = await handler.handle(FacetNamesSyncPayload())
     assert not outcome.success and outcome.result is not None and outcome.result.refused
+    # r2 小问题 2: 拒绝时没写任何规则, 结果里的增改删数不能显示计划数.
+    assert outcome.result.studio.rules_removed == 0 and outcome.result.studio.rules_added == 0
     assert len(await repo.list_auto_rules(FacetKind.STUDIO)) == 120
     r18.tables["derived_maker"] = makers[:115]  # 删 5 条: 不够 50 条, 照常
     ok = await _run(handler)
@@ -676,3 +681,118 @@ async def test_exclude_setting_keeps_names_and_drops_the_existing_auto_rule(repo
     assert await _names(repo, FacetKind.STUDIO) == {"Max A": 1, "マックスエー": 1}
     assert await _names(repo, FacetKind.PUBLISHER) == {"みんなのキカタン": 1, "Everyone's Porn Star": 1}
     assert result.studio.entities_merged == 0 and result.publisher.entities_merged == 0
+
+
+# --- 审核修补 (r2) ---
+
+
+async def test_manual_display_with_its_own_manual_rule_keeps_the_existing_auto_row(repo: Repository) -> None:
+    """B1 (探针 P1): studio_order 去掉 manual, 人在界面上把显示名改名后再同步, 压缩过的自动行要保留, 新刮的旧名落到人定的名字."""
+    hot = HotSettings.model_validate({"facet_names": {"studio_order": ["en", "ja"]}})
+    handler = _handler(repo, FakeR18(MAKERS, LABELS), hot=hot)
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO))["マックスエー"] == ("Max A", "r18dev")
+    item = (await repo.list_facets(FacetKind.STUDIO, search="Max A"))[0][0]
+    await repo.rename_facet(FacetKind.STUDIO, item.id, "麦克斯A")
+    assert (await _rules(repo, FacetKind.STUDIO))["マックスエー"] == ("麦克斯A", "r18dev")  # 入边压缩
+
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO))["マックスエー"] == ("麦克斯A", "r18dev")  # 没被删
+    created = await repo.upsert_metadata("MAX-2", studio="マックスエー")
+    assert created.studio == "麦克斯A"
+    assert await _names(repo, FacetKind.STUDIO) == {"麦克斯A": 2}
+
+
+async def test_orphan_same_key_entity_joins_the_display_name(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B2 (探针 P2): 没有影片的同键写法实体 (孤儿) 也并入显示名, 之后新刮的这个写法落到显示名上."""
+    await repo.upsert_metadata("S1-1", studio="エスワン")
+    async with repo._write_session() as session:
+        session.add(Studio(name="エス・ワン"))
+        await session.commit()
+    assert "エス・ワン" not in await _names(repo, FacetKind.STUDIO)  # 没有影片用它
+    handler = _handler(repo, FakeR18(MAKERS, LABELS))
+    result = await _run(handler)
+    assert "エス・ワン" not in await repo.scalar_entity_counts(FacetKind.STUDIO)
+    assert result.studio.still_multiple == []
+    created = await repo.upsert_metadata("S1-2", studio="エス・ワン")
+    assert created.studio == "S1 NO.1 STYLE"
+    assert await _names(repo, FacetKind.STUDIO) == {"S1 NO.1 STYLE": 2}
+
+
+async def test_exclude_applies_to_names_with_the_same_key(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B3 (探针 P5): 排除「マックスエー」后, 同键写法「マックス・エー」的规则也删掉, 两个写法新刮的片都保持原样."""
+    await _seed_unaligned(repo, monkeypatch, ("MAX-1", "マックスエー"), ("MAX-2", "マックス・エー"))
+    await _run(_handler(repo, FakeR18(MAKERS, LABELS)))
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert rules["マックスエー"][0] == rules["マックス・エー"][0] == "Max A"
+
+    hot = HotSettings.model_validate({"facet_names": {"exclude": {"studio": ["マックスエー"]}}})
+    result = await _run(_handler(repo, FakeR18(MAKERS, LABELS), hot=hot))
+    assert not {"マックスエー", "マックス・エー"} & set(await _rules(repo, FacetKind.STUDIO))
+    assert result.studio.rules_removed == 2
+    assert (await repo.upsert_metadata("MAX-3", studio="マックスエー")).studio == "マックスエー"
+    # 同键实体已存在时归到它 (既有行为), 总之不会被改成显示名
+    assert (await repo.upsert_metadata("MAX-4", studio="マックス・エー")).studio == "マックスエー"
+    assert "Max A" in await _names(repo, FacetKind.STUDIO) and len(await _names(repo, FacetKind.STUDIO)) == 2
+
+
+async def test_excluding_a_variant_keeps_the_main_name_as_is_too(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B3 (探针 P3): 只排除同键写法「エス・ワン」时, 主名「エスワン」也不写规则, 新刮的「エス・ワン」不会被改成显示名."""
+    await repo.upsert_metadata("S1-1", studio="エスワン")
+    hot = HotSettings.model_validate({"facet_names": {"exclude": {"studio": ["エス・ワン"]}}})
+    await _run(_handler(repo, FakeR18(MAKERS, LABELS), hot=hot))
+    rules = await _rules(repo, FacetKind.STUDIO)
+    assert "エスワン" not in rules and "エス・ワン" not in rules
+    assert await _names(repo, FacetKind.STUDIO) == {"エスワン": 1}
+    assert (await repo.upsert_metadata("S1-2", studio="エス・ワン")).studio == "エスワン"  # 同键实体还在, 归到它
+
+
+async def test_dry_run_logs_each_planned_change(repo: Repository) -> None:
+    """r2 小问题 3: 预演也逐条记 info, 「全量见任务日志」才成立."""
+    from structlog.testing import capture_logs
+
+    await repo.upsert_metadata("MAX-1", studio="マックスエー")
+    with capture_logs() as logs:
+        await _run(_handler(repo, FakeR18(MAKERS, LABELS)), dry_run=True)
+    planned = [e for e in logs if "planned change" in e["event"]]
+    assert [(e["old"], e["new"], e["action"]) for e in planned] == [("マックスエー", "Max A", "rename")]
+    assert await _names(repo, FacetKind.STUDIO) == {"マックスエー": 1}
+
+
+async def test_unchanged_auto_rule_rows_get_their_source_key_refreshed(repo: Repository) -> None:
+    """r2 小问题 5: 没变的自动规则行也补齐 / 刷新比对键 (比对键算法改过之后旧行不会被刮削侧的按键回退找到)."""
+    desired = {"エスワン": ("S1 NO.1 STYLE", {"table": "derived_maker", "ids": [300]})}
+    await repo.replace_auto_rules(FacetKind.STUDIO, desired)
+    async with repo._write_session() as session:
+        row = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "エスワン"))).one()
+        row.source_key = "stale"
+        session.add(row)
+        await session.commit()
+    diff = await repo.replace_auto_rules(FacetKind.STUDIO, desired)
+    assert diff.total == 0
+    async with repo._session() as session:
+        row = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "エスワン"))).one()
+    assert row.source_key == match_key("エスワン")
+
+
+async def test_scrape_probes_the_entity_table_once_when_the_name_exists(repo: Repository) -> None:
+    """r2 小问题 6: 同名实体已存在 (常见情况) 时, 刮削侧只探一次实体表, 不再为按键回退重复查同名."""
+    from sqlalchemy import event
+
+    await repo.upsert_metadata("S1-1", studio="エスワン")
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    sync_engine = repo._engine.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", record)
+    try:
+        await repo.upsert_metadata("S1-2", studio="エスワン")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
+    probes = [s for s in statements if "FROM studios" in s and "studios.name = " in s and "LIMIT" in s]
+    assert len(probes) == 1, probes
