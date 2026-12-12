@@ -643,7 +643,8 @@
     "preview": "Preview",
     "run": "Run",
     "runTitle": "Sync studio / label names",
-    "runBody": "This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; library renames {{renamed}}, merges {{merged}} ({{films}} films). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "previewFirst": "Click Preview first; Run is enabled once you have seen the preview (preview again after a run)",
     "submitted": "Task submitted",
     "running": "Running…",
     "last": "Last result",
@@ -656,7 +657,8 @@
     "reason": "Reason",
     "reasons": {
       "none": "Not in r18dev",
-      "multiple": "Matches several brands"
+      "multiple": "Matches several brands",
+      "manual_conflict": "Manual display name clashes with another brand; needs a decision"
     }
   },
   "tagTranslation": {

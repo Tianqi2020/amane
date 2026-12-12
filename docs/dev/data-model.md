@@ -189,7 +189,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 | `alias` | 源名映射到目标名; **表内保持单跳规范形** (写入时压缩入边, apply 不递归). 演员不使用该规则, 由 `ActorAlias` 行承担 |
 | `block` | 源名永久剔除; 指向该名的 alias 入边一并压成 block |
 
-`FacetRule.origin` (`manual` / `r18dev`, 旧行迁成 `manual`) 与 `evidence` (JSON, 可空) 区分规则来路: 界面与接口建的都是 `manual`; 「同步片商 / 厂牌名」按 r18dev 牌子算出的单跳 alias 是 `r18dev` (只有片商与发行商), 依据记 r18dev 的表与 id、数据包导入时间、代码版本. 自动规则可整批重算 (只动 `r18dev` 行, `evidence` 里只有表与 id 参与「是否变了」的比较, 所以重跑零变化), 人改了自动规则的去向或把它压成 block 时这一行转成 `manual`; 手动行自动重算一律不动. 显示名映射的算法在 `db/facet_names.py`, 任务见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
+`FacetRule.origin` (`manual` / `r18dev`, 旧行迁成 `manual`)、`evidence` (JSON, 可空) 与 `source_key` (自动规则来源名的比对键, 带索引, 手动行为空; 刮削时精确规则与实体都没命中的片商 / 发行商写法按它找同键的自动规则) 区分规则来路: 界面与接口建的都是 `manual`; 「同步片商 / 厂牌名」按 r18dev 牌子算出的单跳 alias 是 `r18dev` (只有片商与发行商), 依据记 r18dev 的表与 id、数据包导入时间 (只在表与 id 变化时才更新)、代码版本. 自动规则可整批重算 (只动 `r18dev` 行, `evidence` 里只有表与 id 参与「是否变了」的比较, 所以重跑零变化), 人改了自动规则的去向或把它压成 block 时这一行转成 `manual`; 手动行自动重算一律不动. 显示名映射的算法在 `db/facet_names.py`, 任务见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
 
 `tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
 
