@@ -421,6 +421,12 @@ export type ActorOverviewTranslationResponse = {
      */
     error_status_code?: number | null;
     /**
+     * Error Retry
+     *
+     * 失败前重问所用的策略 (换提示词、调温度); 没重问过为空
+     */
+    error_retry?: string | null;
+    /**
      * Attempts
      */
     attempts?: number;
@@ -14978,6 +14984,10 @@ export type TranslationFailure = {
      * Status Code
      */
     status_code?: number | null;
+    /**
+     * Retry
+     */
+    retry?: string | null;
     /**
      * Count
      */

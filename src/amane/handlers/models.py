@@ -258,6 +258,8 @@ class TranslationFailure(BaseModel):
     kind: TranslationFailureKind
     status_code: int | None = Field(default=None, exclude_if=lambda v: v is None)
     """``kind`` 为 ``http_error`` 时的 HTTP 状态码."""
+    retry: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """失败前重问所用的策略 (换提示词、调温度); 没重问过时不出现."""
     count: int = 1
     """失败的请求次数 (标签按条各请求一次)."""
 

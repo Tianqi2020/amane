@@ -314,13 +314,14 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             record.status = OverviewTranslationStatus.OK
             record.translated_text = translated
             return
+        event = recorder.failures[-1] if recorder.failures else None
         if error_kind is None:
-            event = recorder.failures[-1] if recorder.failures else None
             error_kind = str(event.kind if event else TranslationFailureKind.OTHER)
             status_code = event.status_code if event else None
         record.status = OverviewTranslationStatus.FAILED
         record.error_kind = error_kind
         record.error_status_code = status_code
+        record.error_retry = event.retry if event else None
         self._note(result, actor_name, error_kind)
 
     async def _terms(
