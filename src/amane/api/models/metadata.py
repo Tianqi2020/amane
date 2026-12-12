@@ -185,6 +185,8 @@ class CompletenessStatsResponse(BaseModel):
 
 class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
+    trailer_local_url: str | None = None
+    """预告片已下载在本地资源库时的站内地址; 播放优先用它, 断网或换了出口也能看. 本地没有 (未下载 / 已清理) 为空."""
     completeness: list[CompletenessEntry] = []
     """全部检查项的逐项状态."""
     files: list[MediaFileResponse]

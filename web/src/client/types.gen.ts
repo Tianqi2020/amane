@@ -6669,6 +6669,10 @@ export type MetadataCostarsResponse = {
 export type MetadataDetailResponse = {
     metadata: MetadataResponse;
     /**
+     * Trailer Local Url
+     */
+    trailer_local_url?: string | null;
+    /**
      * Completeness
      */
     completeness?: Array<CompletenessEntry>;
