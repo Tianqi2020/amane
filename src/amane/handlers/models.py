@@ -117,6 +117,9 @@ class ScrapePayload(BaseModel):
     带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     fresh_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """不复用库里快照、强制重新请求的站 (站名, 带语言的节点按站名一并算): 来源追溯页「一键重刮」对可疑站用; 其余站照常用缓存. 默认空."""
+    only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
+    兜底来源也不请求. 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
     """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
