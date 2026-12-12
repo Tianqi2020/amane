@@ -11,7 +11,15 @@ from sqlmodel import col, select
 from ...utils.name_key import match_key
 from ..facet_names import FilmRef, RuleDiff, diff_rules
 from ..facet_rules import RuleEntry
-from ..models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin, Metadata
+from ..models import (
+    FacetKind,
+    FacetNameRevert,
+    FacetRule,
+    FacetRuleAction,
+    FacetRuleChange,
+    FacetRuleOrigin,
+    Metadata,
+)
 from ..repo_types import _utcnow
 from ..siblings import year_of
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -167,6 +175,59 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     )
         return out
 
+    async def film_scalar_values(
+        self, kind: FacetKind, keys: Collection[tuple[str, str]]
+    ) -> dict[tuple[str, str], tuple[int, str | None]]:
+        """(番号, variant) → (影片 id, 现在的片商 / 发行商名字); 找不到的片不在结果里."""
+        _check_kind(kind)
+        spec = SCALAR_FACETS[kind]
+        wanted = set(keys)
+        out: dict[tuple[str, str], tuple[int, str | None]] = {}
+        async with self._session() as session:
+            conn = await session.connection()
+            for chunk in chunks(sorted({number for number, _ in wanted})):
+                rows = (
+                    await conn.execute(
+                        sa_select(col(Metadata.id), col(Metadata.number), col(Metadata.variant), spec.meta_col).where(
+                            col(Metadata.number).in_(chunk)
+                        )
+                    )
+                ).all()
+                for metadata_id, number, variant, value in rows:
+                    key = (str(number), str(variant or ""))
+                    if key in wanted and metadata_id is not None:
+                        out[key] = (int(metadata_id), str(value) if value is not None else None)
+        return out
+
+    async def dmm_name_films(self, kind: FacetKind) -> dict[str, list[FilmRef]]:
+        """库里各片在 DMM 快照 (``Metadata.raw['dmm']``, 过期 / 身份没放行的不算) 里这一字段的写法: 写法 → 影片 (id、番号、发行年份), 按影片 id 排.
+
+        显示名取 DMM 写法时用 (r18dev 里没有 DMM 原样的厂牌名, 那边只是规整过的名字). 写法 strip 后为空的不算.
+        """
+        _check_kind(kind)
+        field = str(kind)
+        live = (
+            "json_extract(m.raw, '$.dmm._stale') IS NULL AND (json_extract(m.raw, '$.dmm._identity') IS NULL "
+            "OR json_extract(m.raw, '$.dmm._identity.state') = 'released')"
+        )
+        out: dict[str, list[FilmRef]] = {}
+        async with self._session() as session:
+            connection = await session.connection()
+            rows = (
+                await connection.execute(
+                    text(
+                        f"SELECT m.id, m.number, m.release, m.variant, json_extract(m.raw, '$.dmm.{field}') "
+                        f"FROM metadata m WHERE json_type(m.raw, '$.dmm') = 'object' AND {live} "
+                        f"AND json_type(m.raw, '$.dmm.{field}') = 'text' ORDER BY m.id"
+                    )
+                )
+            ).all()
+        for metadata_id, number, release, variant, value in rows:
+            spelling = str(value).strip()
+            if metadata_id is not None and spelling:
+                out.setdefault(spelling, []).append(_film_ref(metadata_id, number, release, variant))
+        return out
+
     async def set_film_scalar_name(self, kind: FacetKind, metadata_id: int, old: str, new: str) -> bool:
         """把一部片的片商 / 发行商从 ``old`` 改成 ``new`` (显示名的实体没有就建); 片的值已不是 ``old`` (被别处改了) 时什么也不做返回 ``False``.
 
@@ -206,11 +267,13 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             await session.commit()
         return [item.name for item in hits]
 
-    async def replace_auto_rules(self, kind: FacetKind, desired: Mapping[str, tuple[str, dict[str, Any]]]) -> RuleDiff:
+    async def replace_auto_rules(
+        self, kind: FacetKind, desired: Mapping[str, tuple[str, dict[str, Any]]], *, task_id: int | None = None
+    ) -> RuleDiff:
         """把这一类的自动规则整批换成 ``desired`` (来源名 → (目标 alias, 依据)); 只动 origin=r18dev 的行.
 
-        来源名已有手动规则的不写 (手动行一律不动). 目标与依据里的表 / id 都没变的行原样保留 (依据里的导入时间不刷新),
-        所以同样的输入再跑一次没有任何改动.
+        来源名已有手动规则的不写 (手动行一律不动). 目标与依据里的表 / id 都没变的行原样保留 (依据里的导入时间不刷新, 只有原来是空而现在取得到时补上),
+        所以同样的输入再跑一次没有任何改动. 新增 / 修改 / 删除的前后值记进 ``facet_rule_changes`` (带任务号), 撤回那次同步时按它恢复.
         """
         _check_kind(kind)
         async with self._write_session() as session:
@@ -234,10 +297,40 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 ):
                     row.source_key = match_key(name)
                     session.add(row)
+            for name in diff.stamped:
+                row = by_name[name]
+                stamp = {k: v for k, v in usable[name][1].items() if k in ("imported_at", "imported_at_basis")}
+                row.evidence = {**(row.evidence or {}), **stamp}
+                session.add(row)
             for name in diff.removed:
-                await session.delete(by_name[name])
+                row = by_name[name]
+                session.add(
+                    FacetRuleChange(
+                        task_id=task_id,
+                        kind=kind,
+                        source_name=name,
+                        change="removed",
+                        before_target=row.target_name,
+                        before_evidence=row.evidence,
+                        created_at=now,
+                    )
+                )
+                await session.delete(row)
             for name in diff.changed:
                 row = by_name[name]
+                session.add(
+                    FacetRuleChange(
+                        task_id=task_id,
+                        kind=kind,
+                        source_name=name,
+                        change="changed",
+                        before_target=row.target_name,
+                        before_evidence=row.evidence,
+                        after_target=usable[name][0],
+                        after_evidence=usable[name][1],
+                        created_at=now,
+                    )
+                )
                 row.action = FacetRuleAction.ALIAS
                 row.target_name, row.evidence = usable[name]
                 row.source_key = match_key(name)
@@ -245,6 +338,17 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 session.add(row)
             for name in diff.added:
                 target, evidence = usable[name]
+                session.add(
+                    FacetRuleChange(
+                        task_id=task_id,
+                        kind=kind,
+                        source_name=name,
+                        change="added",
+                        after_target=target,
+                        after_evidence=evidence,
+                        created_at=now,
+                    )
+                )
                 session.add(
                     FacetRule(
                         kind=kind,
@@ -260,3 +364,180 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 )
             await session.commit()
             return diff
+
+    # --- 撤回 ---
+
+    async def list_rule_changes(self, kind: FacetKind, task_id: int) -> list[FacetRuleChange]:
+        """某次同步写规则时记下的前后值 (按记录顺序)."""
+        _check_kind(kind)
+        async with self._session() as session:
+            return list(
+                (
+                    await session.exec(
+                        select(FacetRuleChange)
+                        .where(col(FacetRuleChange.kind) == kind, col(FacetRuleChange.task_id) == task_id)
+                        .order_by(col(FacetRuleChange.id))
+                    )
+                ).all()
+            )
+
+    async def auto_rules_created_between(self, kind: FacetKind, start: Any, end: Any) -> list[FacetRule]:
+        """没有前后值记录的老任务: 在任务运行期间新建的自动规则 (撤回时当作那次新增的)."""
+        _check_kind(kind)
+        async with self._session() as session:
+            return list(
+                (
+                    await session.exec(
+                        select(FacetRule).where(
+                            col(FacetRule.kind) == kind,
+                            col(FacetRule.origin) == FacetRuleOrigin.R18DEV,
+                            col(FacetRule.created_at) >= start,
+                            col(FacetRule.created_at) <= end,
+                        )
+                    )
+                ).all()
+            )
+
+    async def revert_rules(
+        self,
+        kind: FacetKind,
+        changes: list[FacetRuleChange],
+        *,
+        apply: bool = True,
+    ) -> tuple[list[str], list[str], list[str], list[str]]:
+        """按前后值把一次同步的规则恢复原状 (只动 origin=r18dev 的行): 新增的删掉, 修改的改回, 删掉的补回.
+
+        规则现在的目标已不是那次写下的 (之后又被同步改过) 的不动. 返回 (删掉的, 改回的, 补回的, 没动的) 的来源名; ``apply`` 为假只算不写 (预演).
+        """
+        _check_kind(kind)
+        deleted: list[str] = []
+        restored: list[str] = []
+        recreated: list[str] = []
+        untouched: list[str] = []
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = {
+                r.source_name: r
+                for r in (await session.exec(select(FacetRule).where(col(FacetRule.kind) == kind))).all()
+            }
+            now = _utcnow()
+            # 同一个来源名一次同步里只会有一条记录; 按记录倒序恢复以防万一.
+            for change in sorted(changes, key=lambda c: -(c.id or 0)):
+                name = change.source_name
+                row = rows.get(name)
+                if change.change == "added":
+                    if (
+                        row is not None
+                        and row.origin == FacetRuleOrigin.R18DEV
+                        and row.target_name == change.after_target
+                    ):
+                        deleted.append(name)
+                        if apply:
+                            await session.delete(row)
+                            rows.pop(name)
+                    else:
+                        untouched.append(name)
+                elif change.change == "changed":
+                    if (
+                        row is not None
+                        and row.origin == FacetRuleOrigin.R18DEV
+                        and row.target_name == change.after_target
+                    ):
+                        restored.append(name)
+                        if apply:
+                            row.target_name, row.evidence, row.updated_at = (
+                                change.before_target,
+                                change.before_evidence,
+                                now,
+                            )
+                            row.source_key = match_key(name)
+                            session.add(row)
+                    else:
+                        untouched.append(name)
+                elif row is None:  # removed
+                    recreated.append(name)
+                    if apply:
+                        session.add(
+                            FacetRule(
+                                kind=kind,
+                                source_name=name,
+                                action=FacetRuleAction.ALIAS,
+                                target_name=change.before_target,
+                                origin=FacetRuleOrigin.R18DEV,
+                                evidence=change.before_evidence,
+                                source_key=match_key(name),
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        )
+                else:
+                    untouched.append(name)  # 之后这个来源名又有规则了 (别的同步或用户建的)
+            if apply:
+                await session.commit()
+        return sorted(deleted), sorted(restored), sorted(recreated), sorted(untouched)
+
+    async def delete_auto_rules_by_name(
+        self, kind: FacetKind, names: Collection[str], *, apply: bool = True
+    ) -> list[str]:
+        """没有前后值记录的老任务: 删掉这些来源名的自动规则 (只动 origin=r18dev 的行), 返回删掉的来源名."""
+        _check_kind(kind)
+        wanted = set(names)
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = [
+                r
+                for r in (
+                    await session.exec(
+                        select(FacetRule).where(
+                            col(FacetRule.kind) == kind, col(FacetRule.origin) == FacetRuleOrigin.R18DEV
+                        )
+                    )
+                ).all()
+                if r.source_name in wanted
+            ]
+            if apply:
+                for row in rows:
+                    await session.delete(row)
+                await session.commit()
+        return sorted(r.source_name for r in rows)
+
+    async def list_reverts(self, kind: FacetKind | None = None) -> list[FacetNameRevert]:
+        """撤销过的标记 (新的在前)."""
+        async with self._session() as session:
+            stmt = select(FacetNameRevert).order_by(col(FacetNameRevert.id).desc())
+            if kind is not None:
+                _check_kind(kind)
+                stmt = stmt.where(col(FacetNameRevert.kind) == kind)
+            return list((await session.exec(stmt)).all())
+
+    async def reverted_name_keys(self, kind: FacetKind) -> set[str]:
+        """这一类里撤销过的名字的比对键 (之后的同步跳过名字落在其中的牌子)."""
+        _check_kind(kind)
+        return {key for row in await self.list_reverts(kind) for key in row.name_keys}
+
+    async def add_revert(self, kind: FacetKind, task_id: int | None, names: Collection[str]) -> FacetNameRevert:
+        _check_kind(kind)
+        ordered = sorted(set(names))
+        row = FacetNameRevert(
+            kind=kind,
+            task_id=task_id,
+            name_keys=sorted({match_key(n) for n in ordered}),
+            names_sample=ordered[:50],
+        )
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+        return row
+
+    async def clear_revert(self, revert_id: int) -> bool:
+        """清掉一个「撤销过」标记 (之后的同步重新按规则处理这些牌子); 没有这个标记返回 ``False``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(FacetNameRevert, revert_id)
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+        return True

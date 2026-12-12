@@ -1,7 +1,8 @@
 """片商 / 厂牌显示名: 按 r18dev 的牌子 (maker_id / label_id) 算出「名字 → 显示名」的单跳 alias. 纯函数, 不碰数据库.
 
 一个牌子的名字集合是 {name_ja, name_en} (空的和重复的去掉). 显示名按设置里的顺序取:
-``manual`` 是人手建的 alias (facet_rules 里 origin=manual) 的目标, ``en`` / ``ja`` 是牌子的英文 / 日文名.
+``manual`` 是人手建的 alias (facet_rules 里 origin=manual) 的目标, ``dmm`` 是库里属于这个牌子的片在 DMM 快照里最常见的写法
+(r18dev 只用来认牌子; 定下来之后只有新写法明显占多数才换, 见 ``_display_candidates``), ``en`` / ``ja`` 是牌子的英文 / 日文名.
 牌子里不是显示名的名字各写一条 alias 指向显示名; 对应关系不唯一的一律不处理 (保持原名, 列进未映射):
 
 - 两个牌子各有一个名字的比对键相同 (同一个日文名配不同英文名, 或同一个英文名配不同日文名) 时, 那个名字不当来源;
@@ -37,12 +38,13 @@ class NameSource(StrEnum):
     """显示名的取值来源, 设置 ``facet_names.studio_order`` / ``publisher_order`` 里按顺序试."""
 
     MANUAL = "manual"
+    DMM = "dmm"
     EN = "en"
     JA = "ja"
 
 
 DEFAULT_STUDIO_ORDER: tuple[NameSource, ...] = (NameSource.MANUAL, NameSource.EN, NameSource.JA)
-DEFAULT_PUBLISHER_ORDER: tuple[NameSource, ...] = (NameSource.MANUAL, NameSource.JA)
+DEFAULT_PUBLISHER_ORDER: tuple[NameSource, ...] = (NameSource.MANUAL, NameSource.DMM, NameSource.JA)
 
 
 class UnmappedReason(StrEnum):
@@ -64,6 +66,8 @@ class UnmappedReason(StrEnum):
     """按片反查: 已有的按片规则的来源名又出现在库里, 却有片指向别的牌子: 规则保留、片不动, 交人看."""
     OWNER_MISMATCH = "owner_mismatch"
     """按片反查: 名字本身属于某些 r18dev 牌子, 而片在 r18dev 里指向的牌子不在其中 (不是这个名字的拥有者): 不猜, 不写不改."""
+    REVERTED_SKIP = "reverted_skip"
+    """所属牌子的同步被撤回过 (库里有「撤销过」标记): 不动规则、不改名, 清掉标记后才重新处理."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +114,42 @@ class DisplayFallback:
         return {"wanted": self.wanted, "used": self.used, "contested_with": list(self.contested_with)}
 
 
+DMM_SWITCH_SHARE = 2 / 3
+"""显示名来自库里的 DMM 写法时, 换成另一种写法要这个写法的票数超过全部票数的这个比例 ..."""
+DMM_SWITCH_MIN_FILMS = 3
+"""... 并且至少有这么多部片."""
+DMM_VOTES_IN_EVIDENCE = 10
+"""依据里最多记几种写法的票数."""
+
+
+@dataclass(frozen=True, slots=True)
+class DmmSpelling:
+    """库里某个 DMM 写法 (``Metadata.raw`` 的 dmm 快照里这个字段的值): 带它的片数, 以及按片在 r18dev 里认到的牌子 (r18dev 行 id → 片数).
+
+    写法本身的比对键只属于一个牌子时不用逐片认 (``by_brand`` 为空, 票直接投给那个牌子); 否则 (写法 r18dev 里没有、或属于几个牌子) 才逐片认.
+    """
+
+    films: int
+    by_brand: Mapping[int, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayChange:
+    """一个牌子的显示名和上次同步 (规则依据里) 的不一样, 或这次想换却因票数不够而保持: 供结果里列出来."""
+
+    names: tuple[str, ...]
+    old: str
+    """上次的显示名."""
+    new: str
+    """这次用的显示名 (保持时等于 ``old``)."""
+    leader: str
+    """票数最多的 DMM 写法 (没有 DMM 票时同 ``new``)."""
+    basis: str
+    votes: tuple[tuple[str, int], ...] = ()
+    held: bool = False
+    """票数最多的写法没超过 2/3 或不足 3 部, 保持原显示名."""
+
+
 @dataclass(frozen=True, slots=True)
 class PlannedRule:
     source: str
@@ -119,6 +159,10 @@ class PlannedRule:
     twin: bool = False
     """牌子是两个孪生牌子并成的 (依据里记 ``twins``)."""
     fallback: DisplayFallback | None = None
+    basis: str | None = None
+    """显示名取自哪种来源 (``manual`` / ``dmm`` / ``en`` / ``ja``), 依据里记 ``display_basis``."""
+    votes: tuple[tuple[str, int], ...] = ()
+    """基于库里 DMM 写法时, 各写法的票数 (依据里记 ``display_votes``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +212,13 @@ class NamePlan:
     _manual_names: set[str] = field(default_factory=set, repr=False)
     _fallbacks: dict[int, DisplayFallback] = field(default_factory=dict, repr=False)
     """显示名退位的牌子序号 → 退位说明."""
+    _basis: dict[int, tuple[str, tuple[tuple[str, int], ...]]] = field(default_factory=dict, repr=False)
+    """没被跳过的牌子序号 → (显示名取自的来源, 各 DMM 写法票数)."""
+    display_changes: list[DisplayChange] = field(default_factory=list)
+    """显示名和上次不一样 (或想换而保持) 的牌子."""
+    reverted_brands: list[tuple[int, Brand]] = field(default_factory=list)
+    """同步被撤回过、整个不处理的牌子 (序号, 牌子)."""
+    _reverted: set[int] = field(default_factory=set, repr=False)
 
     def brand_index(self, row_id: int) -> int | None:
         return self._index_of_id.get(row_id)
@@ -178,6 +229,11 @@ class NamePlan:
     def display_of(self, index: int) -> str | None:
         """牌子的显示名; 牌子被跳过 (没有唯一显示名、冲突等) 返回 ``None``."""
         return self._shown.get(index)
+
+    def basis_of(self, index: int) -> tuple[str | None, tuple[tuple[str, int], ...]]:
+        """牌子的显示名取自的来源与 DMM 票数; 牌子被跳过时 ``(None, ())``."""
+        found = self._basis.get(index)
+        return found if found is not None else (None, ())
 
     def fallback_of(self, index: int) -> DisplayFallback | None:
         """牌子的显示名因比对键被别的牌子占着而退位时的说明; 没退位返回 ``None``."""
@@ -218,6 +274,8 @@ class NamePlan:
             return UnmappedReason.NONE
         # 只有一个牌子拥有这个比对键: 写法完全相同或只差全半角 / 标点的写法都算这个牌子的名字.
         (index,) = owners
+        if index in self._reverted:
+            return UnmappedReason.REVERTED_SKIP
         if index in self._conflicts:
             return UnmappedReason.MANUAL_CONFLICT
         if index in self._dropped:
@@ -363,10 +421,54 @@ class _Candidate:
     manual: bool
 
 
-def _display_candidates(brand: Brand, order: Sequence[NameSource], manual: Mapping[str, RuleEntry]) -> list[_Candidate]:
+@dataclass(frozen=True, slots=True)
+class _Previous:
+    """上次同步 (规则依据里) 这个牌子用的显示名与它取自的来源."""
+
+    target: str
+    basis: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _DmmPick:
+    ordered: tuple[str, ...]
+    """按顺序排好的 DMM 写法: 第一个是这次用的."""
+    leader: str
+    """票数最多的写法 (同票按字典序)."""
+    held: bool = False
+    """票数最多的写法没明显占多数, 保持了上次的显示名."""
+
+
+def pick_dmm(votes: Mapping[str, int], previous: _Previous | None) -> _DmmPick | None:
+    """库里 DMM 写法的票: 票数最多的先 (同票按字典序, 固定一个). 显示名一旦按 DMM 定下来 (上次依据里 ``display_basis`` 是 ``dmm``)
+    就不跟着票数来回翻: 只有另一种写法超过全部票数的 2/3 且至少 ``DMM_SWITCH_MIN_FILMS`` 部才换; 上次的写法一票也没有了就直接换."""
+    if not votes:
+        return None
+    ranked = sorted(votes.items(), key=lambda item: (-item[1], item[0]))
+    leader, top = ranked[0]
+    chosen, held = leader, False
+    if (
+        previous is not None
+        and previous.basis == NameSource.DMM
+        and previous.target in votes
+        and previous.target != leader
+    ):
+        total = sum(votes.values())
+        if not (top * 3 > total * 2 and top >= DMM_SWITCH_MIN_FILMS):
+            chosen, held = previous.target, True
+    return _DmmPick((chosen, *(sp for sp, _ in ranked if sp != chosen)), leader, held)
+
+
+def _display_candidates(
+    brand: Brand,
+    order: Sequence[NameSource],
+    manual: Mapping[str, RuleEntry],
+    dmm: _DmmPick | None = None,
+) -> list[_Candidate]:
     """按设置顺序排出显示名的候选 (第一个就是想用的; 取不到为空).
 
     手动名: 牌子的任何一个名字有手动 alias 就取它的目标 (按 ``names()`` 的顺序取第一个: 普通牌子日文名在前; 孪生牌子是成员 1 日、成员 1 英、成员 2 日……).
+    ``dmm``: 库里属于这个牌子的片在 DMM 快照里的写法 (``pick_dmm``), 已有手动规则的写法不取.
     孪生合并的牌子先按设置顺序的来源、同一来源里再按成员 (dvd_id 多的成员在前): 有英文名的孪生用英文, 而不是主成员的日文名.
     """
     out: list[_Candidate] = []
@@ -378,6 +480,10 @@ def _display_candidates(brand: Brand, order: Sequence[NameSource], manual: Mappi
                 if rule is not None and rule.action == FacetRuleAction.ALIAS and rule.target_name:
                     out.append(_Candidate(rule.target_name, "manual", True))
                     break
+            continue
+        if source is NameSource.DMM:
+            if dmm is not None:
+                out.extend(_Candidate(sp, "dmm", False) for sp in dmm.ordered if sp not in manual)
             continue
         for ja, en in pairs:
             if source is NameSource.EN and en:
@@ -393,6 +499,44 @@ def _display_candidates(brand: Brand, order: Sequence[NameSource], manual: Mappi
     return unique
 
 
+def _dmm_votes(plan: NamePlan, dmm: Mapping[str, DmmSpelling]) -> dict[int, dict[str, int]]:
+    """各牌子的 DMM 写法票数: 写法已逐片认过牌子的按片投, 否则写法的比对键只属于一个牌子时整票投给它 (属于几个牌子或没有的不投)."""
+    votes: dict[int, dict[str, int]] = defaultdict(dict)
+    for spelling, info in dmm.items():
+        if info.by_brand:
+            for row_id, films in info.by_brand.items():
+                index = plan._index_of_id.get(row_id)
+                if index is not None:
+                    votes[index][spelling] = votes[index].get(spelling, 0) + films
+            continue
+        owners = plan._owners.get(match_key(spelling), set())
+        if len(owners) == 1:
+            (index,) = owners
+            votes[index][spelling] = votes[index].get(spelling, 0) + info.films
+    return votes
+
+
+def _previous_displays(
+    brands: Sequence[Brand], previous: Mapping[str, tuple[str | None, Mapping[str, object] | None]]
+) -> dict[int, _Previous]:
+    """每个牌子上次同步用的显示名: 已有自动规则依据里的 r18dev id 落在这个牌子上的规则的目标 (同一牌子的规则目标一致)."""
+    by_id: dict[int, _Previous] = {}
+    for _name, (target, evidence) in sorted(previous.items()):
+        ids = (evidence or {}).get("ids")
+        if not target or not isinstance(ids, list | tuple):
+            continue
+        basis = (evidence or {}).get("display_basis")
+        for row_id in ids:
+            if isinstance(row_id, int):
+                by_id.setdefault(row_id, _Previous(target, basis if isinstance(basis, str) else None))
+    out: dict[int, _Previous] = {}
+    for index, brand in enumerate(brands):
+        found = next((by_id[i] for i in brand.ids if i in by_id), None)
+        if found is not None:
+            out[index] = found
+    return out
+
+
 def plan_names(
     kind: FacetKind,
     rows: Sequence[R18Row],
@@ -402,6 +546,9 @@ def plan_names(
     extra_names: Collection[str] = (),
     exclude: Collection[str] = (),
     twins: Sequence[Sequence[Ids]] = (),
+    dmm: Mapping[str, DmmSpelling] | None = None,
+    previous: Mapping[str, tuple[str | None, Mapping[str, object] | None]] | None = None,
+    reverted: Collection[str] = (),
 ) -> NamePlan:
     """算出这一类的全部自动 alias. ``manual`` 是这一类里 origin=manual 的规则 (按来源名).
 
@@ -410,6 +557,8 @@ def plan_names(
     ``exclude``: 用户列出的写法; 它和只差全半角、标点 (比对键相同) 的写法都不写自动规则 (不改名不并入).
     ``twins``: 孪生组 (``find_twin_groups``): 同一家的配信 / 通販两套编号, 并成一个牌子 (显示名按设置顺序的来源先、同一来源里再按成员取, 见 ``_display_candidates``).
     显示名的比对键被别的 (非孪生) 牌子占着时, 退到设置顺序里下一个不被占的写法 (``DisplayFallback``); 都被占才整个不处理.
+    ``dmm``: 库里的 DMM 写法 (写法 → ``DmmSpelling``), 给设置顺序里的 ``dmm`` 来源投票; ``previous``: 库里已有的自动规则 (来源名 → (目标, 依据)),
+    显示名不跟着票数来回翻 (见 ``pick_dmm``) 要靠它找回上次的显示名; ``reverted``: 同步被撤回过的名字 (比对键), 名字属于这些键的牌子整个不处理, 结果里列为 ``reverted_skip``.
     """
     brands = _merge_twins(build_brands(rows), twins)
     plan = NamePlan(kind=kind, brands=len(brands), rows_read=len(rows), _brands=brands)
@@ -423,13 +572,25 @@ def plan_names(
     contested_keys = {k for k, owners in plan._owners.items() if len(owners) > 1}
     plan._contested_keys = contested_keys
     shown_of: dict[int, str] = {}
+    votes_of = _dmm_votes(plan, dmm or {}) if NameSource.DMM in order else {}
+    previous_of = _previous_displays(brands, previous or {})
+    reverted_keys = {match_key(n) for n in reverted}
 
     for index, brand in enumerate(brands):
         names = brand.names()
         for name in names:
             if match_key(name) in contested_keys:
                 plan.contested[name] = UnmappedReason.MULTIPLE
-        candidates = _display_candidates(brand, order, manual)
+        if reverted_keys and any(match_key(n) in reverted_keys for n in names):
+            # 同步被撤回过: 不新写规则、不改名, 已有的自动规则行原样保留 (交人清掉标记后才重新处理).
+            plan.skipped_brands += 1
+            plan._dropped.add(index)
+            plan._reverted.add(index)
+            plan.reverted_brands.append((index, brand))
+            plan.preserve.update(n for n in names if match_key(n) not in excluded_keys)
+            continue
+        pick = pick_dmm(votes_of.get(index, {}), previous_of.get(index)) if index in votes_of else None
+        candidates = _display_candidates(brand, order, manual, pick)
         if not candidates:
             plan.skipped_brands += 1
             plan._dropped.add(index)
@@ -475,6 +636,27 @@ def plan_names(
         shown_of[index] = display
         plan.displays.add(display)
         fallback = plan._fallbacks.get(index)
+        used = next((c for c in candidates if c.name == display), None)
+        basis = used.source if used is not None else None
+        votes = (
+            tuple(sorted(votes_of[index].items(), key=lambda item: (-item[1], item[0]))[:DMM_VOTES_IN_EVIDENCE])
+            if basis == "dmm"
+            else ()
+        )
+        plan._basis[index] = (basis or "", votes)
+        before = previous_of.get(index)
+        if before is not None and (before.target != display or (pick is not None and pick.held)):
+            plan.display_changes.append(
+                DisplayChange(
+                    names=names,
+                    old=before.target,
+                    new=display,
+                    leader=pick.leader if pick is not None else display,
+                    basis=basis or "",
+                    votes=votes,
+                    held=pick is not None and pick.held and before.target == display,
+                )
+            )
         for name in names:
             if (
                 name == display
@@ -484,7 +666,13 @@ def plan_names(
             ):
                 continue
             plan.rules[name] = PlannedRule(
-                source=name, target=display, ids=brand.ids, twin=brand.twin, fallback=fallback
+                source=name,
+                target=display,
+                ids=brand.ids,
+                twin=brand.twin,
+                fallback=fallback,
+                basis=basis,
+                votes=votes,
             )
 
     plan._shown = shown_of
@@ -499,12 +687,15 @@ def plan_names(
         display = shown_of.get(index)
         if display is None or name == display or name in brands[index].names():
             continue
+        basis, votes = plan.basis_of(index)
         plan.rules[name] = PlannedRule(
             source=name,
             target=display,
             ids=brands[index].ids,
             twin=brands[index].twin,
             fallback=plan._fallbacks.get(index),
+            basis=basis or None,
+            votes=votes,
         )
 
     # 会形成多跳的规则丢掉. 先丢来源是某条手动规则的目标的 (手动规则不改, 它指向的名字不能再往别处指),
@@ -537,6 +728,8 @@ class RuleDiff:
     added: tuple[str, ...] = ()
     changed: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
+    stamped: tuple[str, ...] = ()
+    """内容没变、但依据里的导入时间原来是空而现在取得到了: 只补上导入时间 (不算规则变了, 不计入 ``total``)."""
 
     @property
     def total(self) -> int:
@@ -544,9 +737,9 @@ class RuleDiff:
 
 
 def evidence_identity(evidence: Mapping[str, object] | None) -> tuple[object, ...]:
-    """依据里决定规则是否算「变了」的部分 (表、id、按片统计、争用、孪生、显示名退位); 导入时间与代码版本每次都不同, 不参与比较, 否则重跑永远有变化."""
+    """依据里决定规则是否算「变了」的部分 (表、id、按片统计、争用、孪生、显示名退位、显示名取自的来源); 导入时间、代码版本与 DMM 票数每次都可能不同, 不参与比较, 否则重跑永远有变化."""
     if not evidence:
-        return (None, None, None, None, None, None)
+        return (None, None, None, None, None, None, None)
     ids = evidence.get("ids")
     by_film = evidence.get("by_film")
     contested = evidence.get("contested_with")
@@ -565,6 +758,7 @@ def evidence_identity(evidence: Mapping[str, object] | None) -> tuple[object, ..
         )
         if isinstance(fallback, Mapping)
         else None,
+        evidence.get("display_basis"),
     )
 
 
@@ -581,7 +775,15 @@ def diff_rules(
         and (existing[n][0] != target or evidence_identity(existing[n][1]) != evidence_identity(evidence))
     )
     removed = sorted(n for n in existing if n not in desired)
-    return RuleDiff(tuple(added), tuple(changed), tuple(removed))
+    stamped = sorted(
+        n
+        for n, (_target, evidence) in desired.items()
+        if n in existing
+        and n not in changed
+        and (evidence or {}).get("imported_at") is not None
+        and (existing[n][1] or {}).get("imported_at") is None
+    )
+    return RuleDiff(tuple(added), tuple(changed), tuple(removed), tuple(stamped))
 
 
 # --- 按片反查 ---
@@ -661,6 +863,9 @@ class ByFilmRule:
     """牌子是两个孪生牌子并成的."""
     fallback: DisplayFallback | None = None
     """牌子的显示名退位了."""
+    basis: str | None = None
+    """显示名取自的来源 (依据里记 ``display_basis``)."""
+    votes: tuple[tuple[str, int], ...] = ()
 
     def by_film(self) -> dict[str, int]:
         return dict(self.counts)
@@ -734,6 +939,7 @@ def plan_by_film(
     entity_names: Collection[str] = (),
     generic: Collection[str] = (),
     raw_films: Mapping[str, Sequence[RawFilm]] | None = None,
+    guarded: Mapping[str, int] | None = None,
 ) -> ByFilmPlan:
     """按片反查: ``reasons`` 是名字比对的未映射原因 (``classify_library_names``), ``films`` 是每个名字下每部片查到的牌子编号.
 
@@ -758,6 +964,9 @@ def plan_by_film(
     名字级规则只在证据一致时才写 (或保留): 名字的比对键属于两个及以上牌子 (含退位后被让出的写法) 不写, 只逐片改; ``raw_films`` (原始快照里这个字段出现过
     这个来源名 -- 按比对键 -- 的片) 里有片指向别的牌子也不写 (已有的规则同样删掉, 只逐片改), 原始快照是持久的, 结论稳定, 重刮不会再被规则并回去.
     保留下来的规则 (来源名已不在库里) 每次都核对来源名现在归谁: 被别的牌子占用、或来源名成了某个显示名 / 规则目标 (会形成两跳) 就不保留.
+
+    ``guarded``: 名字比对写的名字级规则被原始快照否掉的名字 (``guard_rules_by_raw``) → 它原来的牌子序号: 这些名字已有的规则 (来源名在
+    ``existing`` 里) 删掉后, 被它改过名的别家的片同样按原始快照改回自己牌子的显示名.
     """
     existing = existing or {}
     excluded = {match_key(n) for n in exclude}
@@ -864,6 +1073,7 @@ def plan_by_film(
 
     def make_rule(name: str, display: str, index: int, counts: dict[str, int], *, retained: bool = False) -> ByFilmRule:
         brand = plan.brand_of(index)
+        basis, votes = plan.basis_of(index)
         return ByFilmRule(
             name,
             display,
@@ -873,6 +1083,8 @@ def plan_by_film(
             contested_with=contested_with(index),
             twin=brand.twin,
             fallback=plan.fallback_of(index),
+            basis=basis,
+            votes=votes,
         )
 
     def samples(refs: Sequence[FilmRef]) -> tuple[str, ...]:
@@ -1069,6 +1281,10 @@ def plan_by_film(
         ):
             raw_owner[name] = index
 
+    for name, owner in (guarded or {}).items():
+        if name not in out.rules and name not in raw_owner and name in existing:
+            raw_owner[name] = owner
+
     # 来源名已不在库里 (已改名) 的按片规则: 牌子还在、显示名算得出就保留.
     for name, (_target, evidence) in sorted(existing.items()):
         by_film = (evidence or {}).get("by_film")
@@ -1184,4 +1400,63 @@ def plan_by_film(
             ):
                 continue
             out.extra_rules[name] = make_rule(name, contested[0], index, {})
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class RawGuarded:
+    """名字比对写出的名字级规则被原始快照否掉: 库里有片的某个站点快照 (含旧 NFO) 里这个字段写的是这个来源名、而这部片在 r18dev 里属于别的牌子."""
+
+    name: str
+    target: str
+    """规则本来要并进的显示名."""
+    owner: int
+    """规则本来的牌子序号."""
+    others: tuple[str, ...]
+    """那些片指向的别的牌子 (显示名; 牌子被跳过时是牌子的第一个名字)."""
+    films: int
+    samples: tuple[str, ...]
+    numbers: tuple[str, ...] = ()
+    """那些片的番号 (全部)."""
+
+
+def guard_rules_by_raw(plan: NamePlan, raw_films: Mapping[str, Sequence[RawFilm]]) -> list[RawGuarded]:
+    """名字级规则 (名字比对直接写出的, ``plan.rules``) 也核对原始快照: 库里各站快照 (含旧 NFO ``local_nfo``) 里这个字段出现过来源名
+    (按比对键, 同键不同写法也算) 的片, 按番号在 r18dev 里认牌子, 只要有片属于别的牌子就不写这条规则 (从 ``plan.rules`` 删掉),
+    改成按片处理 (``plan_by_film``: 名字归类为对应不唯一、已有规则删掉并把被并错的片改回). 返回被挡下的规则 (按来源名排序).
+
+    例: 厂牌「縛激」的英文名 SHIGEKI 写成了规则, 可 SGKI-010 的旧 NFO 里厂牌写的就是 SHIGEKI、r18dev 里它属于「職業女子」.
+    """
+    by_key: dict[str, dict[int, RawFilm]] = defaultdict(dict)
+    for raw_name, raw_list in raw_films.items():
+        for raw in raw_list:
+            by_key[match_key(raw_name)][raw.ref.metadata_id] = raw
+    out: list[RawGuarded] = []
+    for name, rule in sorted(plan.rules.items()):
+        owner = plan.brand_for_ids(rule.ids)
+        if owner is None:
+            continue
+        away: dict[int, list[RawFilm]] = defaultdict(list)
+        for raw in by_key.get(match_key(name), {}).values():
+            if not raw.found.in_r18 or raw.found.brand_id is None:
+                continue
+            found = plan.brand_index(raw.found.brand_id)
+            if found is not None and found != owner:
+                away[found].append(raw)
+        if not away:
+            continue
+        refs = [raw.ref for i in sorted(away) for raw in away[i]]
+        out.append(
+            RawGuarded(
+                name=name,
+                target=rule.target,
+                owner=owner,
+                others=tuple(plan.display_of(i) or plan.brand_of(i).names()[0] for i in sorted(away)),
+                films=len(refs),
+                samples=tuple(ref.number for ref in refs[:SAMPLE_NUMBERS]),
+                numbers=tuple(ref.number for ref in refs),
+            )
+        )
+    for guard in out:
+        del plan.rules[guard.name]
     return out
