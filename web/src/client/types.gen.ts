@@ -4053,19 +4053,17 @@ export type FacetNamesSyncSubmission = {
      */
     dry_run?: boolean;
     /**
-<<<<<<< HEAD
      * Revert Task Id
      *
      * 撤回这个任务号的同步 (而不是做同步): 逐片按第二层记录的前值改回、规则恢复原状, 并给涉及的牌子记「撤销过」标记 (之后的同步跳过它们). 先预演 (dry_run) 再执行
      */
     revert_task_id?: number | null;
-=======
+    /**
      * Confirm All
      *
      * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
      */
     confirm_all?: boolean;
->>>>>>> origin/main
     /**
      * Type
      */
