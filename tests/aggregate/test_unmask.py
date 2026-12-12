@@ -429,9 +429,10 @@ def _swap(
     raw: dict[str, dict],
     candidates: dict[MetadataField, list[str]],
     accept: object = lambda field, text: True,
+    **kwargs: object,
 ):
     unmasked = unmask_metadata(meta, raw, MINOR_OFF)
-    return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept)  # type: ignore[arg-type]
+    return unmasked, *swap_masked_sources(meta, raw, unmasked, candidates, accept, **kwargs)  # type: ignore[arg-type]
 
 
 def _masked_meta(source: str = "official") -> AggregatedMetadata:
@@ -742,3 +743,17 @@ def test_swap_does_not_treat_multiplier_as_mask() -> None:
     }
     unmasked, remaining, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus", "r18dev:zh_cn"]})
     assert swaps == [] and meta.title == "彼女×2に手コキ" and remaining == unmasked
+
+
+def test_swap_cleans_candidate_title_before_comparing() -> None:
+    """候选标题带宣传括号 (与原值只差括号) 时, 先按词表清洗再比对, 清洗后对齐才能换; 清洗后的值才是采用的值."""
+    meta = _meta(title="女子●生とJK")
+    meta.field_sources["title"] = "dmm"
+    raw = {"dmm": {"title": "女子●生とJK"}, "javbus": {"title": "女子高生とJK【FANZA限定】"}}
+    strip = lambda t: t.replace("【FANZA限定】", "")  # noqa: E731
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus"]}, clean_title=strip)
+    assert [s.replacement for s in swaps] == ["javbus"] and meta.title == "女子高生とJK"
+    meta = _meta(title="女子●生とJK")
+    meta.field_sources["title"] = "dmm"
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus"]})
+    assert swaps == []

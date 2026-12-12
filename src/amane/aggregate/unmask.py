@@ -1002,6 +1002,7 @@ def swap_masked_sources(
     *,
     fields: Sequence[MetadataField] = SWAP_FIELDS,
     nfo_fallback: bool = False,
+    clean_title: Callable[[str], str] = str,
 ) -> tuple[list[FieldUnmask], list[SourceSwap]]:
     """标题或简介仍有未还原的打码 (还原判定里有待审的位置, 或值里仍有打码) 时, 换成 ``candidates`` 里第一个干净的来源.
 
@@ -1009,7 +1010,7 @@ def swap_masked_sources(
     没有打码、能与原值逐字对齐 (``aligns_with_masked``: 只在打码位置不同, 删掉整段的不算) 且通过 ``accept`` (乱码与目标语言判据). 值来自旧 NFO 的字段不换 (用户确认过的取值); 候选里的旧 NFO 不当来源.
     ``fields`` 限定可换的字段; ``nfo_fallback`` (旧 NFO 导入时) 为真则候选都不合格时, 再看旧 NFO 的快照
     (``raw["local_nfo"]``) 是否有干净的值: 候选已由调用方按旧 NFO 在来源顺序里的位置截断, 走到它就轮到旧 NFO.
-    换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; 找不到干净来源的字段原样保留. 先找同语言的候选 (整条链), 找不到才轮到中文译文候选 (无从逐字比对, 字数不得少于原值去掉打码后的 0.6 倍).
+    换来源后该字段原来的还原判定指向旧文本, 从返回的判定列表里去掉; ``clean_title`` 对候选标题先做一遍与取值时相同的清洗 (标题清洗词表), 再比对与采用; 找不到干净来源的字段原样保留. 先找同语言的候选 (整条链), 找不到才轮到中文译文候选 (无从逐字比对, 字数不得少于原值去掉打码后的 0.6 倍).
     """
     remaining = list(unmasked)
     swaps: list[SourceSwap] = []
@@ -1032,7 +1033,11 @@ def swap_masked_sources(
             for key in keys:
                 snapshot = raw.get(key)
                 text = snapshot.get(str(field)) if snapshot is not None else None
-                if key == own or not isinstance(text, str) or not text.strip() or has_mask(text):
+                if key == own or not isinstance(text, str) or not text.strip():
+                    continue
+                if field is MetadataField.TITLE:
+                    text = clean_title(text)
+                if has_mask(text):
                     continue
                 if _is_translation(value, text) is not translated:
                     continue
