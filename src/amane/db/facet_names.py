@@ -83,7 +83,7 @@ class ManualBrand:
     names: tuple[str, ...]
     display: str
     conflict: bool
-    """显示名的比对键还属于别的牌子: 这个牌子不处理 (``manual_conflict``)."""
+    """这个牌子不处理 (``manual_conflict``): 显示名的比对键还属于别的牌子, 或显示名自己有手动规则."""
 
 
 @dataclass
@@ -184,12 +184,12 @@ def plan_names(
 
     ``extra_names``: 库里在用的名字与已有自动规则的来源名; 其中和某个牌子的名字比对键相同、而这个键只属于一个牌子的写法
     (只差全半角、标点)  也并入显示名 (写成这个牌子的 alias), 否则改名之后这些写法在库里没有落点.
-    ``exclude``: 用户列出的原文, 不写自动规则 (不改名不并入).
+    ``exclude``: 用户列出的写法; 它和只差全半角、标点 (比对键相同) 的写法都不写自动规则 (不改名不并入).
     """
     brands = build_brands(rows)
     plan = NamePlan(kind=kind, brands=len(brands), rows_read=len(rows), _brands=brands)
     plan._manual_targets = {r.target_name for r in manual.values() if r.target_name}
-    excluded = set(exclude)
+    excluded_keys = {match_key(n) for n in exclude}
     for index, brand in enumerate(brands):
         for name in brand.names():
             plan._owners.setdefault(match_key(name), set()).add(index)
@@ -211,12 +211,13 @@ def plan_names(
         owners_of_display = plan._owners.get(match_key(display), set())
         conflict = from_manual and bool(owners_of_display - {index})
         if from_manual:
-            plan.manual_brands.append(ManualBrand(brand.ids, names, display, conflict))
+            # 显示名自己有手动规则的牌子同样整个不处理 (原因也是 manual_conflict), 列表里的标记要和实际一致.
+            plan.manual_brands.append(ManualBrand(brand.ids, names, display, conflict or display in manual))
         if conflict:
             plan.skipped_brands += 1
             plan._dropped.add(index)
             plan._conflicts.add(index)
-            plan.preserve.update(n for n in names if n not in excluded)
+            plan.preserve.update(n for n in names if match_key(n) not in excluded_keys)
             continue
         # 显示名对不上唯一的牌子 (别的牌子也叫这个名字) 或自己有规则: 整个牌子不处理.
         if display in manual or (not from_manual and match_key(display) in contested_keys):
@@ -224,17 +225,24 @@ def plan_names(
             plan._dropped.add(index)
             if display in manual:
                 plan._conflicts.add(index)
+                # 显示名自己有手动规则: 不新写规则, 已有的自动规则行 (界面改名时压缩到人定名字上的) 原样保留.
+                plan.preserve.update(n for n in names if match_key(n) not in excluded_keys)
             continue
         shown_of[index] = display
         plan.displays.add(display)
         for name in names:
-            if name == display or name in manual or name in excluded or match_key(name) in contested_keys:
+            if (
+                name == display
+                or name in manual
+                or match_key(name) in excluded_keys
+                or match_key(name) in contested_keys
+            ):
                 continue
             plan.rules[name] = PlannedRule(source=name, target=display, ids=brand.ids)
 
     # 同键写法: 库里在用的、或以前写过自动规则的名字里, 和某牌子的名字同键且这个键只属于一个牌子的, 并入这个牌子的显示名.
     for name in sorted(set(extra_names)):
-        if name in plan.rules or name in manual or name in excluded:
+        if name in plan.rules or name in manual or match_key(name) in excluded_keys:
             continue
         owners = plan._owners.get(match_key(name), set())
         if len(owners) != 1:

@@ -144,3 +144,30 @@ def test_diff_ignores_import_time_and_code_version() -> None:
 @pytest.mark.parametrize("order", [[], [NameSource.MANUAL]])
 def test_empty_orders_do_not_crash(order: list[NameSource]) -> None:
     assert _targets([R18Row(1, "a", "b")], order)[1] == {}
+
+
+def test_manual_display_with_own_manual_rule_preserves_the_existing_rows() -> None:
+    # B1: 显示名自己有手动规则时, 牌子整个不处理, 但已有的自动规则行要保留 (名字放进 preserve).
+    rows = [R18Row(40046, "マックスエー", "Max A")]
+    manual = {"Max A": RuleEntry(FacetRuleAction.ALIAS, "麦克斯A")}
+    plan = plan_names(FacetKind.STUDIO, rows, [NameSource.EN, NameSource.JA], manual)
+    assert plan.rules == {} and plan.preserve == {"マックスエー", "Max A"}
+    excluded = plan_names(FacetKind.STUDIO, rows, [NameSource.EN, NameSource.JA], manual, exclude=["マックスエー"])
+    assert excluded.preserve == {"Max A"}
+
+
+def test_exclude_goes_by_match_key() -> None:
+    # B3: 排除名单按比对键生效, 主循环与同键并入都不写比对键落在里面的规则.
+    rows = [R18Row(300, "エスワン", "S1 NO.1 STYLE")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, extra_names=["エス・ワン"], exclude=["エス ワン"])
+    assert plan.rules == {}
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, extra_names=["エス・ワン"], exclude=["他社"])
+    assert set(plan.rules) == {"エスワン", "エス・ワン"}
+
+
+def test_manual_brands_conflict_flag_matches_what_is_skipped() -> None:
+    # r2 小问题 4: 显示名来自手动规则、而显示名自己也有手动规则的牌子整个不处理, 列表里的标记要是 conflict.
+    rows = [R18Row(1, "A", "A-en")]
+    manual = {"A": RuleEntry(FacetRuleAction.ALIAS, "B"), "B": RuleEntry(FacetRuleAction.ALIAS, "C")}
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, manual)
+    assert plan.rules == {} and [(b.display, b.conflict) for b in plan.manual_brands] == [("B", True)]
