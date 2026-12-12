@@ -60,8 +60,21 @@ def _safe_encode(text: str) -> bytes:
     return text.encode("utf-8", errors="backslashreplace")
 
 
+def canonical_bytes(value: object) -> bytes:
+    """规范 JSON 的字节 (``payload_sha256`` 就是对它 (去标记后) 取哈希); 来源库的 ``snapshots.payload`` 压缩的也是它."""
+    return _safe_encode(canonical_json(value))
+
+
+def strip_marks(value: object) -> object:
+    """Mapping 去掉顶层 ``_`` 开头的标记键 (``_stale`` / ``_identity`` / ``_rescue`` ...), 其余原样返回."""
+    if isinstance(value, Mapping):
+        return {k: v for k, v in value.items() if not str(k).startswith("_")}
+    return value
+
+
 def payload_sha256(value: object) -> str:
-    return hashlib.sha256(_safe_encode(canonical_json(value))).hexdigest()
+    """内容哈希; 值是 Mapping 时先去掉顶层 ``_`` 开头的标记键, 同一份快照只因多了个标记不会算出不同的哈希 (第一层、第二层共用此口径)."""
+    return hashlib.sha256(canonical_bytes(strip_marks(value))).hexdigest()
 
 
 def _current_task_id() -> int | None:
@@ -169,19 +182,14 @@ _STALE_MARK = "_stale"
 """同 ``amane.aggregate.stale.STALE_MARK`` (不在此 import, 免得 db 层引入 aggregate 包); 测试守着两者一致."""
 _IDENTITY_MARK = "_identity"
 """同 ``amane.aggregate.stale.IDENTITY_MARK``: 身份核对给被排除 / 搁置的站快照打的标记, 快照本身保留在 raw 里."""
-_MARK_KEYS = frozenset({_STALE_MARK, _IDENTITY_MARK})
 
 
 def _same_content(new: Any, old: Any) -> bool:
-    """新旧快照内容相同: 只差 ``_stale`` (沿用旧快照、每次任务都刷新 ``at``) 或 ``_identity`` (身份核对标记) 不算改动,
-    旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍)."""
+    """新旧快照内容相同: 只差顶层 ``_`` 开头的标记键 (``_stale``: 沿用旧快照、每次任务都刷新 ``at``; ``_identity``: 身份核对标记 ...)
+    不算改动, 旧内容仍在 ``raw`` 里, 不必归档 (否则每次重刮都把同一份内容再归档一遍)."""
     if new == old:
         return True
-    if isinstance(new, Mapping) and isinstance(old, Mapping):
-        return {k: v for k, v in new.items() if k not in _MARK_KEYS} == {
-            k: v for k, v in old.items() if k not in _MARK_KEYS
-        }
-    return False
+    return isinstance(new, Mapping) and isinstance(old, Mapping) and strip_marks(new) == strip_marks(old)
 
 
 def archive_raw_changes(
