@@ -80,6 +80,7 @@ from ..db.models import (
     TaskStatus,
     TaskType,
 )
+from ..db.raw_archive import payload_sha256
 from ..db.repo_types import MANUAL_FIELD_SOURCE, parse_genre_codes
 from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
@@ -571,7 +572,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
         # 在进入第二层 lineage_write 的范围之前, 不进它的事务; 顺序仍是第一层 -> 第二层 -> 主库.
-        await self._record_sources(collector, payload, variant)
+        source_hashes = await self._record_sources(collector, payload, variant)
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
@@ -817,6 +818,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
         await self._record_lineage(meta, result, bound, payload)
+        self._check_layer_hashes(source_hashes, meta, payload.number)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw).
         await self._repo.replace_costar_records(meta.id, result.costars)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
@@ -1037,17 +1039,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self._repo.reopen_identity(review.id)
         current().warning("identity release invalidated, review reopened", review_id=review.id, sites=dict(invalid))
 
-    async def _record_sources(self, collector: ObservationCollector, payload: ScrapePayload, variant: str) -> None:
+    async def _record_sources(
+        self, collector: ObservationCollector, payload: ScrapePayload, variant: str
+    ) -> dict[str, str]:
         """第一层: 这次刮削真请求到的站点快照、详情页与失败尝试写进来源库. 写失败只记 error, 不挡刮削.
 
         演员刮削的接入见 ``handlers/actor_scrape.py::_record_sources`` (subject_kind=actor).
+        返回 ``{站键: 快照哈希}`` (写失败 / 没启用时为空), 随后核对第二层看到的是同一份快照 (``_check_layer_hashes``).
         """
         store = sources_runtime.get_store()
         if store is None or not (collector.observations or collector.attempts):
-            return
+            return {}
         try:
             existing = await self._repo.get_metadata_by_number(payload.number, variant)
-            await store.record_observations(
+            return await store.record_observations(
                 subject_kind="movie",
                 subject_key=payload.number,
                 observations=collector.observations,
@@ -1057,6 +1062,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception:
             current().error("sources record failed", number=payload.number, exc_info=True)
+            return {}
+
+    @staticmethod
+    def _check_layer_hashes(source_hashes: Mapping[str, str], meta: Metadata, number: str) -> None:
+        """第一层写下的快照哈希必须与第二层 (``meta.raw``) 看到的同一站快照一致 (两层共用 ``payload_sha256``); 对不上记 warning, 方便追查."""
+        mismatched = [
+            site
+            for site, sha in source_hashes.items()
+            if isinstance(snap := (meta.raw or {}).get(site), Mapping) and payload_sha256(snap) != sha
+        ]
+        if mismatched:
+            current().warning("sources and lineage snapshot hashes differ", number=number, sites=sorted(mismatched))
 
     async def _record_lineage(
         self, meta: Metadata, result: AggregateResult, bound: MediaFile | None, payload: ScrapePayload
