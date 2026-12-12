@@ -333,7 +333,9 @@ class LLMTranslator:
         if not result:
             return None
         invalid = invalid_translation_reason(result, text, system_prompt, target)
+        retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
         if invalid is not None:
+            retry_tag = RETRY_STRATEGY
             # 提示词回显或长度悬殊: 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
             # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
@@ -348,6 +350,7 @@ class LLMTranslator:
                 user_prompt=retry_user,
                 field=field,
                 settings=ModelSettings(temperature=RETRY_TEMPERATURE),
+                retry=RETRY_STRATEGY,
             )
             if not result:
                 return None
@@ -365,12 +368,12 @@ class LLMTranslator:
         if is_garbled(result):
             # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
             logger.warning("translation contains replacement character, dropped", field=str(field))
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         if is_refusal(result):
             # 模型拒绝翻译 (内容审核): 拒答不是译文, 同样不写缓存, 调用方保留原文、下次刮削重试.
             logger.warning("translation refused by model, dropped", field=str(field))
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         record_success()
         if self._cache is not None:
@@ -378,7 +381,13 @@ class LLMTranslator:
         return result
 
     async def _ask(
-        self, *, system_prompt: str, user_prompt: str, field: MetadataField, settings: ModelSettings | None = None
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        field: MetadataField,
+        settings: ModelSettings | None = None,
+        retry: str | None = None,
     ) -> str | None:
         """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常."""
         messages: list[ModelMessage] = [
@@ -397,13 +406,13 @@ class LLMTranslator:
                         continue
                     logger.warning("LLM request failed, retries exhausted", error=str(e))
                     kind, status_code = classify_exception(e)
-                    record_failure(field, kind, status_code)
+                    record_failure(field, kind, status_code, retry=retry)
                     return None
         assert response is not None
         text = response.text
         cleaned = _THINK.sub("", text).strip() if text else None
         if not cleaned:
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry)
         return cleaned or None
 
 
