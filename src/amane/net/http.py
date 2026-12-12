@@ -23,7 +23,7 @@ from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
-from .recording import get_bound_http_recorder, skip_body_recording
+from .recording import emit_response, get_bound_http_recorder, skip_body_recording
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -698,6 +698,7 @@ class WebClient:
             use_proxy=use_proxy,
             challenge_fails_fast=challenge_fails_fast,
         )
+        emit_response("GET", url, resp)
         try:
             resp.encoding = encoding
             return resp.text
@@ -716,6 +717,7 @@ class WebClient:
         resp = await self.request(
             "GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy, fail_fast_statuses=fail_fast_statuses
         )
+        emit_response("GET", url, resp)
         try:
             return resp.json()
         except Exception as e:
@@ -759,6 +761,7 @@ class WebClient:
         resp = await self.request(
             "POST", url, data=data, json=json, headers=headers, cookies=cookies, use_proxy=use_proxy
         )
+        emit_response("POST", url, resp)
         try:
             resp.encoding = encoding
             return resp.text
@@ -778,6 +781,7 @@ class WebClient:
         resp = await self.request(
             "POST", url, data=data, json=json, headers=headers, cookies=cookies, use_proxy=use_proxy
         )
+        emit_response("POST", url, resp)
         try:
             return resp.json()
         except Exception as e:

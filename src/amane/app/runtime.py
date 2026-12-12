@@ -69,6 +69,7 @@ from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
+from ..sources import RawPageStore
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -323,6 +324,8 @@ class AppRuntime:
     translation_coalescer: TranslationCoalescer | None = None
     ruling_store: RulingStore | None = None
     """大模型裁决答复的留存 (``llm_rulings.db``); 会话级, 热重载时复用同一实例."""
+    raw_page_store: RawPageStore | None = None
+    """详情页原文库 (``raw-pages.db``); 会话级, 热重载时复用同一实例."""
     hot_source: LiveHotSource | None = None
     """注入各处理器: 任务中途重取最新设置与翻译器; 缺省按本运行时的配置建一个."""
     r18_db: R18Database | None = None
