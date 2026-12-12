@@ -860,11 +860,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
                             thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
                             poster_sources=result.metadata.item_sources.get("poster_urls", {}),
-                            tolerance=images_hot.scraping.cover_ratio_tolerance,
+                            jacket_tolerance=images_hot.scraping.cover_ratio_tolerance,
+                            poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
                         ),
                     )
+                # 锁定的字段值不换 (库里原值保留), 取舍留痕就不并入: 它描述的不是库里的值.
+                kept_locked = locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}
                 for note_field, notes in materialized.ratio_notes.items():
-                    result.field_notes.setdefault(note_field, []).extend(notes)
+                    if note_field not in kept_locked:
+                        result.field_notes.setdefault(note_field, []).extend(notes)
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Iterable
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
+from PIL import Image
 
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
@@ -15,6 +17,7 @@ from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.lineage import runtime
 from amane.lineage.store import LineageStore
 from amane.lineage.trace import TraceQuery, selfcheck, trace
+from amane.net.http import PeekResult
 from amane.parsing import ContentType
 from tests.aggregate.moon_data import lunatics, with_extras, yonaka
 from tests.aggregate.test_engine import MockCrawler
@@ -371,3 +374,47 @@ async def test_demoted_poster_whose_download_failed_keeps_its_address_and_source
     poster = next(r for r in await _rows(store) if r["field"] == "poster_urls")
     assert (poster["origin"], poster["source_key"]) == ("site", DMM)
     assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
+
+
+class _PeekingClient(FakeClient):
+    """能只读文件头的伪客户端: 按预设尺寸现做一张 JPEG 回前 ``limit`` 字节."""
+
+    async def peek_bytes(self, url: str, limit: int, **_kwargs: Any) -> PeekResult:
+        buf = BytesIO()
+        Image.new("RGB", self._sizes[url], "blue").save(buf, "JPEG")
+        return PeekResult(buf.getvalue()[:limit], 206, url)
+
+
+@pytest.mark.asyncio
+async def test_ratio_gate_notes_reach_field_values_steps(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """javbus 排在 dmm 前面, 它的封面 (16:9) 与 dmm 的夹页比例不符: 库里封面首选换成 dmm, 第二层 steps 记着取舍 (用的、被换掉的)."""
+    sizes = {f"http://{BUS}/t.jpg": (1920, 1080), f"http://{DMM}/t.jpg": (800, 538)}
+    sizes |= {f"http://{s}/p.jpg": (380, 540) for s in (BUS, DMM)}
+    cfg = _config()
+    cfg.scraping.content_routes = {ContentType.CENSORED: [BUS, DMM]}
+    data = {site: _extras(yonaka(runtime=147), site) for site in (BUS, DMM)}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory(data),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=_PeekingClient(sizes),  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    meta = await repo.get_metadata(result.result.metadata_id)
+    assert meta is not None
+    assert meta.thumb_urls[0] == f"http://{DMM}/t.jpg"
+    rows = [r for r in await _rows(store) if r["field"] == "thumb_urls"]
+    assert rows
+    steps = "".join(str(r["steps"]) for r in rows)
+    assert "ratio_gate:used:dmm:is_dmm:800x538:" in steps
+    assert "ratio_gate:rejected:javbus:ratio_mismatch:1920x1080:vs:dmm:800x538:" in steps
+    assert not [
+        r for r in await _rows(store) if r["field"] == "poster_urls" and "ratio_gate:rejected" in str(r["steps"])
+    ]
