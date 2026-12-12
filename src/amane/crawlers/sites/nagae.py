@@ -21,6 +21,7 @@ from parsel import Selector
 from ...enums import SiteName
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import NAGAE_PREFIXES
 from ..parsing import extract_all_texts, extract_text, prefix_digits
@@ -89,6 +90,11 @@ class NagaeCrawler(Crawler):
         return None
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         t0 = time.monotonic()
         result = await self._find(query)
         if result is None:

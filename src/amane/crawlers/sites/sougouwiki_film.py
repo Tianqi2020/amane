@@ -29,6 +29,7 @@ from ...plugins.models import SourceTrait
 from ..actor.sites.sougouwiki import _ENCODING, SougouWork, page_url, parse_page
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
+from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_name
 from ..work_number import canonical_number
@@ -284,6 +285,11 @@ class SougouWikiFilmCrawler(Crawler):
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
+        with capture_detail():
+            return await self._fetch_detail(query, options)
+
+    async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         budget = _Budget(MAX_REQUESTS)
         reference = query.partial_result
         names = [a.name for a in (reference.actors if reference else ()) if a.name and a.gender != ActorGender.MALE]

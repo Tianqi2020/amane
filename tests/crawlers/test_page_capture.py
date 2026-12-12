@@ -1,0 +1,205 @@
+"""详情页截取器: 只截文本类应答、不记请求头与 Cookie、5 MB 上限、嵌套并入外层; 重写 fetch 的爬虫必须调 capture_detail."""
+
+import inspect
+import json
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from amane.crawlers import registry
+from amane.crawlers.base import Crawler
+from amane.crawlers.http import CAPTURE_MAX_BYTES, HttpClient, capture_detail, collect_details, current_capture
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.enums import BrowserBackendName, BrowserMode
+from amane.net.http import RateLimiters, WebClient
+
+
+class _Resp:
+    def __init__(self, body: bytes, *, content_type: str = "text/html; charset=utf-8", status: int = 200) -> None:
+        self.content = body
+        self.status_code = status
+        self.url = "https://example.com/final"
+        self.headers = {"Content-Type": content_type, "Set-Cookie": "sid=SECRET"}
+        self.encoding = "utf-8"
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8")
+
+    def json(self) -> Any:
+        return json.loads(self.content)
+
+
+def _web(resp: _Resp) -> WebClient:
+    web = WebClient(limiters=RateLimiters(default_rate=100))
+    web.request = AsyncMock(return_value=resp)  # type: ignore[method-assign]
+    return web
+
+
+@pytest.mark.asyncio
+async def test_no_capture_outside_scope() -> None:
+    client = HttpClient(web=_web(_Resp(b"<html>ok</html>")), browser_mode=BrowserMode.OFF)
+    await client.get_html("https://example.com/a")
+    assert current_capture() is None
+
+
+@pytest.mark.asyncio
+async def test_records_text_responses_without_headers_or_cookies() -> None:
+    client = HttpClient(web=_web(_Resp(b"<html>ok</html>")), browser_mode=BrowserMode.OFF)
+    with capture_detail() as capture:
+        await client.get_html("https://example.com/a", cookies={"sid": "SECRET"}, headers={"X-Key": "SECRET"})
+    assert len(capture.pages) == 1
+    page = capture.pages[0]
+    assert (page.method, page.url, page.final_url, page.http_status) == (
+        "GET",
+        "https://example.com/a",
+        "https://example.com/final",
+        200,
+    )
+    assert page.content_type == "text/html; charset=utf-8"
+    assert page.body == b"<html>ok</html>" and not page.truncated and not page.rendered
+    assert page.fetched_at.tzinfo is not None
+    assert "SECRET" not in repr(page)
+    assert set(page.__dataclass_fields__) == {
+        "method",
+        "url",
+        "final_url",
+        "http_status",
+        "content_type",
+        "fetched_at",
+        "rendered",
+        "truncated",
+        "body",
+    }
+
+
+@pytest.mark.asyncio
+async def test_json_post_and_get_text_are_captured() -> None:
+    client = HttpClient(web=_web(_Resp(b'{"a": 1}', content_type="application/json")), browser_mode=BrowserMode.OFF)
+    with capture_detail() as capture:
+        assert await client.get_json("https://example.com/api") == {"a": 1}
+        assert await client.post_json("https://example.com/api", json={"q": 1}) == {"a": 1}
+        await client.get_text("https://example.com/t")
+        await client.post_html("https://example.com/f", data={"x": 1})
+    assert [p.method for p in capture.pages] == ["GET", "POST", "GET", "POST"]
+
+
+@pytest.mark.asyncio
+async def test_binary_responses_are_not_captured() -> None:
+    client = HttpClient(web=_web(_Resp(b"PNGDATA", content_type="image/png")), browser_mode=BrowserMode.OFF)
+    with capture_detail() as capture:
+        await client.get_text("https://example.com/img.png")
+    assert capture.pages == []
+
+
+@pytest.mark.asyncio
+async def test_get_bytes_is_not_captured() -> None:
+    web = _web(_Resp(b"<html>x</html>"))
+    web.get_bytes = AsyncMock(return_value=b"abc")  # type: ignore[method-assign]
+    client = HttpClient(web=web, browser_mode=BrowserMode.OFF)
+    with capture_detail() as capture:
+        await client.get_bytes("https://example.com/a.jpg")
+    assert capture.pages == []
+
+
+@pytest.mark.asyncio
+async def test_oversized_body_keeps_metadata_only() -> None:
+    client = HttpClient(web=_web(_Resp(b"x" * (CAPTURE_MAX_BYTES + 1))), browser_mode=BrowserMode.OFF)
+    with capture_detail() as capture:
+        await client.get_text("https://example.com/big")
+    page = capture.pages[0]
+    assert page.truncated and page.body == b""
+    assert page.http_status == 200
+
+
+@pytest.mark.asyncio
+async def test_exact_limit_is_kept() -> None:
+    client = HttpClient(web=_web(_Resp(b"x" * CAPTURE_MAX_BYTES)), browser_mode=BrowserMode.OFF)
+    with capture_detail() as capture:
+        await client.get_text("https://example.com/edge")
+    assert not capture.pages[0].truncated and len(capture.pages[0].body) == CAPTURE_MAX_BYTES
+
+
+@pytest.mark.asyncio
+async def test_rendered_page_is_captured_with_flag() -> None:
+    browser = MagicMock()
+    browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
+    browser.has_usable_backend = MagicMock(return_value=True)
+    browser.get_page = AsyncMock(return_value=("<html>rendered</html>", None))
+    web = _web(_Resp(b""))
+    web.acquire = AsyncMock()  # type: ignore[method-assign]
+    client = HttpClient(web=web, browser=browser, browser_mode=BrowserMode.ALWAYS)
+    with capture_detail() as capture:
+        await client.get_html("https://example.com/spa")
+    assert [(p.rendered, p.body) for p in capture.pages] == [(True, b"<html>rendered</html>")]
+
+
+@pytest.mark.asyncio
+async def test_challenge_page_is_dropped_when_escalating_to_browser() -> None:
+    browser = MagicMock()
+    browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
+    browser.has_usable_backend = MagicMock(return_value=True)
+    browser.get_page = AsyncMock(return_value=("<html>real</html>", None))
+    web = _web(_Resp(b"just a moment... cloudflare challenge"))
+    web.acquire = AsyncMock()  # type: ignore[method-assign]
+    client = HttpClient(web=web, browser=browser, browser_mode=BrowserMode.AUTO)
+    with capture_detail() as capture:
+        await client.get_html("https://example.com/spa")
+    assert [(p.rendered, p.body) for p in capture.pages] == [(True, b"<html>real</html>")]
+
+
+@pytest.mark.asyncio
+async def test_nested_scope_merges_into_outer() -> None:
+    client = HttpClient(web=_web(_Resp(b"<html>1</html>")), browser_mode=BrowserMode.OFF)
+    with capture_detail() as outer:
+        with capture_detail() as inner:
+            await client.get_html("https://example.com/in")
+        assert len(inner.pages) == 1
+        await client.get_html("https://example.com/out")
+    assert [p.url for p in outer.pages] == ["https://example.com/in", "https://example.com/out"]
+    assert current_capture() is None
+
+
+class _TwoStep(Crawler):
+    @classmethod
+    def profile(cls):  # type: ignore[no-untyped-def]
+        from amane.crawlers.base import CrawlerProfile
+
+        return CrawlerProfile(name="two_step", base_url="https://example.com")  # type: ignore[arg-type]
+
+    async def _search(self, query: SearchQuery, options=None) -> str | None:
+        await self.client.get_html("https://example.com/search")
+        return "https://example.com/detail"
+
+    async def _scrape(self, url: str, options=None) -> MediaMetadata | None:
+        await self.client.get_html(url)
+        return MediaMetadata(number="X-1", title="t", source_url=url)
+
+
+@pytest.mark.asyncio
+async def test_crawler_fetch_captures_detail_stage_only() -> None:
+    client = HttpClient(web=_web(_Resp(b"<html>p</html>")), browser_mode=BrowserMode.OFF)
+    with collect_details() as capture:
+        result = await _TwoStep(client).fetch(SearchQuery("X-1"))
+    assert result is not None
+    assert [p.url for p in capture.pages] == ["https://example.com/detail"]
+
+
+def test_every_film_crawler_overriding_fetch_captures_detail() -> None:
+    """合同: 重写了 ``fetch`` 的影片爬虫, 源码里必须调用 ``capture_detail`` (否则详情页不进原文库)."""
+    from amane.crawlers import factory  # noqa: F401  (注册全部爬虫)
+
+    missing = []
+    checked = 0
+    for site in registry.sites():
+        cls = registry.get(site)
+        assert cls is not None
+        if cls.fetch is Crawler.fetch:
+            continue
+        checked += 1
+        owner = next(c for c in cls.__mro__ if "fetch" in vars(c))  # 实际定义 fetch 的那个类
+        if "capture_detail" not in inspect.getsource(owner):
+            missing.append(site)
+    assert checked > 0
+    assert not missing, f"重写 fetch 却没调用 capture_detail: {missing}"
