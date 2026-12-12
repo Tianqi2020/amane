@@ -16,7 +16,7 @@ from amane.crawlers.editions import EditionKind, EditionProduct
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
 from amane.crawlers.sites import dmm_api
-from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
+from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls, _strip_cid_prefix
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
 
 
@@ -1222,3 +1222,82 @@ async def test_delisted_edition_keeps_the_original_result(monkeypatch: pytest.Mo
     monkeypatch.setattr(crawler, "_r18_edition_products", products)
     meta = await crawler.fetch(SearchQuery("START-331", file_duration=_file(180)))
     assert meta is not None and meta.edition is None and meta.title != "特典版"
+
+
+@pytest.mark.parametrize(
+    ("content_id", "expected"),
+    [
+        # 数字版 cid 带站点前缀, 剥掉后才是番号段.
+        ("1sgki00013", "sgki00013"),
+        ("118abp313", "abp313"),
+        ("13gvg00148", "gvg00148"),
+        ("1stars00312", "stars00312"),
+        ("h_086goul00001", "goul00001"),
+        # 旁支后缀保留, 剥完仍与番号不等, 因而不算精确匹配.
+        ("1sgki00013c", "sgki00013c"),
+        ("118abp313dod", "abp313dod"),
+        ("118abw014dod", "abw014dod"),
+        ("sora00652a", "sora00652a"),
+        # 纯数字标识不受影响.
+        ("1234567", "1234567"),
+    ],
+)
+def test_strip_cid_prefix(content_id: str, expected: str) -> None:
+    assert _strip_cid_prefix(content_id) == expected
+
+
+@pytest.mark.parametrize(
+    ("number", "urls", "expected"),
+    [
+        # 同番号的旁支 (c 分卷) 不能因为字典序更大就胜出.
+        (
+            "SGKI-013",
+            [
+                "https://video.dmm.co.jp/av/content/?id=1sgki00013",
+                "https://video.dmm.co.jp/av/content/?id=1sgki00013a",
+                "https://video.dmm.co.jp/av/content/?id=1sgki00013b",
+                "https://video.dmm.co.jp/av/content/?id=1sgki00013c",
+            ],
+            "https://video.dmm.co.jp/av/content/?id=1sgki00013",
+        ),
+        # 特典版 (dod) 同理.
+        (
+            "ABP-313",
+            [
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp313dod/",
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp313/",
+            ],
+            "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp313/",
+        ),
+        # 番号本身以数字开头 (素人厂牌): 数字段与站点前缀同形, 剥掉后仍要压过旁支.
+        (
+            "300MIUM-123",
+            [
+                "https://video.dmm.co.jp/amateur/content/?id=300mium00123a",
+                "https://video.dmm.co.jp/amateur/content/?id=300mium00123",
+            ],
+            "https://video.dmm.co.jp/amateur/content/?id=300mium00123",
+        ),
+        (
+            "390JAC-045",
+            [
+                "https://www.dmm.co.jp/digital/videoc/-/detail/=/cid=390jac045dod/",
+                "https://www.dmm.co.jp/digital/videoc/-/detail/=/cid=390jac045/",
+            ],
+            "https://www.dmm.co.jp/digital/videoc/-/detail/=/cid=390jac045/",
+        ),
+        # 无前缀的内容标识原样相等.
+        (
+            "MIDV-018",
+            [
+                "https://video.dmm.co.jp/av/content/?id=midv00018b",
+                "https://video.dmm.co.jp/av/content/?id=midv00018",
+            ],
+            "https://video.dmm.co.jp/av/content/?id=midv00018",
+        ),
+    ],
+)
+def test_selection_prefers_plain_cid_over_variant(number: str, urls: list[str], expected: str) -> None:
+    exact_ids = DmmCrawler._exact_ids(number)
+    chosen = max(urls, key=lambda u: DmmCrawler._selection_key(u, exact_ids))
+    assert chosen == expected
