@@ -812,6 +812,10 @@
       "force": {
         "label": "强制覆盖",
         "description": "覆盖媒体服务器上已有的头像与人物字段"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "演员 ID 为空且覆盖已有字段时须开启, 确认对全部演员推送"
       }
     },
     "poster_upscale": {
@@ -949,13 +953,13 @@
     "nfo_tag_repair": {
       "confirm_all": {
         "label": "确认全库真跑",
-        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
+        "description": "这个任务没有预览, 范围恒为全库: 真跑须开启"
       }
     },
     "tag_translation_repair": {
       "confirm_all": {
         "label": "确认全库真跑",
-        "description": "范围为空会改全库: 真跑须开启; 只预览时不需要"
+        "description": "这个任务没有预览, 范围恒为全库: 真跑须开启"
       }
     }
   },

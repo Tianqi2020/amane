@@ -882,6 +882,10 @@
       "force": {
         "label": "Force overwrite",
         "description": "Overwrite existing images and person fields on the media server"
+      },
+      "confirm_all": {
+        "label": "Confirm whole-library run",
+        "description": "Required when no actor IDs are given and overwrite is on: confirms pushing all actors"
       }
     },
     "poster_upscale": {
@@ -1019,13 +1023,13 @@
     "nfo_tag_repair": {
       "confirm_all": {
         "label": "Confirm whole-library run",
-        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
+        "description": "This task has no preview and always covers the whole library: required to run"
       }
     },
     "tag_translation_repair": {
       "confirm_all": {
         "label": "Confirm whole-library run",
-        "description": "An empty scope changes the whole library: required for a real run, not for a preview"
+        "description": "This task has no preview and always covers the whole library: required to run"
       }
     }
   },
