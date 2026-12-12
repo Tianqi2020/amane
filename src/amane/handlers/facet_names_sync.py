@@ -29,6 +29,7 @@ from typing import Literal
 from weakref import WeakKeyDictionary
 
 import structlog
+from sqlalchemy import text
 
 from ..build_info import code_version
 from ..config import DB_FILENAME, FacetNamesConfig, HotSettings
@@ -147,13 +148,32 @@ class _R18Derived:
 
 
 _DERIVED_CACHE: WeakKeyDictionary[R18Database, dict[tuple[FacetKind, str], _R18Derived]] = WeakKeyDictionary()
-"""按 r18dev 数据包的导入时间缓存 (``imported_at``): 数据包换了才重算; 没有导入时间 (取不到) 时不缓存."""
+"""按 r18dev 数据包缓存 (库指纹 + ``imported_at``): 数据包换了才重算; 两个都取不到时不缓存."""
+
+
+async def _r18_fingerprint(db: R18Database) -> int | None:
+    """r18dev 库本身的指纹 (``pg_database.oid``): 导入是「灌临时库再改名」, 每次导入都会变; 查不到为 ``None``."""
+    try:
+        async with db.session() as session:
+            result = await session.execute(text("SELECT oid FROM pg_database WHERE datname = current_database()"))
+            rows = result.all()
+        return int(rows[0][0]) if rows and rows[0][0] is not None else None
+    except Exception as exc:  # 只是缓存键, 查不到就退回只看导入时间
+        logger.debug("r18dev fingerprint unavailable", error=str(exc))
+        return None
 
 
 async def _r18_derived(db: R18Database, kind: FacetKind, rows: list[R18Row], stamp: str | None) -> _R18Derived:
-    cache = _DERIVED_CACHE.setdefault(db, {}) if stamp is not None else None
-    if cache is not None and stamp is not None and (kind, stamp) in cache:
-        return cache[kind, stamp]
+    """``stamp`` 是导入时间; 缓存键 = r18dev 库指纹 + 导入时间 (任何一个换了都重算), 两个都取不到时不缓存."""
+    fingerprint = await _r18_fingerprint(db)
+    key = (
+        None
+        if fingerprint is None and stamp is None
+        else f"{fingerprint if fingerprint is not None else ''}|{stamp or ''}"
+    )
+    cache = _DERIVED_CACHE.setdefault(db, {}) if key is not None else None
+    if cache is not None and key is not None and (kind, key) in cache:
+        return cache[kind, key]
     # 孪生牌子: 比对键争用的牌子对里 dvd_id 重合够多 (同一部片才算) 的并成一个; 只对有争用的牌子对查 (r18dev 只读).
     pairs = contested_pairs(rows)
     twins = (
@@ -162,10 +182,10 @@ async def _r18_derived(db: R18Database, kind: FacetKind, rows: list[R18Row], sta
         else []
     )
     derived = _R18Derived(twins=twins, generic=await generic_keys(db, kind))
-    if cache is not None and stamp is not None:
-        for stale in [k for k in cache if k[1] != stamp]:
+    if cache is not None and key is not None:
+        for stale in [k for k in cache if k[1] != key]:
             del cache[stale]  # 数据包换了, 旧的不再需要
-        cache[kind, stamp] = derived
+        cache[kind, key] = derived
     return derived
 
 
@@ -651,6 +671,8 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 films=c.films,
                 contested=c.contested,
                 samples=list(c.samples),
+                rule_removed=not c.keep_rule,
+                moved=c.moved,
             )
             for c in by_film.conflicts
         ]

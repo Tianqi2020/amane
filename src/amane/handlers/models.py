@@ -994,7 +994,7 @@ class FacetNamesFilmChange(BaseModel):
 
 
 class FacetNamesByFilmConflict(BaseModel):
-    """已有的按片规则, 来源名又出现在库里、却有片指向别的牌子: 规则保留不删, 这些片没动, 请人看."""
+    """有片指向别的牌子, 请人看: 规则保留的 (``rule_removed`` 为假) 那些片没动 (``moved`` 部除外); 规则已删的 (原始快照证明来源名两家共用) 能认回的片已按片改回自己牌子的显示名."""
 
     name: str
     target: str
@@ -1006,6 +1006,10 @@ class FacetNamesByFilmConflict(BaseModel):
     """那些牌子正是规则的牌子的争用对象 (争用牌子的片落进了启用牌子的显示名)."""
     samples: list[str] = Field(default_factory=list)
     """样例番号 (指向别的牌子的片)."""
+    rule_removed: bool = False
+    """这次同步已把这个名字的规则删掉 (原始快照证明来源名两家共用), 或根本没有规则可保留 (启用的争用牌子的显示名)."""
+    moved: int = 0
+    """``films`` 里已按片改成它自己牌子的显示名的部数 (其余没动)."""
 
 
 class FacetNamesManualBrand(BaseModel):

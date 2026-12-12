@@ -670,8 +670,8 @@
     "byFilmBrand": "{{name}} {{films}}{{skipped}}",
     "byFilmSkipped": " (brand left alone)",
     "nameBrands": "This name belongs to {{brands}} brands in r18dev",
-    "nameBrands_one": "facetNames.nameBrands",
-    "nameBrands_other": "facetNames.nameBrands"
+    "nameBrands_one": "This name belongs to {{brands}} brand in r18dev",
+    "nameBrands_other": "This name belongs to {{brands}} brands in r18dev"
   },
   "tagTranslation": {
     "open": "Tag translations",

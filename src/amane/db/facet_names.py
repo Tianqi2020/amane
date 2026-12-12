@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import lru_cache
 from itertools import combinations
@@ -83,7 +83,7 @@ class Brand:
     name_ja: str | None
     name_en: str | None
     members: tuple[tuple[str | None, str | None], ...] = ()
-    """孪生合并的牌子: 各成员 (日文名, 英文名), 片数多的在前 (``name_ja`` / ``name_en`` 就是第一个成员的); 普通牌子为空."""
+    """孪生合并的牌子: 各成员 (日文名, 英文名), dvd_id 多的在前 (``name_ja`` / ``name_en`` 就是第一个成员的, 显示名不一定取它: 按设置顺序的来源先、同一来源里再按成员, 见 ``_display_candidates``); 普通牌子为空."""
 
     @property
     def twin(self) -> bool:
@@ -269,23 +269,28 @@ class DvdFilm:
 
 type DvdFilms = Mapping[str, Sequence[DvdFilm]]
 """一个牌子下的 dvd_id → 带这个 dvd_id 的行."""
-SameFilm = Callable[[DvdFilm, DvdFilm], bool]
+SameFilm = Callable[[DvdFilm, DvdFilm, bool], bool]
+"""判断同一个 dvd_id 的两行是不是同一部片; 第三个参数为真时可以只凭发行年相近认定 (较小的牌子 dvd_id 多时才放宽, 见 ``TINY_BRAND_DVD_IDS``)."""
+TINY_BRAND_DVD_IDS = 2
+"""较小一方的 dvd_id 数不超过这个数时, 孪生判定不凭「发行年相近」单独认定同一部片 (几个番号被另一家同年复用就会误判)."""
 
 
 def twin_overlap(a: Collection[str] | DvdFilms, b: Collection[str] | DvdFilms, same: SameFilm | None = None) -> bool:
     """两个牌子的 dvd_id 重合 >= 较小一方 dvd_id 数的一半, 且重合 >= 1: 视为同一家的配信 / 通販两套编号.
 
-    给了 ``same`` 且两边都带行信息时, 只数「同一部片」的重合 (被复用的番号不算); 只给 dvd_id 集合时每个共有的 dvd_id 都算.
+    给了 ``same`` 且两边都带行信息时, 只数「同一部片」的重合 (被复用的番号不算); 较小一方只有 ``TINY_BRAND_DVD_IDS`` 个以内的 dvd_id 时, 不凭发行年相近单独认定;
+    只给 dvd_id 集合时每个共有的 dvd_id 都算.
     """
     films_a: DvdFilms = a if isinstance(a, Mapping) else dict.fromkeys(a, ())
     films_b: DvdFilms = b if isinstance(b, Mapping) else dict.fromkeys(b, ())
+    loose = min(len(films_a), len(films_b)) > TINY_BRAND_DVD_IDS
     overlap = sum(
         1
         for dvd_id in films_a.keys() & films_b.keys()
         if same is None
         or not films_a[dvd_id]
         or not films_b[dvd_id]
-        or any(same(x, y) for x in films_a[dvd_id] for y in films_b[dvd_id])
+        or any(same(x, y, loose) for x in films_a[dvd_id] for y in films_b[dvd_id])
     )
     return overlap >= 1 and overlap * 2 >= min(len(films_a), len(films_b))
 
@@ -319,7 +324,7 @@ def find_twin_groups(
 
 
 def _merge_twins(brands: list[Brand], groups: Sequence[Sequence[Ids]]) -> list[Brand]:
-    """把孪生组里的牌子并成一个: id 合并, 名字集合取并集, 显示名从片数多的成员取 (组里第一个). 位置放在组里最先出现的牌子处."""
+    """把孪生组里的牌子并成一个: id 合并, 名字集合取并集, 显示名按设置顺序的来源先、同一来源里再按成员 (组里 dvd_id 多的在前) 取 (见 ``_display_candidates``). 位置放在组里最先出现的牌子处."""
     where = {i: n for n, brand in enumerate(brands) for i in brand.ids}
     group_of: dict[int, int] = {}
     resolved: list[list[int]] = []
@@ -361,7 +366,7 @@ class _Candidate:
 def _display_candidates(brand: Brand, order: Sequence[NameSource], manual: Mapping[str, RuleEntry]) -> list[_Candidate]:
     """按设置顺序排出显示名的候选 (第一个就是想用的; 取不到为空).
 
-    手动名: 牌子的任何一个名字有手动 alias 就取它的目标 (几个名字各有不同目标时, 日文名的优先).
+    手动名: 牌子的任何一个名字有手动 alias 就取它的目标 (按 ``names()`` 的顺序取第一个: 普通牌子日文名在前; 孪生牌子是成员 1 日、成员 1 英、成员 2 日……).
     孪生合并的牌子先按设置顺序的来源、同一来源里再按成员 (dvd_id 多的成员在前): 有英文名的孪生用英文, 而不是主成员的日文名.
     """
     out: list[_Candidate] = []
@@ -398,7 +403,7 @@ def plan_names(
     ``extra_names``: 库里在用的名字与已有自动规则的来源名; 其中和某个牌子的名字比对键相同、而这个键只属于一个牌子的写法
     (只差全半角、标点)  也并入显示名 (写成这个牌子的 alias), 否则改名之后这些写法在库里没有落点.
     ``exclude``: 用户列出的写法; 它和只差全半角、标点 (比对键相同) 的写法都不写自动规则 (不改名不并入).
-    ``twins``: 孪生组 (``find_twin_groups``): 同一家的配信 / 通販两套编号, 并成一个牌子 (显示名从片数多的成员取).
+    ``twins``: 孪生组 (``find_twin_groups``): 同一家的配信 / 通販两套编号, 并成一个牌子 (显示名按设置顺序的来源先、同一来源里再按成员取, 见 ``_display_candidates``).
     显示名的比对键被别的 (非孪生) 牌子占着时, 退到设置顺序里下一个不被占的写法 (``DisplayFallback``); 都被占才整个不处理.
     """
     brands = _merge_twins(build_brands(rows), twins)
@@ -682,7 +687,9 @@ class ByFilmConflict:
     samples: tuple[str, ...] = ()
     """样例番号."""
     keep_rule: bool = True
-    """已有的规则原样保留 (来自库里的名字核对); 原始快照证明来源名两家共用的冲突为假: 规则删掉, 只逐片改."""
+    """已有的规则原样保留 (来自库里的名字核对); 为假: 没有规则可保留 (启用的争用牌子的显示名), 或原始快照证明来源名两家共用、规则删掉, 只逐片改."""
+    moved: int = 0
+    """这条冲突里已按片改成它自己牌子的显示名的片数 (``films`` 里其余的没动)."""
 
 
 @dataclass
@@ -765,7 +772,9 @@ def plan_by_film(
         return shown
 
     # 争用牌子的启用: 以前写过带 by_film 又带 contested_with 的规则的牌子一直启用 (规则不因争用牌子后来出现而变来变去).
-    activated: set[int] = set()
+    # 但只要启用它的规则这次同步里都没留下, 启用就跟着没有 (见末尾), 补写的规则不拖到下一次才删.
+    activated: set[int] = set()  # 这次同步里新用到的 (片级改动 / 新写或保留的规则)
+    inherited: dict[int, set[str]] = defaultdict(set)  # 牌子序号 → 以前启用它的规则的来源名
     for source, (_target, evidence) in existing.items():
         if match_key(source) in excluded:
             continue  # 排除名单里的来源名的规则这一次就会被删, 不再维持牌子的启用
@@ -776,7 +785,7 @@ def plan_by_film(
             and (evidence or {}).get("contested_with")
             and isinstance((evidence or {}).get("by_film"), Mapping)
         ):
-            activated.add(index)
+            inherited[index].add(source)
 
     # 第一遍: 每个候选名字的片指向哪些牌子.
     analysed: dict[str, _Analysis] = {}
@@ -884,7 +893,7 @@ def plan_by_film(
     """要按原始快照核对 (改回被规则改过名的别家的片) 的名字 → 它的牌子序号."""
 
     activated_displays: dict[str, set[int]] = defaultdict(set)
-    for index in activated:
+    for index in inherited:
         contested = plan.contested_of(index)
         if contested is not None:
             activated_displays[contested[0]].add(index)
@@ -963,6 +972,8 @@ def plan_by_film(
                         films=sum(len(by_brand[i]) for i in others),
                         contested=True,
                         samples=samples([ref for i in others for ref in by_brand[i]]),
+                        keep_rule=False,
+                        moved=moved,
                     )
                 )
             continue
@@ -1112,7 +1123,9 @@ def plan_by_film(
                 away[found].append(raw)
         if not away:
             continue
-        if not any(c.name == name for c in out.conflicts):
+        conflict_at = next((n for n, c in enumerate(out.conflicts) if c.name == name), None)
+        if conflict_at is None:
+            conflict_at = len(out.conflicts)
             out.conflicts.append(
                 ByFilmConflict(
                     name=name,
@@ -1123,6 +1136,7 @@ def plan_by_film(
                     keep_rule=False,
                 )
             )
+        moved_raw = 0
         for index in sorted(away):
             display = display_for(index)
             if display is None:
@@ -1132,9 +1146,18 @@ def plan_by_film(
             for raw in away[index]:
                 if display != raw.current and raw.ref.metadata_id not in changed_ids:
                     changed_ids.add(raw.ref.metadata_id)
+                    moved_raw += 1
                     out.film_changes.append(
                         FilmChange(raw.ref.metadata_id, raw.ref.number, raw.current, display, plan.brand_of(index).ids)
                     )
+        if moved_raw:
+            out.conflicts[conflict_at] = replace(
+                out.conflicts[conflict_at], moved=out.conflicts[conflict_at].moved + moved_raw
+            )
+
+    # 以前靠已有规则启用的牌子: 启用它的规则这次留下 (规则在 out.rules, 或冲突里规则原样保留) 才继续启用.
+    kept_sources = {*out.rules, *(c.name for c in out.conflicts if c.keep_rule)}
+    activated |= {index for index, sources in inherited.items() if sources & kept_sources}
 
     # 用到了的争用牌子: 牌子里没被争用的名字也写规则 (库里有没有都写, 与普通牌子一样).
     for index in sorted(activated):
