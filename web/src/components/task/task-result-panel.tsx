@@ -252,6 +252,9 @@ export function FacetNamesSyncCounts({
       </Text>
     );
   }
+  if (result.revert) {
+    return <FacetNamesRevertCounts result={result.revert} dryRun={result.dry_run ?? false} />;
+  }
   return (
     <Stack gap="xs">
       {result.dry_run && (
@@ -280,6 +283,9 @@ export function FacetNamesSyncCounts({
         const extraRules = part.extra_rule_items ?? [];
         const twinBrands = part.twin_brands ?? [];
         const displayFallbacks = part.display_fallbacks ?? [];
+        const displayChanges = part.display_changes ?? [];
+        const rawGuarded = part.raw_guarded ?? [];
+        const revertedSkip = part.reverted_skip ?? [];
         return (
           <Stack key={kind} gap={4}>
             <Group gap="xs">
@@ -326,6 +332,18 @@ export function FacetNamesSyncCounts({
               {(part.film_changes ?? 0) > 0 && (
                 <Badge variant="light" color="teal">
                   {t("result.facetNamesSync.filmChanges", { value: part.film_changes })}
+                </Badge>
+              )}
+              {(part.rules_stamped ?? 0) > 0 && (
+                <Badge variant="light" color="gray">
+                  {t("result.facetNamesSync.rulesStamped", { value: part.rules_stamped })}
+                </Badge>
+              )}
+              {(part.reverted_skip_total ?? 0) > 0 && (
+                <Badge variant="light" color="orange">
+                  {t("result.facetNamesSync.revertedSkipCount", {
+                    value: part.reverted_skip_total,
+                  })}
                 </Badge>
               )}
               {(part.skipped_brands ?? 0) > 0 && (
@@ -438,6 +456,67 @@ export function FacetNamesSyncCounts({
                       ids: (item.contested_with ?? []).join(", "),
                     })}
                     )
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {displayChanges.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="dimmed">
+                  {t("result.facetNamesSync.displayChangeList", {
+                    value: part.display_changes_total ?? displayChanges.length,
+                  })}
+                </Text>
+                {displayChanges.map((change) => (
+                  <Text
+                    key={change.names.join("|")}
+                    size="xs"
+                    c={change.held ? "orange" : "dimmed"}
+                  >
+                    {change.names.join(" / ")}: {change.old} → {change.new}
+                    {change.held
+                      ? ` (${t("result.facetNamesSync.displayHeld", { leader: change.leader })})`
+                      : ` (${change.basis})`}
+                    {Object.keys(change.votes ?? {}).length > 0 &&
+                      ` · ${Object.entries(change.votes ?? {})
+                        .map(([name, votes]) => `${name} ${votes}`)
+                        .join(", ")}`}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {rawGuarded.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.rawGuardedList", {
+                    value: part.raw_guarded_total ?? rawGuarded.length,
+                  })}
+                </Text>
+                {rawGuarded.map((item) => (
+                  <Text key={`${item.name}:${item.target}`} size="xs" c="orange">
+                    {t("result.facetNamesSync.rawGuardedItem", {
+                      name: item.name,
+                      target: item.target,
+                      films: item.films,
+                      others: item.others.join(" / "),
+                      moved: item.moved ?? 0,
+                    })}
+                    {(item.samples ?? []).length > 0 &&
+                      ` (${t("result.facetNamesSync.samples", { value: (item.samples ?? []).join(", ") })})`}
+                  </Text>
+                ))}
+              </Stack>
+            )}
+            {revertedSkip.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.revertedSkipList", {
+                    value: part.reverted_skip_total ?? revertedSkip.length,
+                  })}
+                </Text>
+                {revertedSkip.map((brand) => (
+                  <Text key={brand.names.join("|")} size="xs" c="orange">
+                    {brand.names.join(" / ")}
                   </Text>
                 ))}
               </Stack>
@@ -559,6 +638,86 @@ export function FacetNamesSyncCounts({
           </Stack>
         );
       })}
+    </Stack>
+  );
+}
+
+function FacetNamesRevertCounts({
+  result,
+  dryRun,
+}: {
+  result: NonNullable<Extract<TaskResult, { type: "facet_names_sync" }>["revert"]>;
+  dryRun: boolean;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {dryRun && (
+          <Badge variant="filled" color="yellow">
+            {t("result.facetNamesSync.preview")}
+          </Badge>
+        )}
+        <Text size="sm" fw={500}>
+          {t("result.facetNamesSync.revertTitle", { id: result.task_id })}
+        </Text>
+      </Group>
+      {(["studio", "publisher"] as const).map((kind) => {
+        const part = result[kind];
+        if (!part) return null;
+        const changedSince = part.changed_since_items ?? [];
+        return (
+          <Stack key={kind} gap={4}>
+            <Group gap="xs">
+              <Text size="sm" fw={500}>
+                {t(`result.facetNamesSync.${kind}`)}
+              </Text>
+              <Badge variant="light" color="teal">
+                {t("result.facetNamesSync.revertFilms", {
+                  restored: part.films_restored ?? 0,
+                  already: part.films_already ?? 0,
+                  changedSince: part.films_changed_since ?? 0,
+                })}
+              </Badge>
+              <Badge variant="light" color="blue">
+                {t("result.facetNamesSync.revertRules", {
+                  deleted: (part.rules_deleted ?? []).length,
+                  restored: (part.rules_restored ?? []).length,
+                  recreated: (part.rules_recreated ?? []).length,
+                  untouched: (part.rules_untouched ?? []).length,
+                })}
+              </Badge>
+              {part.rules_recorded === false && (
+                <Badge variant="light" color="orange">
+                  {t("result.facetNamesSync.revertNoRuleRecords")}
+                </Badge>
+              )}
+            </Group>
+            {(part.restored_items ?? []).map((item) => (
+              <Text key={`${item.number}:${item.written}`} size="xs" c="dimmed">
+                {item.number}: {item.current} → {item.restored_to}
+              </Text>
+            ))}
+            {changedSince.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.revertChangedSince")}
+                </Text>
+                {changedSince.map((item) => (
+                  <Text key={`${item.number}:${item.written}`} size="xs" c="orange">
+                    {item.number}: {item.current} ({item.written} → {item.restored_to})
+                  </Text>
+                ))}
+              </Stack>
+            )}
+          </Stack>
+        );
+      })}
+      {(result.notes ?? []).map((note) => (
+        <Text key={note} size="xs" c="dimmed">
+          {note}
+        </Text>
+      ))}
     </Stack>
   );
 }

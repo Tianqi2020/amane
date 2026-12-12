@@ -148,7 +148,9 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
         case FacetNamesSyncSubmission():
-            return TaskType.FACET_NAMES_SYNC, FacetNamesSyncPayload(dry_run=req.dry_run)
+            return TaskType.FACET_NAMES_SYNC, FacetNamesSyncPayload(
+                dry_run=req.dry_run, revert_task_id=req.revert_task_id
+            )
         case GenreCanonicalizeSubmission():
             return TaskType.GENRE_CANONICALIZE, GenreCanonicalizePayload(
                 dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags

@@ -435,7 +435,19 @@
       "noteFallback": "display name fell back {{wanted}} → {{used}} (taken by r18dev id {{ids}})",
       "extraRuleList": "Rules added for the other names of an activated contested brand (no per-film evidence; they do not keep it activated):",
       "twinList": "Twin brands (name keys contested, enough dvd_id overlap, merged into one) {{value}}:",
-      "fallbackList": "Brands whose display name fell back (the wanted spelling is taken by another brand) {{value}}:"
+      "fallbackList": "Brands whose display name fell back (the wanted spelling is taken by another brand) {{value}}:",
+      "rulesStamped": "Rules that got an import time {{value}}",
+      "revertedSkipCount": "Brands skipped because their sync was reverted {{value}}",
+      "displayChangeList": "Brands whose display name differs from last time (or was held) {{value}}:",
+      "displayHeld": "the most common spelling is {{leader}}, but it is not over 2/3 or under 3 films; the display name is kept",
+      "rawGuardedList": "Names whose name-level rule was vetoed by the raw snapshots {{value}} (no rule written, existing one removed, handled film by film):",
+      "rawGuardedItem": "{{name}} → {{target}}: {{films}} more film(s) have this name in a snapshot and belong to {{others}} in r18dev; {{moved}} were put back to their own brand's name",
+      "revertedSkipList": "Brands left alone because their sync was reverted {{value}} (cleared only by removing the revert marker):",
+      "revertTitle": "Revert of the sync in task {{id}}",
+      "revertFilms": "Films restored {{restored}} / already the old value {{already}} / changed since, left alone {{changedSince}}",
+      "revertRules": "Rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}} / untouched {{untouched}}",
+      "revertNoRuleRecords": "No rule before/after records; only the rules created then can be deleted",
+      "revertChangedSince": "These films were changed since by something else, left as they are (number: now (written → old value)):"
     },
     "tagLeftover": {
       "dryRun": "Dry run, nothing changed",
@@ -970,6 +982,10 @@
       "dry_run": {
         "label": "Dry run",
         "description": "Only work out the rules to add / change / remove and the library names to rename / merge; write nothing"
+      },
+      "revert_task_id": {
+        "label": "Task id to revert",
+        "description": "If set, reverts the sync of that task id (a real run only): films go back to their old values, rules are restored, and the brands involved get a revert marker; combine with dry run to preview"
       }
     },
     "tag_translate_leftover": {

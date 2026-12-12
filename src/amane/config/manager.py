@@ -2013,8 +2013,8 @@ class UnmaskConfig(SettingsModel):
     )
 
 
-type FacetNameSourceName = Literal["manual", "en", "ja"]
-"""片商 / 厂牌显示名的取值来源, 取值同 ``db/facet_names.NameSource``: manual 是人手建的 alias 的目标, en / ja 是 r18dev 牌子的英文 / 日文名."""
+type FacetNameSourceName = Literal["manual", "dmm", "en", "ja"]
+"""片商 / 厂牌显示名的取值来源, 取值同 ``db/facet_names.NameSource``: manual 是人手建的 alias 的目标, dmm 是库里属于这个牌子的片在 DMM 快照里最常见的写法, en / ja 是 r18dev 牌子的英文 / 日文名."""
 
 
 def _default_studio_order() -> list[FacetNameSourceName]:
@@ -2022,7 +2022,7 @@ def _default_studio_order() -> list[FacetNameSourceName]:
 
 
 def _default_publisher_order() -> list[FacetNameSourceName]:
-    return ["manual", "ja"]
+    return ["manual", "dmm", "ja"]
 
 
 def _unique_order(value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
@@ -2062,11 +2062,11 @@ class FacetNamesConfig(SettingsModel):
     )
     studio_order: list[FacetNameSourceName] = Field(
         default_factory=_default_studio_order,
-        description="片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的",
+        description="片商显示名的取值顺序: manual 手动加的名字 (中文), dmm 库里 DMM 快照里最常见的写法, en r18dev 英文名, ja 日文名; 取第一个有值的",
     )
     publisher_order: list[FacetNameSourceName] = Field(
         default_factory=_default_publisher_order,
-        description="厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用",
+        description="厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 默认取 DMM 的写法 (SODSTAR、MONROE 这类 DMM 原样的写法), 库里没有 DMM 快照的牌子用 r18dev 日文名",
     )
     sync_after_r18_import: bool = Field(
         default=True, description="r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)"
