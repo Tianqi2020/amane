@@ -13,7 +13,7 @@ from amane.db.repo_types import MANUAL_FIELD_SOURCE, WriteMode
 from amane.enums import Language, MetadataField
 from amane.handlers.genre_canon import GenreCanonService
 from amane.handlers.legacy_nfo import UntouchedContext, import_untouched
-from amane.handlers.untouched_context import build_untouched_context, plan_lock_release
+from amane.handlers.untouched_context import build_untouched_context
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -127,7 +127,7 @@ async def test_upsert_does_not_release_a_lock_changed_since_planning(repo: Repos
 
 @pytest.mark.asyncio
 async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -> None:
-    """用真实的标签收敛管线: 库里存收敛后的写法, 判定行存旧 NFO 原写法, 规划解锁时认作同一份."""
+    """用真实的标签收敛管线: 库里存收敛后的写法, 判定行存旧 NFO 原写法, 重试时认作同一份."""
     rules = [NfoConfig().tags]
     stored = (await GenreCanonService(repo, Language.ZH_CN, rules, record_unknown=False).canonicalize(NFO_TAGS)).tags
     meta = await repo.upsert_metadata("ABC-123", tags=stored, field_sources={"tags": NFO})
@@ -140,17 +140,15 @@ async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -
     assert meta is not None
 
     ctx = await build_untouched_context(repo, meta, [review], rules, Language.ZH_CN)
-    released, kept = plan_lock_release(meta, [review], {F.TAGS}, ctx)
 
-    assert set(released) == {F.TAGS} and not kept
+    assert import_untouched(meta, review, ctx) is True
 
-    # 用户在收敛结果上手改: 不解锁.
+    # 用户在收敛结果上手改: 算动过.
     await repo.update_metadata(meta_id, mode=WriteMode.MANUAL, tags=[*stored, "自加标签"])
     edited = await repo.get_metadata(meta_id)
     assert edited is not None
     ctx2 = await build_untouched_context(repo, edited, [review], rules, Language.ZH_CN)
-    released2, kept2 = plan_lock_release(edited, [review], {F.TAGS}, ctx2)
-    assert not released2 and kept2 == {F.TAGS}
+    assert import_untouched(edited, review, ctx2) is False
 
 
 class _TableTranslator:
@@ -187,9 +185,8 @@ async def test_tags_translated_through_the_table_match_stored_tags(repo: Reposit
     mappings_before = len(await repo.list_genre_mappings())
 
     ctx = await build_untouched_context(repo, meta, [review], rules, Language.ZH_CN)
-    released, kept = plan_lock_release(meta, [review], {F.TAGS}, ctx)
 
-    assert set(released) == {F.TAGS} and not kept
+    assert import_untouched(meta, review, ctx) is True
     assert translator.calls == ["ひみつの写法"]  # 复算没有再问翻译器
     assert len(await repo.list_genre_mappings()) == mappings_before  # 也不记未识别标签
 

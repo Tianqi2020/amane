@@ -16,6 +16,7 @@ from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
 from amane.parsing import ContentType
+from tests.handlers.test_reimport_reset import legacy_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -201,8 +202,8 @@ async def test_fields_outside_order_fields_still_go_to_adjudicator(
         assert adjudicator.calls == expected_calls
         meta = await repo.get_metadata_by_number("ABC-123")
         assert meta is not None and meta.title == title
-        # 大模型选 NFO 的字段加锁.
-        assert "title" in meta.locked_fields
+        # 大模型选 NFO 的字段也不加锁.
+        assert meta.locked_fields == []
 
 
 @pytest.mark.asyncio
@@ -267,7 +268,7 @@ async def test_ruled_rows_are_not_retried_or_readjudicated(
 
 
 async def _legacy_import_with_old_rules(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> int:
-    """旧设置 (order_fields 为空): 大模型选旧 NFO, 三个冲突字段加锁、判定行为大模型判定."""
+    """旧设置 (order_fields 为空): 大模型选旧 NFO、判定行为大模型判定; 再补上旧版本导入会留下的三个锁 (现在导入不加锁)."""
     media_id = await _media(repo, tmp_path)
     handler = _handler(
         repo,
@@ -280,7 +281,8 @@ async def _legacy_import_with_old_rules(repo: Repository, resource_store: Resour
     await handler.handle(_payload(media_id))
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.title == "中文标题"
-    assert {"title", "plot", "studio"} <= set(meta.locked_fields)
+    assert meta.id is not None and meta.locked_fields == []
+    await legacy_lock(repo, meta.id, "title", "plot", "studio")
     return media_id
 
 
@@ -332,7 +334,8 @@ async def test_rescrape_releases_tag_lock_although_import_rewrote_the_tags(
     )
     await old.handle(_payload(media_id))
     meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and "tags" in meta.locked_fields and meta.field_sources["tags"] == NFO_SITE
+    assert meta is not None and meta.id is not None and meta.field_sources["tags"] == NFO_SITE
+    await legacy_lock(repo, meta.id, "tags")
 
     new = _handler(repo, resource_store, {DMM: _Crawler(**online)}, adjudicator=_Adjudicator(), routes=[DMM, NFO_SITE])
     await new.handle(_payload(media_id))
