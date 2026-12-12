@@ -3004,7 +3004,7 @@ export type FacetDedupReviewListResponse = {
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask';
 
 /**
  * FacetDedupSourcesResponse
@@ -8261,6 +8261,10 @@ export type OrganizeResult = {
      * Legacy Cleanup Problems
      */
     legacy_cleanup_problems?: number;
+    /**
+     * Cancelled After Finish
+     */
+    cancelled_after_finish?: boolean;
 };
 
 /**
