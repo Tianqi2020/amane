@@ -49,7 +49,8 @@
     "demoted": "降级",
     "released": "已放行",
     "stale": "旧数据",
-    "failed": "抓取失败"
+    "failed": "抓取失败",
+    "skipped": "熔断跳过"
   },
   "origin": {
     "site": "站点",
