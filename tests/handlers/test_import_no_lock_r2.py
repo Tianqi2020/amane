@@ -8,7 +8,7 @@ import pytest
 
 from amane.crawlers.models import MediaMetadata
 from amane.crawlers.sites.local_nfo import find_legacy_nfo
-from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
 from amane.llm.adjudicator import Choice
@@ -26,7 +26,12 @@ if TYPE_CHECKING:
 F = MetadataField
 
 
-async def _meta(repo: Repository):
+def _id(meta: Metadata) -> int:
+    assert meta.id is not None
+    return meta.id
+
+
+async def _meta(repo: Repository) -> Metadata:
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
     return meta
@@ -102,13 +107,13 @@ async def test_custom_ruling_without_majority_is_a_new_conflict_not_an_error(
     """这次只有一个站, 多数站的值算不出: 不抛异常、不丢旧 NFO 独有的简介; 没有大模型时落待审, 暂用旧 NFO 的标题."""
     await _first_import(repo, resource_store, tmp_path)
     meta = await _meta(repo)
-    await _custom_title_row(repo, meta.id)
+    await _custom_title_row(repo, _id(meta))
 
     await _handler(repo, resource_store, OnlineCrawler(), None).handle(_plain())
 
     after = await _meta(repo)
     assert after.plot == "旧简介" and after.title == "中文标题" and after.field_sources["title"] == "local_nfo"
-    assert (await _title_row(repo, meta.id)).status is NfoReviewStatus.PENDING
+    assert (await _title_row(repo, _id(meta))).status is NfoReviewStatus.PENDING
 
 
 @pytest.mark.asyncio
@@ -117,7 +122,7 @@ async def test_custom_ruling_without_majority_asks_llm_again(
 ) -> None:
     await _first_import(repo, resource_store, tmp_path)
     meta = await _meta(repo)
-    await _custom_title_row(repo, meta.id)
+    await _custom_title_row(repo, _id(meta))
     asked = FakeAdjudicator(Choice.ONLINE)
 
     await _handler(repo, resource_store, OnlineCrawler(), asked).handle(_plain())
@@ -167,17 +172,17 @@ async def test_plain_scrape_does_not_ask_llm_about_user_locked_field(
         _payload(media_id, reset=False)
     )
     meta = await _meta(repo)
-    await repo.set_metadata_locks(meta.id, {F.TITLE})
-    before = await _title_row(repo, meta.id)
+    await repo.set_metadata_locks(_id(meta), {F.TITLE})
+    before = await _title_row(repo, _id(meta))
     asked = FakeAdjudicator(Choice.ONLINE)
 
     for _ in range(2):
         await _handler(repo, resource_store, RenamedCrawler(), asked).handle(_plain())
 
-    after = await repo.get_metadata(meta.id)
+    after = await repo.get_metadata(_id(meta))
     assert after is not None and after.title == "中文标题" and after.user_locked_fields == ["title"]
     assert asked.calls == []
-    row = await _title_row(repo, meta.id)
+    row = await _title_row(repo, _id(meta))
     assert row.id == before.id and row.updated_at == before.updated_at
 
 
@@ -188,13 +193,13 @@ async def test_legacy_lock_keeps_empty_reason_pending_row_as_it_was(
     """P6 / N1: 旧版本导入留下的锁 (不是用户的): 理由为空的待审行不被盖上「字段被手改」, 仍是重新裁决的候选."""
     await _first_import(repo, resource_store, tmp_path)
     meta = await _meta(repo)
-    before = await _title_row(repo, meta.id)
+    before = await _title_row(repo, _id(meta))
     assert before.reason == ""
-    await legacy_lock(repo, meta.id, "title")
+    await legacy_lock(repo, _id(meta), "title")
 
     await _handler(repo, resource_store, OnlineCrawler(), None).handle(_plain())
 
-    row = await _title_row(repo, meta.id)
+    row = await _title_row(repo, _id(meta))
     assert row.id == before.id and row.reason == "" and row.status is NfoReviewStatus.PENDING
 
 
@@ -234,7 +239,7 @@ async def test_no_llm_pending_actor_row_is_stable_across_file_import_and_plain_s
     for step in ("file", "plain", "file", "plain"):
         await handler.handle(_payload(media_id, reset=False) if step == "file" else _plain())
         meta = await _meta(repo)
-        row = await _actor_row(repo, meta.id)
+        row = await _actor_row(repo, _id(meta))
         seen.append((meta.actors, row.status, row.reason))
 
     assert len(set(map(str, seen))) == 1
@@ -251,10 +256,10 @@ async def test_unlocked_field_after_manual_ruling_follows_current_rules_on_both_
     """P7: 标题人工选 NFO 后用户解锁: 带文件导入与普通刮削都按当前规则 (大模型选网上) 取值, 交替跑不变; 人工行留作历史."""
     media_id = await _first_import(repo, resource_store, tmp_path)
     meta = await _meta(repo)
-    row = await _title_row(repo, meta.id)
+    row = await _title_row(repo, _id(meta))
     assert row.id is not None
     assert await repo.resolve_nfo_review(row.id, NfoReviewChoice.NFO, {"title": "中文标题"}) is not None
-    await repo.set_metadata_locks(meta.id, set())
+    await repo.set_metadata_locks(_id(meta), set())
     handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
 
     titles = []
@@ -263,7 +268,7 @@ async def test_unlocked_field_after_manual_ruling_follows_current_rules_on_both_
         titles.append((await _meta(repo)).title)
 
     assert titles == ["日本語タイトル"] * 4
-    assert (await _title_row(repo, meta.id)).status is NfoReviewStatus.MANUAL
+    assert (await _title_row(repo, _id(meta))).status is NfoReviewStatus.MANUAL
 
 
 @pytest.mark.asyncio
@@ -273,7 +278,7 @@ async def test_user_locked_field_keeps_manual_ruling_value(
     """对照: 人工判定后用户锁着时, 两条路径都保持人工选的值."""
     media_id = await _first_import(repo, resource_store, tmp_path)
     meta = await _meta(repo)
-    row = await _title_row(repo, meta.id)
+    row = await _title_row(repo, _id(meta))
     assert row.id is not None
     await repo.resolve_nfo_review(row.id, NfoReviewChoice.NFO, {"title": "中文标题"})
     handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
@@ -327,14 +332,14 @@ async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     media_id = await _actors_case(repo, tmp_path)
     await _handler(repo, resource_store, OneActorCrawler(), None).handle(_payload(media_id, reset=False))
     meta = await _meta(repo)
-    await repo.update_metadata(meta.id, actors=["旧演员"])  # 默认写入, 不加锁
-    await legacy_lock(repo, meta.id, "actors", sources={"actors": "local_nfo"})
+    await repo.update_metadata(_id(meta), actors=["旧演员"])  # 默认写入, 不加锁
+    await legacy_lock(repo, _id(meta), "actors", sources={"actors": "local_nfo"})
 
     await _handler(repo, resource_store, OneActorCrawler(), adjudicator).handle(_payload(media_id, reset=True))
 
     after = await _meta(repo)
     assert after.actors == ["演员甲", "演员乙"] and "actors" not in after.locked_fields
-    row = await _actor_row(repo, meta.id)
+    row = await _actor_row(repo, _id(meta))
     assert row.status is status
     if adjudicator is not None:
         assert "演员只有 javdb 一个来源" in row.reason

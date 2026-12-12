@@ -111,6 +111,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
+from .special_edition import apply_special_edition_tag
 from .stale import (
     IDENTITY_DEMOTED,
     IDENTITY_DISPUTED,
@@ -387,6 +388,7 @@ async def aggregate(
         if key in raw:
             raw[key][RESCUE_MARK] = True
 
+    apply_special_edition_tag(state.result, state.usable, allowed_sites=field_priority.get(MetadataField.TAGS))
     _sanitize_aggregated_lists(state.result)
     warnings = actor_completeness_warnings(
         raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors

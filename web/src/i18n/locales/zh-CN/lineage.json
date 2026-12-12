@@ -58,7 +58,8 @@
     "legacy_nfo": "旧 NFO",
     "derived": "派生",
     "unsourced": "无来源",
-    "kept": "保留原值"
+    "kept": "保留原值",
+    "file": "文件实测"
   },
   "rescrape": {
     "button": "重刮选中的 {{n}} 部（可疑站不用缓存）",
