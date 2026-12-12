@@ -14,16 +14,16 @@ from ..editions import EditionKind, EditionRef, cid_suffix, dvd_id_suffix, editi
 from .edition_rows import (
     BODY_LIMIT,
     EVIDENCE_ONLY_KEY,
-    VIDEO_COLS,
     candidate_keys,
     cid_regex,
     dvd_id_bounds,
     other_number_specials,
-    row_year,
-    same_film,
     sorted_rows,
     to_product,
 )
+from .repository import _VIDEO_COLS as VIDEO_COLS
+from .repository import _row_year as row_year
+from .repository import _same_film as same_film
 
 if TYPE_CHECKING:
     from ..models import FileDuration
