@@ -4388,6 +4388,11 @@ export const DuplicateResolveResponseSchema = {
             type: 'array',
             title: 'Scrape Task Ids',
             default: []
+        },
+        organize_manual: {
+            type: 'boolean',
+            title: 'Organize Manual',
+            default: false
         }
     },
     type: 'object',
@@ -15762,6 +15767,11 @@ export const OrganizeResultSchema = {
             type: 'integer',
             title: 'Legacy Cleanup Problems',
             default: 0
+        },
+        cancelled_after_finish: {
+            type: 'boolean',
+            title: 'Cancelled After Finish',
+            default: false
         }
     },
     type: 'object',
@@ -20037,6 +20047,11 @@ export const SeriesFolderResolveResponseSchema = {
             },
             type: 'array',
             title: 'Organize Task Ids'
+        },
+        organize_manual: {
+            type: 'boolean',
+            title: 'Organize Manual',
+            default: false
         }
     },
     type: 'object',

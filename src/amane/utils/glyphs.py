@@ -5,6 +5,7 @@
 
 from ..enums import Language
 from . import zhconv
+from ._jp_variant_data import TO_STANDARD
 from .language import has_kana, is_chinese_target
 
 # 日文新字体里 zhconv 不认的写法 (它们既不是繁体字也不是简体字) → 简体. 只收字形差异, 不收词义转换.
@@ -17,7 +18,47 @@ _SHINJITAI_PAIRS = (
     "練练 転转 伝传 読读 徳德 騒骚 臨临 両两 戦战 閲阅 鉄铁 録录 駆驱 駐驻 麺面 竜龙 亀龟 労劳 揺摇 摂摄 斉齐 蔵藏 黒黑 窓窗 曽曾 辺边 捜搜 "
 )
 
-_SHINJITAI_TO_SIMPLIFIED: dict[str, str] = {pair[0]: pair[1] for pair in _SHINJITAI_PAIRS.split()}
+_HAND_TO_SIMPLIFIED: dict[str, str] = {pair[0]: pair[1] for pair in _SHINJITAI_PAIRS.split()}
+
+_KEEP_AS_IS = frozenset("嬢")
+"""反推时不折的字: 中文 (尤其这类标签) 照原样使用的日文字, 例「受付嬢」不写成「受付娘」."""
+
+
+def _derived_pairs() -> tuple[dict[str, str], dict[str, str]]:
+    """由 OpenCC 新旧字体对照表 (``_jp_variant_data.TO_STANDARD``, 旧字体 -> 新字体) 反推「新字体 -> 简体 / 繁体」(Q106).
+
+    新字体只对应一个旧字体 (或几个旧字体转成简体后是同一个字) 才收; 「浜 -> 濱 / 濵」这类有歧义的不收.
+    新字体本身就是中文常用字的不收 (芸 是「芸香」的芸, 不能折成 艺; 慎 不能折成异体 愼): 判据是 zhconv 词表里
+    它是某个繁体字的简体, 或它是简体专用字, 或转繁体后会变. 转出来的字也必须是简体 (同样按 zhconv 词表判),
+    避免折成 zhconv 不认的异体字. 手写表 (``_SHINJITAI_PAIRS``) 覆盖它.
+    """
+    data = zhconv._dictionary()
+    simplified_chars = {v for k, v in data["zh2Hans"].items() if len(k) == 1 and len(v) == 1}
+    simplified_chars.update(data["SIMPONLY"])
+    sources: dict[str, set[str]] = {}
+    for old, new in TO_STANDARD.items():
+        sources.setdefault(new, set()).add(old)
+    to_simplified: dict[str, str] = {}
+    to_traditional: dict[str, str] = {}
+    for new, olds in sources.items():
+        if new in _KEEP_AS_IS or new in simplified_chars or zhconv.convert(new, "zh-tw") != new:
+            continue
+        simplified = {zhconv.convert(old, "zh-cn") for old in olds}
+        if len(simplified) != 1:
+            continue
+        target = simplified.pop()
+        if target == new or target not in simplified_chars:
+            continue
+        to_simplified[new] = target
+        if len(olds) == 1:
+            to_traditional[new] = zhconv.convert(next(iter(olds)), "zh-tw")
+    return to_simplified, to_traditional
+
+
+_DERIVED_TO_SIMPLIFIED, _DERIVED_TO_TRADITIONAL = _derived_pairs()
+
+_SHINJITAI_TO_SIMPLIFIED: dict[str, str] = {**_DERIVED_TO_SIMPLIFIED, **_HAND_TO_SIMPLIFIED}
+"""新字体 -> 简体: OpenCC 表反推的为底, 手写表覆盖."""
 
 SHINJITAI_FOLD = str.maketrans(_SHINJITAI_TO_SIMPLIFIED)
 """新字体 → 简体字的逐字替换表, 供 ``str.translate``."""
@@ -30,10 +71,12 @@ _SHINJITAI_TO_TRADITIONAL_PAIRS = (
     "揺搖 摂攝 斉齊 蔵藏 黒黑 窓窗 曽曾 辺邊 "
 )
 
-# 繁体目标: 下表列出的字直接映射 (同形异义字不能先折简体再转繁, 如 臓 → 脏 → 髒); 简体表里其余的字取简体字的繁体.
+# 繁体目标: 下表列出的字直接映射 (同形异义字不能先折简体再转繁, 如 臓 → 脏 → 髒); OpenCC 表里只对应一个旧字体的
+# 直接取那个旧字体; 简体表里其余的字取简体字的繁体.
 _SHINJITAI_TO_TRADITIONAL = str.maketrans(
     {
         **{old: zhconv.convert(simplified, "zh-tw") for old, simplified in _SHINJITAI_TO_SIMPLIFIED.items()},
+        **_DERIVED_TO_TRADITIONAL,
         **{pair[0]: pair[1] for pair in _SHINJITAI_TO_TRADITIONAL_PAIRS.split()},
     }
 )
