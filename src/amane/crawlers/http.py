@@ -13,8 +13,8 @@ get_json / post_json / _render`` 取到的文本类应答 (html / json / xml / t
 不记请求头、Cookie、Set-Cookie; 二进制 (``get_bytes`` / ``download``) 不截; 单个响应体超过 ``CAPTURE_MAX_BYTES``
 只留元信息并标 ``truncated``. 直连被拦截页判定为挑战而转浏览器时, 被拦的那份不留. 截取器按 ContextVar 生效, 对爬虫透明;
 页面的交付: ``Crawler.fetch`` 在详情阶段 (``_scrape``) 开 ``capture_detail()``, 结束时把页面并入外层; 调用方在
-``crawler.fetch`` 外面开 ``collect_details()`` (只收集、自己不记录, 搜索阶段的请求不会进来) 即可在 ``with`` 结束后取到该次
-详情阶段的全部页面. 不挂在 crawler 实例上 (实例被并发任务共用), 也不进 ``MediaMetadata`` 的序列化字段; 没有外层收集器时丢弃.
+``crawler.fetch`` 外面开 ``collect_details()`` 即可在 ``with`` 结束后取到该次详情阶段的全部页面 (``pages``); 搜索阶段的请求
+经 ``SearchTrace`` 另收在它的 ``search`` (只留最后 ``MAX_SEARCH_PAGES`` 份), 不进 ``pages``, 由调用方决定要不要 (引擎只在没找到时记). 不挂在 crawler 实例上 (实例被并发任务共用), 也不进 ``MediaMetadata`` 的序列化字段; 没有外层收集器时丢弃.
 视图同时把站点代理 (``SiteConfig.proxy``) 随渲染请求交给浏览器通道; 直连请求的代理由 ``WebClient`` 按 host 解析.
 """
 
@@ -118,6 +118,26 @@ class PageCapture:
         )
 
 
+MAX_SEARCH_PAGES = 4
+"""搜索阶段留下的页面数上限 (一次 miss 最多存最后这么多份搜索页)."""
+
+
+@dataclass
+class SearchTrace(PageCapture):
+    """搜索阶段 (``capture_detail()`` 之外) 的页面. 只在这次取回没找到时由引擎并进第一层 ``fetch_attempts``, 命中时丢弃."""
+
+    def __call__(self, **kwargs: Any) -> None:
+        super().__call__(**kwargs)
+        del self.pages[:-MAX_SEARCH_PAGES]  # 留最后几份: 搜索串往往逐个试, 最后一次最能说明为什么没找到
+
+
+@dataclass
+class DetailCollector(PageCapture):
+    """``collect_details()`` 的收集器: ``pages`` 是详情阶段的页面, ``search`` 是搜索阶段的页面."""
+
+    search: SearchTrace = field(default_factory=SearchTrace)
+
+
 _capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", default=None)
 
 
@@ -150,19 +170,26 @@ def discard_captured(pages: Iterable[CapturedPage]) -> None:
 
 
 @contextmanager
-def collect_details() -> Generator[PageCapture]:
-    """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面."""
-    collector = PageCapture()
+def collect_details() -> Generator[DetailCollector]:
+    """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面.
+
+    它同时把 ``search`` (``SearchTrace``) 绑成默认 sink: ``capture_detail()`` 之外 (搜索阶段) 的请求记在 ``search.pages``,
+    不进 ``pages``; 没找到时调用方把它们一并记下, 事后能分清是「下架」还是「搜索串错了」.
+    """
+    collector = DetailCollector()
     token = _capture_ctx.set(collector)
+    sink_token = bind_page_sink(collector.search)
     try:
         yield collector
     finally:
+        reset_page_sink(sink_token)
         _capture_ctx.reset(token)
 
 
 def _detail_sink() -> PageCapture | None:
-    """当前详情阶段的截取器: 只认 ``capture_detail()`` 绑定的 page sink. ``collect_details()`` 的外层收集器也在 ``_capture_ctx`` 里,
-    但它罩着整个 ``crawler.fetch`` (含搜索阶段), 不能拿来记页面 (否则浏览器渲染的搜索页会被截进来)."""
+    """当前截取器: ``capture_detail()`` 绑定的 page sink (详情阶段), 或 ``collect_details()`` 绑定的 ``SearchTrace`` (搜索阶段, 记在
+    收集器的 ``search``, 不进 ``pages``). ``collect_details()`` 的外层收集器本身在 ``_capture_ctx`` 里但不是 sink, 它的 ``pages``
+    只接收内层 ``capture_detail()`` 并入的详情页."""
     sink = get_page_sink()
     return sink if isinstance(sink, PageCapture) else None
 

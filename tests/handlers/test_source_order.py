@@ -84,6 +84,7 @@ def _handler(
     anchors: dict[ContentType, list[str]] | None = None,
     preferred_fields: list[MetadataField] | None = None,
     unmask: bool = True,
+    minor_words: bool = True,
 ) -> ScrapeHandler:
     scraping: dict[str, object] = {}
     if routes is not None:
@@ -96,7 +97,7 @@ def _handler(
     hot = HotSettings(
         scraping=ScrapingConfig.model_validate(scraping),
         nfo_import=NfoImportConfig.model_validate(nfo_import),
-        unmask=UnmaskConfig(enabled=unmask),
+        unmask=UnmaskConfig(enabled=unmask, minor_words=minor_words),
     )
     return ScrapeHandler(
         repo=repo,
@@ -123,7 +124,7 @@ def _payload(media_id: int | None, *, legacy: bool = True) -> ScrapePayload:
 
 
 _MASKED = "女子●生とJ●"
-_CLEAN = "まったく別の書き方をした綺麗なタイトルです"
+_CLEAN = "女子高生とJK"
 
 _ONLINE = {"title": "日本語タイトル", "plot": "日本語のあらすじ", "studio": "新片商", "actors": ["演员甲"]}
 
@@ -419,7 +420,7 @@ async def test_upsert_releases_locks_in_the_same_write(repo: Repository) -> None
 
 # --- 导入旧 NFO 时打码换来源 ---
 
-_NFO_CLEAN = "女子高生とJKの旧ＮＦＯ版"
+_NFO_CLEAN = "女子校生とJK"
 _NFO_JP = NFO.replace("<title>ABC-123 中文标题</title>", f"<title>{_NFO_CLEAN}</title>")
 
 
@@ -430,7 +431,13 @@ async def test_import_swap_stops_at_nfo_position_and_syncs_review(
     """路由 dmm > 旧 NFO > javdb: dmm 打码还原不了, javdb 在旧 NFO 之后不当候选, 走到旧 NFO 的位置取旧 NFO 的值."""
     crawlers = {DMM: _Crawler(title=_MASKED, studio="新片商"), JAVDB: _Crawler(title=_CLEAN, studio="新片商")}
     handler = _handler(
-        repo, resource_store, crawlers, adjudicator=_Adjudicator(), routes=[DMM, NFO_SITE, JAVDB], unmask=True
+        repo,
+        resource_store,
+        crawlers,
+        adjudicator=_Adjudicator(),
+        routes=[DMM, NFO_SITE, JAVDB],
+        unmask=True,
+        minor_words=False,
     )
 
     result = await handler.handle(_payload(await _media(repo, tmp_path, _NFO_JP)))
@@ -475,7 +482,9 @@ async def test_import_swap_takes_clean_source_before_nfo_and_updates_online_valu
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=_CLEAN)}
-    handler = _handler(repo, resource_store, crawlers, adjudicator=_Adjudicator(), routes=[DMM, JAVDB, NFO_SITE])
+    handler = _handler(
+        repo, resource_store, crawlers, adjudicator=_Adjudicator(), routes=[DMM, JAVDB, NFO_SITE], minor_words=False
+    )
 
     await handler.handle(_payload(await _media(repo, tmp_path, _NFO_JP)))
 
@@ -494,7 +503,14 @@ async def test_import_swap_skips_fields_outside_order_fields(
     """不在 order_fields 里的字段 (由大模型裁决) 不换来源."""
     nfo = NFO.replace("<title>ABC-123 中文标题</title>", "")
     crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=_CLEAN)}
-    handler = _handler(repo, resource_store, crawlers, routes=[DMM, JAVDB, NFO_SITE], order_fields=[F.PLOT, F.STUDIO])
+    handler = _handler(
+        repo,
+        resource_store,
+        crawlers,
+        routes=[DMM, JAVDB, NFO_SITE],
+        order_fields=[F.PLOT, F.STUDIO],
+        minor_words=False,
+    )
 
     await handler.handle(_payload(await _media(repo, tmp_path, nfo)))
 
@@ -620,7 +636,9 @@ async def test_masked_field_swaps_to_clean_source(
     repo: Repository, resource_store: ResourceStore, clean: str, title: str, source: str, pending_records: int
 ) -> None:
     crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=clean)}
-    handler = _handler(repo, resource_store, crawlers, routes=[DMM, JAVDB], anchors={ContentType.CENSORED: [DMM]})
+    handler = _handler(
+        repo, resource_store, crawlers, routes=[DMM, JAVDB], anchors={ContentType.CENSORED: [DMM]}, minor_words=False
+    )
 
     result = await handler.handle(_payload(None, legacy=False))
 
@@ -645,3 +663,19 @@ async def test_masked_field_not_swapped_when_unmask_disabled(repo: Repository, r
 
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.title == _MASKED
+
+
+@pytest.mark.asyncio
+async def test_masked_field_restored_in_place_with_default_settings(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """默认设置 (含 minor_words) 下 ``女子●生`` 在原位还原, 来源不变, 不触发换来源."""
+    crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=_CLEAN)}
+    handler = _handler(repo, resource_store, crawlers, routes=[DMM, JAVDB], anchors={ContentType.CENSORED: [DMM]})
+
+    result = await handler.handle(_payload(None, legacy=False))
+
+    assert result.success is True and result.result is not None
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == _CLEAN and meta.field_sources["title"] == DMM
+    assert not [w for w in result.result.warnings if "打码还原不了" in w]
