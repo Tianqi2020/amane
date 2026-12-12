@@ -1865,6 +1865,55 @@ class UnmaskConfig(SettingsModel):
     )
 
 
+type FacetNameSourceName = Literal["manual", "en", "ja"]
+"""片商 / 厂牌显示名的取值来源, 取值同 ``db/facet_names.NameSource``: manual 是人手建的 alias 的目标, en / ja 是 r18dev 牌子的英文 / 日文名."""
+
+
+def _default_studio_order() -> list[FacetNameSourceName]:
+    return ["manual", "en", "ja"]
+
+
+def _default_publisher_order() -> list[FacetNameSourceName]:
+    return ["manual", "ja"]
+
+
+def _unique_order(value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
+    if not value:
+        raise ValueError("至少要有一个取值来源")
+    if len(set(value)) != len(value):
+        raise ValueError("取值来源不能重复")
+    return value
+
+
+class FacetNamesConfig(SettingsModel):
+    """片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.
+
+    口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;
+    认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.
+    """
+
+    enabled: bool = Field(
+        default=True,
+        description="允许「同步片商 / 厂牌名」任务改规则与库里的名字; 关闭后任务只记一条日志, 已有规则照常生效",
+    )
+    studio_order: list[FacetNameSourceName] = Field(
+        default_factory=_default_studio_order,
+        description="片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的",
+    )
+    publisher_order: list[FacetNameSourceName] = Field(
+        default_factory=_default_publisher_order,
+        description="厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用",
+    )
+    sync_after_r18_import: bool = Field(
+        default=True, description="r18dev 数据包导入成功后自动同步一次片商 / 厂牌名 (需同时开启 enabled)"
+    )
+
+    @field_validator("studio_order", "publisher_order")
+    @classmethod
+    def _check_order(cls, value: list[FacetNameSourceName]) -> list[FacetNameSourceName]:
+        return _unique_order(value)
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -2121,6 +2170,7 @@ class HotSettings(SettingsModel):
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
     facet_dedup: FacetDedupConfig = FacetDedupConfig()
+    facet_names: FacetNamesConfig = Field(default_factory=FacetNamesConfig)
     video_info: VideoInfoConfig = VideoInfoConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
