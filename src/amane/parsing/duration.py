@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from .file_info import parse_file_info
+from .file_info import CD_MARKER_TAIL, parse_file_info
 
 __all__ = [
     "CopyFile",
@@ -53,7 +53,7 @@ class _Part:
 
 _STRONG = re.compile(r"[-_.](?:CD|PART)(\d{1,2})", re.IGNORECASE)
 _WEAK_LETTER = re.compile(r"-([AB])(?=\.|$)", re.IGNORECASE)
-_WEAK_DIGIT = re.compile(r"-([1-9])$")
+_WEAK_DIGIT = re.compile(rf"-([1-9])(?={CD_MARKER_TAIL})", re.IGNORECASE)
 
 
 def _part_of(file: CopyFile) -> _Part | None:
@@ -69,7 +69,8 @@ def _part_of(file: CopyFile) -> _Part | None:
     elif (m := _WEAK_LETTER.search(stem)) is not None:
         number, strong, bare = ord(m[1].upper()) - ord("A") + 1, False, stem[: m.start()] + stem[m.end() :]
     elif (m := _WEAK_DIGIT.search(stem)) is not None:
-        number, strong, bare = int(m[1]), False, stem[: m.start()]
+        # 分集号之后的中字 / 破解标记留在分组键里: X-1-U / X-2-U 一组, X-1 / X-2 另成一组.
+        number, strong, bare = int(m[1]), False, stem[: m.start()] + stem[m.end() :]
     else:
         cd = parse_file_info(path=path).cd
         if cd is None:
