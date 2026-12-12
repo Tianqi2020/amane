@@ -59,6 +59,8 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 长文本 (`plot` / 演员 `overview`) 存**纯文本**: 上游的 HTML 片段、HTML 实体、异体空白 (NBSP / 全角空格)、XML 非法字符在入库前归一, HTML 换行与段落变成 `\n` 与空行. 归一必须幂等, 只在聚合输出与落库写入两处发生 (见 `utils/text.py`), 因此 `raw` 快照、merge 输入与库内值是同一份规范文本; 消费端 (NFO 写出、前端) 不识别 HTML. 存量行在下次写入时被清理.
 
+`title` 开头的本片番号 (大小写、连字符、空格、0 填充的差异都算) 在同一入口 (`aggregate/engine.py::_normalize_source_text`, `utils/text.py::strip_number_prefix`) 对所有来源统一剥掉, 爬虫不各自处理; 它是确定性规则, 第一层快照里的标题因此也不带番号前缀. 标题里的促销标记按设置 `scraping.title_noise_patterns` (正则词表, 默认覆盖 4K 映像宣传、`（BOD）`、MGS 特典映像与配信 / 特典宣传括号) 整段去掉, 只在取值时做 (`aggregate/engine.py::_fill_scalar`, 词表经 `title_noise_patterns` 带入), 第一层快照与 `raw` 存来源原文, 改词表不让快照变; 清完为空则不动.
+
 ### `field_sources`
 
 `{field_name: site_name}`, 仅记录**单源字段**的来源; 多源字段自带来源结构, 不写入. 只有非空取值才记来源, 因此为空不代表刮削失败 (判据见 [task-system.md](task-system.md)). 手动写入 (`WriteMode.MANUAL`: 编辑接口、助理、人工审核、合并对话框选定的来源值; 合并带的来源名被 `manual` 覆盖) 的字段记 `manual` (`MANUAL_FIELD_SOURCE`), 旧 NFO 导入的锁解开判定据此认出人工改动; 字段解锁后的自动写入改回站点. 用途是调试多源不一致与前端展示来源, 除此之外不参与业务逻辑; 未锁定字段重新刮削后被覆盖, 锁定字段保留原来源 (见「字段锁定」).
@@ -188,6 +190,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |--------|------|
 | `alias` | 源名映射到目标名; **表内保持单跳规范形** (写入时压缩入边, apply 不递归). 演员不使用该规则, 由 `ActorAlias` 行承担 |
 | `block` | 源名永久剔除; 指向该名的 alias 入边一并压成 block |
+
+`FacetRule.origin` (`manual` / `r18dev`, 旧行迁成 `manual`)、`evidence` (JSON, 可空) 与 `source_key` (自动规则来源名的比对键, 带索引, 手动行为空; 刮削时精确规则与实体都没命中的片商 / 发行商写法按它找同键的自动规则) 区分规则来路: 界面与接口建的都是 `manual`; 「同步片商 / 厂牌名」按 r18dev 牌子算出的单跳 alias 是 `r18dev` (只有片商与发行商), 依据记 r18dev 的表与 id、数据包导入时间 (只在表与 id 变化时才更新)、代码版本. 自动规则可整批重算 (只动 `r18dev` 行, `evidence` 里只有表、id、按片统计 (`by_film`, 按片写的规则才有)、争用 (`contested_with`)、孪生 (`twins`, 两个孪生牌子并成一个时记并起来的全部 id)、显示名退位 (`display_fallback`: `wanted` / `used` / `contested_with`) 参与「是否变了」的比较, 所以重跑零变化), 人改了自动规则的去向或把它压成 block 时这一行转成 `manual`; 手动行自动重算一律不动. 显示名映射的算法在 `db/facet_names.py`, 任务见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
 
 `tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
 
