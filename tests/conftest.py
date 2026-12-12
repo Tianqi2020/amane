@@ -235,3 +235,21 @@ def _isolate_task_recorder():
     except ValueError:  # 用例在别的上下文里 (async) 跑完, token 不属于当前上下文
         _recorder_ctx.set(None)
         _task_id_ctx.set(None)
+
+
+@pytest.fixture(autouse=True)
+def _lineage_guard_strict() -> Iterator[None]:
+    """写库守卫: 测试里 Metadata 值列在没有 ``lineage_write`` 范围时被改就报错 (环境变量 ``LINEAGE_REPORT`` 给出时改为只收集).
+
+    收集模式把各工作进程见到的违规写进 ``LINEAGE_REPORT`` 指向的文件, 用来找出没接第二层记录的入口.
+    """
+    from amane.lineage import guard
+
+    report = os.environ.get("LINEAGE_REPORT")
+    guard.set_strict(report is None)
+    guard.VIOLATIONS.clear()
+    yield
+    if report and guard.VIOLATIONS:
+        with open(report, "a", encoding="utf-8") as fh:
+            fh.writelines(f"{where}\t{count}\n" for where, count in guard.VIOLATIONS.items())
+    guard.set_strict(False)

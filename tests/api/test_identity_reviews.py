@@ -100,7 +100,7 @@ async def test_same_reuses_queued_organize(client: AsyncClient, repo: Repository
     assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
 
 
-async def _witness_conflict(repo: Repository):
+async def _witness_conflict(repo: Repository, *, auto_organize: bool = False):
     """条目里 dmm 被扣着 (held)、javbus 被排除 (excluded); 一条 witness_conflict 待审. 返回 (metadata, review)."""
     snap = {"number": NUMBER, "title": "网上", "runtime": 100}
     meta = await repo.upsert_metadata(
@@ -112,7 +112,7 @@ async def _witness_conflict(repo: Repository):
             "local_nfo": {"title": "旧"},
         },
     )
-    library = await repo.create_library(name="lib", path="/lib", auto_organize=False)
+    library = await repo.create_library(name="lib", path="/lib", auto_organize=auto_organize)
     assert meta.id is not None and library.id is not None
     media = await repo.create_media_file(library.id, path=f"/lib/{NUMBER}.mp4", metadata_id=meta.id, number=NUMBER)
     assert media.id is not None
@@ -161,7 +161,7 @@ async def test_three_actions_each_do_one_thing(
     assert after is not None
     assert {k: v for k, v in _states(after.raw).items() if k != "local_nfo"} == states
     if action == "online":
-        assert after.raw["dmm"]["_identity"]["fp"]  # 放行记录带内容指纹
+        assert after.raw["dmm"]["_identity"]["dims"]  # 放行记录带内容指纹
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -179,6 +179,58 @@ async def test_online_release_can_be_undone(client: AsyncClient, repo: Repositor
     assert after.raw["dmm"]["title"] == "网上"
     # 没选过「是网上那部」的项没有可撤销的.
     assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nfo_choice_can_be_undone_and_touches_no_snapshot(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    _meta, review = await _witness_conflict(repo)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "nfo"})).status_code == 200
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["review"]["status"] == IdentityReviewStatus.PENDING.value
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert (_states(after.raw)["dmm"], _states(after.raw)["javbus"]) == ("held", "excluded")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_only_removes_what_this_click_released(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """别的原因留下的 released 不被撤销: 这次点击只放行了 held / excluded 的站, 撤销只去掉这几个."""
+    meta, review = await _witness_conflict(repo)
+    raw = dict(meta.raw)
+    raw["r18dev"] = {"title": "x", "_identity": {"state": "released", "at": "old", "dims": {}}}
+    await repo.upsert_metadata(NUMBER, raw=raw)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})).status_code == 200
+
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "undo"})).status_code == 200
+
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None
+    assert _states(after.raw)["r18dev"] == "released"
+    assert _states(after.raw)["dmm"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_second_click_on_a_resolved_review_conflicts(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """乐观并发: 已被处理的项再点 (另一个人先点了) 返回 409, 不覆盖先到的选择; 后到的 online 放行的站也撤回."""
+    _meta, review = await _witness_conflict(repo)
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "nfo"})).status_code == 200
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})
+
+    assert resp.status_code == 409
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None and _states(after.raw)["dmm"] == "held"
+    fresh = await repo.get_identity_review(review.id or 0)
+    assert fresh is not None and fresh.resolution is IdentityResolution.NFO
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -202,3 +254,61 @@ async def test_duration_reviews_only_accept_same(client: AsyncClient, repo: Repo
     resp = await client.post(f"identity-reviews/{row.id}/resolve", json={"action": "online"})
 
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("action", "queued"), [("same", 0), ("nfo", 1), ("online", 1)])
+async def test_choice_queues_one_cache_rescrape_that_does_not_organize(
+    client: AsyncClient, repo: Repository, stop_worker: None, action: str, queued: int
+) -> None:
+    """选了「是网上那部」「是旧 NFO 那部」之后自动排一次缓存重刮 (只刮削, 不落盘); 只放行整理不重刮."""
+    _meta, review = await _witness_conflict(repo)
+
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": action})).status_code == 200
+
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    assert len(tasks) == queued
+    assert not await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    for task in tasks:
+        assert task.payload["legacy_nfo"] is True and set(task.payload["use_cache"]) >= {"metadata"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_choice_is_recorded_in_lineage_as_user_decision(
+    client: AsyncClient, repo: Repository, app, stop_worker: None
+) -> None:
+    from amane.lineage.store import JUDGMENTS
+
+    meta, review = await _witness_conflict(repo)
+    store = app.state.runtime.lineage_store
+    await store.record_user_decision(meta.number, "", metadata_id=meta.id, decision="seed")  # 当前判定的起点
+
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})).status_code == 200
+
+    current = await store.rows(JUDGMENTS, {"number": meta.number})
+    assert len(current) == 1
+    assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
+        "user",
+        "user_online",
+        review.id,
+    )
+    history = await store.rows(JUDGMENTS, {"number": meta.number}, current=False)
+    assert len(history) == 2 and history[0]["superseded_by"] == current[0]["id"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("action", "ready"), [("nfo", True), ("online", True), ("same", False)])
+async def test_which_film_answers_never_queue_organize_even_with_auto_organize(
+    client: AsyncClient, repo: Repository, stop_worker: None, action: str, ready: bool
+) -> None:
+    """「是网上那部」「是旧 NFO 那部」只回答是哪部片: 库开了自动整理也不排整理 (整理只由用户本人发起, 且可能先于重刮写出旧值), 只提示可以去整理;
+    「只放行整理」是用户明确点的整理, 照旧排."""
+    _meta, review = await _witness_conflict(repo, auto_organize=True)
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": action})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["organize_ready"] is ready
+    organize = await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    assert (len(organize) == 1) is (action == "same") and (body["organize_task_ids"] == []) is (action != "same")

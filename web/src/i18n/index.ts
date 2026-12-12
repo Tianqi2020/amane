@@ -17,6 +17,7 @@ import enNetworkCheck from "./locales/en/networkCheck.json";
 import enFeeds from "./locales/en/feeds.json";
 import enFileBrowser from "./locales/en/fileBrowser.json";
 import enLibrary from "./locales/en/library.json";
+import enLineage from "./locales/en/lineage.json";
 import enLogs from "./locales/en/logs.json";
 import enMetadata from "./locales/en/metadata.json";
 import enNfoReviews from "./locales/en/nfoReviews.json";
@@ -35,6 +36,7 @@ import zhCNNetworkCheck from "./locales/zh-CN/networkCheck.json";
 import zhCNFeeds from "./locales/zh-CN/feeds.json";
 import zhCNFileBrowser from "./locales/zh-CN/fileBrowser.json";
 import zhCNLibrary from "./locales/zh-CN/library.json";
+import zhCNLineage from "./locales/zh-CN/lineage.json";
 import zhCNLogs from "./locales/zh-CN/logs.json";
 import zhCNMetadata from "./locales/zh-CN/metadata.json";
 import zhCNNfoReviews from "./locales/zh-CN/nfoReviews.json";
@@ -57,6 +59,7 @@ export const resources = {
     feeds: zhCNFeeds,
     fileBrowser: zhCNFileBrowser,
     library: zhCNLibrary,
+    lineage: zhCNLineage,
     metadata: zhCNMetadata,
     plugins: zhCNPlugins,
     tasks: zhCNTasks,
@@ -76,6 +79,7 @@ export const resources = {
     feeds: enFeeds,
     fileBrowser: enFileBrowser,
     library: enLibrary,
+    lineage: enLineage,
     metadata: enMetadata,
     plugins: enPlugins,
     tasks: enTasks,

@@ -1,0 +1,351 @@
+"""全机测试排队插件 (tests/pytest_slot_queue.py). 一律用临时锁目录, 不碰真实名额."""
+
+import io
+import os
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests import pytest_slot_queue as psq
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """去掉会影响插件的环境变量 (本测试自己可能就跑在 CI / xdist worker 里), 锁目录指到临时目录."""
+    for key in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "PYTEST_XDIST_WORKER",
+        *(k for k in os.environ if k.startswith("AMANE_PYTEST_")),
+    ):
+        monkeypatch.delenv(key, raising=False)
+    slot_dir = tmp_path / "slots"
+    monkeypatch.setenv(psq.ENV_SLOT_DIR, str(slot_dir))
+    monkeypatch.setattr(psq, "_held", None)
+    return slot_dir
+
+
+def _settings(slot_dir: Path, **kw: float) -> psq.Settings:
+    base = {"slots": 3, "workers": 4, "timeout": 1.0, "poll": 0.01}
+    base.update(kw)
+    return psq.Settings(
+        slot_dir=slot_dir,
+        slots=int(base["slots"]),
+        workers=int(base["workers"]),
+        timeout=base["timeout"],
+        poll=base["poll"],
+    )
+
+
+def test_clamp_numprocesses() -> None:
+    clamp = psq.clamp_numprocesses
+    assert clamp("logical", 4) == (4, True)
+    assert clamp("auto", 4) == (4, True)
+    assert clamp(16, 4) == (4, True)
+    assert clamp(4, 4) == (4, False)
+    assert clamp(2, 4) == (2, False)
+    assert clamp(0, 4) == (0, False)
+    assert clamp(None, 4) == (None, False)
+
+
+def test_cmdline_main_rewrites_and_reports(clean_env: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    for original, expected in [("logical", 4), ("auto", 4), (9, 4), (3, 3), (0, 0), (None, None)]:
+        config = SimpleNamespace(option=SimpleNamespace(numprocesses=original))
+        psq._rewrite_numprocesses(config)  # type: ignore[arg-type]
+        assert config.option.numprocesses == expected
+    # 没有 xdist 时 (无 numprocesses 选项) 不报错
+    psq._rewrite_numprocesses(SimpleNamespace(option=SimpleNamespace()))  # type: ignore[arg-type]
+
+
+def test_cmdline_main_prints_chinese_note(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "__stderr__", buf)
+    config = SimpleNamespace(option=SimpleNamespace(numprocesses="logical"))
+    psq._rewrite_numprocesses(config)  # type: ignore[arg-type]
+    assert "-n logical 已改为 -n 4" in buf.getvalue()
+
+
+def test_ci_and_escape_hatch_skip(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key, value in [("CI", "true"), ("GITHUB_ACTIONS", "true"), (psq.ENV_NO_QUEUE, "1")]:
+        monkeypatch.setenv(key, value)
+        assert psq.queue_disabled()
+        config = SimpleNamespace(option=SimpleNamespace(numprocesses="logical"), getoption=lambda *_a, **_k: False)
+        psq._rewrite_numprocesses(config)  # type: ignore[arg-type]
+        assert config.option.numprocesses == "logical"
+        psq.pytest_configure(config)  # type: ignore[arg-type]
+        assert psq._held is None
+        assert not clean_env.exists()
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("CI", "0")
+    assert not psq.queue_disabled()
+
+
+def test_worker_does_not_take_slot(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = SimpleNamespace(option=SimpleNamespace(numprocesses="logical"), getoption=lambda *_a, **_k: False)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    psq._rewrite_numprocesses(config)  # type: ignore[arg-type]
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    assert config.option.numprocesses == "logical"
+    assert psq._held is None
+    assert not clean_env.exists()
+    # 以 config.workerinput 判定的 worker 同样不抢
+    monkeypatch.delenv("PYTEST_XDIST_WORKER")
+    config.workerinput = {}
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    assert psq._held is None
+
+
+def test_acquire_and_release(clean_env: Path) -> None:
+    handles = [psq.try_acquire_slot(clean_env, 3) for _ in range(3)]
+    assert all(h is not None for h in handles)
+    assert sorted(h.index for h in handles if h) == [0, 1, 2]
+    assert psq.try_acquire_slot(clean_env, 3) is None  # 全满
+    handles[1].release()  # type: ignore[union-attr]
+    again = psq.try_acquire_slot(clean_env, 3)
+    assert again is not None
+    assert again.index == 1
+    again.release()
+    again.release()  # 重复释放无副作用
+    for h in handles:
+        h.release()  # type: ignore[union-attr]
+    assert psq.try_acquire_slot(clean_env, 3) is not None
+
+
+def test_configure_holds_and_unconfigure_releases(clean_env: Path) -> None:
+    config = SimpleNamespace(getoption=lambda *_a, **_k: False)
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    assert psq._held is not None
+    held = [psq.try_acquire_slot(clean_env, 3) for _ in range(2)]
+    assert psq.try_acquire_slot(clean_env, 3) is None  # 占了一个, 只剩 2 个
+    for h in held:
+        h.release()  # type: ignore[union-attr]
+    psq.pytest_unconfigure(config)  # type: ignore[arg-type]
+    assert psq._held is None
+    again = psq.try_acquire_slot(clean_env, 3)
+    assert again is not None
+    again.release()
+
+
+def test_collect_only_takes_no_slot(clean_env: Path) -> None:
+    psq.pytest_configure(SimpleNamespace(getoption=lambda *_a, **_k: True))  # type: ignore[arg-type]
+    assert psq._held is None
+
+
+def test_queue_waits_until_slot_freed(clean_env: Path) -> None:
+    held = [psq.try_acquire_slot(clean_env, 2) for _ in range(2)]
+    out = io.StringIO()
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            held[0].release()  # type: ignore[union-attr]
+
+    handle = psq.acquire_slot(_settings(clean_env, slots=2, timeout=100, poll=1), out=out, sleep=sleep)
+    assert handle.index == 0
+    assert len(sleeps) == 3
+    text = out.getvalue()
+    assert "排队中: 前面还有 2 组在跑" in text
+    assert "已拿到名额 1/2" in text
+    handle.release()
+    held[1].release()  # type: ignore[union-attr]
+
+
+def test_queue_timeout(clean_env: Path) -> None:
+    held = [psq.try_acquire_slot(clean_env, 1)]
+    clock = [0.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    with pytest.raises(psq.QueueTimeoutError, match="排队超过 5 秒"):
+        psq.acquire_slot(
+            _settings(clean_env, slots=1, timeout=5, poll=1), out=io.StringIO(), sleep=sleep, monotonic=lambda: clock[0]
+        )
+    assert clock[0] == 5
+    held[0].release()  # type: ignore[union-attr]
+
+
+def test_configure_timeout_is_usage_error(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(psq.ENV_SLOTS, "1")
+    monkeypatch.setenv(psq.ENV_TIMEOUT, "0")
+    held = psq.try_acquire_slot(clean_env, 1)
+    with pytest.raises(pytest.UsageError, match="排队超过"):
+        psq.pytest_configure(SimpleNamespace(getoption=lambda *_a, **_k: False))  # type: ignore[arg-type]
+    assert psq._held is None
+    held.release()  # type: ignore[union-attr]
+
+
+def test_load_settings_from_env(tmp_path: Path) -> None:
+    env = {
+        psq.ENV_SLOT_DIR: str(tmp_path),
+        psq.ENV_SLOTS: "5",
+        psq.ENV_WORKERS: "2",
+        psq.ENV_TIMEOUT: "30",
+        psq.ENV_POLL: "0.5",
+    }
+    s = psq.load_settings(env)
+    assert (s.slot_dir, s.slots, s.workers, s.timeout, s.poll) == (tmp_path, 5, 2, 30.0, 0.5)
+    d = psq.load_settings({"LOCALAPPDATA": str(tmp_path), "HOME": str(tmp_path)})
+    assert (d.slots, d.workers, d.timeout) == (3, 4, 7200.0)
+    assert d.slot_dir.name == "amane-pytest-slots"
+    assert "amane" + os.sep + "pytest-slots" not in str(d.slot_dir).lower()
+    bad = psq.load_settings({psq.ENV_SLOTS: "x", psq.ENV_WORKERS: "0"})
+    assert (bad.slots, bad.workers) == (3, 1)
+
+
+_HOLDER = textwrap.dedent(
+    """
+    import sys, time
+    from pathlib import Path
+    from tests import pytest_slot_queue as psq
+    h = psq.try_acquire_slot(Path(sys.argv[1]), int(sys.argv[2]))
+    print("held" if h else "none", flush=True)
+    time.sleep(float(sys.argv[3]))
+    """
+)
+
+
+def _spawn_holder(slot_dir: Path, slots: int, seconds: float) -> subprocess.Popen[str]:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, str(slot_dir), str(slots), str(seconds)],
+        cwd=REPO_ROOT,
+        stdout=subprocess.PIPE,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_cross_process_lock_and_release_on_kill(clean_env: Path) -> None:
+    proc = _spawn_holder(clean_env, 1, 60)
+    try:
+        assert psq.try_acquire_slot(clean_env, 1) is None  # 另一个进程持有
+    finally:
+        proc.kill()
+        proc.wait()
+    # 进程被杀后锁由操作系统释放, 不留死锁 (Windows 上释放可能晚几百毫秒)
+    handle = None
+    for _ in range(100):
+        handle = psq.try_acquire_slot(clean_env, 1)
+        if handle is not None:
+            break
+        time.sleep(0.1)
+    assert handle is not None
+    handle.release()
+
+
+def _run_pytest(
+    tmp_path: Path, slot_dir: Path, *args: str, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    proj = tmp_path / "proj"
+    proj.mkdir(exist_ok=True)
+    (proj / "test_a.py").write_text("def test_a():\n    assert True\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "PYTEST_XDIST_WORKER")}
+    env = {k: v for k, v in env.items() if not k.startswith("AMANE_PYTEST_")}
+    env.update(
+        PYTHONPATH=str(REPO_ROOT),
+        PYTHONIOENCODING="utf-8",
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="",
+        **{psq.ENV_SLOT_DIR: str(slot_dir)},
+        **(env_extra or {}),
+    )
+    env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "tests.pytest_slot_queue", "-p", "no:cacheprovider", *args],
+        cwd=proj,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def test_end_to_end_rewrites_n_and_runs(tmp_path: Path, clean_env: Path) -> None:
+    res = _run_pytest(tmp_path, clean_env, "-n", "logical", "-q")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "-n logical 已改为 -n 4" in res.stderr
+    assert "4 workers" in res.stdout or "gw3" in res.stdout or "1 passed" in res.stdout
+    # 退出后名额已还
+    handles = [psq.try_acquire_slot(clean_env, 3) for _ in range(3)]
+    assert all(handles)
+    for h in handles:
+        h.release()  # type: ignore[union-attr]
+
+
+def test_end_to_end_queues_then_runs_and_times_out(tmp_path: Path, clean_env: Path) -> None:
+    holders = [_spawn_holder(clean_env, 3, 60) for _ in range(3)]
+    try:
+        res = _run_pytest(tmp_path, clean_env, "-q", env_extra={psq.ENV_TIMEOUT: "1", psq.ENV_POLL: "0.2"})
+        assert res.returncode != 0
+        assert "排队中: 前面还有 3 组在跑" in res.stderr
+        assert "排队超过 1 秒" in res.stderr
+        # 逃生开关不排队
+        res = _run_pytest(tmp_path, clean_env, "-q", env_extra={psq.ENV_NO_QUEUE: "1", psq.ENV_TIMEOUT: "1"})
+        assert res.returncode == 0, res.stdout + res.stderr
+        # CI 不排队也不改 -n
+        res = _run_pytest(tmp_path, clean_env, "-q", "-n", "2", env_extra={"CI": "true"})
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "排队" not in res.stderr
+    finally:
+        for p in holders:
+            p.kill()
+            p.wait()
+    res = _run_pytest(tmp_path, clean_env, "-q")
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_slot_held_marker_set_and_cleared(clean_env: Path) -> None:
+    config = SimpleNamespace(getoption=lambda *_a, **_k: False)
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    assert os.environ[psq.ENV_SLOT_HELD] == str(os.getpid())
+    psq.pytest_unconfigure(config)  # type: ignore[arg-type]
+    assert psq.ENV_SLOT_HELD not in os.environ
+
+
+def test_marker_not_set_without_slot(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = SimpleNamespace(getoption=lambda *_a, **_k: False)
+    monkeypatch.setenv("CI", "1")
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    monkeypatch.delenv("CI")
+    monkeypatch.setenv(psq.ENV_NO_QUEUE, "1")
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    monkeypatch.delenv(psq.ENV_NO_QUEUE)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    psq.pytest_configure(config)  # type: ignore[arg-type]
+    monkeypatch.delenv("PYTEST_XDIST_WORKER")
+    psq.pytest_configure(SimpleNamespace(getoption=lambda *_a, **_k: True))  # type: ignore[arg-type]  # collect-only
+    assert psq.ENV_SLOT_HELD not in os.environ
+    assert psq._held is None
+
+
+def test_nested_pytest_does_not_block_when_slots_full(tmp_path: Path, clean_env: Path) -> None:
+    """名额全满 (其中一个就是父进程自己): 带标记的嵌套 pytest 不排队, -n 照常改写."""
+    holders = [psq.try_acquire_slot(clean_env, 3) for _ in range(3)]
+    try:
+        res = _run_pytest(
+            tmp_path,
+            clean_env,
+            "-q",
+            "-n",
+            "logical",
+            env_extra={psq.ENV_SLOT_HELD: str(os.getpid()), psq.ENV_TIMEOUT: "1", psq.ENV_POLL: "0.2"},
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "排队中" not in res.stderr
+        assert "-n logical 已改为 -n 4" in res.stderr
+    finally:
+        for h in holders:
+            h.release()  # type: ignore[union-attr]

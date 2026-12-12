@@ -1,0 +1,92 @@
+{
+  "title": "来源追溯",
+  "description": "查库里每个值来自哪个站、那个站当时被判成什么；可以把可疑的站强制重新请求一遍（不落盘、不整理）。",
+  "error": "查询失败",
+  "run": "查询",
+  "empty": "没有符合条件的记录。",
+  "summary": "共 {{rows}} 条，涉及 {{movies}} 部片",
+  "truncated": "（已截断，请加条件或调大上限）",
+  "superseded": "（已被取代）",
+  "exportTsv": "导出 TSV",
+  "preset": {
+    "barred": "来源被判为另一部",
+    "durationFar": "时长对不上",
+    "everAffected": "曾经受影响",
+    "productMismatch": "商品编号不一致",
+    "lockedBarred": "锁定值的来源有问题",
+    "selfcheck": "库值无来源记录",
+    "disputed": "存疑的来源（照常供值，可一键换源）"
+  },
+  "filter": {
+    "numbers": "番号（空格分隔）",
+    "site": "来源站",
+    "field": "字段",
+    "verdict": "来源站判定",
+    "duration": "与文件时长",
+    "since": "写入不早于",
+    "until": "写入不晚于",
+    "payload": "快照哈希",
+    "limit": "上限",
+    "productMismatch": "商品编号与 DMM 不一致",
+    "everAffected": "含已被取代的记录（曾经受影响）",
+    "lockedBarred": "锁定值的来源被判为另一部"
+  },
+  "col": {
+    "number": "番号",
+    "field": "字段",
+    "value": "值",
+    "source": "来源",
+    "verdict": "判定",
+    "judgedAt": "判定时间",
+    "issue": "问题",
+    "detail": "说明"
+  },
+  "verdict": {
+    "accepted": "采用",
+    "excluded": "已排除",
+    "held": "定不下",
+    "disputed": "存疑",
+    "demoted": "降级",
+    "released": "已放行",
+    "stale": "旧数据",
+    "failed": "抓取失败"
+  },
+  "origin": {
+    "site": "站点",
+    "manual": "手改",
+    "legacy_nfo": "旧 NFO",
+    "derived": "派生",
+    "unsourced": "无来源",
+    "kept": "保留原值"
+  },
+  "rescrape": {
+    "button": "重刮选中的 {{n}} 部（可疑站不用缓存）",
+    "done": "已提交 {{n}} 个刮削任务",
+    "note": "一键重刮只重新刮削：命中条件的站强制重新请求，其余站照常用缓存；不落盘、不整理。"
+  },
+  "panel": {
+    "title": "字段来源",
+    "show": "展开",
+    "hide": "收起",
+    "loading": "加载中…",
+    "empty": "这部片还没有来源记录（下次刮削后生成）。",
+    "noBasis": "没有判定依据",
+    "locked": "已锁定"
+  },
+  "choose": {
+    "done": "已把「{{field}}」改用 {{site}} 的值（记为用户选择）",
+    "failed": "换源失败"
+  },
+  "issue": {
+    "title": "锁定的「{{field}}」来自被判成别的片的来源",
+    "body": "这个值的来源站 {{site}} 现在被判为「{{verdict}}」，值可能是另一部片的。可以改用下面的站，或解锁让它随下次刮削更新。",
+    "useSite": "改用 {{site}}",
+    "unlockHint": "也可以在字段上直接解锁。"
+  },
+  "disagree": {
+    "title": "「{{field}}」各来源不一致",
+    "body": "当前取自 {{chosen}}，多数独立来源给的是：{{majority}}",
+    "useSite": "改用 {{site}}（并锁定）",
+    "lockNote": "换源后这个字段会锁定，不再随刮削更新，可在详情页解锁。"
+  }
+}

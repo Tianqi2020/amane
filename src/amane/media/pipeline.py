@@ -4,7 +4,7 @@
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,6 +43,8 @@ class MaterializedImages:
     poster_urls: list[str]
     thumb_urls: list[str]
     trailer_urls: list[str]
+    origins: dict[str, str] = field(default_factory=dict)
+    """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
 
 
 def _internal_url(store: ResourceStore, locator_url: str) -> str:
@@ -227,6 +229,7 @@ async def materialize_images(
         logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
     thumb_size = await _sizes_unscaled(store, thumb_src, thumb_local)
 
+    origins: dict[str, str] = {}
     # 下载 poster; 候选偏矮则从 thumb 裁剪.
     poster_winner: str | None = None
     poster_candidate_local: Path | None = None
@@ -269,6 +272,7 @@ async def materialize_images(
             crop_res = await store.acquire_derived(thumb_src or "", "crop", args, crop_producer)
             if crop_res:
                 result_poster_urls = [_internal_url(store, crop_res.url)]
+                origins[result_poster_urls[0]] = thumb_src or ""
             else:
                 result_poster_urls = _winner_first(poster_urls, poster_winner)
         else:
@@ -288,6 +292,7 @@ async def materialize_images(
         poster_urls=result_poster_urls,
         thumb_urls=_winner_first(thumb_urls, thumb_winner),
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
+        origins=origins,
     )
     logger.debug(
         "images materialized",

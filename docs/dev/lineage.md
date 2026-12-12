@@ -1,0 +1,70 @@
+# 第二层: 来源追溯 (lineage)
+
+第二层是「项目处理的结果」: 一个库值来自哪个站、那个站当时被判成什么、用的哪一份快照、判定依据是什么. 第一层 (站点原始数据) 在 `metadata.raw` 的快照里, 第三层 (成果) 是写进 Emby 的 NFO 与图片; 三层的划分见项目的「数据三层」约定.
+
+## 存储
+
+独立 SQLite `lineage.db` (数据目录下, 与 `llm_rulings.db` 同类): 只追加, 不经 Alembic, 数据管理页归「受保护」, 会话级单连接 (`lineage.store.LineageStore`), 惰性建连. 主库只多一列 `metadata.lineage_judgment_id` (指向当前判定的指针).
+
+| 表 | 一行是 | 主要列 |
+|---|---|---|
+| `identity_judgments` | 一部片的一次判定 (刮削 / 窄化 / 用户点选) | 文件时长与容差、文件证据结论 (`witness_*`)、主群 `main_sites`、`settled`、`review_id` |
+| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key` |
+| `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced)、`source_key`、`payload_sha256`、`steps`、`locked` |
+| `field_disagreements` | 字段分歧清单 (只记录, 不改值) | `field`、`chosen_source`、`majority`、`values_by_site` |
+
+**写入顺序**: 第一层 (raw 快照) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
+
+## 通用只追加底座
+
+所有第二层的表 (含和谐词线程的 `unmask_decisions`) 都用 `amane.lineage.append_only` 建表和写入, 公共列由底座填: `created_at` / `superseded_at` / `superseded_by` / `code_version` / `source` / `decided_by` / `note`. 用法与列含义见该模块的 docstring. 取代规则: 带 `key` 追加时, 同键旧行的 `superseded_at` 置为现在, `superseded_by` 填新行 id (值变空时填 0); 一批行用 `append_rows`, 旧行指向这批里同键的第一行. 读取: `current_rows` (只含当前有效) / `history_rows` (含已被取代).
+
+后续项 (留到下一期, 本期不做):
+
+- `unmask_decisions` 与 `unmask_records` 改用底座 helper 并迁进 `lineage.db` (统一格式; `unmask_records` 里的 `record_code_version` 一并改用 `build_info.code_version()`).
+- `llm_rulings.db` 的 `rulings` 表原样搬进 `lineage.db` (补通用列 `source` / `reason`); 搬完后 `identity_site_verdicts.ruling_id` 才能填 (现在大模型裁决记在 `llm_rulings.db`, 两库之间没有稳定的外键, 所以这一列本期留空).
+- 用户的选择只从一处读: 现在刮削读 `identity_reviews.resolution`, 第二层 `decided_by=user` 的判定是同一刻写的留痕; 要合成一处 (刮削改读第二层的用户判定、`resolution` 变成它的投影) 需要先迁移存量待审, 留到下一期.
+- 重读 `prior` 与 `upsert` 放进同一个事务: 本期没做. 放行标记的带过 (`_carry_released`) 要对新旧 raw 做比对 (`released_status`), 是纯函数但要在 `upsert_metadata` 的写锁内回调, 而 `upsert_metadata` 有大量调用者, 改它的合并路径风险大; 现在把读 prior 挪到写库前一刻, 窗口从「整个翻译 / 下载图片」缩到毫秒级.
+- lineage 写入量只增不减: 需要归档或压缩策略 (例如被取代超过 N 个月的行转存压缩文件、逐站结论只留变化行), 本期不做.
+- 切换到正式版的脚本提示 (脚本在 amane 仓库之外).
+- 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
+- 文件出处证据 (用户 12-11 预告: 以后接入视频下载来源 (论坛), 那里一般有视频名称等信息): 作为与旧 NFO 并列的「用户文件这边的证据」接入 `FileWitness` (新视图种类, 如 `download_source`), 参与 `duration_screen` / `compare_views` 的吻合组; 第二层里记成独立的来源类别 (`origin='file_provenance'`, `source_key` 为出处站键), 帖子快照同样按 `payload_sha256` 归第一层. 接口不用改表结构.
+- 文件时长对不上任何站时的细分 (用户 12-11): 都只差几分钟且方向一致 (片头预告 / 特典量级) 时, 「片长不符」待审标出「可能含预告或特典, 差 N 分钟」, 不当成疑似另一部.
+- 降级站海报兜底: 非降级站有封面时海报留空靠物化裁切; 物化 / 裁切失败或关了 `crop_poster` 时海报为空. 应把降级站海报作为物化的最后候选.
+
+## 写库守卫与契约测试
+
+`Metadata` 的值列只能在 `lineage.guard.lineage_write(origin)` 范围里被改 (仓库层写值的函数用 `@lineage_entry(origin)` 声明). 守卫监听 ORM 的 `before_insert` / `before_update` 和经 ORM 会话执行的核心 `update(Metadata)` 语句: 范围里的改动在范围结束时写成 `field_values` 记录 (刮削自己写完整记录, 用 `manual_record=True`); 不在任何范围里的改动是违规, 测试里直接抛 `LineageViolation`, 运行时记 warning. `lineage.fields` 登记每个值列 (`RECORDED`) 或豁免理由 (`EXEMPT`), 契约测试枚举 `Metadata` 全部列与登记逐一核对: **新增值列没有登记, CI 就不过**.
+
+## 用户的选择与换源
+
+- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用 (判定记录里 `cached` 如实记缓存复用, `snapshot_task_id` 沿用上一条判定里同一份内容记的任务, `main_sites` 记引擎认定的主群)、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo` 和 `no_organize`: 库开了自动整理也不链整理, 来源追溯的一键重刮同样带它; 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它.
+- 刮削写库前重读库里这部片 (`prior`), 其间用户的放行点击不会被开头读到的旧值冲掉.
+- 详情页「字段来源」: 锁定值的来源站被判成另一部时给红色提示和「改用 X 站」按钮 (也可直接解锁); 字段分歧 (多个独立站点组与取值站不一致) 给黄色卡片和一键换源 (`POST /api/lineage/movie/{id}/choose-source`: 取该站快照里的值写入, `field_sources` 记这个站, 第二层记 `decided_by=user`、`steps=["user_chose_source"]`). 被排除 / 定不下 / 存疑 / 旧数据的站不能当来源.
+- 其它入口的轻量记录: 手改 (`update_metadata`, MANUAL) 与分类批量改名 / 去掉 (`facet_rename` / `facet_delete`) 记 `decided_by=user`、`origin`、改前值 (`field_values.before_value`) 和新值; 规则批量应用 (`facet_rewrite`) 记 `decided_by=system` 加改前值. `settings_fingerprint` 取判定时刮削设置的指纹 (`recorder.settings_fingerprint`). `ruling_id` 见上一节后续项.
+
+## 来源追溯
+
+- `POST /api/lineage/trace`: 条件可组合 (番号、字段、来源类别、来源站、来源站判定、与文件时长的关系、快照哈希、时间段、商品编号不一致、曾经受影响、锁定值来源有问题); `selfcheck` 为真时做自检.
+- `POST /api/lineage/rescrape`: 对选中的片排刮削任务, `ScrapePayload.fresh_sites` 里的站不复用库里快照、强制重新请求, 其余站照常用缓存; 不落盘、不整理.
+- `GET /api/lineage/movie/{metadata_id}`: 影片详情「字段来源」面板.
+- 界面: 「来源追溯」页 (`/lineage`) 与影片详情的「字段来源」面板.
+- 商品编号规则 (`lineage.product`): 从 DMM 一系的来源网址和图片网址里取 cid, 拆成「厂牌前缀数字 + 字母 + 数字 + 后缀」, 数字按整数比, 前缀数字或后缀不同算不同商品.
+
+**来源怎么记** (第 1 轮修补): 引擎取值时逐项记下列表字段每一项来自哪个站 (`AggregatedMetadata.item_sources`: 图片 / 预告逐个地址, 演员逐个人名), 物化 (裁切海报) 产生的本地地址记在 `item_origins` (本地地址 -> 原网址), 第二层直接用, 不事后按值反推; 没有逐项记录的项 (标签翻译后、库里保留的旧值) 才在快照里按值找支持它的站, 先找没被禁用的站, 找不到再找被禁用的站——值万一进了库, 记到那个站名下并标 `barred:<状态>`, `trace(verdicts=["excluded"])` 就查得出来. 降级站的商品图片 / 预告只在别的站都没有值时才兜底 (`_assemble_url_fields`, 段间调用同样传 `demoted`).
+
+**海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不拿降级站 (另一个商品) 的海报兜底; 只有别的站海报和封面都没有时才轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
+
+**点选不排整理**: 身份待审上的「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
+
+**禁用与存疑**: `BARRED_STATES` / `BARRED_VERDICTS` 只有 `excluded`、`held`; 存疑 (`disputed`) 站照常供值, 只记录并给一键换源 (choose-source 可选存疑站), 追溯里「存疑」是单独的预设条件. 一键重刮只取被禁用与存疑的站 (`SUSPECT_VERDICTS`), 不关正常站的缓存.
+
+**自检** (`lineage.trace.selfcheck`): 列出没有判定记录 / 指针不是当前判定 / 某字段库里有值却没有来源记录 / 记录里的值与库里对不上 / 值来自被排除、定不下、存疑的站 / 找不到来源的值.
+
+## 缓存与可疑站
+
+快照带 `_identity` 标记 (`excluded` / `held` / `disputed` / `demoted` 的缓存模式都重新请求; 只有 `released` 的复用). 被排除、定不下、存疑的站提供的任何东西 (图片、预告片、评分、外部 ID、链接、剧照) 都不能进库值; 降级的站只在没有别的站有值时才作最后的来源.
+
+## 守卫的盲区与静态扫描
+
+动态守卫只看得到 ORM 的 `before_update` 和经会话执行的 `update(Metadata)`; 连接上直接执行的核心 `insert(...).values(...)`、`...__table__`、`bulk_*_mappings`、手写 SQL 文本、executemany 都绕得过去. 契约测试 `test_functions_that_write_metadata_declare_a_lineage_scope` 用 AST 扫描整个 `src/amane`, 凡是这些写法写 `Metadata` 表的函数, 必须带 `@lineage_entry` (或由调用者全部带范围) 才通过; `test_scanner_recognizes_every_core_write_form` 守着扫描自己认得全这几种写法. 仍不覆盖的: 通过变量间接传给 `update()` 的目标 (`stmt = update(model)`, model 是变量), 这种写法目前源码里没有, 出现时扫描认不出, 需要靠评审.

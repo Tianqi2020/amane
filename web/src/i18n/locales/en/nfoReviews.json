@@ -207,11 +207,12 @@
       "different": "Not the same"
     },
     "actionHints": {
-      "nfo": "Trust the old NFO: later scrapes exclude the online sources that disagree with it and stop using their data. Also releases the file for organizing.",
-      "online": "Trust the online sources: sources held back or excluded are marked released, and later scrapes use their data as usual (they are re-checked if their content changes). Also releases the file for organizing.",
+      "nfo": "Trust the old NFO: later scrapes exclude the online sources that disagree with it and stop using their data. A rescrape is queued automatically; this review no longer blocks organizing, but you still start organizing yourself.",
+      "online": "Trust the online sources: sources held back or excluded are marked released, and later scrapes use their data as usual (they are re-checked if their content changes). A rescrape is queued automatically; this review no longer blocks organizing, but you still start organizing yourself.",
       "release": "Only lets this file past this review so it can be organized. No identity decision changes; the next scrape checks as before.",
       "undo": "Undo \"the online film\": removes the release records on the sources and returns the review to pending; the next scrape checks again."
-    }
+    },
+    "readyToOrganize": "Confirmed. You can organize once the automatic re-scrape finishes (nothing is organized automatically)."
   },
   "facetDedup": {
     "view": {
@@ -234,7 +235,8 @@
       "rule": "Similar names",
       "llm": "Model judgment",
       "sougouwiki": "Source: sougouwiki",
-      "manual": "Manual action"
+      "manual": "Manual action",
+      "unmask": "Masked spelling matches a full one"
     },
     "status": {
       "pending": "To review",

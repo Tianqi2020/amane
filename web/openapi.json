@@ -4195,7 +4195,7 @@
           "identity-reviews"
         ],
         "summary": "Resolve Identity Review",
-        "description": "处理一条身份待审; 三个动作各管各的 (放行整理都一样: 库开了自动整理时补排整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
+        "description": "处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
         "operationId": "resolve_identity_review",
         "parameters": [
           {
@@ -4225,6 +4225,185 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IdentityResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/trace": {
+      "post": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Trace",
+        "operationId": "lineage_trace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineageTraceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageTraceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/rescrape": {
+      "post": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Rescrape",
+        "description": "对选中的片重刮: 点名的站不复用库里快照, 其余站照常用缓存. 只刮削, 不落盘、不整理 (整理只由用户本人发起).",
+        "operationId": "lineage_rescrape",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineageRescrapeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageRescrapeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/movie/{metadata_id}": {
+      "get": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Movie",
+        "description": "影片详情「字段来源」: 当前判定、逐站结论和每个字段 (每张图) 的来源.",
+        "operationId": "lineage_movie",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageMovieResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/movie/{metadata_id}/choose-source": {
+      "post": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Choose Source",
+        "description": "用户给一个字段换来源站: 取该站快照里的值写入, ``field_sources`` 记这个站, 第二层记 ``decided_by=user``.\n\n被排除 / 定不下 / 存疑 / 旧数据的站不能当来源. 只改这一个字段, 不落盘、不整理.",
+        "operationId": "lineage_choose_source",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LineageChooseSourceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageChooseSourceResponse"
                 }
               }
             }
@@ -16096,7 +16275,8 @@
           "rule",
           "llm",
           "sougouwiki",
-          "manual"
+          "manual",
+          "unmask"
         ],
         "title": "FacetDedupSource"
       },
@@ -19455,6 +19635,11 @@
             },
             "type": "array",
             "title": "Organize Task Ids"
+          },
+          "organize_ready": {
+            "type": "boolean",
+            "title": "Organize Ready",
+            "default": false
           }
         },
         "type": "object",
@@ -21835,6 +22020,713 @@
         },
         "type": "object",
         "title": "LibraryUpdateRequest"
+      },
+      "LineageChooseSourceRequest": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "keep_locked": {
+            "type": "boolean",
+            "title": "Keep Locked",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "site"
+        ],
+        "title": "LineageChooseSourceRequest"
+      },
+      "LineageChooseSourceResponse": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "field",
+          "site",
+          "value"
+        ],
+        "title": "LineageChooseSourceResponse"
+      },
+      "LineageDisagreement": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "chosen_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Source"
+          },
+          "majority": {
+            "title": "Majority"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Values"
+          },
+          "candidate_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Candidate Sites"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "chosen_source",
+          "majority",
+          "values",
+          "candidate_sites"
+        ],
+        "title": "LineageDisagreement",
+        "description": "字段分歧: 多个独立站点组给出的值与取值站的不一致, 只记录不改值; 可以一键改用多数那边的站."
+      },
+      "LineageFieldSource": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "item_index": {
+            "type": "integer",
+            "title": "Item Index"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "value": {
+            "title": "Value"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "source_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Key"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "judged_at": {
+            "type": "string",
+            "title": "Judged At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "item_index",
+          "group",
+          "value",
+          "origin",
+          "source_key",
+          "verdict",
+          "basis",
+          "locked",
+          "judged_at"
+        ],
+        "title": "LineageFieldSource",
+        "description": "影片详情「字段来源」面板的一行."
+      },
+      "LineageIssue": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "source_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Key"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternatives"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "field",
+          "source_key",
+          "verdict",
+          "alternatives"
+        ],
+        "title": "LineageIssue",
+        "description": "详情页的提示: 锁定的值, 它的来源站被判成了另一部 (可以改用别的站, 或解锁让它随刮削更新)."
+      },
+      "LineageMovieResponse": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "judgment": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgment"
+          },
+          "verdicts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Verdicts"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/LineageFieldSource"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/LineageIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "disagreements": {
+            "items": {
+              "$ref": "#/components/schemas/LineageDisagreement"
+            },
+            "type": "array",
+            "title": "Disagreements"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "judgment",
+          "verdicts",
+          "fields",
+          "issues",
+          "disagreements"
+        ],
+        "title": "LineageMovieResponse"
+      },
+      "LineageRescrapeRequest": {
+        "properties": {
+          "suspects": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Suspects"
+          }
+        },
+        "type": "object",
+        "required": [
+          "suspects"
+        ],
+        "title": "LineageRescrapeRequest",
+        "description": "对选中的片排刮削: 命中的可疑站关缓存强制重新请求, 其余站照常用缓存. 不落盘、不整理."
+      },
+      "LineageRescrapeResponse": {
+        "properties": {
+          "submitted": {
+            "type": "integer",
+            "title": "Submitted"
+          },
+          "missing": {
+            "type": "integer",
+            "title": "Missing"
+          },
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "submitted",
+          "missing",
+          "task_ids"
+        ],
+        "title": "LineageRescrapeResponse"
+      },
+      "LineageSelfCheckIssue": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "variant": {
+            "type": "string",
+            "title": "Variant"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "variant",
+          "kind",
+          "field",
+          "detail"
+        ],
+        "title": "LineageSelfCheckIssue"
+      },
+      "LineageTraceRequest": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Origins"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sites"
+          },
+          "verdicts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Verdicts"
+          },
+          "duration_relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Duration Relations"
+          },
+          "payload_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Sha256"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "product_mismatch": {
+            "type": "boolean",
+            "title": "Product Mismatch",
+            "default": false
+          },
+          "ever_affected": {
+            "type": "boolean",
+            "title": "Ever Affected",
+            "default": false
+          },
+          "locked_barred": {
+            "type": "boolean",
+            "title": "Locked Barred",
+            "default": false
+          },
+          "include_superseded": {
+            "type": "boolean",
+            "title": "Include Superseded",
+            "default": false
+          },
+          "selfcheck": {
+            "type": "boolean",
+            "title": "Selfcheck",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 1000
+          }
+        },
+        "type": "object",
+        "title": "LineageTraceRequest",
+        "description": "可以组合的条件 (取交集); 都不给时返回当前所有字段取值 (受 ``limit`` 限制)."
+      },
+      "LineageTraceResponse": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/LineageTraceRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "by_number": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Number"
+          },
+          "by_field": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Field"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "suspect_sites": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Suspect Sites"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/LineageSelfCheckIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rows",
+          "by_number",
+          "by_field",
+          "truncated",
+          "suspect_sites",
+          "issues"
+        ],
+        "title": "LineageTraceResponse"
+      },
+      "LineageTraceRow": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "variant": {
+            "type": "string",
+            "title": "Variant"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "item_index": {
+            "type": "integer",
+            "title": "Item Index"
+          },
+          "value": {
+            "title": "Value"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "source_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Key"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "duration_relation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Relation"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "product_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Key"
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "judged_at": {
+            "type": "string",
+            "title": "Judged At"
+          },
+          "written_at": {
+            "type": "string",
+            "title": "Written At"
+          },
+          "superseded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded At"
+          },
+          "payload_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Sha256"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "later_verdicts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Later Verdicts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "variant",
+          "field",
+          "item_index",
+          "value",
+          "origin",
+          "source_key",
+          "verdict",
+          "duration_relation",
+          "basis",
+          "product_key",
+          "locked",
+          "judged_at",
+          "written_at",
+          "superseded_at",
+          "payload_sha256",
+          "task_id",
+          "later_verdicts"
+        ],
+        "title": "LineageTraceRow"
       },
       "LinkMode": {
         "type": "string",
@@ -28516,6 +29408,30 @@
             "type": "array",
             "title": "Disputed Sources"
           },
+          "demoted_sources": {
+            "items": {
+              "$ref": "#/components/schemas/ExcludedSource"
+            },
+            "type": "array",
+            "title": "Demoted Sources"
+          },
+          "duration_relations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Duration Relations"
+          },
+          "released_invalid": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Released Invalid"
+          },
           "held_sources": {
             "items": {
               "$ref": "#/components/schemas/ExcludedSource"
@@ -35149,6 +36065,7 @@
               "user",
               "file",
               "vote",
+              "duration",
               "held"
             ],
             "title": "Decision"

@@ -1,0 +1,315 @@
+"""刮削落库后写第二层: 一次判定 + 逐站结论 + 每个库值的来源 (逐项).
+
+输入是落库之后的 ``Metadata`` (库里最终的值, 含锁定与保留的旧值)、聚合结果与它用到的快照; 输出由 ``LineageStore.record_judgment`` 一次事务写入.
+来源按下面的顺序认定, 每个值只记一个 ``origin``:
+
+- ``manual``: 字段在 ``field_sources`` 里标为手改 / 或被用户锁定且值与任何站都对不上;
+- ``legacy_nfo``: 取自旧 NFO;
+- ``site``: 取自某站 (``source_key`` 是站点键, ``payload_sha256`` 是那份快照的哈希); 列表字段逐项在**未被排除 / 存疑 / 定不下**的站里找出含这一项的站,
+  找不到就退回字段的来源站并标 ``processed`` (图片已物化成本地地址、标签规范化、翻译等);
+- ``kept``: 库里原值被保留 (本次没有站可取值);
+- ``unsourced``: 找不到任何来源 (自检会列出).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from typing import Any
+
+import structlog
+
+from amane.aggregate.stale import IDENTITY_MARK, is_stale
+from amane.build_info import code_version
+
+from ..db import raw_archive
+from . import fields as lineage_fields
+from .product import product_key_of_snapshot
+from .rows import expand, value_row
+from .store import VERDICTS, LineageStore, dumps, payload_sha256, value_hash
+
+logger = structlog.get_logger()
+
+MANUAL = "manual"
+NFO = "local_nfo"
+#: 这些状态的站不能给库值供值 (快照留着当证据): 自检据此查「排除的站的东西进了库值」.
+#: 存疑 (``disputed``) 不算禁用: 存疑站照常供值, 只记录并给一键换源 (用户定的口径); 追溯里「存疑」是单独的条件.
+BARRED_STATES = frozenset({"excluded", "held"})
+
+
+def site_state(snapshot: Any) -> str:
+    """快照在身份核对里的状态: accepted / excluded / held / disputed / demoted / released / stale."""
+    if not isinstance(snapshot, Mapping):
+        return "missing"
+    if is_stale(snapshot):
+        return "stale"
+    mark = snapshot.get(IDENTITY_MARK)
+    if isinstance(mark, Mapping) and mark.get("state"):
+        return str(mark["state"])
+    return "accepted"
+
+
+def _snapshot_items(field: str, snap: Mapping[str, Any]) -> list[Any]:
+    value = snap.get(field)
+    if value is None:
+        return []
+    if field == "actors":
+        return [a.get("name") if isinstance(a, Mapping) else a for a in value]
+    if field == "extrafanart_urls":
+        return [u for urls in (value or {}).values() for u in urls] if isinstance(value, Mapping) else list(value)
+    if field in ("scores", "external_ids", "source_urls"):
+        return [value] if value else []
+    if isinstance(value, list):
+        return list(value)
+    return [value]
+
+
+def _origin_of(field: str, source: str | None, locked: bool) -> str:
+    if source == MANUAL or (locked and not source):
+        return "manual"
+    if source == NFO:
+        return "legacy_nfo"
+    if source:
+        return "site"
+    return "unsourced"
+
+
+def build_values(
+    meta: Any,
+    field_sources: Mapping[str, str],
+    snapshots: Mapping[str, Any],
+    *,
+    task_id: int | None,
+    item_sources: Mapping[str, Mapping[str, str]] | None = None,
+    item_origins: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """库里当前每个值的来源行 (列表字段逐项一行).
+
+    列表字段的来源以引擎取值时逐项记下的 ``item_sources`` (字段 -> {项: 来源站键}) 为准; 没有逐项记录的项 (标签翻译后、手改、库里保留的旧值)
+    才退回在快照里按值找支持它的站: 先找没被禁用的站, 找不到再找被禁用的站 (值万一进了库, 记到那个站名下, 追溯查得出来).
+    ``item_origins`` 是物化后的本地地址 -> 原始网址, 记原网址."""
+    item_sources = item_sources or {}
+    item_origins = item_origins or {}
+    locked = set(meta.locked_fields or [])
+    states = {key: site_state(snap) for key, snap in snapshots.items()}
+    usable = [key for key, st in states.items() if st not in BARRED_STATES and st not in ("stale", "missing")]
+    live = [key for key, st in states.items() if st not in ("stale", "missing")]
+    rows: list[dict[str, Any]] = []
+    for name in sorted(lineage_fields.RECORDED):
+        value = getattr(meta, name, None)
+        items = expand(name, value)
+        if not items:
+            continue
+        source = field_sources.get(name)
+        origin = _origin_of(name, source, name in locked)
+        for index, group, item in items:
+            row_source = source
+            steps: list[str] = []
+            supporters: list[str] = []
+            if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
+                row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
+                if group in states and states[group] in BARRED_STATES:
+                    steps.append(f"barred:{states[group]}")
+            elif name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
+                declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
+                if declared is not None and declared in states:
+                    row_source = declared
+                    if states[declared] in BARRED_STATES:
+                        steps.append(f"barred:{states[declared]}")
+                else:
+                    supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
+                    leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
+                    if supporters:
+                        row_source = supporters[0] if source not in supporters else source
+                    elif leaked:
+                        row_source = leaked[0]
+                        steps.append(f"barred:{states[leaked[0]]}")
+                    elif origin == "site":
+                        steps.append("processed")
+            elif name in ("release_physical", "release_digital") and origin == "unsourced":
+                # 这两个日期没有自己的 ``field_sources``: 引擎逐项记的来源优先, 否则按值在快照里找 (先没被禁用的站, 再被禁用的站).
+                declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
+                holders = [k for k in live if snapshots[k].get(name) == item]
+                good = [k for k in holders if k in usable]
+                row_source = declared or (good[0] if good else (holders[0] if holders else None))
+                if row_source in states and states[row_source] in BARRED_STATES:
+                    steps.append(f"barred:{states[row_source]}")
+            elif (
+                origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
+            ):
+                if snapshots[source].get(name) != item:
+                    steps.append("processed")
+            row_origin = "site" if row_source and origin == "unsourced" else origin
+            if row_origin == "site" and not row_source:
+                row_origin = "unsourced"
+            snap = snapshots.get(row_source) if row_source else None
+            original = item_origins.get(item) if isinstance(item, str) else None
+            rows.append(
+                value_row(
+                    name,
+                    index,
+                    group,
+                    item,
+                    task_id=task_id,
+                    origin=row_origin,
+                    source_key=row_source,
+                    payload_sha256=payload_sha256(snap) if isinstance(snap, Mapping) else None,
+                    derived_from=dumps(supporters) if supporters else None,
+                    steps=dumps(steps) if steps else None,
+                    locked=1 if name in locked else 0,
+                    **({"resource_url": original, "raw_value_hash": value_hash(original)} if original else {}),
+                )
+            )
+    # 综合评分是派生值: 记它由哪些行算出.
+    for row in rows:
+        if row["field"] == "rating":
+            row["origin"] = "derived"
+            row["derived_from"] = dumps(
+                sorted({r["source_key"] for r in rows if r["field"] == "scores" and r["source_key"]})
+            )
+    return rows
+
+
+def build_verdicts(
+    snapshots: Mapping[str, Any],
+    *,
+    excluded: list[dict[str, Any]],
+    held: list[dict[str, Any]],
+    disputes: list[dict[str, Any]],
+    demoted: list[dict[str, Any]],
+    durations: Mapping[str, str],
+    failed_sites: list[str],
+    task_id: int | None,
+    fresh: Collection[str] | None = None,
+    prior: Mapping[str, tuple[str | None, int | None]] | None = None,
+) -> list[dict[str, Any]]:
+    """逐站结论. ``fresh``: 这次刮削真正请求到的快照键 (没有给就全当新请求); 其余是复用缓存 / 沿用库里旧快照, 记 ``cached=1``,
+    ``snapshot_task_id`` 沿用上一条判定里同一份内容 (哈希相同) 记的任务, 对不上就留空 (不冒认是这次任务取的)."""
+    detail: dict[str, dict[str, Any]] = {}
+    for items in (demoted, disputes, held, excluded):
+        for item in items:
+            detail[str(item.get("site"))] = item
+    out: list[dict[str, Any]] = []
+    for key, snap in sorted(snapshots.items()):
+        site = key.split(":", 1)[0]
+        state = site_state(snap)
+        info = detail.get(site) or detail.get(key) or {}
+        sha = payload_sha256(snap) if isinstance(snap, Mapping) else None
+        reused = fresh is not None and key not in fresh
+        old_sha, old_task = (prior or {}).get(key, (None, None))
+        out.append(
+            {
+                "site_key": key,
+                "payload_sha256": sha,
+                "snapshot_task_id": (old_task if old_sha == sha else None) if reused else task_id,
+                "cached": 1 if reused else 0,
+                "verdict": "failed" if site in failed_sites and state == "accepted" else state,
+                "duration_relation": durations.get(site) or durations.get(key),
+                "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
+                "conflicts_with": dumps(info.get("conflicts_with")),
+                "dimensions": dumps(info.get("dimensions")),
+                "basis": info.get("basis"),
+                "strength": info.get("strength"),
+                "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
+            }
+        )
+    return out
+
+
+def settings_fingerprint(settings: Any) -> str | None:
+    """判定时生效的刮削设置 (来源顺序、各站开关、身份与片长容差等) 的指纹: 同一份设置同一个值, 改过设置后能看出哪些判定是旧设置下做的.
+
+    取不到 (不是 pydantic 模型) 返回 None.
+    """
+    dump = getattr(settings, "model_dump", None)
+    if dump is None:
+        return None
+    return raw_archive.payload_sha256(dump(mode="json"))[:16]
+
+
+async def record_scrape(
+    store: LineageStore,
+    *,
+    meta: Any,
+    result: Any,
+    snapshots: Mapping[str, Any],
+    task_id: int | None,
+    media_file_id: int | None,
+    file_duration: Any | None,
+    review_id: int | None = None,
+    source: str = "scrape",
+    decided_by: str = "system",
+    settings_fingerprint: str | None = None,
+    reused_sites: Collection[str] = (),
+) -> int:
+    """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``)."""
+    witness = result.witness or {}
+    judgment = {
+        "metadata_id": meta.id,
+        "number": meta.number,
+        "variant": meta.variant or "",
+        "task_id": task_id,
+        "media_file_id": media_file_id,
+        "file_duration_s": getattr(file_duration, "seconds", file_duration),
+        "tol_percent": getattr(file_duration, "tolerance_percent", None),
+        "tol_minutes": getattr(file_duration, "tolerance_minutes", None),
+        "witness_decision": witness.get("decision"),
+        "witness_strength": witness.get("strength"),
+        "witness_note": witness.get("note"),
+        "main_sites": dumps(sorted(getattr(result, "main_sites", None) or [])),
+        "settled": 0 if (result.held_sources or result.identity_disputes) else 1,
+        "review_id": review_id,
+        "settings_fingerprint": settings_fingerprint,
+    }
+    fresh = {k for k in (*result.raw, *result.identity_raw) if k not in set(reused_sites)}
+    current_verdicts = await store.rows(VERDICTS, {"number": meta.number, "variant": meta.variant or ""})
+    prior = {str(v["site_key"]): (v["payload_sha256"], v["snapshot_task_id"]) for v in current_verdicts}
+    verdicts = build_verdicts(
+        snapshots,
+        excluded=result.excluded_sources,
+        held=result.held_sources,
+        disputes=result.identity_disputes,
+        demoted=result.demoted_sources,
+        durations=result.duration_relations,
+        failed_sites=result.failed_sites,
+        task_id=task_id,
+        fresh=fresh,
+        prior=prior,
+    )
+    values = build_values(
+        meta,
+        result.field_sources,
+        snapshots,
+        task_id=task_id,
+        item_sources=result.metadata.item_sources,
+        item_origins=result.metadata.item_origins,
+    )
+    judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
+    # 字段分歧清单 (只记录, 不改值).
+    await store.record_disagreements(
+        [
+            {
+                "field": d["field"],
+                "chosen_source": d.get("chosen_site"),
+                "majority": d.get("majority"),
+                "values": d.get("values"),
+            }
+            for d in result.field_disagreements
+        ],
+        number=meta.number,
+        variant=meta.variant or "",
+        metadata_id=meta.id,
+        task_id=task_id,
+        source=source,
+    )
+    return judgment_id
+
+
+__all__ = [
+    "BARRED_STATES",
+    "build_values",
+    "build_verdicts",
+    "code_version",
+    "record_scrape",
+    "site_state",
+    "value_hash",
+]

@@ -115,6 +115,10 @@ class ScrapePayload(BaseModel):
     variant: str = Field(default="", exclude_if=lambda v: not v)
     """只给没有文件的按条目重刮用 (同号有多个条目时指明刮哪一个); 为空不序列化, 现有载荷保持原样.
     带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
+    fresh_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """不复用库里快照、强制重新请求的站 (站名, 带语言的节点按站名一并算): 来源追溯页「一键重刮」对可疑站用; 其余站照常用缓存. 默认空."""
+    no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
+    """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
@@ -160,7 +164,7 @@ class ExcludedSource(BaseModel):
 class WitnessOutcome(BaseModel):
     """用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."""
 
-    decision: Literal["none", "discredited", "user", "file", "vote", "held"]
+    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held"]
     """``user`` 用户本人定的 / ``file`` 文件时长印证 / ``vote`` 旧 NFO 加多个独立站点组 (无文件印证, 留待审) /
     ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则."""
     strength: Literal["user", "file", "nfo"]
@@ -301,6 +305,13 @@ class ScrapeResult(BaseModel):
     """站级身份核对排除的站; 没有时不出现在载荷里."""
     disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """站级身份核对存疑的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 没有排除, 只记了身份待审; 没有时不出现在载荷里."""
+    demoted_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """同作品、不同商品的站 (片长与文件差很远、其余维度对得上或比不出): 没有排除, 商品字段 (片长 / 日期 / 图片 / 预告 / 评分 / 外部 ID /
+    链接 / 厂牌) 不取它, 除非别的站都没有值; 没有时不出现在载荷里."""
+    duration_relations: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    released_invalid: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """放行记录失效的站 -> 冲突的维度 (站点换成了另一部片); 对应的「是网上那部」待审已转回待确认."""
+    """每个站的片长与文件时长的关系 (match / near / far / none); 文件时长未知时不出现在载荷里."""
     held_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """用户文件的证据定不下时与它判为不同片的站: 快照留着但不给任何字段供值, 记了身份待审 (``witness_conflict``); 没有时不出现在载荷里."""
     witness: WitnessOutcome | None = Field(default=None, exclude_if=lambda v: v is None)

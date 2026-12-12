@@ -10,7 +10,7 @@ from amane.aggregate.identity import (
     WitnessStrength,
     build_views,
     judge_sites,
-    view_fingerprint,
+    view_dims,
     witness_view,
 )
 from amane.crawlers.models import FilmActor, MediaMetadata
@@ -335,32 +335,43 @@ class TestReleasedSites:
     """放行记录按站、带内容指纹: 只对记过且内容没变的站有效, 其余的站 (新站、改版的站) 照常比对."""
 
     @staticmethod
-    def _released(results: dict[str, MediaMetadata], *sites: str) -> dict[str, str]:
-        return {v.site: view_fingerprint(v) for v in _views(results) if v.site in sites}
+    def _released(results: dict[str, MediaMetadata], *sites: str) -> dict[str, dict]:
+        return {v.site: view_dims(v) for v in _views(results) if v.site in sites}
 
     def test_released_sites_are_neither_opposing_nor_excluded(self) -> None:
         witness = dataclasses.replace(_witness(minutes=147), released=self._released(MOON003, "dmm", "r18dev"))
         judgement = judge_sites(_views(MOON003), witness=witness)
         assert judgement.excluded == {} and judgement.held == {}
 
-    def test_another_new_site_with_a_third_film_is_still_held(self) -> None:
-        """标记过的站之外又有新站返回另一部片, 读不到时长: 照常定不下 (held), 放行记录不让整份证据作废."""
+    def test_another_site_with_a_third_film_is_excluded_by_the_confirmed_anchor(self) -> None:
+        """放行过的权威站算已确认锚 (M-c): 之后另有权威站返回别的片 (与它判为不同片), 以用户确认的一边为准, 另一边排除,
+        不再只记存疑; 放行记录也没有让整份旧 NFO 的证据作废."""
         third = yonaka(
             title="全く別の作品のタイトルがここに入ります", actors=["別の女優"], release="2019-01-01", runtime=90
         )
         results = {"dmm": lunatics(), "r18dev:jp": lunatics(), "mgstage": third}
         witness = dataclasses.replace(_witness(), released=self._released(results, "dmm", "r18dev"))
         judgement = judge_sites(_views(results), witness=witness)
-        assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.HELD
-        assert set(judgement.held) == {"mgstage"}
+        assert set(judgement.excluded) == {"mgstage"} and judgement.disputed == {}
+        assert judgement.excluded["mgstage"].basis == "confirmed_anchor"
 
-    def test_a_changed_site_no_longer_counts_as_released(self) -> None:
-        """站点内容改版 (指纹变了): 放行记录失效, 照常比对."""
-        witness = dataclasses.replace(_witness(), released=self._released(MOON003, "dmm", "r18dev"))
-        changed = {**MOON003, "dmm": lunatics(runtime=2000), "r18dev:jp": lunatics(runtime=2000)}
-        judgement = judge_sites(_views(changed), witness=witness)
-        assert judgement.witness is not None and judgement.witness.decision is not WitnessDecision.NONE
-        assert {"dmm", "r18dev"} & (set(judgement.held) | set(judgement.excluded))
+    def test_a_small_change_keeps_the_release_valid(self) -> None:
+        """标题多了【】、片长差几分钟: 与放行时仍是同一部, 放行有效 (M-b)."""
+        from amane.aggregate.identity import released_status
+
+        released = self._released(MOON003, "dmm", "r18dev")
+        changed = {**MOON003, "dmm": lunatics(title=f"{lunatics().title}【新装版】", runtime=2300)}
+        status = released_status(_views(changed), released)
+        assert "dmm" in status.valid and not status.invalid
+
+    def test_a_site_that_switched_to_another_film_loses_the_release(self) -> None:
+        """站点换成了另一部片 (演员、日期、片长都变): 放行失效, 照常比对, 并报出冲突的维度."""
+        from amane.aggregate.identity import released_status
+
+        released = self._released(MOON003, "dmm", "r18dev")
+        changed = {**MOON003, "dmm": yonaka(), "r18dev:jp": yonaka()}
+        status = released_status(_views(changed), released)
+        assert set(status.invalid) == {"dmm", "r18dev"} and status.invalid["dmm"]
 
 
 def test_candidate_counts_site_groups_not_sites() -> None:

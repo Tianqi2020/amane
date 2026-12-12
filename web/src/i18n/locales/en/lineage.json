@@ -1,0 +1,96 @@
+{
+  "title": "Source trace",
+  "description": "See which site every stored value came from and how that site was judged at the time; suspicious sites can be force-refetched (nothing is written to disk or organized).",
+  "error": "Query failed",
+  "run": "Search",
+  "empty": "No matching records.",
+  "summary": "{{rows}} rows across {{movies}} titles",
+  "truncated": "(truncated; add filters or raise the limit)",
+  "superseded": "(superseded)",
+  "exportTsv": "Export TSV",
+  "preset": {
+    "barred": "Source judged another title",
+    "durationFar": "Runtime mismatch",
+    "everAffected": "Ever affected",
+    "productMismatch": "Product id mismatch",
+    "lockedBarred": "Locked value, bad source",
+    "selfcheck": "Values without a source record",
+    "disputed": "Disputed sources (still supply values; one-click switch)"
+  },
+  "filter": {
+    "numbers": "Numbers (space separated)",
+    "site": "Source site",
+    "field": "Field",
+    "verdict": "Source verdict",
+    "duration": "Vs. file duration",
+    "since": "Written since",
+    "until": "Written until",
+    "payload": "Snapshot hash",
+    "limit": "Limit",
+    "productMismatch": "Product id differs from DMM",
+    "everAffected": "Include superseded records (ever affected)",
+    "lockedBarred": "Locked value whose source was judged another title"
+  },
+  "col": {
+    "number": "Number",
+    "field": "Field",
+    "value": "Value",
+    "source": "Source",
+    "verdict": "Verdict",
+    "judgedAt": "Judged at",
+    "issue": "Issue",
+    "detail": "Detail"
+  },
+  "verdict": {
+    "accepted": "Accepted",
+    "excluded": "Excluded",
+    "held": "Undecided",
+    "disputed": "Disputed",
+    "demoted": "Demoted",
+    "released": "Released",
+    "stale": "Stale",
+    "failed": "Fetch failed"
+  },
+  "origin": {
+    "site": "Site",
+    "manual": "Manual",
+    "legacy_nfo": "Old NFO",
+    "derived": "Derived",
+    "unsourced": "No source",
+    "kept": "Kept"
+  },
+  "rescrape": {
+    "button": "Rescrape {{n}} selected (suspect sites bypass cache)",
+    "done": "{{n}} scrape tasks submitted",
+    "note": "Rescrape only re-scrapes: matching sites are refetched, the rest use the cache; nothing is written to disk or organized.",
+    "done_one": "rescrape.done",
+    "done_other": "rescrape.done",
+    "button_one": "rescrape.button",
+    "button_other": "rescrape.button"
+  },
+  "panel": {
+    "title": "Field sources",
+    "show": "Show",
+    "hide": "Hide",
+    "loading": "Loading…",
+    "empty": "No source record yet (created on the next scrape).",
+    "noBasis": "No basis recorded",
+    "locked": "Locked"
+  },
+  "choose": {
+    "done": "\"{{field}}\" now uses the value from {{site}} (recorded as a user choice)",
+    "failed": "Switching source failed"
+  },
+  "issue": {
+    "title": "Locked \"{{field}}\" comes from a source judged to be another film",
+    "body": "The source site {{site}} is now judged \"{{verdict}}\", so this value may belong to another film. Use one of the sites below, or unlock it so the next scrape updates it.",
+    "useSite": "Use {{site}}",
+    "unlockHint": "You can also unlock the field directly."
+  },
+  "disagree": {
+    "title": "Sources disagree on \"{{field}}\"",
+    "body": "Currently from {{chosen}}; the majority of independent sources give: {{majority}}",
+    "useSite": "Use {{site}} (and lock)",
+    "lockNote": "After switching, this field is locked and no longer follows scrapes; unlock it on the detail page."
+  }
+}
