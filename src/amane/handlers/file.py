@@ -351,9 +351,17 @@ async def _carry_over_subtitles(
 
 
 async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
-    """确保有一个整理在排队补写这个文件的附属文件; 已被排队的整理覆盖时 ``enqueue_organize`` 不新建. 入队失败返回 False."""
+    """确保有一个整理在排队补写这个文件的附属文件; 已被排队的整理覆盖时 ``enqueue_organize`` 不新建. 入队失败返回 False.
+
+    对账在启动时自动跑, 不是用户操作: 整理只由用户本人发起 (Q130), 所在库开了自动整理才补排. 没开时不排,
+    意图记录 (sidecars_pending) 保留, 工作文件已记「待补」, 用户下次整理这个库时一并补上.
+    """
     assert media.id is not None
     try:
+        library = await repo.get_library(media.library_id)
+        if library is None or not library.auto_organize:
+            logger.info("organize follow-up left to user: library auto_organize off", media_file_id=media.id)
+            return True
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
         logger.error("organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc))
@@ -1879,6 +1887,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
         prune_candidates: set[Path] = set()
         collect_prune = payload.prune_empty_dirs and library.move_mode is MoveMode.MOVE
+        cancel_after_finish = False
         try:
             if total == 0:
                 await self.report_progress(1, 1, "done")
@@ -2030,15 +2039,19 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         target_library.copy_resources if payload.copy_resources is None else payload.copy_resources
                     )
 
+                    settled_under_cancel: list[FileOperationsResult | None] = []
+
                     async def _record_settled(
                         result: FileOperationsResult | None,
                         *,
+                        _settled: list[FileOperationsResult | None] = settled_under_cancel,
                         _metadata: Metadata = metadata,
                         _path: str = path_str,
                         _misplaced: bool = is_misplaced,
                         _dest_name: str = dest_library.name if dest_library is not None else "",
                     ) -> None:
                         """取消到来前已经挪走并提交的文件: 在取消传播之前补记工作文件 (只有挪成的才有记录)."""
+                        _settled.append(result)
                         if worklog is None or result is None or result.dest is None:
                             return
                         placed = result.outcome is PlaceOutcome.PLACED
@@ -2055,19 +2068,42 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         )
 
                     await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
-                    fop_result = await self._place_and_commit(
-                        media_file,
-                        metadata,
-                        write_nfo=write_nfo,
-                        copy_resources=copy_resources,
-                        trash_batch=trash_batch,
-                        dest_library=dest_library,
-                        target_library=target_library,
-                        on_cancel_settled=_record_settled,
-                        hot=file_hot,
-                        web_client=web_client,
-                        legacy_context=legacy_ctx,
-                    )
+                    try:
+                        fop_result = await self._place_and_commit(
+                            media_file,
+                            metadata,
+                            write_nfo=write_nfo,
+                            copy_resources=copy_resources,
+                            trash_batch=trash_batch,
+                            dest_library=dest_library,
+                            target_library=target_library,
+                            on_cancel_settled=_record_settled,
+                            hot=file_hot,
+                            web_client=web_client,
+                            legacy_context=legacy_ctx,
+                        )
+                    except asyncio.CancelledError:
+                        # 取消落在最后一个文件已挪走并提交之后: 整理其实做完了, 任务按完成记, 不报「已由用户取消」(Q100).
+                        # 工作文件已由 _record_settled 记过; 余下的旧文件清除等后续步骤不再做 (用户要的是停下).
+                        settled = settled_under_cancel[0] if settled_under_cancel else None
+                        current = asyncio.current_task()
+                        if (
+                            i != total
+                            or settled is None
+                            or settled.outcome is not PlaceOutcome.PLACED
+                            or current is None
+                        ):
+                            raise
+                        current.uncancel()
+                        cancel_after_finish = True
+                        if is_misplaced:
+                            misfit += 1
+                        else:
+                            organized += 1
+                        if media_file.id is not None:
+                            settled_ids.add(media_file.id)
+                        logger.info("organize cancel arrived after the last file settled", path=path_str)
+                        break
                     if fop_result is None:
                         skipped += 1
                         if worklog is not None:
@@ -2197,6 +2233,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             pruned_dirs=pruned_dirs,
             legacy_cleaned=legacy_cleaned,
             legacy_cleanup_problems=legacy_problems,
+            cancelled_after_finish=cancel_after_finish,
         )
 
         return TaskResult(
@@ -2212,6 +2249,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 conflicts=conflicts,
                 legacy_cleaned=legacy_cleaned,
                 legacy_cleanup_problems=legacy_problems,
+                cancelled_after_finish=cancel_after_finish,
             ),
         )
 
