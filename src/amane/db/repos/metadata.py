@@ -900,6 +900,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
                         source=row.source_name,
                         target=row.target_name,
                     )
+                    # 第二层记录: 每删一条逐片结论写一条 (番号、字段、来源名、旧目标; 原因 manual).
+                    record_field_change(
+                        kind="facet_film_rule",
+                        subject_id=metadata.id,
+                        subject=metadata.number,
+                        field=str(row.kind),
+                        before={"source": row.source_name, "target": row.target_name},
+                        after=None,
+                        source="manual",
+                    )
                     await session.delete(row)
         await apply_facet_rules_to_metadata(
             session,
