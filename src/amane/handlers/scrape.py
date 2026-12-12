@@ -78,6 +78,7 @@ from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
+    LOCKED_FIELD_NOTE,
     IdentityResolution,
     IdentityVerdict,
     Metadata,
@@ -995,7 +996,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             outcome, old_rows = snapshot_import.outcome, snapshot_import.old_rows
             # 锁着的字段这次都没动: 用户锁着的 (有用户证据) 保留原判定行, 并给没写原因的待审行补「已锁定」说明;
             # 旧版本留下的锁 (没有用户证据) 只保留原行、不改、不插新行 (判定行与锁是两回事, 没有「字段被手改」).
-            # 判定没变的字段原行原样保留, 其余替换为这次重算的.
+            # 判定没变的字段原行原样保留, 其余替换为这次重算的. 盖着「字段被手改」的行字段已解锁 (还锁着的走 keep), 说明已不成立, 换成新行.
             locked_here = {field for field in map(_lock_field, meta.locked_fields) if field is not None}
             mine = {
                 field for field in map(_lock_field, user_locked(meta, list(old_rows.values()))) if field is not None
@@ -1005,6 +1006,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 for review in outcome.reviews
                 if (old := old_rows.get(review.field)) is not None
                 and old.status is not NfoReviewStatus.MANUAL
+                and old.reason != LOCKED_FIELD_NOTE
                 and (old.status, old.choice, old.nfo_value, old.online_value)
                 == (review.status, review.choice, review.nfo_value, review.online_value)
             }
@@ -1638,7 +1640,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
-            self._fill_from_snapshot(result, nfo, frozen)
+            try:
+                self._fill_from_snapshot(result, nfo, frozen)
+            except Exception:
+                # 退路自己也出错: 不补值, 等于普通刮削; 不能让整次刮削失败.
+                current().warning("legacy nfo snapshot fill failed, plain scrape", number=number, exc_info=True)
             result.raw[NFO_SOURCE] = nfo.model_dump()
             return SnapshotImport(outcome=None)
         for column in dataclasses.fields(working):
