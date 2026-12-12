@@ -53,6 +53,7 @@ export type PanelOnlyTaskType =
   | "delete"
   | "legacy_cleanup"
   | "discard_movie_nfo"
+  | "sources_backfill"
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
@@ -132,6 +133,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "discard",
   "discard_restore",
   "discard_movie_nfo",
+  "sources_backfill",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",

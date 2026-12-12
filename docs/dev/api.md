@@ -36,6 +36,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `tasks` | `/tasks` | 队列 + `POST /batch`(操作既有) + `POST /batch/submit`(批量入队) + worker 暂停领队 (`GET /worker` 返回 `paused` 与 `held_types`; `POST /worker/pause|resume`; `POST /worker/hold|release` body `{types}` 改 `config.worker.held_types`, 落盘, 与 `PATCH /config` 等价) + 终态 `record` + 日志尾部 |
 | `schedules` | `/schedules` | cron CRUD + trigger |
 | `test-mode` | `/test-mode` | 测试模式状态 / 撤回 (202, 提交 `TEST_MODE_UNDO`, 只经此端点入队) / 确认 (清空记录与存放处, 持全部库锁) |
+| `sources` | `/sources` | 第一层来源库: `POST /sources/purge {dry_run}` 保留期清理 (默认 `dry_run=true` 只预览, 不改数据不写包; 真清先打回收包校验无误才删; 测试模式 409, 第二层读不到 503 整次中止), `GET /sources/purges` 列回收包与状态 (available / restored / expired / missing), `POST /sources/purges/{id}/restore` 一键还原 (行按原 id 插回, 冲突跳过并报告; 404 / 409 / 503), `POST /sources/backfill` (202) 提交 `SOURCES_BACKFILL` (把 `metadata.raw` 与第 0 期归档补进来源库; 可取消、可重跑、幂等; 已有同类任务在排队或运行时 409). 规则见 `sources/purge.py` 与 `sources/backfill.py` |
 | `data-usage` | `/data-usage` | 数据目录 / 日志目录 / 库内回收目录的占用与分级 (`app/data_usage/`); 清除按条目 key, 含受保护项整批 422, 有任务执行时含资源类 / 工具 / 模型整批 409; 资源经 `ResourceStore`, 库内回收目录经 `library/delete.py`, 译文与向量经各自 `clear()`, 其余只删 `data_dir` / `log_dir` 内的条目 |
 | `config` | `/config` | HotSettings + schema |
 | `plugins` | `/plugins` | 插件目录、安装 / 卸载 / 热扫描、配置 schema 与启用状态 |
