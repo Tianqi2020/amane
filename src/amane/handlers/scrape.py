@@ -75,7 +75,6 @@ from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
-    RULE_REASON_PREFIX,
     IdentityResolution,
     IdentityVerdict,
     Metadata,
@@ -120,16 +119,14 @@ from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import apply_witness_fallback, build_file_witness
-from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService, tag_target
+from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
     NFO_SOURCE,
     ImportOutcome,
     JudgeMemo,
-    UntouchedContext,
     apply_import,
-    import_untouched,
     judge_identity,
     narrowed_note,
 )
@@ -150,7 +147,7 @@ from .models import (
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import film_terms, split_parenthetical
-from .untouched_context import LockSnapshot, build_untouched_context, plan_lock_release
+from .untouched_context import LockSnapshot, plan_lock_release
 
 logger = structlog.get_logger()
 
@@ -697,47 +694,36 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 ),
             )
 
-        # 带旧 NFO 的刮削里本次由规则定值的字段: 库里的锁若来自先前的旧导入 (没被人手改), 写库前解开, 让规则的值写得进去;
-        # 拿不准的 (用户手改过、有人工判定、没有判定记录) 保持锁定, 库值与原判定记录都不动.
+        # 带旧 NFO 的刮削: 旧 NFO 只是排在最后的第一层来源, 导入不加锁, 只有用户加的锁算数. 库里范围内 (重导限定了字段时只算这些) 仍锁着的字段,
+        # 没有用户证据 (界面设锁 / 手改写入 / 选来源保持锁定 / 人工判定) 的是旧版本导入留下的锁, 写库前解开, 让按当前规则算出的值写得进去;
+        # 有证据的保持锁定, 库值与原判定记录都不动.
         held_by_lock: set[MetadataField] = set()
         preserved_by_scope: set[MetadataField] = set()
         released_locks: dict[MetadataField, LockSnapshot] = {}
         locked_now: set[str] = set()
-        untouched_ctx: UntouchedContext | None = None
         prior = await self._repo.get_metadata_by_number(payload.number, variant)
         if prior is not None and prior.id is not None:
             locked_now = set(prior.locked_fields or [])
-        if legacy is not None and prior is not None and prior.id is not None and (locked_now or payload.reimport_reset):
+        if legacy is not None and prior is not None and prior.id is not None and locked_now:
             prior_rows, _ = await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000)
-            untouched_ctx = await build_untouched_context(
-                self._repo,
-                prior,
-                [row.review for row in prior_rows],
-                [start_hot.nfo.tags, NfoConfig().tags],
-                tag_target(start_hot),
-                self._current_translator(),
-            )
-            ruled = {r.field for r in legacy[1].reviews if r.reason.startswith(RULE_REASON_PREFIX)}
+            in_scope = set(MetadataField)
             if payload.reimport_reset and payload.reimport_fields:
-                # 指定了重导字段: 范围外的字段不走规则解锁, 锁与原审核行都原样保留 (新一轮的判定行不再替换它们).
+                # 指定了重导字段: 范围外的字段锁、值、审核行原样保留 (只留旧行, 不插新行, 也不改 reason); 不认识的锁名跳过.
                 in_scope = set(payload.reimport_fields)
-                ruled &= in_scope
-                # 范围外被锁的字段: 锁、值、审核行原样保留 (只留旧行, 不插新行, 也不改 reason); 不认识的锁名跳过.
                 preserved_by_scope = {
                     field for field in map(_lock_field, locked_now) if field is not None and field not in in_scope
                 }
-            if ruled and locked_now:
-                released, held_now = plan_lock_release(prior, [row.review for row in prior_rows], ruled, untouched_ctx)
-                held_by_lock = held_now
-                released_locks = released
-                locked_now -= {str(f) for f in released}
-                if released or held_by_lock:
-                    current().info(
-                        "ruled field locks",
-                        metadata_id=prior.id,
-                        released=sorted(map(str, released)),
-                        kept=sorted(map(str, held_by_lock)),
-                    )
+            released, held_now = plan_lock_release(prior, [row.review for row in prior_rows], in_scope)
+            held_by_lock = held_now
+            released_locks = released
+            locked_now -= {str(f) for f in released}
+            if released or held_by_lock:
+                current().info(
+                    "legacy import locks",
+                    metadata_id=prior.id,
+                    released=sorted(map(str, released)),
+                    kept=sorted(map(str, held_by_lock)),
+                )
 
         # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出. 人工判定 (第二层) 优先.
         text_decisions, tag_decisions = decisions_by_field(
@@ -798,13 +784,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
 
-        # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
+        # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         await self._release_stale_locks(
             payload.number,
             variant,
             result.metadata,
             translate_hot.scraping.field_language,
-            legacy is not None,
             translator,
             scope=set(map(str, payload.reimport_fields))
             if payload.reimport_reset and payload.reimport_fields
@@ -866,15 +851,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         latest = await self._repo.get_metadata_by_number(payload.number, variant)
         prior = latest if latest is not None else prior
 
-        # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核并解锁 (没导入成功什么也不动), 之后 upsert 才写得进被解锁的字段.
+        # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核 (没导入成功什么也不动); 导入留下的锁已在上面规划好, 随 upsert 解开.
         cleared_reviews = 0
         if payload.reimport_reset and legacy is not None:
             existing = await self._repo.get_metadata_by_number(payload.number, variant)
             if existing is not None and existing.id is not None:
-                ctx = untouched_ctx
                 cleared_reviews = await self._repo.clear_stale_field_reviews(
                     [existing.id],
-                    may_unlock=lambda meta, review: import_untouched(meta, review, ctx),
                     fields=payload.reimport_fields or None,
                     skip_fields=held_by_lock | preserved_by_scope,
                 )
@@ -952,10 +935,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await self._repo.replace_nfo_reviews(
                 meta.id, outcome.reviews, keep={*held_by_lock, *still_locked}, preserve=preserved_by_scope
             )
-            if outcome.locked:
-                await self._repo.set_metadata_locks(
-                    meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
-                )
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -1474,7 +1453,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         variant: str,
         new: AggregatedMetadata,
         field_language: FieldLanguage,
-        from_legacy_import: bool,
         translator: Translator | None,
         scope: Collection[str] | None = None,
     ) -> None:
@@ -1482,8 +1460,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         - 标题 (来源不是手动写入的): 目标语言是日文, 本次标题是有假名的日文, 而库里的标题带解码替换字符 / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文:
           这是旧译文, 不是用户改的. 用户手改的纯汉字日文标题三条都不满足, 保持锁定.
-        - 发行日期: 旧 NFO 导入的刮削里, 库里的日期等于配信日而本次取到的实体发售日与之不同: 规则取实体日, 当初的锁来自旧导入.
-          来源是手动写入、或该字段有 ``MANUAL`` 审核行的, 锁是用户的, 不解.
         ``scope`` 给了 (重导限定字段) 时只解范围内的字段, 范围外的锁一概不动.
         """
         existing = await self._repo.get_metadata_by_number(number, variant)
@@ -1502,27 +1478,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and await self._is_old_translation(old_title, translator)
         ):
             stale.add(str(MetadataField.TITLE))
-        if (
-            from_legacy_import
-            and str(MetadataField.RELEASE) in existing.locked_fields
-            and new.release_physical
-            and new.release_digital
-            and existing.release == new.release_digital
-            and new.release_physical != new.release_digital
-            and (existing.field_sources or {}).get(str(MetadataField.RELEASE)) != MANUAL_FIELD_SOURCE
-            and not any(
-                row.review.field is MetadataField.RELEASE and row.review.status is NfoReviewStatus.MANUAL
-                for row in (await self._repo.list_nfo_reviews(metadata_id=existing.id, limit=1000))[0]
-            )
-        ):
-            stale.add(str(MetadataField.RELEASE))
         if scope is not None:
             stale &= set(scope)
         if not stale:
             return
         current().info("stale locks released", metadata_id=existing.id, fields=sorted(stale))
         await self._repo.set_metadata_locks(
-            existing.id, {MetadataField(name) for name in existing.locked_fields if name not in stale}
+            existing.id, {MetadataField(name) for name in existing.locked_fields if name not in stale}, by_user=False
         )
 
     @staticmethod

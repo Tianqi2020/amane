@@ -245,7 +245,6 @@ def test_majority_choice_writes_value_source_and_reason() -> None:
     [review] = outcome.reviews
     assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, NfoReviewChoice.CUSTOM, 0.9)
     assert "多数站的值: プレステージ" in review.reason  # 界面上能看到值与来历
-    assert F.STUDIO in outcome.locked
     assert chosen_value(NfoReviewChoice.CUSTOM, "MBM", "バミューダ", STUDIO.majority) == "プレステージ"
     with pytest.raises(ValueError, match="no candidate"):
         chosen_value(NfoReviewChoice.CUSTOM, "MBM", "バミューダ")
@@ -286,7 +285,6 @@ def test_rule_ruling_is_decided_without_confidence_and_locks() -> None:
     [review] = outcome.reviews
     assert review.status is NfoReviewStatus.LLM and review.choice is NfoReviewChoice.NFO
     assert review.confidence is None and review.reason == PLOT_REFUSAL_REASON
-    assert outcome.locked == {F.PLOT}
 
 
 # --- 演员规则: 规则 1 先于模型, 规则 2/3 是模型的兜底 ---
