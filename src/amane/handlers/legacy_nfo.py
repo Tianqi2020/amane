@@ -31,7 +31,7 @@ from ..db.models import (
 )
 from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
-from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
+from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm, is_failure_reason
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 from ..utils.name_key import is_placeholder_name
 
@@ -84,7 +84,7 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     if review.status is NfoReviewStatus.MANUAL:
         return None
     if review.status is NfoReviewStatus.PENDING:
-        if not review.reason or review.reason == LOCKED_FIELD_NOTE:
+        if not review.reason or review.reason == LOCKED_FIELD_NOTE or is_failure_reason(review.reason):
             return None
         return Ruling(choice=Choice.UNDECIDED, confidence=review.confidence or 0, reason=review.reason)
     if review.choice is None:
@@ -496,6 +496,9 @@ def judge_identity(
         return None
     if identity is None:
         verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, ""
+    elif identity.failed:
+        # 请求失败 (超时、CLI 报错、内容审核拦截) 不是「模型判不了」: 记为不可用, 重试与重刮会重新裁决.
+        verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, identity.reason
     elif identity.same_film is SameFilm.UNDECIDED:
         verdict, confidence, reason = IdentityVerdict.UNDECIDED, None, identity.reason
     elif identity.same_film is SameFilm.NO:

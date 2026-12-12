@@ -1524,6 +1524,8 @@ class GenreCanonicalizePayload(BaseModel):
 class GenreCanonicalizeResult(BaseModel):
     type: Literal[TaskType.GENRE_CANONICALIZE] = TaskType.GENRE_CANONICALIZE
     dry_run: bool = False
+    backup: str | None = None
+    """真跑前的数据库备份路径 (dry_run 不备份; 没有数据目录时为空)."""
     tags_before: int = 0
     """处理范围内影片在用的不同标签数 (收敛前)."""
     tags_after: int = 0

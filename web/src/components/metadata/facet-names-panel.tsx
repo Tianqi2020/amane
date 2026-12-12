@@ -89,7 +89,8 @@ function SyncTab() {
       }),
       confirmLabel: t("facetNames.run"),
     });
-    if (ok) submit.mutate({ body: { type: "facet_names_sync", dry_run: false } });
+    if (ok)
+      submit.mutate({ body: { type: "facet_names_sync", dry_run: false, confirm_all: true } });
   };
   return (
     <Stack gap="sm">
