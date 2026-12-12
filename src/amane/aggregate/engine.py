@@ -12,7 +12,9 @@ import asyncio
 import copy
 import dataclasses
 from collections import defaultdict
-from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as _f
 from datetime import UTC, datetime
@@ -1097,9 +1099,12 @@ async def _fetch_phase(
             for node in nodes
         )
     )
+    cache_only = _CACHE_ONLY_SITES.get()
     for node, data in results:
         cache_key = node.cache_key
         state.fetched[cache_key] = data
+        if data is None and node.site in cache_only:
+            continue  # 只补抓别的站: 这个站没发请求, 既没查过也没失败 (同「爬虫不在映射里」)
         state.sites_queried.append(cache_key)
         if data is None:
             state.failed.append(cache_key)
@@ -1711,6 +1716,22 @@ def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> boo
     return True
 
 
+_CACHE_ONLY_SITES: ContextVar[frozenset[str]] = ContextVar("cache_only_sites", default=frozenset())
+
+
+@contextmanager
+def cache_only_sites(sites: Collection[str]) -> Generator[None]:
+    """``sites`` 里的站这次只用库里的快照, 不发请求 (没有快照的当没取到, 不记失败): 「只补抓某个站」时其余站用.
+
+    与「爬虫不在映射里」不同, 这些站的缓存快照照常参与聚合; 失败类快照退回旧值 (同 ``retry`` 判定下请求不到的做法).
+    """
+    token = _CACHE_ONLY_SITES.set(frozenset(sites))
+    try:
+        yield
+    finally:
+        _CACHE_ONLY_SITES.reset(token)
+
+
 async def _fetch_one(
     node: FetchNode,
     query: SearchQuery,
@@ -1779,7 +1800,7 @@ async def _fetch_one(
         return reused
 
     crawler = crawlers.get(site)
-    if crawler is None:
+    if crawler is None or site in _CACHE_ONLY_SITES.get():
         if retry_first and (reused := _use_cached(hit=False)) is not None:
             return reused
         return node, None
