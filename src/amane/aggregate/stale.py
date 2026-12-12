@@ -61,6 +61,7 @@ _HOUR = timedelta(hours=1)
 #: 失败类原因的重试冷却: 自上次**真的发出请求**起这么久之内, 缓存模式照常复用旧快照、不再请求. 不在表里的失败原因取 ``DEFAULT_COOLDOWN``.
 RETRY_COOLDOWN: dict[str, timedelta] = {
     "login_required": 24 * _HOUR,
+    "account_suspended": 24 * _HOUR,
     "cloudflare_challenge": 24 * _HOUR,
     "cloudflare_blocked": 24 * _HOUR,
     "ip_banned": 24 * _HOUR,

@@ -573,8 +573,36 @@ class SiteConfig(SettingsModel):
             out.append(text)
         return out
 
-    rate_limit: float | None = Field(default=2, ge=0.1, le=100)
+    rate_limit: float | None = Field(default=2, ge=0.01, le=100)
     """req/s (频率, 不是间隔: 0.25 即每 4 秒一次). 全局 network.rate_limits 有此站点域名时全局优先."""
+
+    jitter_seconds: float = Field(
+        default=0,
+        ge=0,
+        le=600,
+        description="相邻两次请求的间隔在基础间隔 (1 / 限速) 之上再加 0 到这个数之间的随机秒数, 让节奏不呈固定节拍; 0 = 不加",
+    )
+    """每次请求的间隔 = ``1 / rate_limit`` + ``[0, jitter_seconds]`` 内的均匀随机数 (拟人节奏). 只对该站点自己的限速有效."""
+
+    hourly_limit: int | None = Field(
+        default=None,
+        ge=0,
+        le=100000,
+        description="该站点每小时最多发出的请求数 (滚动 60 分钟); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断",
+    )
+    daily_limit: int | None = Field(
+        default=None,
+        ge=0,
+        le=1000000,
+        description="该站点每天最多发出的请求数 (滚动 24 小时); 0 / 留空 = 不限 (javdb / javlibrary 留空为站点默认). 超出后该站这次刮削被跳过, 不算失败也不熔断",
+    )
+    """请求预算按站计数, 跨重启保留 (数据目录下的 ``site_state.json``), 只数真正发出的请求 (重试、换指纹重发各算一次)."""
+
+    on_demand: bool = Field(
+        default=False,
+        description="按需抓取: 该站不在每部片的主流程里请求, 改为第三段: 只有权威来源没有结果、简介 / 竖版封面 / 缩略图 / 剧照 / 非男优演员有一项为空、或身份核对存疑 (disputed / held) 时才请求",
+    )
+    """开启后该站从路由的第一、二段挪到第三段 (复用兜底来源的触发、身份互证与只补空字段, 见 ``aggregate.rescue``). 评分单独不触发."""
 
     max_concurrency: int | None = Field(
         default=None,
@@ -618,16 +646,34 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
-    # javdb 对会话与频率敏感 (2026-12 批量重刮约 190 次、每次间隔 2 秒后整站判为未登录): 每 5 秒一次, 同时只发 1 个请求.
-    SiteName.JAVDB: {"rate_limit": 0.2, "max_concurrency": 1},
+    # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
+    # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
+    SiteName.JAVDB: {
+        "rate_limit": 0.1,
+        "jitter_seconds": 20,
+        "max_concurrency": 1,
+        "hourly_limit": 240,
+        "daily_limit": 2400,
+        "on_demand": True,
+    },
+    # javlibrary 同样是登录账号 (userid / session cookie), 同样可能被停用.
+    SiteName.JAVLIBRARY: {
+        "rate_limit": 0.1,
+        "jitter_seconds": 10,
+        "max_concurrency": 1,
+        "hourly_limit": 200,
+        "daily_limit": 2000,
+        "on_demand": True,
+    },
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
-_SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset({SiteName.JAVDB})
+_SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset({SiteName.JAVDB, SiteName.JAVLIBRARY})
 """已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
 
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
-两者无法区分. javdb 的旧默认 2.0 正是引发登录失效的值, 约定缺键一律按新默认, 想要别的值就明确填不同于 2.0 的数."""
+两者无法区分. javdb 的旧默认 2.0 正是引发登录失效的值, 约定缺键一律按新默认, 想要别的值就明确填不同于站点默认的数
+(布尔 ``on_demand`` 明写 ``false`` 即恢复每部都抓; 预算与并发写 ``0`` 即不限)."""
 
 
 PREFERABLE_FIELDS: tuple[MetadataField, ...] = (

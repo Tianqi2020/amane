@@ -132,6 +132,7 @@
     "geo_restricted": "Not available in your region",
     "age_verification": "Age verification required",
     "login_required": "Login required",
+    "account_suspended": "Account suspended",
     "empty_response": "Empty response",
     "no_usable_metadata": "No usable metadata",
     "parse_error": "Failed to parse the site response",
@@ -186,12 +187,24 @@
       "fetchTimeout": "Rescue source {{site}}: fetch timed out (the limit excludes time queued at the archive gate); given up",
       "queueTimeout": "Rescue source {{site}}: queued at the archive gate past the limit, no request was sent",
       "queued": " (queued {{seconds}} s at the archive gate)",
+      "triggers": " [why requested: {{triggers}}]",
+      "trigger": {
+        "primary_missing": "no authoritative source result",
+        "identity_unsettled": "site identity check disputed or held, needs a third party",
+        "no_plot": "plot empty",
+        "no_poster": "portrait cover empty",
+        "no_thumb": "thumbnail empty",
+        "no_extrafanart": "stills empty",
+        "no_actors": "no actress",
+        "costar_gap": "co-star gap"
+      },
       "skipped": "Rescue source {{site}}: not requested ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "every field it may fill already has a value",
         "no_allowed_fields": "the field blacklist or locked fields leave it nothing to fill",
         "number_routing": "judged not worth querying for this number / reference",
-        "no_reference": "the first two phases gave nothing to check the identity against"
+        "no_reference": "the first two phases gave nothing to check the identity against",
+        "on_demand_not_triggered": "on-demand site: the authoritative sources succeeded, no key field is empty and no identity check needs a third party"
       }
     },
     "rescueNote": {

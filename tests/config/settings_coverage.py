@@ -159,6 +159,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.max_concurrency": (
         "tests/net/test_site_session.py::test_per_site_max_concurrency_limits_in_flight",
     ),
+    "scraping.site_config.*.jitter_seconds": (
+        "tests/net/test_site_suspension.py::TestJitterLimiter::test_random_gaps_stay_in_range_and_vary",
+    ),
+    "scraping.site_config.*.hourly_limit": (
+        "tests/net/test_site_suspension.py::TestBudget::test_hourly_limit_skips_and_window_rolls",
+    ),
+    "scraping.site_config.*.daily_limit": ("tests/net/test_site_suspension.py::TestBudget::test_daily_limit",),
+    "scraping.site_config.*.on_demand": (
+        "tests/aggregate/test_on_demand.py::test_complete_film_does_not_request_and_freezes_the_old_snapshot",
+    ),
     "scraping.site_config.*.languages": (
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_narrowed_list_without_sitelink",
