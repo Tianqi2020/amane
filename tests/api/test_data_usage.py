@@ -156,7 +156,6 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
         "data_dir/semantic_models": (6000, 1, "redownload"),
         "data_dir/plugins": (30, 1, "protected"),
         "data_dir/watermarks": (20, 1, "protected"),
-        "data_dir/other_data": (5, 1, "protected"),
         # 快照归档与改前改后记录: 列出占用, 但不提供清空.
         "data_dir/archive": (90, 1, "protected"),
         "log_dir/app_logs": (1110, 4, "safe"),
@@ -165,6 +164,9 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
     }
     for key, (size, files, level) in expected.items():
         assert (items[key]["size_bytes"], items[key]["file_count"], items[key]["level"]) == (size, files, level), key
+    # 其他数据: 夹具里的 5 字节文件, 加上第二层 lineage.db (只追加、不可清; 建库夹具写条目时由写库守卫记下, 大小与文件数随之变).
+    other = items["data_dir/other_data"]
+    assert other["level"] == "protected" and other["size_bytes"] >= 5 and other["file_count"] >= 1
     assert items["data_dir/database"]["level"] == "protected"
     assert items["data_dir/database"]["clearable"] is False
     assert items["data_dir/database_backup"]["clearable"] is True

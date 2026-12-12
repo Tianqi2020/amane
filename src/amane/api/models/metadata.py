@@ -122,6 +122,7 @@ PartialMetadata = create_partial_model(
         "updated_at",
         "raw",
         "field_sources",
+        "lineage_judgment_id",
         "locked_fields",
         "rating",
         "release_physical",

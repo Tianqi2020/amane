@@ -14,6 +14,7 @@ from amane.db.models import FacetKind, FacetRule, FacetRuleAction, Metadata, Met
 from amane.enums import Language, MetadataField
 from amane.handlers import TagTranslateLeftoverHandler, TagTranslateLeftoverPayload
 from amane.handlers.models import TagTranslateLeftoverStatus as Status
+from amane.lineage.guard import lineage_write
 from amane.utils.language import tag_needs_translation
 
 if TYPE_CHECKING:
@@ -300,7 +301,8 @@ async def test_film_with_kana_and_existing_chinese_tag_has_no_duplicate(repo: Re
         assert meta is not None
         meta.tags = ["おねえちゃん", "大姐头"]
         session.add(meta)
-        await session.commit()
+        async with lineage_write("test"):
+            await session.commit()
         film_id = film.metadata_id
     await _run(repo, FakeTranslator({"おねえちゃん": "大姐头"}))
     assert await _names(repo) == {"大姐头": 2}

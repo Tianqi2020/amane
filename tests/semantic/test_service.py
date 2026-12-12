@@ -21,6 +21,7 @@ from amane.db.embeddings import (
     EmbeddingWrite,
     Signatures,
 )
+from amane.lineage.guard import lineage_write
 from amane.media import ResourceStore
 from amane.semantic import ImageEncoder, SemanticService, SemanticUnavailable, TextEncoder
 from amane.semantic import service as service_module
@@ -255,7 +256,8 @@ async def test_stale_still_rows_are_removed_on_reconcile(repo: Repository, tmp_p
         assert stored is not None
         stored.extrafanart_urls = {"dmm": []}
         session.add(stored)
-        await session.commit()
+        async with lineage_write("test"):
+            await session.commit()
 
     stats = await service.build_index()
     assert (stats.indexed, stats.skipped) == (0, 1)
@@ -283,7 +285,8 @@ async def test_force_reindexes_everything_but_still_reconciles(repo: Repository,
         assert stored is not None
         stored.extrafanart_urls = {"dmm": []}
         session.add(stored)
-        await session.commit()
+        async with lineage_write("test"):
+            await session.commit()
 
     stats = await service.build_index(force=True)
     assert (stats.indexed, stats.skipped) == (1, 0)

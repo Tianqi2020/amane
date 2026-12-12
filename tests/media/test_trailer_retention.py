@@ -853,6 +853,7 @@ class TestShutdownOrdering:
         runtime.web_client.close = AsyncMock()
         runtime.translation_cache = None
         runtime.ruling_store = None
+        runtime.lineage_store = None
         runtime.semantic = None
         runtime.embeddings = None
         stop_workers = AsyncMock(side_effect=lambda: order.append("stop_workers"))

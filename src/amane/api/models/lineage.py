@@ -1,0 +1,144 @@
+"""来源追溯 (第二层) 的接口模型."""
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class LineageTraceRequest(BaseModel):
+    """可以组合的条件 (取交集); 都不给时返回当前所有字段取值 (受 ``limit`` 限制)."""
+
+    numbers: list[str] = Field(default_factory=list)
+    fields: list[str] = Field(default_factory=list)
+    origins: list[str] = Field(default_factory=list)
+    """来源类别: ``site`` / ``manual`` / ``legacy_nfo`` / ``derived`` / ``unsourced`` ..."""
+    sites: list[str] = Field(default_factory=list)
+    verdicts: list[str] = Field(default_factory=list)
+    """来源站在写入那次判定里的结论: accepted / excluded / held / disputed / demoted / released / stale / failed."""
+    duration_relations: list[str] = Field(default_factory=list)
+    """来源站片长与文件时长的关系: match / near / far / none."""
+    payload_sha256: str | None = None
+    since: str | None = None
+    until: str | None = None
+    product_mismatch: bool = False
+    ever_affected: bool = False
+    locked_barred: bool = False
+    include_superseded: bool = False
+    selfcheck: bool = False
+    """为真时只做自检 (库值无来源记录等), 其余条件忽略."""
+    limit: int = Field(default=1000, ge=1, le=20000)
+
+
+class LineageTraceRow(BaseModel):
+    id: int
+    number: str
+    variant: str
+    field: str
+    item_index: int
+    value: Any
+    origin: str
+    source_key: str | None
+    verdict: str | None
+    duration_relation: str | None
+    basis: str | None
+    product_key: str | None
+    locked: bool
+    judged_at: str
+    written_at: str
+    superseded_at: str | None
+    payload_sha256: str | None
+    task_id: int | None
+    later_verdicts: list[str]
+
+
+class LineageSelfCheckIssue(BaseModel):
+    number: str
+    variant: str
+    kind: str
+    field: str | None
+    detail: str
+
+
+class LineageTraceResponse(BaseModel):
+    rows: list[LineageTraceRow]
+    by_number: dict[str, int]
+    by_field: dict[str, int]
+    truncated: bool
+    suspect_sites: dict[str, list[str]]
+    """命中的番号 -> 来源站: 一键重刮对这些站关缓存."""
+    issues: list[LineageSelfCheckIssue]
+    """自检结果 (仅 ``selfcheck`` 为真时)."""
+
+
+class LineageRescrapeRequest(BaseModel):
+    """对选中的片排刮削: 命中的可疑站关缓存强制重新请求, 其余站照常用缓存. 不落盘、不整理."""
+
+    suspects: dict[str, list[str]]
+    """番号 -> 要强制重新请求的站."""
+
+
+class LineageRescrapeResponse(BaseModel):
+    submitted: int
+    missing: int
+    task_ids: list[int]
+
+
+class LineageFieldSource(BaseModel):
+    """影片详情「字段来源」面板的一行."""
+
+    field: str
+    item_index: int
+    group: str | None
+    value: Any
+    origin: str
+    source_key: str | None
+    verdict: str | None
+    basis: str | None
+    locked: bool
+    judged_at: str
+
+
+class LineageIssue(BaseModel):
+    """详情页的提示: 锁定的值, 它的来源站被判成了另一部 (可以改用别的站, 或解锁让它随刮削更新)."""
+
+    kind: str
+    """``locked_source_barred``: 锁定值的来源被排除 / 定不下 / 存疑."""
+    field: str
+    source_key: str | None
+    verdict: str | None
+    alternatives: list[str]
+    """能给这个字段供值的其它站 (未被排除 / 定不下 / 存疑, 且快照里有值)."""
+
+
+class LineageDisagreement(BaseModel):
+    """字段分歧: 多个独立站点组给出的值与取值站的不一致, 只记录不改值; 可以一键改用多数那边的站."""
+
+    field: str
+    chosen_source: str | None
+    majority: Any
+    values: dict[str, Any]
+    candidate_sites: list[str]
+    """多数那一边的站 (一键换源的候选)."""
+
+
+class LineageMovieResponse(BaseModel):
+    metadata_id: int
+    judgment: dict[str, Any] | None
+    verdicts: list[dict[str, Any]]
+    fields: list[LineageFieldSource]
+    issues: list[LineageIssue]
+    disagreements: list[LineageDisagreement]
+
+
+class LineageChooseSourceRequest(BaseModel):
+    field: str
+    site: str
+    keep_locked: bool = False
+    """换源后是否保持锁定; 默认解锁, 之后随刮削更新."""
+
+
+class LineageChooseSourceResponse(BaseModel):
+    metadata_id: int
+    field: str
+    site: str
+    value: Any

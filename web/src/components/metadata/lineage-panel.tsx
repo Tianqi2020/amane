@@ -1,0 +1,208 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Collapse,
+  Group,
+  Stack,
+  Table,
+  Text,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  lineageChooseSourceMutation,
+  lineageMovieOptions,
+} from "@/client/@tanstack/react-query.gen";
+import { BARRED_VERDICTS, useLineageLabels } from "./lineage-labels";
+
+function shown(value: unknown): string {
+  if (value == null) return "—";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** 影片详情「字段来源」: 每个字段、每张图的来源站、判定和依据; 悬停看依据. */
+export function LineagePanel({ metadataId }: { metadataId: number }) {
+  const { t } = useTranslation("lineage");
+  const labels = useLineageLabels();
+  const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  // 提示与分歧卡片不能藏在折叠里: 一直查 (只读、很轻), 表格才跟着展开.
+  const { data, isLoading } = useQuery({
+    ...lineageMovieOptions({ path: { metadata_id: metadataId } }),
+    retry: false,
+  });
+  const choose = useMutation({
+    ...lineageChooseSourceMutation(),
+    onSuccess: (_data, vars) => {
+      notifications.show({
+        color: "green",
+        message: t("choose.done", { field: vars.body?.field, site: vars.body?.site }),
+      });
+      // 值、来源与锁定都变了: 详情与列表一并刷新.
+      void queryClient.invalidateQueries();
+    },
+    onError: () => notifications.show({ color: "red", message: t("choose.failed") }),
+  });
+  const pick = (field: string, site: string, keepLocked: boolean) =>
+    choose.mutate({
+      path: { metadata_id: metadataId },
+      body: { field, site, keep_locked: keepLocked },
+    });
+
+  const cards = data && (data.issues.length > 0 || data.disagreements.length > 0) && (
+    <Stack gap="xs" mb="sm">
+      {data.issues.map((issue) => (
+        <Alert
+          key={`issue-${issue.field}`}
+          color="red"
+          title={t("issue.title", { field: issue.field })}
+        >
+          <Text size="sm">
+            {t("issue.body", {
+              site: issue.source_key ?? "—",
+              verdict: labels.verdict(issue.verdict ?? ""),
+            })}
+          </Text>
+          <Group gap="xs" mt="xs">
+            {issue.alternatives.map((site) => (
+              <Button
+                key={site}
+                size="compact-xs"
+                variant="light"
+                loading={choose.isPending}
+                onClick={() => pick(issue.field, site, false)}
+              >
+                {t("issue.useSite", { site })}
+              </Button>
+            ))}
+            <Text size="xs" c="dimmed">
+              {t("issue.unlockHint")}
+            </Text>
+          </Group>
+        </Alert>
+      ))}
+      {data.disagreements.map((d) => (
+        <Alert
+          key={`dis-${d.field}`}
+          color="yellow"
+          title={t("disagree.title", { field: d.field })}
+        >
+          <Text size="sm" style={{ wordBreak: "break-all" }}>
+            {t("disagree.body", {
+              chosen: d.chosen_source ?? "—",
+              majority: shown((d.majority as { value?: unknown } | null)?.value),
+            })}
+          </Text>
+          <Text size="xs" c="dimmed" mt={4}>
+            {t("disagree.lockNote")}
+          </Text>
+          <Group gap="xs" mt="xs">
+            {d.candidate_sites.map((site) => (
+              <Button
+                key={site}
+                size="compact-xs"
+                variant="light"
+                color="yellow"
+                loading={choose.isPending}
+                onClick={() => pick(d.field, site, true)}
+              >
+                {t("disagree.useSite", { site })}
+              </Button>
+            ))}
+          </Group>
+        </Alert>
+      ))}
+    </Stack>
+  );
+
+  return (
+    <Card withBorder radius="md" p="md">
+      {cards}
+      <Group
+        justify="space-between"
+        style={{ cursor: "pointer" }}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Title order={5}>{t("panel.title")}</Title>
+        <Text size="sm" c="dimmed">
+          {open ? t("panel.hide") : t("panel.show")}
+        </Text>
+      </Group>
+      <Collapse expanded={open}>
+        {isLoading && (
+          <Text size="sm" c="dimmed" mt="sm">
+            {t("panel.loading")}
+          </Text>
+        )}
+        {data && data.fields.length === 0 && (
+          <Text size="sm" c="dimmed" mt="sm">
+            {t("panel.empty")}
+          </Text>
+        )}
+        {data && data.fields.length > 0 && (
+          <Table mt="sm" withRowBorders verticalSpacing={4} fz="sm">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>{t("col.field")}</Table.Th>
+                <Table.Th>{t("col.value")}</Table.Th>
+                <Table.Th>{t("col.source")}</Table.Th>
+                <Table.Th>{t("col.verdict")}</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {data.fields.map((row) => (
+                <Table.Tr key={`${row.field}-${row.group ?? ""}-${row.item_index}`}>
+                  <Table.Td>
+                    {row.field}
+                    {row.group ? ` · ${row.group}` : ""}
+                    {row.item_index > 0 ? ` #${row.item_index + 1}` : ""}
+                  </Table.Td>
+                  <Table.Td style={{ maxWidth: 360, wordBreak: "break-all" }}>
+                    {shown(row.value)}
+                  </Table.Td>
+                  <Table.Td>
+                    <Tooltip label={row.basis ?? t("panel.noBasis")} withArrow>
+                      <span>
+                        {row.origin === "site"
+                          ? (row.source_key ?? "—")
+                          : labels.origin(row.origin)}
+                      </span>
+                    </Tooltip>
+                    {row.locked && (
+                      <Badge ml={6} size="xs" variant="light" color="gray">
+                        {t("panel.locked")}
+                      </Badge>
+                    )}
+                  </Table.Td>
+                  <Table.Td>
+                    {row.verdict && (
+                      <Badge
+                        size="sm"
+                        variant="light"
+                        color={
+                          BARRED_VERDICTS.has(row.verdict)
+                            ? "red"
+                            : row.verdict === "demoted"
+                              ? "yellow"
+                              : "green"
+                        }
+                      >
+                        {labels.verdict(row.verdict)}
+                      </Badge>
+                    )}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+      </Collapse>
+    </Card>
+  );
+}

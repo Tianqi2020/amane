@@ -59,6 +59,10 @@ def _stays_confirmed(
     )
 
 
+class IdentityAlreadyResolved(Exception):
+    """待审已被别人处理 (并发点击的后到者)."""
+
+
 class IdentityFindingFields(Protocol):
     """``settle_identity_review`` 需要的判定内容 (``handlers.legacy_nfo.IdentityFinding`` 满足)."""
 
@@ -185,13 +189,27 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(review)
             return review
 
-    async def resolve_identity(self, review_id: int, resolution: IdentityResolution) -> IdentityReview | None:
-        """记为已处理. 不存在返回 None."""
+    async def resolve_identity(
+        self,
+        review_id: int,
+        resolution: IdentityResolution,
+        *,
+        only_pending: bool = False,
+        prev_state: dict[str, Any] | None = None,
+    ) -> IdentityReview | None:
+        """记为已处理. 不存在返回 None.
+
+        ``only_pending`` 为真时只处理待确认的项 (写锁内核对: 两个人同时点, 后到的不会覆盖先到的), 已处理的抛 ``IdentityAlreadyResolved``.
+        ``prev_state`` 记下点击前的状态与这次点击放行的站, 撤销时按它恢复.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             review = await session.get(IdentityReview, review_id)
             if review is None:
                 return None
+            if only_pending and review.status is not IdentityReviewStatus.PENDING:
+                raise IdentityAlreadyResolved(review_id)
+            review.prev_state = prev_state
             review.status = IdentityReviewStatus.RESOLVED
             review.resolution = resolution
             review.updated_at = _utcnow()
@@ -201,14 +219,17 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             return review
 
     async def reopen_identity(self, review_id: int) -> IdentityReview | None:
-        """已处理的待审转回待确认 (撤销用户的选择); 不存在返回 None."""
+        """已处理的待审转回待确认 (撤销用户的选择); 不存在返回 None; 本来就是待确认的不动 (原样返回)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             review = await session.get(IdentityReview, review_id)
             if review is None:
                 return None
+            if review.status is not IdentityReviewStatus.RESOLVED:
+                return review
             review.status = IdentityReviewStatus.PENDING
             review.resolution = None
+            review.prev_state = None
             review.updated_at = _utcnow()
             session.add(review)
             await session.commit()
