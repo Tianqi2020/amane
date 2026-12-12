@@ -35,6 +35,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
+from ..work_number import split_cid_number
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -299,10 +300,10 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _exact_ids(number: str) -> frozenset[str]:
         """检索番号规范化后的 cid 两种形态 (五位零填充与去填充); 与 ``_search_urls`` 同一口径."""
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return frozenset()
-        prefix, digits = match.group(1), match.group(2)
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         return frozenset({f"{prefix}{digits:0>5}", f"{prefix}{digits}"})
@@ -313,10 +314,10 @@ class DmmCrawler(Crawler):
 
         与 ``_exact_ids`` 同一口径拆番号 (去掉 >=5 位数字的前导 ``00``); DMM 当前已不提供的旧页只能靠 cid 形态猜地址.
         """
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return []
-        prefix, digits = match.group(1), match.group(2)
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         # 补零写法 (SSIS-0834) 的真实 cid 是 ssis00834 / ssis834: 先去掉前导零再按各页的位数补.
@@ -503,10 +504,10 @@ class DmmCrawler(Crawler):
     @staticmethod
     def _physical_url(number: str) -> str | None:
         """番号 → 通販页 cid 推导 (``1`` + 小写前缀 + 至少 3 位数字, 如 MOON-003 → 1moon003); 番号拆不出前缀与数字时没有."""
-        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
-        if not match:
+        parts = split_cid_number(number)
+        if parts is None:
             return None
-        prefix, digits = match.groups()
+        prefix, digits = parts
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
         return _mono_url(f"1{prefix}{digits.zfill(3)}")
@@ -666,14 +667,11 @@ class DmmCrawler(Crawler):
     async def _search_urls(self, query: SearchQuery) -> list[str]:
         """按选择键从高到低排序的全部同号候选详情地址."""
         number = query.number
-        number_lower = number.lower()
-
-        # 拆出前缀与数字.
-        match = re.search(r"([a-z]+)-?(\d+)", number_lower)
-        if not match:
+        # 拆出前缀与数字 (前缀自带的数字算前缀).
+        parts = split_cid_number(number)
+        if parts is None:
             return []
-        prefix = match.group(1)
-        digits = match.group(2)
+        prefix, digits = parts
 
         # 数字 >=5 位且以 00 开头时去掉前导 00 (DMM cid 填充).
         if len(digits) >= 5 and digits.startswith("00"):
