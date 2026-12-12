@@ -5,9 +5,10 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
+from ...handlers.facet_names_sync import NAME_KINDS, excludes, imported_at, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     FacetBatchAction,
     FacetBatchRequest,
@@ -20,6 +21,10 @@ from ..models import (
     FacetRuleBatchResponse,
     FacetRuleListResponse,
     FacetRuleResponse,
+    UnmappedByFilm,
+    UnmappedByFilmBrand,
+    UnmappedFacetName,
+    UnmappedFacetResponse,
     UserTagResponse,
     UserTagsCreateRequest,
     UserTagsCreateResponse,
@@ -63,6 +68,48 @@ async def list_facets(
     return FacetListResponse(items=[_facet_response(i) for i in items], total=total)
 
 
+@router.get("/{kind}/unmapped")
+async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeDep) -> UnmappedFacetResponse:
+    """库里在用的片商 / 发行商名字中, r18dev 没有对应、对应不唯一或按片反查也认不回的 (影片多的在前); 只读, 不改库.
+
+    名字比对认不出来的名字会再逐片按番号查 r18dev 的牌子 (按片认得的不列出), 每个名字附上按片统计.
+    r18dev 没配置时 ``available`` 为假, 清单为空.
+    """
+    if kind not in NAME_KINDS:
+        raise HTTPException(status_code=400, detail="只有片商和发行商有显示名映射")
+    db = runtime.r18_db
+    if db is None:
+        return UnmappedFacetResponse(available=False, items=[], total=0)
+    names = runtime.config.hot.facet_names
+    stamp = imported_at(runtime.config.cold.data_dir)  # 孪生与泛称按数据包的导入时间缓存, 数据包不变就不重算
+    rows = await unmapped_report(repo, db, kind, orders(names)[kind], excludes(names)[kind], stamp)
+    return UnmappedFacetResponse(
+        available=True,
+        items=[
+            UnmappedFacetName(
+                name=item.name,
+                count=item.count,
+                reason=item.reason.value,
+                by_film=None
+                if item.by_film is None
+                else UnmappedByFilm(
+                    films=item.by_film.films,
+                    resolved=item.by_film.resolved,
+                    not_in_r18=item.by_film.not_in_r18,
+                    no_brand=item.by_film.no_brand,
+                    name_brands=item.by_film.name_brands,
+                    brands=[
+                        UnmappedByFilmBrand(name=b.name, ids=list(b.ids), films=b.films, usable=b.usable)
+                        for b in item.by_film.brands
+                    ],
+                ),
+            )
+            for item in rows
+        ],
+        total=len(rows),
+    )
+
+
 @router.get("/{kind}/rules")
 async def list_facet_rules(kind: FacetKind, repo: RepoDep) -> FacetRuleListResponse:
     if kind not in SCRAPE_FACET_KINDS:
@@ -79,6 +126,8 @@ async def list_facet_rules(kind: FacetKind, repo: RepoDep) -> FacetRuleListRespo
                 source_name=r.source_name,
                 action=str(r.action),
                 target_name=r.target_name,
+                origin=str(r.origin),
+                evidence=r.evidence,
                 created_at=r.created_at,
                 updated_at=r.updated_at,
             )

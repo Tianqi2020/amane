@@ -13,6 +13,7 @@ from .base import RepositoryMixinBase
 from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
+from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .genres import GenresRepoMixin
@@ -58,6 +59,7 @@ __all__ = [
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetDedupReviewsRepoMixin",
+    "FacetNamesRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
     "GenresRepoMixin",

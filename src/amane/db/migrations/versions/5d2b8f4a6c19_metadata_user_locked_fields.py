@@ -4,7 +4,7 @@
 已有的锁没有记录 (当时没留): 不回填, 重导时按没有用户证据处理.
 
 Revision ID: 5d2b8f4a6c19
-Revises: e1f4a9c7b3d2
+Revises: a7c3e9d15b42
 Create Date: 2026-12-12 12:00:00.000000
 """
 
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "5d2b8f4a6c19"
-down_revision: str | None = "e1f4a9c7b3d2"
+down_revision: str | None = "a7c3e9d15b42"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
