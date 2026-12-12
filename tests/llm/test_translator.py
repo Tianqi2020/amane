@@ -864,3 +864,39 @@ class TestPromptEchoAndMismatch:
         system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
         source = "只输出译文本身, 不要解释、不要引号"
         assert invalid_translation_reason(source, source, system) is None
+
+
+class TestInvalidTranslationReasonTable:
+    """``invalid_translation_reason`` 的边界: 各判据的阈值都要被钉住."""
+
+    SYSTEM = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+
+    @pytest.mark.parametrize(
+        ("source", "result", "target", "expected"),
+        [
+            # 短原文配正常译文
+            ("美少女", "美少女", Language.ZH_CN, None),
+            ("こんにちは世界", "你好世界", Language.ZH_CN, None),
+            # 译文与提示词只有短重合 (5 字): 回显窗口是 12 字, 不误伤
+            ("専門の映画作品", "这是一部专业的影视作品", Language.ZH_CN, None),
+            # 原文 40 字以上、译文过短 (< 8%)
+            ("あ" * 40, "译", Language.ZH_CN, "length_mismatch"),
+            ("あ" * 40, "译译译", Language.ZH_CN, "length_mismatch"),
+            ("あ" * 40, "译译译译", Language.ZH_CN, None),
+            # 原文不足 40 字时不查过短
+            ("あ" * 39, "译", Language.ZH_CN, None),
+            # 60 字下限: 长过 6 倍但不超过 60 字不算
+            ("あいうえお", "译" * 60, Language.ZH_CN, None),
+            ("あいうえお", "译" * 61, Language.ZH_CN, "length_mismatch"),
+            # 目标是英文: 短日文标题的英文译文字母多, 不误判
+            ("あいうえお", "Busty Housewife Caught Cheating With Her Husbands Boss At A Hot Spring", Language.EN, None),
+            ("あいうえお", "x" * 300, Language.EN, "length_mismatch"),
+        ],
+    )
+    def test_table(self, source: str, result: str, target: Language, expected: str | None) -> None:
+        assert invalid_translation_reason(result, source, self.SYSTEM, target) == expected
+
+    def test_echo_needs_twelve_chars(self) -> None:
+        window = "只输出译文本身不要解释不要"  # 提示词里的 12 字
+        assert invalid_translation_reason(f"前{window}后", "原文", self.SYSTEM) == "prompt_echo"
+        assert invalid_translation_reason(f"前{window[:11]}后", "原文", self.SYSTEM) is None
