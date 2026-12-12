@@ -46,8 +46,10 @@ _VERDICT_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "site_key TEXT NOT NULL, payload_sha256 TEXT, snapshot_task_id INTEGER, cached INTEGER, "
     "verdict TEXT NOT NULL, duration_relation TEXT, site_runtime INTEGER, relation_to_witness TEXT, "
-    "conflicts_with TEXT, dimensions TEXT, basis TEXT, strength TEXT, ruling_id INTEGER, product_key TEXT"
+    "conflicts_with TEXT, dimensions TEXT, basis TEXT, strength TEXT, ruling_id INTEGER, product_key TEXT, edition TEXT"
 )
+_APPENDED_COLUMNS: dict[str, dict[str, str]] = {VERDICTS: {"edition": "TEXT"}}
+"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行. ``edition`` 是来源选中的商品版次 (``EditionRef`` 的 JSON; 没换商品为空)."""
 _VALUE_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, item_group TEXT, "
@@ -82,6 +84,16 @@ def _drop_none(row: Mapping[str, Any]) -> dict[str, Any]:
     out.pop("number", None)
     out.pop("variant", None)
     return out
+
+
+async def _ensure_appended_columns(conn: aiosqlite.Connection) -> None:
+    for table, columns in _APPENDED_COLUMNS.items():
+        async with conn.execute(f"PRAGMA table_info({ao._ident(table)})") as cur:
+            have = {row[1] for row in await cur.fetchall()}
+        for column, sql_type in columns.items():
+            if column not in have:
+                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {ao._ident(column)} {sql_type}")
+    await conn.commit()
 
 
 async def _backfill_child_metadata_id(conn: aiosqlite.Connection) -> None:
@@ -139,6 +151,7 @@ class LineageStore:
                         ),
                     )
                     await ao.ensure_table(conn, DISAGREEMENTS, _DISAGREEMENT_COLUMNS)
+                    await _ensure_appended_columns(conn)
                     await _backfill_child_metadata_id(conn)
                     self._conn = conn
         return self._conn
