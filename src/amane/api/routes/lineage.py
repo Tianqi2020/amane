@@ -2,20 +2,23 @@
 
 import json
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import TaskType
 from ...enums import MetadataField
 from ...handlers import ScrapePayload
 from ...lineage import append_only as ao
 from ...lineage.recorder import BARRED_STATES, site_state
+from ...lineage.site_gaps import GAP_STATES, list_site_gaps
 from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
 from ...lineage.trace import TraceQuery, selfcheck, trace
+from ...parsing import ContentType
 from ..deps import RepoDep, RuntimeDep
 from ..models.lineage import (
+    GapState,
     LineageChooseSourceRequest,
     LineageChooseSourceResponse,
     LineageDisagreement,
@@ -28,6 +31,9 @@ from ..models.lineage import (
     LineageTraceRequest,
     LineageTraceResponse,
     LineageTraceRow,
+    SiteGapItem,
+    SiteGapsRescrapeRequest,
+    SiteGapsResponse,
 )
 
 logger = structlog.get_logger()
@@ -113,6 +119,69 @@ async def lineage_rescrape(req: LineageRescrapeRequest, repo: RepoDep) -> Lineag
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("lineage rescrape submitted", submitted=len(task_ids), missing=missing)
     return LineageRescrapeResponse(submitted=len(task_ids), missing=missing, task_ids=task_ids)
+
+
+def _site_routes(runtime: RuntimeDep) -> dict[str, list[str]]:
+    return {str(ct): [str(s) for s in sites] for ct, sites in runtime.config.hot.scraping.content_routes.items()}
+
+
+@router.get("/site-gaps", response_model=SiteGapsResponse)
+async def lineage_site_gaps(
+    site: str,
+    repo: RepoDep,
+    runtime: RuntimeDep,
+    states: Annotated[list[GapState] | None, Query()] = None,
+    limit: int = 5000,
+) -> SiteGapsResponse:
+    """列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``."""
+    wanted = states or list(GAP_STATES)
+    gaps = await list_site_gaps(
+        repo, runtime.lineage_store, site, routes=_site_routes(runtime), states=wanted, limit=limit + 1
+    )
+    truncated = len(gaps) > limit
+    gaps = gaps[:limit]
+    counts: dict[str, int] = {}
+    for gap in gaps:
+        counts[gap.state] = counts.get(gap.state, 0) + 1
+    return SiteGapsResponse(
+        site=site, items=[SiteGapItem(**asdict(g)) for g in gaps], counts=counts, truncated=truncated
+    )
+
+
+@router.post("/site-gaps/rescrape", status_code=202)
+async def lineage_site_gaps_rescrape(
+    req: SiteGapsRescrapeRequest, repo: RepoDep, runtime: RuntimeDep
+) -> LineageRescrapeResponse:
+    """只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
+
+    站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``).
+    """
+    session = runtime.sessions.get(req.site) if runtime.sessions is not None else None
+    if session is not None and session.circuit_open():
+        raise HTTPException(status_code=409, detail=f"{req.site} 登录已失效 (熔断中): 先更新 Cookie 或手动重试")
+    gaps = await list_site_gaps(
+        repo, runtime.lineage_store, req.site, routes=_site_routes(runtime), states=req.states, limit=None
+    )
+    if req.numbers:
+        wanted = set(req.numbers)
+        gaps = [g for g in gaps if g.number in wanted]
+    if req.limit is not None:
+        gaps = gaps[: req.limit]
+    payloads = [
+        ScrapePayload(
+            number=g.number,
+            content_type=ContentType(g.content_type),
+            variant=g.variant,
+            fresh_sites=[req.site],
+            only_sites=[req.site],
+            no_organize=True,
+        )
+        for g in gaps
+    ]
+    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
+    task_ids = [t.id for t in tasks if t.id is not None]
+    logger.info("site gaps rescrape submitted", site=req.site, submitted=len(task_ids))
+    return LineageRescrapeResponse(submitted=len(task_ids), missing=0, task_ids=task_ids)
 
 
 @router.get("/movie/{metadata_id}")

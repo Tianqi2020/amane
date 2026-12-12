@@ -19,6 +19,7 @@ from ..aggregate import (
     acceptable_text,
     aggregate,
     anchor_priority,
+    cache_only_sites,
     compile_priority,
     field_source_key,
 )
@@ -358,6 +359,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         route = [site for site in route if str(site) not in self._rescue_sources]
         rescue = [site for site in rescue if site not in {str(s) for s in route}]
+        if payload.only_sites:
+            rescue = []  # 只补抓指定的站: 兜底来源不请求
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
             route = [SiteName.LOCAL_NFO]
@@ -472,25 +475,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await self.report_progress(current, progress_total, message)
 
         # 出站: 执行获取图 (execute_graph), 声明依赖的来源在第二段; 按 use_cache 复用 raw 快照.
-        result = await aggregate(
-            q,
-            {**crawlers, **rescue_crawlers},
-            field_priority,
-            field_language,
-            cache_raw,
-            on_progress=_on_fetch_progress,
-            multi_lang_sites=self._multi_language_sources,
-            deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
-            load_rules=self._load_rules,
-            rescue_sites=rescue_sites,
-            rescue_fields=rescue_fields,
-            load_actor_identity=self._load_actor_identity,
-            costar_supplement=costar_on,
-            suppressed_costars=suppressed_costars,
-            approved_costars=approved_costars,
-            check_costar_identity=check_costar_identity,
-            witness=witness,
-        )
+        # 只补抓指定的站: 其余站只用库里的快照 (见 ``cache_only_sites``).
+        only = set(payload.only_sites)
+        with cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()):
+            result = await aggregate(
+                q,
+                {**crawlers, **rescue_crawlers},
+                field_priority,
+                field_language,
+                cache_raw,
+                on_progress=_on_fetch_progress,
+                multi_lang_sites=self._multi_language_sources,
+                deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
+                load_rules=self._load_rules,
+                rescue_sites=rescue_sites,
+                rescue_fields=rescue_fields,
+                load_actor_identity=self._load_actor_identity,
+                costar_supplement=costar_on,
+                suppressed_costars=suppressed_costars,
+                approved_costars=approved_costars,
+                check_costar_identity=check_costar_identity,
+                witness=witness,
+            )
 
         if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
             # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
