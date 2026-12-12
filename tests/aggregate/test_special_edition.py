@@ -20,8 +20,8 @@ from amane.lineage.store import _VERDICT_COLUMNS, VERDICTS, LineageStore
 from amane.parsing.genre_canon import GenreCanonicalizer, Outcome
 from tests.aggregate.test_engine import MockCrawler
 
-_TITLE = "おいでよ！ 日本女子○生博覧会-ジョシ博！！- 6種のパビリオン"
-_SP_TITLE = "【SP特典版】おいでよ！ 日本女子○生博覧会-ジョシ博！！- 6種＋1のパビリオン"
+_TITLE = "サンプル作品 6種のパビリオン"
+_SP_TITLE = "【SP特典版】サンプル作品 6種＋1のパビリオン"
 _ACTORS = ["甲", "乙"]
 
 
@@ -181,7 +181,7 @@ _MIRROR_SPECIAL = {"kind": "special", "product_id": "1sdde00733v", "basis": "mir
         # 文件名带特典标记
         (180 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, (180, EditionBasis.FILENAME_MARKER)),
         # 旧 NFO 标题带特典标记
-        (180 * 60, "D:/v/SDDE-733.mp4", "【特典版】おいでよ", None, {}, (180, EditionBasis.LEGACY_NFO_CID)),
+        (180 * 60, "D:/v/SDDE-733.mp4", "【特典版】サンプル", None, {}, (180, EditionBasis.LEGACY_NFO_CID)),
         # 旧 NFO 的商品编号带特典后缀
         (
             180 * 60,
@@ -201,7 +201,7 @@ _MIRROR_SPECIAL = {"kind": "special", "product_id": "1sdde00733v", "basis": "mir
             (180, EditionBasis.MIRROR_SIBLING),
         ),
         # 只是更长, 没有任何证据: 照旧待审
-        (180 * 60, "D:/v/SDDE-733.mp4", "おいでよ", "https://x/?id=1sdde00733", {}, None),
+        (180 * 60, "D:/v/SDDE-733.mp4", "サンプル", "https://x/?id=1sdde00733", {}, None),
         # 镜像里只有分割版: 不算特典版证据
         (180 * 60, "D:/v/SDDE-733.mp4", None, None, {"edition_candidates": [{"kind": "split"}]}, None),
         # 文件比标称短 (有标记也不改: 特典版只会更长)

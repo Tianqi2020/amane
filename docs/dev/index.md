@@ -14,6 +14,7 @@
 | 注释 / 文档 / 提交说明 / 对话 | [writing.md](writing.md) (遣词造句) · [terms.md](terms.md) (项目用词, 按需查) |
 | Issue 分诊 / 回答用户 (范围外、按设计如此、已定方向) | [decisions.md](decisions.md) |
 | 爬虫 / 采集 fixture | [crawlers.md](crawlers.md) (含番号入参) · [crawler-testing.md](crawler-testing.md) |
+| 特典版 / 同号多商品 (按文件片长选版) | [fork-special-edition.md](fork-special-edition.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |
