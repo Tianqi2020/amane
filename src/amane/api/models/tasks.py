@@ -462,7 +462,7 @@ class ActorPushSubmission(ConfirmAllSubmission, ActorPushPayload):
     type: Literal["actor_push"]
 
     def _whole_library(self) -> bool:
-        """只有「全部演员 + 覆盖」会改全库; 不覆盖时只补空字段."""
+        """只有「全部演员 + 覆盖」会改全库; 不覆盖时只补空字段、更新 amane 自己写过的文本."""
         return not self.actor_ids and self.force
 
 

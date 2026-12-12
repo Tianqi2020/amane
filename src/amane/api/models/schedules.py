@@ -21,6 +21,8 @@ ROUTINE_SUBMISSION_FIELDS: dict[RoutineType, frozenset[str]] = {
 
 
 class ScheduleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     cron: str = Field(description=_CRON_DESCRIPTION)
     enabled: bool = True

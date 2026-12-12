@@ -181,6 +181,8 @@ class TestSchedules:
             "schedules", json={"cron": "0 0 * * *", "submission": {"type": "cleanup", "retired_option": 1}}
         )
         assert bad.status_code == 422
+        outer = await client.post("schedules", json={"cron": "0 0 * * *", "submission": {"type": "cleanup"}, "typo": 1})
+        assert outer.status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rejects_invalid_payloads(self, client: AsyncClient):
