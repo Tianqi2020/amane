@@ -351,9 +351,17 @@ async def _carry_over_subtitles(
 
 
 async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
-    """确保有一个整理在排队补写这个文件的附属文件; 已被排队的整理覆盖时 ``enqueue_organize`` 不新建. 入队失败返回 False."""
+    """确保有一个整理在排队补写这个文件的附属文件; 已被排队的整理覆盖时 ``enqueue_organize`` 不新建. 入队失败返回 False.
+
+    对账在启动时自动跑, 不是用户操作: 整理只由用户本人发起 (Q130), 所在库开了自动整理才补排. 没开时不排,
+    意图记录 (sidecars_pending) 保留, 工作文件已记「待补」, 用户下次整理这个库时一并补上.
+    """
     assert media.id is not None
     try:
+        library = await repo.get_library(media.library_id)
+        if library is None or not library.auto_organize:
+            logger.info("organize follow-up left to user: library auto_organize off", media_file_id=media.id)
+            return True
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
         logger.error("organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc))

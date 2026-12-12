@@ -37,11 +37,11 @@ class Seed:
         return f"duplicate-reviews/{self.review_id}/resolve"
 
 
-async def _seed(repo: Repository, tmp_path: Path, variant: str = "") -> Seed:
+async def _seed(repo: Repository, tmp_path: Path, variant: str = "", *, auto_organize: bool = True) -> Seed:
     """库里已有 ``old/AIAV-001.mp4`` (带字幕), 新文件 ``inbox/AIAV-001 a.mp4`` (带字幕) 被拦下."""
     root = tmp_path / "lib"
     meta = await repo.upsert_metadata(NUMBER, title="标题", variant=variant)
-    library = await repo.create_library(name="主库", path=str(root))
+    library = await repo.create_library(name="主库", path=str(root), auto_organize=auto_organize)
     assert meta.id is not None and library.id is not None
     paths = [root / "old" / f"{NUMBER}.mp4", root / "inbox" / f"{NUMBER} a.mp4"]
     ids: list[int] = []
@@ -125,6 +125,21 @@ async def test_replace_trashes_existing_and_queues_new(
     assert seed.new.exists() and seed.new_sub.exists()
     assert body["review"]["other"] is None and body["review"]["other_path"].endswith(f"{NUMBER}.mp4")
     assert ".amane_trash" in body["review"]["other_path"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replace_without_auto_organize_only_hints(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """库没开自动整理 (Q130): 替换照做, 不排整理, 回 ``organize_manual`` 让界面提示用户自己发起."""
+    seed = await _seed(repo, tmp_path, auto_organize=False)
+    resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["review"]["resolution"] == "replace"
+    assert body["organize_task_ids"] == [] and body["organize_manual"] is True
+    await _no_organize(repo)
+    assert not seed.old.exists() and seed.new.exists()
 
 
 @pytest.mark.asyncio(loop_scope="function")

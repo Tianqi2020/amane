@@ -4388,6 +4388,11 @@ export const DuplicateResolveResponseSchema = {
             type: 'array',
             title: 'Scrape Task Ids',
             default: []
+        },
+        organize_manual: {
+            type: 'boolean',
+            title: 'Organize Manual',
+            default: false
         }
     },
     type: 'object',
@@ -20004,6 +20009,11 @@ export const SeriesFolderResolveResponseSchema = {
             },
             type: 'array',
             title: 'Organize Task Ids'
+        },
+        organize_manual: {
+            type: 'boolean',
+            title: 'Organize Manual',
+            default: false
         }
     },
     type: 'object',

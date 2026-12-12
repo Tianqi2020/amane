@@ -24,13 +24,13 @@ async def _assert_sidecars_pending(repo: Repository, media_id: int) -> None:
     assert [(i.media_file_id, i.phase) for i in intents] == [(media_id, INTENT_SIDECARS_PENDING)]
 
 
-async def _setup(repo: Repository, tmp_path: Path, *, write_nfo: bool = True):
+async def _setup(repo: Repository, tmp_path: Path, *, write_nfo: bool = True, auto_organize: bool = False):
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
     src = src_dir / "NSFS-039.mp4"
     src.write_bytes(b"video")
-    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=write_nfo)
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=write_nfo, auto_organize=auto_organize)
     assert lib.id is not None
     meta = await repo.upsert_metadata(number="NSFS-039", studio="Studio")
     assert meta.id is not None
@@ -443,10 +443,10 @@ def test_staged_move_never_overwrites(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_reconcile_finishes_cross_volume_move(repo: Repository, tmp_path: Path) -> None:
-    """跨卷挪动只差删源: 两边大小一致 -> 删临时文件、补删源、提交路径, 并排一个补写 NFO 的整理任务."""
+    """跨卷挪动只差删源: 两边大小一致 -> 删临时文件、补删源、提交路径, 库开了自动整理时排一个补写 NFO 的整理任务."""
     from amane.enums import MoveMode
 
-    lib, media, src, dest = await _setup(repo, tmp_path)
+    lib, media, src, dest = await _setup(repo, tmp_path, auto_organize=True)
     assert media.id is not None
     await repo.begin_organize_intent(
         media.id,
@@ -469,6 +469,30 @@ async def test_reconcile_finishes_cross_volume_move(repo: Repository, tmp_path: 
     assert row is not None and Path(row.path) == dest
     tasks = await repo.list_tasks()
     assert any(str(t.type) == "organize" for t in tasks)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_leaves_sidecars_to_user_without_auto_organize(repo: Repository, tmp_path: Path) -> None:
+    """库没开自动整理 (Q130): 对账照样补提交路径, 但不自动排整理; 待补记录保留, 留给用户下次整理时补上."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    dest.parent.mkdir(parents=True)
+    src.rename(dest)
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == dest
+    assert not [t for t in await repo.list_tasks() if str(t.type) == "organize"]
+    await _assert_sidecars_pending(repo, media.id)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -1097,7 +1121,7 @@ async def test_reconcile_cancelled_during_commit_still_queues_sidecars(
     from amane.db.models import TaskStatus, TaskType
     from amane.handlers.file import reconcile_organize_intent
 
-    lib, media, src, dest = await _setup(repo, tmp_path)
+    lib, media, src, dest = await _setup(repo, tmp_path, auto_organize=True)
     assert media.id is not None
     (src.parent / "NSFS-039.srt").write_text("subtitle")
     await repo.begin_organize_intent(

@@ -55,6 +55,7 @@
   "empty_value": "Empty",
   "resolved": "Resolved",
   "organizeQueued": "Queued {{num}} organize tasks",
+  "organizeManual": "Auto-organize is off for this library, so nothing was queued; organize it yourself when ready",
   "pageSize": "Per page",
   "tabs": {
     "nfo": "NFO conflicts",
