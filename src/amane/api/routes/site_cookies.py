@@ -140,13 +140,15 @@ async def test_site_login(site: str, config: ConfigDep, runtime: RuntimeDep) -> 
 
 def _circuit(runtime: RuntimeDep, site: str) -> LoginCircuitResponse:
     session = runtime.sessions.get(site) if runtime.sessions is not None else None
-    if session is not None and session.suspended_until is not None:
+    # 只在恢复时间之前算停用; 到期后等探测, 不再报停用 (也不再拒绝重试).
+    until = runtime.sessions.suspension(site) if runtime.sessions is not None else None
+    if session is not None and until is not None:
         return LoginCircuitResponse(
             site=site,
             open=True,
             detail="account_suspended",
             since=session.suspended_at,
-            suspended_until=session.suspended_until,
+            suspended_until=until,
         )
     if session is None or not session.circuit_open():
         return LoginCircuitResponse(site=site, open=False)

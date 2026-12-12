@@ -81,6 +81,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
   }
+  if (alert.code === "on_demand_fallback") {
+    return t("systemAlerts.onDemandFallback.title", { sites: alert.params.sites ?? "" });
+  }
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -92,6 +95,9 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", { site, until: suspendedUntil(alert) });
+  }
+  if (alert.code === "on_demand_fallback") {
+    return t("systemAlerts.onDemandFallback.body", { sites: alert.params.sites ?? "" });
   }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",

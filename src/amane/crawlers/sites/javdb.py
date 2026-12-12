@@ -1,5 +1,5 @@
 import re
-from urllib.parse import quote, urljoin
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from parsel import Selector
 
@@ -65,6 +65,8 @@ JAVDB_LOGIN_PROBE = LoginProbe(
     login_cookie_names=("remember_me_token",),
     suspended_markers=SUSPENDED_MARKERS,
     suspended_until_pattern=SUSPENDED_UNTIL_PATTERN,
+    # 详情页有复制番号按钮, 搜索页有结果卡片 (a.box): 有它们就是正常页面, 评论里写着停用字样也不判停用.
+    normal_page_markers=("copy-to-clipboard", 'class="box"'),
 )
 
 
@@ -97,6 +99,14 @@ class JavDBCrawler(Crawler):
                 }
             ),
         )
+
+    def _known_detail_url(self, url: str) -> str:
+        """旧地址统一补上 ``locale=zh`` (搜索页的地址带它, 详情页的栏位名按中文解析); 已带语言参数的不动."""
+        parts = urlsplit(url)
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        if any(key == "locale" for key, _ in query):
+            return url
+        return urlunsplit(parts._replace(query=urlencode([*query, ("locale", "zh")])))
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """结果番号取自条目声明的 ``div.video-title/strong``, 与入参同一部才命中.

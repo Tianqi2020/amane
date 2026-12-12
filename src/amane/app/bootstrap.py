@@ -25,6 +25,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..lineage import runtime as lineage_runtime
@@ -215,6 +216,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         on_suspension=suspension_listener(alerts),
         state_path=cold.data_dir / STATE_FILE,
     )
+    set_alert_sink(alerts)  # 刮削处理器的告警 (按需站退回主路由) 也进告警栏
     # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
     refresh_dependency_alerts(hot, alerts)
     stack = build_network_stack(

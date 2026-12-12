@@ -27,7 +27,7 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
-from ..net.site_session import DEFAULT_SUSPEND_SECONDS, SessionStore, SiteSession, last_send_seq
+from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
 
 if TYPE_CHECKING:
@@ -143,10 +143,15 @@ class HttpClient:
     def access_gate(self) -> tuple[str | None, bool]:
         """发请求前的总闸 (账号停用 / 登录熔断 / 请求预算): ``(跳过原因的 detail, 是否是到期后的探测)``, 见 ``SiteSession.gate``."""
         if self._sessions is not None and self._source is not None:
-            return self._sessions.gate(self._source)
-        return self._session.gate(time.time())
+            detail, probe = self._sessions.gate(self._source)
+        else:
+            detail, probe = self._session.gate(time.time())
+        if probe:
+            probe_active.set(True)  # 这个请求 (及它所在任务里的后续请求) 是到期后的探测: 只有它能解除停用
+        return detail, probe
 
     def end_probe(self) -> None:
+        probe_active.set(False)
         if self._sessions is not None and self._source is not None:
             self._sessions.end_probe(self._source)
         else:
@@ -154,24 +159,22 @@ class HttpClient:
 
     def _check_suspension(self, url: str, html: str) -> None:
         """页面是账号停用说明页: 立即熔断到页面写的恢复时间并抛 ``ACCOUNT_SUSPENDED`` (先于登录页判定, 停用页可能也带登录入口);
-        是正常页面且本站正处于停用状态 (到期后的探测): 恢复."""
+        是正常页面时, 只有「到期后放行的那个探测请求」才能解除停用 (到期前来一张正常页面、别的请求取回的正常页面都不解除)."""
         probe = self._login_probe
         if probe is None or not probe.suspended_markers or not self._covers(url):
             return
         found = detect_suspension(html, probe)
         if found is None:
             if self._sessions is not None and self._source is not None:
-                self._sessions.clear_suspension(self._source)
+                self._sessions.confirm_probe(self._source)
             else:
-                self._session.clear_suspension()
+                self._session.confirm_probe(time.time(), probe=probe_active.get())
             return
         if self._sessions is not None and self._source is not None:
             self._sessions.suspend(self._source, found.until)
         else:
             now = time.time()
-            self._session.suspend(
-                found.until if found.until and found.until > now else now + DEFAULT_SUSPEND_SECONDS, now
-            )
+            self._session.suspend(resolve_suspend_until(found.until, now), now)
         raise SourceError(FailureReason.ACCOUNT_SUSPENDED, url=url, detail="suspended")
 
     def issue_seq(self) -> int:
