@@ -643,3 +643,46 @@ def test_manual_decision_on_legacy_nfo_value() -> None:
 def test_original_sha256_is_full_hex() -> None:
     assert len(original_sha256("痴●電車")) == 64
     assert original_sha256("a") != original_sha256("b")
+
+
+@pytest.mark.parametrize(
+    ("candidate", "swapped"),
+    [
+        # 站点把带打码的整段删了 / 只留前半句: 不是同一句话, 不换 (SSIS-803, MIMK-191, RBK-029)
+        ("清楚な見た目で", False),
+        ("女子生とJ", False),  # 打码的字被直接删掉 (mgstage, FSDSS-723)
+        ("女子高生とJK 追加の語", False),
+        ("全然別の題名です", False),
+        # 逐字对齐、只在打码位置不同: 换
+        ("女子高生とJK", True),
+        ("女子高生とＪＫ", True),  # 全半角差异
+        ("女子高生と JK", True),  # 空白差异
+    ],
+)
+def test_swap_requires_candidate_to_align_with_masked_value(candidate: str, swapped: bool) -> None:
+    meta = _masked_meta()
+    raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": candidate}}
+    _, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "javbus"]})
+    assert bool(swaps) is swapped
+    assert meta.title == (candidate if swapped else "女子●生とJ●")
+    assert bool(remaining) is not swapped  # 没换成的留着待审
+
+
+def test_swap_skips_misaligned_candidate_and_takes_next_aligned_one() -> None:
+    meta = _masked_meta()
+    raw = {"official": {"title": "女子●生とJ●"}, "mgstage": {"title": "女子生とJ"}, "dmm": {"title": "女子高生とJK"}}
+    _, _, swaps = _swap(meta, raw, {_TITLE: ["official", "mgstage", "dmm"]})
+    assert [s.replacement for s in swaps] == ["dmm"]
+
+
+def test_swap_alignment_applies_to_plot_too() -> None:
+    meta = _meta(plot="痴●電車に乗った。女子●生とJ●")
+    meta.field_sources["plot"] = "dmm"
+    raw = {
+        "dmm": {"plot": "痴●電車に乗った。女子●生とJ●"},
+        "official": {"plot": "痴漢電車に乗った。"},  # 后半句被删
+        "javdb": {"plot": "痴漢電車に乗った。女子高生とJK"},
+    }
+    unmasked = unmask_metadata(meta, raw, MINOR_OFF)
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_PLOT: ["dmm", "official", "javdb"]}, lambda f, t: True)
+    assert [s.replacement for s in swaps] == ["javdb"]
