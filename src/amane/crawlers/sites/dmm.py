@@ -1244,10 +1244,12 @@ class DmmCrawler(Crawler):
         asked, got = split_cid_number(number), split_cid_number(result.number)
         if asked is None or got is None:
             return result
-        # 只有两边拼起来的 cid 形态一致 (t + 28595 与 t28 + 595) 才是同一部片被拆错了前缀; 别的差异原样保留.
-        if got[0] + got[1].lstrip("0") != asked[0] + asked[1].lstrip("0") or got[0] == asked[0]:
+        # 只有页面番号拼起来是 检索前缀 + 数字 (t28 + 005 与 t + 28005), 且编号相等, 才是同一部片被拆错了前缀; 不去前导零, 别的差异原样保留.
+        joined = got[0] + got[1]
+        rest = joined[len(asked[0]) :]
+        if got[0] == asked[0] or not joined.startswith(asked[0]) or not rest.isdigit() or int(rest) != int(asked[1]):
             return result
-        return result.model_copy(update={"number": f"{asked[0].upper()}-{asked[1].lstrip('0').zfill(3)}"})
+        return result.model_copy(update={"number": f"{asked[0].upper()}-{asked[1]}"})
 
     @staticmethod
     def _cid_to_number(cid: str, *, retail: bool) -> str:
