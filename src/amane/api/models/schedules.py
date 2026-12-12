@@ -1,20 +1,11 @@
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from pydantic import BaseModel, Field, model_validator
 
 from ...db import RoutineType, Schedule
 from ...utils.model import create_partial_model
-from .tasks import (
-    CleanupSubmission,
-    PosterUpscaleSubmission,
-    R18ImportSubmission,
-    RescrapeSubmission,
-    RoutineSubmission,
-    SemanticIndexSubmission,
-    SeriesRefreshSubmission,
-    UpscaleSubmission,
-)
+from .tasks import RoutineSubmission
 
 _CRON_DESCRIPTION = (
     "5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. "
@@ -23,16 +14,8 @@ _CRON_DESCRIPTION = (
 
 
 ROUTINE_SUBMISSION_FIELDS: dict[RoutineType, frozenset[str]] = {
-    RoutineType(t): frozenset(cls.model_fields)
-    for t, cls in {
-        "cleanup": CleanupSubmission,
-        "upscale": UpscaleSubmission,
-        "r18_import": R18ImportSubmission,
-        "rescrape": RescrapeSubmission,
-        "semantic_index": SemanticIndexSubmission,
-        "series_refresh": SeriesRefreshSubmission,
-        "poster_upscale": PosterUpscaleSubmission,
-    }.items()
+    RoutineType(get_args(cls.model_fields["type"].annotation)[0]): frozenset(cls.model_fields)
+    for cls in get_args(get_args(RoutineSubmission)[0])
 }
 """按计划类型列出提交模型认的字段, 读库里存的旧载荷时据此丢掉未知键."""
 
