@@ -146,6 +146,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <GenreCanonicalizeCounts result={result} />;
     case "video_info_backfill":
       return <VideoInfoCounts result={result} />;
+    case "sources_backfill":
+      return <SourcesBackfillCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -299,6 +301,53 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
           {t("result.facetDedup.llmFailed")}
         </Text>
       )}
+    </Stack>
+  );
+}
+
+function SourcesBackfillCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "sources_backfill" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const byBasis = Object.entries(result.written_by_basis ?? {});
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.sourcesBackfill.written", { value: result.written ?? 0 })}
+        </Badge>
+        <Badge variant="light" color="gray">
+          {t("result.sourcesBackfill.duplicates", { value: result.duplicates ?? 0 })}
+        </Badge>
+        {(result.snapshots_empty ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.sourcesBackfill.empty", { value: result.snapshots_empty ?? 0 })}
+          </Badge>
+        )}
+        {byBasis.map(([basis, value]) => (
+          <Badge key={basis} variant="outline" color="gray">
+            {t(`result.sourcesBackfill.basis.${basis}`, { defaultValue: basis })} {value}
+          </Badge>
+        ))}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.sourcesBackfill.scanned", {
+          value: result.metadata_scanned ?? 0,
+          snapshots: result.snapshots_seen ?? 0,
+        })}
+        {" · "}
+        {t("result.sourcesBackfill.archive", {
+          rows: result.archive_rows ?? 0,
+          skipped: result.archive_skipped ?? 0,
+        })}
+      </Text>
+      {result.backup ? (
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+          {t("result.sourcesBackfill.backup", { path: result.backup })}
+        </Text>
+      ) : null}
     </Stack>
   );
 }
