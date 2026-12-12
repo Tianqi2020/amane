@@ -2,7 +2,8 @@
 
 规则 (``superseded_only``), 一行快照全部满足才清:
 
-1. ``superseded_at`` 早于 (现在 - 保留期); 当前行 (没被取代的) 永不清. ``purge_scope = all`` 时当前行也可清
+1. ``superseded_at`` 早于 (现在 - 保留期); 当前行 (没被取代的) 永不清. **``superseded_by = 0`` 的行也永不清** (回填产生: 链尾的
+   归档行 "被取代为空", 它是这个站这部片仅有的最新一份, 没有后继可以顶它, 快照与下载记录都适用, ``purge_scope = all`` 也不例外). ``purge_scope = all`` 时当前行也可清
    (最后一次观测 -- 抓取或 ``snapshot_seen`` -- 早于保留期), 但下面两条照样生效.
 2. 第二层 (``lineage.db``) 没在用: 当前行 (``superseded_by IS NULL``) 的 ``field_values.payload_sha256`` 与
    ``identity_site_verdicts.payload_sha256`` 引用到的哈希对应的快照不清. 用 ``file:...?mode=ro`` 普通只读连接读 (不加 immutable);
@@ -410,7 +411,7 @@ class SourcesPurger:
         cut = _iso(cutoff)
         sql = (
             f"SELECT id, payload_sha256, site_key, subject_kind, subject_key, superseded_at, LENGTH(payload) FROM {SNAPSHOTS} "
-            "WHERE (superseded_at IS NOT NULL AND superseded_at < ?)"
+            "WHERE (superseded_at IS NOT NULL AND superseded_by IS NOT 0 AND superseded_at < ?)"
         )
         params: list[Any] = [cut]
         if scope is SourcesPurgeScope.ALL:
@@ -439,7 +440,8 @@ class SourcesPurger:
         plan.kept_in_use_hashes = len(kept_hashes)
         # 下载记录: 只清被取代 (不是每个网址最新一条) 且取代时间早于分界的行; 当前行永不清.
         async with conn.execute(
-            f"SELECT id FROM {RESOURCE_FETCHES} WHERE superseded_at IS NOT NULL AND superseded_at < ? ORDER BY id",
+            f"SELECT id FROM {RESOURCE_FETCHES} WHERE superseded_at IS NOT NULL AND superseded_by IS NOT 0 "
+            "AND superseded_at < ? ORDER BY id",
             [cut],
         ) as cur:
             plan.resource_fetch_ids = [int(r[0]) for r in await cur.fetchall()]
@@ -570,10 +572,16 @@ class SourcesPurger:
         dry_run: bool = False,
         decided_by: str = DECIDED_USER,
         expect: PurgeExpectation | None = None,
+        allow_unconfirmed_all: bool = False,
     ) -> PurgeReport:
-        """清理; ``expect`` 给出时 (接口的确认请求) 按预览的分界时刻重算, 范围或快照数对不上抛 ``PurgeMismatch``, 什么也不删."""
+        """清理; ``expect`` 给出时 (接口的确认请求) 按预览的分界时刻重算, 范围或快照数对不上抛 ``PurgeMismatch``, 什么也不删.
+
+        范围 ``all`` 在用户确认前这里自己也拦 (``PurgeRefused``, 不只靠接口与自动清理的外层检查); ``allow_unconfirmed_all`` 只给测试用.
+        """
         if dry_run:
             return await self.preview(retention_months=retention_months, scope=scope)
+        if scope_blocked(scope) is not None and not allow_unconfirmed_all:
+            raise PurgeRefused("清理范围 all 还没等到用户确认, 不执行真清 (请改回 superseded_only)")
         if await self._test_mode_active():
             raise PurgeRefused("测试模式开着, 不清理来源库历史")
         conn = await self._store.connection()
