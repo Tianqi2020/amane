@@ -1,21 +1,73 @@
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
-from sqlmodel import col, select
+from sqlalchemy.sql.elements import ColumnElement
+from sqlmodel import col, func, select
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...aggregate.unmask import FieldUnmask
+from ...aggregate.unmask import Decisions, FieldUnmask, SpanDecision
 from ...aggregate.unmask_tags import TagRestore
-from ...enums import MetadataField
-from ...version import get_version
-from ..models import UnmaskRecord
+from ...build_info import code_version
+from ...enums import MetadataField, UnmaskDecisionAction
+from ..models import Metadata, UnmaskDecision, UnmaskRecord
+from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
+REVOKED = 0
+"""``superseded_by`` 为 0: 这一处被撤销, 没有新判定 (与只追加底座 ``lineage.append_only`` 同一约定)."""
+
 
 def record_code_version() -> str:
-    """还原记录里写的代码版本. 只在这一处取, 以后换口径 (如加 git 短哈希) 只改这里."""
-    return get_version()
+    """还原记录与人工判定里写的代码版本 (第二层公共口径 ``build_info.code_version()``). 只在这一处取."""
+    return code_version()
+
+
+def source_payload_sha256(snapshot: Mapping[str, object]) -> str:
+    """站点快照的哈希: 去掉 ``_`` 开头的标记 (``_stale`` / ``_identity`` 等, 只是旁注, 不算内容) 后用第一层
+    ``raw_archive.payload_sha256`` 算 (规范 JSON、同一编码口径). 快照没带标记时与归档行的 ``payload_sha256`` 相同."""
+    return payload_sha256({key: value for key, value in snapshot.items() if not key.startswith("_")})
+
+
+def current_unmask_decisions() -> SelectOfScalar[UnmaskDecision]:
+    """当前有效的人工判定 (没被取代的行)."""
+    return select(UnmaskDecision).where(col(UnmaskDecision.superseded_at).is_(None))
+
+
+@dataclass(frozen=True)
+class UnmaskDecisionInput:
+    """一条要写的人工判定. ``action=None`` 表示撤销这处的人工判定、回到自动判定 (当前行标取代, 不起新行)."""
+
+    field: MetadataField
+    original_sha256: str
+    start: int
+    masked: str
+    action: UnmaskDecisionAction | None
+    fill: str | None = None
+    source: str | None = None
+    source_payload_sha256: str | None = None
+    note: str | None = None
+
+
+@dataclass(frozen=True)
+class UnmaskRecordRow:
+    record: UnmaskRecord
+    number: str
+    title: str | None
+
+
+def decisions_by_field(rows: Sequence[UnmaskDecision]) -> tuple[Decisions, dict[str, SpanDecision]]:
+    """当前判定按用途分开: (标题 / 系列 / 简介按 (字段, 原文哈希) 分组, 标签按类别代码)."""
+    text: dict[tuple[MetadataField, str], dict[tuple[int, str], SpanDecision]] = {}
+    tags: dict[str, SpanDecision] = {}
+    for row in rows:
+        decision = SpanDecision(action=row.action, fill=row.fill)
+        if row.field is MetadataField.TAGS:
+            tags[row.masked] = decision
+        else:
+            text.setdefault((row.field, row.original_sha256), {})[(row.start, row.masked)] = decision
+    return text, tags
 
 
 def current_unmask_records() -> SelectOfScalar[UnmaskRecord]:
@@ -116,6 +168,120 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                 .order_by(col(UnmaskRecord.field))
             )
             return list(rows.all())
+
+    async def get_unmask_record(self, record_id: int) -> UnmaskRecord | None:
+        async with self._session() as session:
+            return await session.get(UnmaskRecord, record_id)
+
+    async def page_unmask_records(
+        self,
+        *,
+        pending_only: bool = False,
+        field: MetadataField | None = None,
+        metadata_id: int | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[UnmaskRecordRow], int]:
+        """当前有效的还原记录 (带番号与库里标题), 按条目、字段排序; 返回本页与总数."""
+        conditions: list[ColumnElement[bool]] = [col(UnmaskRecord.superseded_at).is_(None)]
+        if pending_only:
+            conditions.append(col(UnmaskRecord.pending) > 0)
+        if field is not None:
+            conditions.append(col(UnmaskRecord.field) == field)
+        if metadata_id is not None:
+            conditions.append(col(UnmaskRecord.metadata_id) == metadata_id)
+        async with self._session() as session:
+            stmt = (
+                select(UnmaskRecord, Metadata.number, Metadata.title)
+                .join(Metadata, col(Metadata.id) == col(UnmaskRecord.metadata_id))
+                .where(*conditions)
+                .order_by(col(UnmaskRecord.metadata_id), col(UnmaskRecord.field))
+                .offset(offset)
+                .limit(limit)
+            )
+            rows = (await session.exec(stmt)).all()
+            total = (await session.exec(select(func.count()).select_from(UnmaskRecord).where(*conditions))).one()
+        return [UnmaskRecordRow(record=r, number=number, title=title) for r, number, title in rows], total
+
+    async def list_unmask_decisions(self, metadata_id: int) -> list[UnmaskDecision]:
+        """这部当前有效的人工判定."""
+        async with self._session() as session:
+            rows = await session.exec(
+                current_unmask_decisions()
+                .where(col(UnmaskDecision.metadata_id) == metadata_id)
+                .order_by(col(UnmaskDecision.field), col(UnmaskDecision.start), col(UnmaskDecision.id))
+            )
+            return list(rows.all())
+
+    async def record_unmask_decisions(
+        self, metadata_id: int, items: Sequence[UnmaskDecisionInput], *, decided_by: str = "user"
+    ) -> tuple[list[UnmaskDecision], int]:
+        """写人工判定 (只追加). 与当前判定相同的不重写; 不同的新起一行, 旧行补 ``superseded_at`` / ``superseded_by``;
+        ``action=None`` 只把当前行标取代, ``superseded_by`` 记 ``REVOKED`` (0: 新值为空, 与 ``lineage.append_only`` 同一约定).
+        返回 (新写的行, 撤销的条数)."""
+        version = record_code_version()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            current = {
+                (row.field, row.original_sha256, row.start, row.masked): row
+                for row in (
+                    await session.exec(current_unmask_decisions().where(col(UnmaskDecision.metadata_id) == metadata_id))
+                ).all()
+            }
+            now = _utcnow()
+            replaced: list[tuple[UnmaskDecision | None, UnmaskDecision]] = []
+            revoked = 0
+            for item in items:
+                old = current.get((item.field, item.original_sha256, item.start, item.masked))
+                fill = item.fill if item.action is UnmaskDecisionAction.FILL else None
+                if (
+                    old is not None
+                    and item.action is not None
+                    and (old.action, old.fill, old.note)
+                    == (
+                        item.action,
+                        fill,
+                        item.note,
+                    )
+                ):
+                    continue
+                if old is not None:
+                    old.superseded_at = now
+                    session.add(old)
+                if item.action is None:
+                    if old is not None:
+                        old.superseded_by = REVOKED  # 与只追加底座同一约定: 0 表示新值为空 (撤销)
+                        revoked += 1
+                    continue
+                row = UnmaskDecision(
+                    metadata_id=metadata_id,
+                    field=item.field,
+                    original_sha256=item.original_sha256,
+                    source=item.source,
+                    source_payload_sha256=item.source_payload_sha256,
+                    start=item.start,
+                    masked=item.masked,
+                    action=item.action,
+                    fill=fill,
+                    decided_by=decided_by,
+                    note=item.note,
+                    code_version=version,
+                    created_at=now,
+                )
+                replaced.append((old, row))
+            # 先落下取代, 再写新行: 部分唯一索引不许同一处同时有两条当前判定.
+            await session.flush()
+            for _, row in replaced:
+                session.add(row)
+            await session.flush()
+            for old, row in replaced:
+                if old is not None:
+                    old.superseded_by = row.id
+                    session.add(old)
+            await session.commit()
+            for _, row in replaced:
+                await session.refresh(row)
+            return [row for _, row in replaced], revoked
 
     async def list_unmask_history(self, metadata_id: int) -> list[UnmaskRecord]:
         """这部全部还原记录, 含已被取代的, 按写入先后."""

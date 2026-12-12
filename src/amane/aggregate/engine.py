@@ -18,6 +18,7 @@ from dataclasses import field as _f
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
+import structlog
 from structlog.contextvars import bind_contextvars
 
 from ..config.manager import LANG_METADATA_FIELD_SET
@@ -34,6 +35,7 @@ from ..net.errors import FailureReason, SourceError
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
+from ..utils.name_key import is_placeholder_name
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -149,6 +151,8 @@ RULE_FIELD_KINDS: dict[MetadataField, FacetKind] = {
 }
 
 FACET_RULE_FIELDS: tuple[MetadataField, ...] = tuple(RULE_FIELD_KINDS)
+
+logger = structlog.get_logger()
 
 
 URL_FIELD_MAP: dict[MetadataField, str] = {
@@ -1516,7 +1520,16 @@ def _sanitize_aggregated_lists(meta: AggregatedMetadata) -> None:
     # 同名重复视为噪声 (源站布局镜像 / 爬虫瑕疵), 不入库存.
     meta.actors = _dedupe_film_actors(meta.actors)
     meta.tags = _dedupe_names(meta.tags)
-    meta.directors = _dedupe_names(meta.directors)
+    # 导演里的占位值 (空 / 纯符号 / 不明、名無し 等占位词) 与错填成片商 / 发行商 / 系列的同名值不是人名.
+    # 单个字母 (如 X) 是 DMM 登记的真实艺名, 不按字符数过滤.
+    own = (meta.studio, meta.publisher, meta.series)
+    kept: list[str] = []
+    for director in _dedupe_names(meta.directors):
+        if is_placeholder_name(director, same_as=own):
+            logger.info("director placeholder dropped", number=meta.number, director=director)
+        else:
+            kept.append(director)
+    meta.directors = kept
 
 
 def _fill_scalar(
