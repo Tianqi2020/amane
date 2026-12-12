@@ -107,6 +107,26 @@ async def test_set_metadata_locks_releases_manual_lock(write_deps: AgentDeps) ->
 
 
 @pytest.mark.asyncio
+async def test_set_metadata_locks_mark_user_turns_old_lock_into_user_lock(write_deps: AgentDeps) -> None:
+    """已挂着旧锁 (没有用户记录) 的字段, 用户让助理锁它: 点名 mark_user 才记成用户锁, 重导不再解开."""
+    items, _total = await write_deps.repo.list_metadata(limit=10)
+    mid = items[0].id
+    assert mid is not None
+    await write_deps.repo.set_metadata_locks(mid, [], by_user=False)
+    await write_deps.repo.set_metadata_locks(mid, [MetadataField.TITLE], by_user=False)
+
+    await _tool_fn("set_metadata_locks")(ToolCallContext(write_deps), metadata_id=mid, fields=[MetadataField.TITLE])
+    row = await write_deps.repo.get_metadata(mid)
+    assert row is not None and row.locked_fields == ["title"] and row.user_locked_fields == []
+
+    await _tool_fn("set_metadata_locks")(
+        ToolCallContext(write_deps), metadata_id=mid, fields=[MetadataField.TITLE], mark_user=[MetadataField.TITLE]
+    )
+    row = await write_deps.repo.get_metadata(mid)
+    assert row is not None and row.user_locked_fields == ["title"]
+
+
+@pytest.mark.asyncio
 async def test_enqueue_scrape_takes_entry_content_type(write_deps: AgentDeps) -> None:
     """补刮的类型取条目列; 显式传入才覆盖 (硬编码有码会让无码条目走错路由)."""
     meta = await write_deps.repo.upsert_metadata(number="HEYZO-1234")

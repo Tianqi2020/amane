@@ -1448,6 +1448,26 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.refresh(metadata)
             return metadata
 
+    async def release_stale_locks(self, metadata_id: int, fields: Collection[MetadataField]) -> set[str]:
+        """程序解开 ``fields`` 里已过时的锁 (旧译文留下的), 返回实际解开的字段名; 不修改 ``updated_at``.
+
+        在写事务里**重读**这一行: 只去掉 ``fields`` 里此刻没有用户证据的锁 (口径见 ``user_evidence_fields``), 别的锁与用户记录一概不动.
+        规划到写入之间用户新加的锁 (或把旧锁标成用户锁) 因此不会被覆盖. 条目不存在时返回空集.
+        """
+        wanted = {str(field) for field in fields}
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None:
+                return set()
+            drop = (wanted & set(metadata.locked_fields or [])) - await _user_locked_names(session, metadata)
+            if not drop:
+                return set()
+            _set_locks(metadata, [name for name in metadata.locked_fields or [] if name not in drop])
+            session.add(metadata)
+            await session.commit()
+            return drop
+
     async def delete_metadata(self, metadata_id: int) -> bool:
         """级联见 ``cascade_delete_metadata``. 不存在返回 False."""
         async with self._write_session() as session:
