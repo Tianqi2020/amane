@@ -45,6 +45,7 @@ from ..models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    FacetRuleOrigin,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -888,6 +889,10 @@ async def _set_facet_rule(
         session.add(rule)
         await session.flush()
         return rule
+    if (existing.action, existing.target_name) != (action, target_name):
+        # 人改了自动规则的去向: 这条从此是手动规则, 自动重算不再动它.
+        existing.origin = FacetRuleOrigin.MANUAL
+        existing.evidence = None
     existing.action = action
     existing.target_name = target_name
     existing.updated_at = now
@@ -1002,6 +1007,8 @@ async def _upsert_block(
             )
         rule.action = FacetRuleAction.BLOCK
         rule.target_name = None
+        rule.origin = FacetRuleOrigin.MANUAL  # 自动规则被人的剔除连带压成 block: 从此是手动的结果
+        rule.evidence = None
         rule.updated_at = _utcnow()
         session.add(rule)
     await session.flush()

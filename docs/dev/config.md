@@ -140,6 +140,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
+## `facet_names` (Hot)
+
+`enabled` (默认开, 关闭后「同步片商 / 厂牌名」任务只记日志, 已有的自动规则照常生效)、`studio_order` (默认 manual, en, ja)、`publisher_order` (默认 manual, ja)、`sync_after_r18_import` (默认开, r18dev 数据包导入成功后自动跑一次). 取值顺序里 `manual` 是人手建的 alias 的目标 (以后加的中文名), `en` / `ja` 是 r18dev 牌子的英文 / 日文名, 取第一个有值的. 口径 (用户 12-12 定): 片商用英文名, 厂牌用日文名, 中文手动名优先; 系列、导演、演员不在此列. 没配置 r18dev 时整个功能不做事. 流程见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
+
 ## `unmask` (Hot)
 
 `enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`tags` (默认开, 补回来源站整词删掉的敏感类别; 只有一个收录站给的也补, 依据记下可撤回)、`minor_words` (默认开; 涉及未成年的词 中学生、JK、ロリ 等照常按依据还原, 只有多种写法时进审核; 关闭后不论依据一律进审核、标题里保持打码)、`tag_exclude_sources` (默认空; 补回被删的类别时不采信这些来源, 只有它们给了的类别不再补, 用来按来源撤回). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
