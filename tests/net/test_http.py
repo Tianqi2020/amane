@@ -1504,3 +1504,50 @@ class TestTlsVerify:
         stack = build_network_stack(hot)
         assert not stack.web_client.verifies_tls("bad.example")
         assert stack.web_client.verifies_tls("good.example")
+
+
+class TestPeekBytes:
+    """``peek_bytes``: 只取开头一段 (读图片尺寸), 带 Range, 读够即切断."""
+
+    URL = "https://pics.example/a.jpg"
+
+    @pytest.mark.asyncio
+    async def test_reads_only_limit_and_sends_range(self, monkeypatch: pytest.MonkeyPatch):
+        body = bytes(range(256)) * 4
+        session = _StubSession(
+            _StubResponse(url=self.URL, status=206, chunks=[body[:300], body[300:600], body[600:]], stream=True)
+        )
+        client = _blocked_client(monkeypatch, session)
+        data = await client.peek_bytes(self.URL, 500)
+        assert data == body[:500]
+        assert session.calls[0]["method"] == "GET"
+        assert session.calls[0]["headers"]["Range"] == "bytes=0-499"
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "expected"),
+        [
+            (200, {}, b"abc"),  # 忽略 Range 回 200 照样可用
+            (404, {}, None),
+            (403, {}, None),
+            (206, {"Content-Encoding": "gzip"}, None),  # 编码流的字节位置不可信
+        ],
+    )
+    async def test_status_and_encoding(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], expected: bytes | None
+    ):
+        session = _StubSession(_StubResponse(url=self.URL, status=status, headers=headers, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        assert await client.peek_bytes(self.URL, 100) == expected
+
+    @pytest.mark.asyncio
+    async def test_network_error_returns_none(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+
+        class _Boom:
+            async def request(self, *_a: Any, **_k: Any) -> Any:
+                raise CurlConnectionError("down")
+
+        client = _blocked_client(monkeypatch, cast("Any", _Boom()))
+        assert await client.peek_bytes(self.URL, 100) is None
