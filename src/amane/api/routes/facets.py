@@ -3,7 +3,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
+from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetNameRevert, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
 from ...handlers.facet_names_sync import NAME_KINDS, excludes, imported_at, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
@@ -15,6 +15,8 @@ from ..models import (
     FacetBatchResponse,
     FacetListResponse,
     FacetMergeRequest,
+    FacetNameRevertListResponse,
+    FacetNameRevertResponse,
     FacetRenameRequest,
     FacetResponse,
     FacetRuleBatchRequest,
@@ -46,6 +48,31 @@ async def create_user_tags(req: UserTagsCreateRequest, repo: RepoDep) -> UserTag
     tags, created = await repo.ensure_user_tags(req.names)
     logger.info("user tags ensured", requested=len(req.names), created=created)
     return UserTagsCreateResponse(items=[to_resp(UserTagResponse, tag) for tag in tags], created=created)
+
+
+def _revert_response(row: FacetNameRevert) -> FacetNameRevertResponse:
+    return FacetNameRevertResponse(
+        id=row.id or 0,
+        kind=str(row.kind),
+        task_id=row.task_id,
+        names_sample=list(row.names_sample),
+        name_count=len(row.name_keys),
+        created_at=row.created_at,
+    )
+
+
+@router.get("/names-reverts")
+async def list_name_reverts(repo: RepoDep) -> FacetNameRevertListResponse:
+    """撤回过「同步片商 / 厂牌名」的标记 (新的在前): 名字落在标记里的牌子, 之后的同步跳过, 清掉标记才重新处理."""
+    return FacetNameRevertListResponse(items=[_revert_response(r) for r in await repo.list_reverts()])
+
+
+@router.delete("/names-reverts/{revert_id}", status_code=204)
+async def clear_name_revert(revert_id: int, repo: RepoDep) -> None:
+    """清掉一个「撤销过」标记: 之后的同步重新按规则处理这些牌子 (本身不改库里的名字与规则)."""
+    if not await repo.clear_revert(revert_id):
+        raise HTTPException(status_code=404, detail="没有这个标记")
+    logger.info("facet name revert marker cleared", revert_id=revert_id)
 
 
 @router.get("/{kind}")
