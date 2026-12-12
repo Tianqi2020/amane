@@ -25,6 +25,7 @@ from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
+from ..net.site_session import SessionStore, SiteSession
 from .login_probe import LoginProbe, LoginState, detect_login_state
 
 if TYPE_CHECKING:
@@ -100,10 +101,13 @@ class HttpClient:
         browser_proxy: str | None = None,
         cookie_domains: frozenset[str] = frozenset(),
         login_probe: LoginProbe | None = None,
+        sessions: SessionStore | None = None,
+        session: SiteSession | None = None,
     ):
         self._web = web
-        self._default_cookies = dict(default_cookies or {})
-        self._cookie_expires = dict(default_cookie_expires or {})
+        self._sessions = sessions
+        # 当前有效的 cookie 与登录熔断状态: 配了会话仓库的站点与仓库共享 (服务器下发的新值回写在这里), 否则只是构造时的一份快照.
+        self._session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
         self._warned_expired: set[str] = set()
         self._login_probe = login_probe
         self._warned_logged_out = False
@@ -119,6 +123,25 @@ class HttpClient:
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
         self._needs_browser = needs_browser
+
+    @property
+    def _default_cookies(self) -> dict[str, str]:
+        return self._session.values
+
+    @property
+    def _cookie_expires(self) -> dict[str, float]:
+        return self._session.expires
+
+    def login_circuit_open(self) -> bool:
+        """配了 cookie 的来源已判定登录失效: 刮削应直接跳过, 不再发请求 (见 ``net.site_session``)."""
+        return self._session.circuit_open()
+
+    def trip_login_circuit(self, detail: str | None = None) -> None:
+        """判定登录失效: 进入熔断并通知界面; 没配 cookie 的来源不受影响."""
+        if self._sessions is not None and self._source is not None:
+            self._sessions.trip_login(self._source, detail)
+        else:
+            self._session.trip_login(detail)
 
     @property
     def web_client(self) -> WebClient:
@@ -156,6 +179,8 @@ class HttpClient:
             browser_proxy=config.proxy,
             cookie_domains=_site_domains([*urls, config.base_url]),
             login_probe=login_probe,
+            sessions=self._sessions,
+            session=self._sessions.get(source) if self._sessions is not None else None,
         )
 
     def _valid_default_cookies(self) -> dict[str, str]:
@@ -186,7 +211,9 @@ class HttpClient:
         (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
         """
         if not self._default_cookies:
-            return dict(cookies) if cookies else None
+            stale = self._session.stale
+            kept = {k: v for k, v in (cookies or {}).items() if v not in stale.get(k, ())}
+            return kept or None
         if not self._covers(url):
             outside = {k: v for k, v in (cookies or {}).items() if self._default_cookies.get(k) != v}
             return outside or None
@@ -197,6 +224,9 @@ class HttpClient:
         defaults = {k: v for k, v in self._default_cookies.items() if k not in gone}
         # 来源实例构造时的 cookie 副本 (``Crawler.cookies``) 也会带上已过期的同值项, 一并去掉.
         given = {k: v for k, v in (cookies or {}).items() if not (k in gone and v == self._default_cookies.get(k))}
+        # 同样, 构造时拷贝的旧值 (已被服务器下发的新值取代) 不能盖过当前值; 已被服务器删除的名字一并丢弃.
+        stale = self._session.stale
+        given = {k: v for k, v in given.items() if v not in stale.get(k, ())}
         return {**defaults, **given} or None
 
     def cookie_names(self, url: str, cookies: Mapping[str, str] | None = None) -> list[str]:
@@ -206,10 +236,13 @@ class HttpClient:
     def _note_login_state(self, url: str, html: str) -> None:
         """配了 cookie 的来源, 页面上却只见未登录标记时警告一次 (cookie 失效或被站点拒绝)."""
         probe = self._login_probe
-        if probe is None or self._warned_logged_out or not self._default_cookies or not self._covers(url):
+        if probe is None or not self._default_cookies or not self._covers(url):
             return
         state, marker = detect_login_state(html, probe)
         if state is LoginState.LOGGED_OUT:
+            self.trip_login_circuit(f"logged_out:{marker}")
+            if self._warned_logged_out:
+                return
             self._warned_logged_out = True
             logger.warning(
                 "site cookie configured but page looks logged out",
