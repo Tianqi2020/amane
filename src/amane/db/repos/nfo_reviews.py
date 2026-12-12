@@ -177,7 +177,10 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         col(NfoFieldReview.metadata_id) == metadata_id,
                         col(NfoFieldReview.field).in_(kept),
                         col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
-                        col(NfoFieldReview.reason) == "",
+                        or_(
+                            col(NfoFieldReview.reason) == "",
+                            col(NfoFieldReview.reason).startswith(FAILURE_REASON_PREFIX),
+                        ),
                     )
                     .values(reason=LOCKED_FIELD_NOTE)
                 )
