@@ -384,6 +384,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
     "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
     "unmask.tags": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_censored_tags",),
+    "unmask.tag_exclude_sources": (f"{_SCRAPER}::TestScrapeUnmask::test_tag_exclude_sources_and_skip_decision",),
 }
 
 EXEMPT: dict[str, str] = {
