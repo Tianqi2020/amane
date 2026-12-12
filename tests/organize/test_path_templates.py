@@ -218,6 +218,12 @@ RENDER_CASES: tuple[_RenderCase, ...] = (
     _RenderCase(None, "[{actress|Unknown=}]/{number}.{ext}", "Alice/ABC-123.mp4", {"actors": ["Alice"]}),
     _RenderCase(None, "A/[{actress|Unknown=}]/B/{number}.{ext}", "A/B/ABC-123.mp4", {"actors": []}),
     _RenderCase(None, "A/[{actress|Unknown=}]/B/{number}.{ext}", "A/Alice/B/ABC-123.mp4", {"actors": ["Alice"]}),
+    # 多值演员逐个清理 Windows 保留字符与分隔符, 与单值 {actor} 同口径; 清理后为空的名字丢弃
+    _RenderCase(
+        None, "{actors}/{number}.{ext}", "初咲ロラ,A B,Bob/ABC-123.mp4", {"actors": ["初咲*ロラ", "A/B", "Bob"]}
+    ),
+    _RenderCase(None, "{actors}/{number}.{ext}", "Bob/ABC-123.mp4", {"actors": ["**", "Bob"]}),
+    _RenderCase(None, "{actors}/{number}.{ext}", "Unknown/ABC-123.mp4", {"actors": ["?*"]}),
 )
 
 
