@@ -1123,6 +1123,11 @@ function OrganizeCounts({ result }: { result: OrganizeResult }) {
           {t("result.organize.legacyProblems", { count: result.legacy_cleanup_problems })}
         </Badge>
       ) : null}
+      {result.cancelled_after_finish ? (
+        <Badge color="gray" variant="light">
+          {t("result.organize.cancelledAfterFinish")}
+        </Badge>
+      ) : null}
     </Group>
   );
 }
