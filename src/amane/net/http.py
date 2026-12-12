@@ -8,6 +8,7 @@ import math
 import random
 import re
 import time
+from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -99,7 +100,50 @@ _REPLACE_ATTEMPTS = 3
 _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
 
+_HEAD_OK_STATUSES = frozenset(range(400, 600))
+"""HEAD 探测对任何应答码都不当失败: 状态码本身就是要判的信息."""
+
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class RemoteInfo:
+    """远端应答头里能用来判断「内容有没有变」的几项. 缺失的项为 ``None``.
+
+    ``status`` / ``content_type`` 供 HEAD 核对判「已下架」(404 / 410, 或 S3 风格主机的 403 xml); 状态码 >= 400 时长度不可信, 记为 ``None``."""
+
+    length: int | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+    final_url: str | None = None
+    status: int | None = None
+    content_type: str | None = None
+
+
+def remote_info(resp: Response, fallback_url: str, *, head: bool = False) -> RemoteInfo:
+    """取应答的 ``Content-Length`` / ``ETag`` / ``Last-Modified`` 与重定向终址 (下载与 HEAD 探测共用同一口径).
+
+    带真实编码 (``Content-Encoding`` 非 ``identity``) 的应答长度是压缩后的, 与落盘字节不可比, 记为 ``None``;
+    ``identity`` 等于没编码. ``head=True`` 时 ``Content-Length: 0`` 当未知 (有的上游对 HEAD 回 0); 状态码 >= 400 的长度是错误页的.
+    """
+    length: int | None = None
+    encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
+    status = getattr(resp, "status_code", None)
+    if encoding in ("", "identity") and not (isinstance(status, int) and status >= 400):
+        try:
+            length = int(resp.headers.get("Content-Length") or "")
+        except ValueError:
+            length = None
+        if head and length == 0:
+            length = None
+    return RemoteInfo(
+        length=length,
+        etag=(resp.headers.get("ETag") or "").strip() or None,
+        last_modified=(resp.headers.get("Last-Modified") or "").strip() or None,
+        final_url=str(resp.url) if resp.url else fallback_url,
+        status=status if isinstance(status, int) else None,
+        content_type=(resp.headers.get("Content-Type") or "").strip().lower() or None,
+    )
 
 
 class _StreamResult(NamedTuple):
@@ -809,6 +853,37 @@ class WebClient:
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")
             ) from e
 
+    async def head_info(
+        self, url: str, *, use_proxy: bool = True, egress: EgressPolicy | None = None
+    ) -> RemoteInfo | None:
+        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 返回 ``None``, 不重试.
+
+        4xx / 5xx (含 405 不支持 HEAD、404 / 410 已下架、403) 不当失败: 不走通用失败路径 (不记 ERROR、不因 403 / 406
+        轮换指纹), 带状态码和 content-type 原样交回, 由调用方判断. 发 ``Accept-Encoding: identity``:
+        带压缩协商时有的上游 (awsimgsrc) 对 HEAD 偶发 405, 长度也可能是压缩后的.
+
+        与 ``download`` 走同一个 ``request`` 入口: 出站检查 (``egress``, 重定向逐跳复查)、代理、按 host 的限速都一样.
+        选 HEAD 而不是「GET 后只读头就中断」: 后者在 curl 里要先建立整段传输再切断, 对大文件仍可能被上游计费 / 限速.
+        """
+        try:
+            resp = await self.request(
+                "HEAD",
+                url,
+                use_proxy=use_proxy,
+                egress=egress,
+                max_attempts=1,
+                for_download=True,
+                ok_statuses=_HEAD_OK_STATUSES,
+                headers={"Accept-Encoding": "identity"},
+            )
+        except RequestError as e:
+            logger.info("head probe failed", url=url, status=e.failure.status if e.failure else None, error=e.message)
+            return None
+        try:
+            return remote_info(resp, url, head=True)
+        finally:
+            await self._close(resp)
+
     async def download(
         self,
         url: str,
@@ -819,6 +894,7 @@ class WebClient:
         max_bytes: int | None = None,
         reject_final_url: Callable[[str], bool] | None = None,
         status_out: list[int] | None = None,
+        info_out: list[RemoteInfo] | None = None,
     ) -> bool:
         """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
@@ -833,6 +909,8 @@ class WebClient:
         调用方据此识别上游改派的占位图, 无需另发 HEAD.
         ``status_out`` 给定时, 失败于 HTTP 错误状态 (404 等) 就把状态码追加进去, 调用方据此区分「上游确实没有」与
         连接 / 超时之类的瞬时失败.
+
+        ``info_out`` 给定时, 下载成功后把最终应答的 ``RemoteInfo`` (长度 / ETag / Last-Modified / 终址) 追加进去.
 
         失败时 ``dest`` 保持原状, 临时文件一并清除.
         """
@@ -850,6 +928,7 @@ class WebClient:
                     max_bytes=max_bytes,
                     reject_final_url=reject_final_url,
                     status_out=status_out,
+                    info_out=info_out,
                 )
             if result is None:
                 return False
@@ -883,6 +962,7 @@ class WebClient:
         max_bytes: int | None,
         reject_final_url: Callable[[str], bool] | None,
         status_out: list[int] | None = None,
+        info_out: list[RemoteInfo] | None = None,
     ) -> _StreamResult | None:
         written = 0
         expected: int | None = None
@@ -891,6 +971,7 @@ class WebClient:
         resumes = 0
         checked = False
         negotiated: int | None = None
+        info: RemoteInfo | None = None
         while True:
             # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
             resuming = written > 0 and not encoded
@@ -954,6 +1035,7 @@ class WebClient:
                     encoded = bool(resp.headers.get("Content-Encoding"))
                     validator = _validator(resp)
                     expected = _expected_size(resp, 0)
+                    info = remote_info(resp, url)
                 try:
                     async with aiofiles.open(tmp, "ab" if written else "wb") as f:
                         try:
@@ -983,6 +1065,8 @@ class WebClient:
                 logger.error("download length mismatch", url=url, expected=expected, got=written)
                 return None
             if expected == written or (expected is None and interrupted is None):
+                if info_out is not None and info is not None:
+                    info_out.append(info)
                 return _StreamResult(written, resumes, negotiated)
 
             resumes += 1

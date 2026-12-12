@@ -31,6 +31,9 @@ class FakeClient:
         self.orientations = orientations or {}
         self.downloaded: list[str] = []
 
+    async def head_info(self, url: str, **kwargs):
+        return None  # 不支持核对: 记 unverifiable
+
     async def download(self, url: str, dest: Path, **kwargs) -> bool:
         self.downloaded.append(url)
         if url in self.fail:
@@ -970,3 +973,53 @@ async def test_demoted_poster_given_as_is_when_poster_download_is_off(resource_s
     )
     assert out.poster_urls == _FALLBACK
     assert "https://demoted/p.jpg" not in client.downloaded
+
+
+@pytest.mark.asyncio
+async def test_resource_recheck_hours_reaches_store(resource_store: ResourceStore, tmp_path: Path):
+    """``scraping.resource_recheck_hours`` 原样交给 store.acquire (0 即每次都核对)."""
+    seen: list[float | None] = []
+    real = resource_store.acquire
+
+    async def spy(url: str, client: object, **kwargs: object):
+        seen.append(cast("float | None", kwargs.get("recheck_hours")))
+        return await real(url, client, **kwargs)  # type: ignore[arg-type]
+
+    resource_store.acquire = spy  # type: ignore[method-assign]
+    client = FakeClient({"https://s/t.jpg": (800, 538)})
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.thumb], resource_recheck_hours=7, verify_cover=False
+        )
+    )
+    await materialize_images(
+        [],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+    )
+    assert seen == [7]
+
+
+@pytest.mark.asyncio
+async def test_trailer_known_offloaded_stops_candidate_chain(resource_store: ResourceStore, tmp_path: Path):
+    """预告片已被主动清掉本机文件: 不重下, 也不去下一个候选网址; 网址原样保留, 已知的排前."""
+    client = FakeClient({})
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=[DownloadableResource.trailer]))
+    urls = ["https://s/t1.mp4", "https://s/t2.mp4"]
+    assert await resource_store.acquire(urls[0], cast("WebClient", client), kind="video") is not None
+    row = await resource_store.get_by_url(urls[0])
+    assert row is not None
+    async with resource_store._write_session() as session:
+        assert await resource_store._offload_locked(session, row, "age") is not None
+    client.downloaded.clear()
+    out = await materialize_images(
+        [], [], urls, resource_store, cast("WebClient", client), cfg, tmp_path, content_type=ContentType.CENSORED
+    )
+    assert client.downloaded == []
+    assert out.trailer_urls == urls
+    assert await resource_store.get_by_url(urls[1]) is None

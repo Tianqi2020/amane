@@ -2451,6 +2451,48 @@ export const CompletenessStatsResponseSchema = {
     description: '口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化.'
 } as const;
 
+export const ConfirmedHashSchema = {
+    properties: {
+        sha256: {
+            type: 'string',
+            title: 'Sha256'
+        },
+        at: {
+            type: 'string',
+            title: 'At'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size',
+            description: '确认时疑似项的字节数 (HEAD 只拿到长度时判断用)'
+        }
+    },
+    type: 'object',
+    required: [
+        'sha256',
+        'at'
+    ],
+    title: 'ConfirmedHash'
+} as const;
+
 export const ConnectivityCheckRequestSchema = {
     properties: {
         source_ids: {
@@ -7150,6 +7192,15 @@ export const HotSettingsSchema = {
                 keep_existing_images: true,
                 trailer_keep_days: 3,
                 trailer_offload_video_threshold: 10000,
+                resource_recheck_hours: 24,
+                placeholder_min_bytes: {
+                    actor: 0,
+                    cover: 20000,
+                    fanart: 8000,
+                    other: 0,
+                    poster: 6000
+                },
+                placeholder_min_ratio: 0.5,
                 verify_cover: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
@@ -16092,6 +16143,287 @@ export const PathTemplateSchemaResponseSchema = {
     description: '与 ORGANIZE 实际使用的默认值同源; 路径模板由 resolve_paths 解析, 剧照文件名模板由写盘阶段渲染.'
 } as const;
 
+export const PlaceholderMinBytesSchema = {
+    properties: {
+        cover: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Cover',
+            description: '封面',
+            default: 20000
+        },
+        poster: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Poster',
+            description: '海报',
+            default: 6000
+        },
+        fanart: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Fanart',
+            description: '剧照',
+            default: 8000
+        },
+        actor: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Actor',
+            description: '演员头像 (正常头像本来就小, 默认不按大小判)',
+            default: 0
+        },
+        other: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Other',
+            description: '其他 (小样图等, 默认不按大小判)',
+            default: 0
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'PlaceholderMinBytes',
+    description: '各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、\n海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判.\n默认值只在实测校准过的图源上拒绝小图 (DMM 系 / up-timely / mgstage / prestige; 开发库 1178 部有码, 封面几乎都来自 awsimgsrc);\n其他图源的小图照常采用, 只记进待审清单 (原因「未校准主机的小图」).'
+} as const;
+
+export const PlaceholderReviewSchema = {
+    properties: {
+        suspects: {
+            items: {
+                $ref: '#/components/schemas/SuspectedPlaceholder'
+            },
+            type: 'array',
+            title: 'Suspects'
+        },
+        confirmed_placeholder: {
+            items: {
+                $ref: '#/components/schemas/ConfirmedHash'
+            },
+            type: 'array',
+            title: 'Confirmed Placeholder'
+        },
+        confirmed_normal: {
+            items: {
+                $ref: '#/components/schemas/ConfirmedHash'
+            },
+            type: 'array',
+            title: 'Confirmed Normal'
+        }
+    },
+    type: 'object',
+    required: [
+        'suspects',
+        'confirmed_placeholder',
+        'confirmed_normal'
+    ],
+    title: 'PlaceholderReview'
+} as const;
+
+export const PlaceholderScanHitSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        why: {
+            type: 'string',
+            title: 'Why',
+            description: 'known_placeholder (哈希命中占位表) / min_bytes (小于所属类别的下限, 疑似) / shared_hash (同一哈希用在不同番号 / 演员名下, 线索)'
+        },
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size'
+        },
+        sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Sha256'
+        },
+        usages: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderUsage'
+            },
+            type: 'array',
+            title: 'Usages'
+        },
+        marked: {
+            type: 'boolean',
+            title: 'Marked',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'why',
+        'usages'
+    ],
+    title: 'PlaceholderScanHit'
+} as const;
+
+export const PlaceholderScanRequestSchema = {
+    properties: {
+        mark: {
+            type: 'boolean',
+            title: 'Mark',
+            description: '为真才打标记 / 记进待审清单; 默认只出清单',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'PlaceholderScanRequest'
+} as const;
+
+export const PlaceholderScanResponseSchema = {
+    properties: {
+        scanned: {
+            type: 'integer',
+            title: 'Scanned'
+        },
+        placeholders: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderScanHit'
+            },
+            type: 'array',
+            title: 'Placeholders'
+        },
+        suspects: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderScanHit'
+            },
+            type: 'array',
+            title: 'Suspects'
+        },
+        shared_hash: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderScanHit'
+            },
+            type: 'array',
+            title: 'Shared Hash',
+            description: '同一哈希出现在不同番号 / 演员名下的行 (占位图的典型特征, 待审线索)'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            description: '清单超过 500 条时只返回前 500 条'
+        }
+    },
+    type: 'object',
+    required: [
+        'scanned',
+        'placeholders',
+        'suspects',
+        'shared_hash',
+        'truncated'
+    ],
+    title: 'PlaceholderScanResponse'
+} as const;
+
+export const PlaceholderUsageSchema = {
+    properties: {
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        actor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Actor'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'field'
+    ],
+    title: 'PlaceholderUsage'
+} as const;
+
+export const PlaceholderVerdictRequestSchema = {
+    properties: {
+        sha256: {
+            type: 'string',
+            pattern: '^[0-9a-f]{64}$',
+            title: 'Sha256'
+        },
+        verdict: {
+            type: 'string',
+            enum: [
+                'placeholder',
+                'normal'
+            ],
+            title: 'Verdict',
+            description: 'placeholder: 之后按占位图处理 (不采用、已存的行当作没有); normal: 白名单, 之后不再算疑似'
+        }
+    },
+    type: 'object',
+    required: [
+        'sha256',
+        'verdict'
+    ],
+    title: 'PlaceholderVerdictRequest'
+} as const;
+
+export const PlaceholderVerdictResponseSchema = {
+    properties: {
+        removed_suspects: {
+            type: 'integer',
+            title: 'Removed Suspects'
+        }
+    },
+    type: 'object',
+    required: [
+        'removed_suspects'
+    ],
+    title: 'PlaceholderVerdictResponse'
+} as const;
+
 export const PlaybackSourceListResponseSchema = {
     properties: {
         items: {
@@ -18715,6 +19047,25 @@ export const ScrapingConfigSchema = {
             title: 'Trailer Offload Video Threshold',
             description: '库里的影片数 (只数盘上存在、未弃置的, 分段文件按影片计一次) 超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
             default: 10000
+        },
+        resource_recheck_hours: {
+            type: 'integer',
+            maximum: 87600,
+            minimum: 0,
+            title: 'Resource Recheck Hours',
+            description: '重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)',
+            default: 24
+        },
+        placeholder_min_bytes: {
+            $ref: '#/components/schemas/PlaceholderMinBytes'
+        },
+        placeholder_min_ratio: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Placeholder Min Ratio',
+            description: '同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判',
+            default: 0.5
         },
         verify_cover: {
             type: 'boolean',
@@ -21501,6 +21852,64 @@ export const StereoFormatSchema = {
     ],
     title: 'StereoFormat',
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
+} as const;
+
+export const SuspectedPlaceholderSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind',
+            description: '图片类别: cover / poster / fanart / actor / other'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        },
+        sha256: {
+            type: 'string',
+            title: 'Sha256'
+        },
+        seen_at: {
+            type: 'string',
+            title: 'Seen At'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason',
+            description: 'min_bytes (小于类别下限, 未采用) / ratio (重下时远小于旧文件, 未替换) / uncalibrated_small (未校准主机的小图, 已照常采用, 请裁决) / shared_hash (同一哈希出现在不同番号 / 演员名下, 线索)'
+        },
+        old_size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Old Size'
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'size',
+        'sha256',
+        'seen_at',
+        'reason'
+    ],
+    title: 'SuspectedPlaceholder'
 } as const;
 
 export const TagRestoreItemSchema = {
