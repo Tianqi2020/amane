@@ -47,7 +47,15 @@ const PRESET_BODY: Record<Preset, Partial<LineageTraceRequest>> = {
   selfcheck: { selfcheck: true },
 };
 
-const VERDICT_OPTIONS = ["accepted", "excluded", "held", "disputed", "demoted", "released"];
+const VERDICT_OPTIONS = [
+  "accepted",
+  "excluded",
+  "held",
+  "disputed",
+  "demoted",
+  "released",
+  "skipped",
+];
 const DURATION_OPTIONS = ["match", "near", "far", "none"];
 
 function split(text: string): string[] {
@@ -376,7 +384,13 @@ function LineagePage() {
                       <Badge
                         size="sm"
                         variant="light"
-                        color={BARRED_VERDICTS.has(r.verdict) ? "red" : "green"}
+                        color={
+                          BARRED_VERDICTS.has(r.verdict)
+                            ? "red"
+                            : r.verdict === "skipped"
+                              ? "gray"
+                              : "green"
+                        }
                       >
                         {labels.verdict(r.verdict)}
                       </Badge>
