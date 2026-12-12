@@ -129,8 +129,10 @@ def is_sources_file(name: str) -> bool:
 
 
 def is_empty_snapshot(payload: Mapping[str, Any]) -> bool:
-    """除番号外没有任何字段 (全是空值): 站点其实没给东西, 不当快照."""
-    return not any(value for key, value in payload.items() if key != "number" and not str(key).startswith("_"))
+    """除番号与详情网址外没有任何字段 (全是空值): 站点其实没给东西, 不当快照. 网址只说明「请求过这一页」, 番号只是查询的回显, 都不算内容."""
+    return not any(
+        value for key, value in payload.items() if key not in {"number", "source_url"} and not str(key).startswith("_")
+    )
 
 
 def _iso(moment: datetime) -> str:
