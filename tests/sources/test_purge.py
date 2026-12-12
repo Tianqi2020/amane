@@ -220,7 +220,7 @@ async def test_all_scope_can_purge_current_rows_but_layer_two_still_protects(env
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
     await env.reference(hashes["j"])
-    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
     assert report.snapshots == 2  # v1 与 dmm 的当前 v2; javbus 的当前行被第二层引用, 保留
     assert report.kept_in_use == 1
     rows = await ao.history_rows(conn, "snapshots")
@@ -234,7 +234,7 @@ async def test_all_scope_counts_seen_rows_as_recent_observation(env: Env) -> Non
     conn = await env.store.connection()
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
-    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
     assert report.snapshots == 0
 
 
@@ -835,7 +835,7 @@ async def test_r2_restoring_a_purged_current_row_never_makes_two_current_rows_fo
     conn = await env.store.connection()
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
-    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
     assert purged.snapshots == 1 and await count(env, "snapshots") == 0
     await env.record(_obs("dmm", "新当前", b"p-new"))  # 同键 (同站、同详情页) 又观测到了
 
@@ -858,7 +858,7 @@ async def test_restoring_a_purged_current_row_without_conflict_keeps_it_current(
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
     before = await env.dump()
-    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
     restored = await env.purger.restore(purged.purge_id or 0)
     assert restored.superseded_on_restore == [] and await env.dump() == before
 
@@ -1187,7 +1187,7 @@ async def test_scope_all_still_never_purges_current_resource_rows(env: Env) -> N
     conn = await env.store.connection()
     await conn.execute("UPDATE resource_fetches SET fetched_at = ?", [OLD])
     await conn.commit()
-    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
     assert report.resource_fetches == 2
     assert await count(env, "resource_fetches") == 2  # 每个网址最新一条留着
 
@@ -1281,3 +1281,48 @@ async def test_head_row_does_not_replace_the_get_row_and_purge_keeps_both_curren
         ("GET", "redownloaded", True),
         ("HEAD", "unchanged", True),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [SourcesPurgeScope.SUPERSEDED_ONLY, SourcesPurgeScope.ALL])
+async def test_chain_tail_rows_with_superseded_by_zero_are_never_purged(env: Env, scope: SourcesPurgeScope) -> None:
+    """N1: 回填的链尾归档行 ``superseded_by = 0`` 是这个站这部片仅有的最新一份, 快照与下载记录都不能清 (含 scope = all)."""
+    await env.record(_obs("dmm", "tail", b"page-tail"))
+    await env.record(_obs("javbus", "gone", b"page-gone"), number="AAA-002")
+    url = "https://s/tail.jpg"
+    await env.store.record_resource_fetch(url=url, outcome="ok", sha256="t1")
+    await env.store.record_resource_fetch(url="https://s/old.jpg", outcome="ok", sha256="o1")
+    await env.store.record_resource_fetch(url="https://s/old.jpg", outcome="redownloaded", sha256="o2")
+    conn = await env.store.connection()
+    # dmm 那条当作回填链尾 (superseded_by=0); javbus 那条是普通被取代 (superseded_by 指向别的行) 作对照
+    await conn.execute("UPDATE snapshots SET superseded_by = 0, superseded_at = ? WHERE site_key = 'dmm'", [OLD])
+    await conn.execute("UPDATE snapshots SET superseded_by = 999, superseded_at = ? WHERE site_key = 'javbus'", [OLD])
+    await conn.execute("UPDATE resource_fetches SET superseded_by = 0, superseded_at = ? WHERE url = ?", [OLD, url])
+    await conn.execute(
+        "UPDATE resource_fetches SET superseded_at = ? WHERE url = 'https://s/old.jpg' AND superseded_by IS NOT NULL",
+        [OLD],
+    )
+    await conn.commit()
+
+    report = await env.purger.purge(retention_months=6, scope=scope, dry_run=True, allow_unconfirmed_all=True)
+    assert (report.snapshots, report.resource_fetches) == (1, 1)  # 只有 javbus 与 old.jpg 的旧行
+    await env.purger.purge(retention_months=6, scope=scope, allow_unconfirmed_all=True)
+    async with conn.execute("SELECT site_key FROM snapshots WHERE superseded_by = 0") as cur:
+        assert [r[0] for r in await cur.fetchall()] == ["dmm"]
+    async with conn.execute("SELECT url FROM resource_fetches WHERE superseded_by = 0") as cur:
+        assert [r[0] for r in await cur.fetchall()] == [url]
+
+
+@pytest.mark.asyncio
+async def test_purge_itself_refuses_scope_all_unless_explicitly_allowed(env: Env) -> None:
+    """建议 3: ``SourcesPurger.purge`` 自己拦 all (不只靠接口), 什么也不删; 显式参数只给测试用."""
+    await seed(env)
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.commit()
+    before = await env.dump()
+    with pytest.raises(PurgeRefused, match="all"):
+        await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
+    assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env)
+    preview = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, dry_run=True)
+    assert preview.snapshots > 0  # 预览不受影响
