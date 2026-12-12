@@ -6,7 +6,7 @@ import pytest
 
 from amane.aggregate import build_graph, execute_graph
 from amane.aggregate.engine import _normalize_source_text, aggregate, title_noise_patterns
-from amane.crawlers.http import capture_detail
+from amane.crawlers.http import capture_detail, capture_response
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchHint, SearchQuery
 from amane.net.errors import FailureReason, SourceError
 from amane.utils.text import strip_number_prefix
@@ -313,3 +313,44 @@ async def test_title_noise_uses_configured_patterns() -> None:
         assert (await _title_of("美人教師【自分用】（BOD）"))[0] == "美人教師（BOD）"
     with title_noise_patterns([]):
         assert (await _title_of("美人教師（BOD）"))[0] == "美人教師（BOD）"
+
+
+class _SearchThen(PageCrawler):
+    """先发一次搜索请求 (详情阶段之外), 再按设定返回 / 抛错."""
+
+    def __init__(self, meta: MediaMetadata | None, exc: Exception | None = None) -> None:
+        super().__init__(meta)
+        self._exc = exc
+
+    async def fetch(self, query, options=None):
+        capture_response(
+            method="GET",
+            url="https://x.test/search?q=X",
+            http_status=200,
+            content_type="text/html",
+            body=b"<html>s</html>",
+        )
+        if self._exc is not None:
+            raise self._exc
+        if self._result is None:
+            return None
+        return await super().fetch(query, options)
+
+
+@pytest.mark.asyncio
+async def test_only_miss_attempts_carry_search_pages() -> None:
+    """搜索阶段的页面只有「没找到」才并进尝试; 出错与线索对不上的尝试只带详情页."""
+    wrong = _full_metadata(number="X", release="2010-01-01", actors=[FilmActor(name="他人")])
+    query = SearchQuery("X", hint=SearchHint(year=2024, actors=("本人",)))
+    crawlers = {
+        K1: _SearchThen(None),
+        K2: _SearchThen(None, RuntimeError("boom")),
+        "javbus:ja": _SearchThen(wrong),
+    }
+    state = await execute_graph(_graph(DB, DMM, "javbus:ja"), crawlers, query)
+    got = {a.key: a for a in state.attempts}
+    assert got[K1].outcome == "miss" and [p.url for p in got[K1].pages] == ["https://x.test/search?q=X"]
+    assert got[K2].outcome == "error" and got[K2].pages == []
+    mismatch = got["javbus:ja"]
+    assert mismatch.outcome == "clue_mismatch"
+    assert "https://x.test/search?q=X" not in [p.url for p in mismatch.pages]
