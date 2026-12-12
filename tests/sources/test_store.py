@@ -18,7 +18,7 @@ from amane.lineage.store import payload_sha256
 from amane.net.urls import normalize_detail_url
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import store as store_module
-from amane.sources.store import SCHEMA_VERSION, is_empty_snapshot, is_sources_file, redact_url
+from amane.sources.store import SCHEMA_VERSION, StoreClosedError, is_empty_snapshot, is_sources_file, redact_url
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -709,3 +709,27 @@ async def test_repeated_miss_of_same_search_url_keeps_body_once(stores) -> None:
     await _record(store, attempts=[dataclasses.replace(miss("https://x.test/s?q=1", b"other"), key="javbus")])
     last = (await _all(store, "page_fetches"))[-1]
     assert await pages.get(last["page_sha256"]) == b"other"
+
+
+@pytest.mark.asyncio
+async def test_close_is_idempotent_and_blocks_reuse(tmp_path: Path) -> None:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    await store.connection()
+    await store.close()
+    await store.close()  # 重复关闭: 不报错, 什么也不做
+    assert store.closed
+    with pytest.raises(StoreClosedError):
+        await store.connection()  # 关闭后不悄悄重新打开
+    assert store._conn is None
+    # 关闭后写入走旁路, 不抛 (第一层不挡刮削), 也不重新建连
+    assert await store.record_observations(subject_kind="movie", subject_key="X", observations=[_obs()]) == {}
+    assert store._conn is None
+
+
+@pytest.mark.asyncio
+async def test_close_without_open_then_reuse_raises(tmp_path: Path) -> None:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    await store.close()
+    assert not (tmp_path / SOURCES_DB_NAME).exists()
+    with pytest.raises(StoreClosedError):
+        await store.connection()

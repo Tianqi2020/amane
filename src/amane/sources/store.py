@@ -167,6 +167,10 @@ def _last_status(pages: Sequence[CapturedPage]) -> int | None:
     return next((p.http_status for p in reversed(pages) if p.http_status is not None), None)
 
 
+class StoreClosedError(RuntimeError):
+    """来源库已关闭后又被读写."""
+
+
 class SourcesStore:
     """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
 
@@ -179,6 +183,11 @@ class SourcesStore:
         self._pending: deque[dict[str, Any]] = deque()
         self._drain_task: asyncio.Task[None] | None = None
         self._dropped = 0
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     @property
     def path(self) -> str:
@@ -190,6 +199,8 @@ class SourcesStore:
         return self._lock
 
     async def connection(self) -> aiosqlite.Connection:
+        if self._closed:
+            raise StoreClosedError(f"{SOURCES_DB_NAME} 的连接已关闭, 不能再读写")
         if self._conn is None:
             async with self._lock:
                 if self._conn is None:
@@ -867,10 +878,14 @@ class SourcesStore:
             return await cur.fetchone() is not None
 
     async def close(self) -> None:
+        """关闭连接. 重复调用什么也不做; 关闭后再读写 (``connection()``) 抛 ``StoreClosedError``, 不会悄悄重新打开."""
+        if self._closed:
+            return
         try:
             with suppress(Exception):
                 await self.flush()
         finally:  # 被取消时也要关掉连接
+            self._closed = True
             if self._conn is not None:
                 conn, self._conn = self._conn, None
                 await asyncio.shield(conn.close())

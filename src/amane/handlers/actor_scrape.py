@@ -257,7 +257,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     image_origin.setdefault(image_url, site)
             with resource_context(
                 subject_kind="actor",
-                subject_key=actor.name,
+                subject_key=str(actor.id) if actor.id is not None else actor.name,
                 actor_id=actor.id,
                 task_id=get_task_id(),
                 sites=ResourceSites.build(extra=image_origin),
