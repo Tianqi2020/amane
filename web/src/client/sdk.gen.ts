@@ -815,6 +815,8 @@ export const rejectFacetDedupReview = <ThrowOnError extends boolean = false>(opt
  *
  * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名规则还原, 并同步改回 NFO.
  *
+ * ``sync_nfo=false`` 只改库、不排 NFO 同步 (不写库目录), 等以后整理或导入时再统一写.
+ *
  * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销; 合并后相关规则又被改过时
  * 无法自动撤销. 两种情况都返回 409 并带原因.
  */
