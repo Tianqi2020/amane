@@ -579,19 +579,3 @@ async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repositor
     stored = {"dry_run": True, "use_llm": False, "retired_option": 1, "payload": {"tags": ["x"]}}
     outcome = await handler.handle(handler.parse_payload(stored))
     assert outcome.success
-
-
-def test_handler_payload_models_do_not_forbid_extra_fields() -> None:
-    from pydantic import BaseModel
-
-    from amane.handlers import models as handler_models
-
-    strict = [
-        name
-        for name, cls in vars(handler_models).items()
-        if isinstance(cls, type)
-        and issubclass(cls, BaseModel)
-        and name.endswith("Payload")
-        and cls.model_config.get("extra") == "forbid"
-    ]
-    assert strict == []

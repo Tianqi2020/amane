@@ -392,7 +392,8 @@
       "translationFailed": "Translation failed {{value}}",
       "split": "Split from glued tags {{value}}",
       "blocked": "Blocked by rules {{value}}",
-      "preview": "Preview (nothing written)"
+      "preview": "Preview (nothing written)",
+      "backup": "Backup: {{value}}"
     },
     "facetNamesSync": {
       "preview": "Preview (nothing written)",
