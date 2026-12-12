@@ -229,6 +229,13 @@ def test_several_masks_keep_positions() -> None:
         ("A×3", []),
         ("2022●", []),
         ("12×34", []),
+        # 分隔用的 ×、* 紧挨数字一律是算式 (H1)
+        ("本番×3", []),
+        ("中出し×5", []),
+        ("3×ギャル", []),
+        ("彼女×2に手コキ", []),
+        ("1●2", []),
+        ("女子●生×2", [(2, 3)]),
     ],
 )
 def test_mask_runs(text: str, runs: list[tuple[int, int]]) -> None:
@@ -706,3 +713,16 @@ def test_swap_alignment_applies_to_plot_too() -> None:
     unmasked = unmask_metadata(meta, raw, MINOR_OFF)
     _, swaps = swap_masked_sources(meta, raw, unmasked, {_PLOT: ["dmm", "official", "javdb"]}, lambda f, t: True)
     assert [s.replacement for s in swaps] == ["javdb"]
+
+
+def test_swap_does_not_treat_multiplier_as_mask() -> None:
+    """「彼女×2に手コキ」的 ×2 是次数: 没有打码, 不换来源 (不能把日文标题换成中文译文)."""
+    meta = _meta(title="彼女×2に手コキ")
+    meta.field_sources["title"] = "dmm"
+    raw = {
+        "dmm": {"title": "彼女×2に手コキ"},
+        "javbus": {"title": "彼女×2に手コキ"},
+        "r18dev:zh_cn": {"title": "两个女友的手交"},
+    }
+    unmasked, remaining, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus", "r18dev:zh_cn"]})
+    assert swaps == [] and meta.title == "彼女×2に手コキ" and remaining == unmasked
