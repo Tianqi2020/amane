@@ -37,6 +37,28 @@ class FetchAttempt:
 
 
 @dataclass
+class ObservationCollector:
+    """任务级的第一层观测收集器: 一次刮削任务里引擎的主聚合、旧 NFO 兜底、窄化重聚合、试判重聚合各自产出的观测与尝试都追加进来.
+
+    同一个观测 / 尝试对象 (兜底结果会沿用主聚合的列表) 只收一次; 任务结束前由处理器一次写进来源库, 不因提前返回或后续步骤出错而丢.
+    """
+
+    observations: list[SiteObservation] = field(default_factory=list)
+    attempts: list[FetchAttempt] = field(default_factory=list)
+    _seen: set[int] = field(default_factory=set, repr=False)
+
+    def absorb(self, result: AggregateResult) -> None:
+        for item in result.observations:
+            if id(item) not in self._seen:
+                self._seen.add(id(item))
+                self.observations.append(item)
+        for attempt in result.attempts:
+            if id(attempt) not in self._seen:
+                self._seen.add(id(attempt))
+                self.attempts.append(attempt)
+
+
+@dataclass
 class SourcedScore:
     # 已按来源满分归一到十分制; 原值与满分留在 raw 快照里.
     site: str

@@ -135,3 +135,105 @@ async def test_scrape_writes_sources_and_second_layer_hashes_resolve(
     assert len(await ao.history_rows(conn, "snapshot_seen")) == 3
     values = await lineage.rows("field_values", {"number": NUMBER})
     assert {r["payload_sha256"] for r in values if r["payload_sha256"]} <= known
+
+
+# ---------------------------------------------------------------- M2: 任务级观测收集器
+
+
+class _TitleShifter(_PageCrawler):
+    """第二次请求起返回不同标题, 窄化重聚合的快照因此与主聚合的不同."""
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        meta = self.meta
+        if meta is not None and self.calls >= 1:
+            self.meta = meta.model_copy(update={"title": f"{meta.title}-第{self.calls + 1}次"})
+        try:
+            return await super().fetch(query, options)
+        finally:
+            self.meta = meta
+
+
+async def _handler(repo, resource_store, data, **kw):
+    factory = _Factory(data)
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=_config(), **kw)
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    return handler, factory, media
+
+
+@pytest.mark.asyncio
+async def test_m2_all_sites_failing_still_records_attempts(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+) -> None:
+    sources, _ = stores
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, DB: None, MISSING: None})
+    result = await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    assert not result.success  # 全部失败 (提前返回)
+    conn = await sources.connection()
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert {a["site_key"] for a in attempts} == {DMM, BUS, DB, MISSING}
+    assert all(a["outcome"] == "miss" and a["subject_key"] == NUMBER for a in attempts)
+    assert len(await ao.history_rows(conn, "page_fetches")) == 4
+
+
+@pytest.mark.asyncio
+async def test_m2_first_layer_is_written_before_post_aggregate_steps_can_fail(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    sources, _ = stores
+    data = {site: with_extras(yonaka(), site) for site in (DMM, BUS)}
+    handler, _factory, media = await _handler(repo, resource_store, data)
+
+    async def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("translate exploded")
+
+    monkeypatch.setattr(ScrapeHandler, "_release_stale_locks", boom)  # 翻译步之后、写库之前的步骤
+    with pytest.raises(RuntimeError, match="exploded"):
+        await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    snaps = await ao.history_rows(await sources.connection(), "snapshots")
+    assert {s["site_key"] for s in snaps} == {DMM, BUS}
+
+
+@pytest.mark.asyncio
+async def test_m2_local_nfo_fallback_keeps_the_failed_sites_attempts(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    from amane.crawlers.models import SearchHint
+    from amane.handlers import scrape as scrape_module
+
+    sources, _ = stores
+    nfo = with_extras(yonaka(), "local_nfo")
+    handler, factory, media = await _handler(repo, resource_store, {DMM: None, BUS: None, "local_nfo": nfo})
+    factory.crawlers.pop(DB, None)
+
+    async def identify(self: Any, payload: Any, file: Any) -> Any:
+        return scrape_module._Identified(variant="", hint=SearchHint(year=2020), ambiguous=False)
+
+    monkeypatch.setattr(ScrapeHandler, "_identify", identify)
+    result = await handler.handle(ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED))
+    assert result.success
+    conn = await sources.connection()
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert {a["site_key"] for a in attempts} >= {DMM, BUS}  # 兜底前主聚合的失败尝试没丢
+    assert {s["site_key"] for s in await ao.history_rows(conn, "snapshots")} == {"local_nfo"}
+
+
+@pytest.mark.asyncio
+async def test_m2_narrowed_reaggregation_adds_its_observations(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
+) -> None:
+    sources, _ = stores
+    handler, factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
+    factory.crawlers[DMM] = _TitleShifter(DMM, with_extras(yonaka(), DMM))
+    seen: list[Any] = []
+
+    async def fake_import(self: Any, number: Any, path: Any, result: Any, secs: Any, *, narrow: Any, **kw: Any) -> str:
+        seen.append(await narrow({DMM}, {}))  # 窄化重聚合: 重新请求 dmm, 得到不同标题的快照
+        return "试验: 不导入"
+
+    monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", fake_import)
+    await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, legacy_nfo=True)
+    )
+    assert seen and factory.crawlers[DMM].calls == 2
+    rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
+    assert len(rows) == 2 and sum(r["superseded_by"] is None for r in rows) == 1  # 窄化那份也进了来源库
