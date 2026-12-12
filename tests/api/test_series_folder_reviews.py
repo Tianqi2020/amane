@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 NUMBER = "AIAV-001"
 
 
-async def _seed(repo: Repository, tmp_path: Path) -> tuple[int, int, int]:
+async def _seed(repo: Repository, tmp_path: Path, *, auto_organize: bool = True) -> tuple[int, int, int]:
     """文件在 ``旧系列/AIAV-001/`` 下, 条目系列是「新系列」; 返回 (待确认项, 条目, 文件)."""
     meta = await repo.upsert_metadata(
         NUMBER,
@@ -24,7 +24,7 @@ async def _seed(repo: Repository, tmp_path: Path) -> tuple[int, int, int]:
         raw={"dmm": {"series": "新系列", "title": "T"}, "local_nfo": {"series": "旧系列", "studio": 3}},
     )
     root = tmp_path / "lib"
-    library = await repo.create_library(name="lib", path=str(root))
+    library = await repo.create_library(name="lib", path=str(root), auto_organize=auto_organize)
     assert meta.id is not None and library.id is not None
     media = await repo.create_media_file(
         library.id, path=str(root / "旧系列" / NUMBER / f"{NUMBER}.mp4"), metadata_id=meta.id, number=NUMBER
@@ -68,6 +68,22 @@ async def test_keep_folder(client: AsyncClient, repo: Repository, tmp_path: Path
     await _assert_queued(repo, body, media_id)
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.series == "旧系列" and "series" in meta.locked_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keep_folder_without_auto_organize_only_hints(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """库没开自动整理 (Q130): 结论照记, 不排整理, 回 ``organize_manual`` 让界面提示用户自己发起."""
+    review_id, meta_id, _media_id = await _seed(repo, tmp_path, auto_organize=False)
+    resp = await client.post(f"series-folder-reviews/{review_id}/resolve", json={"action": "keep_folder"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["review"]["resolution"] == "keep_folder"
+    assert body["organize_task_ids"] == [] and body["organize_manual"] is True
+    assert await repo.list_tasks(task_types=[TaskType.ORGANIZE]) == []
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.series == "旧系列"
 
 
 @pytest.mark.asyncio(loop_scope="function")
