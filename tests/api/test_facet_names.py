@@ -50,7 +50,14 @@ async def test_unmapped_list_reports_name_count_and_reason(client: AsyncClient, 
         ("どこにもない", 1, "not_in_r18"),
     ]
     # 这些片 r18dev 都没有: 按片统计里认到 0 部.
-    assert body["items"][0]["by_film"] == {"films": 2, "resolved": 0, "not_in_r18": 2, "no_brand": 0, "brands": []}
+    assert body["items"][0]["by_film"] == {
+        "films": 2,
+        "resolved": 0,
+        "not_in_r18": 2,
+        "no_brand": 0,
+        "brands": [],
+        "name_brands": 2,
+    }
 
 
 async def test_rule_list_shows_origin(client: AsyncClient, repo: Repository) -> None:

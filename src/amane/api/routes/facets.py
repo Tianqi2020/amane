@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
-from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
+from ...handlers.facet_names_sync import NAME_KINDS, excludes, imported_at, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -81,7 +81,8 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
     if db is None:
         return UnmappedFacetResponse(available=False, items=[], total=0)
     names = runtime.config.hot.facet_names
-    rows = await unmapped_report(repo, db, kind, orders(names)[kind], excludes(names)[kind])
+    stamp = imported_at(runtime.config.cold.data_dir)  # 孪生与泛称按数据包的导入时间缓存, 数据包不变就不重算
+    rows = await unmapped_report(repo, db, kind, orders(names)[kind], excludes(names)[kind], stamp)
     return UnmappedFacetResponse(
         available=True,
         items=[
@@ -96,6 +97,7 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
                     resolved=item.by_film.resolved,
                     not_in_r18=item.by_film.not_in_r18,
                     no_brand=item.by_film.no_brand,
+                    name_brands=item.by_film.name_brands,
                     brands=[
                         UnmappedByFilmBrand(name=b.name, ids=list(b.ids), films=b.films, usable=b.usable)
                         for b in item.by_film.brands

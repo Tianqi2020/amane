@@ -222,10 +222,12 @@ def test_twins_are_merged_into_one_brand_with_all_names_and_ids() -> None:
     assert plan.brands == 2
     twin: Brand = plan.brand_of(0)
     assert twin.ids == (12, 13) and twin.twin and set(twin.names()) == {"ロイヤル", "Royal", "ROYAL"}
-    assert plan.display_of(0) == "ROYAL"  # 片数多的 13 号: 英文名没有 -> 日文名
+    assert (
+        plan.display_of(0) == "Royal"
+    )  # S4: 先按设置顺序的来源 (英文), 再按成员: 13 号没有英文名, 12 号的英文名 Royal
     assert plan.contested == {}  # 争用只发生在两个孪生之间, 并起来就没有争用了
-    assert plan.rules["ロイヤル"].target == "ROYAL" and plan.rules["ロイヤル"].twin
-    assert plan.rules["Royal"].target == "ROYAL"
+    assert plan.rules["ロイヤル"].target == "Royal" and plan.rules["ロイヤル"].twin
+    assert plan.rules["ROYAL"].target == "Royal"
     assert plan.brand_index(12) == plan.brand_index(13) == 0
 
 
@@ -233,3 +235,40 @@ def test_twin_display_falls_to_the_other_member_when_the_primary_has_no_name_of_
     rows = [R18Row(1, None, "Primary En"), R18Row(2, "副", "Twin En")]
     plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, twins=[[(1,), (2,)]])
     assert plan.display_of(0) == "Primary En"
+
+
+# --- 第 4 轮 S4 / S5 ---
+
+
+def test_s4_twin_display_goes_by_source_first_then_by_member() -> None:
+    """S4: 主成员 (dvd_id 多的) 没有英文名、另一个成员有 -> 片商用英文 (不是主成员的日文名)."""
+    rows = [R18Row(1, "クリムゾン", None), R18Row(2, "クリムゾン別", "Crimson")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, twins=[[(1,), (2,)]])
+    assert plan.display_of(0) == "Crimson"
+    assert plan.rules["クリムゾン"].target == "Crimson"
+
+
+def test_s4_primary_member_wins_inside_the_same_source() -> None:
+    rows = [R18Row(1, "主", "Primary"), R18Row(2, "副", "Secondary")]
+    plan = plan_names(FacetKind.STUDIO, rows, STUDIO, {}, twins=[[(1,), (2,)]])
+    assert plan.display_of(0) == "Primary"
+    publisher = plan_names(FacetKind.PUBLISHER, rows, PUBLISHER, {}, twins=[[(2,), (1,)]])
+    assert publisher.display_of(0) == "副"
+
+
+def test_s5_overlap_only_counts_the_same_film() -> None:
+    from amane.db.facet_names import DvdFilm
+
+    def same(a: DvdFilm, b: DvdFilm) -> bool:
+        return a.year == b.year
+
+    a = {"MBR-006": (DvdFilm("通販", 2004, None),), "X-1": (DvdFilm("x", 2020, None),)}
+    b = {
+        "MBR-006": (DvdFilm("配信", 2008, None),),
+        "Y-1": (DvdFilm("y", 2020, None),),
+        "Y-2": (DvdFilm("y", 2020, None),),
+    }
+    assert not twin_overlap(a, b, same=same)  # 唯一的重合是被复用的番号
+    a["X-1"] = (DvdFilm("x", 2020, None),)
+    b["X-1"] = (DvdFilm("x", 2020, None),)
+    assert twin_overlap(a, b, same=same)

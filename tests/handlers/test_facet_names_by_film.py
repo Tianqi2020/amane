@@ -140,7 +140,8 @@ async def test_multiple_name_whose_films_are_unique_is_resolved_the_same_way(rep
 
     handler = _handler(repo, r18, tmp_path)
     await _run(handler)
-    assert (await _rules(repo, FacetKind.STUDIO))["アパッチ"] == ("Apache A", "r18dev")
+    # 「アパッチ」属于两个牌子 (比对键相同): 不写名字级规则, 只逐片改成片指向的牌子 (第 4 轮 M1).
+    assert "アパッチ" not in await _rules(repo, FacetKind.STUDIO)
     assert await _names(repo, FacetKind.STUDIO) == {"Apache A": 2}
     _quiet(await _run(handler))
 
@@ -632,10 +633,13 @@ async def test_twin_brands_with_overlapping_dvd_ids_are_one_brand(repo: Reposito
     first = await _run(handler)
 
     rules = await _rules(repo, FacetKind.STUDIO)
-    assert rules["ロイヤル"] == ("ROYAL", "r18dev")  # 13 号 (4 部) 是主行: 英文名没有 -> 日文名 ROYAL
+    assert rules["ロイヤル"] == (
+        "Royal",
+        "r18dev",
+    )  # 13 号 (4 部) 是主行但没有英文名: 先按来源 (英文) 再按成员 -> 12 号的英文名 Royal
     assert (await _evidence(repo, FacetKind.STUDIO, "ロイヤル"))["twins"] == [12, 13]
-    assert await _names(repo, FacetKind.STUDIO) == {"ROYAL": 3}
-    assert [(t.ids, t.display) for t in first.studio.twin_brands] == [([12, 13], "ROYAL")]
+    assert await _names(repo, FacetKind.STUDIO) == {"Royal": 3}
+    assert [(t.ids, t.display) for t in first.studio.twin_brands] == [([12, 13], "Royal")]
     _quiet(await _run(handler))
 
 
@@ -699,12 +703,13 @@ async def test_m1_contesting_brand_landing_in_the_display_name_is_listed_not_hid
 
     second = await _run(handler)
 
-    assert await _names(repo, FacetKind.STUDIO) == {"Gloria": 3}  # 片不动
+    # 第 4 轮 S1: 41 号有可用的显示名 グロリア -> 落进「Gloria」的它的片改成自己的显示名, 冲突照列.
+    assert await _names(repo, FacetKind.STUDIO) == {"Gloria": 2, "グロリア": 1}
     assert (await _rules(repo, FacetKind.STUDIO))["旧Gloria"] == ("Gloria", "r18dev")  # 规则保留
     [conflict] = second.studio.by_film_conflicts
     assert (conflict.name, conflict.contested, conflict.films, conflict.others) == ("Gloria", True, 1, ["グロリア"])
     assert conflict.samples == ["GL-002"]
-    assert second.studio.unmapped_contested_in_library == 1
+    assert second.studio.unmapped_contested_in_library == 0 and second.studio.film_changes == 1
     assert second.studio.rules_removed == 0 and second.studio.entities_renamed + second.studio.entities_merged == 0
 
 
@@ -726,10 +731,10 @@ async def test_m1_same_key_write_aligned_into_the_display_name_is_listed_too(rep
 
     second = await _run(handler)
 
-    assert await _names(repo, FacetKind.STUDIO) == {"Shigeki": 3}
+    assert await _names(repo, FacetKind.STUDIO) == {"Shigeki": 2, "縛激": 1}  # 第 4 轮 S1: 对方的片改成它自己的显示名
     [conflict] = second.studio.by_film_conflicts
     assert conflict.contested is True and conflict.films == 1 and conflict.samples == ["SGKI-010"]
-    assert second.studio.unmapped_contested_in_library >= 1
+    assert second.studio.unmapped_contested_in_library == 0
 
 
 async def test_m3_name_rule_needs_enough_evidence_and_never_swallows_the_other_owner(
@@ -769,7 +774,8 @@ async def test_m3_rule_is_checked_against_the_raw_snapshots_of_films_that_arrive
 
     second = await _run(handler)
 
-    assert (await _rules(repo, FacetKind.STUDIO))["WANZ"] == ("WANZ FACTORY", "r18dev")  # 规则保留
+    # 第 4 轮 S2: raw 证明来源名两家共用 -> 不留名字级规则, 只逐片改 (重刮也不会再被并回去, 见 test_facet_names_r4).
+    assert "WANZ" not in await _rules(repo, FacetKind.STUDIO)
     [conflict] = second.studio.by_film_conflicts
     assert (conflict.name, conflict.target, conflict.others, conflict.films) == (
         "WANZ",

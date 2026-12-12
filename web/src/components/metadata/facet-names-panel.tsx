@@ -195,6 +195,12 @@ function UnmappedTab({ kind }: { kind: NameKind }) {
                           })}
                         </span>
                       ))}
+                      {item.by_film.name_brands > 1 && (
+                        <span>
+                          {" · "}
+                          {t("facetNames.nameBrands", { brands: item.by_film.name_brands })}
+                        </span>
+                      )}
                     </Text>
                   )}
                 </Table.Td>

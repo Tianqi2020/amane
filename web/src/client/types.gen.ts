@@ -14602,6 +14602,12 @@ export type UnmappedByFilm = {
      * 认到的牌子, 每个牌子几部片
      */
     brands: Array<UnmappedByFilmBrand>;
+    /**
+     * Name Brands
+     *
+     * 名字本身在 r18dev 里对应几个牌子 (按比对键); 0 表示 r18dev 没有这个名字
+     */
+    name_brands: number;
 };
 
 /**
