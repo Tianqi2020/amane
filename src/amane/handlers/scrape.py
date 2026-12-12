@@ -24,6 +24,7 @@ from ..aggregate import (
 )
 from ..aggregate.actor_merge import ActorEntity, independent_count, site_group
 from ..aggregate.identity import build_views, released_status
+from ..aggregate.models import ObservationCollector
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     DifferenceReason,
@@ -493,10 +494,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             check_costar_identity=check_costar_identity,
             witness=witness,
         )
+        # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
+        collector = ObservationCollector()
+        collector.absorb(result)
 
         if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
             # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
             result = await self._fallback_local_nfo(q, result, field_language)
+            collector.absorb(result)
 
         # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
         rec.update_summary(sites_queried=list(result.sites_queried))
@@ -508,7 +513,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
                 """只用 ``sites`` 里的站点重新聚合 (快照优先取自缓存, 缓存里没有的站点仍可能联网)."""
                 kept = {name: crawler for name, crawler in crawlers.items() if name in sites}
-                return await aggregate(
+                narrowed = await aggregate(
                     q,
                     kept,
                     field_priority,
@@ -518,6 +523,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
                     load_rules=self._load_rules,
                 )
+                collector.absorb(narrowed)
+                return narrowed
 
             assert file.id is not None
             # 证据定不下 (对立站 held) 时, 旧 NFO 导入的「是不是这部」判定是第二个证据: 先在不带证据的重聚合 (全部站) 上跑一遍,
@@ -561,6 +568,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_failure = imported if payload.legacy_nfo else None
             else:
                 legacy = imported
+
+        # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
+        # 在进入第二层 lineage_write 的范围之前, 不进它的事务; 顺序仍是第一层 -> 第二层 -> 主库.
+        await self._record_sources(collector, payload, variant)
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
@@ -767,9 +778,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
         stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted)
-        # 第一层 (来源库): 本次真请求的快照 / 页面 / 失败尝试; 在进入第二层 lineage_write 的范围之前写, 不进它的事务.
-        # 返回的 ``{站键: payload_sha256}`` 与第二层按 raw 快照现算的哈希同口径 (``raw_archive.payload_sha256``), 见 ``_record_sources``.
-        await self._record_sources(result, payload, latest)
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -1029,22 +1037,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self._repo.reopen_identity(review.id)
         current().warning("identity release invalidated, review reopened", review_id=review.id, sites=dict(invalid))
 
-    async def _record_sources(self, result: AggregateResult, payload: ScrapePayload, prior: Metadata | None) -> None:
+    async def _record_sources(self, collector: ObservationCollector, payload: ScrapePayload, variant: str) -> None:
         """第一层: 这次刮削真请求到的站点快照、详情页与失败尝试写进来源库. 写失败只记 error, 不挡刮削.
 
         演员刮削的接入见 ``handlers/actor_scrape.py::_record_sources`` (subject_kind=actor).
         """
         store = sources_runtime.get_store()
-        if store is None or not (result.observations or result.attempts):
+        if store is None or not (collector.observations or collector.attempts):
             return
-        await store.record_observations(
-            subject_kind="movie",
-            subject_key=payload.number,
-            observations=result.observations,
-            attempts=result.attempts,
-            metadata_id=prior.id if prior is not None else None,
-            task_id=get_task_id(),
-        )
+        try:
+            existing = await self._repo.get_metadata_by_number(payload.number, variant)
+            await store.record_observations(
+                subject_kind="movie",
+                subject_key=payload.number,
+                observations=collector.observations,
+                attempts=collector.attempts,
+                metadata_id=existing.id if existing is not None else None,
+                task_id=get_task_id(),
+            )
+        except Exception:
+            current().error("sources record failed", number=payload.number, exc_info=True)
 
     async def _record_lineage(
         self, meta: Metadata, result: AggregateResult, bound: MediaFile | None, payload: ScrapePayload
