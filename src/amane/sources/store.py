@@ -167,6 +167,10 @@ def _last_status(pages: Sequence[CapturedPage]) -> int | None:
     return next((p.http_status for p in reversed(pages) if p.http_status is not None), None)
 
 
+class StoreClosedError(RuntimeError):
+    """来源库已关闭后又被读写."""
+
+
 class SourcesStore:
     """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
 
@@ -179,6 +183,11 @@ class SourcesStore:
         self._pending: deque[dict[str, Any]] = deque()
         self._drain_task: asyncio.Task[None] | None = None
         self._dropped = 0
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     @property
     def path(self) -> str:
@@ -190,6 +199,8 @@ class SourcesStore:
         return self._lock
 
     async def connection(self) -> aiosqlite.Connection:
+        if self._closed:
+            raise StoreClosedError(f"{SOURCES_DB_NAME} 的连接已关闭, 不能再读写")
         if self._conn is None:
             async with self._lock:
                 if self._conn is None:
@@ -728,7 +739,7 @@ class SourcesStore:
                 page_shas[id(o)], stored_shas[id(o)] = await self._store_pages(
                     o.pages, keep_body=id(o) not in unchanged
                 )
-            attempt_shas = {id(a): await self._attempt_page_shas(conn, base, a) for a in attempts}
+            attempt_shas = {id(a): await self._store_pages(a.pages) for a in attempts}
             try:
                 for obs, (sha, blob) in zip(usable, encoded, strict=True):
                     shas = page_shas[id(obs)]
@@ -827,34 +838,6 @@ class SourcesStore:
             latest[key] = (sha, (has_body if prev_sha == sha else False) or carries_body)
         return out
 
-    async def _attempt_page_shas(
-        self, conn: aiosqlite.Connection, base: Mapping[str, str], attempt: FetchAttempt
-    ) -> tuple[list[str | None], list[str | None]]:
-        """一次尝试各页的 ``(正文哈希, 其中真存进原文库的哈希)``.
-
-        没找到 (``miss``) 的搜索页: 同一「片 + 站」以前的尝试已真存过同一网址的正文时, 这次只记元信息与哈希, 不再存正文
-        (``page_fetches`` 里的哈希因此可能取不到正文, ``fetch_attempts.page_shas`` 只记真存下的). 网址不同 (换了搜索串)
-        或以前没存成的照常存.
-        """
-        if attempt.outcome != "miss" or not attempt.pages:
-            return await self._store_pages(attempt.pages)
-        urls = sorted({redact_url(p.url) for p in attempt.pages})
-        async with conn.execute(
-            f"SELECT DISTINCT f.url FROM {PAGE_FETCHES} f JOIN {FETCH_ATTEMPTS} a ON a.id = f.attempt_id "
-            "WHERE a.subject_kind = ? AND a.subject_key = ? AND a.site_key = ? AND f.page_sha256 IS NOT NULL "
-            "AND f.page_sha256 IN (SELECT value FROM json_each(a.page_shas)) "
-            "AND f.url IN (SELECT value FROM json_each(?))",
-            [base["subject_kind"], base["subject_key"], attempt.key, json.dumps(urls)],
-        ) as cur:
-            stored = {row[0] for row in await cur.fetchall()}
-        shas: list[str | None] = []
-        kept: list[str | None] = []
-        for page in attempt.pages:
-            one, one_kept = await self._store_pages([page], keep_body=redact_url(page.url) not in stored)
-            shas.extend(one)
-            kept.extend(one_kept)
-        return shas, kept
-
     @staticmethod
     async def _has_stored_body(conn: aiosqlite.Connection, snapshot: Mapping[str, Any]) -> bool:
         """这条快照本身或它的任一 ``snapshot_seen`` 行记着存进原文库的正文哈希."""
@@ -867,10 +850,14 @@ class SourcesStore:
             return await cur.fetchone() is not None
 
     async def close(self) -> None:
+        """关闭连接. 重复调用什么也不做; 关闭后再读写 (``connection()``) 抛 ``StoreClosedError``, 不会悄悄重新打开."""
+        if self._closed:
+            return
         try:
             with suppress(Exception):
                 await self.flush()
         finally:  # 被取消时也要关掉连接
+            self._closed = True
             if self._conn is not None:
                 conn, self._conn = self._conn, None
                 await asyncio.shield(conn.close())
