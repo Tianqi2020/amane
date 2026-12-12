@@ -627,6 +627,17 @@ PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
 """可设首选来源的字段: 单源标量字段 (``aggregate.SCALAR_FIELDS``) 去掉演员与发行日期; 聚合包依赖本模块, 故清单写在这里, 由测试核对."""
 
 
+class PlaceholderMinBytes(SettingsModel):
+    """各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
+    海报 p1 10.8 KB、剧照 p1 44 KB, 小于下限的全是占位图); 演员头像 (DMM 的正常头像就只有 3~6 KB) 与小样图不能按大小判."""
+
+    cover: int = Field(default=20000, ge=0, description="封面")
+    poster: int = Field(default=6000, ge=0, description="海报")
+    fanart: int = Field(default=8000, ge=0, description="剧照")
+    actor: int = Field(default=0, ge=0, description="演员头像 (正常头像本来就小, 默认不按大小判)")
+    other: int = Field(default=0, ge=0, description="其他 (小样图等, 默认不按大小判)")
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -654,7 +665,18 @@ class ScrapingConfig(SettingsModel):
     resource_recheck_hours: int = Field(
         default=24,
         ge=0,
+        le=24 * 365 * 10,
         description="重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对. 预告片不核对 (网址相同即跳过)",
+    )
+
+    placeholder_min_bytes: PlaceholderMinBytes = Field(default_factory=PlaceholderMinBytes)
+    """按图的类别给「疑似占位图」的大小下限: 下载到的图小于它时不采用 (首次不存, 重下不替换) 并进待审清单."""
+
+    placeholder_min_ratio: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判",
     )
 
     verify_cover: bool = True

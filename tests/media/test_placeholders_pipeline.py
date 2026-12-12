@@ -1,0 +1,211 @@
+"""占位图相关的管线接线: 类别与大小判据交给 store、预告片已知被清时停在候选链上 (S5)、设置默认值."""
+
+from pathlib import Path
+from typing import cast
+
+import pytest
+from pydantic import ValidationError
+
+from amane.config import HotSettings, ScrapingConfig
+from amane.enums import DownloadableResource
+from amane.media import ResourceStore, materialize_images
+from amane.media.placeholders import ImageKind
+from amane.net.http import WebClient
+from amane.parsing import ContentType
+from tests.media.test_pipeline import FakeClient
+
+
+class _Spy:
+    def __init__(self, store: ResourceStore) -> None:
+        self.calls: list[dict[str, object]] = []
+        self._store = store
+        self._real = store.acquire
+        store.acquire = self.acquire  # type: ignore[method-assign]
+
+    async def acquire(self, url: str, client: object, **kwargs: object):
+        self.calls.append({"url": url, **kwargs})
+        return await self._real(url, client, **kwargs)  # type: ignore[arg-type]
+
+
+async def _run(store: ResourceStore, client: FakeClient, cfg: HotSettings, tmp: Path, **urls: list[str]) -> None:
+    await materialize_images(
+        urls.get("posters", []),
+        urls.get("thumbs", []),
+        urls.get("trailers", []),
+        store,
+        cast("WebClient", client),
+        cfg,
+        tmp,
+        content_type=ContentType.CENSORED,
+        extrafanart_urls={"dmm": urls["fanart"]} if "fanart" in urls else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_kinds_and_policy_reach_store(resource_store: ResourceStore, tmp_path: Path) -> None:
+    spy = _Spy(resource_store)
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            download_resources=[
+                DownloadableResource.thumb,
+                DownloadableResource.poster,
+                DownloadableResource.extrafanart,
+            ],
+            crop_poster=False,
+            verify_cover=False,
+            placeholder_min_ratio=0.25,
+        )
+    )
+    cfg.scraping.placeholder_min_bytes.cover = 123
+    client = FakeClient({"https://s/t.jpg": (80, 54), "https://s/p.jpg": (30, 42), "https://s/f.jpg": (60, 40)})
+    await _run(
+        resource_store,
+        client,
+        cfg,
+        tmp_path,
+        thumbs=["https://s/t.jpg"],
+        posters=["https://s/p.jpg"],
+        fanart=["https://s/f.jpg"],
+    )
+    kinds = {cast("str", c["url"]): c["kind"] for c in spy.calls}
+    assert kinds == {"https://s/t.jpg": "cover", "https://s/p.jpg": "poster", "https://s/f.jpg": "fanart"}
+    policy = spy.calls[0]["size_policy"]
+    assert policy.min_ratio == 0.25  # type: ignore[attr-defined]
+    assert policy.min_bytes["cover"] == 123  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_tiny_cover_not_adopted_and_chain_continues(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """封面小于下限: 不采用 (没有记录), 候选链换下一个."""
+    cfg = HotSettings(
+        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb], crop_poster=False, verify_cover=False)
+    )
+    cfg.scraping.placeholder_min_bytes.cover = 2000
+    client = FakeClient({"https://s/a.jpg": (8, 8), "https://s/b.jpg": (400, 300)})
+    await _run(resource_store, client, cfg, tmp_path, thumbs=["https://s/a.jpg", "https://s/b.jpg"])
+    assert await resource_store.get_by_url("https://s/a.jpg") is None
+    assert await resource_store.get_by_url("https://s/b.jpg") is not None
+    assert "https://s/a.jpg" in resource_store.ledger.snapshot()["suspects"]
+
+
+def test_defaults_and_validation() -> None:
+    s = ScrapingConfig()
+    assert s.placeholder_min_bytes.model_dump() == {
+        "cover": 20000,
+        "poster": 6000,
+        "fanart": 8000,
+        "actor": 0,
+        "other": 0,
+    }
+    assert s.placeholder_min_ratio == 0.5
+    with pytest.raises(ValidationError):
+        ScrapingConfig(placeholder_min_ratio=1.5)
+    with pytest.raises(ValidationError):
+        ScrapingConfig(resource_recheck_hours=24 * 365 * 10 + 1)  # N2: 上限
+    assert ScrapingConfig(resource_recheck_hours=24 * 365 * 10).resource_recheck_hours == 24 * 365 * 10
+
+
+async def _offload(store: ResourceStore, url: str, client: FakeClient) -> None:
+    assert await store.acquire(url, cast("WebClient", client), kind="video") is not None
+    row = await store.get_by_url(url)
+    assert row is not None
+    async with store._write_session() as session:
+        assert await store._offload_locked(session, row, "age") is not None
+
+
+@pytest.mark.asyncio
+async def test_offloaded_second_candidate_stops_before_downloading_first(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """S5: 已知被清的在第二个候选上, 也不先去下第一个新网址."""
+    client = FakeClient({})
+    urls = ["https://s/new.mp4", "https://s/old.mp4"]
+    await _offload(resource_store, urls[1], client)
+    client.downloaded.clear()
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=[DownloadableResource.trailer]))
+    out = await materialize_images(
+        [], [], urls, resource_store, cast("WebClient", client), cfg, tmp_path, content_type=ContentType.CENSORED
+    )
+    assert client.downloaded == []
+    assert out.trailer_urls[0] == urls[1]  # 已知的前置
+    assert await resource_store.get_by_url(urls[0]) is None
+
+
+@pytest.mark.asyncio
+async def test_image_candidates_do_not_query_known_offloaded(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N4: 图片候选 (kind 不是 video) 不调 known_offloaded (少一次查库)."""
+    asked: list[str] = []
+    real = resource_store.known_offloaded
+
+    async def spy(url: str, **kwargs: object) -> bool:
+        asked.append(url)
+        return await real(url, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(resource_store, "known_offloaded", spy)
+    cfg = HotSettings(
+        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb], crop_poster=False, verify_cover=False)
+    )
+    cfg.scraping.placeholder_min_bytes.cover = 0
+    client = FakeClient({"https://s/t.jpg": (40, 30)})
+    await _run(resource_store, client, cfg, tmp_path, thumbs=["https://s/t.jpg"])
+    assert asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["cover", "poster", "fanart", "actor", "other"])
+async def test_min_bytes_setting_decides_adoption(resource_store: ResourceStore, kind: ImageKind) -> None:
+    """``scraping.placeholder_min_bytes.<类别>``: 同一张 2800 B 的图, 下限设到 3000 被拒, 设为 0 被采用."""
+    from amane.media.placeholders import size_policy_from_config
+    from tests.media.test_placeholders import _img
+    from tests.media.test_resource_recheck import _Client, _wc
+
+    content = _img(2800)
+    strict = ScrapingConfig()
+    setattr(strict.placeholder_min_bytes, kind, 3000)
+    assert (
+        await resource_store.acquire(
+            "https://s/a.jpg",
+            _wc(_Client(content)),
+            kind=kind,
+            size_policy=size_policy_from_config(strict),  # type: ignore[arg-type]
+        )
+        is None
+    )
+    lax = ScrapingConfig()
+    setattr(lax.placeholder_min_bytes, kind, 0)
+    assert (
+        await resource_store.acquire(
+            "https://s/a.jpg",
+            _wc(_Client(content)),
+            kind=kind,
+            size_policy=size_policy_from_config(lax),  # type: ignore[arg-type]
+        )
+        is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_min_ratio_setting_decides_adoption(resource_store: ResourceStore) -> None:
+    """``scraping.placeholder_min_ratio``: 重下的新文件是旧文件的 60%, 比例 0.8 被拒, 0.5 被采用."""
+    from amane.media.placeholders import size_policy_from_config
+    from amane.net.http import RemoteInfo
+    from tests.media.test_placeholders import _img
+    from tests.media.test_resource_recheck import _age_check, _Client, _row, _wc
+
+    client = _Client(_img(10000))
+    path = await resource_store.acquire("https://s/a.jpg", _wc(client), kind="poster")
+    assert path is not None
+    sizes: dict[float, int] = {}
+    for ratio in (0.8, 0.5):
+        await _age_check(resource_store, "https://s/a.jpg", 48)
+        client.head = RemoteInfo(6000 + int(ratio * 10), "e2", "lm1", None)
+        client.content = _img(6000, "blue")
+        cfg = ScrapingConfig(placeholder_min_ratio=ratio)
+        cfg.placeholder_min_bytes.poster = 0
+        await resource_store.acquire(
+            "https://s/a.jpg", _wc(client), kind="poster", size_policy=size_policy_from_config(cfg), recheck_hours=24
+        )
+        sizes[ratio] = (await _row(resource_store, "https://s/a.jpg")).size or 0
+    assert sizes == {0.8: 10000, 0.5: 6000}
