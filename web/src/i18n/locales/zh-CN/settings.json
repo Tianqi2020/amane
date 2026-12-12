@@ -54,6 +54,7 @@
       "discard": "弃置",
       "cleanup": "旧文件与回收站",
       "facet_dedup": "重名查重",
+      "facet_names": "片商 / 厂牌名",
       "library_view": "片库显示与检索",
       "llm": "翻译",
       "ruling": "大模型裁决与查重",
