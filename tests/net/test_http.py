@@ -1504,3 +1504,101 @@ class TestTlsVerify:
         stack = build_network_stack(hot)
         assert not stack.web_client.verifies_tls("bad.example")
         assert stack.web_client.verifies_tls("good.example")
+
+
+class TestPeekBytes:
+    """``peek_bytes``: 只取开头一段 (读图片尺寸), 带 Range, 读够即切断, 不抛异常."""
+
+    URL = "https://pics.example/a.jpg"
+
+    @pytest.mark.asyncio
+    async def test_reads_only_limit_and_stops_consuming(self, monkeypatch: pytest.MonkeyPatch):
+        body = bytes(range(256)) * 4
+        consumed: list[int] = []
+
+        class _Counting(_StubResponse):
+            async def aiter_content(self) -> AsyncIterator[bytes]:
+                for index, chunk in enumerate(self._chunks):
+                    consumed.append(index)
+                    yield chunk
+
+        session = _StubSession(
+            _Counting(url=self.URL, status=206, chunks=[body[:300], body[300:600], body[600:]], stream=True)
+        )
+        client = _blocked_client(monkeypatch, session)
+        result = await client.peek_bytes(self.URL, 500)
+        assert result.data == body[:500]
+        assert (result.status, result.final_url, result.error) == (206, self.URL, None)
+        assert consumed == [0, 1]  # 读够 500 字节就停, 第三块没有被消费
+        assert session.calls[0]["method"] == "GET"
+        assert session.calls[0]["headers"]["Range"] == "bytes=0-499"
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "data", "http_status"),
+        [
+            (200, {}, b"abc", 200),  # 忽略 Range 回 200 照样可用
+            (404, {}, None, 404),
+            (403, {}, None, 403),
+            (500, {}, None, 500),
+            (206, {"Content-Encoding": "gzip"}, None, 206),  # 编码流的字节位置不可信
+        ],
+    )
+    async def test_status_and_encoding(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status: int,
+        headers: dict[str, str],
+        data: bytes | None,
+        http_status: int,
+    ):
+        session = _StubSession(_StubResponse(url=self.URL, status=status, headers=headers, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        result = await client.peek_bytes(self.URL, 100)
+        assert (result.data, result.status) == (data, http_status)
+
+    @pytest.mark.asyncio
+    async def test_final_url_is_reported(self, monkeypatch: pytest.MonkeyPatch):
+        final = "https://pics.example/common/now_printing.jpg"
+        session = _StubSession(_StubResponse(url=final, status=200, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        assert (await client.peek_bytes(self.URL, 100)).final_url == final
+
+    @pytest.mark.asyncio
+    async def test_network_error_has_no_status(self, monkeypatch: pytest.MonkeyPatch):
+        from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
+
+        class _Boom:
+            async def request(self, *_a: Any, **_k: Any) -> Any:
+                raise CurlConnectionError("down")
+
+        client = _blocked_client(monkeypatch, cast("Any", _Boom()))
+        result = await client.peek_bytes(self.URL, 100)
+        assert (result.data, result.status) == (None, None)
+        assert result.error
+
+    @pytest.mark.asyncio
+    async def test_private_address_is_refused_before_any_request(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(url=self.URL, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session)
+        result = await client.peek_bytes("http://127.0.0.1/a.jpg", 100, egress=EgressPolicy())
+        assert (result.data, result.status) == (None, None)
+        assert session.calls == []
+
+    @pytest.mark.asyncio
+    async def test_request_gate_skip_sends_nothing(self, monkeypatch: pytest.MonkeyPatch):
+        """逐请求闸门 (账号停用 / 预算) 不放行: 没有请求发出, 也不抛异常."""
+
+        class _Sessions:
+            def request_gate(self, _host: str) -> str:
+                return "budget exhausted"
+
+            def record_request(self, _host: str) -> None:
+                return
+
+        session = _StubSession(_StubResponse(url=self.URL, content=b"abc", stream=True))
+        client = _blocked_client(monkeypatch, session, sessions=cast("Any", _Sessions()))
+        result = await client.peek_bytes(self.URL, 100)
+        assert (result.data, result.status) == (None, None)
+        assert session.calls == []
