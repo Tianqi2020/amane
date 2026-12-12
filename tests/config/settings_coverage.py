@@ -156,6 +156,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
     ),
     "scraping.site_config.*.rate_limit": (f"{_BEHAVIOR_NEW}::test_site_rate_limit_sets_limiter_period",),
+    "scraping.site_config.*.max_concurrency": (
+        "tests/net/test_site_session.py::test_per_site_max_concurrency_limits_in_flight",
+    ),
     "scraping.site_config.*.languages": (
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_narrowed_list_without_sitelink",

@@ -574,7 +574,14 @@ class SiteConfig(SettingsModel):
         return out
 
     rate_limit: float | None = Field(default=2, ge=0.1, le=100)
-    """req/s. 全局 network.rate_limits 有此站点域名时全局优先."""
+    """req/s (频率, 不是间隔: 0.25 即每 4 秒一次). 全局 network.rate_limits 有此站点域名时全局优先."""
+
+    max_concurrency: int | None = Field(
+        default=None,
+        ge=1,
+        le=64,
+        description="该站点同时在途的请求上限; 留空不限. 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数",
+    )
 
     languages: list[str] = Field(
         default_factory=lambda: list(WIKI_LANGUAGES),
@@ -611,8 +618,16 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
+    # javdb 对会话与频率敏感 (2026-12 批量重刮约 190 次、每次间隔 2 秒后整站判为未登录): 每 5 秒一次, 同时只发 1 个请求.
+    SiteName.JAVDB: {"rate_limit": 0.2, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
+
+_SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset({SiteName.JAVDB})
+"""已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
+
+保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
+两者无法区分. javdb 的旧默认 2.0 正是引发登录失效的值, 约定缺键一律按新默认, 想要别的值就明确填不同于 2.0 的数."""
 
 
 PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
@@ -821,6 +836,8 @@ class ScrapingConfig(SettingsModel):
     @field_validator("site_config", mode="before")
     @classmethod
     def _complete_site_config(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            v = {k: _fill_site_defaults(k, val) for k, val in v.items()}
         return _complete_frozen_dict(v, {str(site): dict(_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName})
 
     @field_validator("field_priority")
@@ -951,6 +968,15 @@ def _validate_film_field_map(v: dict[MetadataField, list[str]], *, prefix: str) 
 
 def _site_value(site: Any) -> str:
     return str(site)
+
+
+def _fill_site_defaults(key: Any, value: Any) -> Any:
+    """``_SITE_DEFAULTS_FILL_MISSING`` 里的站点: 用户条目缺的键用站点默认补上 (见该常量)."""
+    site = _site_value(key)
+    if not isinstance(value, dict) or site not in {str(s) for s in _SITE_DEFAULTS_FILL_MISSING}:
+        return value
+    defaults = _SITE_CONFIG_DEFAULTS.get(SiteName(site), {})
+    return {**defaults, **value}
 
 
 def _complete_frozen_dict(provided: Any, defaults: dict[str, Any]) -> Any:
