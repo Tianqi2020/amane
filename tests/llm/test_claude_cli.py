@@ -450,6 +450,7 @@ async def test_blocked_identity_retries_without_plot_and_notes_it(fake_run: Any,
     assert "内容审核拦截" in result.identity.reason
     assert result.rulings[F.TITLE].choice is Choice.NFO
     assert result.rulings[F.PLOT].failed
+    assert result.rulings[F.PLOT].reason == "裁决请求失败：内容审核拦截"
     inputs = [c["input"].decode("utf-8") for c in fake.calls]
     assert "旧简介" in inputs[0] and "旧简介" not in inputs[-1]
 
