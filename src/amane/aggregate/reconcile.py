@@ -482,7 +482,8 @@ CONSISTENT_TITLE_RATIO = 0.8
 """标题相似度 (去标点后) 不低于它也算吻合."""
 
 _CONSISTENT_MIN_TITLE_LEN = 6
-_WILDCARD_CHARS = "●○◯＊*"
+_WILDCARD_CHARS = "●○〇◯×*＊■□◎Ｏ"
+"""站点遮挡字符: 含打码还原用的 ``unmask.MASK_CHARS`` 全部, 另加全角 ＊ 与全角 Ｏ (Q107)."""
 _WILDCARD = "◆"  # norm_text 会把 * 当标点去掉, 所以先把遮挡字符换成它不会动的符号
 _NUMBER = re.compile(r"[0-9一二三四五六七八九十]")
 
@@ -573,7 +574,7 @@ def _title_volumes(title: str) -> list[str]:
 
 
 def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
-    """标题互相包含 / 相似度够高; ``●○＊`` 这类站点遮挡字符当通配.
+    """标题互相包含 / 相似度够高; ``●○×□＊`` 这类站点遮挡字符 (``_WILDCARD_CHARS``) 当通配.
 
     互相包含时, 较长一边多出的前后段若很短 (``_SHORT_RESIDUE``) 且含数字 (全角数字、「第二章」这类汉数字) 或卷次词
     (前編 / 後編 / 上巻 / 单独的上 / 下), 不算吻合: 「恋人と一緒に旅行するよ」与「…よ２」、「…」与「… 下巻」是另一部;
