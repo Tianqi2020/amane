@@ -360,3 +360,48 @@ def test_build_handlers_api_provider_builds_no_cli_client() -> None:
 
     handlers = _handlers(NfoImportConfig(llm_enabled=True, api_key="k"))
     assert isinstance(handlers[TaskType.FACET_DEDUP]._grouper, LLMFacetGrouper)
+
+
+BLOCKED = "API Error: Opus 5.5's safeguards flagged this message"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("response", "category"),
+    [
+        (_done(_stdout(BLOCKED, is_error=True)), "内容审核拦截"),
+        (_done(b"", 1, BLOCKED.encode()), "内容审核拦截"),
+        (_done(b"", 3, b"boom"), "CLI 退出码 3"),
+        (subprocess.TimeoutExpired("claude", 1), "超时"),
+        (_done(_stdout("  ")), "空结果"),
+    ],
+)
+async def test_cli_failure_has_category_without_raw_error(
+    fake_run: Any, tmp_path: Any, response: Any, category: str
+) -> None:
+    fake_run(response)
+    answer = await _client(tmp_path).ask_answer("A-1", "s", "u")
+    assert answer.text is None and answer.failure == category
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_request_is_failure_not_undecided(fake_run: Any, tmp_path: Any) -> None:
+    """请求失败 (内容审核拦截) 的裁决带失败理由, 且与「模型判定定不下」(IdentityRuling.failed 为假) 分开."""
+    fake_run(_done(_stdout(BLOCKED, is_error=True)))
+    adjudicator = ClaudeCliAdjudicator(_client(tmp_path))
+    result = await adjudicator.adjudicate_identity("ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS))
+    assert result.identity.failed and result.identity.same_film is SameFilm.UNDECIDED
+    assert result.identity.reason == "裁决请求失败：内容审核拦截"
+    ruling = result.rulings[F.TITLE]
+    assert ruling.failed and ruling.reason == "裁决请求失败：内容审核拦截"
+    assert "safeguards" not in result.identity.reason
+    assert await adjudicator.try_adjudicate_identity("ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS)) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unparsable_answer_reason(fake_run: Any, tmp_path: Any) -> None:
+    fake_run(_done(_stdout("not json")))
+    result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
+        "ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS)
+    )
+    assert result.identity.failed and result.identity.reason == "裁决请求失败：答复无法解析"
