@@ -4,6 +4,7 @@
 行数据取自真实商品 (SDDE-733 的配信 / 实体、普通版 / 特典版).
 """
 
+import re
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import date
@@ -12,9 +13,10 @@ from typing import Any
 
 import pytest
 
-from amane.crawlers.editions import EditionKind
+from amane.crawlers.editions import EditionKind, pick_by_duration
 from amane.crawlers.models import FileDuration, SearchQuery
 from amane.crawlers.r18dev import R18Repository, to_metadata
+from amane.crawlers.r18dev.edition_rows import EVIDENCE_ONLY_KEY, to_product
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
 from amane.crawlers.sites import r18dev as r18dev_site
 from amane.crawlers.sites.r18dev import R18DevCrawler
@@ -37,6 +39,16 @@ def _row(cid: str, service: str, runtime: int, released: date, *, dvd_id: str | 
     }
 
 
+_B_TITLE = "kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"
+_B_STANDARD = {**_row("cawb00077", "digital", 146, date(2026, 10, 30)), "title_ja": _B_TITLE, "maker_id": 4469}
+_B_SPECIAL = {
+    **_row("cawb00078", "digital", 176, date(2026, 10, 30)),
+    "title_ja": f"【特典版】{_B_TITLE}",
+    "maker_id": 4469,
+}
+_B_NOISE = {**_B_SPECIAL, "content_id": "cawb00079", "title_ja": "【特典版】別の企画のタイトルがここに入ります"}
+_B_CAST = [("cawb00077", 1), ("cawb00078", 1)]
+
 _DIGITAL = _row("1sdde00733", "digital", 149, date(2024, 8, 6))
 _DIGITAL_V = _row("1sdde00733v", "digital", 164, date(2024, 8, 6))
 _MONO = _row("1sdde733", "mono", 145, date(2024, 9, 12), dvd_id="SDDE-733")
@@ -55,19 +67,52 @@ class _FakeResult:
 
 
 class _FakeSession:
-    """按语句特征返回行: 品番范围查询、去零 cid 键查询、同片商窗口查询; 记下每次的参数."""
+    """按语句特征返回行: 品番范围查询、去零 cid 键查询、同片商窗口查询、演员查询; 记下每次的参数."""
 
-    def __init__(self, *, by_dvd: list[dict], by_key: list[dict], by_maker: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        by_dvd: list[dict],
+        by_key: list[dict],
+        by_maker: list[dict] | None = None,
+        cast: list[tuple[str, int]] | None = None,
+        fail_on: str | None = None,
+    ) -> None:
         self._rows = {"upper(dvd_id) >=": by_dvd, "ANY(:keys)": by_key, "maker_id = :maker": by_maker or []}
+        self._cast = cast or []
+        self._fail_on = fail_on
         self.calls: list[tuple[str, Mapping[str, Any]]] = []
+        self.savepoints = 0
+        self.rolled_back = 0
+
+    def begin_nested(self) -> _Savepoint:
+        return _Savepoint(self)
 
     async def execute(self, statement: Any, params: Mapping[str, Any] | None = None) -> _FakeResult:
         sql = str(statement)
         self.calls.append((sql, params or {}))
+        if self._fail_on is not None and self._fail_on in sql:
+            raise TimeoutError("statement timeout")
+        if "derived_video_actress" in sql:
+            return _FakeResult(list(self._cast))  # type: ignore[arg-type]
         for marker, rows in self._rows.items():
             if marker in sql:
                 return _FakeResult([dict(r) for r in rows])
         raise AssertionError(f"未预期的查询: {sql}")
+
+
+class _Savepoint:
+    """``AsyncSession.begin_nested`` 的替身: 记下进入次数, 异常时记一次回滚并把异常交给调用方."""
+
+    def __init__(self, session: _FakeSession) -> None:
+        self._session = session
+
+    async def __aenter__(self) -> None:
+        self._session.savepoints += 1
+
+    async def __aexit__(self, exc_type: object, *_: object) -> None:
+        if exc_type is not None:
+            self._session.rolled_back += 1
 
 
 def _session(**kwargs: Any) -> _FakeSession:
@@ -114,21 +159,53 @@ class TestFindEditionRows:
         assert {r["content_id"] for r in rows} == {"1sdde00733", "1sdde00733v", "1sdde733", "1sdde733v"}
 
     async def test_other_number_special_by_maker_window(self) -> None:
-        """B 类: 特典版另起番号 (CAWB-078 对 CAWB-077), 靠同片商、发行日前后 60 天、标题核心相同、标题带特典标记认出."""
-        title = "kawaii*20周年 特級新人 今井なつめ20歳 AVデビュー"
-        standard = {**_row("cawb00077", "digital", 146, date(2026, 10, 30)), "title_ja": title, "maker_id": 4469}
-        special = {
-            **_row("cawb00078", "digital", 176, date(2026, 10, 30)),
-            "title_ja": f"【特典版】{title}",
-            "maker_id": 4469,
-        }
-        noise = {**special, "content_id": "cawb00079", "title_ja": "【特典版】別の企画のタイトルがここに入ります"}
-        session = _FakeSession(by_dvd=[], by_key=[standard], by_maker=[special, noise, standard])
-        rows = await R18Repository(session).find_edition_rows("CAWB-077", anchor=standard)  # type: ignore[arg-type]
+        """B 类: 特典版另起番号 (CAWB-078 对 CAWB-077), 靠同片商、参照行发行日前后 60 天、标题核心相同、标题带特典标记认出,
+        再要求演员有交集、去标记后整题相似、片长更长才算确认 (可被选)."""
+        session = _FakeSession(
+            by_dvd=[], by_key=[_B_STANDARD], by_maker=[_B_SPECIAL, _B_NOISE, _B_STANDARD], cast=_B_CAST
+        )
+        rows = await R18Repository(session).find_edition_rows("CAWB-077", anchor=_B_STANDARD)  # type: ignore[arg-type]
         assert [r["content_id"] for r in rows] == ["cawb00077", "cawb00078"]
-        _, params = session.calls[-1]
+        assert not rows[1].get(EVIDENCE_ONLY_KEY)
+        _, params = next(call for call in session.calls if "maker_id = :maker" in call[0])
         assert params["maker"] == 4469
-        assert (params["until"] - params["since"]).days == 120
+        assert (params["until"] - params["since"]).days == 120  # 只用参照行的发行日
+
+    @pytest.mark.parametrize(
+        ("special_patch", "cast"),
+        [
+            pytest.param({}, [("cawb00077", 1), ("cawb00078", 2)], id="no-shared-actress"),
+            pytest.param({}, [], id="no-cast-data"),
+            pytest.param({"runtime_mins": 146}, _B_CAST, id="not-longer"),
+            pytest.param({"runtime_mins": None}, _B_CAST, id="no-runtime"),
+            pytest.param(
+                {"title_ja": f"【特典版】{_B_TITLE[:10]}別の続き部分がだいぶ違う内容です"}, _B_CAST, id="title-differs"
+            ),
+        ],
+    )
+    async def test_other_number_collision_is_evidence_only(
+        self, special_patch: dict, cast: list[tuple[str, int]]
+    ) -> None:
+        """撞车反例: 同片商、日期相近、标题核心相同且带特典标记, 但演员 / 整题 / 片长任一项对不上时只作证据, 不能被选为商品."""
+        special = {**_B_SPECIAL, **special_patch}
+        session = _FakeSession(by_dvd=[], by_key=[_B_STANDARD], by_maker=[special, _B_STANDARD], cast=cast)
+        rows = await R18Repository(session).find_edition_rows("CAWB-077", anchor=_B_STANDARD)  # type: ignore[arg-type]
+        assert [(r["content_id"], bool(r.get(EVIDENCE_ONLY_KEY))) for r in rows] == [
+            ("cawb00077", False),
+            ("cawb00078", True),
+        ]
+        products = [to_product("CAWB-077", r) for r in rows]
+        assert [p.evidence_only for p in products] == [False, True]
+        assert pick_by_duration([products[0]], products[1:], _file(176)) is None
+
+    async def test_strict_cid_pattern_and_order_by_service(self) -> None:
+        session = _session()
+        await R18Repository(session).find_edition_rows("SDDE-733")  # type: ignore[arg-type]
+        sql, params = next(call for call in session.calls if "ANY(:keys)" in call[0])
+        assert (
+            "content_id ~ :pattern" in sql and "ORDER BY release_date ASC NULLS LAST, content_id, service_code" in sql
+        )
+        assert re.match(params["pattern"], "1sdde00733v") and not re.match(params["pattern"], "1sdde07330")
 
     async def test_unparseable_number_and_limit(self) -> None:
         assert await R18Repository(_session()).find_edition_rows("123") == []  # type: ignore[arg-type]
@@ -177,6 +254,10 @@ class TestGetDetailByDuration:
         [
             # SDDE-733: 现在只取到实体普通版 (145 分), 文件 164 分 = 配信特典版; 通販伙伴取同后缀的实体特典版.
             pytest.param(164, "1sdde00733v", "1sdde733v", EditionKind.SPECIAL, id="special"),
+            # 默认容差 (10% / 5 分) 下配信普通版 149 分也算吻合 163.6 分, 但特典版 164 分才贴合: 选特典版 (本功能的核心用例).
+            pytest.param(163.6, "1sdde00733v", "1sdde733v", EditionKind.SPECIAL, id="special-default-tolerance"),
+            # 160 分贴合实体特典版 (1sdde733v): 同一版次, 取最接近的.
+            pytest.param(160, "1sdde733v", None, EditionKind.SPECIAL, id="special-mono"),
             # 文件与主行吻合: 不查、不换.
             pytest.param(149, "1sdde733", None, None, id="matches-main"),
             # 文件对不上任何商品: 保持原来的主行.
@@ -192,8 +273,27 @@ class TestGetDetailByDuration:
         assert (detail.mono_video.content_id if detail.mono_video else None) == partner
         assert (detail.edition.kind if detail.edition else None) == kind
         if detail.edition is not None:
-            assert detail.edition.product_id == "1sdde00733v"
+            assert detail.edition.product_id == main
             assert detail.edition.dvd_id == "SDDE-733-V"  # 配信行没有品番, 取同后缀实体行的
+
+    async def test_reselect_failure_keeps_the_first_row_and_the_session_usable(self) -> None:
+        """重选的查询出错 (语句超时): 记警告、回滚 savepoint、保持原来的主行, 后面的关联查询照常."""
+        session = _FakeSession(by_dvd=[_MONO, _MONO_V], by_key=[], fail_on="ANY(:keys)")
+        detail = await _Detail(session, [_MONO]).get_detail("SDDE-733", None, _file(164))
+        assert detail is not None
+        assert detail.video.content_id == "1sdde733" and detail.edition is None
+        assert (session.savepoints, session.rolled_back) == (1, 1)
+
+    async def test_year_limits_the_reselect_to_products_released_within_a_year(self) -> None:
+        """hint 给了年份: 别的年代的商品即使片长吻合也不能被选 (同号复用)."""
+        old = _row("1sdde00733v", "digital", 164, date(2010, 1, 1))
+        session = _session(by_key=[_DIGITAL, old, _MONO, _MONO_V], by_dvd=[_MONO, _MONO_V])
+        detail = await _Detail(session, [_MONO]).get_detail("SDDE-733", 2024, _file(164))
+        assert detail is not None and detail.video.content_id == "1sdde733v"  # 只剩 2024 年的实体特典版
+        none = await _Detail(_session(by_dvd=[_MONO], by_key=[_DIGITAL, old, _MONO]), [_MONO]).get_detail(
+            "SDDE-733", 2024, _file(164)
+        )
+        assert none is not None and none.edition is None
 
     async def test_no_file_duration_does_not_query_editions(self) -> None:
         session = _session()

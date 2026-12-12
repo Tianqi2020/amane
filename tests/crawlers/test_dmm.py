@@ -15,7 +15,7 @@ from amane.config import SiteConfig
 from amane.crawlers.editions import EditionKind, EditionProduct
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
-from amane.crawlers.sites import dmm_api
+from amane.crawlers.sites import dmm_api, dmm_editions
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls, _strip_cid_prefix
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
 
@@ -1141,7 +1141,7 @@ async def test_fetch_never_switches_without_file_duration() -> None:
     assert meta is not None and meta.title != "特典版"
 
 
-# --- Q157: 特典版版次记录与「搜索结果里没有」的兜底 (r18 镜像 / 推导) ---
+# --- Q157: 特典版版次记录与「搜索结果里没有」的兜底 (r18 镜像 / 推导), 流程在 ``dmm_editions`` ---
 
 
 def _edition_products() -> list[EditionProduct]:
@@ -1150,6 +1150,22 @@ def _edition_products() -> list[EditionProduct]:
         EditionProduct(product_id="start00331v", suffix="v", service="digital", runtime=180, title="【特典版】"),
         EditionProduct(product_id="start00331a", suffix="a", service="digital", runtime=30, title="分割"),
     ]
+
+
+def _mirror(monkeypatch: pytest.MonkeyPatch, products: list[EditionProduct] | None) -> list[tuple[str, str | None]]:
+    """把镜像查询换成固定结果 (``None`` 表示镜像没配置 / 查询失败); 返回每次查询的 (番号, 锚定 cid)."""
+    asked: list[tuple[str, str | None]] = []
+
+    async def fake(_db: object, number: str, anchor_cid: str | None, _logger: object) -> list[EditionProduct] | None:
+        asked.append((number, anchor_cid))
+        return products
+
+    monkeypatch.setattr(dmm_editions, "_mirror_products", fake)
+    return asked
+
+
+def _requested_ids(client: AsyncMock) -> list[str]:
+    return [c.kwargs["json"]["variables"]["id"] for c in client.post_json.await_args_list]
 
 
 @pytest.mark.asyncio
@@ -1166,33 +1182,109 @@ async def test_search_hit_edition_page_carries_edition_ref() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_hit_split_edition_carries_edition_ref() -> None:
+    """搜索结果里的分割版页面 (cid 后缀 ``a``, 片长比普通版短一截) 与文件吻合: 采用它, 版次记录是分割版."""
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    split = {"data": {"ppvContent": {**base, "duration": 30 * 60, "title": "分割"}}}
+    client = _dmm_client(
+        (_DIGITAL_URL, _MONO_URL, "https://video.dmm.co.jp/av/content/?id=start00331a"), mono_html=_mono_html()
+    )
+
+    async def post_json(_url: str, *, json: dict, **_: object) -> dict:
+        return split if json["variables"]["id"] == "start00331a" else _DIGITAL_RESPONSE
+
+    client.post_json.side_effect = post_json
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(30)))
+    assert meta is not None and meta.edition is not None
+    assert (meta.edition.kind, meta.edition.product_id) == (EditionKind.SPLIT, "start00331a")
+    assert meta.number == "START-331"
+
+
+@pytest.mark.asyncio
+async def test_two_different_editions_matching_the_file_keep_the_original() -> None:
+    """搜索结果里有两个不同版次 (v / ex) 且片长都贴合文件: 分不出该是哪一个, 不换."""
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    client = _dmm_client(
+        (_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL, "https://video.dmm.co.jp/av/content/?id=start00331ex"),
+        mono_html=_mono_html(),
+    )
+
+    async def post_json(_url: str, *, json: dict, **_: object) -> dict:
+        if json["variables"]["id"] in ("start00331v", "start00331ex"):
+            return {"data": {"ppvContent": {**base, "duration": 180 * 60, "title": "特典"}}}
+        return _DIGITAL_RESPONSE
+
+    client.post_json.side_effect = post_json
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
+    assert meta is not None and meta.edition is None and meta.title != "特典"
+
+
+@pytest.mark.asyncio
 async def test_delisted_special_edition_is_found_through_the_r18_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
-    """搜索候选里没有特典版 (商品已下架一类): 用镜像给的特典版 cid 查 GraphQL; 片长吻合的采用, 分割版只在片长吻合时才查到."""
+    """搜索候选里没有特典版 (商品已下架一类): 用镜像给的特典版 cid 查 GraphQL; 片长吻合的采用, 以选定页的 cid 为锚."""
     client = _edition_client((_DIGITAL_URL, _MONO_URL), v_minutes=180)
-    crawler = DmmCrawler(client)
-    asked: list[str] = []
-
-    async def products(number: str) -> list[EditionProduct]:
-        asked.append(number)
-        return _edition_products()
-
-    monkeypatch.setattr(crawler, "_r18_edition_products", products)
-    meta = await crawler.fetch(SearchQuery("START-331", file_duration=_file(180)))
+    asked = _mirror(monkeypatch, _edition_products())
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
     assert meta is not None and meta.title == "特典版" and meta.number == "START-331"
     assert meta.edition is not None and meta.edition.product_id == "start00331v"
-    assert asked == ["START-331"]
-    ids = [c.kwargs["json"]["variables"]["id"] for c in client.post_json.await_args_list]
-    assert ids[0] == "start00331" and ids[1] == "start00331v" and len(ids) <= 3
+    assert asked == [("START-331", "start00331")]
+    ids = _requested_ids(client)
+    assert ids == ["start00331", "start00331v"]
+
+
+@pytest.mark.asyncio
+async def test_mirror_without_special_edition_costs_no_extra_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """镜像已配置但这部片没有特典版 / 分割版: 不推导、不多抓页面."""
+    client = _edition_client((_DIGITAL_URL, _MONO_URL), v_minutes=180)
+    _mirror(monkeypatch, [EditionProduct(product_id="start00331", service="digital", runtime=120)])
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
+    assert meta is not None and meta.edition is None
+    assert _requested_ids(client) == ["start00331"]
 
 
 @pytest.mark.asyncio
 async def test_without_mirror_special_cid_is_derived(monkeypatch: pytest.MonkeyPatch) -> None:
-    """没有镜像时按选定页面的 cid 加 v / ex / sp 推导 (至多 3 个): ex 与 sp 抓不到不影响 v."""
+    """镜像没配置 / 查询失败且文件比标称长: 按选定页面的 cid 加 v / ex / sp 推导 (至多 3 个), ex 与 sp 抓不到不影响 v."""
     client = _edition_client((_DIGITAL_URL, _MONO_URL), v_minutes=180)
+    _mirror(monkeypatch, None)
     meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
     assert meta is not None and meta.edition is not None and meta.edition.kind is EditionKind.SPECIAL
-    ids = [c.kwargs["json"]["variables"]["id"] for c in client.post_json.await_args_list]
-    assert set(ids) <= {"start00331", "start00331ex", "start00331sp", "start00331v"}
+    assert set(_requested_ids(client)) <= {"start00331", "start00331ex", "start00331sp", "start00331v"}
+
+
+@pytest.mark.asyncio
+async def test_derivation_only_when_the_file_is_longer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """文件比标称短 (120 分的页面, 文件 60 分): 特典版只会更长, 不推导."""
+    client = _edition_client((_DIGITAL_URL, _MONO_URL), v_minutes=180)
+    _mirror(monkeypatch, None)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(60)))
+    assert meta is not None and meta.edition is None
+    assert _requested_ids(client) == ["start00331"]
+
+
+@pytest.mark.asyncio
+async def test_edition_page_conflicting_with_the_hint_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """有 hint (同号兄弟条目的年份 / 演员) 时, 与 hint 明显不是同一部片的特典版页面不采用."""
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    client = _edition_client((_DIGITAL_URL, _MONO_URL), v_minutes=180)
+
+    async def post_json(_url: str, *, json: dict, **_: object) -> dict:
+        if json["variables"]["id"] == "start00331v":
+            return {
+                "data": {
+                    "ppvContent": {**base, "duration": 180 * 60, "title": "特典版", "makerReleasedAt": "2001-01-01"}
+                }
+            }
+        return _DIGITAL_RESPONSE
+
+    client.post_json.side_effect = post_json
+    _mirror(monkeypatch, _edition_products())
+    plain = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
+    assert plain is not None and plain.edition is not None  # 没有 hint 时照常采用
+    hinted = await DmmCrawler(client).fetch(
+        SearchQuery("START-331", file_duration=_file(180), hint=SearchHint(year=2030, actors=("別人",)))
+    )
+    assert hinted is None or hinted.edition is None
 
 
 @pytest.mark.asyncio
@@ -1214,13 +1306,8 @@ async def test_delisted_edition_keeps_the_original_result(monkeypatch: pytest.Mo
         return base if json["variables"]["id"] == "start00331" else {"data": {"ppvContent": None}}
 
     client.post_json.side_effect = post_json
-    crawler = DmmCrawler(client)
-
-    async def products(_number: str) -> list[EditionProduct]:
-        return _edition_products()
-
-    monkeypatch.setattr(crawler, "_r18_edition_products", products)
-    meta = await crawler.fetch(SearchQuery("START-331", file_duration=_file(180)))
+    _mirror(monkeypatch, _edition_products())
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(180)))
     assert meta is not None and meta.edition is None and meta.title != "特典版"
 
 
