@@ -312,6 +312,7 @@ class PlaceholderLedger:
             return self._unreadable(e)
         stamp = (st.st_mtime_ns, st.st_size)
         if self._cache is not None and self._stamp == stamp:
+            self._blocked = None  # 读得到了: 解除暂时读不了时的拒写
             return self._cache
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
