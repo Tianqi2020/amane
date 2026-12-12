@@ -22,7 +22,7 @@
 import asyncio
 import json
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,18 +53,23 @@ from ..db.facet_names import (
     NamePlan,
     NameSource,
     R18Row,
+    RawEvidence,
     RawFilm,
     RawGuarded,
     RuleDiff,
+    SideEvidenceItem,
     UnmappedReason,
     build_brands,
     classify_library_names,
+    classify_sited,
     contested_pairs,
+    data_conflicts,
     diff_rules,
     find_twin_groups,
     guard_rules_by_raw,
     plan_by_film,
     plan_names,
+    side_disagreements,
 )
 from ..db.models import FacetKind, TaskType
 from ..db.repository import Repository
@@ -91,6 +96,7 @@ from .models import (
     FacetNamesRejected,
     FacetNamesRemovedTarget,
     FacetNamesRevertedSkip,
+    FacetNamesSideEvidence,
     FacetNamesSyncPayload,
     FacetNamesSyncResult,
     FacetNamesTwin,
@@ -364,6 +370,8 @@ class KindAnalysis:
     """分析时实体表里的名字 → (实体 id, 影片数)."""
     guarded: list[RawGuarded] = field(default_factory=list)
     """名字比对写出的名字级规则被原始快照否掉的 (规则没写, 改成逐片处理)."""
+    side: list[SideEvidenceItem] = field(default_factory=list)
+    """旁证不一致: 不是取值站的快照把来源名写成了别的牌子 (不挡规则, 只列出来)."""
 
     def rules(self) -> dict[str, str]:
         """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
@@ -409,24 +417,40 @@ async def analyze_kind(
         dmm=await _dmm_spellings(repo, lookup, kind, rows) if NameSource.DMM in order else None,
         previous=existing_auto,
         reverted=await repo.reverted_name_keys(kind),
+        in_use=in_use,
     )
     reasons = classify_library_names(plan, in_use, manual)
     excluded = {match_key(n) for n in exclude}
 
-    async def raw_films_of(candidates: Collection[str]) -> dict[str, list[RawFilm]]:
-        """原始快照 (含旧 NFO) 里这个字段出现过这些名字 (按比对键, 同键不同写法也算) 的片, 以及它们在 r18dev 里的牌子."""
+    async def raw_evidence_of(candidates: Collection[str], target_of: Mapping[str, str]) -> RawEvidence:
+        """原始快照里这个字段出现过这些名字 (按比对键, 同键不同写法也算) 的片, 按「是哪个站写的」分成三类 (``classify_sited``):
+        取值站的快照才是证据 (``evidence``); 取值站是 dmm / r18dev 的列冲突 (``conflict``); 别的站只是旁证 (``side``). 都带它们在 r18dev 里的牌子."""
         spellings = await repo.raw_name_spellings(kind, {match_key(n) for n in candidates})
-        found = await repo.films_with_raw_names(kind, sorted({sp for group in spellings.values() for sp in group}))
-        out: dict[str, list[RawFilm]] = {}
+        found = await repo.films_with_sited_raw_names(
+            kind, sorted({sp for group in spellings.values() for sp in group})
+        )
+        out = RawEvidence()
         for name in sorted(candidates):
-            items = [item for sp in sorted(spellings.get(match_key(name), ())) for item in found.get(sp, ())]
-            if items:
-                out[name] = [RawFilm(ref, current, await lookup.brand_id(kind, ref)) for ref, current in items]
+            target = target_of.get(name)
+            for spelling in sorted(spellings.get(match_key(name), ())):
+                for row in found.get(spelling, ()):
+                    verdict = classify_sited(row, name, target)
+                    if verdict is None:
+                        continue
+                    raw = RawFilm(row.ref, row.current, await lookup.brand_id(kind, row.ref))
+                    if verdict == "evidence":
+                        out.evidence.setdefault(name, []).append(raw)
+                    elif verdict == "conflict":
+                        out.conflict.setdefault(name, []).append(raw)
+                    else:
+                        out.side.setdefault(name, []).append((row.site, raw))
         return out
 
     # 名字比对直接写出的名字级规则也核对原始快照: 有片的某个站点快照里写着这个来源名、而它在 r18dev 里属于别的牌子的, 不写规则, 改成逐片处理.
-    guard_raw = await raw_films_of([n for n in plan.rules if match_key(n) not in excluded])
-    guarded = guard_rules_by_raw(plan, guard_raw)
+    # 证据只看这部片这个字段实际取值的那个站 (``field_sources``) 的快照: 母公司、发行方、没被采用的旧 NFO 不算 (只列旁证); 取值站是 dmm / r18dev 的冲突交人看.
+    guard_names = [n for n in plan.rules if match_key(n) not in excluded]
+    guard_raw = await raw_evidence_of(guard_names, {n: r.target for n, r in plan.rules.items()})
+    guarded = guard_rules_by_raw(plan, guard_raw.evidence)
     for item in guarded:
         if item.name in in_use and item.name not in manual:
             reasons[item.name] = UnmappedReason.MULTIPLE  # 名字对应多个牌子: 交给按片反查逐片认
@@ -446,7 +470,12 @@ async def analyze_kind(
     candidates = sorted({*names, *rule_names, *(g.name for g in guarded)})
     generic = {n for n in candidates if match_key(n) in derived.generic}
     # 名字级规则的证据也看原始快照 (含旧 NFO): 这个字段出现过这个来源名 (按比对键, 同键不同写法也算) 的片在 r18dev 里属于哪个牌子.
-    raw_films = await raw_films_of(candidates)
+    targets_now = {
+        **{n: t for n, (t, _e) in existing_auto.items() if t},
+        **{n: r.target for n, r in plan.rules.items()},
+    }
+    raw = await raw_evidence_of(candidates, targets_now)
+    raw_films = raw.evidence
     by_film = plan_by_film(
         plan,
         reasons,
@@ -459,8 +488,25 @@ async def analyze_kind(
         raw_films=raw_films,
         guarded={g.name: g.owner for g in guarded},
     )
+    # 最终要写 (或保留) 的名字级规则: 取值站是 dmm / r18dev 的快照和 r18dev 对不上的片交人看 (不挡规则、不改片); 别的站的不一致只是旁证, 单独列.
+    final_rules: dict[str, tuple[str, Sequence[int]]] = {
+        **{n: (r.target, r.ids) for n, r in plan.rules.items()},
+        **{n: (r.target, r.ids) for n, r in by_film.all_rules().items()},
+    }
+    side_sources = {n: [*raw.side.get(n, []), *guard_raw.side.get(n, [])] for n in final_rules}
+    conflict_sources = {n: [*raw.conflict.get(n, []), *guard_raw.conflict.get(n, [])] for n in final_rules}
+    for conflict in data_conflicts(plan, final_rules, conflict_sources):
+        if not any(c.name == conflict.name for c in by_film.conflicts):
+            by_film.conflicts.append(conflict)
     return KindAnalysis(
-        plan=plan, in_use=in_use, reasons=reasons, by_film=by_film, existing=auto, entities=entities, guarded=guarded
+        plan=plan,
+        in_use=in_use,
+        reasons=reasons,
+        by_film=by_film,
+        existing=auto,
+        entities=entities,
+        guarded=guarded,
+        side=side_disagreements(plan, final_rules, side_sources),
     )
 
 
@@ -647,6 +693,17 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                     kind, analyses[kind].by_film.film_changes
                 )
                 rejected[kind].extend(film_rejected)
+                # 逐片结论存起来 (影片 + 字段 + 来源名 → 显示名): 重刮把站点原样的写法写回来时刮削写入照这条改回去; 绝不是名字级规则.
+                spellings = await self._repo.film_raw_spellings(kind, {c.metadata_id for c in film_done[kind]})
+                await self._repo.upsert_film_rules(
+                    kind,
+                    [
+                        (c.metadata_id, source, c.new)
+                        for c in film_done[kind]
+                        for source in {c.old, *spellings.get(c.metadata_id, ())}  # 站点原样的写法也认: 重刮写回来的是它
+                    ],
+                    task_id=get_task_id(),
+                )
                 still[kind] = await self._still_multiple(kind, analyses[kind].rules())
         else:
             for kind in NAME_KINDS:
@@ -814,6 +871,10 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             )
             for g in analysis.guarded
         ]
+        side_items = [
+            FacetNamesSideEvidence(name=i.name, target=i.target, site=i.site, films=i.films, samples=list(i.samples))
+            for i in analysis.side
+        ]
         reverted_skip = [
             FacetNamesRevertedSkip(names=list(b.names()), ids=list(b.ids)) for _i, b in plan.reverted_brands
         ]
@@ -842,6 +903,8 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             display_changes_total=len(display_changes),
             raw_guarded=raw_guarded[:FACET_NAMES_SAMPLE_LIMIT],
             raw_guarded_total=len(raw_guarded),
+            side_evidence=side_items[:FACET_NAMES_SAMPLE_LIMIT],
+            side_evidence_total=len(side_items),
             reverted_skip=reverted_skip[:FACET_NAMES_SAMPLE_LIMIT],
             reverted_skip_total=len(reverted_skip),
             unmapped_reverted_skip=sum(1 for r in reasons.values() if r is UnmappedReason.REVERTED_SKIP),
@@ -866,6 +929,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             display_fallbacks=fallback_items[:FACET_NAMES_SAMPLE_LIMIT],
             display_fallbacks_total=len(fallback_items),
             film_changes=len(film_changes),
+            film_rules=len(film_changes),
             film_change_items=[
                 FacetNamesFilmChange(number=f.number, old=f.old, new=f.new)
                 for f in film_changes[:FACET_NAMES_SAMPLE_LIMIT]

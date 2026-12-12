@@ -635,7 +635,7 @@
       "preview": "预览撤回",
       "run": "执行撤回",
       "runTitle": "撤回同步",
-      "runBody": "将撤回任务 {{id}} 的同步: 改回 {{films}} 部影片, 规则 删 {{deleted}} / 改回 {{restored}} / 补回 {{recreated}}, 并给涉及的牌子记「撤销过」标记 (之后的同步跳过它们). 执行前会先备份数据库. 继续吗?",
+      "runBody": "将撤回任务 {{id}} 的同步: 改回 {{films}} 部影片, 规则 删 {{deleted}} / 改回 {{restored}} / 补回 {{recreated}}, 并给涉及的 {{marked}} 个牌子记「撤销过」标记 (之后的同步跳过它们). 执行前会先备份数据库. 继续吗?",
       "previewFirst": "先点「预览撤回」看过结果才能执行",
       "markers": "撤销过的标记",
       "markersNone": "没有撤销过的标记",

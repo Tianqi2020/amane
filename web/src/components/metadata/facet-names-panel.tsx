@@ -63,7 +63,8 @@ function SyncTab() {
     wasRunning.current = running;
   }, [running, queryClient]);
   const result = detail.data?.result;
-  const syncResult = result?.type === "facet_names_sync" ? result : undefined;
+  // 最近一次结束的任务可能是撤回 (含撤回预演): 同步页只认同步的结果, 撤回的不在这里显示、也不能当同步预演.
+  const syncResult = result?.type === "facet_names_sync" && !result.revert ? result : undefined;
   // 本轮的预演: 最近一次结束的任务是预演, 且没被拒绝 (执行过之后要重新预演).
   const preview =
     syncResult?.dry_run && !syncResult.skipped && (syncResult.refused ?? []).length === 0
@@ -233,6 +234,7 @@ function RevertTab() {
         deleted: parts.reduce((total, part) => total + (part.rules_deleted ?? []).length, 0),
         restored: parts.reduce((total, part) => total + (part.rules_restored ?? []).length, 0),
         recreated: parts.reduce((total, part) => total + (part.rules_recreated ?? []).length, 0),
+        marked: parts.reduce((total, part) => total + (part.marked_names ?? 0), 0),
       }),
       confirmLabel: t("facetNames.revert.run"),
     });
@@ -270,7 +272,10 @@ function RevertTab() {
             size="xs"
             loading={submit.isPending}
             disabled={running || selected == null}
-            onClick={() => submit.mutate({ body: revertBody(true) })}
+            onClick={() => {
+              setPicked(selected);
+              submit.mutate({ body: revertBody(true) });
+            }}
           >
             {t("facetNames.revert.preview")}
           </Button>

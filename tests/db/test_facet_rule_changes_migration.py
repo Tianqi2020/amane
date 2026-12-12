@@ -32,7 +32,7 @@ def test_upgrade_creates_both_tables_with_their_indexes(alembic_cfg: Config) -> 
 
     with engine.connect() as conn:
         inspector = inspect(conn)
-        assert {"facet_rule_changes", "facet_name_reverts"} <= set(inspector.get_table_names())
+        assert {"facet_rule_changes", "facet_name_reverts", "facet_film_rules"} <= set(inspector.get_table_names())
         columns = {c["name"] for c in inspector.get_columns("facet_rule_changes")}
         assert {"task_id", "kind", "source_name", "change", "before_target", "after_evidence"} <= columns
         assert {"ix_facet_rule_changes_task_id", "ix_facet_name_reverts_kind"} <= {
@@ -57,6 +57,8 @@ def test_downgrade_drops_only_the_two_tables_and_keeps_rules(alembic_cfg: Config
     command.downgrade(alembic_cfg, _PREVIOUS)
 
     with engine.connect() as conn:
-        assert not {"facet_rule_changes", "facet_name_reverts"} & set(inspect(conn).get_table_names())
+        assert not {"facet_rule_changes", "facet_name_reverts", "facet_film_rules"} & set(
+            inspect(conn).get_table_names()
+        )
         assert conn.execute(text("SELECT source_name, target_name FROM facet_rules")).all() == [("a", "A")]
     engine.dispose()
