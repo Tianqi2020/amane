@@ -20,6 +20,7 @@ import httpx2 as httpx
 import structlog
 from aiolimiter import AsyncLimiter
 from curl_cffi import CurlError, CurlHttpVersion
+from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
@@ -394,6 +395,15 @@ def _with_same_origin_referer(
     return {**(headers or {}), "Referer": f"https://{host}/"}
 
 
+_TLS_SETTING = "network.tls_insecure_hosts"
+_CURLE_PEER_FAILED_VERIFICATION = CurlECode.PEER_FAILED_VERIFICATION
+"""libcurl: 服务器证书或指纹校验失败 (自签、过期、主机名不符、链不全)."""
+
+
+def _is_tls_verify_error(error: CurlError) -> bool:
+    return getattr(error, "code", None) == _CURLE_PEER_FAILED_VERIFICATION
+
+
 class WebClient:
     """出站 HTTP 通道. 代理按 host 解析 (站点级覆盖全局), 指纹按 host 选用, 被拦后换下一个."""
 
@@ -407,6 +417,7 @@ class WebClient:
         max_clients: int = 50,
         limiters: RateLimiters,
         same_origin_referer_hosts: frozenset[str] = frozenset(),
+        tls_insecure_hosts: Iterable[str] = (),
     ):
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -414,10 +425,11 @@ class WebClient:
         self._max_retries = max_retries
         self._limiters = limiters
         self._same_origin_referer_hosts = same_origin_referer_hosts
+        self._tls_insecure_hosts = frozenset(h.lower() for h in tls_insecure_hosts if h)
         self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS)
         self._session = AsyncSession(
             max_clients=max_clients,
-            verify=False,
+            verify=True,
             max_redirects=20,
             timeout=timeout,
             impersonate=self._fingerprints.default,
@@ -426,7 +438,7 @@ class WebClient:
         # 页面请求复用, 页面也变成 1.1, 指纹前后对不上. Cookie 与主会话共用同一个 jar (传 CookieJar 即共享, 不是复制).
         self._h1_session = AsyncSession(
             max_clients=max_clients,
-            verify=False,
+            verify=True,
             max_redirects=20,
             timeout=timeout,
             impersonate=self._fingerprints.default,
@@ -434,6 +446,13 @@ class WebClient:
         )
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
+
+    def verifies_tls(self, host: str | None) -> bool:
+        """``host`` 的 HTTPS 是否校验证书: 默认校验; 只有设置 ``network.tls_insecure_hosts`` 里的主机 (含子域名) 放行."""
+        if not host or not self._tls_insecure_hosts:
+            return True
+        host = host.lower()
+        return not any(host == h or host.endswith("." + h) for h in self._tls_insecure_hosts)
 
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
@@ -608,6 +627,7 @@ class WebClient:
                     impersonate=impersonate,
                     stream=stream,
                     http_version=http_version,  # None: 不设该选项, 按指纹协商
+                    verify=self.verifies_tls(host),
                 )
                 extra_ok = ok_statuses or frozenset()
                 if (
@@ -635,8 +655,17 @@ class WebClient:
                     break
 
             except CurlError as e:
-                failure = RequestFailure(kind=FailureKind.CURL, message=f"curl error: {e}")
-                should_retry = True
+                if _is_tls_verify_error(e):
+                    # 证书不过重试也不会过: 直接失败, 日志点明可在设置里按主机放行.
+                    logger.warning(
+                        "tls certificate verification failed", host=host, url=url, error=str(e), setting=_TLS_SETTING
+                    )
+                    failure = RequestFailure(
+                        kind=FailureKind.CURL, message=f"TLS 证书校验失败 (可信的站点可加入 {_TLS_SETTING}): {e}"
+                    )
+                else:
+                    failure = RequestFailure(kind=FailureKind.CURL, message=f"curl error: {e}")
+                    should_retry = True
             except TimeoutError:
                 failure = RequestFailure(kind=FailureKind.TIMEOUT, message="timeout")
                 should_retry = True
