@@ -10097,6 +10097,12 @@ export type ScrapingConfig = {
      */
     trailer_offload_video_threshold?: number;
     /**
+     * Resource Recheck Hours
+     *
+     * 重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对. 预告片不核对 (网址相同即跳过)
+     */
+    resource_recheck_hours?: number;
+    /**
      * Verify Cover
      */
     verify_cover?: boolean;
