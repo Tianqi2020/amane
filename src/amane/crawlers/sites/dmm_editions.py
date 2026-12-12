@@ -14,6 +14,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from ..editions import (
     SPECIAL_SUFFIXES,
     EditionBasis,
@@ -22,6 +24,7 @@ from ..editions import (
     EditionProduct,
     EditionRef,
     cid_suffix,
+    classify,
     edition_ref,
     is_edition_of,
     parse_cid,
@@ -169,6 +172,20 @@ def _finish(base: MediaMetadata, page: MediaMetadata, pick: EditionPick, dvd_id:
     return page.model_copy(update={"edition": ref, "number": base.number})
 
 
+def _worth_fetching(number: str, url: str, products: Sequence[EditionProduct] | None) -> bool:
+    """搜索结果里的同号页值不值得抓 (收紧请求数). 镜像可用时: 镜像判为特典版 / 分割版的, 以及镜像里没有的才抓 (镜像里的普通版、包装版、重制版内容相同, 不抓);
+    镜像不可用时: 只抓后缀为 ``v`` / ``ex`` / ``sp`` 或单个字母 (分割版 ``a`` / ``b`` 一类) 的."""
+    cid = url_cid(url) or ""
+    if products is None:
+        suffix = cid_suffix(number, cid) or ""
+        return suffix in SPECIAL_SUFFIXES or (len(suffix) == 1 and suffix.isalpha())
+    standards = [p for p in products if p.is_standard]
+    for product in products:
+        if product.product_id.lower() == cid:
+            return classify(product, standards) in (EditionKind.SPECIAL, EditionKind.SPLIT)
+    return True
+
+
 async def _from_search(
     query: SearchQuery,
     primary: str,
@@ -176,6 +193,7 @@ async def _from_search(
     result: MediaMetadata,
     file_duration: FileDuration,
     hooks: EditionHooks,
+    products: Sequence[EditionProduct] | None,
 ) -> tuple[str, MediaMetadata] | None:
     primary_cid = url_cid(primary)
     if primary_cid is None:
@@ -186,7 +204,8 @@ async def _from_search(
         if url != primary and (cid := url_cid(url)) is not None and is_edition_of(cid, [primary_cid])
     ]
     related.sort(key=lambda url: 0 if hooks.service_of(url) == "digital" else 1)
-    pages = await _probe(query, [u for u in related if url_cid(u) != primary_cid], hooks, limit=_SEARCH_PROBE_LIMIT)
+    candidates = [u for u in related if url_cid(u) != primary_cid and _worth_fetching(query.number, u, products)]
+    pages = await _probe(query, candidates, hooks, limit=_SEARCH_PROBE_LIMIT)
     found = _pick_page(query, result, pages, file_duration, hooks)
     if found is None:
         return None
@@ -205,8 +224,8 @@ async def _mirror_products(
     try:
         async with r18_db.session() as session:
             rows = await R18Repository(session).find_edition_rows(number, anchor_cid=anchor_cid)
-    except Exception as exc:
-        logger.warning("r18 edition lookup failed", number=number, error=str(exc))
+    except SQLAlchemyError, OSError, TimeoutError:
+        logger.warning("r18 edition lookup failed", number=number, exc_info=True)
         return None
     return [to_product(number, row) for row in rows]
 
@@ -293,12 +312,15 @@ async def resolve_edition(
     # 门槛是「文件与选定页贴合」, 不是用户容差: 默认容差 (10% / 5 分) 下 149 分的普通版也算吻合 163.6 分的文件, 但文件其实是 164 分的特典版.
     if tight_runtime(result.runtime, file_duration):
         return primary, _annotate_special_page(query, result)
-    found = await _from_search(query, primary, urls, result, file_duration, hooks)
+    products = await _mirror_products(hooks.r18_db, query.number, url_cid(primary), hooks.logger)
+    found = await _from_search(query, primary, urls, result, file_duration, hooks, products)
     if found is None:
-        products = await _mirror_products(hooks.r18_db, query.number, url_cid(primary), hooks.logger)
         if products is not None:
             found = await _from_mirror(query, result, products, file_duration, hooks)
         elif verdict is False and file_duration.seconds > (result.runtime or 0) * 60:
             # 镜像用不了才推导 (多发请求, 仍用用户容差当门槛); 文件比标称短的不会是特典版 (分割版也只在镜像里有数据时才判).
             found = await _from_derived(query, primary, result, file_duration, hooks)
-    return found if found is not None else (primary, result)
+    if found is not None:
+        return found
+    # 没找到别的版次: 选定页本身是特典版 (在用户容差内但不贴合) 时仍要补上版次记录, 否则标签丢失.
+    return primary, (_annotate_special_page(query, result) if verdict is True else result)

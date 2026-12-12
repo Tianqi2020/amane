@@ -10,7 +10,7 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..editions import EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration, sibling_refs
+from ..editions import EditionKind, EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration, sibling_refs
 from .edition_rows import (
     BODY_LIMIT,
     EVIDENCE_ONLY_KEY,
@@ -153,6 +153,9 @@ class EditionLookup:
             row["content_id"],
             row.get("service_code"),
         ):
+            return row, mono_row, None, siblings
+        if pick.kind is EditionKind.STANDARD and file_duration.matches(row.get("runtime_mins")) is True:
+            # 原主行在用户容差内: 只为特典版 / 分割版而换, 不在普通版之间来回 (配信 149 与实体 145 都吻合 143 分的文件时保持原主行).
             return row, mono_row, None, siblings
         chosen = products[(pick.product.product_id, pick.product.service)][1]
         partner: dict | None = None
