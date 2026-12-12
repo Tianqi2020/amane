@@ -17,6 +17,13 @@ Set-Cookie 交给 ``SessionStore.observe``, 它按站点域名找到会话并更
 该站「已登录」再见到「未登录」, 或连续 ``WEAK_LIMIT`` 次才熔断. 熔断后 ``Crawler.fetch`` 在发请求前直接跳过 (不算失败, 见 ``aggregate``);
 用户改了该站的 cookie 设置 (``sync`` 重置会话)、导入 / 测试登录成功 (``release_login``) 或手动重试后解除.
 
+账号停用: 站点把请求过快的账号临时停用时 (页面写明恢复时间), 不是会话被作废, 重新导入 cookie 也没用. 识别到停用页立即熔断该站并记下
+``suspended_until`` (见 ``crawlers.login_probe.detect_suspension``), 到期前该站一律跳过 (同登录熔断, 不发请求、不算失败); 到期后只放一个请求探测:
+取回正常页面就恢复, 又是停用页就按新的时间重新熔断. 停用到期前导入 cookie / 测试登录 / 手动重试都不解除 (手动重试要显式 ``force``).
+
+请求预算: 站点设置的每小时 / 每天上限. 按站记下每次真正发出的请求的时间 (滚动窗口), 超限时该站这次刮削被跳过 (不算失败, 不熔断).
+停用时间与请求时间都存进数据目录下的 ``site_state.json`` (跨重启保留, 重启后不会又拿被停用的账号去撞一次).
+
 重置 / 解除时记下序号下限 ``floor``: 之前发出的请求晚到, 既不能覆盖新 cookie, 也不能重新触发熔断.
 """
 
@@ -25,10 +32,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
+import json
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -58,6 +67,26 @@ last_send_seq: ContextVar[int | None] = ContextVar("site_session_last_send_seq",
 
 CIRCUIT_OPEN_DETAIL = "circuit_open"
 """熔断期间被跳过的刮削记在 outcome 的 detail 上, 与真正撞到登录墙的 ``login_required`` 区分."""
+
+ACCOUNT_SUSPENDED_DETAIL = "account_suspended"
+"""账号停用期间被跳过的刮削 (outcome ``account_suspended``); 到期后探测请求又撞到停用页时 detail 是 ``suspended`` (真的请求了, 算失败)."""
+
+BUDGET_EXHAUSTED_DETAIL = "budget_exhausted"
+"""请求预算 (每小时 / 每天上限) 用完而被跳过的刮削 (outcome ``rate_limited``)."""
+
+SKIP_DETAILS = frozenset({CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL})
+"""outcome 的 detail 是这些之一 = 这次没发请求: 不算失败, 库里的快照原样保留, 聚合按「冻结」处理 (见 ``aggregate.engine``)."""
+
+DEFAULT_SUSPEND_SECONDS = 24 * 3600
+"""停用页没写 (或没解析出) 恢复时间时按这么久算."""
+
+PROBE_TIMEOUT = 300.0
+"""到期后放行的那个探测请求, 这么久还没结束就当它丢了, 允许下一个来探测."""
+
+HOUR = 3600.0
+DAY = 24 * 3600.0
+STATE_FILE = "site_state.json"
+"""数据目录下保存各站停用时间与请求时间的文件; 不放进 config.toml (不是用户设置, 也不该被设置接口读写)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +184,15 @@ class SiteSession:
         self.login_lost = False
         self.login_lost_detail: str | None = None
         self.login_lost_at: float | None = None
+        self.suspended_until: float | None = None
+        """账号停用到什么时候 (unix 秒); 到期后仍保留, 直到探测请求取回正常页面才清除."""
+        self.suspended_at: float | None = None
+        self.probing_since: float | None = None
+        """到期后放行的探测请求的发出时间; 非空 = 探测在途, 其余请求继续跳过."""
+        self.hits: list[float] = []
+        """最近 24 小时内真正发出的请求的时间 (unix 秒, 升序), 用来数请求预算."""
+        self.hourly_limit: int | None = None
+        self.daily_limit: int | None = None
 
     def covers(self, host: str) -> bool:
         host = host.lower()
@@ -239,6 +277,76 @@ class SiteSession:
         self.seen_logged_in = True
         self.weak_count = 0
 
+    # -- 账号停用 ----------------------------------------------------------
+
+    def suspend(self, until: float, now: float) -> bool:
+        """记下账号停用到 ``until``; 返回是否是新进入 / 恢复时间有变."""
+        changed = self.suspended_until != until
+        self.suspended_until = until
+        if self.suspended_at is None or changed:
+            self.suspended_at = now
+        self.probing_since = None
+        return changed
+
+    def suspension_active(self, now: float) -> bool:
+        return self.suspended_until is not None and now < self.suspended_until
+
+    def clear_suspension(self) -> bool:
+        was = self.suspended_until is not None
+        self.suspended_until = None
+        self.suspended_at = None
+        self.probing_since = None
+        return was
+
+    # -- 请求预算 ----------------------------------------------------------
+
+    def _prune(self, now: float) -> None:
+        cut = now - DAY
+        if self.hits and self.hits[0] <= cut:
+            self.hits = [t for t in self.hits if t > cut]
+
+    def record_hit(self, now: float) -> None:
+        self._prune(now)
+        self.hits.append(now)
+
+    def budget_exhausted(self, now: float) -> bool:
+        self._prune(now)
+        if self.daily_limit and len(self.hits) >= self.daily_limit:
+            return True
+        if self.hourly_limit:
+            cut = now - HOUR
+            return sum(1 for t in self.hits if t > cut) >= self.hourly_limit
+        return False
+
+    def budget_used(self, now: float) -> tuple[int, int]:
+        """(最近 1 小时, 最近 24 小时) 已发出的请求数."""
+        self._prune(now)
+        cut = now - HOUR
+        return sum(1 for t in self.hits if t > cut), len(self.hits)
+
+    def gate(self, now: float) -> tuple[str | None, bool]:
+        """发请求前的总闸: ``(跳过原因的 detail, 本次是否是到期后的探测)``; 原因 ``None`` = 放行.
+
+        顺序: 账号停用 (到期前、或探测在途) → 登录熔断 → 请求预算. 到期后第一个放行的是探测 (占住探测位, 结束时 ``end_probe``).
+        """
+        probe = False
+        if self.suspended_until is not None:
+            if now < self.suspended_until:
+                return ACCOUNT_SUSPENDED_DETAIL, False
+            if self.probing_since is not None and now - self.probing_since < PROBE_TIMEOUT:
+                return ACCOUNT_SUSPENDED_DETAIL, False
+            probe = True
+        if self.circuit_open():
+            return CIRCUIT_OPEN_DETAIL, False
+        if self.budget_exhausted(now):
+            return BUDGET_EXHAUSTED_DETAIL, False
+        if probe:
+            self.probing_since = now
+        return None, probe
+
+    def end_probe(self) -> None:
+        self.probing_since = None
+
     def release_login(self, floor: int | None = None) -> bool:
         was = self.login_lost
         if floor is not None:
@@ -260,11 +368,19 @@ class SessionStore:
         min_interval: float = DEFAULT_PERSIST_INTERVAL,
         clock: Callable[[], float] = time.monotonic,
         on_login_state: Callable[[str, bool], None] | None = None,
+        on_suspension: Callable[[str, float | None], None] | None = None,
+        state_path: Path | None = None,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self._persist = persist
         self._min_interval = min_interval
         self._clock = clock
         self.on_login_state = on_login_state
+        self.on_suspension = on_suspension
+        self.wall_clock = wall_clock
+        self._state_path = state_path
+        self._state: dict[str, dict[str, Any]] = self._load_state()
+        """文件里读到的各站状态 (停用时间 / 请求时间): 站点会话建好时套上去, 文件里有而设置里没有的站原样带着写回."""
         self._sessions: dict[str, SiteSession] = {}
         self._known: dict[str, _Cookies] = {}
         """每站最近一次与设置对齐的内容 (同步时读到的, 或我们写回的): 设置与它不同就是用户改了."""
@@ -298,11 +414,16 @@ class SessionStore:
             site_domains = domains.get(site, frozenset())
             session = self._sessions.get(site)
             if session is None:
-                self._sessions[site] = SiteSession(site, values, expires, domains=site_domains)
+                session = self._sessions[site] = SiteSession(site, values, expires, domains=site_domains)
                 if login_names is not None:
-                    self._sessions[site].login_names = login_names.get(site, frozenset())
+                    session.login_names = login_names.get(site, frozenset())
+                self._apply_state(session)
+                session.hourly_limit = cfg.hourly_limit or None
+                session.daily_limit = cfg.daily_limit or None
                 self._known[site] = (dict(values), dict(expires))
                 continue
+            session.hourly_limit = cfg.hourly_limit or None
+            session.daily_limit = cfg.daily_limit or None
             session.domains = site_domains
             if login_names is not None:
                 session.login_names = login_names.get(site, frozenset())
@@ -334,6 +455,139 @@ class SessionStore:
         logger.info("site login circuit released manually", site=site)
         self._notify(site, lost=False)
         return True
+
+    # -- 总闸: 账号停用 / 请求预算 -------------------------------------------
+
+    def gate(self, site: str) -> tuple[str | None, bool]:
+        """``SiteSession.gate`` 的入口; 没有该站会话时放行."""
+        session = self._sessions.get(site)
+        if session is None:
+            return None, False
+        detail, probe = session.gate(self.wall_clock())
+        if probe:
+            self._save_state()  # 探测位占用也记一笔 (进程在探测中被杀, 重启后不必等 PROBE_TIMEOUT 以外的东西)
+        return detail, probe
+
+    def end_probe(self, site: str) -> None:
+        session = self._sessions.get(site)
+        if session is not None:
+            session.end_probe()
+
+    def suspend(self, site: str, until: float | None = None) -> float | None:
+        """识别到账号停用页: 立即熔断到 ``until`` (没解析出恢复时间按 ``DEFAULT_SUSPEND_SECONDS`` 算); 返回实际记下的恢复时间."""
+        session = self._sessions.get(site)
+        if session is None:
+            return None
+        now = self.wall_clock()
+        target = until if until is not None and until > now else now + DEFAULT_SUSPEND_SECONDS
+        changed = session.suspend(target, now)
+        self._save_state()
+        if changed:
+            logger.warning("site account suspended, scraping paused until it is restored", site=site, until=target)
+            self._notify_suspension(site, target)
+        return target
+
+    def clear_suspension(self, site: str) -> bool:
+        """探测取回了正常页面 / 手动 ``force`` 重试: 停用解除."""
+        session = self._sessions.get(site)
+        if session is None or not session.clear_suspension():
+            return False
+        self._save_state()
+        logger.info("site account suspension cleared", site=site)
+        self._notify_suspension(site, None)
+        return True
+
+    def announce_suspensions(self) -> None:
+        """启动时把状态文件里还没解除的停用通知出去 (告警栏), 重启后用户仍看得到."""
+        for site, session in self._sessions.items():
+            if session.suspended_until is not None:
+                self._notify_suspension(site, session.suspended_until)
+
+    def suspension(self, site: str) -> float | None:
+        """停用到什么时候 (到期前才返回; 到期后等探测, 返回 ``None``)."""
+        session = self._sessions.get(site)
+        if session is None or not session.suspension_active(self.wall_clock()):
+            return None
+        return session.suspended_until
+
+    def record_request(self, host: str) -> None:
+        """``WebClient`` 每真正发出一个请求 (含重试、换指纹重发、浏览器渲染) 就记一笔, 数请求预算."""
+        now = self.wall_clock()
+        hit = False
+        for session in self._sessions.values():
+            if (session.hourly_limit or session.daily_limit) and session.covers(host):
+                session.record_hit(now)
+                hit = True
+        if hit:
+            self._save_state()
+
+    def budget_status(self, site: str) -> tuple[int, int] | None:
+        session = self._sessions.get(site)
+        return session.budget_used(self.wall_clock()) if session is not None else None
+
+    def _notify_suspension(self, site: str, until: float | None) -> None:
+        if self.on_suspension is not None:
+            try:
+                self.on_suspension(site, until)
+            except Exception:
+                logger.warning("suspension listener failed", site=site, exc_info=True)
+
+    # -- 状态文件 ------------------------------------------------------------
+
+    def _load_state(self) -> dict[str, dict[str, Any]]:
+        if self._state_path is None:
+            return {}
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except OSError, ValueError:
+            logger.warning("site state file unreadable, starting empty", path=str(self._state_path))
+            return {}
+        sites = data.get("sites") if isinstance(data, dict) else None
+        return {str(k): v for k, v in sites.items() if isinstance(v, dict)} if isinstance(sites, dict) else {}
+
+    def _apply_state(self, session: SiteSession) -> None:
+        entry = self._state.get(session.site)
+        if not entry:
+            return
+        until = entry.get("suspended_until")
+        if isinstance(until, int | float):
+            session.suspended_until = float(until)
+            at = entry.get("suspended_at")
+            session.suspended_at = float(at) if isinstance(at, int | float) else None
+        hits = entry.get("hits")
+        if isinstance(hits, list):
+            session.hits = sorted(float(t) for t in hits if isinstance(t, int | float))
+            session._prune(self.wall_clock())
+
+    def _save_state(self) -> None:
+        """整份原子写 (临时文件 + 替换). 失败只记警告: 状态丢了最坏是重启后少记一段预算, 不能挡住刮削."""
+        if self._state_path is None:
+            return
+        now = self.wall_clock()
+        merged = dict(self._state)
+        for site, session in self._sessions.items():
+            session._prune(now)
+            entry: dict[str, Any] = {}
+            if session.suspended_until is not None:
+                entry["suspended_until"] = session.suspended_until
+                if session.suspended_at is not None:
+                    entry["suspended_at"] = session.suspended_at
+            if session.hits:
+                entry["hits"] = [round(t, 1) for t in session.hits]
+            if entry:
+                merged[site] = entry
+            else:
+                merged.pop(site, None)
+        self._state = merged
+        tmp = self._state_path.with_name(self._state_path.name + ".tmp")
+        try:
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps({"sites": merged}, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._state_path)
+        except OSError as exc:
+            logger.warning("persisting site state failed", error=type(exc).__name__)
 
     def _notify(self, site: str, *, lost: bool) -> None:
         if self.on_login_state is not None:

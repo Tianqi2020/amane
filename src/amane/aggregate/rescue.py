@@ -5,6 +5,8 @@
 
 - 触发 (任一): 该类型路由里第一个权威来源本次没有结果 (DMM 下架 / 搜不到); 或聚合后简介、封面、缩略图、
   剧照、演员任一为空 (演员「空」= 没有一个非男优). 都不满足就不发任何兜底请求.
+- 按需站 (``SiteConfig.on_demand``, 如 javdb / javlibrary) 复用这套机制, 触发条件去掉共演缺口、加上「本次站级身份核对有 disputed / held」;
+  没触发时库里的旧快照原样保留 (冻结口径), 评分单独不触发.
 - 按站: 某兜底站只有在它的允许字段里至少有一个当前为空 (``empty_fields``) 时才请求.
 - 采用: 兜底结果与前两段主群 (``state.main_sites``; 没有主群时与已有标量) 逐站比对, 至少两个维度 (日期 / 时长 /
   演员 / 标题) 一致且没有任何维度冲突才算同一片; 比不出或有冲突一律丢弃, 记日志与任务结果 (不进审核).
@@ -55,6 +57,8 @@ class RescueTrigger(StrEnum):
     NO_THUMB = "no_thumb"
     NO_EXTRAFANART = "no_extrafanart"
     NO_ACTORS = "no_actors"
+    IDENTITY_UNSETTLED = "identity_unsettled"
+    """本次站级身份核对有 disputed / held 的站, 需要第三方佐证 (只对按需站 ``SiteConfig.on_demand`` 生效)."""
     COSTAR_GAP = "costar_gap"
     """名单不空, 但前两段有来源列了不在名单里的非男共演: 请第三段的演员来源核实, 见 ``engine._supplement_costars``."""
 
@@ -374,9 +378,12 @@ class RescueSiteReport:
     fields: list[str] = field(default_factory=list)
     queue_seconds: float | None = None
     """在共享主机门 (存档门等) 前排队的秒数; 没排过队为 ``None``. 不计入取回时限."""
+    triggers: list[str] = field(default_factory=list)
+    """这个站这次为什么被请求 (``RescueTrigger`` 取值); 没请求的站留空, 原因在 ``reason`` (如 ``on_demand_not_triggered``)."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "triggers": list(self.triggers),
             "site": self.site,
             "key": self.key,
             "status": str(self.status),

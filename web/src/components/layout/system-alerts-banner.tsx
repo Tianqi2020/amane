@@ -45,24 +45,10 @@ export function SystemAlertsBanner() {
           color={alert.severity === "error" ? "red" : "yellow"}
           variant="filled"
           icon={<IconAlertTriangle size={18} />}
-          title={
-            alert.code === "site_login_lost"
-              ? t("systemAlerts.siteLoginLost.title", { site: alert.params.site ?? "" })
-              : t("systemAlerts.missingDependency.title", {
-                  package: alert.params.package ?? "",
-                  fix: alert.params.fix ?? "",
-                })
-          }
+          title={alertTitle(t, alert)}
         >
           <Group gap="sm" justify="space-between" wrap="wrap">
-            <Text size="sm">
-              {alert.code === "site_login_lost"
-                ? t("systemAlerts.siteLoginLost.body", { site: alert.params.site ?? "" })
-                : t("systemAlerts.missingDependency.body", {
-                    package: alert.params.package ?? "",
-                    fix: alert.params.fix ?? "",
-                  })}
-            </Text>
+            <Text size="sm">{alertBody(t, alert)}</Text>
             <AlertActions
               alert={alert}
               retrying={retry.isPending}
@@ -81,6 +67,38 @@ export function SystemAlertsBanner() {
   );
 }
 
+type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
+
+/** 账号停用的恢复时间 (unix 秒) 按本地时区显示. */
+function suspendedUntil(alert: SystemAlertResponse): string {
+  const seconds = Number(alert.params.until);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toLocaleString() : "";
+}
+
+function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
+  const site = alert.params.site ?? "";
+  if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
+  if (alert.code === "site_account_suspended") {
+    return t("systemAlerts.siteAccountSuspended.title", { site });
+  }
+  return t("systemAlerts.missingDependency.title", {
+    package: alert.params.package ?? "",
+    fix: alert.params.fix ?? "",
+  });
+}
+
+function alertBody(t: CommonT, alert: SystemAlertResponse): string {
+  const site = alert.params.site ?? "";
+  if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
+  if (alert.code === "site_account_suspended") {
+    return t("systemAlerts.siteAccountSuspended.body", { site, until: suspendedUntil(alert) });
+  }
+  return t("systemAlerts.missingDependency.body", {
+    package: alert.params.package ?? "",
+    fix: alert.params.fix ?? "",
+  });
+}
+
 function AlertActions({
   alert,
   retrying,
@@ -93,6 +111,14 @@ function AlertActions({
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "site_account_suspended") {
+    // 停用到期前重新导入 Cookie 与重试都没有用: 只给设置入口, 不给重试按钮.
+    return (
+      <Button size="xs" variant="outline" color="white" onClick={onSettings}>
+        {t("systemAlerts.openSettings")}
+      </Button>
+    );
+  }
   if (alert.code !== "site_login_lost") return null;
   return (
     <Group gap="xs">

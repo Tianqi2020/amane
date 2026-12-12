@@ -77,6 +77,8 @@ class SearchQuery:
 @dataclass
 class FetchOptions:
     language: Language | None = None
+    known_url: str | None = None
+    """库里已有该站快照、并记着详情页地址时由引擎给出; 声明 ``reuse_known_url`` 的来源直接请求它 (一部片 1 次请求), 404 或番号对不上再退回搜索."""
 
 
 class ResponseModel(BaseModel):
