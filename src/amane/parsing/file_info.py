@@ -185,6 +185,7 @@ _WESTERN_NAMES: dict[str, str] = {
 }
 
 _CATALOG_NUMBER = re.compile(r"[A-Z]{2,}-\d{2,}[Z]?")
+_AMATEUR_NUMBER = re.compile(r"\d{2,}[A-Z]{2,}-\d{2,}[A-Z]?")
 #: 字母与数字同在前缀内的番号 (R18-292). 过宽回退会匹配其中的 18-292, 因此须在其之前按整段提取.
 _DIGIT_PREFIX_CATALOG = re.compile(r"[A-Z]{1,4}\d{1,4}-\d{2,4}[A-Z]?")
 _DMM_CONCAT = re.compile(r"([A-Z]{2,})00(\d{3})")
@@ -236,6 +237,10 @@ _ESCAPE_MARKERS = (
 
 _ROOT_PARTS = frozenset({"/", ".", ""})
 _CD_DIR = re.compile(r"^(?:CD|PART)(\d{1,2})$", re.IGNORECASE)
+#: 结尾 ``-N`` 分集之后允许跟的标记 (中字 / 破解 / 分辨率), 与这些标记各自的识别规则同口径 (SIVR-514-1-U, FC2PPV-2903593-5-C).
+#: ``parsing/duration.py`` 按同一口径给多段副本分组.
+CD_MARKER_TAIL = r"(?:[-_.](?:U?C|U|LTX|RESTORED|CRACKED|LEAKED|UNCENSORED|\d{3,4}P|[2-8]K))*$"
+_TRAILING_CD = re.compile(rf"-([1-9]){CD_MARKER_TAIL}")
 _DIR_BRACKET_STRIP = "[]【】()（）"
 
 _MOSAIC_DIR_TOKENS: dict[str, Mosaic] = {
@@ -886,9 +891,11 @@ def _match(basename: str, escape_strings: list[str], *, generic: bool) -> tuple[
     if m := _DMM_CONCAT.search(c):
         number = f"{m[1]}-{m[2]}"
         return number, _type_of_catalog_id(number)
-    if m := re.search(r"\d{2,}[A-Z]{2,}-\d{2,}[A-Z]?", c):
+    # 素人形态只在不晚于标准番号时采用: 标题里的「20FUCK 20発」经空格归一会拼成素人形态, 不能抢走开头的标准番号.
+    catalog_match = _CATALOG_NUMBER.search(c)
+    if (m := _AMATEUR_NUMBER.search(c)) and (catalog_match is None or m.start() <= catalog_match.start()):
         return m.group(), ContentType.AMATEUR
-    if m := _CATALOG_NUMBER.search(c):
+    if m := catalog_match:
         file_number = m.group()
         for label, digits in SUREN_LABELS.items():
             if file_number.startswith(label):
@@ -1013,7 +1020,7 @@ def _detect_cd(basename: str) -> int | None:
         return int(m[1])
     if m := re.search(r"-([AB])(?:\.|$)", basename):
         return ord(m[1]) - ord("A") + 1
-    if m := re.search(r"-([1-9])$", basename):
+    if m := _TRAILING_CD.search(basename):
         return int(m[1])
     return None
 

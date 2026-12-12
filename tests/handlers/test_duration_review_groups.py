@@ -88,6 +88,15 @@ def test_grouping_weak_suffix_is_not_mistaken_for_parts() -> None:
     assert _groups("/a/X.mp4", "/a/X-1.mp4") == [([1], False), ([2], False)]
 
 
+def test_grouping_weak_digit_followed_by_markers() -> None:
+    """分集号后跟中字 / 破解标记 (X-1-U): 与解析器同口径算分段; 标记留在分组键里, 不同标记的副本各自成组."""
+    assert _groups("/a/X-1-U.mp4", "/a/X-2-U.mp4", "/a/X-1.mp4", "/a/X-2.mp4") == [
+        ([1, 2], False),
+        ([3, 4], False),
+    ]
+    assert _groups("/a/X-1-C.mp4", "/a/X-2-UC.mp4") == [([1], False), ([2], False)]
+
+
 @pytest.mark.asyncio
 async def test_two_subtitled_and_plain_copies_each_judged_alone(repo: Repository, tmp_path: Path) -> None:
     lib = await _lib(repo, tmp_path)
