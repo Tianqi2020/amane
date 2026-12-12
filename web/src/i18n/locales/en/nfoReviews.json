@@ -169,6 +169,10 @@
     "fileDuration": "File duration: {{minutes}} min",
     "durationMismatch": "Expected {{expected}} min / actual {{actual}} min",
     "durationHint": "The files' actual duration (parts added up) differs from the film's listed runtime by more than the tolerance (Settings, Duration check). Click \"Same film\" to release it if the video really is this film; otherwise fix the number and rescrape.",
+    "durationGap": {
+      "likelyExtra": "The file is at least {{minutes}} min longer than every source's listed runtime; it may include a trailer or bonus footage",
+      "likelyTrimmed": "The file is at least {{minutes}} min shorter than every source's listed runtime; it may be trimmed"
+    },
     "sourceNote": "Left: main-group sources. Right: this source",
     "sourceConflict": "Sources disagree on which film this is",
     "sourceConflictTag": "Sources disagree",

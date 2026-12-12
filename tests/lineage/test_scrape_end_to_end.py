@@ -204,6 +204,49 @@ async def test_cropped_poster_points_back_to_the_site_whose_cover_it_was_cut_fro
     assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
 
 
+@pytest.mark.parametrize("why", ["crop_fails", "crop_poster_off"])
+@pytest.mark.asyncio
+async def test_demoted_poster_is_the_last_candidate_and_keeps_its_source_in_the_second_layer(
+    repo: Repository,
+    resource_store: ResourceStore,
+    store: LineageStore,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    """别的站只有封面、裁切没成功 (或关了 crop_poster): 海报用降级站 dmm 的作最后候选, 第二层照常记来源站 (不是 unsourced)."""
+    from amane.media import pipeline
+
+    if why == "crop_fails":
+        monkeypatch.setattr(pipeline, "crop_poster", lambda *args, **kwargs: False)
+    data = {
+        DMM: _extras(yonaka(runtime=49), DMM),
+        BUS: _cover_only(_extras(yonaka(runtime=147), BUS)),
+        DB: _cover_only(_extras(yonaka(runtime=147), DB)),
+    }
+    sizes = {u: (800, 538) for m in data.values() for u in [*m.thumb_urls, *m.poster_urls]}
+    cfg = _config()
+    cfg.scraping.content_routes = {ContentType.CENSORED: [DMM, BUS, DB]}
+    cfg.scraping.crop_poster = why != "crop_poster_off"
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory(data),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=FakeClient(sizes),  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    meta = await repo.get_metadata(result.result.metadata_id)
+    assert meta is not None and meta.poster_urls == [f"http://{DMM}/p.jpg"]
+    assert not any(DMM in url for url in meta.thumb_urls)  # 封面仍不取降级站的
+    poster = next(r for r in await _rows(store) if r["field"] == "poster_urls")
+    assert (poster["origin"], poster["source_key"]) == ("site", DMM)
+    assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
+
+
 @pytest.mark.asyncio
 async def test_leaked_cover_cut_into_a_poster_is_traceable_to_the_excluded_site(
     repo: Repository, resource_store: ResourceStore, store: LineageStore, monkeypatch: pytest.MonkeyPatch
@@ -225,3 +268,106 @@ async def test_leaked_cover_cut_into_a_poster_is_traceable_to_the_excluded_site(
     assert posters and posters[0].source_key and posters[0].source_key.split(":")[0] in {DMM, "r18dev"}
     rows = [r for r in await _rows(store) if r["field"] == "poster_urls"]
     assert rows[0]["resource_url"].startswith("http://") and rows[0]["resource_url"].endswith("/t.jpg")
+
+
+async def _scrape_demoted_poster(
+    repo: Repository,
+    resource_store: ResourceStore,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    client: FakeClient | None,
+    crop_fails: bool = False,
+    materialize_raises: bool = False,
+) -> tuple[Any, dict[str, dict[str, str]]]:
+    """dmm 被降级且带海报, 别的站只有封面; 返回库里的影片和刮削时引擎给第二层的 item_sources."""
+    from amane.handlers import scrape as scrape_mod
+    from amane.media import pipeline
+
+    if crop_fails:
+        monkeypatch.setattr(pipeline, "crop_poster", lambda *args, **kwargs: False)
+    if materialize_raises:
+
+        async def boom(*_: Any, **__: Any) -> Any:
+            raise RuntimeError("materialize failed")
+
+        monkeypatch.setattr(scrape_mod, "materialize_images", boom)
+    captured: dict[str, dict[str, str]] = {}
+    original = scrape_mod.record_scrape
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        captured.update({k: dict(v) for k, v in kwargs["result"].metadata.item_sources.items()})
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(scrape_mod, "record_scrape", spy)
+    data = {
+        DMM: _extras(yonaka(runtime=49), DMM),
+        BUS: _cover_only(_extras(yonaka(runtime=147), BUS)),
+        DB: _cover_only(_extras(yonaka(runtime=147), DB)),
+    }
+    cfg = _config()
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory(data),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=client,  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    return await repo.get_metadata(result.result.metadata_id), captured
+
+
+def _all_sizes() -> dict[str, tuple[int, int]]:
+    return {f"http://{s}/{n}.jpg": (800, 538) for s in (DMM, BUS, DB) for n in ("t", "p")}
+
+
+@pytest.mark.parametrize("how", ["no_client", "materialize_raises"])
+@pytest.mark.asyncio
+async def test_demoted_poster_used_when_materialization_did_not_happen(
+    repo: Repository,
+    resource_store: ResourceStore,
+    store: LineageStore,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    client = FakeClient(_all_sizes()) if how == "materialize_raises" else None
+    meta, _ = await _scrape_demoted_poster(
+        repo, resource_store, monkeypatch, client=client, materialize_raises=how == "materialize_raises"
+    )
+    assert meta.poster_urls == [f"http://{DMM}/p.jpg"]
+    poster = next(r for r in await _rows(store) if r["field"] == "poster_urls")
+    assert (poster["origin"], poster["source_key"]) == ("site", DMM)
+    assert "demoted_fallback" in (poster["steps"] or "")
+    assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
+    # 演员是作品字段, 降级站排在前面照常取, 不记兜底标记.
+    actor_rows = [r for r in await _rows(store) if r["field"] == "actors"]
+    assert actor_rows and all("demoted_fallback" not in (r["steps"] or "") for r in actor_rows)
+
+
+@pytest.mark.asyncio
+async def test_cropped_poster_has_no_trace_of_the_demoted_poster(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meta, item_sources = await _scrape_demoted_poster(
+        repo, resource_store, monkeypatch, client=FakeClient(_all_sizes())
+    )
+    assert meta.poster_urls and meta.poster_urls[0].startswith("/api/resources/")
+    assert DMM not in item_sources["poster_urls"].values()
+    posters = [r for r in await _rows(store) if r["field"] == "poster_urls"]
+    assert posters and all(r["source_key"] != DMM and "demoted_fallback" not in (r["steps"] or "") for r in posters)
+
+
+@pytest.mark.asyncio
+async def test_demoted_poster_whose_download_failed_keeps_its_address_and_source(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeClient(_all_sizes(), fail={f"http://{DMM}/p.jpg"})
+    meta, item_sources = await _scrape_demoted_poster(repo, resource_store, monkeypatch, client=client, crop_fails=True)
+    assert meta.poster_urls == [f"http://{DMM}/p.jpg"]
+    assert item_sources["poster_urls"] == {f"http://{DMM}/p.jpg": DMM}
+    poster = next(r for r in await _rows(store) if r["field"] == "poster_urls")
+    assert (poster["origin"], poster["source_key"]) == ("site", DMM)
+    assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]

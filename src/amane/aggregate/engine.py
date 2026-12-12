@@ -1608,6 +1608,12 @@ def _assemble_url_fields(
                 if item not in sources:
                     urls.append(item)
                     sources[item] = key
+        if dst == "poster_urls":
+            # 海报留给封面裁切时, 降级站的海报记成物化的最后候选 (裁切没成功或关了裁切才用, 用上了才记入 item_sources).
+            result.poster_fallback = {}
+            if not urls and covered:
+                for item, key in late:
+                    result.poster_fallback.setdefault(item, key)
         setattr(result, dst, urls)
         result.item_sources[dst] = sources
 
