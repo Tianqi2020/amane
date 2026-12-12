@@ -7317,6 +7317,7 @@ export const HotSettingsSchema = {
                 placeholder_min_ratio: 0.5,
                 verify_cover: true,
                 poster_ratio: 0.7,
+                cover_ratio_tolerance: 0.03,
                 poster_crop_skip_ratio: 0.9,
                 jpeg_quality: 95,
                 content_routes: {
@@ -19803,6 +19804,13 @@ export const ScrapingConfigSchema = {
             minimum: 0.3,
             title: 'Poster Ratio',
             default: 0.7
+        },
+        cover_ratio_tolerance: {
+            type: 'number',
+            maximum: 0.3,
+            minimum: 0,
+            title: 'Cover Ratio Tolerance',
+            default: 0.03
         },
         poster_crop_skip_ratio: {
             type: 'number',

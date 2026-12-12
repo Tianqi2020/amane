@@ -56,6 +56,8 @@
 
 **海报与降级站**: 别的站有封面却没有海报时, 海报留空 (物化时从封面裁切), 不先拿降级站 (另一个商品) 的海报; 裁切没成功或关了 `crop_poster` 时降级站海报是最后候选 (`poster_fallback`); 别的站海报和封面都没有时直接轮到降级站. 裁切出的本地地址在第二层记原网址和封面所在的站 (`MaterializedImages.origins`).
 
+**图片来源取舍** (`media/cover_ratio.py`, 刮削期 `materialize_images(ratio_gate=…)`): 封面 (`thumb_urls`, 横版封套) 与海报 (`poster_urls`) 各自按候选顺序挑第一张合格的图, 下载之前判定. 候选来源不是 DMM 且表里有 DMM 的同种图时, 宽高比与它的相对差须在 `scraping.cover_ratio_tolerance` 内, 否则退回下一个来源 (通常是 DMM); 没有 DMM 同种图 (或读不到它的尺寸) 时与标准比例比 (封面 `cover_check.JACKET_RATIO_MIN / MAX`, 海报 `poster_ratio` 加同一容差); 读不到候选尺寸不采用. DMM 排第一不判; 没有一张合格 (且无 DMM) 保持原顺序. 只在 `verify_cover` 生效的类型上跑. 尺寸先量资源库已有的本地文件, 没有再 `WebClient.peek_bytes` 只取文件头 (Range, 走现有限速 / 闸门 / 证书 / 出站检查), 这一步不进 `resource_fetches`. 留痕进该字段每一行的 `steps` (`AggregateResult.field_notes`): `ratio_gate:chosen:<站>:<依据>:<宽x高>` 与被换掉的 `ratio_gate:rejected:<站>:<原因>:<宽x高>:vs:<对照站>:<宽x高>`, 原因 `ratio_mismatch` / `size_unknown` / `no_dmm_compare_standard_fail` / `dmm_size_unknown_standard_fail`, 依据 `dmm_ratio_match` / `standard_match` / `is_dmm` / `all_rejected_kept_order`; 按 `steps LIKE 'ratio_gate:%'` 统计. 第一个来源就是 DMM 时不写.
+
 **点选不排整理**: 身份待审上的「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
 
 **禁用与存疑**: `BARRED_STATES` / `BARRED_VERDICTS` 只有 `excluded`、`held`; 存疑 (`disputed`) 站照常供值, 只记录并给一键换源 (choose-source 可选存疑站), 追溯里「存疑」是单独的预设条件. 一键重刮只取被禁用与存疑的站 (`SUSPECT_VERDICTS`), 不关正常站的缓存.
