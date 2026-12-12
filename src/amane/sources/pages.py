@@ -61,6 +61,10 @@ class RawPageStore:
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
 
+    @property
+    def path(self) -> str:
+        return self._db_path
+
     async def _ensure(self) -> aiosqlite.Connection:
         if self._conn is None:
             async with self._lock:
@@ -126,6 +130,14 @@ class RawPageStore:
                     for r in await cur.fetchall()
                 )
         return out
+
+    async def list_shas(self, after: str | None, limit: int) -> list[str]:
+        """按哈希升序取一批 (``after`` 之后, 不含); 逐批扫全库时用 (孤儿原文对账)."""
+        conn = await self._ensure()
+        async with conn.execute(
+            "SELECT sha256 FROM pages WHERE sha256 > ? ORDER BY sha256 LIMIT ?", (after or "", limit)
+        ) as cur:
+            return [str(r[0]) for r in await cur.fetchall()]
 
     async def stored_sizes(self, shas: Sequence[str]) -> dict[str, int]:
         """这些哈希在库里占的字节数 (压缩后); 库里没有的不在结果里. 清理预览用."""

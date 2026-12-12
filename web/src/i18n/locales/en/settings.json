@@ -36,7 +36,7 @@
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
-    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. The current snapshot of each subject and site is never removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on"
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -2110,7 +2110,7 @@
       },
       "purge_scope": {
         "label": "Cleanup scope",
-        "description": "\"superseded_only\" (default): current snapshots are never removed. \"all\": current snapshots not seen again within the retention period may also be removed (awaiting user confirmation; not used by default)",
+        "description": "\"superseded_only\" (default): current snapshots are not removed. \"all\": current snapshots not seen again within the retention period may also be removed (awaiting user confirmation: manual and automatic cleanup both refuse it until then)",
         "options": {
           "superseded_only": "Superseded snapshots only",
           "all": "Including current snapshots"

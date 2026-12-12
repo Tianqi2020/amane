@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -9,16 +11,21 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from amane.aggregate.models import SiteObservation
 from amane.db import raw_archive
 from amane.db.models import TaskType
 from amane.db.repository import Repository
 from amane.handlers import SourcesBackfillHandler, SourcesBackfillPayload
+from amane.handlers import sources_backfill as handler_module
 from amane.lineage import append_only as ao
-from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, backfill
 from amane.sources import runtime as sources_runtime
 from amane.sources.backfill import (
     BackfillItem,
     ScrapeRecord,
+    SupersededBeforeFetched,
+    check_superseded_after_fetched,
+    detail_url_of,
     infer_fetch_time,
     item_from_archive_row,
     scrape_record_from_task,
@@ -45,7 +52,7 @@ def _records() -> list[ScrapeRecord]:
     ]
 
 
-def test_scrape_record_extraction_uses_ok_outcomes_rescue_sources_and_legacy_flag() -> None:
+def test_scrape_record_extraction_uses_ok_outcomes_rescue_report_and_legacy_flag() -> None:
     result = {
         "metadata_id": 7,
         "outcomes": [
@@ -53,13 +60,22 @@ def test_scrape_record_extraction_uses_ok_outcomes_rescue_sources_and_legacy_fla
             {"site": "javbus", "outcome": "cache_hit"},
             {"site": "javdb", "outcome": "failed"},
         ],
-        "rescue_sources": ["wayback_dmm"],
+        "rescue_sources": ["wayback_dmm", "wayback_x", "wayback_y", "wayback_z", "wayback_w"],
+        "rescue_report": [
+            {"site": "wayback_dmm", "key": "wayback_dmm", "status": "accepted"},
+            {"site": "wayback_x", "key": "wayback_x:jp", "status": "unused"},
+            {"site": "wayback_y", "key": "wayback_y", "status": "not_found"},
+            {"site": "wayback_z", "key": "wayback_z", "status": "failed"},
+            {"site": "wayback_w", "key": "wayback_w", "status": "timeout"},
+            {"site": "wayback_v", "key": "wayback_v", "status": "discarded"},
+        ],
     }
     got = scrape_record_from_task(3, NAIVE_JAN1, NAIVE_JAN2, {"legacy_nfo": True}, result)
     assert got is not None
     metadata_id, record = got
     assert metadata_id == 7 and record.task_id == 3 and record.legacy_nfo
-    assert record.fetched_sites == {"dmm", "wayback_dmm"}
+    # 只有真拿到快照的兜底站 (accepted / unused) 才算「真抓到」; 请求过但没找到 / 失败 / 超时的不算
+    assert record.fetched_sites == {"dmm", "wayback_dmm", "wayback_x:jp"}
     assert record.at == datetime(2026, 1, 2, tzinfo=UTC)  # 取 started_at, 补成 UTC
     assert scrape_record_from_task(4, NAIVE_JAN1, None, {}, {"metadata_id": None}) is None
     created_only = scrape_record_from_task(4, NAIVE_JAN1, None, {}, {"metadata_id": 1})
@@ -149,6 +165,24 @@ async def _rows(store: SourcesStore) -> list[dict]:
     return await ao.history_rows(await store.connection(), "snapshots")
 
 
+def _assert_no_early_supersession(rows: list[dict]) -> None:
+    """不变量: 任何行的 ``superseded_at`` 都不早于它自己的 ``fetched_at``; 同键最多一条当前行."""
+    for row in rows:
+        if row["superseded_at"] is not None:
+            assert datetime.fromisoformat(row["superseded_at"]) >= datetime.fromisoformat(row["fetched_at"]), row
+    keys = [
+        (r["subject_kind"], r["subject_key"], r["site_key"], r["detail_url"])
+        for r in rows
+        if r["superseded_by"] is None
+    ]
+    assert len(keys) == len(set(keys))
+
+
+async def _live(store: SourcesStore, title: str, when: datetime, url: str = "https://x.test/d/1") -> None:
+    obs = SiteObservation(key="dmm", payload=_snap(title), detail_url=url, fetched_at=when, pages=[], duration_ms=1)
+    await store.record_observations(subject_kind="movie", subject_key="AAA-001", observations=[obs])
+
+
 @pytest.mark.asyncio
 async def test_write_builds_supersession_chain_and_is_idempotent(store: SourcesStore) -> None:
     items = [
@@ -183,8 +217,6 @@ async def test_archive_only_chain_ends_with_superseded_by_zero_and_hash_uses_cur
 
 @pytest.mark.asyncio
 async def test_backfill_never_displaces_or_duplicates_live_rows(store: SourcesStore) -> None:
-    from amane.aggregate.models import SiteObservation
-
     live = SiteObservation(
         key="dmm", payload=_snap("实时"), detail_url="https://x.test/d/1", fetched_at=T2, pages=[], duration_ms=1
     )
@@ -201,6 +233,127 @@ async def test_backfill_never_displaces_or_duplicates_live_rows(store: SourcesSt
     live_row = next(r for r in rows if r["time_basis"] == "observed")
     old = next(r for r in rows if r["time_basis"] == TIME_BASIS_ARCHIVE)
     assert live_row["superseded_by"] is None and old["superseded_by"] == live_row["id"]
+
+
+@pytest.mark.asyncio
+async def test_r6_backfill_newer_than_live_current_never_supersedes_before_its_own_fetch_time(
+    store: SourcesStore,
+) -> None:
+    """复现 R6: 回填项的抓取时间 (UPDATED) 晚于实时当前行 (T2): 它被当前行取代的时间不能是 T2 (早于自己的抓取时间)."""
+    await _live(store, "实时", T2)
+    counts = await write_snapshots(store, [_item("较晚的回填", UPDATED, TIME_BASIS_IMPORT_INFERRED)])
+    assert counts.total_written == 1
+    rows = await _rows(store)
+    _assert_no_early_supersession(rows)
+    backfilled = next(r for r in rows if r["source"] == "backfill")
+    live = next(r for r in rows if r["source"] != "backfill")
+    assert live["superseded_by"] is None  # 实时当前行保持当前行 (回填从不顶替实时观测)
+    assert backfilled["superseded_by"] == live["id"] and backfilled["superseded_at"] == "2026-12-11T08:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_newer_backfill_supersedes_an_older_backfill_current_row(store: SourcesStore) -> None:
+    """同键的当前行是回填行、新项更晚: 新项成为当前行, 旧回填行被取代 (和 append_row(key=...) 一样); 更早的新项排到当前行之下."""
+    await write_snapshots(store, [_item("旧回填", T1, TIME_BASIS_TASK, task_id=1)])
+    await write_snapshots(store, [_item("新回填", T2, TIME_BASIS_TASK, task_id=2)])
+    rows = await _rows(store)
+    by_title = {decode_payload(r["payload"])["title"]: r for r in rows}
+    assert by_title["新回填"]["superseded_by"] is None
+    assert (by_title["旧回填"]["superseded_by"], by_title["旧回填"]["superseded_at"]) == (
+        by_title["新回填"]["id"],
+        "2026-12-10T10:00:00+00:00",
+    )
+    _assert_no_early_supersession(rows)
+    await write_snapshots(store, [_item("更旧的", datetime(2026, 12, 1, tzinfo=UTC), TIME_BASIS_TASK, task_id=0)])
+    rows = await _rows(store)
+    by_title = {decode_payload(r["payload"])["title"]: r for r in rows}
+    assert by_title["新回填"]["superseded_by"] is None
+    assert by_title["更旧的"]["superseded_by"] == by_title["新回填"]["id"]
+    assert by_title["更旧的"]["superseded_at"] == "2026-12-10T10:00:00+00:00"  # 取两者抓取时间较晚者
+    _assert_no_early_supersession(rows)
+    again = await write_snapshots(
+        store,
+        [
+            _item("新回填", T2, TIME_BASIS_TASK, task_id=2),
+            _item("旧回填", T1, TIME_BASIS_TASK, task_id=1),
+            _item("更旧的", datetime(2026, 12, 1, tzinfo=UTC), TIME_BASIS_TASK, task_id=0),
+        ],
+    )
+    assert again.total_written == 0 and len(await _rows(store)) == 3  # 幂等
+
+
+@pytest.mark.asyncio
+async def test_superseded_invariant_check_rolls_the_batch_back(store: SourcesStore) -> None:
+    await write_snapshots(store, [_item("甲", T1, TIME_BASIS_TASK)])
+    conn = await store.connection()
+    await conn.execute("UPDATE snapshots SET superseded_at = '2000-01-01T00:00:00+00:00', superseded_by = 0")
+    await conn.commit()
+    ids = [r["id"] for r in await _rows(store)]
+    with pytest.raises(SupersededBeforeFetched):
+        await check_superseded_after_fetched(conn, ids)
+    await check_superseded_after_fetched(conn, [])  # 没碰过的行不查
+
+
+@pytest.mark.asyncio
+async def test_r7_archive_rows_with_a_known_hash_in_the_key_history_are_skipped(store: SourcesStore) -> None:
+    """复现 R7: 同键历史里已有相同哈希 (实时观测记过的旧版本 / 当前版本), 归档里的同内容行不再导入一遍."""
+    await _live(store, "版本一", T1)
+    await _live(store, "版本二", T2)  # 一被二取代
+    before = await _rows(store)
+    counts = await write_snapshots(
+        store,
+        [
+            _item("版本一", datetime(2026, 12, 9, 12, 0, tzinfo=UTC), TIME_BASIS_ARCHIVE),  # 与已被取代的实时行同内容
+            _item("版本二", datetime(2026, 12, 10, 12, 0, tzinfo=UTC), TIME_BASIS_ARCHIVE),  # 与当前行同内容
+            _item("版本零", datetime(2026, 12, 8, 12, 0, tzinfo=UTC), TIME_BASIS_ARCHIVE),  # 真正没记过的
+        ],
+    )
+    assert counts.duplicates == 2 and counts.written == {TIME_BASIS_ARCHIVE: 1}
+    rows = await _rows(store)
+    assert len(rows) == len(before) + 1
+    zero = next(r for r in rows if decode_payload(r["payload"])["title"] == "版本零")
+    assert zero["time_basis"] == TIME_BASIS_ARCHIVE
+    _assert_no_early_supersession(rows)
+
+
+@pytest.mark.asyncio
+async def test_detail_url_is_normalized_so_search_position_does_not_split_the_key(store: SourcesStore) -> None:
+    assert detail_url_of({"source_url": "https://x.test/d/1?i3_ref=search&i3_ord=4"}) == "https://x.test/d/1"
+    assert detail_url_of({"source_url": None}) == "" and detail_url_of({}) == ""
+    await _live(store, "实时", T2, "https://x.test/d/1?i3_ord=9")
+    counts = await write_snapshots(
+        store,
+        [
+            BackfillItem(
+                "movie",
+                "AAA-001",
+                "dmm",
+                _snap("更早的归档", "https://x.test/d/1?i3_ord=3"),
+                datetime(2026, 12, 1, tzinfo=UTC),
+                TIME_BASIS_ARCHIVE,
+                detail_url="https://x.test/d/1?i3_ord=3",  # 即使调用方没规范化, 写入也按规范化后的键
+            )
+        ],
+    )
+    assert counts.total_written == 1
+    rows = await _rows(store)
+    assert {r["detail_url"] for r in rows} == {"https://x.test/d/1"}
+    assert [r["superseded_by"] is None for r in rows].count(True) == 1
+    _assert_no_early_supersession(rows)
+
+
+@pytest.mark.asyncio
+async def test_compression_runs_off_the_event_loop_thread(store: SourcesStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[str] = []
+    real = backfill.encode_payload
+
+    def spy(payload: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return real(payload)
+
+    monkeypatch.setattr(backfill, "encode_payload", spy)
+    await write_snapshots(store, [_item("甲", T1, TIME_BASIS_TASK)])
+    assert threads and all(name != threading.main_thread().name for name in threads)
 
 
 @pytest.mark.asyncio
@@ -338,3 +491,40 @@ async def test_task_fails_cleanly_without_a_store(repo: Repository) -> None:
     sources_runtime.set_store(None)
     result = await SourcesBackfillHandler(repo, data_dir=None).handle(SourcesBackfillPayload())
     assert result.success is False and result.error
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_reads_archive_jsonl_off_the_event_loop_thread(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    archive = data / "archive"
+    archive.mkdir(parents=True)
+    row = {
+        "archived_at": "2026-12-02T00:00:00+00:00",
+        "kind": "metadata",
+        "subject_id": 1,
+        "subject": "AAA-001",
+        "site": "dmm",
+        "reason": "overwritten",
+        "payload": _snap("归档"),
+    }
+    (archive / "raw-snapshots-202612.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    threads: list[str] = []
+    real = handler_module.read_archive_rows
+
+    def spy(directory: Path) -> Iterator[Any]:
+        for item in real(directory):
+            threads.append(threading.current_thread().name)
+            yield item
+
+    monkeypatch.setattr(handler_module, "read_archive_rows", spy)
+    store = SourcesStore(data / SOURCES_DB_NAME)
+    sources_runtime.set_store(store)
+    try:
+        result = await SourcesBackfillHandler(repo, data_dir=data).handle(SourcesBackfillPayload())
+        assert result.success and result.result is not None and result.result.archive_rows == 1
+    finally:
+        sources_runtime.set_store(None)
+        await store.close()
+    assert threads and all(name != threading.main_thread().name for name in threads)
