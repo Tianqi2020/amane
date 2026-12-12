@@ -118,6 +118,26 @@ class PageCapture:
         )
 
 
+MAX_SEARCH_PAGES = 4
+"""搜索阶段留下的页面数上限 (一次 miss 最多存这么多份搜索页)."""
+
+
+@dataclass
+class SearchTrace(PageCapture):
+    """搜索阶段 (``capture_detail()`` 之外) 的页面. 只在这次取回没找到时由引擎并进第一层 ``fetch_attempts``, 命中时丢弃."""
+
+    def __call__(self, **kwargs: Any) -> None:
+        if len(self.pages) < MAX_SEARCH_PAGES:
+            super().__call__(**kwargs)
+
+
+@dataclass
+class DetailCollector(PageCapture):
+    """``collect_details()`` 的收集器: ``pages`` 是详情阶段的页面, ``search`` 是搜索阶段的页面."""
+
+    search: SearchTrace = field(default_factory=SearchTrace)
+
+
 _capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", default=None)
 
 
@@ -150,13 +170,19 @@ def discard_captured(pages: Iterable[CapturedPage]) -> None:
 
 
 @contextmanager
-def collect_details() -> Generator[PageCapture]:
-    """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面."""
-    collector = PageCapture()
+def collect_details() -> Generator[DetailCollector]:
+    """调用方的收集器: 自己不记录, 只接收内层 ``capture_detail()`` 结束时并入的页面.
+
+    它同时把 ``search`` (``SearchTrace``) 绑成默认 sink: ``capture_detail()`` 之外 (搜索阶段) 的请求记在 ``search.pages``,
+    不进 ``pages``; 没找到时调用方把它们一并记下, 事后能分清是「下架」还是「搜索串错了」.
+    """
+    collector = DetailCollector()
     token = _capture_ctx.set(collector)
+    sink_token = bind_page_sink(collector.search)
     try:
         yield collector
     finally:
+        reset_page_sink(sink_token)
         _capture_ctx.reset(token)
 
 
