@@ -668,7 +668,10 @@
     },
     "byFilm": "By film: {{films}} total, {{resolved}} resolved to a brand, {{notInR18}} not in r18dev, {{noBrand}} without a brand id",
     "byFilmBrand": "{{name}} {{films}}{{skipped}}",
-    "byFilmSkipped": " (brand left alone)"
+    "byFilmSkipped": " (brand left alone)",
+    "nameBrands": "This name belongs to {{brands}} brands in r18dev",
+    "nameBrands_one": "facetNames.nameBrands",
+    "nameBrands_other": "facetNames.nameBrands"
   },
   "tagTranslation": {
     "open": "Tag translations",
