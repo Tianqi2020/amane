@@ -28,7 +28,7 @@ def test_catalog_data_is_consistent() -> None:
     assert all(g.zh_cn_name and g.zh_tw_name for g in genres)
     codes = {g.code for g in genres}
     seed = load_seed()
-    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 348
+    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 351
     assert all(row.code in codes for row in seed if row.action is GenreMappingAction.MAP)
     assert all(row.keep_name for row in seed if row.action is GenreMappingAction.KEEP)
 
@@ -39,7 +39,7 @@ def test_catalog_data_is_consistent() -> None:
         ("寝取", Outcome.MAPPED, "NTR"),
         ("寝取·被寝取·NTR", Outcome.MAPPED, "NTR"),
         ("强迫口交", Outcome.KEPT, "强迫口交"),
-        ("羞辱", Outcome.REVIEW, "羞辱"),
+        ("羞辱", Outcome.MAPPED, "凌辱"),
         ("辱め", Outcome.REVIEW, "辱め"),
         ("高清", Outcome.ATTR, None),
         ("4K", Outcome.ATTR, None),
@@ -309,3 +309,25 @@ def test_vr_variant_spellings_map_to_vr(name: str) -> None:
     decision = canon.decide(name)
     assert (decision.outcome, decision.name) == (Outcome.MAPPED, "VR")
     assert canon.decide("VR専用").outcome is Outcome.PLAIN
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # Q131 D2: DMM 的合并写法.
+        ("寝取り・寝取られ・NTR", "NTR"),
+        ("盗撮・のぞき", "偷拍"),
+        ("盗撮·のぞき", "偷拍"),
+        ("マッサージ・リフレ", "按摩"),
+        # Q131 D5: 用户 12-12 定的映射 (原来是待审).
+        ("羞辱", "凌辱"),
+        ("职业装", "OL"),
+        ("偶像艺人", "偶像"),
+        ("修长", "高挑"),
+        ("野外露出", "户外"),
+        ("玩物", "玩具"),
+    ],
+)
+def test_q131_user_decided_mappings(name: str, expected: str) -> None:
+    decision = GenreCanonicalizer(Language.ZH_CN).decide(name)
+    assert (decision.outcome, decision.name) == (Outcome.MAPPED, expected)
