@@ -52,7 +52,11 @@ async def run_process(cmd: Sequence[str | Path], *, cwd: Path | None = None, tim
 
 
 async def kill_and_reap(proc: asyncio.subprocess.Process) -> None:
-    """杀掉子进程并等它退出; 已经退出的不报错. 回收这一步不受再次取消打断, 免得留下僵尸进程."""
+    """杀掉子进程并等它退出; 已经退出的不报错. 回收这一步不受再次取消打断, 免得留下僵尸进程.
+
+    只杀这一个进程, 不杀它的子进程 (Windows 上 ``kill`` 是 TerminateProcess). 现在的调用方都直接起可执行文件;
+    以后若改成经 shell / bat 起, 要改成杀整个进程树 (Windows 用 job object), 否则孙进程会留下.
+    """
     if proc.returncode is None:
         with suppress(ProcessLookupError):
             proc.kill()
