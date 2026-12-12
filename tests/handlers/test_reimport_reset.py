@@ -155,3 +155,104 @@ async def test_rule_decided_row_is_deleted_but_user_lock_kept(repo: Repository) 
     assert meta is not None and meta.locked_fields == ["release"]
     _, total = await repo.list_nfo_reviews(metadata_id=meta_id)
     assert total == 0
+
+
+# --- reimport_fields: 只在指定字段范围内清行与解锁 ---
+
+
+async def _seed_scoped(repo: Repository) -> int:
+    """title / plot / tags / studio 都带导入写下的审核行与锁 (来源 local_nfo, 值等于旧 NFO); 另有 actors 的 MANUAL 行."""
+    meta = await repo.upsert_metadata("SCP-001")
+    assert meta.id is not None
+    await repo.update_metadata(
+        meta.id, mode=WriteMode.MANUAL, title="旧标题", plot="旧简介", tags=["旧"], studio="旧片商", actors=["甲"]
+    )
+    async with repo._session() as session:
+        row = await session.get(Metadata, meta.id)
+        assert row is not None
+        row.field_sources = dict.fromkeys(("title", "plot", "tags", "studio", "actors"), "local_nfo")
+        await session.commit()
+    reviews = [
+        _row(F.TITLE, NfoReviewStatus.PENDING, None, nfo_value="旧标题", online_value="新标题"),
+        _row(
+            F.PLOT, NfoReviewStatus.LLM, NfoReviewChoice.NFO, nfo_value="旧简介", online_value="新简介", confidence=0.9
+        ),
+        _row(F.TAGS, NfoReviewStatus.LLM, NfoReviewChoice.NFO, nfo_value=["旧"], online_value=["新"], confidence=0.9),
+        _row(F.STUDIO, NfoReviewStatus.PENDING, None, nfo_value="旧片商", online_value="新片商"),
+        _row(F.ACTORS, NfoReviewStatus.MANUAL, NfoReviewChoice.NFO, nfo_value=["甲"], online_value=["乙"]),
+    ]
+    await repo.replace_nfo_reviews(meta.id, reviews)
+    return meta.id
+
+
+@pytest.mark.asyncio
+async def test_fields_scope_leaves_studio_review_and_lock(repo: Repository) -> None:
+    meta_id = await _seed_scoped(repo)
+    cleared = await repo.clear_stale_field_reviews(
+        [meta_id], may_unlock=import_untouched, fields=[F.PLOT, F.TAGS, F.TITLE]
+    )
+    assert cleared == 3
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None
+    assert "title" not in meta.locked_fields and "plot" not in meta.locked_fields and "tags" not in meta.locked_fields
+    assert "studio" in meta.locked_fields and "actors" in meta.locked_fields
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta_id)
+    assert sorted(str(r.review.field) for r in rows) == ["actors", "studio"]
+
+
+@pytest.mark.asyncio
+async def test_fields_scope_keeps_manual_row_lock(repo: Repository) -> None:
+    meta_id = await _seed_scoped(repo)
+    # 范围内的 plot 另有 MANUAL 行 (用户手动定过): 锁保持, MANUAL 行不删.
+    await repo.replace_nfo_reviews(
+        meta_id,
+        [
+            _row(F.PLOT, NfoReviewStatus.MANUAL, NfoReviewChoice.NFO, nfo_value="旧简介", online_value="新简介"),
+            _row(F.TITLE, NfoReviewStatus.PENDING, None, nfo_value="旧标题", online_value="新标题"),
+        ],
+    )
+    cleared = await repo.clear_stale_field_reviews([meta_id], may_unlock=import_untouched, fields=[F.PLOT, F.TITLE])
+    assert cleared == 1
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and "plot" in meta.locked_fields and "title" not in meta.locked_fields
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta_id)
+    assert any(r.review.field is F.PLOT and r.review.status is NfoReviewStatus.MANUAL for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_no_fields_means_all(repo: Repository) -> None:
+    meta_id = await _seed_scoped(repo)
+    assert await repo.clear_stale_field_reviews([meta_id], may_unlock=import_untouched) == 4
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.locked_fields == ["actors"]
+
+
+def test_payload_fields_serialization() -> None:
+    assert "reimport_fields" not in ScrapePayload(number="A-1", reimport_reset=True).model_dump(mode="json")
+    dumped = ScrapePayload(number="A-1", reimport_reset=True, reimport_fields=[F.PLOT]).model_dump(mode="json")
+    assert dumped["reimport_fields"] == ["plot"]
+    assert ScrapePayload.model_validate({"number": "A-1"}).reimport_fields == []
+
+
+@pytest.mark.asyncio
+async def test_scrape_out_of_scope_field_keeps_lock_value_and_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _first_import(repo, resource_store, tmp_path)  # title 待审并加锁
+    handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.ONLINE))
+
+    payload = _payload(media_id, reset=True).model_copy(update={"reimport_fields": [F.PLOT, F.TAGS]})
+    result = await handler.handle(payload)
+
+    assert result.result is not None and result.result.cleared_field_reviews == 0
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert "title" in meta.locked_fields and meta.title == "中文标题"
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
+    assert [(str(r.review.field), r.review.status) for r in rows] == [("title", NfoReviewStatus.PENDING)]
+
+    # 范围含 title: 与不限范围一样解锁并写入新判定.
+    result = await handler.handle(_payload(media_id, reset=True).model_copy(update={"reimport_fields": [F.TITLE]}))
+    assert result.result is not None and result.result.cleared_field_reviews == 1
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == "日本語タイトル"

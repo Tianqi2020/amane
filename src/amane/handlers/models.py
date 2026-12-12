@@ -12,7 +12,7 @@ from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
-from ..enums import DownloadableResource
+from ..enums import DownloadableResource, MetadataField
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
@@ -120,10 +120,13 @@ class ScrapePayload(BaseModel):
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
     """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
-    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
-    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
     """「重新开始」重提的刮削带上: 旧 NFO 导入成功之后、写库之前, 清掉该片上一轮的字段审核 (待审 / 大模型判定的) 并给来自导入的锁解锁, 让新一轮判定写得进去.
     旧 NFO 找不到或解析失败 (退回普通刮削) 时什么也不动. 默认关, 旧载荷照常加载."""
+    reimport_fields: list[MetadataField] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """只在 ``reimport_reset`` 为真时生效: 清行与解锁只限这些字段, 范围外的字段上锁、审核行都原样保留 (也不走规则定值的解锁).
+    空 = 全部字段 (``reimport_reset`` 原有行为); 空时不序列化, 旧载荷照常加载."""
+    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
+    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
