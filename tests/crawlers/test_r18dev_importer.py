@@ -7,6 +7,7 @@ import pytest
 from amane.config import R18Config
 from amane.crawlers.r18dev import importer as importer_module
 from amane.crawlers.r18dev.importer import R18Importer
+from amane.crawlers.r18dev.repository import R18Repository
 
 
 class _FakeConn:
@@ -43,9 +44,9 @@ async def test_ensure_indexes_creates_upper_dvd_id_index(monkeypatch: pytest.Mon
     await R18Importer(config, MagicMock())._ensure_indexes("tmp_db")
     engine.dispose.assert_awaited_once()
     if not fail:
-        assert executed == [
-            "CREATE INDEX IF NOT EXISTS derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))"
-        ]
+        assert executed == list(R18Repository.index_statements())
+        assert "derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))" in executed[0]
+        assert len(executed) == 3
 
 
 class _RoleConn(_FakeConn):
