@@ -3004,7 +3004,7 @@ export type FacetDedupReviewListResponse = {
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask';
 
 /**
  * FacetDedupSourcesResponse

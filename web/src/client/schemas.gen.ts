@@ -5109,7 +5109,8 @@ export const FacetDedupSourceSchema = {
         'rule',
         'llm',
         'sougouwiki',
-        'manual'
+        'manual',
+        'unmask'
     ],
     title: 'FacetDedupSource'
 } as const;
