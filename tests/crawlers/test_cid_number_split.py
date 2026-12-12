@@ -2,9 +2,10 @@
 
 import pytest
 
+from amane.crawlers.models import MediaMetadata
 from amane.crawlers.r18dev.repository import content_id_candidates
 from amane.crawlers.sites.dmm import DmmCrawler
-from amane.crawlers.work_number import split_cid_number
+from amane.crawlers.work_number import split_cid_number, split_digital_cid
 
 
 @pytest.mark.parametrize(
@@ -60,3 +61,49 @@ def test_dmm_archive_urls_keep_digit_prefix() -> None:
 )
 def test_r18dev_candidates_keep_digit_prefix(number: str, expected: list[str]) -> None:
     assert content_id_candidates(number) == expected
+
+
+@pytest.mark.parametrize(
+    ("cid", "expected"),
+    [
+        ("t2800595", ("t28", "00595")),
+        ("ssis00497", ("ssis", "00497")),
+        ("13dsvr01968", ("13dsvr", "01968")),
+        ("kin801234", ("kin8", "01234")),
+        ("s2m00012", ("s2m", "00012")),
+        ("sora00652a", ("sora", "00652")),
+        ("abc", None),
+        ("", None),
+    ],
+)
+def test_split_digital_cid(cid: str, expected: tuple[str, str] | None) -> None:
+    assert split_digital_cid(cid) == expected
+
+
+@pytest.mark.parametrize(
+    ("cid", "number"),
+    [
+        ("t2800595", "T28-595"),
+        ("s2m00012", "S2M-12"),
+        ("kin801234", "KIN8-1234"),
+        ("ssis00497", "SSIS-497"),
+        ("13dsvr01968", "13DSVR-1968"),
+    ],
+)
+def test_digital_cid_to_number(cid: str, number: str) -> None:
+    assert DmmCrawler._cid_to_number(cid, retail=False) == number
+
+
+@pytest.mark.parametrize(
+    ("scraped", "asked", "expected"),
+    [
+        ("T-2800595", "T28-595", "T28-595"),
+        ("T-28595", "T28-595", "T28-595"),
+        ("SSIS-497", "SSIS-497", "SSIS-497"),
+        ("SSIS-497", "ssis-0497", "SSIS-497"),
+    ],
+)
+def test_dmm_number_aligned_to_search_number(scraped: str, asked: str, expected: str) -> None:
+    got = DmmCrawler._align_number(MediaMetadata(number=scraped), asked)
+    assert got is not None and got.number == expected
+    assert DmmCrawler._align_number(None, asked) is None
