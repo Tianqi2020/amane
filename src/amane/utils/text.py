@@ -102,6 +102,13 @@ _ZH_PRIVILEGE = re.compile(r"[*＊]?[ \t]*(?:特权|奖金|奖励|特典)信息�
 _ZH_EVENT_NOTICE = re.compile(
     r"(?:-[\s-]*)?[ \t]*(?:在)?活动期间[^\n]{0,300}?(?:不符合|没有|并不符合)活动资格。?(?:[\s·\-*＊]*(?:-[\s-]*)[*＊]?)?"
 )
+# 片商版权署名 (KMP 简介尾「『制作・著作 株式会社ケイ・エム・プロデュース』」, Q129): 括号里以「制作・著作」开头才删,
+# 机翻版 (「制作・版权」) 同样认; 没有括号时必须独占一行. 正文里提到「著作」的句子不动.
+_PROMO_CREDIT = re.compile(
+    r"[『「【][ \t]*(?:制作|製作)[・･]?(?:著作|版权|版權)[^』」】\n]{0,60}[』」】]"
+    r"|^[ \t]*(?:制作|製作)[・･](?:著作|版权|版權)[ \t：:][^\n]{0,60}$",
+    re.MULTILINE,
+)
 # 同人原作入口句 (MIMK-154「点击这里查看同人原作《…》！（从 2024 年 7 月 16 日开始分发）」): 必须同时有
 # 「点击这里 / 点此 + 查看」入口和「（从…开始分发）」括注; 单纯交代原作出处的句子 (「原版同人作品《…》请点击这里！」) 是正文, 不动.
 _ZH_ORIGINAL_ENTRY = re.compile(
@@ -151,6 +158,7 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     text = _PROMO_COUPON.sub(_drop_promo_coupon, text)
     text = _PROMO_FEATURE.sub("", text)
     text = _PROMO_DELIVERY.sub("", text)
+    text = _PROMO_CREDIT.sub("", text)
     text = _ZH_SALE_NOTICE.sub("", text)
     text = _ZH_SALE_SENTENCES.sub("", text)
     text = _ZH_PRIVILEGE.sub("", text)
