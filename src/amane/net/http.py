@@ -124,6 +124,18 @@ class RemoteInfo:
     content_type: str | None = None
 
 
+# (fork) 来源取舍读图片尺寸用: ``peek_bytes`` 与它的结果类型 (见 ``media/cover_ratio.py``)
+@dataclass(frozen=True)
+class PeekResult:
+    """``WebClient.peek_bytes`` 的结果. ``status`` 为 ``None``: 没拿到应答 (连接 / 超时 / 出站被拒 / 读流中断), 属网络问题;
+    ``data`` 为 ``None`` 且有状态码: 上游回了错误码或不可用的编码. ``final_url`` 是重定向终址."""
+
+    data: bytes | None
+    status: int | None
+    final_url: str | None
+    error: str | None = None
+
+
 def remote_info(resp: Response, fallback_url: str, *, head: bool = False) -> RemoteInfo:
     """取应答的 ``Content-Length`` / ``ETag`` / ``Last-Modified`` 与重定向终址 (下载与 HEAD 探测共用同一口径).
 
@@ -1050,6 +1062,7 @@ class WebClient:
         finally:
             await self._close(resp)
 
+    # (fork) 来源取舍读图片尺寸用, 不改 ``download`` / ``request`` 的行为
     async def peek_bytes(
         self,
         url: str,
@@ -1057,12 +1070,13 @@ class WebClient:
         *,
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
-    ) -> bytes | None:
+    ) -> PeekResult:
         """只取正文开头至多 ``limit`` 字节 (读图片尺寸用): ``Range: bytes=0-{limit-1}`` 的流式 GET, 读够就切断, 不下载整份.
 
         与 ``download`` 走同一个 ``request`` 入口 (出站检查、代理、按 host 的限速与并发闸门、证书校验都一样), 不重试.
-        上游忽略 ``Range`` 回 200 时照样只读 ``limit`` 字节后切断. 带 ``Content-Encoding`` 的应答不可靠 (长度与位置对不上), 当取不到.
-        网络失败或状态码不是 200 / 206 返回 ``None``.
+        上游忽略 ``Range`` 回 200 时照样只读 ``limit`` 字节后切断. 带 ``Content-Encoding`` 的应答不可靠
+        (长度与位置对不上), 当取不到. 不抛异常: ``PeekResult.status`` 为 ``None`` 表示没有拿到应答 (连接 / 超时 / 出站被拒),
+        状态码 >= 400 时 ``data`` 为 ``None``; 调用方据此区分「网络问题」与「上游没有」.
         """
         try:
             with skip_body_recording():
@@ -1076,12 +1090,16 @@ class WebClient:
                     max_attempts=1,
                     for_download=True,
                 )
-        except RequestError as e:
-            logger.info("peek failed", url=url, status=e.failure.status if e.failure else None, error=e.message)
-            return None
+        except SourceError as e:  # 请求错误、出站被拒、逐请求闸门不放行 (账号停用 / 预算): 都没有应答
+            status = e.failure.status if isinstance(e, RequestError) and e.failure else None
+            logger.info("peek failed", url=url, status=status, error=str(e))
+            return PeekResult(None, status, None, str(e) or type(e).__name__)
+        final_url = str(resp.url) if resp.url else url
         try:
-            if resp.status_code not in (200, 206) or resp.headers.get("Content-Encoding", "identity") != "identity":
-                return None
+            if resp.status_code not in (200, 206):
+                return PeekResult(None, resp.status_code, final_url, "unexpected status")
+            if resp.headers.get("Content-Encoding", "identity") != "identity":
+                return PeekResult(None, resp.status_code, final_url, "encoded body")
             buf = bytearray()
             try:
                 async for chunk in resp.aiter_content():
@@ -1090,8 +1108,8 @@ class WebClient:
                         break
             except CurlError as e:
                 logger.info("peek stream failed", url=url, error=f"{type(e).__name__}: {e}")
-                return None
-            return bytes(buf[:limit])
+                return PeekResult(None, None, final_url, f"{type(e).__name__}: {e}")
+            return PeekResult(bytes(buf[:limit]), resp.status_code, final_url, None)
         finally:
             await self._close(resp)
 
