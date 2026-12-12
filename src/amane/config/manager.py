@@ -52,6 +52,7 @@ from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
 from .secrets import SecretText
+from .source_guard import ensure_outside_source_checkout
 
 logger = structlog.get_logger()
 
@@ -2276,6 +2277,7 @@ class ConfigManager:
         """TOML 不存在时写入默认文件再加载."""
         if cold is None:
             cold = ColdSettings()
+        ensure_outside_source_checkout(cold.data_dir)
 
         config_path = cold.config_path
 
