@@ -13,6 +13,7 @@ from amane.aggregate.special_edition import SPECIAL_EDITION_TAG, apply_special_e
 from amane.crawlers.editions import EditionBasis, EditionKind, EditionRef
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.enums import Language
+from amane.lineage import store as store_module
 from amane.lineage.append_only import table_sql
 from amane.lineage.product import product_key_of_snapshot
 from amane.lineage.recorder import build_verdicts
@@ -247,3 +248,76 @@ def test_unfound_special_edition_skips_when_a_special_site_already_gave_the_valu
     fd = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
     result = _agg(149, {"dmm": {"edition": {"kind": "special"}}})
     assert unfound_special_edition(result, fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+
+
+_FD = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        # 降级 / 存疑 / 排除的快照 (身份标记) 不当证据
+        ({"dmm": {"edition": None, "_identity": {"state": "demoted"}, "edition_candidates": [_MIRROR_SPECIAL]}}, "id"),
+        # 兜底来源的快照不当证据
+        ({"dmm": {"edition": None, "_rescue": True, "edition_candidates": [_MIRROR_SPECIAL]}}, "rescue"),
+        # 旧 NFO 导入的快照不当证据
+        ({"local_nfo": {"edition": None, "edition_candidates": [_MIRROR_SPECIAL]}}, "nfo"),
+        # 镜像里的特典版片长对不上这个文件 (178 分 vs 文件 180 分以外的 164 分以下): 不是这个文件的版次
+        ({"dmm": {"edition": None, "edition_candidates": [{**_MIRROR_SPECIAL, "runtime": 100}]}}, "runtime"),
+    ],
+    ids=lambda x: x if isinstance(x, str) else "",
+)
+def test_unfound_special_edition_ignores_untrusted_snapshots(raw: dict[str, dict], kind: str) -> None:
+    result = _agg(149, raw)
+    assert kind
+    assert unfound_special_edition(result, _FD, file_name="SDDE-733.mp4", nfo_title=None, nfo_source_url=None) is None
+
+
+def test_unfound_special_edition_does_not_change_runtime_when_identity_is_held() -> None:
+    """身份存疑 (有被搁置的站): 即使文件名带特典标记也不改片长."""
+    result = _agg(149)
+    result.held_sources = [object()]  # type: ignore[list-item]
+    assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+
+
+def test_special_edition_tag_obeys_the_tags_field_blacklist() -> None:
+    """给出特典版的站不在标签字段链上 (被 field_blacklist 剔除): 不加标签, 其余照旧; 没给链 (None) 时不限."""
+    special = _film(_SP_TITLE, 164, "2024-08-06", edition=_ref())
+
+    def fresh() -> AggregatedMetadata:
+        return AggregatedMetadata(number="SDDE-733", field_sources={"title": "dmm", "runtime": "dmm"})
+
+    banned = fresh()
+    assert apply_special_edition_tag(banned, {"dmm": special}, allowed_sites=["javbus"]) is False
+    assert banned.tags == []
+    allowed = fresh()
+    assert apply_special_edition_tag(allowed, {"dmm": special}, allowed_sites=["dmm", "javbus"]) is True
+    assert allowed.tags == [SPECIAL_EDITION_TAG]
+    free = fresh()
+    assert apply_special_edition_tag(free, {"dmm": special}) is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_column_add_is_tolerated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """另一个连接刚把列加上 (ALTER 报 duplicate column name): 视为已达到目的; 别的错误照常抛."""
+    async with aiosqlite.connect(tmp_path / "l.db") as conn:
+        await conn.execute("CREATE TABLE t (a TEXT)")
+        monkeypatch.setattr(store_module, "_APPENDED_COLUMNS", {"t": {"b": "TEXT"}})
+        real = conn.execute
+
+        def racing(sql: str, *args: Any):
+            if sql.startswith("ALTER"):
+                raise store_module.sqlite3.OperationalError("duplicate column name: b")
+            return real(sql, *args)
+
+        monkeypatch.setattr(conn, "execute", racing)
+        await store_module._ensure_appended_columns(conn)
+
+        def broken(sql: str, *args: Any):
+            if sql.startswith("ALTER"):
+                raise store_module.sqlite3.OperationalError("disk I/O error")
+            return real(sql, *args)
+
+        monkeypatch.setattr(conn, "execute", broken)
+        with pytest.raises(store_module.sqlite3.OperationalError):
+            await store_module._ensure_appended_columns(conn)

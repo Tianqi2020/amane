@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import structlog
@@ -86,6 +86,7 @@ def build_values(
     task_id: int | None,
     item_sources: Mapping[str, Mapping[str, str]] | None = None,
     item_origins: Mapping[str, str] | None = None,
+    field_notes: Mapping[str, Sequence[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
@@ -108,7 +109,7 @@ def build_values(
         origin = _origin_of(name, source, name in locked)
         for index, group, item in items:
             row_source = source
-            steps: list[str] = []
+            steps: list[str] = list((field_notes or {}).get(name, ()))
             supporters: list[str] = []
             if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
                 row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
@@ -290,6 +291,7 @@ async def record_scrape(
         task_id=task_id,
         item_sources=result.metadata.item_sources,
         item_origins=result.metadata.item_origins,
+        field_notes=result.field_notes,
     )
     judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
     # 字段分歧清单 (只记录, 不改值).
