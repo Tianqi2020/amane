@@ -674,7 +674,9 @@ async def test_weak_actor_merge_confirmed_on_the_review_page_is_archived_and_und
 ) -> None:
     """审核页确认弱证据的演员待审组: 合并一律存档, 撤销后双方整行还原 (生产连接外键打开, 被并方的关联行随级联删除)."""
     async with repo._write_session() as session:
-        session.add_all([Actor(name="つぼみ", bust=80), Actor(name="石原希望", height=160, field_sources={"height": "x"})])
+        session.add_all(
+            [Actor(name="つぼみ", bust=80), Actor(name="石原希望", height=160, field_sources={"height": "x"})]
+        )
         await session.commit()
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR,
