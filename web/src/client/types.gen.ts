@@ -218,6 +218,20 @@ export type ActorDupMergeSubmission = {
 export type ActorField = 'gender' | 'birthday' | 'birthplace' | 'height' | 'bust' | 'waist' | 'hip' | 'cup' | 'overview' | 'tagline' | 'image_urls' | 'aliases';
 
 /**
+ * ActorFieldResolveResponse
+ */
+export type ActorFieldResolveResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Status
+     */
+    status: string;
+};
+
+/**
  * ActorFieldReviewResponse
  *
  * 多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做).
@@ -5744,6 +5758,134 @@ export type IdentityReviewStatus = 'pending' | 'resolved';
 export type IdentityVerdict = 'no' | 'undecided' | 'low_confidence' | 'unavailable' | 'duration';
 
 /**
+ * ImageCandidate
+ */
+export type ImageCandidate = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Role
+     */
+    role: string;
+    /**
+     * Width
+     */
+    width?: number | null;
+    /**
+     * Height
+     */
+    height?: number | null;
+    /**
+     * Distance
+     */
+    distance?: number | null;
+};
+
+/**
+ * ImageReviewAction
+ */
+export type ImageReviewAction = 'choose' | 'keep';
+
+/**
+ * ImageReviewItem
+ */
+export type ImageReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    kind: ImageReviewKind;
+    status: ImageReviewStatus;
+    resolution: ImageReviewResolution | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Candidates
+     */
+    candidates: Array<ImageCandidate>;
+    /**
+     * Chosen Url
+     */
+    chosen_url: string | null;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ImageReviewKind
+ */
+export type ImageReviewKind = 'cover_mismatch' | 'low_resolution' | 'local_differs';
+
+/**
+ * ImageReviewListResponse
+ */
+export type ImageReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<ImageReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * ImageReviewResolution
+ */
+export type ImageReviewResolution = 'chosen' | 'kept' | 'cleared';
+
+/**
+ * ImageReviewResolveRequest
+ */
+export type ImageReviewResolveRequest = {
+    action: ImageReviewAction;
+    /**
+     * Url
+     */
+    url?: string | null;
+};
+
+/**
+ * ImageReviewResolveResponse
+ */
+export type ImageReviewResolveResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    status: ImageReviewStatus;
+    resolution: ImageReviewResolution | null;
+};
+
+/**
+ * ImageReviewStatus
+ */
+export type ImageReviewStatus = 'pending' | 'resolved';
+
+/**
  * ImageTrashListing
  */
 export type ImageTrashListing = {
@@ -8989,6 +9131,12 @@ export type NfoConfig = {
      */
     duplicate_check?: boolean;
     /**
+     * Gate Kinds
+     *
+     * 整理前有这些类别的待审项 (字段冲突、演员 / 片商写法查重、打码还原、共演、封面等) 的影片暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理; 处理完下次整理自动放行. 不在其中的类别不挡落盘
+     */
+    gate_kinds?: Array<UnresolvedGateKind>;
+    /**
      * Lockdata
      *
      * 写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖
@@ -9677,6 +9825,10 @@ export type OrganizeConflict = {
      */
     target: string;
     reason: OrganizeConflictReason;
+    /**
+     * Detail
+     */
+    detail?: string;
 };
 
 /**
@@ -9684,7 +9836,7 @@ export type OrganizeConflict = {
  *
  * 整理未处理的原因.
  */
-export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed' | 'segments_pending';
+export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed' | 'unresolved_reviews' | 'segments_pending';
 
 /**
  * OrganizeResult
@@ -16776,6 +16928,75 @@ export type UnmaskTagSourcesResponse = {
 export type UnreachableCause = 'root_unset' | 'root_missing' | 'disk_offline';
 
 /**
+ * UnresolvedFilm
+ */
+export type UnresolvedFilm = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Items
+     */
+    items: Array<UnresolvedItemResponse>;
+};
+
+export type UnresolvedGateKind = 'nfo_field' | 'actor_field' | 'facet_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
+
+/**
+ * UnresolvedItemResponse
+ */
+export type UnresolvedItemResponse = {
+    kind: UnresolvedKind;
+    /**
+     * Detail
+     */
+    detail: string;
+    /**
+     * Tab
+     */
+    tab: string;
+    /**
+     * Ref Id
+     */
+    ref_id?: number | null;
+    /**
+     * Subject
+     */
+    subject?: string | null;
+};
+
+/**
+ * UnresolvedKind
+ *
+ * 落盘前确认的未决项类别 (``aggregate/unresolved.py``): 每类对应一张审核表里的待审行; 整理时有任一类未决就暂不落盘.
+ */
+export type UnresolvedKind = 'nfo_field' | 'actor_field' | 'facet_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
+
+/**
+ * UnresolvedListResponse
+ */
+export type UnresolvedListResponse = {
+    summary: UnresolvedSummaryResponse;
+    /**
+     * Films
+     */
+    films: Array<UnresolvedFilm>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * UnresolvedSeriesItem
  *
  * 名下有影片、却未找到 DMM 系列 ID 的本地系列.
@@ -16790,6 +17011,30 @@ export type UnresolvedSeriesItem = {
      * Checked At
      */
     checked_at: string;
+};
+
+/**
+ * UnresolvedSummaryResponse
+ */
+export type UnresolvedSummaryResponse = {
+    /**
+     * Blocked Films
+     */
+    blocked_films: number;
+    /**
+     * Ready Films
+     */
+    ready_films: number;
+    /**
+     * By Kind
+     */
+    by_kind: {
+        [key in UnresolvedKind]?: number;
+    };
+    /**
+     * Gate Kinds
+     */
+    gate_kinds: Array<UnresolvedKind>;
 };
 
 /**
@@ -20267,6 +20512,138 @@ export type ResolveUnmaskRecordResponses = {
 };
 
 export type ResolveUnmaskRecordResponse = ResolveUnmaskRecordResponses[keyof ResolveUnmaskRecordResponses];
+
+export type ListUnresolvedData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/reviews/unresolved';
+};
+
+export type ListUnresolvedErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListUnresolvedError = ListUnresolvedErrors[keyof ListUnresolvedErrors];
+
+export type ListUnresolvedResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnresolvedListResponse;
+};
+
+export type ListUnresolvedResponse = ListUnresolvedResponses[keyof ListUnresolvedResponses];
+
+export type ResolveActorFieldReviewData = {
+    body?: never;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/actor-field/{review_id}/resolve';
+};
+
+export type ResolveActorFieldReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveActorFieldReviewError = ResolveActorFieldReviewErrors[keyof ResolveActorFieldReviewErrors];
+
+export type ResolveActorFieldReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActorFieldResolveResponse;
+};
+
+export type ResolveActorFieldReviewResponse = ResolveActorFieldReviewResponses[keyof ResolveActorFieldReviewResponses];
+
+export type ListImageReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: ImageReviewStatus | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/reviews/images';
+};
+
+export type ListImageReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListImageReviewsError = ListImageReviewsErrors[keyof ListImageReviewsErrors];
+
+export type ListImageReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageReviewListResponse;
+};
+
+export type ListImageReviewsResponse = ListImageReviewsResponses[keyof ListImageReviewsResponses];
+
+export type ResolveImageReviewData = {
+    body: ImageReviewResolveRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/images/{review_id}/resolve';
+};
+
+export type ResolveImageReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveImageReviewError = ResolveImageReviewErrors[keyof ResolveImageReviewErrors];
+
+export type ResolveImageReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageReviewResolveResponse;
+};
+
+export type ResolveImageReviewResponse = ResolveImageReviewResponses[keyof ResolveImageReviewResponses];
 
 export type BrowserBackendsData = {
     body?: never;

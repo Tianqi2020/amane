@@ -193,7 +193,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "nfo",
             title: "organizeChecks",
-            fields: ["duplicate_check", "series_folder_check"],
+            fields: ["duplicate_check", "series_folder_check", "gate_kinds"],
           },
           { section: "video_info", advanced: ["probe_concurrency"] },
           { section: "file_marks", advanced: ["settle_seconds"] },

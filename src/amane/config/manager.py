@@ -1798,6 +1798,14 @@ def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
     }
 
 
+type UnresolvedGateKind = Literal["nfo_field", "actor_field", "facet_dedup", "actor_dup", "unmask", "costar", "image"]
+"""落盘前确认挡片的未决项类别, 取值同 ``UnresolvedKind``; 配置层不依赖数据库模型, 故用字面量 (测试核对两边一致)."""
+
+
+def _default_gate_kinds() -> list[UnresolvedGateKind]:
+    return ["nfo_field", "actor_field", "facet_dedup", "actor_dup", "unmask", "costar", "image"]
+
+
 class NfoConfig(SettingsModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
@@ -1835,6 +1843,13 @@ class NfoConfig(SettingsModel):
         description=(
             "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
             "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
+        ),
+    )
+    gate_kinds: list[UnresolvedGateKind] = Field(
+        default_factory=_default_gate_kinds,
+        description=(
+            "整理前有这些类别的待审项 (字段冲突、演员 / 片商写法查重、打码还原、共演、封面等) 的影片暂不整理: 不移动视频、不写 NFO、不动图片, "
+            "留在原处等人工处理; 处理完下次整理自动放行. 不在其中的类别不挡落盘"
         ),
     )
     lockdata: bool = Field(
