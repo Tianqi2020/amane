@@ -95,8 +95,13 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         resources = await self._store.list_all()
         # 头像默认不超分 (``sr.actor_avatar``): 先收齐头像资源, 循环里跳过. 没给 repo 就无从分辨头像, 不过滤.
         avatars: set[str] = set()
-        if not self._config.sr.actor_avatar and self._repo is not None:
-            avatars = await actor_avatar_locators(self._repo, self._store)
+        if not self._config.sr.actor_avatar:
+            if self._repo is not None:
+                avatars = await actor_avatar_locators(self._repo, self._store)
+            else:
+                logger.warning(
+                    "sr.actor_avatar is off but no repo given: actor avatars cannot be told apart, not filtered"
+                )
         scanned = upscaled = skipped = failed = 0
         stop_reason: str | None = None
         unloaded: list[str] = []
