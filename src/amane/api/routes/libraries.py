@@ -8,7 +8,7 @@ from ...app.runtime import AppRuntime
 from ...db.models import Library, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
-from ...handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT
+from ...handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT, refresh_scan_only_alerts, related_library_ids
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
 from ..models import (
@@ -194,7 +194,8 @@ async def update_library(
     if "path" in updates:
         runtime.inventory_store.drop_library(library_id)
         runtime.legacy_cleanup_store.drop_library(library_id)
-    runtime.alerts.clear(f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}")
+    # 去向 / 纠错去向改了, 本库是不是只扫描库跟着变: 重算本库与它的去向库的提醒.
+    await refresh_scan_only_alerts(repo, runtime.alerts, related_library_ids(lib))
 
     return (await _library_responses(repo, [lib]))[0]
 
@@ -232,6 +233,7 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
     report = await repo.delete_library_report(library_id)
     runtime.inventory_store.drop_library(library_id)
     runtime.legacy_cleanup_store.drop_library(library_id)
+    runtime.alerts.clear(f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}")
     logger.info(
         "library deleted",
         library_id=library_id,
