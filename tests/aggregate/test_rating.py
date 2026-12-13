@@ -5,7 +5,7 @@ import pytest
 from amane.aggregate.rating import compute_rating, score_counts_from_raw
 from amane.config import RatingConfig, RatingMode
 
-_WEIGHTED = RatingConfig()
+_WEIGHTED = RatingConfig(prior_mean=8.0)  # 用例按 C=8 推算, 与默认值脱钩
 _PRIORITY = RatingConfig(mode=RatingMode.PRIORITY)
 
 
@@ -29,9 +29,9 @@ _PRIORITY = RatingConfig(mode=RatingMode.PRIORITY)
         # 单站人数封顶 100: 权重 (100, 10)
         ({"a": 6.0, "b": 9.0}, {"a": 1000, "b": 10}, _WEIGHTED, False, 6.42),
         # max_votes_per_site = 0 不封顶: 权重 (1000, 10)
-        ({"a": 6.0, "b": 9.0}, {"a": 1000, "b": 10}, RatingConfig(max_votes_per_site=0), False, 6.05),
+        ({"a": 6.0, "b": 9.0}, {"a": 1000, "b": 10}, RatingConfig(prior_mean=8.0, max_votes_per_site=0), False, 6.05),
         # 封顶同样作用于缺人数的假定值
-        ({"a": 6.0}, {}, RatingConfig(assumed_votes=500, max_votes_per_site=50), False, 6.33),
+        ({"a": 6.0}, {}, RatingConfig(prior_mean=8.0, assumed_votes=500, max_votes_per_site=50), False, 6.33),
         # min_votes = 0: 不修正, 即人数加权平均
         ({"a": 6.0}, {"a": 5}, RatingConfig(min_votes=0), False, 6.0),
         ({"a": 6.0, "b": 9.0}, {"a": 30, "b": 70}, RatingConfig(min_votes=0), False, 8.1),
