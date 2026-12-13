@@ -239,6 +239,11 @@ class ExternalSubtitleState:
     chinese_subtitle: bool
     judgement: dict[str, Any]
 
+    @property
+    def has_subtitle(self) -> bool:
+        """这次检查得到的中字生效值 (与 ``MediaFile.has_subtitle`` 同口径: 已判定取判定)."""
+        return self.chinese_subtitle
+
     def changes_for(self, media: MediaFile) -> MediaFileUpdates:
         """与库里现值不同的部分; 沿用旧记录时判定记录不变, 不产生写入."""
         changes: MediaFileUpdates = {}

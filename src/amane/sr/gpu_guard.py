@@ -40,6 +40,7 @@ _NON_LLM_TASKS = (
     "performer_flag_sync",  # (fork)
     "performer_flag_recompute",  # (fork)
     "nfo_field_sync",
+    "file_marks",  # (fork)
     "semantic_benchmark",
 )
 
