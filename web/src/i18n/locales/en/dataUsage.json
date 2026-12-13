@@ -263,7 +263,7 @@
     "current": "{{value}} entries",
     "loadError": "Failed to load the output manifest",
     "disabled": "The output manifest is disabled (its database could not be opened); writes are unaffected.",
-    "unrecorded": "{{value}} writes were not recorded in the manifest (the manifest database could not be written; the write itself completed). See the log and outputs.unrecorded.jsonl in the data directory.",
+    "unrecorded": "{{value}} writes since the last check were not recorded in the manifest ({{total}} in total; the manifest database could not be written; the write itself completed). See the log and outputs.unrecorded.jsonl in the data directory. The count restarts from 0 after the next check.",
     "neverChecked": "Never checked.",
     "ok": "{{value}} match",
     "problems": "{{value}} with problems",
@@ -280,7 +280,9 @@
       "action": "Action",
       "size": "Size",
       "at": "Time",
-      "check": "Check"
+      "check": "Check",
+      "task": "Task",
+      "detail": "Detail"
     },
     "kinds": {
       "nfo": "NFO",
@@ -311,6 +313,9 @@
       "replaced": "Replaced",
       "unreadable": "Unreadable",
       "unchecked": "Unchecked"
-    }
+    },
+    "problemsDetail": "Problem details",
+    "problemsHide": "Hide details",
+    "problemsEmpty": "No problem files found by the last check."
   }
 }

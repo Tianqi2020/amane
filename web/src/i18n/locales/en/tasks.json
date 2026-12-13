@@ -608,8 +608,14 @@
       "unreadable": "{{value}} unreadable",
       "unrecorded": "{{value}} writes were not recorded in the manifest",
       "unreachableRoots": "Library roots unreachable: {{roots}}",
-      "truncated": "Only the first problems are listed; see each film's detail page for the rest",
-      "duration": "took {{value}} s"
+      "truncated": "Only the first problems are listed; see the problem details on the Output manifest card in Data Management for the rest",
+      "duration": "took {{value}} s",
+      "status": {
+        "missing": "Missing",
+        "modified": "Modified",
+        "replaced": "Replaced",
+        "unreadable": "Unreadable"
+      }
     }
   },
   "status": {

@@ -542,8 +542,14 @@
       "unreadable": "读不到 {{value}}",
       "unrecorded": "有 {{value}} 次写盘没记进清单",
       "unreachableRoots": "库根读不到: {{roots}}",
-      "truncated": "只列出前面的问题, 其余请到影片详情查看",
-      "duration": "用时 {{value}} 秒"
+      "truncated": "只列出前面的问题, 其余请到数据管理页的「成果清单」卡片看问题明细",
+      "duration": "用时 {{value}} 秒",
+      "status": {
+        "missing": "丢了",
+        "modified": "被改了",
+        "replaced": "被换了",
+        "unreadable": "读不到"
+      }
     }
   },
   "status": {

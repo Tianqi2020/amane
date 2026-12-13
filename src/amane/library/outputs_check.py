@@ -9,7 +9,9 @@
 - ``replaced``: 被换成别的东西 (清单记的是文件, 现在是链接 / 目录, 或反过来).
 - ``unreadable``: 读不了 (库根不可达、权限、网络错误): 不能据此说丢了或被改了.
 
-库根不可达 (NAS 掉线) 时整库的行一律 ``unreadable``, 不会被误报成「丢了」. 读 NAS 要限速: 调用方一次只读一个文件, 每秒不超过
+库根不可达 (NAS 掉线) 时整库的行一律 ``unreadable``, 不会被误报成「丢了」. 核对中途掉线也一样: 读到「路径不存在」时先不带缓存重探库根
+(行没记库根的探路径的盘符根 / ``\\\\server\\share\\``), 探不到就记 ``unreadable`` 并把这个根标成不可达, 后面的行直接 ``unreadable`` (Windows 网络路径
+断开在 Python 里就是 ``FileNotFoundError``). 读 NAS 要限速: 调用方一次只读一个文件, 每秒不超过
 ``max_per_second`` 个 (见 ``check_batch``).
 """
 
@@ -51,8 +53,8 @@ class RowCheck:
     detail: str | None = None
 
 
-def text_diff(old: bytes, new: bytes) -> str:
-    """两份文本的差异摘要: 先给增删行数, 再列前几处变化 (每行截断)."""
+def text_diff(old: bytes, new: bytes, *, counts_only: bool = False) -> str:
+    """两份文本的差异摘要: 先给增删行数, 再列前几处变化 (每行截断). ``counts_only`` 只给增删行数 (strm 内容可能带签名 / 令牌, 不外露)."""
     old_lines = old.decode("utf-8", errors="replace").splitlines()
     new_lines = new.decode("utf-8", errors="replace").splitlines()
     changes = [
@@ -64,6 +66,8 @@ def text_diff(old: bytes, new: bytes) -> str:
     removed = len(changes) - added
     shown = [(line if len(line) <= 160 else line[:157] + "...") for line in changes[:DIFF_LINES]]
     head = f"增 {added} 行 / 删 {removed} 行"
+    if counts_only:
+        return head
     more = f"\n... 另有 {len(changes) - DIFF_LINES} 处变化" if len(changes) > DIFF_LINES else ""
     return (head + "\n" + "\n".join(shown) + more)[:DETAIL_LIMIT]
 
@@ -79,12 +83,38 @@ def _entry_of(mode: int) -> str:
 _ENTRY_NAMES = {"file": "文件", "link": "链接", "dir": "目录"}
 
 
-def check_row(row: Mapping[str, Any]) -> RowCheck:
-    """核对一行 (``OutputsStore.checkable`` 给出的完整行, 含原文)."""
+def _probe_dir(path: str) -> bool:
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
+def reach_target(row: Mapping[str, Any]) -> str | None:
+    """这一行用来判断「读得到吗」的根: 记了库根用库根, 没记 (无库根的 strm / 软链、.nfo.bak) 用路径的盘符根或 ``\\\\server\\share\\``."""
+    root = row.get("library_root")
+    if root:
+        return str(root)
+    anchor = Path(str(row["path"])).anchor
+    return anchor or None
+
+
+def check_row(row: Mapping[str, Any], reachable: dict[str, bool] | None = None) -> RowCheck:
+    """核对一行 (``OutputsStore.checkable`` 给出的完整行, 含原文).
+
+    读到「路径不存在」时先不判丢了: 不带缓存重探库根 (``reach_target``), 探不到记 ``unreadable``, 并在 ``reachable`` 里把这个根标成不可达.
+    """
     path = Path(row["path"])
     try:
         st = os.lstat(path)
-    except FileNotFoundError, NotADirectoryError:
+    except FileNotFoundError:
+        target = reach_target(row)
+        if target is not None and not _probe_dir(target):
+            if reachable is not None:
+                reachable[target] = False
+            return RowCheck(CheckStatus.UNREADABLE, f"库根不可达: {target}")
+        return RowCheck(CheckStatus.MISSING, "路径上没有东西")
+    except NotADirectoryError:
         return RowCheck(CheckStatus.MISSING, "路径上没有东西")
     except OSError as exc:
         return RowCheck(CheckStatus.UNREADABLE, f"读不了: {exc}")
@@ -144,18 +174,16 @@ def _diff_suffix(row: Mapping[str, Any], path: Path) -> str:
         return ""
     if len(new) > 256 * 1024:
         return "\n(现在的文件太大, 不给差异)"
-    return "\n" + text_diff(old, new)
+    # strm 的内容可能带签名或令牌 (strm_content_template), 只给增删行数, 不列内容.
+    return "\n" + text_diff(old, new, counts_only=row.get("kind") == "strm")
 
 
 def root_reachable(root: str | None, cache: dict[str, bool]) -> bool:
-    """库根目录是否读得到 (一次核对里每个库根只探测一次); 没记库根的行按可达处理."""
+    """库根目录 (或无库根行的盘符根) 是否读得到; 每个根探测一次并缓存 (掉线后由 ``check_row`` 改写缓存)."""
     if not root:
         return True
     if root not in cache:
-        try:
-            cache[root] = Path(root).is_dir()
-        except OSError:
-            cache[root] = False
+        cache[root] = _probe_dir(root)
     return cache[root]
 
 
@@ -172,15 +200,16 @@ def check_batch(
     results: list[tuple[Mapping[str, Any], RowCheck]] = []
     last = clock() - interval
     for row in rows:
-        if not root_reachable(row.get("library_root"), reachable):
-            results.append((row, RowCheck(CheckStatus.UNREADABLE, f"库根不可达: {row.get('library_root')}")))
+        target = reach_target(row)
+        if not root_reachable(target, reachable):
+            results.append((row, RowCheck(CheckStatus.UNREADABLE, f"库根不可达: {target}")))
             continue
         wait = interval - (clock() - last)
         if wait > 0:
             sleep(wait)
         last = clock()
         try:
-            results.append((row, check_row(row)))
+            results.append((row, check_row(row, reachable)))
         except Exception as exc:  # 一行出错不拖累其余
             results.append((row, RowCheck(CheckStatus.UNREADABLE, f"{type(exc).__name__}: {exc}")))
     return results
