@@ -31,6 +31,7 @@ from ..handlers import (
     DiscardRestoreHandler,
     FacetDedupHandler,
     FacetNamesSyncHandler,
+    FileMarksHandler,  # (fork)
     GenreCanonicalizeHandler,
     LegacyCleanupHandler,
     LegacyCleanupStore,
@@ -935,7 +936,11 @@ def build_handlers(
     cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(
-            repo, hot.watcher.media_extensions, inventory_store, video_info=hot.video_info
+            repo,
+            hot.watcher.media_extensions,
+            inventory_store,
+            video_info=hot.video_info,
+            file_marks=hot.file_marks,  # (fork)
         ),
         TaskType.SCRAPE: ScrapeHandler(
             repo,
@@ -1029,6 +1034,16 @@ def build_handlers(
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
         TaskType.VIDEO_INFO_BACKFILL: VideoInfoBackfillHandler(repo, hot),
+        TaskType.FILE_MARKS: FileMarksHandler(  # (fork)
+            repo,
+            hot,
+            resource_store,
+            web_client,
+            safe_dirs=safe_dirs,
+            watermark_dir=user_watermark_dir(state_dir) if state_dir is not None else None,
+            library_locks=library_locks,
+            hot_source=hot_source,
+        ),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
