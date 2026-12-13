@@ -137,12 +137,13 @@ def test_transitive_strong_pairs_form_one_group() -> None:
 
 
 def test_cluster_with_inner_conflict_is_not_merged() -> None:
-    """1-2 强、2-3 强, 但 1 与 3 的 wikidata 矛盾: 整组不合并."""
-    a = _a(1, provider_ids={"minnano": "https://x/actress1.html", "avbase": "1", "wikidata": "Q1"})
-    b = _a(2, provider_ids={"minnano": "https://x/actress1.html", "avbase": "1", "javdb": "j"})
-    c = _a(3, provider_ids={"javdb": "j", "avbase": "1", "wikidata": "Q9", "minnano": "https://x/actress2.html"})
+    """1-2 强 (minnano + avbase)、2-3 强 (javdb + wikidata), 但 1 与 3 的 twitter 不同: 整组不合并, 都转待审."""
+    a = _a(1, provider_ids={**MINNANO, "avbase": "9", "twitter": "t1"})
+    b = _a(2, provider_ids={**MINNANO, "avbase": "9", "javdb": "j", "wikidata": "Q1"})
+    c = _a(3, provider_ids={"javdb": "j", "wikidata": "Q1", "twitter": "t3"})
     groups = judge_actor_duplicates([a, b, c])
-    assert all(g.verdict is Verdict.WEAK for g in groups)
+    assert groups and all(g.verdict is Verdict.WEAK for g in groups)
+    assert any("组内另有成员矛盾" in r for g in groups for r in g.weak_reasons)
 
 
 def test_alias_cross_reference_alone_is_weak() -> None:
