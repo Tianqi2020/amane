@@ -60,6 +60,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   series_refresh: IconBooks,
   facet_dedup: IconArrowMerge,
   facet_names_sync: IconLanguage,
+  performer_flag_sync: IconDatabase,
   nfo_field_sync: IconFileText,
   nfo_tag_repair: IconTagOff,
   genre_canonicalize: IconTags,
