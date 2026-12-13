@@ -25,6 +25,7 @@ from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, Ta
 from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
+from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
@@ -77,6 +78,7 @@ __all__ = [
     "OrphanEntity",
     "OrphanKindScan",
     "OrphansRepoMixin",
+    "PerformerFlagsRepoMixin",
     "ProvenanceCounts",
     "ProvenanceRepoMixin",
     "ReadjudicateFile",

@@ -40,6 +40,7 @@ class Repository(
     repos.OrganizeHistoryRepoMixin,
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
+    repos.PerformerFlagsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

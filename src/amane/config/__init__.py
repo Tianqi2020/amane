@@ -23,6 +23,7 @@ from .manager import (
     NfoImportConfig,
     NfoLlmProvider,
     NfoTagRule,
+    PerformerFlagConfig,  # (fork)
     PluginConfig,
     R18Config,
     RatingConfig,
@@ -63,6 +64,7 @@ __all__ = [
     "NfoImportConfig",
     "NfoLlmProvider",
     "NfoTagRule",
+    "PerformerFlagConfig",  # (fork)
     "PluginConfig",
     "R18Config",
     "RatingConfig",
