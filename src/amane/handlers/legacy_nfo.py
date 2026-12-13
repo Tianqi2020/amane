@@ -45,6 +45,40 @@ def narrowed_note(kept: Iterable[str], dropped: Iterable[str]) -> str:
     return f"{NARROWED_NOTE_PREFIX}{'、'.join(sorted(kept))} 的数据, 丢弃 {'、'.join(sorted(dropped))}"
 
 
+DROPPED_ACTORS_KEY = "_legacy_actors_dropped"
+"""判定行 ``evidence`` 里记旧 NFO 独有、已被筛掉的演员 (Q178). ``nfo_value`` 存旧 NFO 的完整名单, 用户选「保留 NFO」时整份恢复;
+下划线开头的键不是站点, 不算站点证据 (``site_evidence``)."""
+
+
+WRITTEN_BY_KEY = "_legacy_actors_written"
+"""判定行 ``evidence`` 里记进筛选的旧 NFO 演员各自的写过情况 (每人一条「名字: 文案」): 「只有一个站点组写过 (站名)」或「没有任何站写过」,
+审核时一眼分得出. 与 ``DROPPED_ACTORS_KEY`` 一样不算站点证据."""
+
+
+MERGED_ACTORS_KEY = "_legacy_actors_merged"
+"""判定行 ``evidence`` 里记 UNION 时因为与网上某人是同一人 (强证据) 而没并进名单的旧 NFO 演员 (每人一条「旧写法 = 网上写法 (依据)」);
+疑似同一人 (只有别名表) 的写 ``SUSPECT_ACTORS_KEY``. 不算站点证据."""
+SUSPECT_ACTORS_KEY = "_legacy_actors_duplicate_suspect"
+ADOPTED_KEY = "_legacy_actors_adopted"
+"""判定行 ``evidence`` 里记因为用户在共演待审里采纳过才在最终名单里的旧 NFO 演员 (采纳 = 他是另一个人; 并集时没被去重或筛掉, 或取值之后补进来). 不算站点证据."""
+ADOPTED_MALE_KEY = "_legacy_actors_adopted_male"
+"""判定行 ``evidence`` 里记用户采纳过、但有男性证据而不补进名单的旧 NFO 演员 (「NFO 只收女演员」仍然生效). 不算站点证据."""
+
+
+def site_evidence(evidence: Mapping[str, FieldValue]) -> dict[str, FieldValue]:
+    """判定行的站点证据 (去掉下划线开头的内部记录)."""
+    return {key: value for key, value in evidence.items() if not key.startswith("_")}
+
+
+def effective_nfo_value(review: NfoFieldReview) -> FieldValue | None:
+    """判定行里旧 NFO 一侧**实际进入比对**的值: 完整名单去掉被筛掉的演员. 与重算时的比对值一致, 沿用判定 / 认「没被手改」都按它."""
+    value = review.nfo_value
+    dropped = review.evidence.get(DROPPED_ACTORS_KEY)
+    if review.field is MetadataField.ACTORS and isinstance(value, list) and isinstance(dropped, list):
+        return [name for name in value if name not in dropped]
+    return value
+
+
 @dataclass
 class JudgeMemo:
     """一次旧 NFO 比对里大模型给过的答复, 供同一次刮削里的第二次比对复用 (不再问身份, 字段裁决能复用的不再问)."""
@@ -102,8 +136,9 @@ def memo_from_reviews(reviews: Iterable[NfoFieldReview]) -> JudgeMemo:
     memo = JudgeMemo()
     for review in reviews:
         ruling = ruling_from_review(review)
-        if ruling is not None and review.nfo_value is not None and review.online_value is not None:
-            memo.rulings[review.field] = (review.nfo_value, review.online_value, ruling)
+        nfo_value = effective_nfo_value(review)
+        if ruling is not None and nfo_value is not None and review.online_value is not None:
+            memo.rulings[review.field] = (nfo_value, review.online_value, ruling)
     return memo
 
 
@@ -116,6 +151,10 @@ class ImportOutcome:
     """差别很大、大模型明确答了「是同一部」且把握够 (不是因为差别不大没问). 解除 held 只认这一种."""
     memo: JudgeMemo | None = None
     """这次比对里大模型的答复 (见 ``JudgeMemo``)."""
+    duplicate_suspects: dict[str, str] = field(default_factory=dict)
+    """UNION 时旧 NFO 里疑似与网上某人同一人 (没有强证据) 而没并进名单的人 -> 网上的写法; 调用方记成共演待审 (``duplicate_suspect``)."""
+    field_notes: dict[str, list[str]] = field(default_factory=dict)
+    """字段 -> 取值过程的说明 (并入 ``AggregateResult.field_notes``, 进第二层 ``steps``): 旧 NFO 独有的演员被去掉 / 转待审 / 没有站给名单."""
 
     @property
     def pending(self) -> int:
@@ -276,13 +315,14 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
         return True
     current = getattr(meta, FIELD_COLUMN.get(field, field), None)
     from_nfo = sources.get(field) == NFO_SOURCE
-    if from_nfo and _same_value(review.field, current, review.nfo_value, ctx):
+    nfo_value = effective_nfo_value(review)
+    if from_nfo and _same_value(review.field, current, nfo_value, ctx):
         return True
     match review.choice:
         case NfoReviewChoice.ONLINE:
             return _same_value(review.field, current, review.online_value, ctx)
         case NfoReviewChoice.UNION:
-            nfo, online = review.nfo_value, review.online_value
+            nfo, online = nfo_value, review.online_value
             if not (isinstance(nfo, list) and isinstance(online, list)):
                 return False
             return from_nfo and _same_value(

@@ -28,6 +28,8 @@ import type {
   MediaSortField,
   MetadataField,
   MetadataMatchGroup,
+  PerformerCategory,
+  FlagFilterLevel,
   MetadataSortField,
   Mosaic,
   RescrapeTarget,
@@ -56,6 +58,10 @@ export type PanelOnlyTaskType =
   | "semantic_benchmark"
   | "facet_dedup"
   | "facet_names_sync"
+  | "actor_dup_merge"
+  | "performer_flag_sync"
+  | "performer_flag_recompute"
+  | "file_marks"
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "video_info_backfill"
@@ -134,6 +140,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "discard_restore",
   "discard_movie_nfo",
   "sources_backfill",
+  "outputs_check",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",
@@ -141,7 +148,11 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "series_refresh",
   "facet_dedup",
   "facet_names_sync",
+  "actor_dup_merge",
+  "performer_flag_sync",
+  "performer_flag_recompute",
   "nfo_field_sync",
+  "file_marks",
   "nfo_tag_repair",
   "genre_canonicalize",
   "video_info_backfill",
@@ -358,4 +369,19 @@ export const LOG_LEVELS = exhaustiveTuple<LogLevel>()(
   "WARNING",
   "ERROR",
   "CRITICAL",
+);
+
+/** 变性/伪娘类演员标记 (fork): 片库筛选的提示依据与类别. */
+export const PERFORMER_FLAG_LEVELS = exhaustiveTuple<FlagFilterLevel>()(
+  "any",
+  "confirmed",
+  "suspected",
+  "name_only",
+);
+export const PERFORMER_CATEGORIES = exhaustiveTuple<PerformerCategory>()(
+  "newhalf",
+  "otokonoko",
+  "crossdresser",
+  "crossdress_any",
+  "unknown",
 );

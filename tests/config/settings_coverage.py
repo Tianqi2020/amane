@@ -255,6 +255,32 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "facet_names.sync_after_r18_import": (
         "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
     ),
+    # --- 更新模式: 自动更新文件标记 (fork) ---
+    "file_marks.auto_update": (
+        "tests/api/test_auto_file_marks.py::test_ineligible_or_disabled_does_not_queue",
+        "tests/api/test_auto_file_marks.py::test_subtitle_added_queues_one_task",
+    ),
+    "file_marks.settle_seconds": (
+        "tests/api/test_auto_file_marks.py::test_settling_subtitle_is_deferred_then_triggers",
+    ),
+    # --- 变性/伪娘类演员标记 (fork) ---
+    "performer_flag.enabled": (
+        "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
+        "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",
+    ),
+    "performer_flag.av_somurie": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
+    "performer_flag.nhpedia": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
+    "performer_flag.auto_sync": (
+        "tests/performer_flag/test_sync_and_handler.py::test_auto_tick_respects_switches_and_does_not_double_queue",
+    ),
+    "performer_flag.sync_interval_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
+    "performer_flag.nhpedia_pages_per_run": (
+        "tests/performer_flag/test_sync_and_handler.py::test_nhpedia_sync_fetches_in_batches_and_marks_pages",
+    ),
+    "performer_flag.recompute_min_interval_minutes": (
+        "tests/performer_flag/test_sync_and_handler.py::test_recompute_min_interval_merges_pending_marks",
+    ),
+    "performer_flag.nhpedia_refresh_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
@@ -286,6 +312,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
     ),
     "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
+    "watermark.targets": (
+        f"{_FILE_OPS}::test_placer_stamps_only_selected_targets",
+        "tests/api/test_file_marks.py::test_targets_remove_thumb_watermark",
+    ),
     # --- 大模型翻译 ---
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),
@@ -338,14 +368,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
-    "sources.retention_months": ("tests/sources/test_purge.py::test_retention_months_setting_moves_the_cutoff",),
+    "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),
     "sources.purge_scope": (
         "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",
         "tests/sources/test_purge.py::test_current_rows_survive_even_when_ancient",
+        "tests/sources/test_purge.py::test_scope_all_is_selectable_and_runs_in_automatic_purges",
     ),
     "sources.auto_purge": (
         "tests/sources/test_purge.py::test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled",
         "tests/sources/test_purge.py::test_janitor_expires_packages_and_runs_auto_purge_from_settings",
+        "tests/sources/test_purge.py::test_janitor_does_not_auto_purge_when_switched_off",
     ),
     # --- 日志 ---
     "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
@@ -433,6 +465,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.jpeg_quality": ("tests/sr/test_post.py::test_jpeg_quality_controls_size",),
+    "sr.actor_avatar": ("tests/handlers/test_upscale.py::test_actor_avatar_follows_toggle",),
     "schedule.payload.cleanup": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.r18_import": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),

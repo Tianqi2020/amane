@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from ..config import HotSettings
 from ..db.models import MediaFile
 from ..db.repository import Repository
+from ..library.outputs import media_arg, owned_by
 from ..media.nfo_marks import NfoRatingOutcome, patch_nfo_rating
 from ..organize import ResolvedPaths, normalize_link_template
 from ..parsing import parse_file_info
@@ -47,6 +48,7 @@ def _item(
     )
 
 
+@owned_by(media_arg())
 async def _update_one(
     repo: Repository, media: MediaFile, *, config: HotSettings, safe_dirs: Sequence[Path] | None
 ) -> NfoRatingItem:
@@ -68,9 +70,7 @@ async def _update_one(
     # 渲染失败时 NFO 退回视频旁口径, 与更新文件标记一致.
     paths: ResolvedPaths | None = None
     path_error: str | None = None
-    file_info = replace(
-        parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle), definition=media.definition
-    )
+    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=media.definition)
     try:
         paths = await render_companion_paths(repo, metadata, library, video, file_info, safe_dirs)
     except ValueError as exc:

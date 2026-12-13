@@ -43,6 +43,12 @@ class Case:
         return self.video.with_suffix(".nfo")
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _pin_prior_mean(client: AsyncClient) -> None:
+    """用例按先验均分 C=8 推算期望 (单来源 8.0 分 → 8.00), 固定下来与默认值脱钩."""
+    assert (await client.patch("config", json={"rating": {"prior_mean": 8.0}})).status_code == 200
+
+
 @pytest.fixture
 def runtime(app: FastAPI, client: AsyncClient) -> AppRuntime:
     return app.state.runtime

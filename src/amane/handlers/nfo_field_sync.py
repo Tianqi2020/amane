@@ -16,6 +16,7 @@ import structlog
 from ..config import HotSettings
 from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
 from ..db.repo_types import FacetRename, MetadataFacetChange
+from ..library.outputs import media_arg, owned_by
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
@@ -121,7 +122,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
     async def _nfo_path(self, media: MediaFile, metadata: Metadata, library: Library) -> Path | None:
         """按整理模板算出的 NFO 路径; 渲染失败时退回视频旁的口径."""
         video = Path(media.path)
-        file_info = parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle)
+        file_info = parse_file_info(media.path, has_subtitle=media.has_subtitle)
         try:
             genders = await self._repo.get_film_actor_genders(metadata)
             return resolve_companion_paths(
@@ -131,6 +132,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             logger.warning("nfo path render failed", path=media.path, error=str(exc))
             return None
 
+    @owned_by(media_arg())
     async def _patch_one(
         self, media: MediaFile, metadata: Metadata | None, library: Library | None, renames: Sequence[FacetRename]
     ) -> FileMarksNfoOutcome:

@@ -87,6 +87,8 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 测试模式账本 `library/journal.py` 为进程级单例 | 禁止全局变量 | [architecture.md](architecture.md) |
 | 数据三层的独立存储 (`sources.db`、`raw-pages.db`、`lineage.db`) 与 `raw` 快照的保留规则 | 无对应设计; 上游修改刮削写库与 `raw` 合并时受影响 | [database.md](database.md), [lineage.md](lineage.md) |
 | 设置页布局登记表 | 设置页按 section 平铺 | [fork-settings-layout.md](fork-settings-layout.md) |
+| 来源 ID `fc2ppvdb` 改由 `crawlers/sites/fc2cmadb.py::FC2CMADBCrawler` 注册, 上游 `FC2PPVDBCrawler` 保留不注册 | `fc2ppvdb.com` 的 HTML 爬虫 (该站已迁到 fc2cmadb.com) | [content-routes.md](content-routes.md) |
+| 变性/伪娘类演员标记 (`performer_flag/`, 独立 sidecar 库 `performer-lists.db` 与两张判定表; 刮削 / 演员刮削成功后追加后继任务) | 无对应设计; 上游修改刮削后继、`cascade_delete_metadata`、列表筛选参数时受影响 | [performer-flag.md](performer-flag.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

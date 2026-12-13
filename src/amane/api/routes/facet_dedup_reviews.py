@@ -200,7 +200,10 @@ async def merge_facet_dedup_review(
         canonical = to_target_glyphs(canonical, glyph_target)
     _BRIEF_CACHES.pop(repo, None)
     try:
-        merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
+        # 演员的合并一律存档, 撤销时才能按存档还原双方.
+        merged = await repo.merge_facet_group(
+            review.kind, names, canonical, review=review_id, archive_actors=review.kind == FacetKind.ACTOR
+        )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     _BRIEF_CACHES.pop(repo, None)
@@ -260,5 +263,11 @@ async def undo_facet_dedup_review(
         sync_tasks=task_ids,
     )
     return FacetDedupActionResponse(
-        review=_item(undone.review), sync_task_ids=task_ids, skipped=undone.skipped, restored=len(undone.restored)
+        review=_item(undone.review),
+        sync_task_ids=task_ids,
+        skipped=undone.skipped,
+        restored=len(undone.restored),
+        skipped_fields=undone.skipped_fields,
+        skipped_groups=undone.skipped_groups,
+        name_conflicts=undone.name_conflicts,
     )

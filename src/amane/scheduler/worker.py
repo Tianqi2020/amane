@@ -28,14 +28,34 @@ if TYPE_CHECKING:
 DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.ACTOR_OVERVIEW_TRANSLATE: 1,
     TaskType.FACET_NAMES_SYNC: 1,
+    TaskType.ACTOR_DUP_MERGE: 1,
     TaskType.GENRE_CANONICALIZE: 1,
+    TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
+    TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
+    TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
 MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
-    frozenset({TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP}),
+    frozenset({TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE}),
+    # 成果清单核对要读媒体库里的文件 (NAS 上 Windows / SMB 的共享冲突会让同一时刻的改名 / 挪动失败), 与会改名、挪动库内文件的任务两两互斥.
+    # 一对一对写而不并成一组: 并成一组的话, 整理与删除同时在跑会把整组 (含整理自己) 都挡住, 整理再也认领不了新任务.
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.ORGANIZE}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.DELETE}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.DISCARD}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.DISCARD_RESTORE}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.LEGACY_CLEANUP}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.TEST_MODE_UNDO}),
+    # 下面这些任务也会在库里原地替换 / 清理文件 (图片放大、NFO 字段同步 / 标签修复、弃置占位 NFO、扫描无效文件、刷新里的清理).
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.POSTER_UPSCALE}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.NFO_FIELD_SYNC}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.NFO_TAG_REPAIR}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.DISCARD_MOVIE_NFO}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.SCAN_INVALID}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.REFRESH}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.FILE_MARKS}),  # (fork) 就地改 NFO 与 poster / thumb
 )
-"""同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 两者都会改名 / 并入分类实体与规则."""
+"""同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 前者两者都会改名 / 并入分类实体与规则; 后者见注释."""
 
 logger = structlog.get_logger()
 

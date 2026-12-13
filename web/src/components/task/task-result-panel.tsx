@@ -129,6 +129,12 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "actor_push":
       return <ActorPushSummary result={result} />;
     case "refresh":
+      return (
+        <>
+          <RefreshDeferred count={result.file_marks_deferred ?? 0} />
+          <EmptyHint visible={!failed && (result.file_marks_deferred ?? 0) === 0} />
+        </>
+      );
     case "cleanup":
     case "upscale":
     case "r18_import":
@@ -152,6 +158,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <FacetNamesSyncCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
+    case "file_marks":
+      return <FileMarksSummary result={result} />;
     case "nfo_tag_repair":
       return <NfoTagRepairCounts result={result} />;
     case "genre_canonicalize":
@@ -160,6 +168,14 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <VideoInfoCounts result={result} />;
     case "sources_backfill":
       return <SourcesBackfillCounts result={result} />;
+    case "outputs_check":
+      return <OutputsCheckCounts result={result} />;
+    case "actor_dup_merge":
+      return <ActorDupMergeCounts result={result} />;
+    case "performer_flag_sync":
+      return <PerformerFlagSyncCounts result={result} />;
+    case "performer_flag_recompute":
+      return <PerformerFlagRecomputeCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -528,6 +544,30 @@ export function FacetNamesSyncCounts({
                 {t("result.facetNamesSync.filmRules", { value: part.film_rules })}
               </Text>
             )}
+            {(part.snapshot_mismatches ?? []).length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.snapshotMismatchList", {
+                    value:
+                      part.snapshot_mismatches_total ?? (part.snapshot_mismatches ?? []).length,
+                  })}
+                </Text>
+                {(part.snapshot_mismatches ?? []).map((item) => (
+                  <Text key={item.metadata_id} size="xs" c="orange">
+                    {t(
+                      item.r18_sourced
+                        ? "result.facetNamesSync.snapshotMismatchItemR18"
+                        : "result.facetNamesSync.snapshotMismatchItem",
+                      {
+                        number: item.number,
+                        snapshot: item.snapshot_brand ?? `#${item.snapshot_id}`,
+                        live: item.live_brand ?? `#${item.live_id}`,
+                      },
+                    )}
+                  </Text>
+                ))}
+              </Stack>
+            )}
             {revertedSkip.length > 0 && (
               <Stack gap={2}>
                 <Text size="xs" c="orange">
@@ -572,6 +612,11 @@ export function FacetNamesSyncCounts({
                     size="xs"
                     c="orange"
                   >
+                    {conflict.suspect &&
+                      `${t("result.facetNamesSync.byFilmConflictSuspect", {
+                        others: conflict.films,
+                        own: conflict.own_films ?? 0,
+                      })} `}
                     {t(
                       conflict.rule_removed
                         ? "result.facetNamesSync.byFilmConflictRemoved"
@@ -745,11 +790,14 @@ function FacetNamesRevertCounts({
                   untouched: (part.rules_untouched ?? []).length,
                 })}
               </Badge>
-              {((part.film_rules_removed ?? 0) > 0 || (part.film_rules_restored ?? 0) > 0) && (
+              {((part.film_rules_removed ?? 0) > 0 ||
+                (part.film_rules_restored ?? 0) > 0 ||
+                (part.film_rules_recovered ?? 0) > 0) && (
                 <Badge variant="light" color="blue">
                   {t("result.facetNamesSync.revertFilmRules", {
                     removed: part.film_rules_removed ?? 0,
                     restored: part.film_rules_restored ?? 0,
+                    recovered: part.film_rules_recovered ?? 0,
                   })}
                 </Badge>
               )}
@@ -856,6 +904,117 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
   );
 }
 
+function PerformerFlagSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "performer_flag_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Stack gap={4}>
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.performerFlagSync.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      {result.stopped && (
+        <Text size="sm" c="red">
+          {t("result.performerFlagSync.stopped", { value: result.stopped })}
+        </Text>
+      )}
+      {!result.skipped && (
+        <Text size="xs" c="dimmed">
+          {t("result.performerFlagSync.lists", {
+            posts: result.av_somurie_posts ?? 0,
+            fetched: result.nhpedia_fetched ?? 0,
+            pending: result.nhpedia_pending ?? 0,
+            requests: result.requests ?? 0,
+          })}
+        </Text>
+      )}
+      {result.recompute_queued && (
+        <Text size="xs" c="dimmed">
+          {t("result.performerFlagSync.recomputeQueued")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function ActorDupMergeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "actor_dup_merge" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const groups = result.groups ?? [];
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.actorDupMerge.strong", { value: result.strong ?? 0 })}
+        </Badge>
+        <Badge variant="light" color="yellow">
+          {t("result.actorDupMerge.weak", { value: result.weak ?? 0 })}
+        </Badge>
+        {!result.dry_run && (
+          <Badge variant="light" color="blue">
+            {t("result.actorDupMerge.merged", { value: result.merged_actors ?? 0 })}
+          </Badge>
+        )}
+        {!result.dry_run && (result.pending_added ?? 0) > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.actorDupMerge.pendingAdded", { value: result.pending_added })}
+          </Badge>
+        )}
+      </Group>
+      {result.dry_run && (
+        <Text size="xs" c="dimmed">
+          {t("result.actorDupMerge.dryRun")}
+        </Text>
+      )}
+      {groups.slice(0, 50).map((group) => (
+        <Text key={`${group.primary.id}-${group.sources.map((s) => s.id).join("-")}`} size="xs">
+          {t(`result.actorDupMerge.verdict.${group.verdict}`)} {group.primary.name} (#
+          {group.primary.id}) ← {group.sources.map((s) => `${s.name} (#${s.id})`).join("、")}
+          {(group.reasons ?? []).length > 0 ? `: ${(group.reasons ?? []).join("; ")}` : ""}
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+function PerformerFlagRecomputeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "performer_flag_recompute" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const films = Object.entries(result.films ?? {}).filter(([level]) => !level.endsWith(":silent"));
+  return (
+    <Stack gap={4}>
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.performerFlagRecompute.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      <Group gap="xs">
+        {films.map(([level, value]) => (
+          <Badge key={level} variant="light" color="teal">
+            {t(`result.performerFlagSync.level.${level}`, { defaultValue: level })} {value}
+          </Badge>
+        ))}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.performerFlagSync.judged", {
+          films: result.films_judged ?? 0,
+          actors: result.actors_judged ?? 0,
+        })}
+      </Text>
+    </Stack>
+  );
+}
+
 function SourcesBackfillCounts({
   result,
 }: {
@@ -903,6 +1062,70 @@ function SourcesBackfillCounts({
   );
 }
 
+function OutputsCheckCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "outputs_check" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const roots = result.unreachable_roots ?? [];
+  const problems = result.problems ?? [];
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.outputsCheck.ok", { value: result.ok ?? 0 })}
+        </Badge>
+        {(result.missing ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.outputsCheck.missing", { value: result.missing ?? 0 })}
+          </Badge>
+        )}
+        {(result.modified ?? 0) > 0 && (
+          <Badge variant="light" color="orange">
+            {t("result.outputsCheck.modified", { value: result.modified ?? 0 })}
+          </Badge>
+        )}
+        {(result.replaced ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.outputsCheck.replaced", { value: result.replaced ?? 0 })}
+          </Badge>
+        )}
+        {(result.unreadable ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.outputsCheck.unreadable", { value: result.unreadable ?? 0 })}
+          </Badge>
+        )}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.outputsCheck.scanned", { value: result.scanned ?? 0 })}
+        {" · "}
+        {t("result.outputsCheck.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+      </Text>
+      {(result.unrecorded ?? 0) > 0 && (
+        <Text size="xs" c="red">
+          {t("result.outputsCheck.unrecorded", { value: result.unrecorded ?? 0 })}
+        </Text>
+      )}
+      {roots.length > 0 && (
+        <Text size="xs" c="yellow" style={{ wordBreak: "break-all" }}>
+          {t("result.outputsCheck.unreachableRoots", { roots: roots.join(", ") })}
+        </Text>
+      )}
+      {problems.slice(0, 20).map((p) => (
+        <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
+          {t(`result.outputsCheck.status.${p.status}`, { defaultValue: p.status })}: {p.path}
+        </Text>
+      ))}
+      {result.truncated ? (
+        <Text size="xs" c="dimmed">
+          {t("result.outputsCheck.truncated")}
+        </Text>
+      ) : null}
+    </Stack>
+  );
+}
+
 function VideoInfoCounts({
   result,
 }: {
@@ -936,6 +1159,69 @@ function VideoInfoCounts({
         </Badge>
       )}
     </Group>
+  );
+}
+
+function RefreshDeferred({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  if (count <= 0) return null;
+  return (
+    <Text size="sm" c="dimmed">
+      {t("result.fileMarksDeferred", { count })}
+    </Text>
+  );
+}
+
+function fileMarksColor(value: string) {
+  if (value === "failed") return "red";
+  return value.startsWith("skipped") || value === "no_nfo" ? "gray" : "teal";
+}
+
+function FileMarksSummary({ result }: { result: Extract<TaskResult, { type: "file_marks" }> }) {
+  const { t } = useTranslation("tasks");
+  const outcome = (value: string) =>
+    t(`result.fileMarks.outcome.${value}`, { defaultValue: value });
+  const parts: { key: "nfo" | "poster" | "thumb"; value: string }[] = [];
+  if (result.nfo) parts.push({ key: "nfo", value: result.nfo });
+  if (result.poster) parts.push({ key: "poster", value: result.poster });
+  if (result.thumb) parts.push({ key: "thumb", value: result.thumb });
+  return (
+    <Stack gap={4}>
+      {result.trigger && (
+        <Text size="sm" c="dimmed">
+          {t("result.fileMarks.trigger", { value: result.trigger })}
+        </Text>
+      )}
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.fileMarks.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      {parts.length > 0 && (
+        <Group gap="xs">
+          {parts.map((part) => (
+            <Badge key={part.key} variant="light" color={fileMarksColor(part.value)}>
+              {t(`result.fileMarks.${part.key}`, { value: outcome(part.value) })}
+            </Badge>
+          ))}
+        </Group>
+      )}
+      {(result.nfo_added ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.fileMarks.added", { value: (result.nfo_added ?? []).join(", ") })}
+        </Text>
+      )}
+      {(result.nfo_removed ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.fileMarks.removed", { value: (result.nfo_removed ?? []).join(", ") })}
+        </Text>
+      )}
+      {(result.notes ?? []).map((note) => (
+        <Text key={note} size="xs" c="dimmed">
+          {note}
+        </Text>
+      ))}
+    </Stack>
   );
 }
 

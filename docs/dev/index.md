@@ -15,12 +15,14 @@
 | Issue 分诊 / 回答用户 (范围外、按设计如此、已定方向) | [decisions.md](decisions.md) |
 | 爬虫 / 采集 fixture | [crawlers.md](crawlers.md) (含番号入参) · [crawler-testing.md](crawler-testing.md) |
 | 特典版 / 同号多商品 (按文件片长选版) | [fork-special-edition.md](fork-special-edition.md) |
+| 变性/伪娘类演员标记 (变性人 / 伪娘 / 女装男性: 来源、证据等级、存储) | [performer-flag.md](performer-flag.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |
 | 前端文件索引 (路由 → 文件) | [frontend.md](frontend.md) |
 | 表结构 / 迁移 | [database.md](database.md) |
 | 第二层: 字段来源 / 身份判定记录 / 来源追溯 | [lineage.md](lineage.md) |
+| 第三层: 成果清单 (写盘记录、核对任务) | [outputs.md](outputs.md) |
 | 翻译 / LLM | [llm.md](llm.md) |
 | 助理 (首页对话) | [agent.md](agent.md) |
 | 语义检索 (向量 sidecar / 索引生命周期) | [semantic.md](semantic.md) |

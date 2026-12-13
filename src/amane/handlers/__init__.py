@@ -1,4 +1,5 @@
 from ._common import LibraryTaskLocks
+from .actor_dup_merge import *
 from .actor_overview_translate import *
 from .actor_push import *
 from .actor_scrape import *
@@ -8,11 +9,14 @@ from .discard_movie_nfo import *
 from .facet_dedup import *
 from .facet_names_sync import *
 from .file import *
+from .file_marks_auto import *  # (fork)
 from .genre_canon import *
 from .legacy_cleanup import *
 from .models import *
 from .nfo_field_sync import *
 from .nfo_tag_repair import *
+from .outputs_check import *
+from .performer_flag_sync import *  # (fork)
 from .poster_upscale import *
 from .protocol import FollowupTask, ProgressCallback, TaskHandler, TaskResult
 from .r18_import import *

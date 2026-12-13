@@ -373,6 +373,34 @@ class TagTranslationSnapshot(BaseModel):
     manual: bool
 
 
+class ActorSourceArchive(BaseModel):
+    """被并掉的演员合并前的整行与会随它级联删除的关联行 (JSON 形式, 撤销时按它建回)."""
+
+    row: dict[str, Any]
+    aliases: list[str] = Field(default_factory=list)
+    identity_records: list[dict[str, Any]] = Field(default_factory=list)
+    field_reviews: list[dict[str, Any]] = Field(default_factory=list)
+    corrections: list[dict[str, Any]] = Field(default_factory=list)
+    performer_flags: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ActorFieldChange(BaseModel):
+    """合并改了主实体的某个字段: 合并前与合并后的值 (JSON 形式)."""
+
+    before: Any = None
+    after: Any = None
+
+
+class ActorMergeArchive(BaseModel):
+    """演员合并的存档 (Q185 ``ACTOR_DUP_MERGE``): 撤销时据此把双方还原到合并前."""
+
+    target_row: dict[str, Any] = Field(default_factory=dict)
+    """主实体合并前的整行."""
+    target_changes: dict[str, ActorFieldChange] = Field(default_factory=dict)
+    """合并改动了的主实体字段; 撤销时只还原现值仍等于合并后值的字段 (之后又被改过的不动)."""
+    sources: list[ActorSourceArchive] = Field(default_factory=list)
+
+
 class MergeRecord(BaseModel):
     """一次重名合并留下的撤销依据 (存进 ``FacetDedupReview.affected``)."""
 
@@ -387,6 +415,8 @@ class MergeRecord(BaseModel):
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
     translation_rows: list[TagTranslationSnapshot] = Field(default_factory=list)
     """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
+    actor_archive: ActorMergeArchive | None = None
+    """演员: 合并前双方的存档 (只有要求存档的合并才有, 见 ``merge_facet_group(archive_actors=True)``); 撤销按它还原."""
 
 
 class UndoConflictError(ValueError):
@@ -409,6 +439,12 @@ class FacetUndo:
     restored: list[MetadataFacetChange]
     skipped: int
     """真值已被别处再改过, 没有改回的影片数."""
+    skipped_fields: list[str] = field(default_factory=list)
+    """演员: 合并改过、之后又被改过因此没有还原的主实体字段."""
+    skipped_groups: list[str] = field(default_factory=list)
+    """演员: 整组没有还原的字段组 (资料来源组: provider_ids / raw / source_urls / image_urls)."""
+    name_conflicts: list[str] = field(default_factory=list)
+    """演员: 存档里的实体没能建回, 因为演员库里已有同名实体 (名字)."""
 
 
 class MetadataMatchGroup(StrEnum):
@@ -621,6 +657,8 @@ class MediaFileUpdates(TypedDict, total=False):
     video_frame_rate: float | None
     stereo_format: StereoFormat | None
     has_external_subtitle: bool
+    chinese_subtitle: bool | None
+    subtitle_judgement: dict[str, object] | None
     mosaic: Mosaic | None
 
 

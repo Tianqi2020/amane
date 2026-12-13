@@ -236,6 +236,10 @@
       "title": "On-demand sources fall back to every scrape: {{sites}}",
       "body": "The main route could not be built (no other source is available), so {{sites}} is requested on every scrape instead of on demand. Check the other sources and plugins; the alert clears after a scrape with a working main route."
     },
+    "scanOnlyDuplicates": {
+      "title": "Library \"{{library}}\" has {{groups}} group(s) of same-number files",
+      "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and version (version/source); the notice clears on the next scan once the duplicates are gone."
+    },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
       "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."

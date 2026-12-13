@@ -77,6 +77,7 @@
     "discard_restore": "撤销弃置",
     "discard_movie_nfo": "补写 movie.nfo",
     "sources_backfill": "补全来源库",
+    "outputs_check": "核对成果清单",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -84,7 +85,11 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "facet_names_sync": "同步片商 / 厂牌名",
+    "actor_dup_merge": "从站点 id 合并重复演员",
+    "performer_flag_sync": "同步变性/伪娘类演员名单",
+    "performer_flag_recompute": "重算变性/伪娘类演员标记",
     "nfo_field_sync": "同步 NFO 名称",
+    "file_marks": "更新文件标记",
     "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
@@ -301,6 +306,29 @@
       "nameCheckStopped": "连续请求失败, 已提前结束艺名核对; 失败的下次查重会再核对",
       "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
     },
+    "fileMarksDeferred": "{{count}} 个字幕刚改过或暂时读不出，稍后再扫描一次",
+    "fileMarks": {
+      "trigger": "触发原因: {{value}}",
+      "skipped": "没有执行: {{value}}",
+      "nfo": "NFO {{value}}",
+      "poster": "海报 {{value}}",
+      "thumb": "缩略图 {{value}}",
+      "added": "新增标签: {{value}}",
+      "removed": "删除标签: {{value}}",
+      "outcome": {
+        "changed": "已更新",
+        "unchanged": "无变化",
+        "no_nfo": "跳过 (没有 NFO)",
+        "ambiguous": "跳过 (有多个 NFO)",
+        "skipped_link": "跳过 (链接模板)",
+        "failed": "失败",
+        "updated": "已更新",
+        "skipped_no_source": "跳过 (没有源图)",
+        "skipped_no_target": "跳过 (库里没有这张图)",
+        "skipped_watermark_off": "跳过 (水印已关)",
+        "skipped_unbound": "跳过 (未绑定条目)"
+      }
+    },
     "nfoSync": {
       "patched": "已改写 {{value}}",
       "unchanged": "无变化 {{value}}",
@@ -385,8 +413,12 @@
       "revertFilms": "影片 改回 {{restored}} / 本来就是前值 {{already}} / 之后被改过没动 {{changedSince}}",
       "revertRules": "规则 删 {{deleted}} / 改回 {{restored}} / 补回 {{recreated}} / 没动 {{untouched}}",
       "revertNoRuleRecords": "没有规则前后值记录: 只改回了名字, 规则没有恢复 (一条没删也没改)",
-      "revertFilmRules": "逐片结论 删 {{removed}} / 改回 {{restored}}",
-      "filmRules": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 重刮时照此写回) 写了 {{value}} 部",
+      "revertFilmRules": "逐片结论 (条) 删 {{removed}} / 改回 {{restored}} / 补回 {{recovered}}",
+      "filmRules": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 重刮时照此写回) 写了 {{value}} 条 (实际新增或改动的行数; 预演为按同一集合预算的预计条数, 真跑可能比预演多; 一部片可有几条)",
+      "snapshotMismatchList": "快照里的牌子编号和现查的不一致, 这些片要用「强制刷新 (不用元数据缓存)」重刮 ({{value}} 部; 普通刮削复用库里的 r18dev 快照, 牌子编号不会更新): 只列出来, 重刮之前同步按快照里的编号判断它们, 不给它们写片级改动 / 逐片结论, 名字与规则也不因它们改变 (同一牌子的两个编号、刮削与同步选了不同行的不列; 取值站是 r18dev 的片只列出同步真正查到的):",
+      "snapshotMismatchItem": "{{number}}: 快照里是 {{snapshot}}, 现查是 {{live}}",
+      "snapshotMismatchItemR18": "{{number}}: 快照里是 {{snapshot}}, 现查是 {{live}} (这个字段取自 r18dev, 值本身可能已旧, 最需要用「强制刷新 (不用元数据缓存)」重刮; 同步照现查的牌子改)",
+      "byFilmConflictSuspect": "【规则牌子可能有误: 别家 {{others}} 部 / 本家 {{own}} 部】",
       "sideEvidenceList": "旁证不一致 {{value}} 条 (不是取值站的快照里写着这个名字、而 r18dev 说属于别的牌子; 不挡规则, 点开查看)",
       "sideEvidenceItem": "{{name}} → {{target}}: {{site}} 的快照有 {{films}} 部片写着这个名字",
       "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):"
@@ -497,6 +529,32 @@
       },
       "foreignNfo": "{{value}} 个文件夹里已有别人写的 movie.nfo, 没有补写: Emby 会读它, 看不到 Amane 的元数据和「弃置」标签. 确认不需要后删掉或改名它, 再点补写."
     },
+    "actorDupMerge": {
+      "strong": "强证据 {{value}} 组",
+      "weak": "弱证据 {{value}} 组",
+      "merged": "已并掉 {{value}} 个实体",
+      "pendingAdded": "新记待审 {{value}} 条",
+      "dryRun": "预演: 没有写库",
+      "verdict": {
+        "strong": "强",
+        "weak": "弱"
+      }
+    },
+    "performerFlagRecompute": {
+      "skipped": "已跳过: {{value}}"
+    },
+    "performerFlagSync": {
+      "skipped": "已跳过: {{value}}",
+      "recomputeQueued": "同步完成后已另排一条标记重算",
+      "stopped": "来源拒绝或要求验证, 已停止: {{value}}",
+      "level": {
+        "confirmed": "确认",
+        "suspected": "疑似",
+        "name_only": "只同名"
+      },
+      "lists": "av-somurie 文章 {{posts}} 篇, NHpedia 取页 {{fetched}} 个 (还有 {{pending}} 个没取), 请求 {{requests}} 次",
+      "judged": "重算影片 {{films}} 部, 演员 {{actors}} 位"
+    },
     "sourcesBackfill": {
       "written": "新写入 {{value}}",
       "duplicates": "已有 {{value}}",
@@ -510,6 +568,24 @@
         "observed": "实时观测"
       },
       "backup": "回填前备份: {{path}}"
+    },
+    "outputsCheck": {
+      "scanned": "核对 {{value}} 个文件",
+      "ok": "一致 {{value}}",
+      "missing": "丢了 {{value}}",
+      "modified": "被改了 {{value}}",
+      "replaced": "被换了 {{value}}",
+      "unreadable": "读不到 {{value}}",
+      "unrecorded": "有 {{value}} 次写盘没记进清单",
+      "unreachableRoots": "库根读不到: {{roots}}",
+      "truncated": "只列出前面的问题, 其余请到数据管理页的「成果清单」卡片看问题明细",
+      "duration": "用时 {{value}} 秒",
+      "status": {
+        "missing": "丢了",
+        "modified": "被改了",
+        "replaced": "被换了",
+        "unreadable": "读不到"
+      }
     }
   },
   "status": {
@@ -538,6 +614,7 @@
       "discard_restore": "撤销弃置",
       "discard_movie_nfo": "补写 movie.nfo",
       "sources_backfill": "补全来源库",
+      "outputs_check": "核对成果清单",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",
@@ -545,7 +622,11 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "facet_names_sync": "同步片商 / 厂牌名",
+      "actor_dup_merge": "从站点 id 合并重复演员",
+      "performer_flag_sync": "同步变性/伪娘类演员名单",
+      "performer_flag_recompute": "重算变性/伪娘类演员标记",
       "nfo_field_sync": "同步 NFO 名称",
+      "file_marks": "更新文件标记",
       "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",
       "poster_upscale": "补做海报超分",
@@ -919,6 +1000,16 @@
           "tag": "标签",
           "director": "导演"
         }
+      }
+    },
+    "actor_dup_merge": {
+      "dry_run": {
+        "label": "只试跑",
+        "description": "只列出每组的强弱、依据与计划动作, 不写库、不合并"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "会合并演员库里站点 id 判为同一人的实体 (强证据), 弱证据只记待审: 真跑须开启; 只试跑时不需要"
       }
     },
     "facet_names_sync": {

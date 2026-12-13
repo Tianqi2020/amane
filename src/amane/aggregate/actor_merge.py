@@ -18,9 +18,6 @@ from ..utils.name_key import match_key
 JAVLIBRARY_ACTOR_DISPLAY_CAP = 10
 # 互不包含的名单里, 不在主名单的人至少要被这么多个站点组给出才补入.
 ACTOR_MIN_INDEPENDENT_SOURCES = 2
-# 超集多出的人超过这个数, 或超过原名单的 2 倍时, 要另一个站点组也包含这些人才换 (防单站误配成含本片主演的合集).
-ACTOR_LARGE_EXTRA_COUNT = 3
-ACTOR_LARGE_EXTRA_RATIO = 2
 
 # 数据同源的站点: 这些站点合成一个站点组.
 # - dmm 与 r18dev 的数据都来自 DMM; 网页存档里的 DMM 旧页 / 官网旧页与 dmm / official 是同一份数据.
@@ -185,13 +182,11 @@ def _extend_to_superset(
             extras = [item for i, item in enumerate(actors) if i not in matched and item.name and not ctx.is_male(item)]
             if not extras:
                 continue
-            large = len(extras) > ACTOR_LARGE_EXTRA_COUNT or len(extras) > ACTOR_LARGE_EXTRA_RATIO * len(current)
-            unknown = any(ctx.genders.of(item.name) == ActorGender.UNKNOWN for item in extras)
-            backing: set[str] = set()
-            if large or unknown:
-                backing = ctx.keys_containing([item.name for item in extras], excluding=group)
-                if not backing:
-                    continue
+            # 多出来的人必须有第二个独立站点组也列了他才并进来: 单站的超集可能是误配或站点自己的错 (REAL-923: javbus 多列了一位
+            # 没出演的人). 只有一个站点组给的人不在这里采用, 交给共演核实 (``find_extra_costars``) 走演员页作品列表等证据.
+            backing = ctx.keys_containing([item.name for item in extras], excluding=group)
+            if not backing:
+                continue
             current.extend(item.model_copy() for item in extras)
             source = key
             for item in extras:
@@ -307,22 +302,23 @@ def merge_actor_lists(
 ) -> ActorMerge:
     """按链序给出的各来源演员名单 (非空) 合成最终名单. 规则按顺序:
 
-    1. 主选: 链上第一个非空来源. javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单, 链上有别的来源给出演员就以别的为准.
-    2. 有资格的来源: 名单与主选名单至少一人相同; 零交集的当误配, 既不投票也不能当超集 (资格只看主选名单, 不随补入传递).
-    3. 超集 (``_extend_to_superset``): 别的站点组 (不同于当前名单来源所在的组) 的名单把当前名单 (已知男优不计)
-       整个包含且多出非男优时, 改用它, 取链上优先级最高的, 迭代到不能再扩. 多出的人里有性别未知的,
-       或多出的人超过 3 个 / 超过原名单 2 倍时, 要另一个站点组也包含这些人才换. 来源记为最后补人的那个.
+        1. 主选: 链上第一个非空来源. javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单, 链上有别的来源给出演员就以别的为准.
+        2. 有资格的来源: 名单与主选名单至少一人相同; 零交集的当误配, 既不投票也不能当超集 (资格只看主选名单, 不随补入传递).
+        3. 超集 (``_extend_to_superset``): 别的站点组 (不同于当前名单来源所在的组) 的名单把当前名单 (已知男优不计)
+           整个包含且多出非男优时, 改用它, 取链上优先级最高的, 迭代到不能再扩. 多出的人要另一个站点组也包含这些人才换
+           (单站的超集可能是误配, 如 REAL-923 的 javbus 多列了没出演的人); 只有一个站点组给的人留给共演核实 (``find_extra_costars``).
+           来源记为最后补人的那个.
     4. 交叉验证 (``_cross_validate``): 在当前名单之外的人, 被至少两个有资格的站点组给出才补入 (只在一个组出现的不采用).
-       每个组里先排除与「没对上的当前名单人数」一一对应的改名 / 别名差异 (取被别的组佐证最少的, 同样多取该组名单靠前的),
-       只让多出的部分投票;
-       ``C`` 与 ``C（D）`` 算同一人.
-    5. 男优 (任一来源或演员库标男) 不因 3、4 补入; 性别未知的人补入前同样要两个站点组.
-    6. 顺序: 主选来源的顺序在前, 补进的人按来源链序接在后面.
+           每个组里先排除与「没对上的当前名单人数」一一对应的改名 / 别名差异 (取被别的组佐证最少的, 同样多取该组名单靠前的),
+           只让多出的部分投票;
+           ``C`` 与 ``C（D）`` 算同一人.
+        5. 男优 (任一来源或演员库标男) 不因 3、4 补入; 性别未知的人补入前同样要两个站点组.
+        6. 顺序: 主选来源的顺序在前, 补进的人按来源链序接在后面.
 
-       平票时看有没有任何来源同时列出「没对上的人」和候选人, 同时出现即非改名; 仍分不出就都不补入并记 warning.
+           平票时看有没有任何来源同时列出「没对上的人」和候选人, 同时出现即非改名; 仍分不出就都不补入并记 warning.
 
-    名字是否同一人按名字写法加演员库别名表判断 (``_Matcher``). ``added_by`` 记补入者的来源键 (超集来源、
-    投票的各组来源), 佐证站一并在内.
+        名字是否同一人按名字写法加演员库别名表判断 (``_Matcher``). ``added_by`` 记补入者的来源键 (超集来源、
+        投票的各组来源), 佐证站一并在内.
     """
     if not sources:
         raise ValueError("no actor sources")
@@ -601,3 +597,53 @@ class GenderEvidence:
     def is_male(self) -> bool:
         """有男性证据且没有任何女性证据: 女性证据一票否决."""
         return bool(self.male) and not self.female
+
+
+LEGACY_NFO_KEY = "local_nfo"
+"""``Metadata.raw`` 里旧 NFO 导入留下的快照键 (``SiteName.LOCAL_NFO``)."""
+
+
+def _live_web_actor_names(raw: Mapping[str, object]) -> list[str] | None:
+    """各网上来源快照 (不含旧 NFO、过期的、身份未放行的) 里的演员名; 没有任何来源给出名单时返回 ``None``."""
+    names: list[str] | None = None
+    for key, snapshot in raw.items():
+        if key.split(":", 1)[0] == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
+            continue
+        if "_stale" in snapshot:
+            continue
+        identity = snapshot.get("_identity")
+        if isinstance(identity, Mapping) and identity.get("state") != "released":
+            continue
+        actors = snapshot.get("actors")
+        if not isinstance(actors, list) or not actors:
+            continue
+        names = [*(names or []), *_snapshot_actor_names(actors)]
+    return names
+
+
+def _snapshot_actor_names(actors: Iterable[object]) -> list[str]:
+    return [
+        name
+        for item in actors
+        if (name := item.get("name") if isinstance(item, Mapping) else item) and isinstance(name, str)
+    ]
+
+
+def legacy_only_names(raw: Mapping[str, object] | None, names: Iterable[str]) -> set[str]:
+    """``names`` (影片的出演名单) 里只出现在旧 NFO 快照、网上来源的名单里一个都没有的名字 (Q185).
+
+    只在至少有一个网上来源给出了名单时才算: 所有来源都没有名单 (旧 NFO 是唯一依据) 时返回空, 这些人照常建实体.
+    比对用名字写法 (规范名与括号别名) 的比对键, 全半角与空格差异不算不同. 这样的名字不新建演员实体 (见
+    ``db/repos/facet_helpers.py``): 它们留在影片的演员名单 (``Metadata.actors``, NFO 照写), 不丢信息; 之后有网上来源写了这个人,
+    或用户手动建了实体, 下一次写入就按展示名正常挂上.
+    """
+    if not raw:
+        return set()
+    web = _live_web_actor_names(raw)
+    nfo = raw.get(LEGACY_NFO_KEY)
+    if web is None or not isinstance(nfo, Mapping) or not isinstance(nfo.get("actors"), list):
+        return set()
+    matcher = _Matcher({})
+    web_keys = {key for name in web for key in matcher.keys(name)}
+    nfo_keys = {key for name in _snapshot_actor_names(nfo["actors"]) for key in matcher.keys(name)}
+    return {name for name in names if (keys := matcher.keys(name)) and keys & nfo_keys and not keys & web_keys}
