@@ -5270,6 +5270,95 @@ export const FacetDedupSubmissionSchema = {
     title: 'FacetDedupSubmission'
 } as const;
 
+export const FacetFilmRuleListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetFilmRuleResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'FacetFilmRuleListResponse'
+} as const;
+
+export const FacetFilmRuleResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number',
+            description: '影片番号 (影片已不在时为空)'
+        },
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        target_name: {
+            type: 'string',
+            title: 'Target Name'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '写入 (或最后一次改写) 它的同步任务号'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'metadata_id',
+        'number',
+        'source_name',
+        'target_name',
+        'task_id',
+        'created_at'
+    ],
+    title: 'FacetFilmRuleResponse',
+    description: '逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回).'
+} as const;
+
 export const FacetKindSchema = {
     type: 'string',
     enum: [
@@ -5569,6 +5658,16 @@ export const FacetNamesByFilmConflictSchema = {
         moved: {
             type: 'integer',
             title: 'Moved',
+            default: 0
+        },
+        suspect: {
+            type: 'boolean',
+            title: 'Suspect',
+            default: false
+        },
+        own_films: {
+            type: 'integer',
+            title: 'Own Films',
             default: 0
         }
     },
@@ -6003,6 +6102,18 @@ export const FacetNamesKindOutcomeSchema = {
         film_rules: {
             type: 'integer',
             title: 'Film Rules',
+            default: 0
+        },
+        snapshot_mismatches: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesSnapshotMismatch'
+            },
+            type: 'array',
+            title: 'Snapshot Mismatches'
+        },
+        snapshot_mismatches_total: {
+            type: 'integer',
+            title: 'Snapshot Mismatches Total',
             default: 0
         },
         reverted_skip: {
@@ -6472,6 +6583,11 @@ export const FacetNamesRevertKindSchema = {
             title: 'Film Rules Restored',
             default: 0
         },
+        film_rules_recovered: {
+            type: 'integer',
+            title: 'Film Rules Recovered',
+            default: 0
+        },
         marked_names: {
             type: 'integer',
             title: 'Marked Names',
@@ -6578,6 +6694,53 @@ export const FacetNamesSideEvidenceSchema = {
     ],
     title: 'FacetNamesSideEvidence',
     description: '旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.'
+} as const;
+
+export const FacetNamesSnapshotMismatchSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        snapshot_id: {
+            type: 'integer',
+            title: 'Snapshot Id'
+        },
+        snapshot_brand: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshot Brand'
+        },
+        live_id: {
+            type: 'integer',
+            title: 'Live Id'
+        },
+        live_brand: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Live Brand'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'snapshot_id',
+        'live_id'
+    ],
+    title: 'FacetNamesSnapshotMismatch',
+    description: '快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致), 名字与规则这一轮不跟着现查的编号变, 只在这里提示.'
 } as const;
 
 export const FacetNamesSyncResultSchema = {
