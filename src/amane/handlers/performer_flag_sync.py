@@ -175,8 +175,21 @@ class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, P
         if self._data_dir is None:
             return TaskResult(False, error="没有数据目录, 无法读取名单来源库")
         store = ListStore(self._data_dir / STORE_FILENAME)
+        claimed = False
+
+        def claim() -> None:
+            # 拿到重算锁、读数据之前才清「待重算」: 排队中被取消 / 跳过的任务不会吞掉标记.
+            nonlocal claimed
+            self._repo.clear_performer_flags_pending()
+            claimed = True
+
         try:
-            stats = await recompute(self._repo, store, r18=self._r18_db)
+            stats = await recompute(self._repo, store, r18=self._r18_db, on_locked=claim)
+        except BaseException:
+            # 失败或被取消: 认领过的标记写回, 下一轮按最短间隔再排.
+            if claimed:
+                self._repo.mark_performer_flags_pending()
+            raise
         finally:
             await store.close()
         return TaskResult(
