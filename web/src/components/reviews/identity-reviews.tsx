@@ -32,6 +32,7 @@ import { ListPagination } from "@/components/common/list-pagination";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 
@@ -110,7 +111,11 @@ export function IdentityReviews() {
 
   const resolve = useMutation({
     ...resolveIdentityReviewMutation(),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.body.action === "rejudge") {
+        notifications.show({ message: t("identity.rejudged"), color: "teal" });
+        return;
+      }
       notifications.show({ message: t("identity.confirmed"), color: "teal" });
       if (res.organize_ready) {
         notifications.show({ message: t("identity.readyToOrganize"), color: "blue" });
@@ -195,7 +200,10 @@ export function IdentityReviews() {
                   retryDisabled={retry.submitting}
                   onRetry={() => retry.retry({ identity_review_ids: [item.id] })}
                   onAction={(action) =>
-                    resolve.mutate({ path: { review_id: item.id }, body: { action } })
+                    resolve.mutate({
+                      path: { review_id: item.id },
+                      body: { action, decided_by: "ui" },
+                    })
                   }
                 />
               ))}
@@ -455,6 +463,25 @@ function ReviewRow({
               <Badge size="sm" variant="light">
                 {t(RESOLUTION_I18N_KEY[item.resolution])}
               </Badge>
+              {item.resolution === "confirmed" && item.kind === "nfo" && (
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  disabled={busy}
+                  title={t("identity.actionHints.rejudge")}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: t("identity.rejudgeConfirm.title"),
+                      message: t("identity.rejudgeConfirm.message", { number: item.number }),
+                      confirmLabel: t("identity.actions.rejudge"),
+                      danger: false,
+                    });
+                    if (ok) onAction("rejudge");
+                  }}
+                >
+                  {t("identity.actions.rejudge")}
+                </Button>
+              )}
               {item.resolution === "online" && (
                 <Button
                   size="compact-xs"
