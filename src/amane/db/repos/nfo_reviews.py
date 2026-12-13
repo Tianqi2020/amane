@@ -98,6 +98,31 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         found[media.id] = ReadjudicateFile(media.id, media.library_id, meta.number, meta.content_type)
         return [found[key] for key in sorted(found)]
 
+    async def actor_ids_by_match_key(self, keys: Collection[str]) -> dict[str, frozenset[int]]:
+        """比对键 (``utils.name_key.match_key``: 繁简、全半角、标点不计) -> 展示名或别名的比对键与它相同的演员 id 集合. 只读."""
+        wanted = sorted({k for k in keys if k})
+        found: dict[str, set[int]] = {}
+        if not wanted:
+            return {}
+        async with self._session() as session:
+            for batch in chunks(wanted):
+                for key, actor_id in (
+                    await session.exec(
+                        select(col(Actor.match_key), col(Actor.id)).where(col(Actor.match_key).in_(batch))
+                    )
+                ).all():
+                    if actor_id is not None:
+                        found.setdefault(key, set()).add(actor_id)
+                for key, actor_id in (
+                    await session.exec(
+                        select(col(ActorAlias.match_key), col(ActorAlias.actor_id)).where(
+                            col(ActorAlias.match_key).in_(batch)
+                        )
+                    )
+                ).all():
+                    found.setdefault(key, set()).add(actor_id)
+        return {key: frozenset(ids) for key, ids in found.items()}
+
     async def actor_ids_by_name(self, names: Collection[str]) -> dict[str, int]:
         """名字 → 演员 id: 展示名精确命中优先, 否则别名精确命中且只指向一个演员; 歧义与无命中的名字不在结果里.
 

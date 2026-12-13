@@ -594,6 +594,7 @@ class ReviewRetryService:
             self._repo.get_actor_genders,
             genders_from_raw(raw),
             actor_identity=partial(load_actor_identity, self._repo),
+            actor_key_ids=self._repo.actor_ids_by_match_key,
         )
         # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
         screened: dict[MetadataField, Ruling] = {}
