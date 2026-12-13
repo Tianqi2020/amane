@@ -4,7 +4,8 @@ import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -2277,7 +2278,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             local_cover: Path | None = None
             if bound is not None and not scraping.keep_existing_images:
-                assets = await asyncio.to_thread(find_legacy_assets, Path(bound.path), Metadata(number=number), None)
+                assets = await asyncio.to_thread(
+                    find_legacy_assets, Path(bound.path), cast("Metadata", SimpleNamespace(number=number)), None
+                )
                 local_cover = assets.fanart or assets.thumb
 
             async def fetch(url: str) -> Path | None:

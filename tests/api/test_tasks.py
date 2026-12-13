@@ -521,6 +521,7 @@ class TestTaskResult:
                             "path": "/lib/incoming/NSFS-039.mp4",
                             "target": "/lib/Studio/NSFS-039/NSFS-039.mp4",
                             "reason": "target_exists",
+                            "detail": "",
                         }
                     ],
                 },
