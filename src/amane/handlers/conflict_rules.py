@@ -29,14 +29,18 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
 from ..aggregate.unmask import has_word_mask
+from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..utils.name_key import match_key
 
 type ActorIds = Callable[[Collection[str]], Awaitable[Mapping[str, int]]]
 """名字 → 演员 id (展示名或唯一别名命中; 无命中或歧义的名字不返回)."""
+type ActorIdentity = Callable[[Collection[str]], Awaitable[Mapping[str, ActorEntity]]]
+"""名字 → 演员库实体 (展示名与别名命中的 id 合并, 与聚合同一口径: ``ScrapeHandler._load_actor_identity``)."""
 type ActorGenders = Callable[[Sequence[str]], Awaitable[Mapping[str, ActorGender]]]
 
 
@@ -66,6 +70,8 @@ class RuleContext:
     """本片各站快照里的演员性别."""
     plot_unresolved: int | None = None
     """网上日文简介还原后仍定不下的打码处数 (``unmask.unresolved_masks``); None = 没开还原或网上简介不是日文, 不套简介规则."""
+    actor_identity: ActorIdentity | None = None
+    """旧 NFO 演员筛选认人用 (``screen_legacy_actors``); None 时只按名字写法."""
 
 
 def _names(value: FieldValue | None) -> list[str]:
@@ -320,22 +326,28 @@ async def screen_legacy_actors(
         return LegacyActorScreen(kept=[])
     if not online_names or not any(site_lists.values()):
         return LegacyActorScreen(kept=names, no_site_list=True)
-    every = {*names, *online_names, *(n for lst in site_lists.values() for n in lst)}
-    ids: Mapping[str, int] = {}
-    if ctx is not None and ctx.actor_ids is not None:
-        ids = await ctx.actor_ids({v for n in every for v in actor_name_variants(n)} | every)
-    online = _groups(list(online_names), ids)
-    supported = [_overlap([g], online) for g in _groups(names, ids)]
+    identity: Mapping[str, ActorEntity] = {}
+    if ctx is not None and ctx.actor_identity is not None:
+        pieces = {
+            p
+            for n in (*names, *online_names, *(n for lst in site_lists.values() for n in lst))
+            for p in costar_pieces(n)
+        }
+        identity = await ctx.actor_identity(pieces)
+    online_actors = [FilmActor(name=n) for n in online_names]
+    matcher = costar_matcher(identity, [[FilmActor(name=n) for n in names], online_actors])
+
+    def same_as_any(name: str, others: Sequence[str]) -> bool:
+        return any(matcher.same(name, other) for other in others)
+
+    supported = [same_as_any(n, online_names) for n in names]
     if not any(supported):
         return LegacyActorScreen(kept=names)
     unsupported: dict[str, list[str]] = {}
     for name, ok in zip(names, supported, strict=True):
         if ok:
             continue
-        group = _groups([name], ids)
-        unsupported[name] = sorted(
-            {base_site(site) for site, lst in site_lists.items() if _overlap(group, _groups(list(lst), ids))}
-        )
+        unsupported[name] = sorted({base_site(site) for site, lst in site_lists.items() if same_as_any(name, lst)})
     if not unsupported:
         return LegacyActorScreen(kept=names)
     kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
