@@ -15,6 +15,10 @@
 否则 (链接树等) → ``{目标所在目录}/.amane_undo/{seq}-{随机后缀}/{文件名}``. 每条一个独占创建的目录, 不会重名.
 
 撤回的实现见 ``undo.py``, 账本格式见 ``journal.py``.
+
+成果清单 (``outputs.py``, 第三层): ``create`` / ``move`` / ``remove`` / ``remove_tree`` 在磁盘动作**成功之后** (半成功按实况)
+追加一行, 测试模式开或关都记; 记清单失败只记日志与计数, 不影响写盘. ``mkdir`` / ``rmdir`` 不记 (目录不是成果); 回收目录 / 存放处里的 ``purge`` 也不记.
+``raw_move`` / ``staged_copy`` 是不记账的底层挪动, 只给本模块与撤回用.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from pathlib import Path
 import structlog
 
 from ..utils.path import link_target
+from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
 from .recycle import (
     PurgeRecord,
@@ -265,12 +270,21 @@ def move(
     *,
     library_root: Path | None = None,
     mover: Mover | None = None,
+    kind: outputs.OutputKind | str | None = None,
 ) -> None:
-    """挪动 ``source`` 到 ``dest``. ``mover`` 缺省为 ``Path.move``; 回收站等调用方给自己的实现."""
+    """挪动 ``source`` 到 ``dest``. ``mover`` 缺省为 ``Path.move``; 回收站等调用方给自己的实现. ``kind`` 是成果种类 (缺省按文件名推断)."""
     do = mover if mover is not None else _path_move
     journal = get_journal()
+    tracked = outputs.tracking()
     if not journal.active:
-        do(source, dest)
+        before = (os.path.lexists(source), os.path.lexists(dest)) if tracked else None
+        try:
+            do(source, dest)
+        except Exception:
+            if before is not None:
+                _record_half_moved(source, dest, before, library_root, kind)
+            raise
+        outputs.record_move(source, dest, kind=kind, library_root=library_root)
         return
     seq = journal.begin(JournalOp.MOVE, path=actual_path(source), dest=dest, library_root=library_root)
     before = (os.path.lexists(source), os.path.lexists(dest))
@@ -280,24 +294,61 @@ def move(
         # 两侧的存在状态都没变: 确实没发生. 其余情形 (半成品) 留着意图行, 撤回按磁盘实况处理.
         if (os.path.lexists(source), os.path.lexists(dest)) == before:
             journal.done(seq, ok=False)
+        elif tracked:
+            _record_half_moved(source, dest, before, library_root, kind, journal_seq=seq)
         raise
+    outputs.record_move(source, dest, kind=kind, library_root=library_root, journal_seq=seq)
     journal.done(seq, fingerprint=fingerprint_of(dest))
 
 
-def create(path: Path, make: Callable[[], object], *, library_root: Path | None = None) -> None:
+def _record_half_moved(
+    source: Path,
+    dest: Path,
+    before: tuple[bool, bool],
+    library_root: Path | None,
+    kind: outputs.OutputKind | str | None,
+    *,
+    journal_seq: int | None = None,
+) -> None:
+    """挪动抛了异常: 目标原来没有、现在有了 (例如跨卷复制完、删源失败), 按实况在目标记一行 ``move_in`` 并注明半成功; 其余不记."""
+    if before[1] or not os.path.lexists(dest):
+        return
+    note = "半成功: 源文件仍在" if os.path.lexists(source) else "半成功"
+    outputs.record_move(
+        source, dest, kind=kind, library_root=library_root, journal_seq=journal_seq, note=note, dest_only=True
+    )
+
+
+def create(
+    path: Path,
+    make: Callable[[], object],
+    *,
+    library_root: Path | None = None,
+    kind: outputs.OutputKind | str | None = None,
+) -> None:
     """新建 ``path`` (复制 / 硬链 / 符号链接 / 写文件由 ``make`` 完成).
 
     开启记账时, 目标已存在则先按 ``remove`` 保全, 再新建; 完成后记指纹.
     ``make`` 失败时清理自己留下的半成品 (目标被他人抢先创建的 ``FileExistsError`` 除外), 并把本次保全的原件放回原位,
     失败语义与关闭时一致 (原件原样; 放回时的那条 PRESERVE 撤回时自然是 NOOP).
+    成果清单在 ``make`` 成功之后记 (路径上原来有东西记 ``replace``); 关闭记账时 ``make`` 中途失败而留下了新的半成品, 按实况记并注明.
     """
     journal = get_journal()
+    tracked = outputs.tracking()
     if not journal.active:
-        make()
+        existed = tracked and os.path.lexists(path)
+        try:
+            make()
+        except Exception:
+            if tracked and not existed and os.path.lexists(path):
+                outputs.record_write(path, kind=kind, library_root=library_root, note="写入失败后留下的半成品")
+            raise
+        if tracked:
+            outputs.record_write(path, kind=kind, library_root=library_root, existed=existed)
         return
     stored: Path | None = None
     if os.path.lexists(path):
-        stored = _remove(path, library_root=library_root, missing_ok=False, tree=False)
+        stored = _remove(path, library_root=library_root, missing_ok=False, tree=False, record=False)
     seq = journal.begin(JournalOp.CREATE, path=path, library_root=library_root)
     try:
         make()
@@ -310,6 +361,7 @@ def create(path: Path, make: Callable[[], object], *, library_root: Path | None 
         if stored is not None:
             _put_back(stored, path)
         raise
+    outputs.record_write(path, kind=kind, library_root=library_root, existed=stored is not None, journal_seq=seq)
     journal.done(seq, fingerprint=fingerprint_of(path))
 
 
@@ -350,10 +402,15 @@ def _discard_partial(path: Path) -> None:
 
 
 def remove(
-    path: Path, *, library_root: Path | None = None, missing_ok: bool = False, batch: RecycleBatch | None = None
+    path: Path,
+    *,
+    library_root: Path | None = None,
+    missing_ok: bool = False,
+    batch: RecycleBatch | None = None,
+    kind: outputs.OutputKind | str | None = None,
 ) -> None:
     """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进库内回收目录 (``batch`` 缺省取零散删除共用的批次)."""
-    _remove(path, library_root=library_root, missing_ok=missing_ok, tree=False, batch=batch)
+    _remove(path, library_root=library_root, missing_ok=missing_ok, tree=False, batch=batch, kind=kind)
 
 
 def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> None:
@@ -362,16 +419,25 @@ def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = 
 
 
 def _remove(
-    path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool, batch: RecycleBatch | None = None
+    path: Path,
+    *,
+    library_root: Path | None,
+    missing_ok: bool,
+    tree: bool,
+    batch: RecycleBatch | None = None,
+    record: bool = True,
+    kind: outputs.OutputKind | str | None = None,
 ) -> Path | None:
-    """返回开启记账时原件被挪到的存放位置 (其余情形 None)."""
+    """返回开启记账时原件被挪到的存放位置 (其余情形 None). ``record`` 为假时不记成果清单 (``create`` 内部保全原件, 由它自己记 ``replace``)."""
     if library_root is not None:
         refusal = store_refusal(path, library_root)
         if refusal is not None:
             raise PermissionError(f"拒绝删除 {path}: {refusal}")
     journal = get_journal()
     if not journal.active:
-        _remove_untracked(path, library_root=library_root, missing_ok=missing_ok, tree=tree, batch=batch)
+        _remove_untracked(
+            path, library_root=library_root, missing_ok=missing_ok, tree=tree, batch=batch, record=record, kind=kind
+        )
         return None
     if not os.path.lexists(path):
         if missing_ok:
@@ -401,27 +467,49 @@ def _remove(
         if os.path.lexists(path) and not os.path.lexists(stored):
             journal.done(seq, ok=False)
         raise
+    if record:
+        outputs.record_remove(
+            path, kind=kind, library_root=library_root, to_path=stored, was_dir=is_dir, journal_seq=seq
+        )
     journal.done(seq)
     return stored
 
 
 def _remove_untracked(
-    path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool, batch: RecycleBatch | None
-) -> None:
-    """测试模式关闭时的删除: 回收目录与存放处之内的是清理 (永久, 记录); 库内其余一律挪进回收目录; 无库根直接删."""
+    path: Path,
+    *,
+    library_root: Path | None,
+    missing_ok: bool,
+    tree: bool,
+    batch: RecycleBatch | None,
+    record: bool = True,
+    kind: outputs.OutputKind | str | None = None,
+) -> Path | None:
+    """测试模式关闭时的删除: 回收目录与存放处之内的是清理 (永久, 记录); 库内其余一律挪进回收目录; 无库根直接删.
+
+    返回去向 (挪进回收目录的位置), 其余为 None. 成果清单在磁盘动作成功之后记.
+    """
     if not os.path.lexists(path):
         if missing_ok:
-            return
+            return None
         raise FileNotFoundError(path)
+    was_dir = path.is_dir() and not path.is_symlink()
     if library_root is None:
         if tree:
             raise ValueError("整目录删除必须给出库根")
         path.unlink()
-        return
+        if record:
+            outputs.record_remove(path, kind=kind, library_root=None, note="无库根: 直接删除")
+        return None
     if in_store(path, library_root):
         _purge_untracked(path, reason="direct", remover=None, record=False)
-        return
-    recycle(path, library_root=library_root, batch=batch if batch is not None else default_batch(library_root))
+        return None
+    gone_to = recycle(
+        path, library_root=library_root, batch=batch if batch is not None else default_batch(library_root)
+    )
+    if record:
+        outputs.record_remove(path, kind=kind, library_root=library_root, to_path=gone_to, was_dir=was_dir)
+    return gone_to
 
 
 def purge(
@@ -454,7 +542,14 @@ def purge(
     _purge_untracked(path, reason=reason, remover=remover, record=record)
 
 
-def _purge_untracked(path: Path, *, reason: str, remover: Callable[[Path], None] | None, record: bool) -> None:
+def _purge_untracked(
+    path: Path,
+    *,
+    reason: str,
+    remover: Callable[[Path], None] | None,
+    record: bool,
+) -> None:
+    # 回收目录 / 存放处里的清理不是成果的变化, 不记成果清单 (原路径那行 remove 的 to_path 已指向回收位置).
     size = tree_size(path)
     (remover if remover is not None else rmtree_nofollow)(path)
     trash_dir = _store_root(path)
