@@ -14,7 +14,7 @@ from ...db.models import (
     Metadata,
     TaskType,
 )
-from ...db.repos import IdentityAlreadyResolved, IdentityReviewRow
+from ...db.repos import IdentityAlreadyResolved, IdentityNotRejudgeable, IdentityReviewRow
 from ...db.repository import Repository
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload, ScrapePayload
@@ -142,6 +142,8 @@ async def resolve_identity_review(
     - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
     - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.
     - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
+    - ``rejudge`` 按现规则重判: 把「只放行整理」放行过的旧 NFO 审核转回待确认, 不排任务 (之后的刮削按现行规则重新判定);
+      只对 ``kind=nfo`` 且已「只放行整理」的项有效, 其余返回 409. 动作与说明记进第二层 (``decided_by=user``).
     - ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).
 
     「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):
@@ -176,6 +178,19 @@ async def resolve_identity_review(
             raise HTTPException(status_code=404, detail="待确认项不存在")
         logger.info("identity release undone", review_id=review_id, sites=cleared)
         await _after_click(repo, review, metadata, "undo", released=cleared, note="撤销")
+        return IdentityResolveResponse(
+            review=_item(reopened, number=metadata.number, title=metadata.title, path=media.path),
+            organize_task_ids=[],
+        )
+    if req.action is IdentityAction.REJUDGE:
+        try:
+            reopened = await repo.rejudge_identity(review_id)
+        except IdentityNotRejudgeable as exc:
+            raise HTTPException(status_code=409, detail="只有「只放行整理」放行过的旧 NFO 审核可以重判") from exc
+        if reopened is None:
+            raise HTTPException(status_code=404, detail="待确认项不存在")
+        logger.info("identity review reopened for rejudge", review_id=review_id)
+        await _record_decision(review, metadata, "rejudge", released=[], note=req.note or "按现规则重判")
         return IdentityResolveResponse(
             review=_item(reopened, number=metadata.number, title=metadata.title, path=media.path),
             organize_task_ids=[],

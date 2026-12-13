@@ -10049,6 +10049,7 @@ export const IdentityActionSchema = {
         'same',
         'nfo',
         'online',
+        'rejudge',
         'undo'
     ],
     title: 'IdentityAction'
