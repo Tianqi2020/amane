@@ -726,7 +726,8 @@ async def _legacy_only_unlinked(
         for metadata_id, raw in (
             await session.exec(select(col(Metadata.id), col(Metadata.raw)).where(col(Metadata.id).in_(chunk)))
         ).all():
-            raws[int(metadata_id)] = dict(raw or {})
+            if metadata_id is not None:
+                raws[int(metadata_id)] = dict(raw or {})
     out: dict[int, set[str]] = {}
     for metadata_id, names in rows:
         pending = [n for n in names if n in missing and n not in adopted.get(metadata_id, ())]

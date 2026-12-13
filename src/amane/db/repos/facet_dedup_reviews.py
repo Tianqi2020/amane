@@ -12,7 +12,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import ActorDupInput
 from ...enums import ActorField
-from ..actor_person import locked_fields_of
 from ..models import (
     Actor,
     ActorAlias,
@@ -389,16 +388,27 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """
         sites = ("minnano", "javdb", "wikipedia", "avbase", "theporndb")
         async with self._session() as session:
-            stmt = select(
-                col(Actor.id),
-                col(Actor.name),
-                col(Actor.birthday),
-                col(Actor.provider_ids),
-                col(Actor.source_urls),
-                col(Actor.locked_fields),
-                *(func.json_extract(col(Actor.raw), f"$.{site}.name") for site in sites),
-            ).order_by(col(Actor.id))
-            rows = (await session.exec(stmt)).all()
+            people = (
+                await session.exec(
+                    select(col(Actor.id), col(Actor.name), col(Actor.birthday), col(Actor.provider_ids)).order_by(
+                        col(Actor.id)
+                    )
+                )
+            ).all()
+            extra = {
+                int(actor_id): (source_urls or {}, locked or [])
+                for actor_id, source_urls, locked in (
+                    await session.exec(select(col(Actor.id), col(Actor.source_urls), col(Actor.locked_fields)))
+                ).all()
+                if actor_id is not None
+            }
+            page: dict[int, dict[str, str]] = {}
+            for site in sites:
+                for actor_id, value in (
+                    await session.exec(select(col(Actor.id), func.json_extract(col(Actor.raw), f"$.{site}.name")))
+                ).all():
+                    if actor_id is not None and isinstance(value, str) and value:
+                        page.setdefault(int(actor_id), {})[site] = value
             aliases: dict[int, list[str]] = {}
             for actor_id, name in (
                 await session.exec(
@@ -414,20 +424,20 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             ).all():
                 films.setdefault(int(actor_id), set()).add(int(metadata_id))
         out: list[ActorDupInput] = []
-        for actor_id, name, birthday, provider_ids, source_urls, locked, *page in rows:
+        for actor_id, name, birthday, provider_ids in people:
             assert actor_id is not None
-            probe = Actor(locked_fields=list(locked or []))
+            source_urls, locked = extra[int(actor_id)]
             out.append(
                 ActorDupInput(
                     id=int(actor_id),
                     name=str(name),
                     aliases=tuple(aliases.get(int(actor_id), ())),
                     provider_ids={str(k): str(v) for k, v in (provider_ids or {}).items() if v},
-                    source_urls={str(k): str(v) for k, v in (source_urls or {}).items() if v},
+                    source_urls={str(k): str(v) for k, v in source_urls.items() if v},
                     birthday=str(birthday) if birthday else None,
                     films=frozenset(films.get(int(actor_id), ())),
-                    page_names={site: str(v) for site, v in zip(sites, page, strict=True) if isinstance(v, str) and v},
-                    aliases_locked=ActorField.ALIASES in locked_fields_of(probe),
+                    page_names=page.get(int(actor_id), {}),
+                    aliases_locked=str(ActorField.ALIASES) in locked,
                 )
             )
         return out
