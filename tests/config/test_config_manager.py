@@ -38,6 +38,7 @@ from amane.enums import (
     SiteName,
     WatermarkCorner,
     WatermarkKind,
+    WatermarkTarget,
 )
 from amane.parsing import ContentType
 
@@ -637,6 +638,21 @@ class TestWatermarkConfig:
         cfg = WatermarkConfig.model_validate({"corners": {"subtitle": "none"}})
         assert cfg.corners[WatermarkKind.SUBTITLE] is WatermarkCorner.NONE
         assert cfg.corners[WatermarkKind.DEFINITION] is WatermarkCorner.TOP_LEFT
+
+    def test_targets_default_poster_only(self) -> None:
+        """没有 targets (含旧配置) 时只打海报, 封面保持干净."""
+        for cfg in (WatermarkConfig(), WatermarkConfig.model_validate({"enabled": True, "scale": 0.1})):
+            assert cfg.targets == [WatermarkTarget.POSTER]
+            assert not cfg.stamps(WatermarkTarget.THUMB)
+        assert WatermarkConfig(enabled=True).stamps(WatermarkTarget.POSTER)
+        assert not WatermarkConfig().stamps(WatermarkTarget.POSTER)  # 总开关关着
+
+    def test_targets_dedupe_and_reject_unknown(self) -> None:
+        cfg = WatermarkConfig.model_validate({"targets": ["thumb", "thumb", "poster"]})
+        assert cfg.targets == [WatermarkTarget.THUMB, WatermarkTarget.POSTER]
+        assert WatermarkConfig.model_validate({"targets": []}).targets == []
+        with pytest.raises(ValidationError):
+            WatermarkConfig.model_validate({"targets": ["fanart"]})
 
     def test_invalid_corner_rejected(self) -> None:
         with pytest.raises(ValidationError):

@@ -44,6 +44,7 @@ from ..enums import (
     TaskType,
     WatermarkCorner,
     WatermarkKind,
+    WatermarkTarget,
 )
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
@@ -1116,6 +1117,18 @@ class WatermarkConfig(SettingsModel):
         json_schema_extra={"x-frozen-keys": True},
     )
     """缺 key 补左上; 未知 key 丢弃."""
+
+    targets: list[WatermarkTarget] = Field(default_factory=lambda: [WatermarkTarget.POSTER])
+    """角标打在哪些图上; 默认只打海报, 封面 (thumb) 保持干净. 空列表等于不打任何图. 旧配置没有此项时取默认."""
+
+    @field_validator("targets")
+    @classmethod
+    def _dedupe_targets(cls, value: list[WatermarkTarget]) -> list[WatermarkTarget]:
+        return list(dict.fromkeys(value))
+
+    def stamps(self, target: WatermarkTarget) -> bool:
+        """总开关开着, 且 ``target`` 在 ``targets`` 里."""
+        return self.enabled and target in self.targets
 
     @field_validator("corners", mode="before")
     @classmethod
