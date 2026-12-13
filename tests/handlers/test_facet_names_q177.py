@@ -421,7 +421,9 @@ async def test_films_listed_for_rescrape_get_no_film_level_change_in_either_dire
 
 
 async def test_films_listed_for_rescrape_keep_existing_conclusions_untouched(repo: Repository, tmp_path: Path) -> None:
-    """M3 (复核循环): 已有逐片结论的片这次被列为要重刮 (快照 20, 现查 21), 复核不再改它 (之前会改成現查牌子的显示名)."""
+    """N1 (复核循环): 已有逐片结论的片被列为要重刮时复核不碰它. 构造要让快照指向的牌子 ≠ 结论目标 (否则撤掉 held 判断也过):
+    结论指向 職業女子(21); 按 10 重刮后快照变成 10, 值被结论留在 職業女子; 数据包再改成 20, 还没重刮 (快照 10, 现查 20).
+    有 held: 0 改动, 片保持 職業女子, 列进要重刮; 撤掉: 复核按快照编号 10 把片改成 ももいろ家族."""
     for i in range(1, 4):
         await _put(repo, f"SGKI-00{i}", _snap(20))
     r18 = FakeR18([], LABELS, [video(f"SGKI-00{i}", label=20) for i in range(1, 4)] + [video("PRED-008", label=21)])
@@ -431,7 +433,9 @@ async def test_films_listed_for_rescrape_keep_existing_conclusions_untouched(rep
     await _run(handler)
     assert set((await _film_rule_map(repo, pred)).values()) == {"職業女子"}
 
-    for row in r18.videos:  # 数据包把它更正成本家 20, 快照里还是 21 (别家): 要重刮, 复核不碰它
+    # 按 10 重刮: 快照变成 10, 值被已有结论留在 職業女子
+    await _put(repo, "PRED-008", _snap(10, publisher="SHIGEKI"), value="職業女子")
+    for row in r18.videos:  # 数据包再更正成本家 20, 还没重刮: 快照 10, 现查 20
         if row["dvd_id"] == "PRED-008":
             row["label_id"] = 20
     result = await _run(handler)
