@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .rules import MEDIA_EXTENSIONS, compile_skip_patterns, is_in_reserved_dir, is_undersized_video, is_work_file
+from .subtitle_judgement import SubtitleFile
 
 if TYPE_CHECKING:
     from re import Pattern
@@ -31,15 +32,15 @@ class UnwantedKind(StrEnum):
 class LibraryHit:
     """一次遍历命中的文件.
 
-    ``has_companion_subtitle`` 在本次遍历里按 ``parsing.file_info.has_subtitle_in_dir`` 判定,
-    与 `rules.has_companion_subtitle` 同口径, 区别只在悬空链接按文件计. 不经遍历构造命中
-    (云盘事件) 的调用方保持假值.
+    ``subtitles`` 是本次遍历里按 ``parsing.file_info.SubtitleIndex`` 关联到这个视频的字幕 (含 size 与
+    mtime_ns, 来自遍历已做的 lstat): 空元组表示本层已确认没有, ``None`` 表示这次没有查
+    (不经遍历构造的命中, 如云盘事件), 此时需要字幕的调用方自行列目录.
     """
 
     path: Path
     kind: LibraryFileKind
-    has_companion_subtitle: bool = False
     size: int | None = None
+    subtitles: tuple[SubtitleFile, ...] | None = None
 
 
 class LibraryScan:
