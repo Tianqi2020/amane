@@ -10,7 +10,7 @@ import dataclasses
 import difflib
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -20,6 +20,7 @@ from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.name_key import match_key
+from .actor_merge import ActorEntity
 from .models import AggregatedMetadata
 
 type FieldValue = str | int | list[str]
@@ -375,22 +376,56 @@ def _norm_set(value: FieldValue | None) -> set[str]:
     return set()
 
 
-def _actor_key_sets(value: FieldValue | None) -> list[set[str]]:
-    """演员名单 → 每人一组比较键 (规范名与括号别名各一个): ``木下ひまり（花沢ひまり）`` 与 ``木下ひまり`` 是同一人."""
-    if not isinstance(value, list):
-        return []
-    out: list[set[str]] = []
-    for item in value:
-        canonical, aliases = split_actor_aliases(normalize_actor_name(item))
-        keys = {key for piece in (item, canonical, *aliases) if (key := norm_text(piece))}
-        if keys:
-            out.append(keys)
+type ActorIdentity = Mapping[str, ActorEntity]
+"""名字 → 演员库实体 (``ScrapeHandler._load_actor_identity``): 展示名与别名都命中; 同名异人 (``ambiguous``) 的 ids 为空."""
+
+
+def actor_entity_keys(name: str, identity: ActorIdentity | None) -> set[str]:
+    """名字 (含括号里的别名拆出的各写法) 在演员库里命中的实体 id, 写成 ``#id`` 键; 没给 ``identity`` 返回空集.
+
+    同名异人 (``ambiguous``, 命中多个互不相干的实体) 单凭这个名字定不下是谁, 不出键: 只有实体 id 真正相交才算同一人.
+    """
+    if not identity:
+        return set()
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    out: set[str] = set()
+    for piece in (name, canonical, *aliases):
+        entity = identity.get(piece) if piece else None
+        if entity is not None and not entity.ambiguous:
+            out.update(f"#{i}" for i in entity.ids)
     return out
 
 
-def _actors_share_person(a: FieldValue | None, b: FieldValue | None) -> bool:
-    right = _actor_key_sets(b)
-    return any(keys & other for keys in _actor_key_sets(a) for other in right)
+def _actor_name_keys(item: str) -> set[str]:
+    canonical, aliases = split_actor_aliases(normalize_actor_name(item))
+    return {key for piece in (item, canonical, *aliases) if (key := norm_text(piece))}
+
+
+def name_lists_share_person(
+    a: Sequence[str],
+    b: Sequence[str],
+    identity: ActorIdentity | None = None,
+    *,
+    name_keys: Callable[[str], set[str]] = _actor_name_keys,
+) -> bool:
+    """两份演员名单里是不是至少有一个人相同: 名字写法的比较键 (``name_keys``) 或演员库实体 id (``identity``) 任一相同.
+
+    旧 NFO 写旧艺名、网上写新艺名, 只要演员库里它们属于同一个实体 (正名与别名) 就算同一人. 同名异人不算 (见 ``actor_entity_keys``).
+    身份核对 (``assess_difference``) 与字段级比对记录 (``disagreement``) 共用它, 不各写一套.
+    """
+
+    def keysets(names: Sequence[str]) -> list[set[str]]:
+        sets = [keys | actor_entity_keys(item, identity) for item in names if (keys := name_keys(item))]
+        return [s for s in sets if s]
+
+    right = keysets(b)
+    return any(keys & other for keys in keysets(a) for other in right)
+
+
+def _actors_share_person(a: FieldValue | None, b: FieldValue | None, identity: ActorIdentity | None = None) -> bool:
+    if not isinstance(a, list) or not isinstance(b, list):
+        return False
+    return name_lists_share_person(a, b, identity)
 
 
 EXPLAINABLE_RELEASE_GAP_DAYS = 180
@@ -412,12 +447,14 @@ def assess_difference(
     comparisons: Sequence[FieldComparison],
     file_duration_seconds: float | None = None,
     primary_actors: Sequence[str] | None = None,
+    actor_identity: ActorIdentity | None = None,
 ) -> DifferenceAssessment:
     """旧 NFO 与网上结果差别是否大到要先确认「刮到的是不是这部片」. 标题不计入 (译文差异是常态).
 
     满足任一即为差别很大:
     - 演员两边都非空且没有交集 (网上一侧给了 ``primary_actors`` 就用它: 聚合前主选来源的原始名单, 不用合并后的名单,
-      免得多源补进的人把「完全不同的一批人」掩盖成有交集);
+      免得多源补进的人把「完全不同的一批人」掩盖成有交集). 给了 ``actor_identity`` (名字 → 演员库实体, 调用方查好传入,
+      本函数不碰数据库) 时, 两边的名字属于同一个演员实体 (正名与别名、改名前后) 也算有交集; 缺省只按名字写法比;
     - 发行日期 (NFO 日期等于网上实体日或配信日任一不算; 网上只有配信日、NFO 是实体日这类可解释的差别也不算)、
       时长、片商 (片商与发行商合并为一项: 两边各取两者的并集, 没有交集才算冲突) 三项里
       至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项冲突;
@@ -431,7 +468,11 @@ def assess_difference(
     actors = cmp.get(MetadataField.ACTORS)
     if actors is not None:
         online_actors: FieldValue | None = list(primary_actors) if primary_actors else actors.online
-        if _norm_set(actors.nfo) and _norm_set(online_actors) and not _actors_share_person(actors.nfo, online_actors):
+        if (
+            _norm_set(actors.nfo)
+            and _norm_set(online_actors)
+            and not _actors_share_person(actors.nfo, online_actors, actor_identity)
+        ):
             reasons.append(DifferenceReason.ACTORS_DISJOINT)
 
     for name in (MetadataField.RELEASE, MetadataField.RUNTIME):
