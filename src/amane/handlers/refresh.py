@@ -15,7 +15,7 @@ from ._common import register_media_file
 from .duration_review import check_durations
 from .models import RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .scan_duplicates import refresh_scan_only_alerts
+from .scan_duplicates import refresh_scan_only_alerts, related_library_ids
 from .scrape import alert_sink
 
 if TYPE_CHECKING:
@@ -186,7 +186,9 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             scrape += 1
 
         # 只扫描的库: 同番号只提醒, 不影响扫描结果; 会整理的库由整理阶段的查重管.
-        duplicates = await refresh_scan_only_alerts(self._repo, alert_sink(), {payload.library_id}) if library else 0
+        duplicates = (
+            await refresh_scan_only_alerts(self._repo, alert_sink(), related_library_ids(library)) if library else 0
+        )
 
         logger.info(
             "scan completed",

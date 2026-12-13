@@ -112,6 +112,7 @@ class AppSession:
     _feed_task: asyncio.Task[None]
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -125,6 +126,10 @@ class AppSession:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._janitor_task
+        if self._scan_alert_task is not None:
+            self._scan_alert_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._scan_alert_task
         if self.runtime.watcher_service is not None:
             await self.runtime.watcher_service.stop()
         await self._feed_service.stop()
@@ -168,6 +173,17 @@ class AppSession:
         set_archive_dir(None)
         set_journal(ChangeJournal(None))
         logger.info("amane service stopped")
+
+
+SCAN_ALERT_REBUILD_TIMEOUT = 120.0
+"""启动补算只扫描库同番号告警的时限 (秒); 超时放弃, 下次扫描会补上."""
+
+
+async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
+    try:
+        await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
+    except TimeoutError:
+        logger.warning("scan-only duplicate alerts rebuild timed out", timeout=SCAN_ALERT_REBUILD_TIMEOUT)
 
 
 async def start_app(config: ConfigManager | None = None) -> AppSession:
@@ -394,8 +410,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
-    # 告警栏在进程内, 重启后补算只扫描库的同番号提醒 (只读库里已有的路径, 不碰磁盘上没有候选的文件).
-    await refresh_scan_only_alerts(repo, alerts)
+    # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
+    scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
@@ -495,4 +511,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _feed_task=feed_task,
         _emitter_task=emitter_task,
         _janitor_task=janitor_task,
+        _scan_alert_task=scan_alert_task,
     )

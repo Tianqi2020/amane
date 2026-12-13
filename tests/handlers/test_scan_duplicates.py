@@ -265,3 +265,73 @@ async def test_repeated_scan_does_not_repeat_alert(repo: Repository, tmp_path: P
         RefreshPayload(library_id=lib.id, path=lib.path, scan={ScanMode.add, ScanMode.remove})
     )
     assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_alert_is_cleared_when_duplicates_are_gone(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    """库里已经没有重复了, 旧告警 (比如重启前的) 在下一次检查时清掉."""
+    _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    board.raise_alert(
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{lib.id}",
+        SCAN_ONLY_DUPLICATES_ALERT,
+        "warning",
+        library="x",
+        count="1",
+        detail="d",
+    )
+
+    assert (await _refresh(repo, lib)).duplicates == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_file_missing_on_disk_is_not_a_duplicate(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    a = _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    b = _video(tmp_path / "scan", f"b/{NUMBER} 2.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    for path in (a, b):
+        await repo.create_media_file(lib.id, path=str(path), number=NUMBER, size=5)
+    b.unlink()
+
+    assert await refresh_scan_only_alerts(repo, board) == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scanning_source_library_refreshes_target_alert(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    """来源库扫描后, 去向库的提醒也重算 (整理进去的文件让去向库出现同番号)."""
+    _video(tmp_path / "dest", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "dest", f"b/{NUMBER} 2.mp4")
+    dest = await _library(repo, tmp_path / "dest", "去向库")
+    src = await _library(repo, tmp_path / "src", "来源库", organize_target_id=dest.id)
+    assert dest.id is not None
+    await repo.create_media_file(dest.id, path=str(tmp_path / "dest" / "a" / f"{NUMBER}.mp4"), number=NUMBER, size=5)
+    await repo.create_media_file(dest.id, path=str(tmp_path / "dest" / "b" / f"{NUMBER} 2.mp4"), number=NUMBER, size=5)
+
+    await _refresh(repo, src)
+
+    assert [a.key for a in _alerts(board)] == [f"{SCAN_ONLY_DUPLICATES_ALERT}:{dest.id}"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_startup_rebuild_is_bounded(repo: Repository, board: AlertBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+    """启动补算限时: 读盘卡住 (NAS 离线) 时放弃, 不抛、不无限等."""
+    import asyncio
+
+    from amane.app import bootstrap
+
+    async def hang(*_: object, **__: object) -> int:
+        await asyncio.sleep(3600)
+        return 0
+
+    monkeypatch.setattr(bootstrap, "refresh_scan_only_alerts", hang)
+    monkeypatch.setattr(bootstrap, "SCAN_ALERT_REBUILD_TIMEOUT", 0.05)
+
+    await asyncio.wait_for(bootstrap._rebuild_scan_alerts(repo, board), 5)

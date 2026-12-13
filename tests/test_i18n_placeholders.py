@@ -1,15 +1,17 @@
-"""界面文案: 基线分支上已有的键, 插值变量不能变 (全局替换变量名曾把别人的文案改坏)."""
+"""界面文案: 快照里已有键的插值变量不能变 (全局替换变量名曾把别人的文案改坏).
+
+基线是 ``tests/i18n_placeholders.json`` (各语言文件现有键的插值变量快照), 不依赖 git. 有意改变量或新增键时更新快照:
+``uv run python tests/test_i18n_placeholders.py --update`` (只存带变量的键; 只增补新键、不改已有键的变量, 改已有键的变量须手改快照并在评审里说明).
+"""
 
 import json
 import re
-import subprocess
+import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCALES = ROOT / "web" / "src" / "i18n" / "locales"
-BASE_REF = "origin/main"
+SNAPSHOT = Path(__file__).with_name("i18n_placeholders.json")
 _VAR = re.compile(r"\{\{\s*([\w.]+)")
 
 
@@ -19,26 +21,31 @@ def _flatten(node: object, prefix: str = "") -> dict[str, str]:
     return {prefix[:-1]: node} if isinstance(node, str) else {}
 
 
-def _base(path: str) -> dict[str, str] | None:
-    try:
-        out = subprocess.run(
-            ["git", "show", f"{BASE_REF}:{path}"], cwd=ROOT, capture_output=True, check=True, timeout=30
-        ).stdout
-    except OSError, subprocess.SubprocessError:
-        return None
-    return _flatten(json.loads(out.decode("utf-8")))
+def _current() -> dict[str, dict[str, list[str]]]:
+    out: dict[str, dict[str, list[str]]] = {}
+    for path in sorted(LOCALES.glob("*/*.json")):
+        texts = _flatten(json.loads(path.read_text(encoding="utf-8")))
+        out[f"{path.parent.name}/{path.name}"] = {
+            k: sorted(set(_VAR.findall(t))) for k, t in texts.items() if "{{" in t
+        }
+    return out
 
 
-@pytest.mark.parametrize("locale_file", sorted(LOCALES.glob("*/*.json")), ids=lambda p: f"{p.parent.name}/{p.name}")
-def test_existing_keys_keep_their_interpolation_variables(locale_file: Path) -> None:
-    rel = locale_file.relative_to(ROOT).as_posix()
-    base = _base(rel)
-    if base is None:
-        pytest.skip(f"{BASE_REF} 不可用")
-    current = _flatten(json.loads(locale_file.read_text(encoding="utf-8")))
+def test_existing_keys_keep_their_interpolation_variables() -> None:
+    baseline = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    current = _current()
     changed = {
-        key: (sorted(set(_VAR.findall(text))), sorted(set(_VAR.findall(current[key]))))
-        for key, text in base.items()
-        if key in current and set(_VAR.findall(text)) != set(_VAR.findall(current[key]))
+        f"{file}:{key}": (variables, current[file][key])
+        for file, keys in baseline.items()
+        for key, variables in keys.items()
+        if current.get(file, {}).get(key, variables) != variables
     }
-    assert changed == {}
+    assert changed == {}, "插值变量变了; 有意改动请更新 tests/i18n_placeholders.json"
+
+
+if __name__ == "__main__":
+    if "--update" not in sys.argv:
+        raise SystemExit("用法: python tests/test_i18n_placeholders.py --update")
+    old = json.loads(SNAPSHOT.read_text(encoding="utf-8")) if SNAPSHOT.exists() else {}
+    merged = {file: {**keys, **old.get(file, {})} for file, keys in _current().items()}
+    SNAPSHOT.write_text(json.dumps(merged, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
