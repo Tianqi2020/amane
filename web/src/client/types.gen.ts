@@ -11026,6 +11026,10 @@ export type RefreshResult = {
      * Scrape
      */
     scrape: number;
+    /**
+     * Duplicates
+     */
+    duplicates?: number;
 };
 
 /**
