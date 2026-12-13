@@ -9,7 +9,8 @@
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -178,22 +179,46 @@ def _alert_key(library_id: int) -> str:
     return f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}"
 
 
+def _alerted_library_ids(alerts: _AlertSink) -> set[int]:
+    """告警栏里已有同番号告警的库: 它们的提醒可能随别的库的变动失效, 重算时要一并带上."""
+    prefix = f"{SCAN_ONLY_DUPLICATES_ALERT}:"
+    out: set[int] = set()
+    for alert in alerts.items():
+        if alert.code == SCAN_ONLY_DUPLICATES_ALERT and alert.key.startswith(prefix):
+            tail = alert.key[len(prefix) :]
+            if tail.isdigit():
+                out.add(int(tail))
+    return out
+
+
 async def refresh_scan_only_alerts(
     repo: Repository, alerts: _AlertSink | None, library_ids: set[int] | None = None
 ) -> int:
     """按库里现状更新只扫描库的同番号告警 (按库一条): 有重复就登记, 没有了、库已删或不再是只扫描库就清掉.
 
-    告警内容不变时不重复登记也不重复写日志. 只读; 任何失败只写日志. 返回涉及的重复组数合计.
-    ``library_ids`` 限定只处理这些库 (扫描一个库后); 为空处理全部库 (启动补算).
+    告警内容不变时不重复登记也不重复写日志. 只读; 任何失败只写日志.
+    ``library_ids`` 限定从这些库出发 (扫描一个库后); 为空处理全部库 (启动补算与全量重算). 限定时还会带上:
+    同组里出现的其它库 (只扫描库 X、Y 同组, 扫 X 后 Y 的提醒也要更新), 以及已有告警的库 (组散了要清掉).
+    返回 ``library_ids`` 本身 (为空则全部) 涉及的重复组数合计.
     """
     try:
-        found = await find_scan_only_duplicates(repo, library_ids)
+        scope: set[int] | None = None
+        if library_ids is not None:
+            scope = set(library_ids) | (_alerted_library_ids(alerts) if alerts is not None else set())
+        found = await find_scan_only_duplicates(repo, scope)
+        if scope is not None:
+            peers = {m.library_id for groups in found.values() for g in groups for m in g.members} - scope
+            if peers:
+                scope |= peers
+                found = await find_scan_only_duplicates(repo, scope)
         names = {lib.id: lib.name for lib in await repo.list_libraries()}
     except Exception:
         logger.warning("scan-only duplicate check failed", exc_info=True)
         return 0
+    asked = found.keys() if library_ids is None else library_ids & found.keys()
+    total = sum(len(found[lid]) for lid in asked)
     if alerts is None:
-        return sum(len(groups) for groups in found.values())
+        return total
     for lid, groups in found.items():
         if not groups:
             alerts.clear(_alert_key(lid))
@@ -216,10 +241,59 @@ async def refresh_scan_only_alerts(
                 items=[_describe(g) for g in groups],
             )
     # 库已删或不再是只扫描库: 它的告警清掉.
-    for lid in (library_ids or set()) - found.keys():
+    for lid in (scope or set()) - found.keys():
         alerts.clear(_alert_key(lid))
     if library_ids is None:
         for alert in alerts.items():
             if alert.code == SCAN_ONLY_DUPLICATES_ALERT and alert.key not in {_alert_key(lid) for lid in found}:
                 alerts.clear(alert.key)
-    return sum(len(groups) for groups in found.values())
+    return total
+
+
+SCAN_ALERT_REBUILD_TIMEOUT = 120.0
+"""后台全量重算只扫描库同番号告警的时限 (秒); 超时放弃, 下次扫描会补上."""
+LIBRARY_ALERT_FIELDS = frozenset(
+    {"name", "auto_organize", "organize_target_id", "misfit_target_id", "organize_target_path", "misfit_target_path"}
+)
+"""改库时会改变「谁是只扫描库」或告警正文里库名的字段; 只有这些变了才重算."""
+_background: set[asyncio.Task[None]] = set()
+
+
+async def rebuild_scan_alerts(repo: Repository, alerts: _AlertSink | None) -> None:
+    """全量重算告警, 限时: 候选组要读盘, NAS 离线时会卡住, 超时放弃 (下次扫描会补上)."""
+    try:
+        await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
+    except TimeoutError:
+        logger.warning("scan-only duplicate alerts rebuild timed out", timeout=SCAN_ALERT_REBUILD_TIMEOUT)
+
+
+def library_changed(
+    repo: Repository,
+    alerts: _AlertSink | None,
+    library_id: int,
+    *,
+    deleted: bool = False,
+    fields: Collection[str] = (),
+) -> None:
+    """库被改或被删后的告警维护 (HTTP 路由与 AI 助手共用): 删库立即清掉它自己的告警; 删库或改了
+    ``LIBRARY_ALERT_FIELDS`` 里的字段时, 在后台限时做一次全量重算 (别的库的同组告警、去向变化、库名都靠它更新).
+    不等待读盘, 请求不会被慢盘拖住. 须在事件循环里调用."""
+    if alerts is None:
+        return
+    if deleted:
+        alerts.clear(_alert_key(library_id))
+    elif not LIBRARY_ALERT_FIELDS & set(fields):
+        return
+    task = asyncio.create_task(rebuild_scan_alerts(repo, alerts))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+async def cancel_scan_alert_rebuilds() -> None:
+    """进程关闭时取消还在跑的后台重算."""
+    pending = list(_background)
+    for task in pending:
+        task.cancel()
+    for task in pending:
+        with suppress(asyncio.CancelledError):
+            await task
