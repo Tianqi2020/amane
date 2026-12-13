@@ -13289,6 +13289,10 @@ export type SrConfig = {
      * Concurrency
      */
     concurrency?: number;
+    /**
+     * Actor Avatar
+     */
+    actor_avatar?: boolean;
 };
 
 /**
