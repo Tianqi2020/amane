@@ -17,7 +17,12 @@ from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .genres import GenresRepoMixin
-from .identity_reviews import IdentityAlreadyResolved, IdentityReviewRow, IdentityReviewsRepoMixin
+from .identity_reviews import (
+    IdentityAlreadyResolved,
+    IdentityNotRejudgeable,
+    IdentityReviewRow,
+    IdentityReviewsRepoMixin,
+)
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
@@ -64,6 +69,7 @@ __all__ = [
     "FeedsRepoMixin",
     "GenresRepoMixin",
     "IdentityAlreadyResolved",
+    "IdentityNotRejudgeable",
     "IdentityReviewRow",
     "IdentityReviewsRepoMixin",
     "LibrariesRepoMixin",
