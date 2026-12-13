@@ -24,7 +24,6 @@ from amane.parsing import (
 class _Case(NamedTuple):
     path: str
     cd: int | None = None
-    has_subtitle: bool = False
     mosaic: str | None = None
     definition: str | None = None
     number: str | None = None
@@ -48,14 +47,14 @@ CASES: list[object] = [
     _Case("MIDV-123-10.mp4"),
     _Case("MIDV-123-12.mp4"),
     # --- 字幕 ---
-    _Case("MIDV-123-C.mp4", has_subtitle=True, number="MIDV-123"),
-    _Case("MIDV-123-UC.mp4", has_subtitle=True, mosaic="cracked", number="MIDV-123"),
-    _Case("[字幕]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
-    _Case("[中文字幕]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
-    _Case("MIDV-123 中字.mp4", has_subtitle=True, number="MIDV-123"),
-    _Case("MIDV-123-中文.mp4", has_subtitle=True, number="MIDV-123"),
-    _Case("[简中]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
-    _Case("[繁中]MIDV-123.mp4", has_subtitle=True, number="MIDV-123"),
+    _Case("MIDV-123-C.mp4", number="MIDV-123"),
+    _Case("MIDV-123-UC.mp4", mosaic="cracked", number="MIDV-123"),
+    _Case("[字幕]MIDV-123.mp4", number="MIDV-123"),
+    _Case("[中文字幕]MIDV-123.mp4", number="MIDV-123"),
+    _Case("MIDV-123 中字.mp4", number="MIDV-123"),
+    _Case("MIDV-123-中文.mp4", number="MIDV-123"),
+    _Case("[简中]MIDV-123.mp4", number="MIDV-123"),
+    _Case("[繁中]MIDV-123.mp4", number="MIDV-123"),
     # 单字不是字幕标记: 演员名 / 片名里的「中」「文」「字」
     _Case("HNHU-128 中城葵.mp4", number="HNHU-128"),
     _Case("MIDV-123 連続中出し.mp4", number="MIDV-123"),
@@ -70,7 +69,7 @@ CASES: list[object] = [
     _Case("[克破]MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("[CRACKED]MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("MIDV-123-cracked.mp4", mosaic="cracked", number="MIDV-123"),
-    _Case("MIDV-123-cracked-C.mp4", has_subtitle=True, mosaic="cracked", number="MIDV-123"),
+    _Case("MIDV-123-cracked-C.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("[流出]MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("MIDV-123-LEAKED.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("MIDV-123流出.mp4", mosaic="leaked", number="MIDV-123"),
@@ -79,19 +78,19 @@ CASES: list[object] = [
     _Case("MIDV-123-無碼破解.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("MIDV-123-破解流出.mp4", mosaic="cracked", number="MIDV-123"),
     # -U / -UC 是破解; -UC 同时是中字. 后面还可跟分片或分辨率
-    _Case("MIDV-123-UC-CD1.mp4", cd=1, has_subtitle=True, mosaic="cracked", number="MIDV-123"),
-    _Case("MIDV-123-UC-4K.mp4", has_subtitle=True, mosaic="cracked", definition="4K", number="MIDV-123"),
-    _Case("MIDV-123-UC-CD1-4K.mp4", cd=1, has_subtitle=True, mosaic="cracked", definition="4K", number="MIDV-123"),
+    _Case("MIDV-123-UC-CD1.mp4", cd=1, mosaic="cracked", number="MIDV-123"),
+    _Case("MIDV-123-UC-4K.mp4", mosaic="cracked", definition="4K", number="MIDV-123"),
+    _Case("MIDV-123-UC-CD1-4K.mp4", cd=1, mosaic="cracked", definition="4K", number="MIDV-123"),
     _Case("MIDV-123-U.mp4", mosaic="cracked", number="MIDV-123"),
-    _Case("MIDV-123-C-U.mp4", has_subtitle=True, mosaic="cracked", number="MIDV-123"),
+    _Case("MIDV-123-C-U.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("MIDV-123-U-CD1.mp4", cd=1, mosaic="cracked", number="MIDV-123"),
     # -LTX 是破解; 后面还可跟中字 / 分辨率. 裸 LTX 不是标记
     _Case("SNIS-576-LTX.mp4", mosaic="cracked", number="SNIS-576"),
     _Case("IPX-750-LTX-4K.mp4", mosaic="cracked", definition="4K", number="IPX-750"),
-    _Case("MIDV-123-LTX-C.mp4", has_subtitle=True, mosaic="cracked", number="MIDV-123"),
+    _Case("MIDV-123-LTX-C.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("SNOS-461_restored_LTX_wm.mp4", mosaic="cracked", number="SNOS-461"),
     _Case("IPX-811_ltx.mp4", mosaic="cracked", number="IPX-811"),
-    _Case("IPZZ-034-C_LTX_4K.mp4", has_subtitle=True, mosaic="cracked", definition="4K", number="IPZZ-034"),
+    _Case("IPZZ-034-C_LTX_4K.mp4", mosaic="cracked", definition="4K", number="IPZZ-034"),
     _Case("SNOS-461_LTX2.mp4", number="SNOS-461"),
     _Case("MIDV-123-ltx.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("LTX-123.mp4", number="LTX-123"),
@@ -325,7 +324,7 @@ CASES: list[object] = [
     _Case("/media/字幕/MIDV-123.mp4", number="MIDV-123"),
     _Case("/media/中文字幕/MIDV-123.mp4", number="MIDV-123"),
     _Case("/media/中文/MIDV-123.mp4", number="MIDV-123"),
-    _Case("/media/字幕/MIDV-123-C.mp4", has_subtitle=True, number="MIDV-123"),
+    _Case("/media/字幕/MIDV-123-C.mp4", number="MIDV-123"),
     # --- 完整路径: 番号从父目录回退; 文件名已命中则不管目录 ---
     _Case("/media/MIDV-123/video.mp4", number="MIDV-123", content_type=ContentType.CENSORED),
     _Case("/media/SSIS-456/MIDV-123.mp4", number="MIDV-123", content_type=ContentType.CENSORED),
@@ -392,7 +391,6 @@ CASES: list[object] = [
     _Case("/media/[HD]SSIS-456.mp4", definition="720p", number="SSIS-456", content_type=ContentType.CENSORED),
     _Case(
         "/media/videos/MIDV-123-UC.mp4",
-        has_subtitle=True,
         mosaic="cracked",
         number="MIDV-123",
         content_type=ContentType.CENSORED,
@@ -406,7 +404,6 @@ CASES: list[object] = [
     _Case(
         "/media/lib/MIDV-123-UC-CD1.mp4",
         cd=1,
-        has_subtitle=True,
         mosaic="cracked",
         number="MIDV-123",
         content_type=ContentType.CENSORED,
@@ -431,7 +428,9 @@ CASES: list[object] = [
 def test_parse_file_info(case: _Case) -> None:
     info = parse_file_info(case.path)
     assert info.cd == case.cd
-    assert info.has_subtitle is case.has_subtitle
+    # 文件名里的中字标记 (-C / -UC / 中字 ...) 只影响其它解析, 不产生中字.
+    assert info.has_subtitle is False
+    assert info.has_external_subtitle is False
     assert info.mosaic == case.mosaic
     assert info.definition == case.definition
     if case.number is not None:
@@ -790,3 +789,9 @@ def test_vr_spelling_predicates(tag: str, vr_tag: bool, protected: bool) -> None
     """判定口径 (is_vr_tag, 与 SQL 一致) 不做 NFKC; 补救与 NFO 改名的保护口径做."""
     assert is_vr_tag(tag) is vr_tag
     assert is_protected_vr_spelling(tag) is protected
+
+
+def test_has_subtitle_only_from_external_input() -> None:
+    assert parse_file_info("/media/MIDV-123-C.mp4", has_external_subtitle=True).has_subtitle is True
+    assert parse_file_info("/media/MIDV-123.mp4", has_external_subtitle=True).has_subtitle is True
+    assert parse_file_info("/media/MIDV-123 中字.mp4").has_subtitle is False

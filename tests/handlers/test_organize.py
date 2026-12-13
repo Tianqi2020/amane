@@ -374,7 +374,7 @@ async def test_organize_custom_cd_suffix(repo: Repository, resource_store: Resou
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_organize_writes_subtitle_tag(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
-    """源文件名含 -C 时, 默认模板可选组写出 -C; 无标记则不写."""
+    """记着有中文外挂字幕时, 默认模板可选组写出 -C; 没有则不写 (文件名里的 -C 不算)."""
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
@@ -389,7 +389,12 @@ async def test_organize_writes_subtitle_tag(repo: Repository, resource_store: Re
     meta_b = await repo.upsert_metadata(number="NSFS-040", studio="Studio")
     assert meta_c.id is not None and meta_b.id is not None
     src_c = await repo.create_media_file(
-        lib.id, path=str(tagged), number="NSFS-039", status=MediaFileStatus.SCRAPED, metadata_id=meta_c.id
+        lib.id,
+        path=str(tagged),
+        number="NSFS-039",
+        status=MediaFileStatus.SCRAPED,
+        metadata_id=meta_c.id,
+        has_external_subtitle=True,
     )
     src_b = await repo.create_media_file(
         lib.id, path=str(bare), number="NSFS-040", status=MediaFileStatus.SCRAPED, metadata_id=meta_b.id

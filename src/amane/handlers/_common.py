@@ -9,18 +9,19 @@ import structlog
 from ..build_info import code_version
 from ..db import Library, MediaFileStatus
 from ..db.repos import StageEntry
-from ..library import LibraryHit, LibraryScan, has_companion_subtitle
+from ..library import LibraryHit, LibraryScan, judge_companion_subtitles
 from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
 from ..observability import current, get_task_id
 from ..observability.provenance import ProvenanceStage, snapshots
 from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path
+from ..parsing.subtitle_language import SubtitleVerdict
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
 from .duration_review import check_durations
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from ..config import HotSettings, VideoInfoConfig
     from ..db.models import MediaFile
@@ -125,10 +126,14 @@ async def register_media_file(
     """登记时读取一次视频画面大小与片长 (只读容器头, 读不出留空); 指纹由刮削按需计算."""
     if scan_hit is not None:
         size = scan_hit.size
-        has_external_subtitle = scan_hit.has_companion_subtitle
+        # 命中里的 has_companion_subtitle 只说明有关联字幕文件; 中字还要正文判为中文.
+        found = scan_hit.has_companion_subtitle
     else:
         size = await media_file_size(path)
-        has_external_subtitle = await has_companion_subtitle(path, library.subtitle_extensions) if library else False
+        found = True
+    has_external_subtitle = (
+        found and library is not None and await judge_external_subtitle(path, library.subtitle_extensions)
+    )
     video_size = await probe_video_size(path)
     return await repo.create_media_file(
         library_id=library_id,
@@ -214,13 +219,46 @@ async def refresh_video_info(
     return video_size
 
 
+async def judge_external_subtitle(
+    video_path: Path, subtitle_extensions: Sequence[str], *, previous: bool | None = None
+) -> bool:
+    """视频是否有判为中文的关联外挂字幕 (中字的唯一依据); 文件名里的「中字」「-C」不算.
+
+    每份字幕的判定与依据 (编码、汉字比、假名比) 记一行日志: 结论与库里原值 (``previous``) 不同时记 info,
+    读不出的记 warning 并带路径与原因, 其余记 debug.
+    """
+    report = await judge_companion_subtitles(video_path, subtitle_extensions)
+    found = report.has_chinese
+    for subtitle, judgement in report.files:
+        fields = {
+            "video": str(video_path),
+            "subtitle": str(subtitle),
+            "verdict": judgement.verdict.value,
+            "encoding": judgement.encoding,
+            "han_ratio": round(judgement.han_ratio, 3),
+            "kana_ratio": round(judgement.kana_ratio, 3),
+            "letters": judgement.letters,
+            "reason": judgement.reason,
+        }
+        if judgement.verdict is SubtitleVerdict.UNREADABLE:
+            logger.warning("external subtitle unreadable", **fields)
+        elif previous is not None and previous != found:
+            logger.info("external subtitle judged", **fields)
+        else:
+            logger.debug("external subtitle judged", **fields)
+    if not report.files and previous:
+        logger.info("external subtitle gone", video=str(video_path))
+    return found
+
+
 async def refresh_external_subtitle(repo: Repository, media: MediaFile, library: Library) -> None:
     """按视频当前所在目录检查一次外挂字幕, 写回 ``MediaFile.has_external_subtitle``.
 
     库 ``subtitle_extensions`` 为空表示关闭发现, 此时写入假值, 早先命中的角标随之熄灭.
     """
-    extensions = library.subtitle_extensions or []
-    found = await has_companion_subtitle(Path(media.path), extensions)
+    found = await judge_external_subtitle(
+        Path(media.path), library.subtitle_extensions or [], previous=media.has_external_subtitle
+    )
     if media.id is None:
         return
     media.has_external_subtitle = found
