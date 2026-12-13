@@ -353,10 +353,351 @@ async def test_plot_kana_names_do_not_trigger_retry(repo: Repository, resource_s
         # 括号里不是纯假名 / 前面不是汉字名: 照常报出
         ("她说（マジックはあります）", ["マジックはあります"]),
         ("堀田真央（マジックはあります。ね）", ["マジックはあります"]),
-        # 不足 4 个假名
-        ("みれい担", []),
+        # 不足 3 个假名
+        ("みれ担", []),
         ("", []),
     ],
 )
 def test_kana_residue(text: str, expected: list[str]) -> None:
     assert _kana_residue(text, ((), (), ())) == expected
+
+
+# --- 译不好就保留: 只有专有名词、两次译文都保留原样才算 (F30) ---
+
+KEEP_PLOT = (
+    "木下ひまりは深夜番組「ヴェルフィーネクロニカ」に出演し、ヴェルフィーネクロニカのゲストと奇抜な企画に挑戦した。"
+)
+KEEP_OUT = "⟦T1⟧在深夜的综艺节目「ヴェルフィーネクロニカ」中出场，和嘉宾一起挑战了各种离奇的企划。"
+
+
+async def _run_keep(
+    repo: Repository, resource_store: ResourceStore, translator: Replay, plot: str = KEEP_PLOT
+) -> tuple[str, list[str], list[str]]:
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-2", plot=plot, actors=[FilmActor(name="木下ひまり")])
+    kept: list[str] = []
+    failed = await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=translator, hot=hot, kept_terms_out=kept
+    )
+    return meta.plot or "", failed, kept
+
+
+@pytest.mark.asyncio
+async def test_quoted_title_kept_when_both_translations_keep_it(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """节目名两次都没译: 重译一次后确认保留, 收进留痕; 简介照常写入、不算翻译失败."""
+    translator = Replay([KEEP_OUT, KEEP_OUT])
+
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert [use_cache for _, use_cache in translator.calls] == [True, False]
+    assert plot_out == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
+    assert kept == ["ヴェルフィーネクロニカ"]
+
+
+@pytest.mark.asyncio
+async def test_retry_that_translates_the_term_is_adopted(repo: Repository, resource_store: ResourceStore) -> None:
+    """重译把词译成了中文: 采用译文, 不留痕 (能译好就译)."""
+    translator = Replay([KEEP_OUT, "⟦T1⟧在深夜的超级综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert "超级综艺" in plot_out and "ウルトラ" not in plot_out and kept == []
+
+
+@pytest.mark.asyncio
+async def test_retry_with_other_chinese_rendering_is_adopted(repo: Repository, resource_store: ResourceStore) -> None:
+    """重译换成了另一种中文写法 (哪怕与第一次的译法不同): 仍采用译文, 不因译法不一致回退."""
+    translator = Replay([KEEP_OUT, "⟦T1⟧在深夜的「乌尔特拉超级秀」中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert "乌尔特拉超级秀" in plot_out and kept == []
+
+
+@pytest.mark.asyncio
+async def test_whole_sentence_left_untranslated_is_not_kept(repo: Repository, resource_store: ResourceStore) -> None:
+    """整句漏译 (带谓语): 重译后仍有就不算保留, 不留痕."""
+    leaked = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    plot = "【成人式マジックはあります】木下ひまりは深夜番組に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
+    translator = Replay([leaked, leaked])
+
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator, plot)
+
+    assert len(translator.calls) == 2 and kept == []
+    assert "マジックはあります" in plot_out  # 照现有逻辑: 译文照写, 只记 warning
+
+
+@pytest.mark.parametrize(
+    ("plot", "leaked"),
+    [
+        # 常用外来语
+        (
+            "彼女は「マッサージ」を提供し、ゲストと一緒に様々な奇抜な企画に挑戦した。",
+            "她提供「マッサージ」，和嘉宾一起挑战了各种离奇的企划。",
+        ),
+        # 助词 / 动词活用的碎片
+        (
+            "彼女は全裸でおねだりをして、ゲストと一緒に様々な奇抜な企画に挑戦した。",
+            "她全裸でおねだり，和嘉宾一起挑战了各种离奇的企划与游戏。",
+        ),
+        (
+            "彼女は激しくイク瞬間を見せ、ゲストと一緒に様々な奇抜な企画に挑戦した。",
+            "她激しくイク瞬间，和嘉宾一起挑战了各种离奇的企划与游戏。",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_common_words_and_fragments_are_not_kept(
+    repo: Repository, resource_store: ResourceStore, plot: str, leaked: str
+) -> None:
+    translator = Replay([leaked, leaked])
+
+    _, _, kept = await _run_keep(repo, resource_store, translator, plot)
+
+    assert kept == []
+
+
+@pytest.mark.asyncio
+async def test_term_missing_from_a_successful_retry_is_not_kept(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译成功返回、但译文里没有这个词 (且漏译更多, 回退用首译): 两次译文里不是都原样出现, 不算保留."""
+    retry = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    translator = Replay([KEEP_OUT, retry])
+
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == KEEP_OUT.replace("⟦T1⟧", "木下ひまり")  # 首译 (重译漏译更多)
+    assert kept == []
+
+
+@pytest.mark.asyncio
+async def test_retry_with_more_failed_segments_falls_back_to_first(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译的漏译残留段比首译多: 用首译 (只看能客观判定的指标)."""
+    first = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    retry = "【成人式マジックはあります】⟦T1⟧在深夜出场，ありがとうございました，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    translator = Replay([first, retry])
+
+    plot_out, _, _ = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == first.replace("⟦T1⟧", "木下ひまり")
+
+
+@pytest.mark.asyncio
+async def test_retry_with_fewer_or_equal_failed_segments_is_adopted(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    first = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    retry = "【成人式魔法】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    translator = Replay([first, retry])
+
+    plot_out, _, _ = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == retry.replace("⟦T1⟧", "木下ひまり")
+
+
+@pytest.mark.asyncio
+async def test_kept_term_removed_by_promo_cleanup_is_not_recorded(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """译文被套话清理清空 (词随之消失): 不记保留, 简介保留原文并计入翻译失败."""
+    promo = "点击这里查看「ヴェルフィーネクロニカ」原作（从12月1日开始分发）"
+    plot = "「ヴェルフィーネクロニカ」を配信中。ヴェルフィーネクロニカのゲストと様々な奇抜な企画に挑戦した。"
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-3", plot=plot)
+    kept: list[str] = []
+    failed = await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=Replay([promo, promo]), hot=hot, kept_terms_out=kept
+    )
+
+    assert kept == [] and meta.plot == plot and failed == [str(MetadataField.PLOT)]
+
+
+@pytest.mark.asyncio
+async def test_kept_term_inside_stripped_promo_is_not_recorded(repo: Repository, resource_store: ResourceStore) -> None:
+    """套话清理只删掉带词的那一句、简介其余部分留下: 词不在落库的简介里, 不记保留."""
+    out = "她在深夜的节目里挑战了各种离奇的企划。点击这里查看「ヴェルフィーネクロニカ」原作（从12月1日开始分发）"
+    plot = "彼女は深夜番組で奇抜な企画に挑戦した。「ヴェルフィーネクロニカ」を配信中。ヴェルフィーネクロニカ限定。"
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-4", plot=plot)
+    kept: list[str] = []
+    await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=Replay([out, out]), hot=hot, kept_terms_out=kept
+    )
+
+    assert "ヴェルフィーネクロニカ" not in (meta.plot or "") and kept == []
+
+
+class FirstOnly(Replay):
+    """首译正常返回, 重译请求失败 (返回 ``None``)."""
+
+    async def translate(self, text: str, *a: object, **k: object) -> str | None:  # type: ignore[override]
+        self.calls.append((text, bool(k.get("use_cache", True))))
+        return self.outputs[0] if len(self.calls) == 1 else None
+
+
+@pytest.mark.asyncio
+async def test_failed_retry_keeps_first_translation_without_keep_note(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译请求失败 (有人名占位符的路径): 用好的首译, 不退回日文原文、不算翻译失败; 没有第二份译文, 不算保留."""
+    translator = FirstOnly([KEEP_OUT])
+
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert len(translator.calls) == 2
+    assert plot_out == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
+    assert kept == []
+
+
+@pytest.mark.asyncio
+async def test_failed_retry_without_names_keeps_first_without_keep_note(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译请求失败 (没有人名、直接送原文的路径): 同样用首译, 不算保留."""
+    plot = "深夜番組「ヴェルフィーネクロニカ」に出演し、ヴェルフィーネクロニカのゲストと奇抜な企画に挑戦した。"
+    out = "在深夜的综艺节目「ヴェルフィーネクロニカ」中出场，和嘉宾一起挑战了各种离奇的企划。"
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-5", plot=plot)
+    kept: list[str] = []
+    translator = FirstOnly([out])
+    failed = await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=translator, hot=hot, kept_terms_out=kept
+    )
+
+    assert len(translator.calls) == 2 and meta.plot == out and failed == [] and kept == []
+
+
+@pytest.mark.asyncio
+async def test_retry_altering_names_falls_back_without_keep_note(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译改坏了人名 (降级用首译): 第二份译文不合格, 不算保留."""
+    altered = "木下阳葵在深夜的综艺节目「ヴェルフィーネクロニカ」中出场，和嘉宾一起挑战了各种离奇的企划。"
+    translator = Replay([KEEP_OUT, altered])
+
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
+    assert kept == []
+
+
+@pytest.mark.parametrize(
+    ("word", "plot_tail"),
+    [
+        # 含常见词根的复合外来语, 哪怕括起来、原文里出现两次 (第 2 轮复审 H1)
+        ("ファミリーレストラン", "ファミリーレストランで働く日々。"),
+        ("ガールズバー", "ガールズバーで働く日々。"),
+        # 词根表里没有的常见长词: 只出现一次
+        ("コミュニケーション", "毎日が楽しい。"),
+        ("ボランティア", "毎日が楽しい。"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_common_long_loanwords_kept_by_model_are_not_marked_kept(
+    repo: Repository, resource_store: ResourceStore, word: str, plot_tail: str
+) -> None:
+    plot = f"木下ひまりは「{word}」で、ゲストと一緒に様々な奇抜な企画に挑戦した。{plot_tail}"
+    out = f"⟦T1⟧在「{word}」里，和嘉宾一起挑战了各种离奇的企划，每天都过得很开心。"
+    translator = Replay([out, out])
+
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator, plot)
+
+    assert len(translator.calls) == 2 and word in plot_out
+    assert kept == []
+
+
+class Recaching(Replay):
+    """记下写回缓存的译文 (``TranslationCacheWriter``)."""
+
+    def __init__(self, outputs: list[str]) -> None:
+        super().__init__(outputs)
+        self.remembered: list[tuple[str, str, list[str]]] = []
+
+    async def remember(
+        self, text: str, target: Language, field: MetadataField, translation: str, *, glossary: Sequence[str] = ()
+    ) -> None:
+        self.remembered.append((text, translation, list(glossary)))
+
+
+@pytest.mark.asyncio
+async def test_worse_retry_falls_back_and_first_goes_back_to_cache(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """重译更差而回退用首译时, 把首译 (模型原样输出, 含占位符) 写回缓存, 盖掉重译回写的那份."""
+    first = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    retry = "【成人式マジックはあります】⟦T1⟧在深夜出场，ありがとうございました，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    translator = Recaching([first, retry])
+
+    plot_out, _, _ = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == first.replace("⟦T1⟧", "木下ひまり")
+    assert [(text, out) for text, out, _ in translator.remembered] == [(translator.calls[0][0], first)]
+
+
+@pytest.mark.asyncio
+async def test_names_altering_retry_falls_back_and_first_goes_back_to_cache(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    altered = "木下阳葵在深夜的综艺节目「ヴェルフィーネクロニカ」中出场，和嘉宾一起挑战了各种离奇的企划。"
+    translator = Recaching([KEEP_OUT, altered])
+
+    await _run_keep(repo, resource_store, translator)
+
+    assert [out for _, out, _ in translator.remembered] == [KEEP_OUT]
+
+
+@pytest.mark.asyncio
+async def test_worse_retry_without_names_puts_first_back_to_cache(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    plot = "【成人式マジックはあります】深夜番組に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
+    first = "【成人式マジックはあります】在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    retry = "【成人式マジックはあります】在深夜出场，ありがとうございました，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-6", plot=plot)
+    translator = Recaching([first, retry])
+    await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=translator, hot=hot
+    )
+
+    assert meta.plot == first and [(t, o) for t, o, _ in translator.remembered] == [(plot, first)]
+
+
+@pytest.mark.asyncio
+async def test_adopted_retry_is_not_overwritten_in_cache(repo: Repository, resource_store: ResourceStore) -> None:
+    first = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    retry = "【成人式魔法】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    translator = Recaching([first, retry])
+
+    plot_out, _, _ = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == retry.replace("⟦T1⟧", "木下ひまり") and translator.remembered == []
+
+
+@pytest.mark.asyncio
+async def test_retry_with_fewer_but_longer_failed_segments_falls_back(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """「更差」按漏译假名总数算, 不按段数: 首译两个短词漏译, 重译一整句漏译, 用首译."""
+    first = "⟦T1⟧说ありがとう，在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划，ごめんなさい。"
+    retry = "⟦T1⟧在深夜的综艺节目中出场，おねがいしますよろしくおねがいします，和嘉宾一起挑战了各种离奇的企划。"
+    translator = Replay([first, retry])
+
+    plot_out, _, _ = await _run_keep(repo, resource_store, translator)
+
+    assert plot_out == first.replace("⟦T1⟧", "木下ひまり")
+
+
+@pytest.mark.asyncio
+async def test_translated_plot_without_residue_is_untouched(repo: Repository, resource_store: ResourceStore) -> None:
+    translator = Replay(["⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert len(translator.calls) == 1 and failed == [] and kept == []
+    assert plot_out.startswith("木下ひまり在深夜")
