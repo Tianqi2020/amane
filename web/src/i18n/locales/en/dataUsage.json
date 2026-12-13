@@ -181,16 +181,16 @@
   "sourcesPurge": {
     "open": "Source history cleanup",
     "title": "Source history cleanup",
-    "intro": "Removes old site snapshots in the source store that were superseded by newer ones and are past the retention period (with their page records and detail-page originals no longer referenced), plus superseded image / trailer download records past the retention period. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on; rows restored from a recovery package are exempt for one retention period so they are not removed again right away. Retention and scope are set under Sources in Settings. The content is packed into a recovery package first and can be restored in one click while the package is retained.",
+    "intro": "Removes old site snapshots in the source store that are past the retention period (by default only those superseded by newer ones; with the scope set to All, current versions not seen again within the retention period are removed too), with their page records and detail-page originals no longer referenced, plus superseded image / trailer download records past the retention period. Snapshots the second layer (field provenance) still references are always kept; nothing is removed while test mode is on; rows restored from a recovery package are exempt for one retention period so they are not removed again right away. Retention days, scope and automatic cleanup are set under Sources in Settings (while automatic cleanup is off, cleanup only runs here, by hand). The content is packed into a recovery package first and can be restored in one click while the package is retained.",
     "preview": "Preview",
-    "previewTitle": "Preview for {{months}} months retention, scope: {{scope}}",
+    "previewTitle": "Preview for {{days}} days retention, scope: {{scope}}",
     "scope": {
-      "superseded_only": "superseded snapshots only",
-      "all": "including current snapshots"
+      "superseded_only": "superseded old versions only",
+      "all": "all"
     },
+    "scopeAllWarning": "Scope is \"All\": current versions that have not been seen again within the retention period will be removed too (snapshots the second layer still references, and backfilled sole-latest rows, are always kept). Removed content goes into a recovery package first and can be restored. If you do not want this, set the scope back to \"Superseded old versions only\" in Settings.",
     "blocked": {
       "test_mode": "Test mode is on, so nothing can be removed now (turn it off and settle the ledger first).",
-      "scope_all_unconfirmed": "The scope \"including current snapshots\" has not been confirmed by the user yet, so nothing can be removed now (set it back to the default in Settings).",
       "other": "Cleanup is not possible right now."
     },
     "counts": "{{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} detail-page originals, {{resourceFetches}} download records",

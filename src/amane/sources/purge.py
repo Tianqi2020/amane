@@ -90,8 +90,6 @@ ACTION_EXPIRE = "expire"
 DECIDED_USER = "user"
 DECIDED_AUTO = "auto"
 BLOCKED_TEST_MODE = "test_mode"
-BLOCKED_SCOPE_ALL = "scope_all_unconfirmed"
-"""``purge_scope = all`` 还没等到用户确认: 预览照给, 真清 (接口与自动清理) 一律拒绝."""
 
 ROW_TABLES = (SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, RESOURCE_FETCHES)
 """进回收包的表 (按依赖顺序: 还原时先快照, 后指向它的行)."""
@@ -105,7 +103,6 @@ _STALE_PART_AGE = timedelta(hours=24)
 _SAMPLE_LIMIT = 10
 _SKIPPED_ID_LIMIT = 50
 _AUTO_INTERVAL = timedelta(hours=24)
-_AVG_MONTH_DAYS = 30.4375
 _PACKAGE_NAME = re.compile(r"^purged-[0-9A-Za-z_.-]+\.tar\.zst$")
 
 
@@ -158,8 +155,8 @@ class PurgeExpectation(BaseModel):
     ids_digest: str = Field(
         description="预览返回的 ``ids_digest``: 待删快照 id 与下载记录 id 集合的 sha256; 确认时按同一分界时刻重算再比一次, 对不上 409 (条数一样但换了一批行也能发现)"
     )
-    retention_months: int = Field(
-        ge=0, description="预览返回的 ``retention_months``: 清理记录里记预览时的保留期, 与分界时刻一致"
+    retention_days: int = Field(
+        ge=1, description="预览返回的 ``retention_days``: 清理记录里记预览时的保留期, 与分界时刻一致"
     )
 
 
@@ -168,7 +165,7 @@ class PurgeReport(BaseModel):
 
     dry_run: bool
     cutoff: str
-    retention_months: int
+    retention_days: int
     scope: SourcesPurgeScope
     blocked: str | None = Field(default=None, description="不能真清的原因 (``test_mode``); 预览仍给出会清多少")
     snapshots: int = 0
@@ -241,9 +238,9 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def cutoff_for(now: datetime, retention_months: int) -> datetime:
-    """保留期的分界时刻: ``now`` 往前 ``retention_months`` 个月 (一个月按 30.4375 天)."""
-    return now - timedelta(days=retention_months * _AVG_MONTH_DAYS)
+def cutoff_for(now: datetime, retention_days: int) -> datetime:
+    """保留期的分界时刻: ``now`` 往前 ``retention_days`` 天."""
+    return now - timedelta(days=retention_days)
 
 
 def _chunks[T](items: Sequence[T]) -> Iterable[Sequence[T]]:
@@ -337,11 +334,6 @@ class _Plan:
             separators=(",", ":"),
         )
         return hashlib.sha256(blob.encode("ascii")).hexdigest()
-
-
-def scope_blocked(scope: SourcesPurgeScope) -> str | None:
-    """范围 ``all`` 在用户确认前不让真清 (接口与自动清理用); 其余范围没有限制."""
-    return BLOCKED_SCOPE_ALL if scope is SourcesPurgeScope.ALL else None
 
 
 class SourcesPurger:
@@ -524,14 +516,14 @@ class SourcesPurger:
         *,
         dry_run: bool,
         cutoff: datetime,
-        months: int,
+        days: int,
         scope: SourcesPurgeScope,
         blocked: str | None,
     ) -> PurgeReport:
         return PurgeReport(
             dry_run=dry_run,
             cutoff=_iso(cutoff),
-            retention_months=months,
+            retention_days=days,
             scope=scope,
             blocked=blocked,
             snapshots=len(plan.snapshot_ids),
@@ -551,22 +543,20 @@ class SourcesPurger:
         """``(来源库文件在不在, 原文库文件在不在)``."""
         return Path(self._store.path).is_file(), Path(self._pages.path).is_file()
 
-    async def preview(self, *, retention_months: int, scope: SourcesPurgeScope) -> PurgeReport:
+    async def preview(self, *, retention_days: int, scope: SourcesPurgeScope) -> PurgeReport:
         """只读预览 (``dry_run``): 会清几行、几字节、哪些因第二层在用而保留; 不改任何数据, 不写包.
 
         来源库文件还不存在 (从没写过) 时直接给 0, 不建文件也不跑迁移; 原文库文件不存在时只是没有原文可清, 预览也不建它.
         """
         now = self._clock()
-        cutoff = cutoff_for(now, retention_months)
+        cutoff = cutoff_for(now, retention_days)
         blocked = BLOCKED_TEST_MODE if await self._test_mode_active() else None
         sources_exists, pages_exist = await asyncio.to_thread(self._files_exist)
         if not sources_exists:
-            return self._report(
-                _Plan(), dry_run=True, cutoff=cutoff, months=retention_months, scope=scope, blocked=blocked
-            )
+            return self._report(_Plan(), dry_run=True, cutoff=cutoff, days=retention_days, scope=scope, blocked=blocked)
         conn = await self._store.connection()
         plan = await self._plan(conn, cutoff=cutoff, scope=scope, with_pages=pages_exist)
-        return self._report(plan, dry_run=True, cutoff=cutoff, months=retention_months, scope=scope, blocked=blocked)
+        return self._report(plan, dry_run=True, cutoff=cutoff, days=retention_days, scope=scope, blocked=blocked)
 
     # ---- 清理 ----
 
@@ -588,21 +578,15 @@ class SourcesPurger:
     async def purge(
         self,
         *,
-        retention_months: int,
+        retention_days: int,
         scope: SourcesPurgeScope,
         dry_run: bool = False,
         decided_by: str = DECIDED_USER,
         expect: PurgeExpectation | None = None,
-        allow_unconfirmed_all: bool = False,
     ) -> PurgeReport:
-        """清理; ``expect`` 给出时 (接口的确认请求) 按预览的分界时刻重算, 范围或快照数对不上抛 ``PurgeMismatch``, 什么也不删.
-
-        范围 ``all`` 在用户确认前这里自己也拦 (``PurgeRefused``, 不只靠接口与自动清理的外层检查); ``allow_unconfirmed_all`` 只给测试用.
-        """
+        """清理; ``expect`` 给出时 (接口的确认请求) 按预览的分界时刻重算, 范围或快照数对不上抛 ``PurgeMismatch``, 什么也不删."""
         if dry_run:
-            return await self.preview(retention_months=retention_months, scope=scope)
-        if scope_blocked(scope) is not None and not allow_unconfirmed_all:
-            raise PurgeRefused("清理范围 all 还没等到用户确认, 不执行真清 (请改回 superseded_only)")
+            return await self.preview(retention_days=retention_days, scope=scope)
         if await self._test_mode_active():
             raise PurgeRefused("测试模式开着, 不清理来源库历史")
         conn = await self._store.connection()
@@ -613,7 +597,7 @@ class SourcesPurger:
             if await self._test_mode_active():
                 raise PurgeRefused("测试模式开着, 不清理来源库历史")
             now = self._clock()
-            cutoff = cutoff_for(now, retention_months)
+            cutoff = cutoff_for(now, retention_days)
             if expect is not None:
                 cutoff = self._confirmed_cutoff(expect, cutoff, scope)
             plan = await self._plan(conn, cutoff=cutoff, scope=scope)
@@ -628,8 +612,8 @@ class SourcesPurger:
             if expect is not None and plan.ids_digest() != expect.ids_digest:
                 raise PurgeMismatch("预览之后待删的行换了一批 (条数相同、行不同), 没有删任何数据, 请重新预览")
             # 清理记录里的保留期记预览时的值 (分界时刻就是按它算的), 不记确认时设置里的当前值
-            months = expect.retention_months if expect is not None else retention_months
-            report = self._report(plan, dry_run=False, cutoff=cutoff, months=months, scope=scope, blocked=None)
+            days = expect.retention_days if expect is not None else retention_days
+            report = self._report(plan, dry_run=False, cutoff=cutoff, days=days, scope=scope, blocked=None)
             if not plan.snapshot_ids and not plan.resource_fetch_ids:
                 return report
             archive_dir = self._archive()
@@ -873,7 +857,7 @@ class SourcesPurger:
                     "action": ACTION_PURGE,
                     "ref_id": None,
                     "cutoff": report.cutoff,
-                    "retention_months": report.retention_months,
+                    "retention_days": report.retention_days,
                     "scope": str(report.scope),
                     "snapshots": report.snapshots,
                     "seen": report.seen,
@@ -1057,6 +1041,7 @@ class SourcesPurger:
                             "action": ACTION_RESTORE,
                             "ref_id": purge_id,
                             "cutoff": entry["cutoff"],
+                            "retention_days": entry["retention_days"],
                             "retention_months": entry["retention_months"],
                             "scope": entry["scope"],
                             "snapshots": report.snapshots,
@@ -1213,6 +1198,7 @@ class SourcesPurger:
                             "action": ACTION_EXPIRE,
                             "ref_id": int(row["id"]),
                             "cutoff": row["cutoff"],
+                            "retention_days": row["retention_days"],
                             "retention_months": row["retention_months"],
                             "scope": row["scope"],
                             "snapshots": row["snapshots"],
@@ -1237,15 +1223,9 @@ class SourcesPurger:
             logger.info("sources purge packages expired", expired=report.expired)
         return report
 
-    async def run_auto(self, *, enabled: bool, retention_months: int, scope: SourcesPurgeScope) -> PurgeReport | None:
-        """自动清理: 开着才跑, 每天最多一次 (进程内记最近一次尝试, 并看 ``purge_log`` 里最近一次自动清理的时间). 失败只记日志.
-
-        范围 ``all`` 在用户确认前不自动清 (记一条警告, 什么都不做).
-        """
+    async def run_auto(self, *, enabled: bool, retention_days: int, scope: SourcesPurgeScope) -> PurgeReport | None:
+        """自动清理: 开着才跑, 每天最多一次 (进程内记最近一次尝试, 并看 ``purge_log`` 里最近一次自动清理的时间). 失败只记日志."""
         if not enabled:
-            return None
-        if scope_blocked(scope) is not None:
-            logger.warning("sources auto purge skipped: scope 'all' is not confirmed by the user yet", scope=str(scope))
             return None
         now = self._clock()
         if self._last_auto is not None and now - self._last_auto < _AUTO_INTERVAL:
@@ -1258,7 +1238,7 @@ class SourcesPurger:
             return None
         self._last_auto = now
         try:
-            return await self.purge(retention_months=retention_months, scope=scope, decided_by=DECIDED_AUTO)
+            return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
         except PurgeError as exc:
             logger.warning("sources auto purge skipped", reason=str(exc))
         except Exception:

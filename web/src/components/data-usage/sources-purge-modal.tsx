@@ -214,10 +214,20 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
           <Stack gap="xs" data-testid="sources-purge-preview">
             <Text size="sm" fw={600}>
               {t("sourcesPurge.previewTitle", {
-                months: preview.retention_months,
+                days: preview.retention_days,
                 scope: t(`sourcesPurge.scope.${preview.scope}`),
               })}
             </Text>
+            {preview.scope === "all" ? (
+              <Alert
+                color="orange"
+                variant="light"
+                icon={<IconAlertCircle size={18} />}
+                data-testid="sources-purge-scope-all-warning"
+              >
+                {t("sourcesPurge.scopeAllWarning")}
+              </Alert>
+            ) : null}
             {preview.blocked ? (
               <Alert color="yellow" variant="light" icon={<IconAlertCircle size={18} />}>
                 {t(`sourcesPurge.blocked.${preview.blocked}`, {
@@ -266,7 +276,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                       snapshots: preview.snapshots,
                       resource_fetches: preview.resource_fetches,
                       ids_digest: preview.ids_digest,
-                      retention_months: preview.retention_months,
+                      retention_days: preview.retention_days,
                     },
                   })
                 }
