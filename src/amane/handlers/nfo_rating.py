@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from ..config import HotSettings
 from ..db.models import MediaFile
 from ..db.repository import Repository
+from ..library.outputs import media_arg, owned_by
 from ..media.nfo_marks import NfoRatingOutcome, patch_nfo_rating
 from ..organize import ResolvedPaths, normalize_link_template
 from ..parsing import parse_file_info
@@ -47,6 +48,7 @@ def _item(
     )
 
 
+@owned_by(media_arg())
 async def _update_one(
     repo: Repository, media: MediaFile, *, config: HotSettings, safe_dirs: Sequence[Path] | None
 ) -> NfoRatingItem:
