@@ -399,7 +399,8 @@ def test_check_reports_ok_missing_modified_replaced(store: OutputsStore, root: P
     assert results["keep.jpg"].status is CheckStatus.OK
     assert results["poster.jpg"].status is CheckStatus.MISSING
     assert results["X-1.nfo"].status is CheckStatus.MODIFIED
-    assert "Old" in results["X-1.nfo"].detail and "New" in results["X-1.nfo"].detail
+    detail = results["X-1.nfo"].detail
+    assert detail is not None and "Old" in detail and "New" in detail
     if linked:
         assert results["fanart.jpg"].status is CheckStatus.REPLACED
     else:
