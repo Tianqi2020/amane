@@ -6,15 +6,30 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
-from .legacy_nfo import ADOPTED_MALE_KEY, DROPPED_ACTORS_KEY, MERGED_ACTORS_KEY, SUSPECT_ACTORS_KEY, WRITTEN_BY_KEY
+from .conflict_rules import adopted_extras
+from .legacy_nfo import (
+    ADOPTED_KEY,
+    ADOPTED_MALE_KEY,
+    DROPPED_ACTORS_KEY,
+    MERGED_ACTORS_KEY,
+    SUSPECT_ACTORS_KEY,
+    WRITTEN_BY_KEY,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from ..db.models import NfoFieldReview
     from .conflict_rules import ActorTidy, LegacyActorScreen
 
-TIDY_EVIDENCE_KEYS = (ADOPTED_MALE_KEY, DROPPED_ACTORS_KEY, WRITTEN_BY_KEY, MERGED_ACTORS_KEY, SUSPECT_ACTORS_KEY)
+TIDY_EVIDENCE_KEYS = (
+    ADOPTED_KEY,
+    ADOPTED_MALE_KEY,
+    DROPPED_ACTORS_KEY,
+    WRITTEN_BY_KEY,
+    MERGED_ACTORS_KEY,
+    SUSPECT_ACTORS_KEY,
+)
 """演员判定行证据里由筛选 / 收口写的键: 重算时先清掉, 再按这次的结论写 (不让上一次的留痕串进来)."""
 
 
@@ -27,6 +42,32 @@ def merge_tidy(tidy: ActorTidy, male_removed: Sequence[str]) -> ActorTidy:
     if not male_removed:
         return tidy
     return dataclasses.replace(tidy, removed=[*male_removed, *tidy.removed], males=[*male_removed, *tidy.males])
+
+
+NOTE_ADOPTED = "adopted"
+"""写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀, 后面接 ``:<名字>``: 因为用户采纳过才在最终名单里的人."""
+
+
+def adopted_in_list(
+    adopted: Collection[str],
+    nfo_names: Sequence[str],
+    males: Collection[str],
+    online: Sequence[str],
+    final: Sequence[str],
+) -> list[str]:
+    """最终名单里因为用户采纳才在的旧 NFO 演员 (网上名单里没有他): 并集时没被去重 / 筛掉的, 或取值之后补进来的."""
+    return [n for n in adopted_extras(adopted, nfo_names, males, online)[0] if n in final]
+
+
+def record_adopted(review: NfoFieldReview | None, notes: list[str] | None, names: Sequence[str]) -> None:
+    """因为用户采纳才在最终名单里的人 (``adopted_in_list``): 写进判定行证据 (``ADOPTED_KEY``) 与第二层 ``steps``
+    (``adopted:<名字>``, 刮削路径给 ``notes``)."""
+    if not names:
+        return
+    if review is not None:
+        review.evidence = {**review.evidence, ADOPTED_KEY: [f"{n}: 用户采纳过 (另一个人), 收进名单" for n in names]}
+    if notes is not None:
+        notes.extend(f"{NOTE_ADOPTED}:{n}" for n in names)
 
 
 def record_adopted_male(review: NfoFieldReview, names: Sequence[str]) -> None:
