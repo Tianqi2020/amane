@@ -14,8 +14,9 @@ from alembic.config import Config
 from sqlalchemy import update
 from sqlmodel import col
 
-from amane.db.models import Task, TaskStatus
+from amane.db.models import Task, TaskStatus, TaskType
 from amane.db.sqlite_migrate import migrations_dir
+from amane.handlers.protocol import FollowupTask
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -314,3 +315,8 @@ def tree_snapshot(root: Path) -> dict[str, dict[str, str]]:
         else:
             files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {"dirs": dirs, "files": files, "links": links}
+
+
+def own_followups(followups: Iterable[FollowupTask] | None) -> list[FollowupTask]:
+    """去掉与被测任务无关的「竿あり标记重算」后继 (刮削成功后总会追加, 见 handlers/performer_flag_sync.py)."""
+    return [f for f in followups or () if f.task_type is not TaskType.PERFORMER_FLAG_SYNC]
