@@ -234,18 +234,7 @@ class LLMTranslator:
 
         # 标签不沿用句子级判据: 纯汉字写法日中同形, 简繁转换会把日文汉字改成不通的中文.
         if tag_needs_translation(text, target) if field is MetadataField.TAGS else needs_llm_translation(text, target):
-            system = build_system_prompt(
-                target,
-                field,
-                system_prompt=self._system_prompt,
-                field_prompts=self._field_prompts,
-            )
-            notes: list[str] = []
-            if has_placeholders(text):
-                notes.append(PLACEHOLDER_NOTE)
-            if glossary:
-                notes.append(glossary_note(glossary))
-            system = " ".join([system, *notes])
+            system, notes = self._field_system(text, target, field, glossary)
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
             return await self._coalescer.run(
@@ -262,6 +251,33 @@ class LLMTranslator:
             return converted if converted != text else None
 
         return None
+
+    def _field_system(
+        self, text: str, target: Language, field: MetadataField, glossary: Sequence[str]
+    ) -> tuple[str, list[str]]:
+        """影片字段翻译的系统提示词 (也是缓存键的一部分) 与附加说明."""
+        system = build_system_prompt(
+            target,
+            field,
+            system_prompt=self._system_prompt,
+            field_prompts=self._field_prompts,
+        )
+        notes: list[str] = []
+        if has_placeholders(text):
+            notes.append(PLACEHOLDER_NOTE)
+        if glossary:
+            notes.append(glossary_note(glossary))
+        return " ".join([system, *notes]), notes
+
+    async def remember(
+        self, text: str, target: Language, field: MetadataField, translation: str, *, glossary: Sequence[str] = ()
+    ) -> None:
+        """把 ``translation`` 写成 ``text`` 的缓存译文, 缓存键与 ``translate`` 相同 (见 ``TranslationCacheWriter``)."""
+        text = text.strip()
+        if self._cache is None or not text or not translation:
+            return
+        system, _ = self._field_system(text, target, field, glossary)
+        await self._cache.put(text, target, field, system, translation)
 
     @property
     def model_name(self) -> str:
