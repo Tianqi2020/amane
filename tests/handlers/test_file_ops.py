@@ -466,9 +466,20 @@ def test_placer_stamps_only_selected_targets(
         assert thumb.read_bytes() == cover.read_bytes()  # 不打的图是干净的原图
 
 
+@pytest.mark.parametrize(
+    ("targets", "thumb_stamped", "poster_stamped"),
+    [(None, False, True), ([WatermarkTarget.THUMB], True, False)],
+    ids=["default", "thumb_only"],
+)
 @pytest.mark.asyncio
-async def test_organize_default_targets_stamp_poster_only(resource_store: ResourceStore, tmp_path: Path):
-    """整理端到端: 默认 targets 下 thumb 与源图字节相同, poster 带角标, fanart 干净."""
+async def test_organize_targets_stamp_selected_only(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    targets: list[WatermarkTarget] | None,
+    thumb_stamped: bool,
+    poster_stamped: bool,
+):
+    """整理端到端: 默认只给 poster 打角标; targets=thumb 时只给 thumb 打; fanart 任何情况都干净."""
     client = cast("WebClient", FakeClient())
     src = tmp_path / "src" / "MIDV-123-C.mp4"
     src.parent.mkdir(parents=True)
@@ -487,16 +498,20 @@ async def test_organize_default_targets_stamp_poster_only(resource_store: Resour
         resource_store=resource_store,
         file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
         web_client=client,
-        config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2)),
+        config=HotSettings(
+            watermark=WatermarkConfig(enabled=True, scale=0.2, **({"targets": targets} if targets is not None else {}))
+        ),
         watermark_dir=user_dir,
     )
     assert result.outcome is PlaceOutcome.PLACED
     original = await resource_store.resolve("https://s/t.jpg")
     assert original is not None
-    assert paths.thumb.read_bytes() == original.read_bytes()
     assert paths.fanart.read_bytes() == original.read_bytes()
-    assert _is_stamped(paths.poster)
-    assert not _is_stamped(paths.thumb)
+    assert not _is_stamped(paths.fanart)
+    assert _is_stamped(paths.poster) is poster_stamped
+    assert _is_stamped(paths.thumb) is thumb_stamped
+    if not thumb_stamped:
+        assert paths.thumb.read_bytes() == original.read_bytes()
 
 
 @pytest.mark.asyncio

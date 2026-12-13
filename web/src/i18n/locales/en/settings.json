@@ -1834,7 +1834,7 @@
     "watermark": {
       "enabled": {
         "label": "Enable watermark",
-        "description": "Master switch for badges for movie attributes (subtitles, uncensored, cracked, leaked, resolution). Which images get them is set by \"Watermark on\" below; originals are kept, re-organize or update file marks to remove"
+        "description": "Master switch for badges for movie attributes (subtitles, uncensored, cracked, leaked, resolution). Which images get them is set by \"Watermark on\" below; originals are kept. To remove badges: keep this switch on, untick the image in \"Watermark on\", then update file marks (or re-organize); with this switch off, updating file marks skips images"
       },
       "targets": {
         "label": "Watermark on",
