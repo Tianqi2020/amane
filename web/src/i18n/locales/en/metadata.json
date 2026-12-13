@@ -661,7 +661,7 @@
     "preview": "Preview",
     "run": "Run",
     "runTitle": "Sync studio / label names",
-    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an upper bound from the same set; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an estimate from the same set, a real run can write more; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
     "previewFirst": "Click Preview first; Run is enabled once you have seen the preview (preview again after a run)",
     "submitted": "Task submitted",
     "running": "Running…",

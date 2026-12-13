@@ -826,7 +826,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             for kind in NAME_KINDS:
                 done[kind] = _changes(ops[kind])
                 film_done[kind] = list(analyses[kind].by_film.film_changes)
-                # 预演: 按同一个 (片, 来源名) 集合预算要写的结论条数 (不看库里已有哪些, 是上限).
+                # 预演: 按同一个 (片, 来源名) 集合预算要写的结论条数 (不看库里已有哪些, 只是预计, 真跑可能比预演多).
                 film_rules[kind] = len(await self._film_rule_items(kind, film_done[kind]))
                 for change in done[kind]:
                     logger.info(
