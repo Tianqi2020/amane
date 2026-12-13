@@ -1541,6 +1541,10 @@
         "label": "Allow batch upscaling",
         "description": "Scraping no longer upscales. Turn this on to let the \"Upscale posters\" task (manual or scheduled) process low-resolution posters that are not upscaled yet. While off, that task does not run"
       },
+      "actor_avatar": {
+        "label": "Upscale actor avatars",
+        "description": "Off by default. When on, the \"Upscale\" task (which scans all stored images) also upscales actor avatars, which it skips otherwise, using the same thresholds, model and scale. The upscaled copy is stored separately and the original avatar is kept; failures leave the original untouched and are counted in the task result"
+      },
       "min_short_side": {
         "label": "Upscale short-side threshold",
         "description": "Only upscale when the image's short side is below this value (applies together with the long-side and file-size thresholds)"
