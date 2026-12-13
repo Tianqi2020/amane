@@ -311,7 +311,7 @@ async def _carry_over_subtitles(
             return
         target = dest_library if dest_library is not None else source_library
         # 与正常整理同口径: 按源路径解析文件信息, 分辨率取有效值; 模板里的 {def?} 等依赖它.
-        file_info = parse_file_info(str(source), has_external_subtitle=media.has_external_subtitle)
+        file_info = parse_file_info(str(source), has_subtitle=media.has_subtitle)
         file_info = replace(file_info, definition=await sync_effective_definition(repo, media, is_vr=metadata.vr))
         actor_genders = await repo.get_film_actor_genders(metadata)
         paths = resolve_paths(
@@ -704,7 +704,7 @@ async def execute_file_operations(
     source_library: Library | None = None,
     legacy_context: LegacyContext | None = None,
 ) -> FileOperationsResult:
-    """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
+    """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_subtitle``.
 
     未带库列时函数不报错, 直接少打中字角标 — 调用方负责构造.
 
@@ -970,9 +970,7 @@ async def apply_file_operations(
     ext = Path(media_file.path).suffix.lstrip(".")
     # 分辨率取有效值 (实测优先, 回退文件名标记), {def?}、分辨率水印与 NFO 同口径.
     definition = await sync_effective_definition(repo, media_file, is_vr=metadata.vr)
-    file_info = replace(
-        parse_file_info(media_file.path, has_external_subtitle=media_file.has_external_subtitle), definition=definition
-    )
+    file_info = replace(parse_file_info(media_file.path, has_subtitle=media_file.has_subtitle), definition=definition)
     actor_genders = await repo.get_film_actor_genders(metadata)
     paths = resolve_paths(
         target_library,

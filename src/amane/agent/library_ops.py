@@ -11,6 +11,8 @@ from ..db.models import Library, TaskType
 from ..db.repo_types import LibraryUpdates
 from ..enums import LibraryAutomation, LibraryIngest
 from ..handlers.models import RefreshPayload, ScanMode
+from ..handlers.scan_duplicates import library_changed
+from ..handlers.scrape import alert_sink
 from ..library.outputs import refresh_library_registry
 from .tools import TOOL_OK, AgentDeps, require_approval, unknown_field_error
 
@@ -137,6 +139,7 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
                 await check_directory_path(str(patch["path"]), ctx.deps.bridge.safe_dirs)
             except ValueError as exc:
                 return {"error": str(exc)}
+        before = await ctx.deps.repo.get_library(library_id)
         try:
             lib = await ctx.deps.repo.update_library(library_id, **cast(LibraryUpdates, patch))
         except ValueError as exc:
@@ -158,6 +161,7 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
         }
         if watch_fields & set(patch):
             _sync_library(ctx.deps, lib)
+        library_changed(ctx.deps.repo, alert_sink(), library_id, before=before, after=lib)
         return TOOL_OK
 
     @cap.tool
@@ -181,6 +185,7 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
             ctx.deps.bridge.watcher.remove_library(library_id)
         await ctx.deps.repo.delete_library(library_id)
         await refresh_library_registry(ctx.deps.repo)
+        library_changed(ctx.deps.repo, alert_sink(), library_id, deleted=True)
         return TOOL_OK
 
     @cap.tool

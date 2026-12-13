@@ -8,7 +8,7 @@ from ...aggregate.actor_merge import costar_pieces
 from ...crawlers.parsing import fold_number
 from ...utils.name_key import match_key
 from ...version import get_version
-from ..models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata
+from ..models import Actor, ActorAlias, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
@@ -31,6 +31,27 @@ def _same_person(a: str, b: str) -> bool:
     括号里的注记 (``仮名``、年龄之类, ``aggregate.actor_merge.is_alias_note``) 不算别名, 与聚合里找共演的口径一致:
     ``ひな（仮名）`` 与 ``ゆい（仮名）`` 是两个人."""
     return bool(_keys(a) & _keys(b))
+
+
+PROVIDER_ID_MIN_SITES = 2
+"""``provider_ids`` 当强证据至少要有几个独立站的 id 相同."""
+_NAME_KEYED_PROVIDERS = frozenset({"gfriends"})
+"""``provider_ids`` 里用名字当 id 的站 (不是站点自己的实体 id): 不算独立证据, 也不算矛盾."""
+
+
+def provider_ids_same_person(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
+    """两个演员实体的 ``provider_ids`` 能不能当「同一人」的强证据 (``provider_id``).
+
+    ``provider_ids`` 与别名一样来自按名字或别名搜到的演员页快照, 单独一个站的 id 相同强度不比别名表高 (开发库里的例子: 久宝ななえ 与
+    天海しおり 共用 avbase 3424, minnano 却不同). 所以要同时满足: 两个实体都有 id 的站, id 必须相同 (任何一站矛盾就不算);
+    且至少有 ``PROVIDER_ID_MIN_SITES`` 个独立站的 id 相同. 达不到的降级为疑似 (记共演待审), 由人确认.
+    """
+    ids_a = {k: str(v) for k, v in (a or {}).items() if v and k not in _NAME_KEYED_PROVIDERS}
+    ids_b = {k: str(v) for k, v in (b or {}).items() if v and k not in _NAME_KEYED_PROVIDERS}
+    common = ids_a.keys() & ids_b.keys()
+    if any(ids_a[k] != ids_b[k] for k in common):
+        return False
+    return len(common) >= PROVIDER_ID_MIN_SITES
 
 
 @dataclass(frozen=True)
@@ -80,6 +101,100 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     )
                 )
             await session.commit()
+
+    async def add_costar_suspects(self, metadata_id: int, entries: Sequence[Mapping[str, Any]]) -> None:
+        """只补不换: 同名 (同一人的写法) 已有行的不动 (审核页重试用; 刮削整组替换走 ``replace_costar_records``)."""
+        if not entries:
+            return
+        version = get_version()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
+            now = _utcnow()
+            for entry in entries:
+                if any(_same_person(r.name, entry["name"]) for r in rows):
+                    continue
+                session.add(
+                    CostarRecord(
+                        metadata_id=metadata_id,
+                        name=entry["name"],
+                        status=CostarStatus(entry["status"]),
+                        reason=entry.get("reason"),
+                        sources=list(entry.get("sources", ())),
+                        groups=list(entry.get("groups", ())),
+                        written=dict(entry.get("written", {})),
+                        code_version=version,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            await session.commit()
+
+    async def actor_strong_links(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """两个名字是不是「同一人」的强证据 (只读): 只靠别名表或比对键撞上的不算.
+
+        - ``provider_id``: 两个名字各自命中的演员实体 (展示名或别名) 不是同一个, 但 ``provider_ids`` 达到强证据的口径 (``provider_ids_same_person``: 没有任何站矛盾、至少两个独立站相同, 库里的重复实体);
+        - ``identity_record``: 一个实体有身份核对通过 (``accepted`` 且作品证据 ``confirmed``) 的站点结果, 那个站点结果里的名字 / 别名有另一个名字.
+        返回 (名字甲, 名字乙) -> 依据 (两种都有取 ``provider_id``); 没有强证据的组合不在结果里.
+        """
+        names = list(dict.fromkeys(n for pair in pairs for n in pair if n))
+        if not names:
+            return {}
+        hits: dict[str, dict[int, Actor]] = {}
+        async with self._session() as session:
+            for batch in chunks(names):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    if actor.id is not None:
+                        hits.setdefault(actor.name, {})[actor.id] = actor
+                stmt = (
+                    select(ActorAlias.name, Actor)
+                    .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+                    .where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor in (await session.exec(stmt)).all():
+                    if actor.id is not None:
+                        hits.setdefault(alias, {})[actor.id] = actor
+            ids = sorted({i for found in hits.values() for i in found})
+            accepted: dict[int, set[str]] = {}
+            for batch in chunks(ids):
+                rows = await session.exec(
+                    select(ActorIdentityRecord).where(
+                        col(ActorIdentityRecord.actor_id).in_(batch),
+                        col(ActorIdentityRecord.status) == "accepted",
+                        col(ActorIdentityRecord.evidence) == "confirmed",
+                    )
+                )
+                for record in rows.all():
+                    accepted.setdefault(record.actor_id, set()).add(record.site)
+
+        def snapshot_keys(actor: Actor) -> set[str]:
+            keys: set[str] = set()
+            raw = actor.raw if isinstance(actor.raw, Mapping) else {}
+            for site in accepted.get(actor.id or 0, ()):
+                snap = raw.get(site)
+                if not isinstance(snap, Mapping):
+                    continue
+                for value in (snap.get("name"), *(snap.get("aliases") or [])):
+                    if isinstance(value, str) and (key := match_key(value)):
+                        keys.add(key)
+            return keys
+
+        out: dict[tuple[str, str], str] = {}
+        for a, b in pairs:
+            kind = ""
+            for ea in hits.get(a, {}).values():
+                for eb in hits.get(b, {}).values():
+                    if ea.id == eb.id:
+                        continue
+                    if provider_ids_same_person(ea.provider_ids, eb.provider_ids):
+                        kind = "provider_id"
+            if not kind:
+                for found, other in ((hits.get(a, {}), b), (hits.get(b, {}), a)):
+                    if any(match_key(other) in snapshot_keys(e) for e in found.values()):
+                        kind = "identity_record"
+            if kind:
+                out[(a, b)] = kind
+        return out
 
     async def list_costar_records(self, metadata_id: int) -> list[CostarRecord]:
         """这部的共演处置记录: 先待审、已补入, 再撤回的."""
