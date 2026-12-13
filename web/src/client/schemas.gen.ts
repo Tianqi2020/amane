@@ -9727,7 +9727,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/RatingConfig',
             default: {
                 mode: 'weighted',
-                prior_mean: 8,
+                prior_mean: 5,
                 min_votes: 10,
                 assumed_votes: 20,
                 max_votes_per_site: 100
@@ -9900,7 +9900,8 @@ export const HotSettingsSchema = {
                 tile: 0,
                 jpeg_quality: 92,
                 tta: false,
-                concurrency: 2
+                concurrency: 2,
+                actor_avatar: false
             }
         },
         semantic: {
@@ -19266,7 +19267,7 @@ export const RatingConfigSchema = {
             minimum: 0,
             title: 'Prior Mean',
             description: '先验均分 (0-10), 评分人数不足时综合分向它靠拢',
-            default: 8
+            default: 5
         },
         min_votes: {
             type: 'integer',
@@ -24294,6 +24295,11 @@ export const SrConfigSchema = {
             minimum: 1,
             title: 'Concurrency',
             default: 2
+        },
+        actor_avatar: {
+            type: 'boolean',
+            title: 'Actor Avatar',
+            default: false
         }
     },
     additionalProperties: false,
