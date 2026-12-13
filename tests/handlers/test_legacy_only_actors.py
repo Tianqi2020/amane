@@ -50,7 +50,14 @@ def _ctx(table: Mapping[str, int] | None = None) -> RuleContext:
 
 
 @pytest.mark.asyncio
-async def test_site_list_without_the_name_drops_it() -> None:
+async def test_site_list_without_the_name_drops_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # REAL-923: javbus 单站写了 那々未. 默认原始写法保护 (任一站写过都不筛) 不筛它; 要求两个站点组时才进筛选.
+    sites = {"dmm": ["木下ひまり（花沢ひまり）"], "javbus": ["那々未", "花沢ひまり"]}
+    protected = await screen_legacy_actors(
+        ["那々未", "木下ひまり"], ["木下ひまり"], sites, _ctx(), policy=LegacyActorPolicy.DROP
+    )
+    assert not protected.unsupported and protected.kept == ["那々未", "木下ひまり"]
+    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 2)
     screen = await screen_legacy_actors(
         ["那々未", "木下ひまり"],
         ["木下ひまり"],
@@ -179,7 +186,7 @@ async def test_judge_records_field_notes_for_each_case(
         return await handler._judge_against_nfo("ABC-123", nfo, metadata, site_raw, None, 0.8)
 
     monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.DROP)
-    _, _, dropped = await judge(["甲", "那々未"], ["甲"], {"javbus": ["甲", "那々未"], "dmm": ["甲"]})
+    _, _, dropped = await judge(["甲", "那々未"], ["甲"], {"javbus": ["甲"], "dmm": ["甲"]})
     assert dropped.field_notes == {"actors": [f"{NOTE_DROPPED}:那々未"]}
 
     _, _, empty = await judge(["富田優衣"], [], {"dmm": []})
@@ -510,3 +517,40 @@ async def test_actor_ids_by_match_key_reads_display_names_and_aliases(repo: Repo
 
     assert found[match_key("绀野光")] == found[match_key("紺野ひかる")] == frozenset({hikaru.id})
     assert len(found[match_key("共用")]) == 2 and "zzz" not in found and "" not in found
+
+
+@pytest.mark.asyncio
+async def test_a_name_written_by_a_site_is_never_nfo_only_even_when_the_merged_list_uses_the_canonical_name() -> None:
+    """原始写法保护: 旧 NFO 把同一人写了两遍 (善場まみ / 茉城まみ, 演员库里互为别名), 合并名单只有规范名;
+    站点原样写了 善場まみ 的, 就不算旧 NFO 独有, 与演员库认不认人无关 (同一份名单里的两个写法不互相认同)."""
+    nfo = ["茉城まみ", "善場まみ"]
+    merged = ["茉城まみ"]
+    sites = {"javlibrary": ["善場まみ"], "dmm": ["善場まみ（茉城まみ）"], "faleno": ["茉城まみ"]}
+    ctx = _ctx({"茉城まみ": 632, "善場まみ": 632})  # 同一个演员库实体
+    screen = await screen_legacy_actors(nfo, merged, sites, ctx, policy=LegacyActorPolicy.DROP)
+    assert not screen.unsupported and screen.kept == nfo
+    # 站点只给过规范名时 (没有任何站写过这个旧名), 旧名仍是独有
+    lonely = await screen_legacy_actors(nfo, merged, {"faleno": ["茉城まみ"]}, ctx, policy=LegacyActorPolicy.DROP)
+    assert list(lonely.unsupported) == ["善場まみ"]
+    # 只差繁简 / 全半角的写法也算站点写过
+    other = await screen_legacy_actors(
+        ["绀野光", "咲坂花恋", "路人"],
+        ["咲坂花恋"],
+        {"javbus": ["紺野光", "咲坂花恋"]},
+        _ctx(),
+        policy=LegacyActorPolicy.DROP,
+    )
+    assert list(other.unsupported) == ["路人"]
+
+
+@pytest.mark.asyncio
+async def test_written_protection_can_require_two_site_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """常量 ``WRITTEN_PROTECT_MIN_GROUPS`` 改成 2: 只有一个站点组写过的人 (dmm 与 r18dev 算一组) 仍进筛选."""
+    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 2)
+    sites = {"javbus": ["甲", "那々未"], "dmm": ["甲"], "r18dev": ["甲"]}
+    one = await screen_legacy_actors(["甲", "那々未"], ["甲"], sites, _ctx(), policy=LegacyActorPolicy.DROP)
+    assert list(one.unsupported) == ["那々未"]
+    two = await screen_legacy_actors(
+        ["甲", "那々未"], ["甲"], {**sites, "avbase": ["那々未"]}, _ctx(), policy=LegacyActorPolicy.DROP
+    )
+    assert not two.unsupported
