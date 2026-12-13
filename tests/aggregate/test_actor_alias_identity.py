@@ -326,3 +326,18 @@ async def test_update_identity_closes_pending_as_rechecked_with_prior_finding(re
     assert review is not None
     assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)
     assert review.prior_findings is not None and len(review.prior_findings) == 1
+
+
+def test_alias_explainable_release_gap_is_not_corroboration() -> None:
+    """日期 RULED 但差距可解释 (网上只有配信日、相差 180 天内) 只是不算冲突, 不算正面一致:
+    别名交上 + 片商一致 + 时长缺失 时佐证只有 1 项, 仍报演员无交集 (监视线程复核 PR 199)."""
+    explainable = FieldComparison(
+        field=MetadataField.RELEASE, verdict=Verdict.RULED, nfo="2024-01-01", online="2024-03-01", decided="2024-01-01"
+    )
+    identity = {"蜜美杏": ActorEntity(ids=frozenset({7})), "藤井蘭々": ActorEntity(ids=frozenset({7}))}
+    cmp = _cmp(["蜜美杏"], ["藤井蘭々"])
+    result = _assess(cmp, identity, [explainable, AGREE_STUDIO])
+    assert [r.value for r in result.reasons] == [DISJOINT]
+    assert result.alias_matches == ()
+    # 同样的日期差换成正面一致的时长补足两项, 才放行
+    assert _reasons(cmp, identity, [explainable, AGREE_STUDIO, AGREE_RUNTIME]) == []
