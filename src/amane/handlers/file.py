@@ -1663,12 +1663,9 @@ async def _download_images_via_store(
             extrafanart_legacy = True
             legacy_kinds.add("extrafanart")
 
-    if (
-        fanart_only
-        and fanart_local is None
-        and not (config is not None and config.watermark.stamps(WatermarkTarget.THUMB))
-    ):
-        # 没有旧 fanart: thumb 不打角标时是干净的, 拿新位置的 thumb 补 fanart; 会打角标就不补 (fanart 不该带角标).
+    if fanart_only and fanart_local is None and not (config is not None and config.watermark.enabled):
+        # 没有旧 fanart: 没开水印时 thumb 是干净的, 拿新位置的 thumb 补 fanart; 开了就不补 (fanart 不该带角标).
+        # 库里的 thumb 可能是旧版本 (开了水印就给 thumb 打) 写的, 无从判断是否干净, 所以不看 targets.
         fanart_from_thumb = True
 
     # 名字与源文件成对落地: 文件名模板只能在这里渲染, 宽度取决于本轮张数.
