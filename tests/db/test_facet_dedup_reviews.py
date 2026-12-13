@@ -250,6 +250,64 @@ async def test_actor_merge_and_undo(repo: Repository) -> None:
     both_meta, only_meta = await repo.get_metadata(both_id), await repo.get_metadata(only_id)
     assert both_meta is not None and both_meta.actors == ["三上悠亜", "三上 悠亜"]
     assert only_meta is not None and only_meta.actors == ["三上 悠亜"]
+    # 关联行跟真值一致: 源名与目标同比对键, 撤销后仍挂回建回来的源演员, 不挂到合并目标上 (H1).
+    restored = await _actor_ids(repo, ["三上悠亜", "三上 悠亜"])
+    assert await _linked(repo, both_id) == [restored["三上悠亜"], restored["三上 悠亜"]]
+    assert await _linked(repo, only_id) == [restored["三上 悠亜"]]
+
+
+async def _actor_ids(repo: Repository, names: list[str]) -> dict[str, int]:
+    async with repo._session() as session:
+        rows = (await session.exec(select(Actor.name, Actor.id).where(col(Actor.name).in_(names)))).all()
+        return {str(name): int(actor_id) for name, actor_id in rows if actor_id is not None}
+
+
+async def _linked(repo: Repository, metadata_id: int) -> list[int]:
+    async with repo._session() as session:
+        rows = await session.exec(
+            select(MetadataActor.actor_id)
+            .where(col(MetadataActor.metadata_id) == metadata_id)
+            .order_by(col(MetadataActor.position))
+        )
+        return [int(actor_id) for actor_id in rows.all()]
+
+
+async def test_actor_merge_undo_relinks_a_source_whose_name_is_an_alias_of_the_target(repo: Repository) -> None:
+    """H1: 源名早就是目标的别名 (撤销不删这条别名), 撤销后关联行挂回建回来的源演员, 不挂到合并目标上."""
+    async with repo._write_session() as session:
+        target, source = Actor(name="新艺名"), Actor(name="旧艺名")
+        session.add_all([target, source])
+        await session.flush()
+        assert target.id is not None and source.id is not None
+        session.add(ActorAlias(actor_id=target.id, name="旧艺名"))
+        both = Metadata(number="ACT-1", actors=["新艺名", "旧艺名"])
+        only = Metadata(number="ACT-2", actors=["旧艺名"])
+        session.add_all([both, only])
+        await session.flush()
+        assert both.id is not None and only.id is not None
+        session.add_all(
+            [
+                MetadataActor(metadata_id=both.id, actor_id=target.id, position=0),
+                MetadataActor(metadata_id=both.id, actor_id=source.id, position=1),
+                MetadataActor(metadata_id=only.id, actor_id=source.id, position=0),
+            ]
+        )
+        await session.commit()
+        both_id, only_id, target_id = both.id, only.id, target.id
+    draft = _draft(FacetKind.ACTOR, ["新艺名", "旧艺名"])
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, draft.names, "新艺名", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    assert await _linked(repo, only_id) == [target_id]
+
+    undone = await repo.undo_facet_group(merged.review.id)
+
+    assert undone is not None and (len(undone.restored), undone.skipped) == (2, 0)
+    restored = await _actor_ids(repo, ["新艺名", "旧艺名"])
+    assert restored["新艺名"] == target_id and restored["旧艺名"] != target_id
+    assert await _linked(repo, both_id) == [target_id, restored["旧艺名"]]
+    assert await _linked(repo, only_id) == [restored["旧艺名"]]
 
 
 async def test_reject_and_declined(repo: Repository) -> None:
