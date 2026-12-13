@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import delete as sqla_delete
+from sqlmodel import col
 
 from amane.aggregate.actor_merge import legacy_only_names
-from amane.db.models import FacetKind, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.models import Actor, FacetKind, MetadataActor, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField
 
@@ -42,6 +44,37 @@ async def test_legacy_only_name_gets_no_entity_but_stays_in_the_cast(repo: Repos
     assert meta.actors == ["甲", "旧NFO人"]  # 名单不丢信息 (NFO 照写)
     assert await _names(repo, "甲", "旧NFO人") == {"甲"}  # 只为网上有的人建实体
     assert await repo.get_actor_film_numbers((await repo.get_actors_by_names(["甲"]))[0].id or 0) == ["F-1"]
+
+
+async def test_existing_film_upsert_also_skips_legacy_only_names(repo: Repository) -> None:
+    """同一部片第二次写入 (走已有影片的 upsert 分支) 也不为旧 NFO 独有的名字建实体."""
+    await repo.upsert_metadata("F-12", actors=["甲"], raw=_raw(["甲"], ["甲"]))
+    await repo.upsert_metadata("F-12", actors=["甲", "旧NFO人"], raw=_raw(["甲"], ["甲", "旧NFO人"]))
+    assert await _names(repo, "旧NFO人") == set()
+    meta = await repo.get_metadata_by_number("F-12")
+    assert meta is not None and meta.actors == ["甲", "旧NFO人"]
+
+
+async def test_locked_cast_lifts_the_exemption_when_links_are_rebuilt(repo: Repository) -> None:
+    """演员名单被用户锁定 (手动写入): 名单是用户定的, 之后重建关联行 (合并别的演员) 时名单里的人照常建实体."""
+    film = await repo.upsert_metadata(
+        "F-13", actors=["甲", "乙", "旧NFO人"], raw=_raw(["甲", "乙"], ["甲", "乙", "旧NFO人"])
+    )
+    assert film.id is not None
+    assert await _names(repo, "旧NFO人") == set()
+    await repo.update_metadata(film.id, mode=WriteMode.MANUAL, actors=["甲", "乙", "旧NFO人"])  # 锁定名单
+    [ghost] = await repo.get_actors_by_names(["旧NFO人"])
+    assert ghost.id is not None
+    async with repo._write_session() as session:  # 把用户建出来的实体删掉, 模拟「库里没有这个人」
+        await session.exec(sqla_delete(MetadataActor).where(col(MetadataActor.actor_id) == ghost.id))
+        await session.exec(sqla_delete(Actor).where(col(Actor.id) == ghost.id))
+        await session.commit()
+    assert await _names(repo, "旧NFO人") == set()
+    [a] = await repo.get_actors_by_names(["甲"])
+    [b] = await repo.get_actors_by_names(["乙"])
+    assert a.id and b.id
+    assert await repo.merge_facets(FacetKind.ACTOR, a.id, [b.id]) is not None
+    assert await _names(repo, "旧NFO人") == {"旧NFO人"}  # 名单锁着: 不当作旧 NFO 独有, 建了实体
 
 
 async def test_no_web_list_keeps_creating_entities(repo: Repository) -> None:

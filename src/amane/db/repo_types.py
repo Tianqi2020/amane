@@ -439,6 +439,12 @@ class FacetUndo:
     restored: list[MetadataFacetChange]
     skipped: int
     """真值已被别处再改过, 没有改回的影片数."""
+    skipped_fields: list[str] = field(default_factory=list)
+    """演员: 合并改过、之后又被改过因此没有还原的主实体字段."""
+    skipped_groups: list[str] = field(default_factory=list)
+    """演员: 整组没有还原的字段组 (资料来源组: provider_ids / raw / source_urls / image_urls)."""
+    name_conflicts: list[str] = field(default_factory=list)
+    """演员: 存档里的实体没能建回, 因为演员库里已有同名实体 (名字)."""
 
 
 class MetadataMatchGroup(StrEnum):
