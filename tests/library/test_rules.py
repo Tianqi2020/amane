@@ -6,25 +6,22 @@ import pytest
 from pydantic import ValidationError
 
 from amane.db.models import Library
+from amane.library import list_companion_subtitles
 from amane.library.rules import (
     compile_skip_patterns,
     foreign_file_size_floor,
-    has_companion_subtitle,
     is_archive,
     is_download_in_progress,
     is_in_reserved_dir,
     is_skipped_media,
     is_undersized_video,
     is_video_media,
-    judge_companion_subtitles,
-    judge_subtitle_file,
     normalize_subtitle_extensions,
     validate_blacklist_pattern,
     validate_subtitle_extension,
     validate_trailer_pattern,
 )
 from amane.parsing import is_subtitle_of
-from amane.parsing.subtitle_language import SUBTITLE_READ_LIMIT_BYTES, SubtitleVerdict
 from tests.helpers import requires_symlink
 
 SKIP_CASES = [
@@ -218,20 +215,22 @@ COMPANION_SUBTITLE_CASES = [
 
 
 @pytest.mark.parametrize(("names", "extensions", "video", "found"), COMPANION_SUBTITLE_CASES)
-def test_has_companion_subtitle(tmp_path: Path, names: list[str], extensions: list[str], video: str, found: bool):
+def test_companion_subtitle_association(
+    tmp_path: Path, names: list[str], extensions: list[str], video: str, found: bool
+):
     for name in names:
         (tmp_path / name).touch()
-    assert has_companion_subtitle.sync(tmp_path / video, extensions) is found
+    assert bool(list_companion_subtitles.sync(tmp_path / video, extensions)) is found
 
 
-def test_has_companion_subtitle_ignores_directories(tmp_path: Path):
+def test_companion_subtitle_ignores_directories(tmp_path: Path):
     (tmp_path / "video.mp4").touch()
     (tmp_path / "nested.srt").mkdir()
-    assert has_companion_subtitle.sync(tmp_path / "video.mp4", [".srt"]) is False
+    assert list_companion_subtitles.sync(tmp_path / "video.mp4", [".srt"]) == []
 
 
-def test_has_companion_subtitle_missing_directory_is_false(tmp_path: Path):
-    assert has_companion_subtitle.sync(tmp_path / "gone" / "video.mp4", [".srt"]) is False
+def test_companion_subtitle_missing_directory_is_empty(tmp_path: Path):
+    assert list_companion_subtitles.sync(tmp_path / "gone" / "video.mp4", [".srt"]) == []
 
 
 SUBTITLE_ASSOCIATION_CASES = [
@@ -330,73 +329,3 @@ def test_is_download_in_progress(name: str, downloading: bool) -> None:
 def test_is_archive(name: str, archive: bool) -> None:
     """压缩包与分卷一律判为共用: 里面装的是什么看不到."""
     assert is_archive(Path(name)) is archive
-
-
-_ZH = "今天的天气真不错,我们一起去公园散步吧。\n"
-_JA = "今日は天気がいいから、公園へ散歩に行きましょう。\n"
-_EN = "The weather is really nice today, let us go for a walk.\n"
-
-
-def _srt(text: str, count: int = 3) -> bytes:
-    return "".join(f"{i}\n00:00:0{i},000 --> 00:00:0{i},900\n{text}\n" for i in range(1, count + 1)).encode("utf-8")
-
-
-def test_judge_companion_subtitles_reports_each_file(tmp_path: Path):
-    (tmp_path / "MIDV-123.mp4").touch()
-    (tmp_path / "MIDV-123.ja.srt").write_bytes(_srt(_JA))
-    (tmp_path / "MIDV-123.zh.srt").write_bytes(_srt(_ZH))
-    (tmp_path / "MIDV-123.bin.srt").write_bytes(b"\x00\xff\x81\x00" * 200)
-    (tmp_path / "SSIS-001.srt").write_bytes(_srt(_ZH))  # 别部片的字幕不算
-
-    report = judge_companion_subtitles.sync(tmp_path / "MIDV-123.mp4", [".srt"])
-    verdicts = {path.name: judgement.verdict for path, judgement in report.files}
-    assert verdicts == {
-        "MIDV-123.bin.srt": SubtitleVerdict.UNREADABLE,
-        "MIDV-123.ja.srt": SubtitleVerdict.JAPANESE,
-        "MIDV-123.zh.srt": SubtitleVerdict.CHINESE,
-    }
-    assert report.has_chinese is True
-    assert [path.name for path, _ in report.unreadable] == ["MIDV-123.bin.srt"]
-
-
-@pytest.mark.parametrize(
-    ("files", "extensions", "has_chinese"),
-    [
-        pytest.param({"MIDV-123.srt": _srt(_EN)}, [".srt"], False, id="english-only"),
-        pytest.param({"MIDV-123.srt": _srt(_JA)}, [".srt"], False, id="japanese-only"),
-        pytest.param({"MIDV-123.srt": _srt(_ZH)}, [], False, id="discovery-disabled"),
-        pytest.param({"MIDV-123.srt": _srt(_ZH)}, [".ass"], False, id="extension-not-listed"),
-        pytest.param({"MIDV-123-C.srt": _srt(_ZH)}, [".srt"], True, id="name-marker-and-chinese"),
-        pytest.param({}, [".srt"], False, id="no-subtitle-file"),
-    ],
-)
-def test_judge_companion_subtitles_has_chinese(
-    tmp_path: Path, files: dict[str, bytes], extensions: list[str], has_chinese: bool
-):
-    (tmp_path / "MIDV-123.mp4").touch()
-    for name, content in files.items():
-        (tmp_path / name).write_bytes(content)
-    report = judge_companion_subtitles.sync(tmp_path / "MIDV-123.mp4", extensions)
-    assert report.has_chinese is has_chinese
-
-
-def test_judge_companion_subtitles_missing_directory_is_empty(tmp_path: Path):
-    report = judge_companion_subtitles.sync(tmp_path / "gone" / "MIDV-123.mp4", [".srt"])
-    assert report.files == ()
-    assert report.has_chinese is False
-
-
-def test_judge_subtitle_file_reads_only_the_prefix(tmp_path: Path):
-    big = tmp_path / "big.srt"
-    # 开头是中文, 总长远超读取上限, 且上限边界落在多字节字符中间.
-    big.write_bytes(_srt(_ZH, count=3) + b"\n" + ("字" * SUBTITLE_READ_LIMIT_BYTES).encode("utf-8"))
-    assert big.stat().st_size > SUBTITLE_READ_LIMIT_BYTES * 2
-    before = big.read_bytes()
-    assert judge_subtitle_file(big).verdict is SubtitleVerdict.CHINESE
-    assert big.read_bytes() == before  # 只读
-
-
-def test_judge_subtitle_file_unreadable_path_is_reported_not_raised(tmp_path: Path):
-    judgement = judge_subtitle_file(tmp_path / "gone.srt")
-    assert judgement.verdict is SubtitleVerdict.UNREADABLE
-    assert "读取失败" in judgement.reason
