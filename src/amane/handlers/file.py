@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import structlog
 from PIL import Image
@@ -18,7 +18,7 @@ from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent
 from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
 from ..db.siblings import folder_label
-from ..enums import ActorGender, DownloadableResource, LinkMode
+from ..enums import ActorGender, DownloadableResource, LinkMode, WatermarkTarget
 from ..library import (
     MEDIA_EXTENSIONS,
     LibraryFileKind,
@@ -1275,6 +1275,10 @@ class LibraryImagePlacer:
         self._staged_count += 1
         return self._tmp_dir / f"{self._staged_count}{suffix}"
 
+    def _stamps_target(self, target: WatermarkTarget) -> bool:
+        """总开关开着、有文件信息, 且 ``watermark.targets`` 含 ``target``."""
+        return self._stamps and self._config is not None and target in self._config.watermark.targets
+
     def _apply_watermark(self, path: Path) -> None:
         if self._config is None or self._file_info is None or not self._stamps:
             return
@@ -1335,12 +1339,13 @@ class LibraryImagePlacer:
         source: Path,
         target: Path,
         *,
-        cover: bool = False,
+        cover: WatermarkTarget | None = None,
         ensure_jpeg: bool = False,
         legacy: bool = False,
         kind: OutputKind | str | None = None,
     ) -> PlaceResult:
-        """``cover`` 为真时在库外副本上打水印; ``source`` 本身不会被改动.
+        """``cover`` 给出这张图的角标类别 (thumb / poster), 且该类别在 ``watermark.targets`` 里时,
+        在库外副本上打水印; 不在时原样写入干净的源图. ``source`` 本身不会被改动.
 
         ``legacy`` 为真表示源是源目录里的旧资源: 读不了 (权限、已损坏) 时返回 ``SKIPPED``, 不让一张坏文件拖垮整理.
         ``ensure_jpeg`` 为真且目标是 .jpg / .jpeg 时, 内容不是 JPEG 的源先转成 JPEG 再落盘 (模板名不变)."""
@@ -1354,14 +1359,14 @@ class LibraryImagePlacer:
                 return PlaceResult.SKIPPED
             source = converted
         final = source
-        if cover and self._stamps:
+        if cover is not None and self._stamps_target(cover):
             final = self._staging(target.suffix)
             shutil.copyfile(source, final)
             self._apply_watermark(final)
         return self._install(final, target, kind)
 
     def place_cropped_poster(self, thumb_source: Path, target: Path, *, watermark: bool = True) -> PlaceResult:
-        """从未打水印的封面源文件裁切海报, 水印只在裁出的海报上打一层 (``watermark`` 为假时不打)."""
+        """从未打水印的封面源文件裁切海报, 水印只在裁出的海报上打一层 (``watermark`` 为假或海报不在 ``targets`` 里时不打)."""
         if self._keep and target.exists():
             return PlaceResult.KEPT
         config = self._config
@@ -1382,7 +1387,7 @@ class LibraryImagePlacer:
             # 裁切失败是软失败 (与刮削期一致): 库内现有海报原样保留, 只记错误日志, 不使整理失败.
             logger.error("poster crop failed, existing poster kept", poster=str(target))
             return PlaceResult.CROP_FAILED
-        if watermark:
+        if watermark and self._stamps_target(WatermarkTarget.POSTER):
             self._apply_watermark(cropped)
         return self._install(cropped, target, OutputKind.POSTER)
 
@@ -1451,7 +1456,11 @@ def _place_library_images(
                 wrote(
                     "thumb",
                     placer.place(
-                        thumb_local, paths.thumb, cover=not thumb_legacy, kind=OutputKind.THUMB, **_jpeg(thumb_legacy)
+                        thumb_local,
+                        paths.thumb,
+                        cover=None if thumb_legacy else WatermarkTarget.THUMB,
+                        kind=OutputKind.THUMB,
+                        **_jpeg(thumb_legacy),
                     ),
                 )
             if not (thumb_legacy and paths.fanart.exists()):
@@ -1464,7 +1473,7 @@ def _place_library_images(
                     placer.place(
                         poster_local,
                         paths.poster,
-                        cover=not poster_legacy,
+                        cover=None if poster_legacy else WatermarkTarget.POSTER,
                         kind=OutputKind.POSTER,
                         **_jpeg(poster_legacy),
                     ),
@@ -1486,15 +1495,11 @@ def _place_library_images(
         # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
         extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
         if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
+            extra_options: _PlaceOptions = {"legacy": True} if "extrafanart" in wanted else {}
             for name, p in extrafanart_targets:
                 wrote(
                     "extrafanart",
-                    placer.place(
-                        p,
-                        paths.extrafanart_dir / name,
-                        kind=OutputKind.EXTRAFANART,
-                        **({"legacy": True} if "extrafanart" in wanted else {}),
-                    ),
+                    placer.place(p, paths.extrafanart_dir / name, kind=OutputKind.EXTRAFANART, **extra_options),
                 )
 
     return trailer_verified, written
@@ -1515,7 +1520,12 @@ async def _cached_first_local(urls: list[str], store: ResourceStore) -> Path | N
     return None
 
 
-def _jpeg(legacy: bool) -> dict[str, bool]:
+class _PlaceOptions(TypedDict, total=False):
+    legacy: bool
+    ensure_jpeg: bool
+
+
+def _jpeg(legacy: bool) -> _PlaceOptions:
     """旧资源: 读不了就跳过, 落盘前确保是 JPEG (见 ``LibraryImagePlacer.place``); 线上资源不带这些参数."""
     return {"legacy": True, "ensure_jpeg": True} if legacy else {}
 
@@ -1690,7 +1700,8 @@ async def _download_images_via_store(
             legacy_kinds.add("extrafanart")
 
     if fanart_only and fanart_local is None and not (config is not None and config.watermark.enabled):
-        # 没有旧 fanart: 没开封面角标时 thumb 是干净的, 拿新位置的 thumb 补 fanart; 开了就不补 (fanart 不该带角标).
+        # 没有旧 fanart: 没开水印时 thumb 是干净的, 拿新位置的 thumb 补 fanart; 开了就不补 (fanart 不该带角标).
+        # 库里的 thumb 可能是旧版本 (开了水印就给 thumb 打) 写的, 无从判断是否干净, 所以不看 targets.
         fanart_from_thumb = True
 
     # 名字与源文件成对落地: 文件名模板只能在这里渲染, 宽度取决于本轮张数.
