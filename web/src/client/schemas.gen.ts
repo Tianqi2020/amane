@@ -2981,6 +2981,7 @@ export const CostarEntrySchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -3076,6 +3077,7 @@ export const CostarItemSchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -9276,7 +9278,7 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         on_demand: false,
-                        rate_limit: 2,
+                        rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -18030,6 +18032,728 @@ export const OrphanKindReportSchema = {
     title: 'OrphanKindReport'
 } as const;
 
+export const OutputItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        at: {
+            type: 'string',
+            title: 'At',
+            description: '写入时间 (UTC ISO, 毫秒)'
+        },
+        path: {
+            type: 'string',
+            title: 'Path',
+            description: '规范化的绝对路径'
+        },
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        library_root: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Root'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind',
+            description: 'nfo / poster / fanart / thumb / extrafanart / actor_image / trailer / subtitle / video / link / strm / other'
+        },
+        action: {
+            type: 'string',
+            title: 'Action',
+            description: 'create / replace / move_in / move_out / remove / undone'
+        },
+        from_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'From Path'
+        },
+        to_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'To Path'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        media_file_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Media File Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '写盘时的任务号'
+        },
+        code_version: {
+            type: 'string',
+            title: 'Code Version'
+        },
+        test_mode: {
+            type: 'boolean',
+            title: 'Test Mode',
+            description: '写盘时测试模式是否开着'
+        },
+        journal_seq: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Journal Seq',
+            description: '测试模式账本里对应的序号'
+        },
+        entry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Entry',
+            description: '写出时的形态: file / link / dir'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size'
+        },
+        mtime_ns: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Mtime Ns'
+        },
+        sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Sha256',
+            description: '文件不超过 64MB 才有'
+        },
+        link_target: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Link Target'
+        },
+        has_content: {
+            type: 'boolean',
+            title: 'Has Content',
+            description: '清单里存了原文 (NFO / strm / 字幕), 核对时据此给差异摘要'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        },
+        superseded_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded By',
+            description: '取代它的新行 id; 空表示当前行'
+        },
+        superseded_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded At'
+        },
+        check_status: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Check Status',
+            description: '最近一次核对: ok / missing / modified / replaced / unreadable; 空表示没核对过'
+        },
+        checked_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Checked At'
+        },
+        check_task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Check Task Id'
+        },
+        check_detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Check Detail',
+            description: '核对说明; NFO 被改时是差异摘要'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'at',
+        'path',
+        'kind',
+        'action',
+        'code_version',
+        'test_mode',
+        'has_content'
+    ],
+    title: 'OutputItem'
+} as const;
+
+export const OutputsCheckProblemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id',
+            description: '清单行 id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        status: {
+            type: 'string',
+            title: 'Status',
+            description: 'missing / modified / replaced / unreadable'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail',
+            description: '说明; NFO 被改时是和清单原文的差异摘要'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'kind',
+        'status'
+    ],
+    title: 'OutputsCheckProblem'
+} as const;
+
+export const OutputsCheckRequestSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只核对这个库'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id',
+            description: '只核对这部片'
+        },
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind',
+            description: '只核对这种成果'
+        },
+        max_per_second: {
+            type: 'integer',
+            maximum: 200,
+            minimum: 1,
+            title: 'Max Per Second',
+            description: '读 NAS 的限速: 每秒最多读这么多个文件',
+            default: 20
+        }
+    },
+    type: 'object',
+    title: 'OutputsCheckRequest'
+} as const;
+
+export const OutputsCheckResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'OutputsCheckResponse'
+} as const;
+
+export const OutputsCheckResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'outputs_check',
+            title: 'Type',
+            default: 'outputs_check'
+        },
+        scanned: {
+            type: 'integer',
+            title: 'Scanned',
+            default: 0
+        },
+        ok: {
+            type: 'integer',
+            title: 'Ok',
+            default: 0
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing',
+            default: 0
+        },
+        modified: {
+            type: 'integer',
+            title: 'Modified',
+            default: 0
+        },
+        replaced: {
+            type: 'integer',
+            title: 'Replaced',
+            default: 0
+        },
+        unreadable: {
+            type: 'integer',
+            title: 'Unreadable',
+            default: 0
+        },
+        not_expected: {
+            type: 'integer',
+            title: 'Not Expected',
+            default: 0
+        },
+        by_library: {
+            additionalProperties: {
+                additionalProperties: {
+                    type: 'integer'
+                },
+                type: 'object'
+            },
+            type: 'object',
+            title: 'By Library'
+        },
+        by_kind: {
+            additionalProperties: {
+                additionalProperties: {
+                    type: 'integer'
+                },
+                type: 'object'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        problems: {
+            items: {
+                $ref: '#/components/schemas/OutputsCheckProblem'
+            },
+            type: 'array',
+            title: 'Problems'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            default: 0
+        },
+        unreachable_roots: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unreachable Roots'
+        },
+        duration_s: {
+            type: 'number',
+            title: 'Duration S',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'OutputsCheckResult'
+} as const;
+
+export const OutputsLastCheckSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        result: {
+            $ref: '#/components/schemas/OutputsCheckResult'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'result'
+    ],
+    title: 'OutputsLastCheck'
+} as const;
+
+export const OutputsLibraryCountSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        library_root: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Root'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: [
+        'count'
+    ],
+    title: 'OutputsLibraryCount'
+} as const;
+
+export const OutputsListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/OutputItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        offset: {
+            type: 'integer',
+            title: 'Offset'
+        },
+        limit: {
+            type: 'integer',
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total',
+        'offset',
+        'limit'
+    ],
+    title: 'OutputsListResponse'
+} as const;
+
+export const OutputsSummaryResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        current: {
+            type: 'integer',
+            title: 'Current',
+            description: '当前行条数 (每个路径一条)'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '全部行条数 (含被取代的历史行)'
+        },
+        present: {
+            type: 'integer',
+            title: 'Present',
+            description: '当前行里清单认为路径上应有东西的条数 (create / replace / move_in)'
+        },
+        by_action: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Action'
+        },
+        by_kind: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        by_library: {
+            items: {
+                $ref: '#/components/schemas/OutputsLibraryCount'
+            },
+            type: 'array',
+            title: 'By Library'
+        },
+        last_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last At'
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            description: '有这么多次写盘没记进清单 (清单库写不进去时记 ERROR 日志并计数, 写盘照常完成)'
+        },
+        unrecorded_since_check: {
+            type: 'integer',
+            title: 'Unrecorded Since Check',
+            description: '上次全库核对以来新增的「没记进清单」次数 (只核对一部片 / 一个库 / 一种成果的核对不清零; 没做过全库核对时等于 unrecorded); 核对时的累计数记在核对结果里'
+        },
+        check_counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Check Counts',
+            description: '当前行按最近一次核对状态的条数'
+        },
+        last_check: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/OutputsLastCheck'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'current',
+        'total',
+        'present',
+        'unrecorded',
+        'unrecorded_since_check'
+    ],
+    title: 'OutputsSummaryResponse'
+} as const;
+
 export const OverviewTranslateCountResponseSchema = {
     properties: {
         count: {
@@ -20036,6 +20760,11 @@ export const RefreshResultSchema = {
         scrape: {
             type: 'integer',
             title: 'Scrape'
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
         }
     },
     type: 'object',
@@ -26987,6 +27716,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SourcesBackfillResult'
                         },
                         {
+                            $ref: '#/components/schemas/OutputsCheckResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
@@ -27035,6 +27767,7 @@ export const TaskResponseSchema = {
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            outputs_check: '#/components/schemas/OutputsCheckResult',
                             performer_flag_recompute: '#/components/schemas/PerformerFlagRecomputeResult',
                             performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
@@ -27238,6 +27971,7 @@ export const TaskTypeSchema = {
         'discard_movie_nfo',
         'sources_backfill',
         'facet_names_sync',
+        'outputs_check',
         'performer_flag_sync',
         'performer_flag_recompute'
     ],
