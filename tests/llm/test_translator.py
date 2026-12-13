@@ -1154,3 +1154,24 @@ class TestInvalidTranslationReasonTable:
         window = "只输出译文本身不要解释不要"  # 提示词里的 12 字
         assert invalid_translation_reason(f"前{window}后", "原文", self.SYSTEM) == "prompt_echo"
         assert invalid_translation_reason(f"前{window[:11]}后", "原文", self.SYSTEM) is None
+
+
+@pytest.mark.asyncio
+async def test_remember_overwrites_cached_translation_under_the_same_key(cache):
+    """``remember`` 与 ``translate`` 用同一个缓存键 (含占位符说明与参考表): 写回后缓存命中的是写回的译文."""
+    model, calls = _recording_model("重译")
+    t = _translator(model, cache)
+    text, glossary = "⟦T1⟧は「ヴェルフィーネクロニカ」に出演。", ["MOODYZ"]
+    assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT, use_cache=False, glossary=glossary) == "重译"
+    await t.remember(f" {text} ", Language.ZH_CN, MetadataField.PLOT, "首译", glossary=glossary)
+    assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT, glossary=glossary) == "首译"
+    assert len(calls) == 1
+    # 参考表不同就是另一个键, 不受影响
+    assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT) == "重译" and len(calls) == 2
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_remember_without_cache_is_a_noop():
+    model, _ = _recording_model()
+    await _translator(model).remember("テキスト", Language.ZH_CN, MetadataField.PLOT, "译文")
