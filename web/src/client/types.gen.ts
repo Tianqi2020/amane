@@ -3091,6 +3091,64 @@ export type FacetDedupSubmission = {
 };
 
 /**
+ * FacetFilmRuleListResponse
+ */
+export type FacetFilmRuleListResponse = {
+    /**
+     * Items
+     */
+    items: Array<FacetFilmRuleResponse>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * FacetFilmRuleResponse
+ *
+ * 逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回).
+ */
+export type FacetFilmRuleResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     *
+     * 影片番号 (影片已不在时为空)
+     */
+    number: string | null;
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * Target Name
+     */
+    target_name: string;
+    /**
+     * Task Id
+     *
+     * 写入 (或最后一次改写) 它的同步任务号
+     */
+    task_id: number | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
  * FacetKind
  */
 export type FacetKind = 'actor' | 'director' | 'tag' | 'studio' | 'publisher' | 'series' | 'user_tag';
@@ -3296,6 +3354,14 @@ export type FacetNamesByFilmConflict = {
      * Moved
      */
     moved?: number;
+    /**
+     * Suspect
+     */
+    suspect?: boolean;
+    /**
+     * Own Films
+     */
+    own_films?: number;
 };
 
 /**
@@ -3614,6 +3680,14 @@ export type FacetNamesKindOutcome = {
      * Film Rules
      */
     film_rules?: number;
+    /**
+     * Snapshot Mismatches
+     */
+    snapshot_mismatches?: Array<FacetNamesSnapshotMismatch>;
+    /**
+     * Snapshot Mismatches Total
+     */
+    snapshot_mismatches_total?: number;
     /**
      * Reverted Skip
      */
@@ -3952,6 +4026,10 @@ export type FacetNamesRevertKind = {
      */
     film_rules_restored?: number;
     /**
+     * Film Rules Recovered
+     */
+    film_rules_recovered?: number;
+    /**
      * Marked Names
      */
     marked_names?: number;
@@ -4021,6 +4099,36 @@ export type FacetNamesSideEvidence = {
      * Samples
      */
     samples?: Array<string>;
+};
+
+/**
+ * FacetNamesSnapshotMismatch
+ *
+ * 快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.
+ *
+ * 刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致), 名字与规则这一轮不跟着现查的编号变, 只在这里提示.
+ */
+export type FacetNamesSnapshotMismatch = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Snapshot Id
+     */
+    snapshot_id: number;
+    /**
+     * Snapshot Brand
+     */
+    snapshot_brand?: string | null;
+    /**
+     * Live Id
+     */
+    live_id: number;
+    /**
+     * Live Brand
+     */
+    live_brand?: string | null;
 };
 
 /**
@@ -20059,6 +20167,46 @@ export type ClearNameRevertResponses = {
 };
 
 export type ClearNameRevertResponse = ClearNameRevertResponses[keyof ClearNameRevertResponses];
+
+export type ListFilmRulesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         *
+         * 只看片商 (studio) 或发行商 (publisher)
+         */
+        kind?: FacetKind | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/facets/film-rules';
+};
+
+export type ListFilmRulesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListFilmRulesError = ListFilmRulesErrors[keyof ListFilmRulesErrors];
+
+export type ListFilmRulesResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetFilmRuleListResponse;
+};
+
+export type ListFilmRulesResponse = ListFilmRulesResponses[keyof ListFilmRulesResponses];
 
 export type ListFacetsData = {
     body?: never;

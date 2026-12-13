@@ -385,8 +385,11 @@
       "revertFilms": "影片 改回 {{restored}} / 本来就是前值 {{already}} / 之后被改过没动 {{changedSince}}",
       "revertRules": "规则 删 {{deleted}} / 改回 {{restored}} / 补回 {{recreated}} / 没动 {{untouched}}",
       "revertNoRuleRecords": "没有规则前后值记录: 只改回了名字, 规则没有恢复 (一条没删也没改)",
-      "revertFilmRules": "逐片结论 删 {{removed}} / 改回 {{restored}}",
-      "filmRules": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 重刮时照此写回) 写了 {{value}} 部",
+      "revertFilmRules": "逐片结论 (条) 删 {{removed}} / 改回 {{restored}} / 补回 {{recovered}}",
+      "filmRules": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 重刮时照此写回) 写了 {{value}} 条",
+      "snapshotMismatchList": "快照里的牌子编号和现查的不一致, 这些片要重刮 ({{value}} 部; 重刮之前同步按快照里的编号判断, 名字与规则不跟着变):",
+      "snapshotMismatchItem": "{{number}}: 快照里是 {{snapshot}}, 现查是 {{live}}",
+      "byFilmConflictSuspect": "【规则牌子可能有误: 别家 {{others}} 部 / 本家 {{own}} 部】",
       "sideEvidenceList": "旁证不一致 {{value}} 条 (不是取值站的快照里写着这个名字、而 r18dev 说属于别的牌子; 不挡规则, 点开查看)",
       "sideEvidenceItem": "{{name}} → {{target}}: {{site}} 的快照有 {{films}} 部片写着这个名字",
       "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):"

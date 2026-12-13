@@ -448,8 +448,11 @@
       "revertFilms": "Films restored {{restored}} / already the old value {{already}} / changed since, left alone {{changedSince}}",
       "revertRules": "Rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}} / untouched {{untouched}}",
       "revertNoRuleRecords": "No rule before/after records: only the names were put back; the rules were not restored (none deleted or changed)",
-      "revertFilmRules": "Per-film conclusions removed {{removed}} / restored {{restored}}",
-      "filmRules": "Per-film conclusions (film + field + source name → display name, re-applied on rescrape) written: {{value}}",
+      "revertFilmRules": "Per-film conclusions (rows) removed {{removed}} / restored {{restored}} / recovered {{recovered}}",
+      "filmRules": "Per-film conclusions (film + field + source name → display name, re-applied on rescrape) written: {{value}} (rows)",
+      "snapshotMismatchList": "The brand id in the snapshot differs from the live lookup; rescrape these films ({{value}}; until then the sync judges them by the snapshot id, so names and rules do not change):",
+      "snapshotMismatchItem": "{{number}}: snapshot says {{snapshot}}, live lookup says {{live}}",
+      "byFilmConflictSuspect": "[Rule brand may be wrong: {{others}} film(s) of other brands / {{own}} of its own]",
       "sideEvidenceList": "Side-evidence disagreements {{value}} (snapshots of sites that are not the value source write this name while r18dev puts the film under another brand; they do not block the rule; expand to see)",
       "sideEvidenceItem": "{{name}} → {{target}}: {{films}} film(s) in {{site}} snapshots write this name",
       "revertChangedSince": "These films were changed since by something else, left as they are (number: now (written → old value)):"
