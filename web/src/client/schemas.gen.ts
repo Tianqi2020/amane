@@ -9727,7 +9727,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/RatingConfig',
             default: {
                 mode: 'weighted',
-                prior_mean: 8,
+                prior_mean: 5,
                 min_votes: 10,
                 assumed_votes: 20,
                 max_votes_per_site: 100
@@ -9900,7 +9900,8 @@ export const HotSettingsSchema = {
                 tile: 0,
                 jpeg_quality: 92,
                 tta: false,
-                concurrency: 2
+                concurrency: 2,
+                actor_avatar: false
             }
         },
         semantic: {
@@ -18981,9 +18982,9 @@ export const PurgeReportSchema = {
             type: 'string',
             title: 'Cutoff'
         },
-        retention_months: {
+        retention_days: {
             type: 'integer',
-            title: 'Retention Months'
+            title: 'Retention Days'
         },
         scope: {
             $ref: '#/components/schemas/SourcesPurgeScope'
@@ -19111,7 +19112,7 @@ export const PurgeReportSchema = {
     required: [
         'dry_run',
         'cutoff',
-        'retention_months',
+        'retention_days',
         'scope'
     ],
     title: 'PurgeReport',
@@ -19287,7 +19288,7 @@ export const RatingConfigSchema = {
             minimum: 0,
             title: 'Prior Mean',
             description: '先验均分 (0-10), 评分人数不足时综合分向它靠拢',
-            default: 8
+            default: 5
         },
         min_votes: {
             type: 'integer',
@@ -24078,31 +24079,30 @@ export const SourcesBackfillResultSchema = {
 
 export const SourcesConfigSchema = {
     properties: {
-        retention_months: {
+        retention_days: {
             type: 'integer',
-            maximum: 120,
+            maximum: 3650,
             minimum: 1,
-            title: 'Retention Months',
-            description: '被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理',
-            default: 6
+            title: 'Retention Days',
+            description: '保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 183 天 (约 6 个月)',
+            default: 183
         },
         purge_scope: {
             $ref: '#/components/schemas/SourcesPurgeScope',
-            description: '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)',
-            default: 'superseded_only',
-            'x-hidden': true
+            description: '清理范围. "superseded_only" (默认, 推荐) 只清已被替换的旧版本; "all" 当前版本超过保留期没再出现过的也清, 但第二层还在引用的、以及回填来的唯一最新一份始终保留. 与自动清理同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认',
+            default: 'superseded_only'
         },
         auto_purge: {
             type: 'boolean',
             title: 'Auto Purge',
-            description: '自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭',
+            description: '自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. 范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认',
             default: false
         }
     },
     additionalProperties: false,
     type: 'object',
     title: 'SourcesConfig',
-    description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
+    description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
 } as const;
 
 export const SourcesPurgeListResponseSchema = {
@@ -24206,18 +24206,18 @@ export const SourcesPurgeRequestSchema = {
             title: 'Ids Digest',
             description: '真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409'
         },
-        retention_months: {
+        retention_days: {
             anyOf: [
                 {
                     type: 'integer',
-                    minimum: 0
+                    minimum: 1
                 },
                 {
                     type: 'null'
                 }
             ],
-            title: 'Retention Months',
-            description: '真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值'
+            title: 'Retention Days',
+            description: '真清必填: 预览返回的 ``retention_days``; 清理记录里记这个值'
         }
     },
     type: 'object',
@@ -24311,6 +24311,11 @@ export const SrConfigSchema = {
             minimum: 1,
             title: 'Concurrency',
             default: 2
+        },
+        actor_avatar: {
+            type: 'boolean',
+            title: 'Actor Avatar',
+            default: false
         }
     },
     additionalProperties: false,
