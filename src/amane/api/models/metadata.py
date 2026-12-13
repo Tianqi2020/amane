@@ -328,6 +328,8 @@ DISCARD_MAX_COMMENT_LENGTH = 2000
 class MetadataDiscardRequest(BaseModel):
     """弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设."""
 
+    model_config = ConfigDict(extra="forbid")  # 未知字段 422 (写错字段名不会被悄悄忽略)
+
     reasons: list[str] = Field(
         default_factory=list, max_length=DISCARD_MAX_REASONS, description="弃置原因; 去首尾空白、去空、去重"
     )
@@ -349,6 +351,8 @@ class MetadataDiscardRequest(BaseModel):
 
 
 class MetadataDiscardRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     clear_only: bool = Field(
         default=False,
         description="只清除弃置状态, 不解压放回; 压缩包已不在时由用户确认后使用 (不带它而压缩包缺失会被拒绝)",

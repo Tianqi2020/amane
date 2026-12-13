@@ -72,6 +72,9 @@ async def test_discard_rejected_before_queueing(
     meta, _ = await _movie(repo, tmp_path)
     empty = await repo.upsert_metadata(number="NONE-001")
 
+    # 未知字段 422, 且先于 404 / 409 判定 (写错字段名不被悄悄忽略).
+    assert (await client.post(f"metadata/{meta.id}/discard", json={"reason": ["x"]})).status_code == 422
+    assert (await client.post(f"metadata/{meta.id}/discard/restore", json={"clearonly": True})).status_code == 422
     assert (await client.post("metadata/999/discard", json={})).status_code == 404
     assert (await client.post(f"metadata/{empty.id}/discard", json={})).status_code == 409
     unset = await client.post(f"metadata/{meta.id}/discard", json={})
