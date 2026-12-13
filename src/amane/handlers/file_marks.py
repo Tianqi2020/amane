@@ -17,6 +17,7 @@ from ..config import HotSettings
 from ..db.models import Library, MediaFile, Metadata
 from ..db.repository import Repository
 from ..library import TrashBatch, TrashBatchKind
+from ..library.outputs import media_arg, owned_by
 from ..media import ResourceStore
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_file_marks
 from ..media.placeholders import size_policy_from_config
@@ -235,6 +236,7 @@ async def render_companion_paths(
     )
 
 
+@owned_by(media_arg())
 async def _update_one(
     repo: Repository,
     media: MediaFile,
