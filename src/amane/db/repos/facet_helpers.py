@@ -1,11 +1,12 @@
 """无前缀名为包内公开 API; 不经 ``amane.db.repos`` 导出面暴露."""
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from typing import Any
 
+import structlog
 from sqlalchemy import and_, bindparam, distinct, literal, or_, tuple_, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import Mapped, aliased
@@ -23,13 +24,17 @@ from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
+    BRAND_ID_KEYS,
+    PRIMARY_NAME_SITES,
     FacetFieldValues,
     RuleEntry,
     RuleRow,
     RulesByKind,
     apply_metadata_facet_fields,
+    drop_foreign_brand_rules,
     empty_rules_by_kind,
     facet_field_values,
+    r18_ids_from_snapshots,
     resolve_name,
     rules_from_rows,
     write_facet_field_values,
@@ -42,6 +47,7 @@ from ..models import (
     ActorUserTag,
     Comment,
     Director,
+    FacetFilmRule,
     FacetKind,
     FacetRule,
     FacetRuleAction,
@@ -78,6 +84,8 @@ from ..repo_types import (
 from .actor_overview import move_overview_records
 from .base import chunks
 from .media import sync_definition
+
+logger = structlog.get_logger()
 
 
 def select_facet_link_ids(
@@ -687,9 +695,12 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     """
     out = empty_rules_by_kind()
     stored: list[tuple[FacetKind, str, FacetRuleAction, str | None]] = []
+    brand_ids: dict[tuple[FacetKind, str], list[int]] = {}
     for row in (await session.exec(select(FacetRule))).all():
         kind = row.kind if isinstance(row.kind, FacetKind) else FacetKind(row.kind)
         stored.append((kind, row.source_name, row.action, row.target_name))
+        if ids := _brand_ids_of(row):
+            brand_ids[kind, row.source_name] = ids
     # 目标行的 action 从同一份结果里取, 与定向读取的外连接一致: 两条路径产出同一份 RuleEntry.
     action_of = {(kind, name): action for kind, name, action, _ in stored}
     rows: list[RuleRow] = [
@@ -698,7 +709,25 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     ]
     for kind, rules in rules_from_rows(rows).items():
         out[kind].update(rules)
+    for (kind, name), ids in brand_ids.items():
+        _attach_brand_ids(out, kind, name, ids)
     return out
+
+
+def _brand_ids_of(rule: FacetRule) -> list[int]:
+    """名字级自动规则的依据里记的 r18dev 牌子编号 (只有片商 / 发行商的自动规则有)."""
+    if rule.origin != FacetRuleOrigin.R18DEV or rule.kind not in BRAND_ID_KEYS:
+        return []
+    ids = (rule.evidence or {}).get("ids")
+    return [i for i in ids if isinstance(i, int)] if isinstance(ids, list) else []
+
+
+def _attach_brand_ids(out: dict[FacetKind, dict[str, RuleEntry]], kind: FacetKind, name: str, ids: list[int]) -> None:
+    """牌子编号挂到规则条目上 (刮削写库套用前核对牌子用)."""
+    entry = out.get(kind, {}).get(name)
+    if entry is None or entry.action != FacetRuleAction.ALIAS or not ids:
+        return
+    out[kind][name] = replace(entry, brand_ids=tuple(ids))
 
 
 async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, Collection[str]]) -> RulesByKind:
@@ -721,12 +750,15 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
             )
             .where(tuple_(col(FacetRule.kind), col(FacetRule.source_name)).in_([(k, n) for k, n in batch]))
         )
+        hits = (await session.exec(stmt)).all()
         rows: list[RuleRow] = [
-            (rule.kind, rule.source_name, rule.action, rule.target_name, target_action)
-            for rule, target_action in (await session.exec(stmt)).all()
+            (rule.kind, rule.source_name, rule.action, rule.target_name, target_action) for rule, target_action in hits
         ]
         for row_kind, rules in rules_from_rows(rows).items():
             out[row_kind].update(rules)
+        for rule, _target_action in hits:
+            if ids := _brand_ids_of(rule):
+                _attach_brand_ids(out, rule.kind, rule.source_name, ids)
     return out
 
 
@@ -802,6 +834,8 @@ async def _name_by_auto_rule_key(
     entity: type[Studio] | type[Publisher] | type[Series] | type[Tag],
     value: str,
     rules: Mapping[str, RuleEntry],
+    *,
+    skip_keys: Collection[tuple[FacetKind, str]] = (),
 ) -> str:
     """精确规则与实体表 (同名、同键) 都没命中的片商 / 发行商写法 (调用方已确认库里没有同名、同键实体):
     按比对键找 origin=r18dev 规则的来源名, 唯一命中才用它的目标.
@@ -810,6 +844,8 @@ async def _name_by_auto_rule_key(
     这里让它们落到同一个显示名, 不多造一种写法.
     """
     key = compute_match_key(value)
+    if (kind, key) in skip_keys:  # 刮削核对牌子时已丢掉的规则 (r18dev 说这部片属于别的牌子): 按键也不归过去
+        return value
     targets = {
         target
         for target in (
@@ -839,6 +875,7 @@ async def align_facets_to_existing(
     rules_by_kind: RulesByKind,
     *,
     tag_glyph_target: Language | None = None,
+    skip_keys: Collection[tuple[FacetKind, str]] = (),
 ) -> None:
     """片商 / 发行商 / 系列 / 标签按比对键归到库里已有的实体名, 避免写出只差全半角、空白、标点的重名实体.
 
@@ -858,7 +895,9 @@ async def align_facets_to_existing(
             session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {})
         )
         if aligned == value[0] and not has_entity and kind in _R18DEV_NAME_KINDS:
-            aligned = await _name_by_auto_rule_key(session, kind, spec.entity, value[0], rules_by_kind.get(kind, {}))
+            aligned = await _name_by_auto_rule_key(
+                session, kind, spec.entity, value[0], rules_by_kind.get(kind, {}), skip_keys=skip_keys
+            )
         if aligned != value[0]:
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
     tags = facet_field_values(meta).names(FacetKind.TAG)
@@ -893,17 +932,59 @@ async def apply_facet_rules_to_metadata(
     *,
     align_keys: bool = False,
     tag_glyph_target: Language | None = None,
+    film_rules: bool = True,
 ) -> None:
-    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用.
+    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用. ``film_rules`` 为假 (手动写入) 时不套逐片结论.
 
     ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
     须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值. ``tag_glyph_target`` 见 ``align_facets_to_existing``.
     """
+    # 名字级自动规则套用前核对牌子: r18dev 快照 (这次刮削本来就读了那一行) 说这部片属于别的牌子时, 这条规则不套用, 保留原名.
+    sources = meta.field_sources or {}
+    r18_ids = {
+        kind: found
+        for kind, found in r18_ids_from_snapshots(meta.raw or {}).items()
+        if str(sources.get(str(kind), "")).split(":", 1)[0] not in PRIMARY_NAME_SITES  # 取值站是 dmm / r18dev 的照常套
+    }
+    rules_by_kind, dropped = drop_foreign_brand_rules(rules_by_kind, r18_ids)
+    for dropped_kind, source, target in dropped:
+        if getattr(meta, str(dropped_kind), None) == source:
+            logger.info(
+                "facet rule skipped: r18dev puts this film under another brand",
+                number=meta.number,
+                kind=str(dropped_kind),
+                source=source,
+                target=target,
+            )
+    if film_rules:
+        await apply_film_name_rules(session, meta)
     apply_metadata_facet_fields(meta, rules_by_kind)
     if align_keys:
-        await align_facets_to_existing(session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target)
+        skip_keys = {(dropped_kind, compute_match_key(source)) for dropped_kind, source, _target in dropped}
+        await align_facets_to_existing(
+            session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target, skip_keys=skip_keys
+        )
     session.add(meta)
     await session.flush()
+
+
+async def apply_film_name_rules(session: AsyncSession, meta: Metadata) -> None:
+    """逐片结论 (``facet_film_rules``: 影片 + 字段 + 来源名 → 显示名) 套用到这部片的片商 / 发行商. 只管这一部片的这个来源名, 不影响同名的别的片."""
+    if meta.id is None:
+        return
+    rows = (
+        await session.exec(
+            select(FacetFilmRule).where(
+                col(FacetFilmRule.metadata_id) == meta.id,
+                col(FacetFilmRule.kind).in_([FacetKind.STUDIO, FacetKind.PUBLISHER]),
+            )
+        )
+    ).all()
+    for row in rows:
+        field = str(row.kind)
+        value = getattr(meta, field, None)
+        if value and value != row.target_name and (value == row.source_name):
+            setattr(meta, field, row.target_name)
 
 
 async def _get_facet_rule(session: AsyncSession, kind: FacetKind, source_name: str) -> FacetRule | None:
@@ -1269,6 +1350,8 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     await session.exec(sqla_delete(MetadataTag).where(col(MetadataTag.metadata_id) == metadata_id))
     await session.exec(sqla_delete(MetadataUserTag).where(col(MetadataUserTag.metadata_id) == metadata_id))
     await session.exec(sqla_delete(Comment).where(col(Comment.metadata_id) == metadata_id))
+    # 逐片结论按影片 id 记: 编号会被复用, 不删会套到不相干的新片上.
+    await session.exec(sqla_delete(FacetFilmRule).where(col(FacetFilmRule.metadata_id) == metadata_id))
     await session.delete(metadata)
 
 
