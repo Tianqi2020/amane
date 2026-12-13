@@ -265,7 +265,9 @@ async def test_undo_merge_keeps_adopted_spelling_on_the_restored_source_actor(re
     assert "OLDNAME" not in await _actor_names(repo)
     assert await _linked_names(repo, metadata_id) == ["源名"]
     async with repo._session() as session:
-        alias_owners = (await session.exec(select(Actor.name).join(ActorAlias).where(ActorAlias.name == "OLDNAME"))).all()
+        alias_owners = (
+            await session.exec(select(Actor.name).join(ActorAlias).where(ActorAlias.name == "OLDNAME"))
+        ).all()
     assert list(alias_owners) == ["源名"]
 
 
