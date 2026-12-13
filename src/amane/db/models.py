@@ -1663,6 +1663,70 @@ class FacetDedupReview(SQLModel, table=True):
     decided_at: datetime | None = None
 
 
+class UnresolvedKind(StrEnum):
+    """落盘前确认的未决项类别 (``aggregate/unresolved.py``): 每类对应一张审核表里的待审行; 整理时有任一类未决就暂不落盘."""
+
+    NFO_FIELD = "nfo_field"
+    """旧 NFO 导入的字段冲突待审 (``nfo_field_reviews``)."""
+    ACTOR_FIELD = "actor_field"
+    """这部片的演员有字段取值待审 (``actor_field_reviews``)."""
+    FACET_DEDUP = "facet_dedup"
+    """演员 / 片商 / 发行商 / 系列 / 导演的写法查重待审 (``facet_dedup_reviews``)."""
+    ACTOR_DUP = "actor_dup"
+    """演员库里两条实体疑似同一人 (``facet_dedup_reviews`` 里 ``source=site_id`` 的待审)."""
+    UNMASK = "unmask"
+    """打码 (和谐) 字词还原有待审处 (``unmask_records``)."""
+    COSTAR = "costar"
+    """共演提示待审 (``costar_records``)."""
+    IMAGE = "image"
+    """封面待审 (``image_reviews``)."""
+
+
+class ImageReviewKind(StrEnum):
+    COVER_MISMATCH = "cover_mismatch"
+    """各站封面差别太大: 主选封面与别的站的封面都对不上, 多半是别的片的图."""
+    LOW_RESOLUTION = "low_resolution"
+    """主选封面分辨率过低."""
+    LOCAL_DIFFERS = "local_differs"
+    """已有本地图片与新图差别很大, 而「保留已有图片」关着: 整理会换掉它."""
+
+
+class ImageReviewStatus(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
+class ImageReviewResolution(StrEnum):
+    CHOSEN = "chosen"
+    """用户选了一张作封面 (封面字段随之锁定)."""
+    KEPT = "kept"
+    """用户选「保持现状」."""
+    CLEARED = "cleared"
+    """重刮后不再有这个问题, 自动结案."""
+
+
+class ImageReview(SQLModel, table=True):
+    """封面待审: 每部片每种问题至多一行; 重刮时按当时的结果刷新 (用户已处理且候选没变的不重开)."""
+
+    __tablename__ = "image_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "kind", name="uq_image_reviews_metadata_kind"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    kind: ImageReviewKind
+    status: ImageReviewStatus = Field(index=True)
+    resolution: ImageReviewResolution | None = None
+    candidates: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """候选封面: ``{url, site, role (primary / other / local), width, height, distance}``; ``local`` 是本地已有的图 (url 为路径)."""
+    fingerprint: str = ""
+    """候选网址集合的摘要; 重刮得到同一集合且用户已处理时不重开."""
+    reason: str = ""
+    chosen_url: str | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+    resolved_at: datetime | None = None
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"

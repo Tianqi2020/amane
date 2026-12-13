@@ -136,7 +136,7 @@ export function CostarReviews() {
             </Table.Thead>
             <Table.Tbody>
               {items.map((item) => (
-                <Table.Tr key={item.id}>
+                <Table.Tr key={item.id} id={`review-costars-${item.id}`}>
                   <Table.Td>
                     <Link
                       to="/meta/$metadataId"

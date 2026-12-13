@@ -110,12 +110,14 @@ from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..media import RatioGate, materialize_images
+from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
+from ..organize.legacy_assets import find_legacy_assets
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -146,6 +148,7 @@ from .conflict_rules import (
     screen_legacy_actors,
     tidy_actor_decision,
 )
+from .cover_review import CoverCheck, check_covers
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import apply_witness_fallback, build_file_witness
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
@@ -971,6 +974,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             poster_out = list(result.metadata.poster_fallback)  # 没物化成: 海报留空的话, 降级站的海报是最后的候选
         self._note_fallback_posters(result.metadata, poster_out)
 
+        # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 写库后记成封面待审.
+        cover_check: CoverCheck | None = None
+        if (
+            web_client is not None
+            and thumb_out
+            and str(MetadataField.THUMB_URLS)
+            not in (locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)})
+        ):
+            cover_check = await self._check_covers(
+                payload.number,
+                prior,
+                thumb_out,
+                result.metadata.item_sources.get("thumb_urls", {}),
+                bound,
+                images_hot,
+                web_client,
+                result.metadata,
+            )
+
         await self.report_progress(len(SCALAR_FIELDS) + 1, progress_total, "materialize")
 
         # 写库前重读库里这部片: 开头读的 prior 到现在可能过了很久 (翻译、下载图片), 其间用户点了「是网上那部」放行站点会改 raw 里的放行标记;
@@ -1047,6 +1069,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._check_layer_hashes(source_hashes, meta, payload.number)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw).
         await self._repo.replace_costar_records(meta.id, result.costars)
+        if cover_check is not None and cover_check.checked:
+            await self._repo.replace_image_reviews(meta.id, cover_check.findings, checked=cover_check.checked)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
         await self._repo.record_unmask(
@@ -2235,6 +2259,48 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             online_found=online_found,
         )
         return summary, outcome
+
+    async def _check_covers(
+        self,
+        number: str,
+        prior: Metadata | None,
+        thumb_urls: list[str],
+        sources: Mapping[str, str],
+        bound: MediaFile | None,
+        hot: HotSettings,
+        web_client: WebClient,
+        gathered: AggregatedMetadata,
+    ) -> CoverCheck | None:
+        """封面核对 (见 ``cover_review``); 任何失败只记日志, 不影响刮削."""
+        scraping = hot.scraping
+        policy = size_policy_from_config(scraping)
+        try:
+            local_cover: Path | None = None
+            if bound is not None and not scraping.keep_existing_images:
+                assets = await asyncio.to_thread(find_legacy_assets, Path(bound.path), Metadata(number=number), None)
+                local_cover = assets.fanart or assets.thumb
+
+            async def fetch(url: str) -> Path | None:
+                return await self._resource_store.acquire(url, web_client, kind="cover", size_policy=policy)
+
+            with resource_context(
+                subject_kind="movie",
+                subject_key=number,
+                metadata_id=prior.id if prior is not None else None,
+                task_id=get_task_id(),
+                sites=ResourceSites.build(
+                    gathered.item_sources,
+                    gathered.item_origins,
+                    gathered.extrafanart_urls,
+                    extra=gathered.poster_fallback,
+                ),
+            ):
+                return await check_covers(
+                    thumb_urls, sources, fetch, local_cover=local_cover, keep_existing=scraping.keep_existing_images
+                )
+        except Exception:
+            current().warning("cover check failed", number=number, exc_info=True)
+            return None
 
     @staticmethod
     def _note_fallback_posters(metadata: AggregatedMetadata, poster_urls: Sequence[str]) -> None:

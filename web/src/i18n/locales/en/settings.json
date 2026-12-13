@@ -1147,6 +1147,21 @@
         "label": "Check duplicates",
         "description": "Before organizing, check whether any library already holds a video with the same number and version (censored / uncensored / cracked / leaked; split parts are compatible). If so, hold the file and send it to conflict review to replace, keep the old one, or keep both"
       },
+      "gate_kinds": {
+        "label": "Review categories checked before organizing",
+        "description": "A film with unresolved reviews in these categories is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Categories not listed do not block",
+        "$": {
+          "options": {
+            "nfo_field": "NFO field conflicts",
+            "actor_field": "Actor field reviews",
+            "facet_dedup": "Actor / studio spelling dedup",
+            "actor_dup": "Duplicate actor entities",
+            "unmask": "Unmasking",
+            "costar": "Co-stars",
+            "image": "Cover / images"
+          }
+        }
+      },
       "lockdata": {
         "label": "Lock metadata",
         "description": "Write <lockdata>true</lockdata> so Emby does not overwrite the NFO metadata with online data on refresh"
