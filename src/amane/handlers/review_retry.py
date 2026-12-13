@@ -69,11 +69,18 @@ from ..llm.protocol import Translator
 from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
-from .actor_final import clear_tidy_evidence, merge_tidy, record_screen_evidence, record_tidy_evidence
+from .actor_final import (
+    clear_tidy_evidence,
+    merge_tidy,
+    record_adopted_male,
+    record_screen_evidence,
+    record_tidy_evidence,
+)
 from .conflict_rules import (
     ActorTidy,
     LegacyActorScreen,
     RuleContext,
+    adopted_extras,
     apply_conflict_rules,
     apply_fallback_rules,
     duplicate_costar_entry,
@@ -727,6 +734,14 @@ class ReviewRetryService:
                 nfo_side = comparison.nfo if comparison.nfo is not None else review.nfo_value
                 value: FieldValue = chosen_value(new.choice, nfo_side, review.online_value, comparison.majority)
                 value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
+                if (
+                    review.field is MetadataField.ACTORS
+                    and isinstance(value, list)
+                    and isinstance(review.nfo_value, list)
+                ):
+                    # 用户采纳过的人在任何裁决下都进名单 (与刮削同一个函数).
+                    extra, _ = adopted_extras(adopted, review.nfo_value, male_removed.get(review.field, []), value)
+                    value = [*value, *extra]
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
                     value, translation_failed = await self._translate(review.field, value, meta.number)
@@ -751,6 +766,11 @@ class ReviewRetryService:
                 tidy_ = merge_tidy(tidies.get(review.field, ActorTidy()), male_removed.get(review.field, []))
                 if tidy_.removed and isinstance(review.nfo_value, list):
                     record_tidy_evidence(new, tidy_, review.nfo_value)
+                if isinstance(review.nfo_value, list) and isinstance(review.online_value, list):
+                    blocked = adopted_extras(
+                        adopted, review.nfo_value, male_removed.get(review.field, []), review.online_value
+                    )[1]
+                    record_adopted_male(new, blocked)
                 evidence = new.evidence
             settled = await self._repo.settle_nfo_review(
                 review.id,

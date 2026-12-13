@@ -59,6 +59,8 @@ MERGED_ACTORS_KEY = "_legacy_actors_merged"
 """判定行 ``evidence`` 里记 UNION 时因为与网上某人是同一人 (强证据) 而没并进名单的旧 NFO 演员 (每人一条「旧写法 = 网上写法 (依据)」);
 疑似同一人 (只有别名表) 的写 ``SUSPECT_ACTORS_KEY``. 不算站点证据."""
 SUSPECT_ACTORS_KEY = "_legacy_actors_duplicate_suspect"
+ADOPTED_MALE_KEY = "_legacy_actors_adopted_male"
+"""判定行 ``evidence`` 里记用户采纳过、但有男性证据而不补进名单的旧 NFO 演员 (「NFO 只收女演员」仍然生效). 不算站点证据."""
 
 
 def site_evidence(evidence: Mapping[str, FieldValue]) -> dict[str, FieldValue]:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
-from .legacy_nfo import DROPPED_ACTORS_KEY, MERGED_ACTORS_KEY, SUSPECT_ACTORS_KEY, WRITTEN_BY_KEY
+from .legacy_nfo import ADOPTED_MALE_KEY, DROPPED_ACTORS_KEY, MERGED_ACTORS_KEY, SUSPECT_ACTORS_KEY, WRITTEN_BY_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ..db.models import NfoFieldReview
     from .conflict_rules import ActorTidy, LegacyActorScreen
 
-TIDY_EVIDENCE_KEYS = (DROPPED_ACTORS_KEY, WRITTEN_BY_KEY, MERGED_ACTORS_KEY, SUSPECT_ACTORS_KEY)
+TIDY_EVIDENCE_KEYS = (ADOPTED_MALE_KEY, DROPPED_ACTORS_KEY, WRITTEN_BY_KEY, MERGED_ACTORS_KEY, SUSPECT_ACTORS_KEY)
 """演员判定行证据里由筛选 / 收口写的键: 重算时先清掉, 再按这次的结论写 (不让上一次的留痕串进来)."""
 
 
@@ -27,6 +27,15 @@ def merge_tidy(tidy: ActorTidy, male_removed: Sequence[str]) -> ActorTidy:
     if not male_removed:
         return tidy
     return dataclasses.replace(tidy, removed=[*male_removed, *tidy.removed], males=[*male_removed, *tidy.males])
+
+
+def record_adopted_male(review: NfoFieldReview, names: Sequence[str]) -> None:
+    """用户采纳过、但有男性证据而没补进名单的人: 写进证据 (``ADOPTED_MALE_KEY``) 与理由 (理由只在原本就有理由时追加)."""
+    if not names:
+        return
+    review.evidence = {**review.evidence, ADOPTED_MALE_KEY: [f"{n}: 采纳过, 但有男性证据, 不补入" for n in names]}
+    if review.reason:
+        review.reason = f"{review.reason} [采纳过的 {'、'.join(names)} 有男性证据, 不补入]"
 
 
 def record_screen_evidence(review: NfoFieldReview, screen: LegacyActorScreen) -> None:
