@@ -72,7 +72,7 @@ class TrashJanitor:
             logger.warning("sources purge stale part cleanup failed", exc_info=True)
         await purger.run_auto(
             enabled=hot.sources.auto_purge,
-            retention_months=hot.sources.retention_months,
+            retention_days=hot.sources.retention_days,
             scope=hot.sources.purge_scope,
         )
 
