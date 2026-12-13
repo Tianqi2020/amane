@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-PREVIOUS, TARGET = "b3e8d2a47c15", "b249b76ba0c9"
+PREVIOUS, TARGET = "c7a4e19d5b82", "b249b76ba0c9"
 
 
 @pytest.fixture

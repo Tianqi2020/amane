@@ -1,7 +1,7 @@
 """performer flags: movie_performer_flags / actor_performer_flags (变性/伪娘类演员标记的判定结果)
 
 Revision ID: b249b76ba0c9
-Revises: b3e8d2a47c15
+Revises: c7a4e19d5b82
 Create Date: 2026-12-12 21:00:24.603591
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b249b76ba0c9"
-down_revision: str | None = "b3e8d2a47c15"
+down_revision: str | None = "c7a4e19d5b82"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
