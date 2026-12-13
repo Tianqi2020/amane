@@ -2124,7 +2124,7 @@
       },
       "settle_seconds": {
         "label": "Subtitle settle time (seconds)",
-        "description": "A subtitle file modified less than this many seconds ago is treated as still being copied: this scan does not record the change, the next scan does. 0 means no waiting"
+        "description": "A subtitle file modified less than this many seconds ago is treated as still being copied: this scan does not record the change, the next scan does. Subtitles are small text files, so 10 seconds covers slow and network drives; a file whose size matches the last record and is older than 2 seconds counts as settled early. 0 means no waiting"
       }
     },
     "video_info": {

@@ -129,6 +129,12 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "actor_push":
       return <ActorPushSummary result={result} />;
     case "refresh":
+      return (
+        <>
+          <RefreshDeferred count={result.file_marks_deferred ?? 0} />
+          <EmptyHint visible={!failed && (result.file_marks_deferred ?? 0) === 0} />
+        </>
+      );
     case "cleanup":
     case "upscale":
     case "r18_import":
@@ -1108,6 +1114,16 @@ function VideoInfoCounts({
         </Badge>
       )}
     </Group>
+  );
+}
+
+function RefreshDeferred({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  if (count <= 0) return null;
+  return (
+    <Text size="sm" c="dimmed">
+      {t("result.fileMarksDeferred", { count })}
+    </Text>
   );
 }
 
