@@ -25,7 +25,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
-from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, rebuild_scan_alerts
+from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
@@ -183,7 +183,8 @@ class AppSession:
 
 
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
-    await rebuild_scan_alerts(repo, alerts)
+    # 与删库、改库触发的重算共用同一个单飞任务, 不并行写告警栏.
+    await request_scan_alert_rebuild(repo, alerts)
 
 
 async def start_app(config: ConfigManager | None = None) -> AppSession:

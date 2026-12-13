@@ -9,9 +9,10 @@
 """
 
 import asyncio
-from collections.abc import Collection, Sequence
+import weakref
+from collections.abc import Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -191,9 +192,36 @@ def _alerted_library_ids(alerts: _AlertSink) -> set[int]:
     return out
 
 
+@dataclass
+class _Coordinator:
+    """一个事件循环里所有告警重算的协调: ``lock`` 让读库、读盘、写告警栏整段串行 (后拿到锁的读到的库更新,
+    最后写的就是最新的); ``task`` / ``pending`` 让后台全量重算单飞, 运行中又来的请求只记一笔, 跑完再补跑一次."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    task: asyncio.Task[None] | None = None
+    pending: tuple[Repository, _AlertSink] | None = None
+
+
+_coordinators: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Coordinator] = weakref.WeakKeyDictionary()
+
+
+def _coordinator() -> _Coordinator:
+    loop = asyncio.get_running_loop()
+    coordinator = _coordinators.get(loop)
+    if coordinator is None:
+        coordinator = _coordinators[loop] = _Coordinator()
+    return coordinator
+
+
 async def refresh_scan_only_alerts(
     repo: Repository, alerts: _AlertSink | None, library_ids: set[int] | None = None
 ) -> int:
+    """与别的重算串行地 (见 ``_Coordinator``) 更新只扫描库的同番号告警, 参数与返回值同 ``_refresh_unlocked``."""
+    async with _coordinator().lock:
+        return await _refresh_unlocked(repo, alerts, library_ids)
+
+
+async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library_ids: set[int] | None = None) -> int:
     """按库里现状更新只扫描库的同番号告警 (按库一条): 有重复就登记, 没有了、库已删或不再是只扫描库就清掉.
 
     告警内容不变时不重复登记也不重复写日志. 只读; 任何失败只写日志.
@@ -252,19 +280,44 @@ async def refresh_scan_only_alerts(
 
 SCAN_ALERT_REBUILD_TIMEOUT = 120.0
 """后台全量重算只扫描库同番号告警的时限 (秒); 超时放弃, 下次扫描会补上."""
-LIBRARY_ALERT_FIELDS = frozenset(
-    {"name", "auto_organize", "organize_target_id", "misfit_target_id", "organize_target_path", "misfit_target_path"}
-)
-"""改库时会改变「谁是只扫描库」或告警正文里库名的字段; 只有这些变了才重算."""
 _background: set[asyncio.Task[None]] = set()
 
 
 async def rebuild_scan_alerts(repo: Repository, alerts: _AlertSink | None) -> None:
-    """全量重算告警, 限时: 候选组要读盘, NAS 离线时会卡住, 超时放弃 (下次扫描会补上)."""
+    """全量重算告警, 限时: 候选组要读盘, NAS 离线时会卡住, 超时放弃 (下次扫描会补上).
+
+    超时只取消协程, 卡在 ``to_thread`` 里的读盘线程要等系统调用返回才结束. 不会累积: 读盘逐个 ``await``,
+    一次重算同时最多占一个线程; 后台重算单飞 (``request_scan_alert_rebuild``), 同一时刻只有一次在跑,
+    运行中来的请求合并成一次补跑, 只有新的触发 (启动、删库、改了相关字段) 才会再起一次."""
     try:
         await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
     except TimeoutError:
         logger.warning("scan-only duplicate alerts rebuild timed out", timeout=SCAN_ALERT_REBUILD_TIMEOUT)
+
+
+async def _run_rebuilds(coordinator: _Coordinator) -> None:
+    while coordinator.pending is not None:
+        repo, alerts = coordinator.pending
+        coordinator.pending = None
+        await rebuild_scan_alerts(repo, alerts)
+
+
+def request_scan_alert_rebuild(repo: Repository, alerts: _AlertSink) -> asyncio.Task[None]:
+    """在后台限时全量重算 (启动补算、删库、改库共用), 不等读盘. 已有一次在跑时不并行起第二次, 只记下要补跑:
+    它跑完后再跑一次, 读到的是请求之后的库. 返回负责这次请求的后台任务. 须在事件循环里调用."""
+    coordinator = _coordinator()
+    coordinator.pending = (repo, alerts)
+    if coordinator.task is None or coordinator.task.done():
+        task = asyncio.create_task(_run_rebuilds(coordinator))
+        coordinator.task = task
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+    return coordinator.task
+
+
+def _alert_view(library: Library) -> tuple[object, ...]:
+    """决定「谁是只扫描库」与告警正文里库名的字段."""
+    return (library.name, library.auto_organize, library.organize_target_id, library.misfit_target_id)
 
 
 def library_changed(
@@ -273,20 +326,19 @@ def library_changed(
     library_id: int,
     *,
     deleted: bool = False,
-    fields: Collection[str] = (),
+    before: Library | None = None,
+    after: Library | None = None,
 ) -> None:
-    """库被改或被删后的告警维护 (HTTP 路由与 AI 助手共用): 删库立即清掉它自己的告警; 删库或改了
-    ``LIBRARY_ALERT_FIELDS`` 里的字段时, 在后台限时做一次全量重算 (别的库的同组告警、去向变化、库名都靠它更新).
-    不等待读盘, 请求不会被慢盘拖住. 须在事件循环里调用."""
+    """库被改或被删后的告警维护 (HTTP 路由与 AI 助手共用): 删库立即清掉它自己的告警; 删库或改库前后
+    ``_alert_view`` 的值变了时请求一次后台全量重算 (别的库的同组告警、去向变化、库名都靠它更新).
+    按改前改后的值比较, 不看请求里带了哪些字段: 前端每次保存都发整张表单. 不等待读盘. 须在事件循环里调用."""
     if alerts is None:
         return
     if deleted:
         alerts.clear(_alert_key(library_id))
-    elif not LIBRARY_ALERT_FIELDS & set(fields):
+    elif before is not None and after is not None and _alert_view(before) == _alert_view(after):
         return
-    task = asyncio.create_task(rebuild_scan_alerts(repo, alerts))
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+    request_scan_alert_rebuild(repo, alerts)
 
 
 async def cancel_scan_alert_rebuilds() -> None:
