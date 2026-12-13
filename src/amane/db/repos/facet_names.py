@@ -9,8 +9,8 @@ from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...utils.name_key import match_key
-from ..facet_names import FilmRef, RuleDiff, SitedName, diff_rules, evidence_identity
-from ..facet_rules import BRAND_ID_KEYS, PRIMARY_NAME_SITES, RuleEntry
+from ..facet_names import FilmRef, RuleDiff, SitedName, SnapshotBrandId, diff_rules, evidence_identity
+from ..facet_rules import BRAND_ID_KEYS, RuleEntry
 from ..models import (
     FacetFilmRule,
     FacetFilmRuleRemoval,
@@ -240,30 +240,40 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                             out.setdefault(metadata_id, set()).add(value.strip())
         return out
 
-    async def r18_snapshot_brand_ids(self, kind: FacetKind) -> list[tuple[FilmRef, int]]:
-        """快照里记着 r18dev 牌子编号的片: (影片, 快照里的编号). 只取有效快照 (不过期、身份放行), 取第一个带编号的 r18dev 快照 (与刮削核对同一口径,
-        ``r18_ids_from_snapshots``); 这个字段实际取值的站是 dmm / r18dev 的片不算 (刮削照常套规则、不按编号核对)."""
+    async def r18_snapshot_brand_ids(self, kind: FacetKind) -> list[SnapshotBrandId]:
+        """快照里记着 r18dev 牌子编号的片 (一次读出, 同步按需拿它和现查的比): 影片、快照里的编号、快照记的 r18dev 行 (``external_id``)、
+        这个字段是不是取自 r18dev. 只取有效快照 (不过期、身份放行), 取第一个带编号的 r18dev 快照 (与刮削核对同一口径, ``r18_ids_from_snapshots``);
+        这个字段实际取值的站是 dmm 的片不算 (刮削照常套规则、不按编号核对)."""
         _check_kind(kind)
         field, id_key = str(kind), BRAND_ID_KEYS[kind]
-        out: list[tuple[FilmRef, int]] = []
+        out: list[SnapshotBrandId] = []
         seen: set[int] = set()
         async with self._session() as session:
             connection = await session.connection()
             query = text(
                 "SELECT m.id, m.number, m.release, m.variant, json_extract(m.field_sources, :source_path), "
-                f"json_extract(je.value, '$.{id_key}') "
+                f"json_extract(je.value, '$.{id_key}'), json_extract(je.value, '$.external_id') "
                 "FROM metadata m, json_each(m.raw) je "
                 f"WHERE je.type = 'object' AND (je.key = 'r18dev' OR je.key LIKE 'r18dev:%') AND {SNAPSHOT_LIVE_SQL} "
                 f"AND json_type(je.value, '$.{id_key}') = 'integer' ORDER BY m.id, je.id"
             )
-            for metadata_id, number, release, variant, source, brand_id in (
+            for metadata_id, number, release, variant, source, brand_id, content_id in (
                 await connection.execute(query, {"source_path": f"$.{field}"})
             ).all():
                 if metadata_id is None or int(metadata_id) in seen:
                     continue
                 seen.add(int(metadata_id))
-                if str(source or "").split(":", 1)[0] not in PRIMARY_NAME_SITES:
-                    out.append((_film_ref(metadata_id, number, release, variant), int(brand_id)))
+                site = str(source or "").split(":", 1)[0]
+                if site == "dmm":
+                    continue
+                out.append(
+                    SnapshotBrandId(
+                        _film_ref(metadata_id, number, release, variant),
+                        int(brand_id),
+                        str(content_id) if content_id else None,
+                        site == "r18dev",
+                    )
+                )
         return out
 
     async def film_rule_states(self, kind: FacetKind) -> list[tuple[int, str, int | None, str | None, str]]:

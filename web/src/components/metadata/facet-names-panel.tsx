@@ -349,9 +349,10 @@ function RevertTab() {
 const FILM_RULES_PAGE = 50;
 
 /** 逐片结论 (只读): 类型筛选 + 分页. */
-function FilmRulesTab() {
+function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
   const { t } = useTranslation("metadata");
-  const [kind, setKind] = useState<string>("all");
+  // 默认跟随面板当前类别 (从片商面板打开就先看片商); 面板换类别时整个组件按 key 重建.
+  const [kind, setKind] = useState<string>(panelKind);
   const [page, setPage] = useState(0);
   const query = useQuery({
     ...listFilmRulesOptions({
@@ -559,7 +560,7 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
               <UnmappedTab kind={kind} />
             </Tabs.Panel>
             <Tabs.Panel value="filmRules" pt="sm">
-              <FilmRulesTab />
+              <FilmRulesTab key={kind} panelKind={kind} />
             </Tabs.Panel>
             <Tabs.Panel value="revert" pt="sm">
               <RevertTab />

@@ -1029,19 +1029,23 @@ class FacetNamesByFilmConflict(BaseModel):
 
 
 class FacetNamesSnapshotMismatch(BaseModel):
-    """快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.
+    """快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.
 
-    刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致), 名字与规则这一轮不跟着现查的编号变, 只在这里提示.
+    刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,
+    也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).
     """
 
+    metadata_id: int
     number: str
     snapshot_id: int
     """快照里记的牌子编号."""
     snapshot_brand: str | None = None
-    """快照里的编号对应的牌子 (显示名; 现在的数据包里认不出来为空)."""
+    """快照里的编号对应的牌子 (显示名, 没有显示名用它的名字; 现在的数据包里认不出来为空)."""
     live_id: int
     """同步现查 r18dev 得到的牌子编号."""
     live_brand: str | None = None
+    r18_sourced: bool = False
+    """这个字段取自 r18dev (值本身可能就是旧的, 最需要重刮): 不固定快照编号, 同步照现查的牌子改, 单独标出."""
 
 
 class FacetNamesDisplayChange(BaseModel):
@@ -1130,7 +1134,7 @@ class FacetNamesKindOutcome(BaseModel):
     """旁证不一致 (只列前若干个): 非取值站的快照把规则的来源名写成了别的牌子, 不挡规则."""
     side_evidence_total: int = 0
     film_rules: int = 0
-    """这次新记 (或改写) 的逐片结论数 (条): 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    """这次实际新记 (或改写) 的逐片结论条数 (一部片可有几条: 改前的名字加各站快照里的写法; 预演是按同一集合预算的上限, 不看库里已有的): 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
     snapshot_mismatches: list[FacetNamesSnapshotMismatch] = Field(default_factory=list)
     """快照里的牌子编号和现查的不一致、要重刮的片 (只列前若干个)."""
     snapshot_mismatches_total: int = 0
