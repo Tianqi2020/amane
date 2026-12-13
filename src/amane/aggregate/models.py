@@ -131,6 +131,8 @@ class AggregateResult:
     没有证据或没有对立站时为 None."""
     field_notes: dict[str, list[str]] = field(default_factory=dict)
     """字段 → 取值过程的补充说明 (第二层 ``field_values.steps`` 追加这些): 片长改写为文件实测时记依据 (``file_measured:<依据>``, 由刮削处理器填); 日文口径字段只有罗马字候选时记 ``romanized_only:<来源>`` (聚合时填)."""
+    adopted_costars: list[str] = field(default_factory=list)
+    """用户在共演待审里采纳过的名字 (由刮削处理器填, 不入库): 旧 NFO 导入收口最终名单时, 这些人直接并进名单, 不算疑似重复."""
     witness_filled: dict[str, str] = field(default_factory=dict)
     """用户文件的证据处置后没有站可取值的字段 → 改用的值 (``local_nfo`` 取旧 NFO / ``kept`` 保留库里原值); 由调用方 (刮削处理器) 填."""
     demoted_sources: list[dict[str, Any]] = field(default_factory=list)

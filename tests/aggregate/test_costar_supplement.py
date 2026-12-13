@@ -223,7 +223,36 @@ class TestEngine:
         }
         result = await _run(crawlers, costar_supplement=False)
         assert _names(result) == [A, B]
-        assert result.costars == [] and result.rescue_sources == []
+        # 不请求兜底站、不补进名单; 前两段只有 javdb 一个站点组列了的丙仍记待审 (Q178: 不无声消失)
+        assert _costars(result) == {C: ("pending", "single_source")} and result.rescue_sources == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("rescue", [None, []])
+    async def test_setting_off_still_records_a_single_source_costar_without_asking_rescue_sources(
+        self, rescue: list[str] | None
+    ) -> None:
+        """M2 (Q178): 设置关闭只是不请求兜底站、不补进名单, 单站多出来的女优仍记待审, 不无声消失."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B, C))),  # 性别已知的女优, 只有 javdb 一个站点组列了
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+            SGW: MockCrawler(_film(actors=_f(A, B, C, D))),
+        }
+        result = await _run(crawlers, rescue, costar_supplement=False)
+        assert _names(result) == [A, B]
+        assert _costars(result) == {C: ("pending", "single_source")}
+        assert result.rescue_sources == [] and result.actor_sources == {}
+        assert crawlers[AVB].fetch_calls == [] and crawlers[SGW].fetch_calls == []  # 没请求兜底站
+
+    @pytest.mark.asyncio
+    async def test_record_off_when_actors_are_locked_records_nothing(self) -> None:
+        """演员字段被用户锁着 (``costar_record=False``) 时设置关闭也不记."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        result = await _run(crawlers, [], costar_supplement=False, costar_record=False)
+        assert _names(result) == [A, B] and result.costars == []
 
     @pytest.mark.asyncio
     async def test_revoked_names_are_not_added_or_listed_again(self) -> None:
@@ -336,6 +365,20 @@ class TestGatingAndSettings:
         }
         result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=[])
         assert result.costars == [] and result.rescue_sources == []
+
+    @pytest.mark.asyncio
+    async def test_a_single_site_extra_is_never_dropped_silently_when_no_rescue_source_runs(self) -> None:
+        """Q178 H1 之后单站多出的人不再并进名单: 没有兜底来源可请求 (或都没结果) 时也要记成待审, 不能无声无息消失."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B))),
+            BUS: MockCrawler(_film(actors=_f(C, A, B))),
+        }
+        for rescue in ([], [AVB]):  # 没有兜底来源 / 兜底来源在路由里却没有这个crawler
+            result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=rescue)
+            assert _names(result) == [A, B]
+            assert _costars(result) == {C: ("pending", "single_source")}
+            assert result.costars[0]["groups"] == [BUS]
 
     @pytest.mark.asyncio
     async def test_archive_sites_are_skipped_when_only_the_costar_gap_triggers(self) -> None:
