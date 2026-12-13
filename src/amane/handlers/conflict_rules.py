@@ -503,6 +503,7 @@ async def tidy_actor_decision(
     min_confidence: float,
     written_lists: Mapping[str, Sequence[str]] | None = None,
     policy: LegacyActorPolicy | None = None,
+    adopted: Collection[str] = (),
 ) -> ActorTidy:
     """演员冲突定了裁决之后、取值之前, 最终名单再过一道关 (大模型、规则、兜底规则判的是什么都一样):
 
@@ -511,6 +512,8 @@ async def tidy_actor_decision(
       (网上的名单已按显示名规则归一, 并集本来就把网上的排在前面);
     - **并进来的人要过「写过」筛选**: 取 ``UNION`` 时旧 NFO 独有、写过的站点组不足的人, 按 ``LEGACY_ONLY_ACTOR_POLICY`` 转待审或去掉,
       与兜底规则那条路一致 (不管旧 NFO 与网上名单有没有交集).
+    ``adopted`` 是用户在共演待审里采纳过的名字 (``approved_costar_names``): 采纳 = 他是另一个人、要补进名单, 所以这些人不算疑似、
+    不按强证据去重, 也不过「写过」筛选, 直接并进名单 (撤回的那一侧由共演记录挡住, 不在这里).
     网上值 / 多数站的值不含旧 NFO 的人, 不用收口. 没有演员库回调 (``ctx`` 为空) 时只认各站快照标的性别.
     """
     nfo, online = _names(c.nfo), _names(c.online)
@@ -536,7 +539,11 @@ async def tidy_actor_decision(
         # 与网上名单写法完全相同的人并集本来就只留一份, 不算「去掉」; 只有另一种写法才去掉.
         # 分两级: 强证据 (站点原写法里的括号旧名、provider_ids 相同的重复实体、身份核对通过的站点结果里有这个写法) 直接去重;
         # 只靠别名表或比对键撞上的 (别名表有被污染的) 暂时也只写网上的写法, 但记成待审, 不让人无声消失.
-        candidates = {n: [o for o in online if matcher.same(n, o)] for n in rest if n not in online}
+        adopted_keys = {k for name in adopted for piece in costar_pieces(name) if (k := match_key(piece))}
+        approved = [n for n in rest if {k for p in costar_pieces(n) if (k := match_key(p))} & adopted_keys]
+        candidates = {
+            n: [o for o in online if matcher.same(n, o)] for n in rest if n not in online and n not in approved
+        }
         candidates = {n: os_ for n, os_ in candidates.items() if os_}
         links: Mapping[tuple[str, str], str] = {}
         if ctx is not None and ctx.actor_links is not None and candidates:
@@ -553,7 +560,7 @@ async def tidy_actor_decision(
                 suspects[n] = os_[0]
         same = list(candidates)
         removed += same
-        rest = [n for n in rest if n not in same and n not in online]
+        rest = [n for n in rest if n not in same and n not in online and n not in approved]
         if rest:
             forced = await screen_legacy_actors(
                 rest,
