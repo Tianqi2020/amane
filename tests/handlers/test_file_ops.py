@@ -490,6 +490,9 @@ async def test_organize_targets_stamp_selected_only(
     mf = MediaFile(path=str(src), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], poster_urls=["https://s/p.jpg"])
     paths = _paths(tmp_path / "out")
+    watermark = WatermarkConfig(enabled=True, scale=0.2)
+    if targets is not None:
+        watermark = WatermarkConfig(enabled=True, scale=0.2, targets=targets)
     result = await execute_file_operations(
         media_file=mf,
         metadata=meta,
@@ -498,9 +501,7 @@ async def test_organize_targets_stamp_selected_only(
         resource_store=resource_store,
         file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
         web_client=client,
-        config=HotSettings(
-            watermark=WatermarkConfig(enabled=True, scale=0.2, **({"targets": targets} if targets is not None else {}))
-        ),
+        config=HotSettings(watermark=watermark),
         watermark_dir=user_dir,
     )
     assert result.outcome is PlaceOutcome.PLACED
