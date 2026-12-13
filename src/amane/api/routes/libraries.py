@@ -169,6 +169,7 @@ async def update_library(
         await validate_directory_path(updates["path"], runtime.safe_dirs)
     await _check_target_paths(runtime, updates.get("organize_target_path"), updates.get("misfit_target_path"))
 
+    before = await repo.get_library(library_id)
     try:
         lib = await repo.update_library(library_id, **updates)
     except ValueError as exc:
@@ -194,8 +195,8 @@ async def update_library(
     if "path" in updates:
         runtime.inventory_store.drop_library(library_id)
         runtime.legacy_cleanup_store.drop_library(library_id)
-    # 去向 / 自动整理 / 库名改了: 谁是只扫描库、告警正文里的库名跟着变. 读盘的重算放后台限时, 不拖请求.
-    library_changed(repo, runtime.alerts, library_id, fields=updates.keys())
+    # 去向 / 自动整理 / 库名的值变了: 谁是只扫描库、告警正文里的库名跟着变. 读盘的重算放后台限时, 不拖请求.
+    library_changed(repo, runtime.alerts, library_id, before=before, after=lib)
 
     return (await _library_responses(repo, [lib]))[0]
 
