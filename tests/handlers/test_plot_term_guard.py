@@ -362,24 +362,10 @@ def test_kana_residue(text: str, expected: list[str]) -> None:
     assert _kana_residue(text, ((), (), ())) == expected
 
 
-# --- 译不好就保留: 合法保留的专有名词 (F30) ---
+# --- 译不好就保留: 只有专有名词、两次译文都保留原样才算 (F30) ---
 
 KEEP_PLOT = "木下ひまりは深夜番組「ウルトラスーパーショー」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
 KEEP_OUT = "⟦T1⟧在深夜的综艺节目「ウルトラスーパーショー」中出场，和嘉宾一起挑战了各种离奇的企划。"
-
-
-class KeptReplay(Replay):
-    """带「已确认保留的词」记录的翻译器 (``KeptTermStore``)."""
-
-    def __init__(self, outputs: list[str], known: Sequence[str] = ()) -> None:
-        super().__init__(outputs)
-        self.known = list(known)
-
-    async def kept_terms(self) -> list[str]:
-        return list(self.known)
-
-    async def remember_kept_terms(self, terms: Sequence[str]) -> None:
-        self.known.extend(t for t in terms if t not in self.known)
 
 
 async def _run_keep(
@@ -395,59 +381,102 @@ async def _run_keep(
 
 
 @pytest.mark.asyncio
-async def test_quoted_title_kept_after_retry_and_remembered(repo: Repository, resource_store: ResourceStore) -> None:
-    """节目名两次都没译: 重译一次后确认保留, 收进留痕并记下; 简介照常写入、不算翻译失败."""
-    translator = KeptReplay([KEEP_OUT, KEEP_OUT])
+async def test_quoted_title_kept_when_both_translations_keep_it(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """节目名两次都没译: 重译一次后确认保留, 收进留痕; 简介照常写入、不算翻译失败."""
+    translator = Replay([KEEP_OUT, KEEP_OUT])
 
     plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
 
     assert [use_cache for _, use_cache in translator.calls] == [True, False]
     assert plot_out == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
-    assert kept == ["ウルトラスーパーショー"] and translator.known == ["ウルトラスーパーショー"]
+    assert kept == ["ウルトラスーパーショー"]
 
 
 @pytest.mark.asyncio
-async def test_known_kept_term_is_protected_without_retry(repo: Repository, resource_store: ResourceStore) -> None:
-    """已确认保留的词按占位符保护: 送翻译的文本里是占位符, 不重译, 仍记进留痕."""
-    translator = KeptReplay(
-        ["⟦T1⟧在深夜的综艺节目⟦T2⟧中出场，和嘉宾一起挑战了各种离奇的企划。"], known=["ウルトラスーパーショー"]
-    )
+async def test_retry_that_translates_the_term_is_adopted(repo: Repository, resource_store: ResourceStore) -> None:
+    """重译把词译成了中文: 采用译文, 不留痕 (能译好就译)."""
+    translator = Replay([KEEP_OUT, "⟦T1⟧在深夜的超级综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
 
-    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
 
-    assert len(translator.calls) == 1 and "ウルトラスーパーショー" not in translator.calls[0][0]
-    assert "「ウルトラスーパーショー」" not in plot_out and "ウルトラスーパーショー" in plot_out
-    assert failed == [] and kept == ["ウルトラスーパーショー"]
+    assert "超级综艺" in plot_out and "ウルトラ" not in plot_out and kept == []
+
+
+@pytest.mark.asyncio
+async def test_retry_with_other_chinese_rendering_is_adopted(repo: Repository, resource_store: ResourceStore) -> None:
+    """重译换成了另一种中文写法 (哪怕与第一次的译法不同): 仍采用译文, 不因译法不一致回退."""
+    translator = Replay([KEEP_OUT, "⟦T1⟧在深夜的「乌尔特拉超级秀」中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert "乌尔特拉超级秀" in plot_out and kept == []
 
 
 @pytest.mark.asyncio
 async def test_whole_sentence_left_untranslated_is_not_kept(repo: Repository, resource_store: ResourceStore) -> None:
-    """整句漏译 (带谓语): 重译后仍有就不算保留, 不留痕、不记住."""
+    """整句漏译 (带谓语): 重译后仍有就不算保留, 不留痕."""
     leaked = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
     plot = "【成人式マジックはあります】木下ひまりは深夜番組に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
-    translator = KeptReplay([leaked, leaked])
+    translator = Replay([leaked, leaked])
 
     plot_out, _, kept = await _run_keep(repo, resource_store, translator, plot)
 
-    assert len(translator.calls) == 2 and kept == [] and translator.known == []
+    assert len(translator.calls) == 2 and kept == []
     assert "マジックはあります" in plot_out  # 照现有逻辑: 译文照写, 只记 warning
 
 
+@pytest.mark.parametrize(
+    ("plot", "leaked"),
+    [
+        # 常用外来语
+        (
+            "彼女は「マッサージ」を提供し、ゲストと一緒に様々な奇抜な企画に挑戦した。",
+            "她提供「マッサージ」，和嘉宾一起挑战了各种离奇的企划。",
+        ),
+        # 助词 / 动词活用的碎片
+        (
+            "彼女は全裸でおねだりをして、ゲストと一緒に様々な奇抜な企画に挑戦した。",
+            "她全裸でおねだり，和嘉宾一起挑战了各种离奇的企划与游戏。",
+        ),
+        (
+            "彼女は激しくイク瞬間を見せ、ゲストと一緒に様々な奇抜な企画に挑戦した。",
+            "她激しくイク瞬间，和嘉宾一起挑战了各种离奇的企划与游戏。",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_unstable_term_rendering_keeps_original(repo: Repository, resource_store: ResourceStore) -> None:
-    """第一次保留原样、重译却换成汉字写法 (无法分辨是好译名还是音译): 同一个词两次译法不一致, 倾向保留原文."""
-    translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的「乌尔特拉超级秀」中出场，和嘉宾一起挑战了各种离奇的企划。"])
+async def test_common_words_and_fragments_are_not_kept(
+    repo: Repository, resource_store: ResourceStore, plot: str, leaked: str
+) -> None:
+    translator = Replay([leaked, leaked])
 
-    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
+    _, _, kept = await _run_keep(repo, resource_store, translator, plot)
 
-    assert "ウルトラスーパーショー" in plot_out and kept == ["ウルトラスーパーショー"]
+    assert kept == []
+
+
+@pytest.mark.asyncio
+async def test_single_translation_is_not_enough_to_keep(repo: Repository, resource_store: ResourceStore) -> None:
+    """重译请求失败 (没有第二次译文): 没有确认, 不算保留."""
+
+    class FirstOnly(Replay):
+        async def translate(self, text: str, *a: object, **k: object) -> str | None:  # type: ignore[override]
+            self.calls.append((text, True))
+            return KEEP_OUT if len(self.calls) == 1 else None
+
+    translator = FirstOnly([])
+    _, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert kept == []
 
 
 @pytest.mark.asyncio
 async def test_translated_plot_without_residue_is_untouched(repo: Repository, resource_store: ResourceStore) -> None:
-    translator = KeptReplay(["⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
+    translator = Replay(["⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
 
     plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
 
-    assert len(translator.calls) == 1 and failed == [] and kept == [] and translator.known == []
+    assert len(translator.calls) == 1 and failed == [] and kept == []
     assert plot_out.startswith("木下ひまり在深夜")

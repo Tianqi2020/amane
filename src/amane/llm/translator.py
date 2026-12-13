@@ -302,14 +302,6 @@ class LLMTranslator:
             ),
         )
 
-    async def kept_terms(self) -> list[str]:
-        """已确认保留原样的专有名词 (无缓存时为空)."""
-        return await self._cache.kept_terms() if self._cache is not None else []
-
-    async def remember_kept_terms(self, terms: Sequence[str]) -> None:
-        if self._cache is not None:
-            await self._cache.remember_kept_terms(terms)
-
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)
 
