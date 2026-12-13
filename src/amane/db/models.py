@@ -1022,6 +1022,30 @@ class FacetFilmRule(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+class FacetFilmRuleRemoval(SQLModel, table=True):
+    """同步写逐片结论时删掉的兄弟结论 (同一部片同一字段、来源名恰好等于新目标的那一行): 撤回那次同步时按它补回.
+
+    ``upsert_film_rules`` 删这种结论是因为它会把新值又改回去; 删之前没有记录的话, 撤回只能恢复那次新建 / 改写的结论, 被删的补不回来.
+    撤回时只在这部片这个来源名现在没有结论的情况下补回; 影片删除、手动写入取代结论时这些记录一并清掉.
+    """
+
+    __tablename__ = "facet_film_rule_removals"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    metadata_id: int = Field(index=True)
+    source_name: str = Field(nullable=False)
+    target_name: str = Field(nullable=False)
+    """被删的结论的目标."""
+    task_id: int | None = Field(default=None)
+    """被删的结论原来的任务号."""
+    previous_target: str | None = Field(default=None)
+    previous_task_id: int | None = Field(default=None)
+    removed_by_task_id: int = Field(index=True)
+    """删掉它的 FACET_NAMES_SYNC 任务号."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class TagTranslation(SQLModel, table=True):
     """标签译名表: 同一个原文 (按比对键) 在同一目标语言下固定同一个译名.
 
@@ -1768,3 +1792,6 @@ for _keyed in (Actor, ActorAlias, Director, Tag, Studio, Publisher, Series):
 from amane.lineage.guard import install as _install_lineage_guard  # noqa: E402
 
 _install_lineage_guard()
+
+# (fork) 变性/伪娘类演员标记的判定结果表: 模型在独立文件, 这里只登记到同一份 metadata.
+from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401

@@ -13,6 +13,8 @@ from ..models import (
     FacetBatchAction,
     FacetBatchRequest,
     FacetBatchResponse,
+    FacetFilmRuleListResponse,
+    FacetFilmRuleResponse,
     FacetListResponse,
     FacetMergeRequest,
     FacetNameRevertListResponse,
@@ -73,6 +75,35 @@ async def clear_name_revert(revert_id: int, repo: RepoDep) -> None:
     if not await repo.clear_revert(revert_id):
         raise HTTPException(status_code=404, detail="没有这个标记")
     logger.info("facet name revert marker cleared", revert_id=revert_id)
+
+
+@router.get("/film-rules")
+async def list_film_rules(
+    repo: RepoDep,
+    kind: Annotated[FacetKind | None, Query(description="只看片商 (studio) 或发行商 (publisher)")] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 50,
+) -> FacetFilmRuleListResponse:
+    """逐片结论 (影片 + 字段 + 来源名 → 显示名, 新的在前), 只读: 「同步片商 / 厂牌名」把名字按片改成各自牌子的显示名时记下, 重刮时照此写回."""
+    if kind is not None and kind not in NAME_KINDS:
+        raise HTTPException(status_code=400, detail="只有片商和发行商有逐片结论")
+    rows, total = await repo.list_film_rules(kind, offset=offset, limit=limit)
+    return FacetFilmRuleListResponse(
+        items=[
+            FacetFilmRuleResponse(
+                id=row.id or 0,
+                kind=str(row.kind),
+                metadata_id=row.metadata_id,
+                number=number,
+                source_name=row.source_name,
+                target_name=row.target_name,
+                task_id=row.task_id,
+                created_at=row.created_at,
+            )
+            for row, number in rows
+        ],
+        total=total,
+    )
 
 
 @router.get("/{kind}")
