@@ -199,6 +199,35 @@ def test_version_priority_and_source(tmp_path: Path) -> None:
     assert file_version(cracked_name, ContentType.UNCENSORED) == FileVersion(DuplicateVersion.LEAKED, VersionSource.NFO)
 
 
+@pytest.mark.parametrize(
+    ("left_meta", "right_meta", "left_number", "right_number", "by_number", "expected"),
+    [
+        # 两边都未绑定、番号相同: 默认不算重复 (整理阶段只认同一条目); 只有扫描阶段的提醒显式按番号比.
+        (None, None, "ABC-123", "ABC-123", False, False),
+        (None, None, "ABC-123", "abc-123", True, True),
+        (None, 5, "ABC-123", "ABC-123", True, True),
+        (None, None, "ABC-123", "ABC-124", True, False),
+        (None, None, None, "ABC-123", True, False),
+        # 两边都已绑定: 一律看条目, 兄弟条目 (同号不同片) 不算.
+        (1, 2, "ABC-123", "ABC-123", True, False),
+        (1, 1, "ABC-123", "ABC-123", True, True),
+    ],
+)
+def test_unbound_by_number(
+    left_meta: int | None,
+    right_meta: int | None,
+    left_number: str | None,
+    right_number: str | None,
+    by_number: bool,
+    expected: bool,
+) -> None:
+    left = MediaFile(id=1, path="/lib/a/ABC-123.mp4", library_id=1, metadata_id=left_meta, number=left_number)
+    right = MediaFile(id=2, path="/lib/b/ABC-123.mkv", library_id=1, metadata_id=right_meta, number=right_number)
+    assert are_duplicates(left, right, ContentType.CENSORED, unbound_by_number=by_number) is expected
+    if not by_number:
+        assert are_duplicates(left, right, ContentType.CENSORED) is expected
+
+
 def test_are_duplicates_reads_nfo(tmp_path: Path) -> None:
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
     mf = lambda ident, path: MediaFile(id=ident, path=str(path), library_id=1, metadata_id=1)  # noqa: E731

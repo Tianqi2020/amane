@@ -229,6 +229,7 @@ def summarize_translation_failures(failed: Sequence[str], events: Iterable[Failu
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
+    from ..app.alerts import SystemAlert
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
@@ -314,6 +315,8 @@ class _AlertSink(Protocol):
 
     def clear(self, key: str) -> bool: ...
 
+    def items(self) -> Sequence[SystemAlert]: ...
+
 
 _alert_sink: _AlertSink | None = None
 
@@ -322,6 +325,11 @@ def set_alert_sink(sink: _AlertSink | None) -> None:
     """装配时把系统告警栏 (``app.alerts.AlertBoard``) 交给刮削处理器; 不设置时只写日志."""
     global _alert_sink
     _alert_sink = sink
+
+
+def alert_sink() -> _AlertSink | None:
+    """当前的系统告警栏; 没装配 (测试) 时为 None."""
+    return _alert_sink
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
