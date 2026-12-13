@@ -269,9 +269,10 @@ LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.PENDING
 开发库实测 (1140 部有旧 NFO 名单的片) ``DROP`` 会去掉 8 部片的 8 个名字, 其中只有部分确认是错的 (其余可能是站点漏列或演员库缺别名),
 所以默认不自动删; 要不要改成 ``DROP`` 由用户定. 已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时, 这里只对「有交集」的名单起作用."""
 
-WRITTEN_PROTECT_MIN_GROUPS = 1
-"""旧 NFO 的名字被多少个站点组的原始名单写过就不进筛选 (原始写法保护). 默认 1: 任何一个站写过都不筛;
-改成 2 则只有一个站点组写的人 (如 REAL-923 的 那々未 只有 javbus 写) 仍进筛选."""
+WRITTEN_PROTECT_MIN_GROUPS = 2
+"""旧 NFO 的名字被多少个站点组的原始名单写过就不进筛选 (原始写法保护). 默认 2: 旧 NFO 多半是 MDCx 从 javbus、javdb 刮来的,
+只有一个站点组写过的人, 加上旧 NFO 也算不上两个独立来源, 仍进筛选 (默认转待审, 不会丢人); dmm 与 r18dev 算一组.
+改成 1 则任何一个站写过都不筛."""
 
 NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
 NOTE_DROPPED = "legacy_actor_dropped"
@@ -309,14 +310,19 @@ class LegacyActorScreen:
         return [f"{prefix}:{name}" for name in self.unsupported] if self.unsupported else []
 
     @property
+    def written_notes(self) -> dict[str, str]:
+        """进筛选的名字 -> 写过情况: 站点里有人写过 (保护要求的站点组数不够) 与完全没有站写过分开写."""
+        return {
+            name: f"只有一个站点组写过（{'、'.join(sites)}）" if sites else "没有任何站写过"
+            for name, sites in self.unsupported.items()
+        }
+
+    @property
     def reason(self) -> str:
         """判定行 / 待审的理由 (没有可说的返回空)."""
         if not self.unsupported:
             return ""
-        parts = [
-            f"{name} ({'、'.join(sites)} 单独给过, 合并时没被采用)" if sites else name
-            for name, sites in self.unsupported.items()
-        ]
+        parts = [f"{name} ({note})" for name, note in self.written_notes.items()]
         text = f"旧 NFO 独有的演员 {'; '.join(parts)} 不在网上名单里"
         return f"{text}, 已去掉" if self.dropped else f"{text}, 待人工确认 (期间沿用旧 NFO)"
 
