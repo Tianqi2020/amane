@@ -62,15 +62,10 @@ class FileInfo:
     content_type: ContentType
     prefix: str
     cd: int | None = None
-    #: 有判为中文的关联外挂字幕 (中字的唯一依据), 是路径之外的输入, 不由文件名推出.
-    has_external_subtitle: bool = False
+    #: 中字: 路径之外的输入 (库里的生效值 ``MediaFile.has_subtitle``), 不由文件名推出. 文件名里的「中字」「-C」不算.
+    has_subtitle: bool = False
     mosaic: Mosaic | None = None
     definition: str | None = None
-
-    @property
-    def has_subtitle(self) -> bool:
-        """中字: 只认判为中文的外挂字幕, 由调用方经 ``parse_file_info`` 传入; 文件名里的「中字」「-C」不算."""
-        return self.has_external_subtitle
 
 
 class FilePhase(TypedDict):
@@ -457,7 +452,7 @@ def parse_file_info(
     path: str | Path | None = None,
     *,
     text: str | None = None,
-    has_external_subtitle: bool = False,
+    has_subtitle: bool = False,
     escape_strings: list[str] | None = None,
 ) -> FileInfo:
     """有路径则解析路径, 否则解析 ``text``. 两者至少要有一个.
@@ -467,8 +462,8 @@ def parse_file_info(
     文本: 只执行番号规则, 未命中 ``number is None`` (不能把原文当番号). 文件相位只依据该字符串
     (``Path(text).stem``, 与中字分集检测一致), 不依据目录.
 
-    ``has_external_subtitle`` 是路径之外的输入 (库里记录的、判为中文的同目录关联字幕), 即 ``has_subtitle``,
-    不参与其它相位; 文件名里的中字标记 (「中字」「-C」等) 仍参与番号与版本解析, 但不产生中字.
+    ``has_subtitle`` 是路径之外的输入: 传库里的生效值 ``MediaFile.has_subtitle`` (不要传原始的
+    ``has_external_subtitle``: 那是「有字幕文件」, 不看语言), 不参与其它相位; 文件名里的中字标记 (「中字」「-C」等) 仍参与番号与版本解析, 但不产生中字.
     """
     if path is None and text is None:
         raise ValueError("path or text required")
@@ -498,7 +493,7 @@ def parse_file_info(
         content_type=content_type,
         prefix=_prefix(number) if number else "",
         cd=cd,
-        has_external_subtitle=has_external_subtitle,
+        has_subtitle=has_subtitle,
         mosaic=mosaic,
         definition=_detect_definition(basename),
     )
