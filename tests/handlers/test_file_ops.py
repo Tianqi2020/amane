@@ -9,7 +9,7 @@ from PIL import Image
 
 from amane.config import HotSettings, MediaServerConfig, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
-from amane.enums import DownloadableResource
+from amane.enums import DownloadableResource, WatermarkTarget
 from amane.handlers.file import LibraryImagePlacer, PlaceResult, _write_into_library, execute_file_operations
 from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, TrashBatch, TrashBatchKind, TrashBatchManifest
 from amane.media import ResourceStore
@@ -401,7 +401,7 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
         resource_store=resource_store,
         file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
         web_client=client,
-        config=HotSettings(watermark=WatermarkConfig(enabled=enabled, scale=0.2)),
+        config=HotSettings(watermark=WatermarkConfig(enabled=enabled, scale=0.2, targets=list(WatermarkTarget))),
         watermark_dir=user_dir,
     )
     assert result.outcome is PlaceOutcome.PLACED
@@ -412,6 +412,58 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
         assert pixel[0] > 180 and pixel[2] < 80
     else:
         assert pixel[2] > 180 and pixel[0] < 80
+
+
+def _stamp_placer(tmp_path: Path, targets: list[WatermarkTarget] | None) -> LibraryImagePlacer:
+    user_dir = tmp_path / "watermarks"
+    user_dir.mkdir(exist_ok=True)
+    Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+    watermark = WatermarkConfig(enabled=True, scale=0.2)
+    if targets is not None:
+        watermark = WatermarkConfig(enabled=True, scale=0.2, targets=targets)
+    return LibraryImagePlacer(
+        config=HotSettings(scraping=ScrapingConfig(verify_cover=False), watermark=watermark),
+        file_info=parse_file_info(Path("MIDV-123-C.mp4")),
+        content_type=ContentType.CENSORED,
+        watermark_dir=user_dir,
+        library_root=tmp_path / "lib",
+        trash_batch=TrashBatch.start(TrashBatchKind.UNKNOWN),
+    )
+
+
+def _is_stamped(path: Path) -> bool:
+    with Image.open(path) as img:
+        pixel = img.convert("RGB").getpixel((20, 20))
+    assert isinstance(pixel, tuple)
+    return pixel[0] > 180 and pixel[2] < 80
+
+
+@pytest.mark.parametrize(
+    ("targets", "thumb_stamped", "poster_stamped"),
+    [
+        (None, False, True),  # 默认: 只打海报
+        ([WatermarkTarget.THUMB], True, False),
+        ([WatermarkTarget.POSTER, WatermarkTarget.THUMB], True, True),
+        ([], False, False),
+    ],
+    ids=["default", "thumb_only", "both", "none"],
+)
+def test_placer_stamps_only_selected_targets(
+    tmp_path: Path, targets: list[WatermarkTarget] | None, thumb_stamped: bool, poster_stamped: bool
+) -> None:
+    (tmp_path / "lib").mkdir()
+    cover = tmp_path / "cover.jpg"
+    Image.new("RGB", (800, 538), "blue").save(cover)
+    thumb, poster, cropped = (tmp_path / "lib" / name for name in ("thumb.jpg", "poster.jpg", "cropped.jpg"))
+    with _stamp_placer(tmp_path, targets) as placer:
+        placer.place(cover, thumb, cover=WatermarkTarget.THUMB)
+        placer.place(cover, poster, cover=WatermarkTarget.POSTER)
+        assert placer.place_cropped_poster(cover, cropped) is PlaceResult.WRITTEN
+    assert _is_stamped(thumb) is thumb_stamped
+    assert _is_stamped(poster) is poster_stamped
+    assert _is_stamped(cropped) is poster_stamped  # 裁出的海报与海报同口径
+    if not thumb_stamped:
+        assert thumb.read_bytes() == cover.read_bytes()  # 不打的图是干净的原图
 
 
 @pytest.mark.asyncio
@@ -437,7 +489,7 @@ async def test_watermark_from_external_subtitle(resource_store: ResourceStore, t
         resource_store=resource_store,
         file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
         web_client=client,
-        config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2)),
+        config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget))),
         watermark_dir=user_dir,
     )
     assert result.outcome is PlaceOutcome.PLACED
@@ -783,7 +835,7 @@ async def _organize_images(
         web_client=cast("WebClient", FakeClient()),
         config=HotSettings(
             scraping=scraping.model_copy(update={"keep_existing_images": keep}),
-            watermark=WatermarkConfig(enabled=watermark_dir is not None, scale=0.2),
+            watermark=WatermarkConfig(enabled=watermark_dir is not None, scale=0.2, targets=list(WatermarkTarget)),
         ),
         library=library,
         trash_batch=batch,
@@ -1264,7 +1316,9 @@ async def test_trailer_vanished_cache_only_skips_trailer(
     """放置时缓存文件已被并发任务清掉: 只跳过预告片, 封面照常, 任务不失败."""
     original = LibraryImagePlacer.place
 
-    def place(self: LibraryImagePlacer, source: Path, target: Path, *, cover: bool = False) -> PlaceResult:
+    def place(
+        self: LibraryImagePlacer, source: Path, target: Path, *, cover: WatermarkTarget | None = None
+    ) -> PlaceResult:
         if target.name == "trailer.mp4":
             source.unlink()
         return original(self, source, target, cover=cover)
