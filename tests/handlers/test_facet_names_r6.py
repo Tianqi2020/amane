@@ -385,7 +385,7 @@ async def test_deleting_a_film_removes_its_film_level_rules_for_all_three_entry_
     assert sgki.id is not None
     await _add_film_rule(repo, sgki.id)
     assert sgki.id in await _film_rule_ids(repo)
-    assert await repo.batch_delete_metadata([sgki.id]) == (1, 0, 0)
+    assert await repo.batch_delete_metadata([sgki.id]) == (1, 0)
     assert sgki.id not in await _film_rule_ids(repo)
 
     # 合并条目: 来源条目被删.
