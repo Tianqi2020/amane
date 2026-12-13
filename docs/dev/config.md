@@ -143,7 +143,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `facet_names` (Hot)
 
-`enabled` (默认开, 关闭后「同步片商 / 厂牌名」任务只记日志, 已有的自动规则照常生效)、`studio_order` (默认 manual, en, ja)、`publisher_order` (默认 manual, ja)、`sync_after_r18_import` (默认开, r18dev 数据包导入成功后自动跑一次)、`exclude` (`studio` / `publisher` 各一份写法名单, 默认空: 列在里面的写法和只差全半角、标点 (比对键相同) 的写法都保持原样, 不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉, 库里已改的名字不改回). 取值顺序里 `manual` 是人手建的 alias 的目标 (以后加的中文名), `en` / `ja` 是 r18dev 牌子的英文 / 日文名, 取第一个有值的. 口径 (用户 12-12 定): 片商用英文名, 厂牌用日文名, 中文手动名优先; 系列、导演、演员不在此列. 没配置 r18dev 时整个功能不做事; 关闭 `enabled` 只是任务不做事, 已有的自动规则照常生效 (要某个写法保持原样用 `exclude`). 流程见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
+`enabled` (默认开, 关闭后「同步片商 / 厂牌名」任务只记日志, 已有的自动规则照常生效)、`studio_order` (默认 manual, en, ja)、`publisher_order` (默认 manual, dmm, ja)、`sync_after_r18_import` (默认开, r18dev 数据包导入成功后自动跑一次)、`exclude` (`studio` / `publisher` 各一份写法名单, 默认空: 列在里面的写法和只差全半角、标点 (比对键相同) 的写法都保持原样, 不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉, 库里已改的名字不改回). 取值顺序里 `manual` 是人手建的 alias 的目标 (以后加的中文名), `en` / `ja` 是 r18dev 牌子的英文 / 日文名, `dmm` 是库里属于这个牌子的片在 DMM 快照 (`Metadata.raw["dmm"]` 的 publisher / studio) 里最常见的写法 (同票按片数再按字典序; 定下后只有新写法超过 2/3 且至少 3 部才换; 库里没有 DMM 快照的牌子顺序往下退), 取第一个有值的. 设置只存与默认不同的值, 没改过厂牌顺序的 (默认 manual, dmm, ja) 自动带上 `dmm`; 显式存了旧顺序的要手动加 (合入后看预演 `display_changes` 核对). 口径 (用户 12-12 定): 片商用英文名, 厂牌用日文名, 中文手动名优先; 系列、导演、演员不在此列. 没配置 r18dev 时整个功能不做事; 关闭 `enabled` 只是任务不做事, 已有的自动规则照常生效 (要某个写法保持原样用 `exclude`). 流程见 [task-system.md](task-system.md) `FACET_NAMES_SYNC`.
 
 ## `unmask` (Hot)
 

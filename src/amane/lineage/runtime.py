@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import structlog
 
+from ..observability import get_task_id
 from .guard import Scope
 from .rows import expand, value_row
 from .store import LineageStore, dumps
@@ -33,7 +34,7 @@ async def flush_scope(sc: Scope) -> None:
             override = sc.overrides.get((number, variant), {})
             rows = []
             for name, value in changed.items():
-                extra = {"origin": sc.origin, "locked": 0, **override.get(name, {})}
+                extra = {"origin": sc.origin, "locked": 0, "task_id": get_task_id(), **override.get(name, {})}
                 for index, group, item in expand(name, value):
                     rows.append(
                         value_row(
@@ -50,7 +51,7 @@ async def flush_scope(sc: Scope) -> None:
             )
         if sc.bulk:
             rows = [
-                value_row(name, index, group, item, origin=sc.origin, locked=0)
+                value_row(name, index, group, item, origin=sc.origin, locked=0, task_id=get_task_id())
                 for name, value in sc.bulk.items()
                 for index, group, item in expand(name, value)
             ]
