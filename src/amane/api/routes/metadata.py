@@ -401,7 +401,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 variant=metadata.variant,
                 media_file_id=bound_file.get(metadata_id),
                 legacy_nfo=metadata_id in bound_file,
-                no_organize=req.reimport_reset,
+                no_organize=req.no_organize or req.reimport_reset,
                 reimport_reset=req.reimport_reset,
                 reimport_fields=list(req.reimport_fields) if req.reimport_reset else [],
             )

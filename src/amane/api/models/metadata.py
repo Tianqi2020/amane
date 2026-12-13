@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...db import Metadata
 from ...db.completeness import CompletenessState
@@ -235,6 +235,10 @@ class CropPosterRequest(CropBoxRequest):
 
 
 class MetadataBatchScrapeRequest(BaseModel):
+    """批量重刮; 不认识的字段 (如 ``dry_run``) 一律 422, 免得调用方以为只是预演而真提交了任务 (Q190, 同 Q170)."""
+
+    model_config = ConfigDict(extra="forbid")
+
     ids: list[int] = Field(min_length=1, max_length=1000, description="Metadata ID 列表")
     content_type: ContentType | None = Field(
         default=None, description="内容类型; None = 用条目已落定的类型 (不重新推断)"
@@ -248,6 +252,7 @@ class MetadataBatchScrapeRequest(BaseModel):
         description="旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). "
         "按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用",
     )
+    no_organize: bool = Field(default=False, description="这批重刮不排自动整理")
     reimport_fields: list[MetadataField] = Field(
         default_factory=list,
         description="只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段",
@@ -376,11 +381,15 @@ class DiscardSkipReason(StrEnum):
 
 
 class MetadataDiscardBatchItem(MetadataDiscardRequest):
+    model_config = ConfigDict(extra="forbid")
+
     metadata_id: int
 
 
 class MetadataDiscardBatchRequest(BaseModel):
-    """批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409)."""
+    """批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409). 未知字段 422 (Q190)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     items: list[MetadataDiscardBatchItem] = Field(
         min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="待弃置的影片; 重复 id 只取第一条"
@@ -400,6 +409,8 @@ class DiscardRestoreMode(StrEnum):
 
 
 class MetadataDiscardRestoreBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 未知字段 422 (Q190)
+
     ids: list[int] = Field(min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="Metadata ID 列表")
     mode: DiscardRestoreMode = Field(default=DiscardRestoreMode.RESTORE, description="压缩包缺失时的处理, 见枚举说明")
     dry_run: bool = Field(default=False, description="只判断不入队: 返回会放回 / 只清状态的影片与跳过清单")
