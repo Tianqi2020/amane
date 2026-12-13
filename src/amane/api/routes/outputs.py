@@ -49,6 +49,9 @@ async def list_outputs(
         Query(description="ok / missing / modified / replaced / unreadable / problem (核对过且不一致) / unchecked"),
     ] = None,
     include_history: Annotated[bool, Query(description="含被取代的历史行 (默认只列每个路径的当前行)")] = False,
+    present_only: Annotated[
+        bool, Query(description="只列清单认为路径上现在应有东西的当前行 (create / replace / move_in)")
+    ] = False,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> OutputsListResponse:
@@ -63,6 +66,7 @@ async def list_outputs(
         kind=kind,
         check_status=check_status,
         include_history=include_history,
+        present_only=present_only,
     )
     if library_id is not None:
         library = await repo.get_library(library_id)
@@ -100,6 +104,9 @@ async def outputs_summary(repo: RepoDep) -> OutputsSummaryResponse:
         by_library=[OutputsLibraryCount(**item) for item in data["by_library"]],
         last_at=data["last_at"],
         unrecorded=store.unrecorded,
+        unrecorded_since_check=max(0, store.unrecorded - last_check.result.unrecorded)
+        if last_check is not None
+        else store.unrecorded,
         check_counts=data["check_counts"],
         last_check=last_check,
     )

@@ -4,7 +4,9 @@
 
 ## 与测试模式账本的关系
 
-测试模式账本 (`library/journal.py`) 只在测试模式开着时记, 为的是撤回, 撤回或清空后就没了. 成果清单是另一份记录, 只追加、不为撤回服务: 测试模式撤回时, 清单**追加** `undone` 行 (不删旧行), 当前行与磁盘一致. 两者的路径规范化口径一致 (`utils.path.path_key`: NFC + normcase + normpath), 账本序号记在清单的 `journal_seq` 列.
+测试模式账本 (`library/journal.py`) 只在测试模式开着时记, 为的是撤回, 撤回或清空后就没了. 成果清单是另一份记录, 只追加、不为撤回服务: 测试模式撤回时, 清单**追加**行 (不删旧行), 当前行按撤回后的磁盘实况与磁盘一致 (见「撤回」). 两者的路径规范化口径一致 (`utils.path.path_key`: NFC + normcase + normpath), 账本序号记在清单的 `journal_seq` 列.
+
+已知边界: 比较键做了 NFC, 在区分 Unicode 规范化形式的文件系统 (Linux) 上, NFC 与 NFD 写法不同的两个文件会并成一个键, 同一路径只有一条当前行; 这与账本的口径一致, 不另外处理. 目录子行的前缀查询 (`current_under`) 在 SQLite `LIKE` 之后再按键的前缀精确筛一遍 (`LIKE` 对 ASCII 不分大小写, 而 Linux 上 `/lib/Film` 与 `/lib/film` 是两个目录), 子行相对路径含 `..` 的一律丢弃.
 
 ## 存储
 
@@ -16,11 +18,11 @@
 |---|---|
 | `id`, `at` | 行号; 写入时间 (UTC) |
 | `path`, `path_key` | 规范化的绝对路径 (折叠 `..`、去 Windows 扩展长度前缀); 比较键 |
-| `library_id`, `library_root`, `root_key` | 所属库 (调用点没给时按库根补; 启动与核对时登记库根) |
+| `library_id`, `library_root`, `root_key` | 所属库 (调用点没给时按库根补; 启动与核对时登记库根). 整理的源侧 `move_out` 行按**源路径所在的已登记库根**记库, 推断不出才用调用方的库根与归属上下文; 目录子行保留各自原来的库 |
 | `kind` | nfo / poster / fanart / thumb / extrafanart / actor_image / trailer / subtitle / video / link / strm / other (调用点传, 否则按文件名推断) |
 | `action` | create / replace / move_in / move_out / remove / undone |
 | `from_path`, `to_path` | 挪动的来源与去向 |
-| `metadata_id`, `media_file_id`, `number` | 归属 (由 `output_owner` 上下文或 `@owned_by` 装饰器提供; 没设置时为空, 不报错) |
+| `metadata_id`, `media_file_id`, `number` | 归属 (由 `output_owner` 上下文或 `@owned_by` 装饰器提供; 没设置时为空, 不报错). `@owned_by` **整体替换**外层归属 (不合并, 未绑定元数据的文件不会继承外层别的片的 id 与番号), 取归属出错时回退为无归属; `output_owner` 没给的字段沿用外层; `move_in` 行没设上下文时继承源行的归属 |
 | `task_id`, `code_version`, `test_mode`, `journal_seq` | 哪个任务、哪个版本的代码、测试模式开没开、账本序号 |
 | `entry`, `size`, `mtime_ns`, `sha256`, `link_target` | 写出时的指纹: 文件 / 链接 / 目录; 大小; 修改时间; 哈希 (不超过 `journal.HASH_LIMIT_BYTES`); 链接目标 |
 | `content` | zstd 压缩的原文, 只存 NFO / strm / 字幕且不超过 256 KB (核对时据此给差异摘要) |
@@ -31,13 +33,14 @@
 
 ## 记录点
 
-记录放在**磁盘动作成功之后**、`journal.done` 之前; 动作中途出错按实况记: 挪动抛异常但目标新出现记 `move_in` 并注明「半成功」, 非测试模式下写入失败留下半成品记 `create` 并注明. 所有 `record_*` 吞掉异常: **记清单失败绝不会让写盘失败**, 只记 ERROR 日志 (前 10 次逐条, 之后每 100 次一条)、`unrecorded` 计数加一、往 `outputs.unrecorded.jsonl` 追加一行 (重启后计数不丢); 数据管理页与核对结果显示「有 N 次没记进清单」.
+记录放在**磁盘动作成功之后**、`journal.done` 之前; 动作中途出错按实况记: 挪动抛异常但目标新出现记 `move_in` 并注明「半成功」, 非测试模式下写入失败留下半成品记 `create` 并注明. 所有 `record_*` 吞掉异常: **记清单失败绝不会让写盘失败**, 只记 ERROR 日志 (前 10 次逐条, 之后每 100 次一条)、`unrecorded` 计数加一、往 `outputs.unrecorded.jsonl` 追加一行 (在锁内追加, 重启后计数不丢). 数据管理页显示「上次核对以来 N 次 (累计 M 次)」: 每次核对把当时的累计数记进任务结果, 之后新增的才算「上次核对以来」, 所以核对一次就清零 (`GET /outputs/summary` 的 `unrecorded_since_check`). 外部进程长时间锁住 `outputs.db` 时, 一次写入等满超时 (默认 1 秒) 失败后 10 秒内的写入直接放弃 (照样计数进备忘), 免得每次写盘都白等.
 
 - `fsops.create / move / remove / remove_tree / purge`: 整理视频、strm / 软链 (`organize/link.py`)、图片 (`handlers/file._write_into_library`)、字幕与 bif (经 `execute_organize`)、回收 / 清理.
-- 回收目录 `.amane_trash` 与测试模式存放处 `.amane_undo` 里的东西不是成果: 挪进去只在原路径记 `remove` (`to_path` 是去向), 挪出来只在新路径记 `move_in`; 永久清理记一行 `remove` (备注 `purge: <原因>`).
+- 回收目录 `.amane_trash` 与测试模式存放处 `.amane_undo` 里的东西不是成果: 挪进去只在原路径记 `remove` (`to_path` 是去向), 挪出来只在新路径记 `move_in`; 永久清理 (`purge`) 只发生在这两个目录里, 不记行 (原路径那行 `remove` 的 `to_path` 已指向回收位置). 挪进去时只 `lstat` 判断是不是目录, 不读文件内容.
 - 目录被挪走或删除时, 清单里该目录之下的当前行逐条跟着记.
-- 撤回 (`library/undo.py`): UNDONE 后对被改动的路径追加 `undone` 行.
-- 少数不经 `fsops` 的原地覆盖写 (关闭测试模式时 NFO 临时文件改名顶替) 写成功后调 `record_write`: `media/nfo_marks.py`、`media/movie_nfo.py`、`media/nfo.py`.
+- 撤回 (`library/undo.py`): UNDONE 后对被改动的路径追加行, **按撤回后的磁盘实况**: 路径上没东西 → `undone`; 有东西 (撤回把原件放回来了) → 在该路径的历史行里从新到旧找「应有东西」的行 (跳过本条账本条目自己写的行), 指纹 (大小 + 哈希, 或链接目标, 或「是目录」; 按指纹匹配, 不按序号比) 与磁盘一致就追加一行复制它 (带原文与归属, 备注「测试模式撤回: 恢复为撤回前的成果」), 找不到才 `undone`. 例如测试模式关着时写的 NFO, 开着测试模式删除 / 覆盖、再撤回, 当前行恢复成那条真成果. 目录条目对它之下本条目写过的子行同样处理: 目录整体挪动撤回时, 目标下的子行记 `undone`, 源下的子行按上面规则恢复.
+- 少数不经 `fsops` 的原地覆盖写 (关闭测试模式时 NFO 临时文件改名顶替) 写成功后调 `record_write`: `media/nfo_marks.py`、`media/movie_nfo.py`、`media/nfo.py` (后者把「原来有没有」判断、写入、记录放在同一个线程里, 写完与记录之间被取消也不会漏记). `nfo_marks` 写失败后把备份放回原名也经 `fsops.move`.
+- 启动对账补删源文件 (`handlers/file.py` 的整理意图对账) 不经 `fsops`, 删成功后补记这次挪动.
 - 有意不记: `organize/worklog.py` 的库根工作日志; `library/recycle.py` 回收目录内部元数据; 弃置的 rar 压缩包 (在库外「等待上传文件夹」); 写数据目录的东西 (`resources` 缓存、旧 NFO 留存); `.amane-part` 临时文件.
 
 ## 核对任务 `OUTPUTS_CHECK`
@@ -50,10 +53,12 @@
 | `missing` | 丢了 |
 | `modified` | 被改了: 大小或哈希不同; 大文件 (无哈希) 只比大小与修改时间 (容差同账本); 有原文的给差异摘要 |
 | `replaced` | 被换了: 文件变成链接 / 目录, 或反过来 |
-| `unreadable` | 读不了: 库根不可达 (NAS 掉线) 时整库记此状态, 不误报「丢了」 |
+| `unreadable` | 读不了: 库根不可达 (NAS 掉线) 时整库记此状态, 不误报「丢了」. 核对中途掉线同样处理: 读到「路径不存在」(Windows 网络路径断开在 Python 里就是 `FileNotFoundError`) 时先不带缓存重探库根 (行没记库根的, 如无库根的 strm / 软链、`.nfo.bak`, 探路径的盘符根或 `\\server\share\`), 探不到记 `unreadable` 并把这个根标成不可达, 后面的行直接 `unreadable` |
 
-任务不修复、不改 NAS; 结果与明细落进 `output_checks`, 数据管理页与影片详情页可查看.
+任务不修复、不改 NAS; 结果与明细落进 `output_checks`, 数据管理页与影片详情页可查看. 任务结果里的问题明细最多 200 条、每条说明最多 300 字, 完整说明留在 `output_checks` (数据管理页「问题明细」分页查看, 走 `GET /outputs?check_status=problem`). strm 的原文可能带签名或令牌 (`strm_content_template`), 差异摘要只给增删行数, 不列内容.
+
+**读文件的副作用**: 核对要读文件内容 (哈希、差异摘要), 客户端避免不了让 NAS 按 DSM 的设置更新访问时间 (atime); 读文件还可能与同一时刻的改名撞上共享冲突 (Windows / SMB), 所以 `OUTPUTS_CHECK` 与会改名 / 挪动库内文件的任务 (整理、删除、弃置、撤销弃置、遗留清理、测试模式撤回) 两两互斥 (`scheduler/worker.py` 的 `MUTUALLY_EXCLUSIVE_TYPES`, 成对写而不并成一组, 免得整理与删除同时在跑时把整理自己也挡住): 核对在跑时这些任务留在队列里, 反之核对等它们跑完. 核对一大个库要跑很久, 期间整理会排队.
 
 ## 接口与界面
 
-`GET /outputs` (按影片 / 库 / 种类 / 核对状态过滤, `include_history` 含历史行)、`GET /outputs/summary`、`POST /outputs/check`, 见 [api.md](api.md). 前端: 数据管理页「成果清单」卡片 (总条数、没记进清单的次数、最近核对结果、发起核对), 影片详情「已写到 NAS」折叠表.
+`GET /outputs` (按影片 / 库 / 种类 / 核对状态过滤, `include_history` 含历史行, `present_only` 只列应有东西的当前行)、`GET /outputs/summary`、`POST /outputs/check`, 见 [api.md](api.md). 前端: 数据管理页「成果清单」卡片 (总条数、上次核对以来没记进清单的次数、最近核对结果、问题明细分页、发起核对), 影片详情「已写到 NAS」折叠表 (只列现在应在 NAS 上的当前产物, 带写它的任务号). 清单未启用时列表与汇总返回空, 不报错.

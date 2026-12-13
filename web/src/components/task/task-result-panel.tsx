@@ -1061,7 +1061,7 @@ function OutputsCheckCounts({
       )}
       {problems.slice(0, 20).map((p) => (
         <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
-          {p.status}: {p.path}
+          {t(`result.outputsCheck.status.${p.status}`, { defaultValue: p.status })}: {p.path}
         </Text>
       ))}
       {result.truncated ? (

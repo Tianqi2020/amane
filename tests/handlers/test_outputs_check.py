@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.handlers import OutputsCheckHandler, OutputsCheckPayload
+from amane.handlers.outputs_check import PROBLEM_DETAIL_LIMIT
 from amane.library import fsops
 from amane.library.outputs import OutputKind, OutputQuery, OutputsStore, output_owner, set_outputs
 
@@ -74,3 +75,52 @@ async def test_check_task_fails_cleanly_when_manifest_disabled(repo: Repository)
     finally:
         set_outputs(previous)
     assert not done.success
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_check_task_marks_root_unreachable_when_it_vanishes_midway(
+    store: OutputsStore, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """核对跑到一半库根没了 (NAS 掉线): 之后的行记 unreadable、库根列入 unreachable_roots, 一条都不报丢了."""
+    import shutil
+
+    root = tmp_path / "lib"
+    root.mkdir()
+    for i in range(4):
+        nfo = root / f"{i}.nfo"
+        fsops.create(nfo, lambda nfo=nfo: nfo.write_text("x"), library_root=root)
+
+    import amane.library.outputs_check as check_module
+
+    real = check_module.check_row
+    calls = [0]
+
+    def vanishing(row, reachable=None):
+        calls[0] += 1
+        if calls[0] == 2:
+            shutil.rmtree(root)
+        return real(row, reachable)
+
+    monkeypatch.setattr(check_module, "check_row", vanishing)
+    done = await OutputsCheckHandler(repo).handle(OutputsCheckPayload(max_per_second=200))
+    assert done.success and done.result is not None
+    result = done.result
+    assert result.missing == 0 and (result.ok, result.unreadable) == (1, 3)
+    assert result.unreachable_roots == [str(root)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_result_problem_detail_is_short_but_full_detail_stays_in_manifest(
+    store: OutputsStore, repo: Repository, tmp_path: Path
+) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "a.nfo"
+    fsops.create(nfo, lambda: nfo.write_text("\n".join(f"line {i} " + "y" * 150 for i in range(50))), library_root=root)
+    nfo.write_text("\n".join(f"changed {i} " + "x" * 150 for i in range(50)))
+    done = await OutputsCheckHandler(repo).handle(OutputsCheckPayload(max_per_second=200))
+    assert done.result is not None
+    (problem,) = done.result.problems
+    assert problem.detail is not None and len(problem.detail) <= PROBLEM_DETAIL_LIMIT
+    rows, _ = store.list_rows(OutputQuery(check_status="problem"))
+    assert rows[0]["check_detail"] is not None and len(rows[0]["check_detail"]) > PROBLEM_DETAIL_LIMIT
