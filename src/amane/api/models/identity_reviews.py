@@ -72,7 +72,9 @@ class IdentityAction(StrEnum):
 class IdentityResolveRequest(BaseModel):
     action: IdentityAction
     note: str | None = Field(default=None, max_length=500)
-    """用户的说明 (例如确认时的原话), 和这次选择一起记进第二层 (``decided_by=user``); 空则按动作写默认说明."""
+    """用户的说明 (例如确认时的原话), 和这次选择一起记进第二层; 空则按动作写默认说明."""
+    decided_by: str | None = Field(default=None, max_length=100, pattern=r"^(ui|api|thread:\S.*)$")
+    """谁点的, 记进第二层 ``decided_by``: ``ui`` (界面) / ``api`` / ``thread:<名字>`` (线程); 不传记 ``api``."""
 
 
 class IdentityResolveResponse(BaseModel):
@@ -80,4 +82,6 @@ class IdentityResolveResponse(BaseModel):
     organize_task_ids: list[int]
     """只有「只放行整理」在库开了自动整理时才为该文件入队整理任务; 「是网上那部」「是旧 NFO 那部」不排整理."""
     organize_ready: bool = False
+    rescrape_task_ids: list[int] = Field(default_factory=list)
+    """「是旧 NFO 那部」「是网上那部」「撤销」「按现规则重判」顺带排的缓存重刮 (只刮削, 不整理); 其余动作为空."""
     """「是网上那部」「是旧 NFO 那部」已确认: 界面提示「已确认, 可以去整理」(整理只由用户本人发起, 且要等随后自动排的重刮写完新值)."""

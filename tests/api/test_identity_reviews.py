@@ -276,8 +276,9 @@ async def test_choice_queues_one_cache_rescrape_that_does_not_organize(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_choice_is_recorded_in_lineage_as_user_decision(
-    client: AsyncClient, repo: Repository, app, stop_worker: None
+@pytest.mark.parametrize(("sent", "recorded"), [(None, "api"), ("ui", "ui"), ("thread:修复刮削", "thread:修复刮削")])
+async def test_choice_is_recorded_in_lineage_with_who_clicked(
+    client: AsyncClient, repo: Repository, app, stop_worker: None, sent: str | None, recorded: str
 ) -> None:
     from amane.lineage.store import JUDGMENTS
 
@@ -285,12 +286,13 @@ async def test_choice_is_recorded_in_lineage_as_user_decision(
     store = app.state.runtime.lineage_store
     await store.record_user_decision(meta.number, "", metadata_id=meta.id, decision="seed")  # 当前判定的起点
 
-    assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "online"})).status_code == 200
+    body = {"action": "online"} | ({"decided_by": sent} if sent is not None else {})
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json=body)).status_code == 200
 
     current = await store.rows(JUDGMENTS, {"number": meta.number})
     assert len(current) == 1
     assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
-        "user",
+        recorded,
         "user_online",
         review.id,
     )
@@ -399,12 +401,13 @@ async def test_rejudge_reopens_confirmed_review_and_records_it(
 ) -> None:
     from amane.lineage.store import JUDGMENTS
 
-    meta_id, _media_id, review_id = await _confirmed_review(repo)
+    meta_id, media_id, review_id = await _confirmed_review(repo)
     store = app.state.runtime.lineage_store
     await store.record_user_decision(NUMBER, "", metadata_id=meta_id, decision="seed")
 
     resp = await client.post(
-        f"identity-reviews/{review_id}/resolve", json={"action": "rejudge", "note": "按现规则重判"}
+        f"identity-reviews/{review_id}/resolve",
+        json={"action": "rejudge", "note": "按现规则重判", "decided_by": "thread:修复刮削"},
     )
 
     assert resp.status_code == 200, resp.text
@@ -412,9 +415,15 @@ async def test_rejudge_reopens_confirmed_review_and_records_it(
     assert (body["review"]["status"], body["review"]["resolution"]) == ("pending", None)
     assert body["organize_task_ids"] == []
     assert not await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    # 排一次缓存重刮 (只刮削, 读旧 NFO, 不整理), 否则普通重刮会把待审里旧 NFO 那部分原样留下
+    [task_id] = body["rescrape_task_ids"]
+    task = await repo.get_task(task_id)
+    assert task is not None and task.type is TaskType.SCRAPE
+    assert task.payload["legacy_nfo"] is True and task.payload["no_organize"] is True
+    assert task.payload["media_file_id"] == media_id
     current = await store.rows(JUDGMENTS, {"number": NUMBER})
     assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
-        "user",
+        "thread:修复刮削",
         "user_rejudge",
         review_id,
     )
@@ -488,7 +497,8 @@ async def test_rejudge_conflicts_when_not_a_confirmed_nfo_review(
     pending_id, _ = await _seed(repo, auto_organize=False)
     _m, _f, rechecked_id = await _confirmed_review_on_other_number(repo, IdentityResolution.RECHECKED)
     _m, _f, nfo_id = await _confirmed_review_on_other_number(repo, IdentityResolution.NFO, number="BBBB-002")
-    for review_id in (pending_id, rechecked_id, nfo_id):
+    _m, _f, online_id = await _confirmed_review_on_other_number(repo, IdentityResolution.ONLINE, number="CCCC-003")
+    for review_id in (pending_id, rechecked_id, nfo_id, online_id):
         resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "rejudge"})
         assert resp.status_code == 409, resp.text
     assert (await client.post("identity-reviews/9999/resolve", json={"action": "rejudge"})).status_code == 404
@@ -541,3 +551,11 @@ async def _confirmed_review_on_other_number(
     assert review.id is not None
     assert await repo.resolve_identity(review.id, resolution) is not None
     return meta.id, media.id, review.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("bad", ["user", "thread:", "", "UI"])
+async def test_decided_by_only_accepts_known_forms(client: AsyncClient, repo: Repository, bad: str) -> None:
+    review_id, _ = await _seed(repo, auto_organize=False)
+    resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same", "decided_by": bad})
+    assert resp.status_code == 422
