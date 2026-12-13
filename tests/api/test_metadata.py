@@ -208,12 +208,12 @@ class TestMetadataHttp:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_sort_by_score(self, client: AsyncClient, repo: Repository):
-        """HTTP 接线: 接受 score 排序, 响应 score 是综合评分 (缺人数按默认 20 计: (40 × 2.75 + 10 × 8) / 50); 未知排序字段 422."""
+        """HTTP 接线: 接受 score 排序, 响应 score 是综合评分 (缺人数按默认 20 计: (40 × 2.75 + 10 × 5) / 50 = 3.2, 先验均分取默认 5); 未知排序字段 422."""
         await repo.upsert_metadata(number="S-1", title="One", scores={"a": 1.0, "b": 4.5})
 
         listed = await client.get("metadata?sort_by=score&order=desc")
         assert listed.status_code == 200
-        assert [i["score"] for i in listed.json()["items"]] == [3.8]
+        assert [i["score"] for i in listed.json()["items"]] == [3.2]
         assert (await client.get("metadata?sort_by=bogus")).status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
