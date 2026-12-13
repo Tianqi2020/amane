@@ -48,6 +48,7 @@ from ..models import (
     Comment,
     Director,
     FacetFilmRule,
+    FacetFilmRuleRemoval,
     FacetKind,
     FacetRule,
     FacetRuleAction,
@@ -1352,6 +1353,7 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     await session.exec(sqla_delete(Comment).where(col(Comment.metadata_id) == metadata_id))
     # 逐片结论按影片 id 记: 编号会被复用, 不删会套到不相干的新片上.
     await session.exec(sqla_delete(FacetFilmRule).where(col(FacetFilmRule.metadata_id) == metadata_id))
+    await session.exec(sqla_delete(FacetFilmRuleRemoval).where(col(FacetFilmRuleRemoval.metadata_id) == metadata_id))
     await session.delete(metadata)
 
 

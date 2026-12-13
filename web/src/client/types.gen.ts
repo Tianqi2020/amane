@@ -3091,6 +3091,66 @@ export type FacetDedupSubmission = {
 };
 
 /**
+ * FacetFilmRuleListResponse
+ */
+export type FacetFilmRuleListResponse = {
+    /**
+     * Items
+     */
+    items: Array<FacetFilmRuleResponse>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * FacetFilmRuleResponse
+ *
+ * 逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回).
+ */
+export type FacetFilmRuleResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     *
+     * 影片番号 (影片已不在时为空)
+     */
+    number: string | null;
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * Target Name
+     */
+    target_name: string;
+    /**
+     * Task Id
+     *
+     * 写入 (或最后一次改写) 它的同步任务号
+     */
+    task_id: number | null;
+    /**
+     * Created At
+     *
+     * 写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务
+     */
+    created_at: string;
+};
+
+/**
  * FacetKind
  */
 export type FacetKind = 'actor' | 'director' | 'tag' | 'studio' | 'publisher' | 'series' | 'user_tag';
@@ -3296,6 +3356,14 @@ export type FacetNamesByFilmConflict = {
      * Moved
      */
     moved?: number;
+    /**
+     * Suspect
+     */
+    suspect?: boolean;
+    /**
+     * Own Films
+     */
+    own_films?: number;
 };
 
 /**
@@ -3614,6 +3682,14 @@ export type FacetNamesKindOutcome = {
      * Film Rules
      */
     film_rules?: number;
+    /**
+     * Snapshot Mismatches
+     */
+    snapshot_mismatches?: Array<FacetNamesSnapshotMismatch>;
+    /**
+     * Snapshot Mismatches Total
+     */
+    snapshot_mismatches_total?: number;
     /**
      * Reverted Skip
      */
@@ -3952,6 +4028,10 @@ export type FacetNamesRevertKind = {
      */
     film_rules_restored?: number;
     /**
+     * Film Rules Recovered
+     */
+    film_rules_recovered?: number;
+    /**
      * Marked Names
      */
     marked_names?: number;
@@ -4021,6 +4101,47 @@ export type FacetNamesSideEvidence = {
      * Samples
      */
     samples?: Array<string>;
+};
+
+/**
+ * FacetNamesSnapshotMismatch
+ *
+ * 快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).
+ *
+ * 只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).
+ *
+ * 刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,
+ * 也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).
+ */
+export type FacetNamesSnapshotMismatch = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Snapshot Id
+     */
+    snapshot_id: number;
+    /**
+     * Snapshot Brand
+     */
+    snapshot_brand?: string | null;
+    /**
+     * Live Id
+     */
+    live_id: number;
+    /**
+     * Live Brand
+     */
+    live_brand?: string | null;
+    /**
+     * R18 Sourced
+     */
+    r18_sourced?: boolean;
 };
 
 /**
@@ -20071,6 +20192,46 @@ export type ClearNameRevertResponses = {
 };
 
 export type ClearNameRevertResponse = ClearNameRevertResponses[keyof ClearNameRevertResponses];
+
+export type ListFilmRulesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         *
+         * 只看片商 (studio) 或发行商 (publisher)
+         */
+        kind?: FacetKind | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/facets/film-rules';
+};
+
+export type ListFilmRulesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListFilmRulesError = ListFilmRulesErrors[keyof ListFilmRulesErrors];
+
+export type ListFilmRulesResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetFilmRuleListResponse;
+};
+
+export type ListFilmRulesResponse = ListFilmRulesResponses[keyof ListFilmRulesResponses];
 
 export type ListFacetsData = {
     body?: never;
