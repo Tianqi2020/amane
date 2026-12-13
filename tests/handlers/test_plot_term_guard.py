@@ -384,14 +384,14 @@ class KeptReplay(Replay):
 
 async def _run_keep(
     repo: Repository, resource_store: ResourceStore, translator: Replay, plot: str = KEEP_PLOT
-) -> tuple[AggregatedMetadata, list[str], list[str]]:
+) -> tuple[str, list[str], list[str]]:
     hot = _hot()
     meta = AggregatedMetadata(number="X-2", plot=plot, actors=[FilmActor(name="木下ひまり")])
     kept: list[str] = []
     failed = await _handler(repo, resource_store)._translate_metadata(
         meta, hot.scraping.field_language, True, translator=translator, hot=hot, kept_terms_out=kept
     )
-    return meta, failed, kept
+    return meta.plot or "", failed, kept
 
 
 @pytest.mark.asyncio
@@ -399,10 +399,10 @@ async def test_quoted_title_kept_after_retry_and_remembered(repo: Repository, re
     """节目名两次都没译: 重译一次后确认保留, 收进留痕并记下; 简介照常写入、不算翻译失败."""
     translator = KeptReplay([KEEP_OUT, KEEP_OUT])
 
-    meta, failed, kept = await _run_keep(repo, resource_store, translator)
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
 
     assert [use_cache for _, use_cache in translator.calls] == [True, False]
-    assert meta.plot == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
+    assert plot_out == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
     assert kept == ["ウルトラスーパーショー"] and translator.known == ["ウルトラスーパーショー"]
 
 
@@ -413,10 +413,10 @@ async def test_known_kept_term_is_protected_without_retry(repo: Repository, reso
         ["⟦T1⟧在深夜的综艺节目⟦T2⟧中出场，和嘉宾一起挑战了各种离奇的企划。"], known=["ウルトラスーパーショー"]
     )
 
-    meta, failed, kept = await _run_keep(repo, resource_store, translator)
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
 
     assert len(translator.calls) == 1 and "ウルトラスーパーショー" not in translator.calls[0][0]
-    assert "「ウルトラスーパーショー」" not in meta.plot and "ウルトラスーパーショー" in meta.plot
+    assert "「ウルトラスーパーショー」" not in plot_out and "ウルトラスーパーショー" in plot_out
     assert failed == [] and kept == ["ウルトラスーパーショー"]
 
 
@@ -427,10 +427,10 @@ async def test_whole_sentence_left_untranslated_is_not_kept(repo: Repository, re
     plot = "【成人式マジックはあります】木下ひまりは深夜番組に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
     translator = KeptReplay([leaked, leaked])
 
-    meta, _, kept = await _run_keep(repo, resource_store, translator, plot)
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator, plot)
 
     assert len(translator.calls) == 2 and kept == [] and translator.known == []
-    assert "マジックはあります" in meta.plot  # 照现有逻辑: 译文照写, 只记 warning
+    assert "マジックはあります" in plot_out  # 照现有逻辑: 译文照写, 只记 warning
 
 
 @pytest.mark.asyncio
@@ -438,9 +438,9 @@ async def test_retry_translates_term_consistently_is_not_kept(repo: Repository, 
     """重译把残留的词译成了中文: 能译就译, 不留痕."""
     translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的超级综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
 
-    meta, _, kept = await _run_keep(repo, resource_store, translator)
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
 
-    assert "超级综艺" in meta.plot and kept == [] and translator.known == []
+    assert "超级综艺" in plot_out and kept == [] and translator.known == []
 
 
 @pytest.mark.asyncio
@@ -448,16 +448,16 @@ async def test_unstable_term_rendering_keeps_original(repo: Repository, resource
     """第一次保留原样、重译却音译成汉字: 同一个词两次译法不一致, 倾向保留原文."""
     translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的「乌尔特拉超级秀」中出场，和嘉宾一起挑战了各种离奇的企划。"])
 
-    meta, _, kept = await _run_keep(repo, resource_store, translator)
+    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
 
-    assert "ウルトラスーパーショー" in meta.plot and kept == ["ウルトラスーパーショー"]
+    assert "ウルトラスーパーショー" in plot_out and kept == ["ウルトラスーパーショー"]
 
 
 @pytest.mark.asyncio
 async def test_translated_plot_without_residue_is_untouched(repo: Repository, resource_store: ResourceStore) -> None:
     translator = KeptReplay(["⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
 
-    meta, failed, kept = await _run_keep(repo, resource_store, translator)
+    plot_out, failed, kept = await _run_keep(repo, resource_store, translator)
 
     assert len(translator.calls) == 1 and failed == [] and kept == [] and translator.known == []
-    assert meta.plot.startswith("木下ひまり在深夜")
+    assert plot_out.startswith("木下ひまり在深夜")
