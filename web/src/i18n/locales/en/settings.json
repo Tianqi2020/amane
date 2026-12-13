@@ -1543,7 +1543,7 @@
       },
       "actor_avatar": {
         "label": "Upscale actor avatars",
-        "description": "Off by default. When on, the "Upscale" task (all images except posters) also upscales actor avatars, using the same thresholds, model and scale. The upscaled copy is stored separately and the original avatar is kept; failures leave the original untouched and are counted in the task result"
+        "description": "Off by default. When on, the \"Upscale\" task (all images except posters) also upscales actor avatars, using the same thresholds, model and scale. The upscaled copy is stored separately and the original avatar is kept; failures leave the original untouched and are counted in the task result"
       },
       "min_short_side": {
         "label": "Upscale short-side threshold",

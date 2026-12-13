@@ -433,6 +433,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.jpeg_quality": ("tests/sr/test_post.py::test_jpeg_quality_controls_size",),
+    "sr.actor_avatar": ("tests/handlers/test_upscale.py::test_actor_avatar_follows_toggle",),
     "schedule.payload.cleanup": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.r18_import": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
