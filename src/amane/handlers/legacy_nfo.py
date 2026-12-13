@@ -116,6 +116,8 @@ class ImportOutcome:
     """差别很大、大模型明确答了「是同一部」且把握够 (不是因为差别不大没问). 解除 held 只认这一种."""
     memo: JudgeMemo | None = None
     """这次比对里大模型的答复 (见 ``JudgeMemo``)."""
+    field_notes: dict[str, list[str]] = field(default_factory=dict)
+    """字段 -> 取值过程的说明 (并入 ``AggregateResult.field_notes``, 进第二层 ``steps``): 旧 NFO 独有的演员被去掉 / 转待审 / 没有站给名单."""
 
     @property
     def pending(self) -> int:
