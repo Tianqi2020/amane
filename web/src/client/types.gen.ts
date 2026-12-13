@@ -3182,7 +3182,55 @@ export type FacetNameFilmItem = {
     exact: boolean;
 };
 
-export type FacetNameSourceName = 'manual' | 'en' | 'ja';
+/**
+ * FacetNameRevertListResponse
+ */
+export type FacetNameRevertListResponse = {
+    /**
+     * Items
+     */
+    items: Array<FacetNameRevertResponse>;
+};
+
+/**
+ * FacetNameRevertResponse
+ *
+ * 撤回过某次「同步片商 / 厂牌名」的标记: 之后的同步跳过名字落在 ``names_sample`` 里 (按比对键) 的牌子.
+ */
+export type FacetNameRevertResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Task Id
+     *
+     * 被撤回的同步任务号
+     */
+    task_id: number | null;
+    /**
+     * Names Sample
+     *
+     * 涉及的名字样例
+     */
+    names_sample: Array<string>;
+    /**
+     * Name Count
+     *
+     * 涉及的名字数 (比对键)
+     */
+    name_count: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+export type FacetNameSourceName = 'manual' | 'dmm' | 'en' | 'ja';
 
 /**
  * FacetNameSourcesItem
@@ -3333,13 +3381,13 @@ export type FacetNamesConfig = {
     /**
      * Studio Order
      *
-     * 片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的
+     * 片商显示名的取值顺序: manual 手动加的名字 (中文), dmm 库里 DMM 快照里最常见的写法, en r18dev 英文名, ja 日文名; 取第一个有值的
      */
     studio_order?: Array<FacetNameSourceName>;
     /**
      * Publisher Order
      *
-     * 厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用
+     * 厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 默认取 DMM 的写法 (SODSTAR、MONROE 这类 DMM 原样的写法), 库里没有 DMM 快照的牌子用 r18dev 日文名
      */
     publisher_order?: Array<FacetNameSourceName>;
     /**
@@ -3352,6 +3400,44 @@ export type FacetNamesConfig = {
      * 保持原样的名字 (按分类列写法): 这个写法和只差全半角、标点的写法都不写自动规则、不改名不并入; 已有的这类自动规则同步时删掉 (库里已改的名字不改回)
      */
     exclude?: FacetNamesExclude;
+};
+
+/**
+ * FacetNamesDisplayChange
+ *
+ * 牌子的显示名和上次同步 (规则依据里) 的不一样, 或这次票数最多的写法想换却没明显占多数、保持了原显示名 (``held``).
+ */
+export type FacetNamesDisplayChange = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Old
+     */
+    old: string;
+    /**
+     * New
+     */
+    new: string;
+    /**
+     * Leader
+     */
+    leader: string;
+    /**
+     * Basis
+     */
+    basis?: string;
+    /**
+     * Votes
+     */
+    votes?: {
+        [key: string]: number;
+    };
+    /**
+     * Held
+     */
+    held?: boolean;
 };
 
 /**
@@ -3496,6 +3582,50 @@ export type FacetNamesKindOutcome = {
      * Rules Removed
      */
     rules_removed?: number;
+    /**
+     * Rules Stamped
+     */
+    rules_stamped?: number;
+    /**
+     * Display Changes
+     */
+    display_changes?: Array<FacetNamesDisplayChange>;
+    /**
+     * Display Changes Total
+     */
+    display_changes_total?: number;
+    /**
+     * Raw Guarded
+     */
+    raw_guarded?: Array<FacetNamesRawGuarded>;
+    /**
+     * Raw Guarded Total
+     */
+    raw_guarded_total?: number;
+    /**
+     * Side Evidence
+     */
+    side_evidence?: Array<FacetNamesSideEvidence>;
+    /**
+     * Side Evidence Total
+     */
+    side_evidence_total?: number;
+    /**
+     * Film Rules
+     */
+    film_rules?: number;
+    /**
+     * Reverted Skip
+     */
+    reverted_skip?: Array<FacetNamesRevertedSkip>;
+    /**
+     * Reverted Skip Total
+     */
+    reverted_skip_total?: number;
+    /**
+     * Unmapped Reverted Skip
+     */
+    unmapped_reverted_skip?: number;
     /**
      * Entities Renamed
      */
@@ -3667,6 +3797,39 @@ export type FacetNamesMultiple = {
 };
 
 /**
+ * FacetNamesRawGuarded
+ *
+ * 名字比对按名字直接写出的规则被原始快照否掉: 库里有片的某个站点快照 (含旧 NFO) 里这个字段写着这个来源名、可它在 r18dev 里属于别的牌子.
+ * 规则没写 (已有的删掉), 改成逐片处理.
+ */
+export type FacetNamesRawGuarded = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Others
+     */
+    others: Array<string>;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Samples
+     */
+    samples?: Array<string>;
+    /**
+     * Moved
+     */
+    moved?: number;
+};
+
+/**
  * FacetNamesRejected
  *
  * 库里一个名字想改成显示名但被拒绝 (实体已被并发删掉、名字被并发占用又合并不了等); 保持原名, 重跑会再试.
@@ -3707,6 +3870,160 @@ export type FacetNamesRemovedTarget = {
 };
 
 /**
+ * FacetNamesRevertFilm
+ *
+ * 撤回时一部片的名字: 改回 (``restored_to``) 或因为当前值已不是那次同步写入的而保持原样.
+ */
+export type FacetNamesRevertFilm = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Current
+     */
+    current: string;
+    /**
+     * Restored To
+     */
+    restored_to: string;
+    /**
+     * Written
+     */
+    written: string;
+};
+
+/**
+ * FacetNamesRevertKind
+ *
+ * 撤回一次同步: 片商或厂牌一类的结果.
+ */
+export type FacetNamesRevertKind = {
+    /**
+     * Films Restored
+     */
+    films_restored?: number;
+    /**
+     * Films Already
+     */
+    films_already?: number;
+    /**
+     * Films Changed Since
+     */
+    films_changed_since?: number;
+    /**
+     * Restored Items
+     */
+    restored_items?: Array<FacetNamesRevertFilm>;
+    /**
+     * Changed Since Items
+     */
+    changed_since_items?: Array<FacetNamesRevertFilm>;
+    /**
+     * Entities Removed
+     */
+    entities_removed?: Array<string>;
+    /**
+     * Rules Deleted
+     */
+    rules_deleted?: Array<string>;
+    /**
+     * Rules Restored
+     */
+    rules_restored?: Array<string>;
+    /**
+     * Rules Recreated
+     */
+    rules_recreated?: Array<string>;
+    /**
+     * Rules Untouched
+     */
+    rules_untouched?: Array<string>;
+    /**
+     * Rules Recorded
+     */
+    rules_recorded?: boolean;
+    /**
+     * Film Rules Removed
+     */
+    film_rules_removed?: number;
+    /**
+     * Film Rules Restored
+     */
+    film_rules_restored?: number;
+    /**
+     * Marked Names
+     */
+    marked_names?: number;
+};
+
+/**
+ * FacetNamesRevertOutcome
+ *
+ * 撤回一次同步的结果 (预演与真跑同一份计算).
+ */
+export type FacetNamesRevertOutcome = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    studio?: FacetNamesRevertKind;
+    publisher?: FacetNamesRevertKind;
+    /**
+     * Revert Ids
+     */
+    revert_ids?: Array<number>;
+    /**
+     * Notes
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * FacetNamesRevertedSkip
+ *
+ * 同步被撤回过的牌子: 不动规则、不改名, 清掉「撤销过」标记后才重新处理.
+ */
+export type FacetNamesRevertedSkip = {
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Ids
+     */
+    ids?: Array<number>;
+};
+
+/**
+ * FacetNamesSideEvidence
+ *
+ * 旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.
+ */
+export type FacetNamesSideEvidence = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Target
+     */
+    target: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Samples
+     */
+    samples?: Array<string>;
+};
+
+/**
  * FacetNamesSyncResult
  */
 export type FacetNamesSyncResult = {
@@ -3728,6 +4045,7 @@ export type FacetNamesSyncResult = {
     refused?: Array<string>;
     studio?: FacetNamesKindOutcome;
     publisher?: FacetNamesKindOutcome;
+    revert?: FacetNamesRevertOutcome | null;
 };
 
 /**
@@ -3740,6 +4058,12 @@ export type FacetNamesSyncSubmission = {
      * 只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库
      */
     dry_run?: boolean;
+    /**
+     * Revert Task Id
+     *
+     * 撤回这个任务号的同步 (而不是做同步): 逐片按第二层记录的前值改回、规则恢复原状, 并给涉及的牌子记「撤销过」标记 (之后的同步跳过它们). 先预演 (dry_run) 再执行
+     */
+    revert_task_id?: number | null;
     /**
      * Confirm All
      *
@@ -14978,9 +15302,9 @@ export type UnmappedFacetName = {
     /**
      * Reason
      *
-     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改
+     * none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改; reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理
      */
-    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split' | 'by_film_conflict' | 'owner_mismatch';
+    reason: 'none' | 'multiple' | 'manual_conflict' | 'not_in_r18' | 'no_brand_in_r18' | 'contested_in_library' | 'split' | 'by_film_conflict' | 'owner_mismatch' | 'reverted_skip';
     /**
      * 按片反查的统计; 没做按片反查 (排除名单、手动冲突、没有影片) 的名字为空
      */
@@ -19696,6 +20020,52 @@ export type CreateUserTagsResponses = {
 };
 
 export type CreateUserTagsResponse = CreateUserTagsResponses[keyof CreateUserTagsResponses];
+
+export type ListNameRevertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/facets/names-reverts';
+};
+
+export type ListNameRevertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetNameRevertListResponse;
+};
+
+export type ListNameRevertsResponse = ListNameRevertsResponses[keyof ListNameRevertsResponses];
+
+export type ClearNameRevertData = {
+    body?: never;
+    path: {
+        /**
+         * Revert Id
+         */
+        revert_id: number;
+    };
+    query?: never;
+    url: '/api/facets/names-reverts/{revert_id}';
+};
+
+export type ClearNameRevertErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ClearNameRevertError = ClearNameRevertErrors[keyof ClearNameRevertErrors];
+
+export type ClearNameRevertResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type ClearNameRevertResponse = ClearNameRevertResponses[keyof ClearNameRevertResponses];
 
 export type ListFacetsData = {
     body?: never;
