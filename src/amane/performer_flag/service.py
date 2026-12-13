@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import weakref
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -59,8 +61,19 @@ async def _r18_for(r18: R18Database | None, names: Sequence[str]) -> dict[str, l
     return out
 
 
-_RECOMPUTE_LOCK = asyncio.Lock()
-"""全进程同一时刻只算一个重算 (同步后的重算与刮削后的重算不会交错, 晚完成的不会用旧名单覆盖新结果)."""
+_RECOMPUTE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+
+def _recompute_lock() -> asyncio.Lock:
+    """同一事件循环里同一时刻只算一个重算 (同步后的重算与刮削后的重算不会交错, 晚完成的不会用旧名单覆盖新结果).
+
+    按循环懒建: 模块级的 ``asyncio.Lock`` 会绑定第一次争用时的循环, 换了循环 (测试各自起循环) 再争用会 ``RuntimeError``.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _RECOMPUTE_LOCKS.get(loop)
+    if lock is None:
+        lock = _RECOMPUTE_LOCKS[loop] = asyncio.Lock()
+    return lock
 
 
 async def _load_films(repo: Repository) -> list[LibraryFilm]:
@@ -72,13 +85,31 @@ async def _load_films(repo: Repository) -> list[LibraryFilm]:
 
 
 def _convert_page(page: Sequence[FilmRow]) -> list[LibraryFilm]:
-    return [film_from_row(r.metadata_id, r.number, r.raw) for r in page]
+    return [film_from_row(r.metadata_id, r.number, _parse_raw(r.raw)) for r in page]
 
 
-async def recompute(repo: Repository, store: ListStore, *, r18: R18Database | None = None) -> RecomputeStats:
+def _parse_raw(text: str | None) -> dict[str, object] | None:
+    if not text:
+        return None
+    parsed = json.loads(text)
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def recompute(
+    repo: Repository,
+    store: ListStore,
+    *,
+    r18: R18Database | None = None,
+    on_locked: Callable[[], None] | None = None,
+) -> RecomputeStats:
     """重算全部影片与演员的标记. 一律全量: 演员的判定要用到她所有的出演作品 (含只在快照里、没挂到她名下的片),
-    局部重算会与全量结果来回跳, 所以不分范围 (成本由「最短间隔」限制, 见 ``auto``). 拿到锁之后才读名单与影片."""
-    async with _RECOMPUTE_LOCK:
+    局部重算会与全量结果来回跳, 所以不分范围 (成本由「最短间隔」限制, 见 ``auto``). 拿到锁之后才读名单与影片.
+
+    ``on_locked``: 拿到锁之后、读名单与影片之前调用 (重算任务在这里认领「待重算」标记: 之后的变动会重新记标记, 下一轮再算).
+    """
+    async with _recompute_lock():
+        if on_locked is not None:
+            on_locked()
         entries = await store.load_actors()
         works = await store.load_works()
         films = await _load_films(repo)

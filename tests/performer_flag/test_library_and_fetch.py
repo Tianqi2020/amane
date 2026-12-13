@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Callable
 from typing import Any
@@ -142,3 +143,22 @@ async def test_missing_page_is_not_a_stop() -> None:
     fetcher = HostFetcher(FakeClient(gone), "h.example", interval=0.0)  # type: ignore[arg-type]
     with pytest.raises(PageMissing):
         await fetcher.text("https://h.example/a", encoding="utf-8")
+
+
+def test_recompute_lock_is_per_event_loop() -> None:
+    """各事件循环各一把锁: 换了循环再争用不会 RuntimeError (模块级 asyncio.Lock 会绑定第一次争用的循环)."""
+    from amane.performer_flag.service import _recompute_lock
+
+    async def contend() -> int:
+        order: list[int] = []
+
+        async def hold(i: int) -> None:
+            async with _recompute_lock():
+                order.append(i)
+                await asyncio.sleep(0)
+
+        await asyncio.gather(hold(1), hold(2))
+        return len(order)
+
+    assert asyncio.run(contend()) == 2
+    assert asyncio.run(contend()) == 2

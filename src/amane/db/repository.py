@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
+import structlog
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
 
     from ..config.manager import RatingConfig
     from .embeddings import EmbeddingStore
+
+logger = structlog.get_logger()
 
 
 class MediaChangeHook(Protocol):
@@ -94,11 +97,18 @@ class Repository(
         self._performer_flag_pending = path
 
     def mark_performer_flags_pending(self) -> None:  # (fork)
-        """刮削 / 改别名后只记一笔「待重算」; 真正的重算由 ``performer_flag.auto`` 循环按最短间隔排队 (批量刮削不会排出成百上千次全量重算)."""
+        """刮削 / 改别名后只记一笔「待重算」; 真正的重算由 ``performer_flag.auto`` 循环按最短间隔排队 (批量刮削不会排出成百上千次全量重算).
+
+        会在写会话的提交前钩子里调用: 写文件失败 (``OSError``) 只记 warning, 不抛 (否则改别名的事务会跟着回滚); 代价是这次变动要等下次触发才重算.
+        """
         path = self._performer_flag_pending
-        if path is not None and not path.exists():
+        if path is None or path.exists():
+            return
+        try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
+        except OSError:
+            logger.warning("performer flag pending mark failed", path=str(path), exc_info=True)
 
     def performer_flags_pending(self) -> bool:  # (fork)
         path = self._performer_flag_pending

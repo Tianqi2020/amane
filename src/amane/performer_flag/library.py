@@ -44,7 +44,7 @@ OFFICIAL_SITES = frozenset(
 """官方署名来源: 平台 (DMM / r18dev / MGS) 与片商自己的演员表 (片商官网各站, 与 ``aggregate.unmask`` 的清单共用; 无码片商站); 众包站与旧 NFO 不是."""
 
 
-@lru_cache(maxsize=262144)
+@lru_cache(maxsize=65536)
 def match_key(name: str) -> str:
     """``utils.name_key.match_key`` 的带缓存版: 全量重算时同一个署名在成千上万部片里反复出现, 比对键的转换 (繁简转换等) 是大头."""
     return _match_key(name)
