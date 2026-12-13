@@ -19536,7 +19536,14 @@ export type UndoFacetDedupReviewData = {
          */
         review_id: number;
     };
-    query?: never;
+    query?: {
+        /**
+         * Sync Nfo
+         *
+         * 是否排 NFO 同步任务把改回的名字写回 NFO; 关掉时只改库
+         */
+        sync_nfo?: boolean;
+    };
     url: '/api/facet-dedup-reviews/{review_id}/undo';
 };
 
