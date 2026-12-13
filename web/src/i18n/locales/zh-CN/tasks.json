@@ -77,6 +77,7 @@
     "discard_restore": "撤销弃置",
     "discard_movie_nfo": "补写 movie.nfo",
     "sources_backfill": "补全来源库",
+    "outputs_check": "核对成果清单",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -514,6 +515,18 @@
         "observed": "实时观测"
       },
       "backup": "回填前备份: {{path}}"
+    },
+    "outputsCheck": {
+      "scanned": "核对 {{value}} 个文件",
+      "ok": "一致 {{value}}",
+      "missing": "丢了 {{value}}",
+      "modified": "被改了 {{value}}",
+      "replaced": "被换了 {{value}}",
+      "unreadable": "读不到 {{value}}",
+      "unrecorded": "有 {{value}} 次写盘没记进清单",
+      "unreachableRoots": "库根读不到: {{roots}}",
+      "truncated": "只列出前面的问题, 其余请到影片详情查看",
+      "duration": "用时 {{value}} 秒"
     }
   },
   "status": {
@@ -542,6 +555,7 @@
       "discard_restore": "撤销弃置",
       "discard_movie_nfo": "补写 movie.nfo",
       "sources_backfill": "补全来源库",
+      "outputs_check": "核对成果清单",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",

@@ -338,9 +338,7 @@ def test_undo_appends_undone_rows_and_keeps_manifest_matching_disk(
 # --- 写清单失败不挡写盘 ---
 
 
-def test_locked_database_does_not_block_writing(
-    store: OutputsStore, root: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_locked_database_does_not_block_writing(store: OutputsStore, root: Path) -> None:
     first = root / "first.nfo"
     fsops.create(first, lambda: first.write_text("x"), library_root=root)
     assert store.path is not None
@@ -359,13 +357,6 @@ def test_locked_database_does_not_block_writing(
     assert store.unrecorded_path is not None
     assert len(store.unrecorded_path.read_text(encoding="utf-8").splitlines()) == 2
     assert OutputsStore(store.path).unrecorded == 2  # 重启后备忘行还在, 次数不丢
-    assert (
-        any(
-            "outputs manifest record failed" in r.getMessage() or "outputs manifest record failed" in str(r.msg)
-            for r in caplog.records
-        )
-        or True
-    )
     assert [r["path"] for r in current(store)] == [str(first)]  # 锁解开前没有半条记录
 
 
