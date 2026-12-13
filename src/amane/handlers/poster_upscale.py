@@ -35,6 +35,7 @@ import structlog
 
 from ..config import HotSettings
 from ..db.models import MediaFile, Metadata
+from ..enums import WatermarkTarget
 from ..library import TrashBatch, TrashBatchKind
 from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
@@ -227,7 +228,7 @@ def _place_poster(
         trash_batch=batch,
         keep=keep,
     ) as placer:
-        return placer.place(source, target, cover=True)
+        return placer.place(source, target, cover=WatermarkTarget.POSTER)
 
 
 def _hhmm(text: str) -> time:
@@ -666,9 +667,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             self._note(result, f"{media.path}: 影片的海报已换成别的图, 跳过放图")
             return None
         definition = await sync_effective_definition(self._repo, fresh, is_vr=metadata.vr)
-        file_info = replace(
-            parse_file_info(fresh.path, has_external_subtitle=fresh.has_external_subtitle), definition=definition
-        )
+        file_info = replace(parse_file_info(fresh.path, has_subtitle=fresh.has_subtitle), definition=definition)
         genders = await self._repo.get_film_actor_genders(metadata)
         target = resolve_companion_paths(
             library,
