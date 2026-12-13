@@ -27,7 +27,11 @@ def test_upgrade_moves_old_finding_of_rechecked_rows(tmp_path: Path) -> None:
     with engine.begin() as conn:
         conn.execute(text(_INSERT_LIBRARY), {"path": str(tmp_path)})
         library_id = conn.execute(text("SELECT id FROM libraries")).scalar_one()
-        conn.execute(text("INSERT INTO metadata (number, created_at, updated_at) VALUES ('MOON-003', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"))
+        conn.execute(
+            text(
+                "INSERT INTO metadata (number, created_at, updated_at) VALUES ('MOON-003', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+            )
+        )
         meta_id = conn.execute(text("SELECT id FROM metadata")).scalar_one()
         for name, resolution, status in (("A", "RECHECKED", "RESOLVED"), ("B", None, "PENDING")):
             conn.execute(
@@ -37,7 +41,9 @@ def test_upgrade_moves_old_finding_of_rechecked_rows(tmp_path: Path) -> None:
                 ),
                 {"path": f"/m/{name}.mp4", "lib": library_id},
             )
-            media_id = conn.execute(text("SELECT id FROM media_files WHERE path = :p"), {"p": f"/m/{name}.mp4"}).scalar_one()
+            media_id = conn.execute(
+                text("SELECT id FROM media_files WHERE path = :p"), {"p": f"/m/{name}.mp4"}
+            ).scalar_one()
             conn.execute(
                 text(
                     "INSERT INTO identity_reviews (media_file_id, kind, metadata_id, verdict, confidence, reason, "
