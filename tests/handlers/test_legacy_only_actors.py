@@ -51,13 +51,14 @@ def _ctx(table: Mapping[str, int] | None = None) -> RuleContext:
 
 @pytest.mark.asyncio
 async def test_site_list_without_the_name_drops_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    # REAL-923: javbus 单站写了 那々未. 默认原始写法保护 (任一站写过都不筛) 不筛它; 要求两个站点组时才进筛选.
+    # REAL-923: javbus 单站写了 那々未. 默认 (至少两个站点组写过才保护) 仍进筛选; 改成 1 则不筛.
     sites = {"dmm": ["木下ひまり（花沢ひまり）"], "javbus": ["那々未", "花沢ひまり"]}
+    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 1)
     protected = await screen_legacy_actors(
         ["那々未", "木下ひまり"], ["木下ひまり"], sites, _ctx(), policy=LegacyActorPolicy.DROP
     )
     assert not protected.unsupported and protected.kept == ["那々未", "木下ひまり"]
-    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 2)
+    monkeypatch.undo()
     screen = await screen_legacy_actors(
         ["那々未", "木下ひまり"],
         ["木下ひまり"],
@@ -536,7 +537,7 @@ async def test_a_name_written_by_a_site_is_never_nfo_only_even_when_the_merged_l
     other = await screen_legacy_actors(
         ["绀野光", "咲坂花恋", "路人"],
         ["咲坂花恋"],
-        {"javbus": ["紺野光", "咲坂花恋"]},
+        {"javbus": ["紺野光", "咲坂花恋"], "javdb": ["紺野光"]},
         _ctx(),
         policy=LegacyActorPolicy.DROP,
     )
@@ -544,13 +545,54 @@ async def test_a_name_written_by_a_site_is_never_nfo_only_even_when_the_merged_l
 
 
 @pytest.mark.asyncio
-async def test_written_protection_can_require_two_site_groups(monkeypatch: pytest.MonkeyPatch) -> None:
-    """常量 ``WRITTEN_PROTECT_MIN_GROUPS`` 改成 2: 只有一个站点组写过的人 (dmm 与 r18dev 算一组) 仍进筛选."""
-    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 2)
+async def test_written_protection_needs_two_site_groups_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认至少两个站点组写过才保护 (dmm 与 r18dev 算一组); 常量改成 1 则任何一个站写过都不筛."""
     sites = {"javbus": ["甲", "那々未"], "dmm": ["甲"], "r18dev": ["甲"]}
     one = await screen_legacy_actors(["甲", "那々未"], ["甲"], sites, _ctx(), policy=LegacyActorPolicy.DROP)
     assert list(one.unsupported) == ["那々未"]
+    same_group = await screen_legacy_actors(
+        ["甲", "乙"], ["甲"], {"dmm": ["甲", "乙"], "r18dev": ["甲", "乙"]}, _ctx(), policy=LegacyActorPolicy.DROP
+    )
+    assert list(same_group.unsupported) == ["乙"]  # dmm 与 r18dev 是一个站点组
     two = await screen_legacy_actors(
         ["甲", "那々未"], ["甲"], {**sites, "avbase": ["那々未"]}, _ctx(), policy=LegacyActorPolicy.DROP
     )
     assert not two.unsupported
+    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 1)
+    relaxed = await screen_legacy_actors(["甲", "那々未"], ["甲"], sites, _ctx(), policy=LegacyActorPolicy.DROP)
+    assert not relaxed.unsupported
+
+
+@pytest.mark.asyncio
+async def test_screen_notes_tell_one_group_writers_from_names_nobody_wrote() -> None:
+    screen = await screen_legacy_actors(
+        ["甲", "乙", "丙"],
+        ["甲"],
+        {"dmm": ["甲"], "r18dev": ["甲"], "javbus": ["甲", "乙"]},
+        _ctx(),
+        policy=LegacyActorPolicy.PENDING,
+    )
+    assert screen.written_notes == {"乙": "只有一个站点组写过（javbus）", "丙": "没有任何站写过"}
+    assert "乙 (只有一个站点组写过（javbus）)" in screen.reason and "丙 (没有任何站写过)" in screen.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", [LegacyActorPolicy.PENDING, LegacyActorPolicy.DROP])
+async def test_review_row_evidence_records_how_each_screened_name_was_written(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, policy: LegacyActorPolicy
+) -> None:
+    from amane.handlers.legacy_nfo import WRITTEN_BY_KEY
+
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", policy)
+    handler = _handler(repo, resource_store, ActorsCrawler([]), None)
+    nfo = MediaMetadata(number="ABC-123", actors=[FilmActor(name=n) for n in ("甲", "乙", "丙")])
+    metadata = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="甲")])
+    site_raw = {
+        "dmm": {"number": "ABC-123", "actors": [{"name": "甲"}]},
+        "javbus": {"number": "ABC-123", "actors": [{"name": "甲"}, {"name": "乙"}]},
+    }
+
+    _, _, out = await handler._judge_against_nfo("ABC-123", nfo, metadata, site_raw, None, 0.8)
+
+    row = next(r for r in out.reviews if r.field is F.ACTORS)
+    assert row.evidence[WRITTEN_BY_KEY] == ["乙: 只有一个站点组写过（javbus）", "丙: 没有任何站写过"]
