@@ -10139,7 +10139,10 @@ export const HotSettingsSchema = {
                     leaked: 'top_left',
                     subtitle: 'top_left',
                     uncensored: 'top_left'
-                }
+                },
+                targets: [
+                    'poster'
+                ]
             }
         },
         llm: {
@@ -29283,6 +29286,13 @@ export const WatermarkConfigSchema = {
             type: 'object',
             title: 'Corners',
             'x-frozen-keys': true
+        },
+        targets: {
+            items: {
+                $ref: '#/components/schemas/WatermarkTarget'
+            },
+            type: 'array',
+            title: 'Targets'
         }
     },
     additionalProperties: false,
@@ -29314,6 +29324,16 @@ export const WatermarkKindSchema = {
     ],
     title: 'WatermarkKind',
     description: '整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.'
+} as const;
+
+export const WatermarkTargetSchema = {
+    type: 'string',
+    enum: [
+        'poster',
+        'thumb'
+    ],
+    title: 'WatermarkTarget',
+    description: '角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.'
 } as const;
 
 export const WitnessOutcomeSchema = {
