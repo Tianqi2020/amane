@@ -945,6 +945,18 @@ class TestScanOnlyDuplicateAlerts:
         await self._drain()
         assert calls == []
 
+        # 前端每次保存都发整张表单: 带着没变的库名、去向、自动整理也不重算.
+        unchanged = {
+            "name": lib["name"],
+            "auto_organize": False,
+            "organize_target_id": None,
+            "misfit_target_id": None,
+            "write_nfo": True,
+        }
+        assert (await client.patch(f"libraries/{lib['id']}", json=unchanged)).status_code == 200
+        await self._drain()
+        assert calls == []
+
         assert (await client.patch(f"libraries/{lib['id']}", json={"auto_organize": True})).status_code == 200
         await self._drain()
         assert len(calls) == 1
