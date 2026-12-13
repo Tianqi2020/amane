@@ -5229,7 +5229,7 @@ export type HotSettings = {
 /**
  * IdentityAction
  */
-export type IdentityAction = 'same' | 'nfo' | 'online' | 'undo';
+export type IdentityAction = 'same' | 'nfo' | 'online' | 'rejudge' | 'undo';
 
 /**
  * IdentityDifference
@@ -5279,6 +5279,10 @@ export type IdentityResolveRequest = {
      * Note
      */
     note?: string | null;
+    /**
+     * Decided By
+     */
+    decided_by?: string | null;
 };
 
 /**
@@ -5294,6 +5298,10 @@ export type IdentityResolveResponse = {
      * Organize Ready
      */
     organize_ready?: boolean;
+    /**
+     * Rescrape Task Ids
+     */
+    rescrape_task_ids?: Array<number>;
 };
 
 /**
