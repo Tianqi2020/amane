@@ -55,6 +55,12 @@ WRITTEN_BY_KEY = "_legacy_actors_written"
 审核时一眼分得出. 与 ``DROPPED_ACTORS_KEY`` 一样不算站点证据."""
 
 
+MERGED_ACTORS_KEY = "_legacy_actors_merged"
+"""判定行 ``evidence`` 里记 UNION 时因为与网上某人是同一人 (强证据) 而没并进名单的旧 NFO 演员 (每人一条「旧写法 = 网上写法 (依据)」);
+疑似同一人 (只有别名表) 的写 ``SUSPECT_ACTORS_KEY``. 不算站点证据."""
+SUSPECT_ACTORS_KEY = "_legacy_actors_duplicate_suspect"
+
+
 def site_evidence(evidence: Mapping[str, FieldValue]) -> dict[str, FieldValue]:
     """判定行的站点证据 (去掉下划线开头的内部记录)."""
     return {key: value for key, value in evidence.items() if not key.startswith("_")}
@@ -141,6 +147,8 @@ class ImportOutcome:
     """差别很大、大模型明确答了「是同一部」且把握够 (不是因为差别不大没问). 解除 held 只认这一种."""
     memo: JudgeMemo | None = None
     """这次比对里大模型的答复 (见 ``JudgeMemo``)."""
+    duplicate_suspects: dict[str, str] = field(default_factory=dict)
+    """UNION 时旧 NFO 里疑似与网上某人同一人 (没有强证据) 而没并进名单的人 -> 网上的写法; 调用方记成共演待审 (``duplicate_suspect``)."""
     field_notes: dict[str, list[str]] = field(default_factory=dict)
     """字段 -> 取值过程的说明 (并入 ``AggregateResult.field_notes``, 进第二层 ``steps``): 旧 NFO 独有的演员被去掉 / 转待审 / 没有站给名单."""
 

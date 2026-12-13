@@ -631,6 +631,9 @@ class CostarReason(StrEnum):
     """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁."""
     IDENTITY_SUSPECT = "identity_suspect"
     """演员库里这个人的站点结果身份核对 (Q108) 都不通过 (suspect / foreign), 不能当作是这个人."""
+    DUPLICATE_SUSPECT = "duplicate_suspect"
+    """旧 NFO 里的这个人与网上名单里的某人疑似是同一人 (只有演员库别名表或比对键撞上, 没有强证据), 最终名单先只写网上的写法;
+    采纳 = 他是另一个人, 补进名单; 撤回 = 确是同一人."""
     APPROVED = "approved"
     """``ADOPTED`` / ``SOURCE_GONE`` 的原因: 用户在待审里采纳的."""
     IDENTITY_CONFIRMED = "identity_confirmed"

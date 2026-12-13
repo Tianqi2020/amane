@@ -130,6 +130,7 @@ from .conflict_rules import (
     RuleContext,
     apply_conflict_rules,
     apply_fallback_rules,
+    duplicate_costar_entry,
     genders_from_raw,
     male_actor_names,
     pending_ruling,
@@ -143,7 +144,9 @@ from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_chan
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
     DROPPED_ACTORS_KEY,
+    MERGED_ACTORS_KEY,
     NFO_SOURCE,
+    SUSPECT_ACTORS_KEY,
     WRITTEN_BY_KEY,
     ImportOutcome,
     JudgeMemo,
@@ -1713,6 +1716,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             setattr(result.metadata, column.name, getattr(working, column.name))
         result.raw[NFO_SOURCE] = nfo.model_dump()
         result.field_sources.update(result.metadata.field_sources)
+        self._add_duplicate_costars(result, outcome)
         current().info(
             "legacy nfo snapshot applied",
             filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
@@ -1766,6 +1770,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             actor_identity=self._load_actor_identity,
             actor_key_ids=self._repo.actor_ids_by_match_key,
             actor_males=self._repo.actor_male_names,
+            actor_links=self._repo.actor_strong_links,
         )
         site_lists = {key: [a.name for a in item.actors] for key, item in site_results.items() if key != NFO_SOURCE}
         written_lists = (
@@ -1878,6 +1883,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             screen = tidy.screen if screen is None or not screen.unsupported else screen
         if screen is not None:
             self._record_actor_screen(outcome, comparisons, screen)
+        outcome.duplicate_suspects = dict(tidy.suspects)
         if male_removed or tidy.removed:
             tidy = dataclasses.replace(tidy, removed=[*male_removed, *tidy.removed], males=[*male_removed, *tidy.males])
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
@@ -1899,6 +1905,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return comparisons, conflicts, outcome
 
     @staticmethod
+    def _add_duplicate_costars(result: AggregateResult, outcome: ImportOutcome | None) -> None:
+        """疑似同一人而没并进名单的旧 NFO 演员记成共演待审 (``duplicate_suspect``): 审核页看得到, 采纳 = 另一个人补进名单."""
+        if outcome is None:
+            return
+        for name, other in outcome.duplicate_suspects.items():
+            if any(c.get("name") == name for c in result.costars):
+                continue
+            result.costars.append(duplicate_costar_entry(name, other))
+
+    @staticmethod
     def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:
         """最终名单收口去掉的旧 NFO 演员 (男演员 / 同一人的另一种写法 / 没过筛选被去掉的) 留痕: 判定行存旧 NFO 的完整名单,
         被去掉的人记在证据里 (与旧 NFO 独有演员被去掉同一套, 重算时按它还原比对值, 审核选「保留 NFO」整份恢复)."""
@@ -1913,12 +1929,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         removed = [*before, *(n for n in tidy.removed if n not in before)]
         review.nfo_value = list(original)
         review.evidence = {**review.evidence, DROPPED_ACTORS_KEY: removed}
+        if tidy.merged:
+            review.evidence[MERGED_ACTORS_KEY] = [f"{n} = {o} ({kind})" for n, (o, kind) in tidy.merged.items()]
+        if tidy.suspects:
+            review.evidence[SUSPECT_ACTORS_KEY] = [f"{n} ≈ {o}" for n, o in tidy.suspects.items()]
         notes = []
         if tidy.males:
             notes.append(f"男演员 {'、'.join(tidy.males)} 不收")
-        others = [n for n in tidy.removed if n not in tidy.males]
+        if tidy.merged:
+            notes.append(f"{'、'.join(tidy.merged)} 与网上名单是同一人 (强证据), 只留网上的写法")
+        if tidy.suspects:
+            notes.append(
+                f"{'、'.join(tidy.suspects)} 疑似与网上名单是同一人 (只有别名表), 先只写网上的写法, 已记共演待审"
+            )
+        others = [n for n in tidy.removed if n not in tidy.males and n not in tidy.merged and n not in tidy.suspects]
         if others:
-            notes.append(f"{'、'.join(others)} 与网上名单是同一人或没过筛选, 不并入")
+            notes.append(f"{'、'.join(others)} 没过「写过」筛选, 不并入")
         if review.reason and notes:
             review.reason = f"{review.reason} [{'; '.join(notes)}]"
 
@@ -2050,6 +2076,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             unmask=unmask,
             written=written_raw(result.raw),
         )
+        self._add_duplicate_costars(result, outcome)
         if memo is not None:
             # 第一次比对的结论原样保留: 第二次比的是扣掉 held 站后的结果, 不能用它推翻 / 抹掉前一次的结论.
             outcome.identity = memo.finding
@@ -2145,6 +2172,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         unmask=unmask,
                         written=written_raw(result.raw),
                     )
+                    self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
                         if review.reason:
