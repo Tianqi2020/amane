@@ -11,7 +11,7 @@ import pytest
 from sqlmodel import col, select
 
 from amane.db import raw_archive
-from amane.db.models import FacetFilmRule, FacetKind, Metadata, Task, TaskStatus, TaskType
+from amane.db.models import FacetFilmRule, FacetKind, FacetRuleChange, Metadata, Task, TaskStatus, TaskType
 from amane.db.repo_types import WriteMode
 from tests.handlers.test_facet_names_by_film import MAKERS as BF_MAKERS
 from tests.handlers.test_facet_names_by_film import video
@@ -357,7 +357,10 @@ async def test_revert_note_ignores_failed_syncs_that_were_refused(repo: Reposito
         return row.id
 
     refused_id = await failed({"refused": ["要删太多规则, 拒绝执行"]})
-    changed_id = await failed({"refused": []})  # 有改名被拒绝的失败同步: 改过库
+    changed_id = await failed({"refused": []})  # 有改名被拒绝的失败同步: 改过库 (写规则时留过 run 记号)
+    async with repo._write_session() as session:
+        session.add(FacetRuleChange(task_id=changed_id, kind=FacetKind.STUDIO, source_name="", change="run"))
+        await session.commit()
 
     _id, done, ok, error = await _task(repo, handler, revert_task_id=sync_id, dry_run=True)
 

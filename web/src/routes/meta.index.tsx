@@ -51,6 +51,7 @@ import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet
 import {
   FacetFilterControls,
   type FilePhaseFilters,
+  type PerformerFlagFilters,
   type HasFilesFilter,
 } from "@/components/media/facet-filter-controls";
 import {
@@ -148,6 +149,11 @@ function MetaIndexPage() {
     items: search.missing ?? [],
     unscrapedOnly: search.missing_unscraped != null,
   };
+  const performerFlag: PerformerFlagFilters = {
+    level: search.performer_flag ?? null,
+    category: search.performer_category ?? null,
+  };
+  const performerFlagActive = performerFlag.level !== null || performerFlag.category !== null;
   const completenessActive =
     completenessMode === "required" ||
     (completenessMode === "items" && completeness.items.length > 0);
@@ -170,6 +176,7 @@ function MetaIndexPage() {
       discarded !== null ||
       phaseActive ||
       completenessActive ||
+      performerFlagActive ||
       libraryIds.length > 0 ||
       search.match_any != null,
   );
@@ -201,6 +208,8 @@ function MetaIndexPage() {
     missing: completenessMode === "items" ? search.missing : undefined,
     missing_required: completenessMode === "required" ? true : undefined,
     missing_unscraped: completenessActive && completeness.unscrapedOnly ? true : undefined,
+    performer_flag: performerFlag.level ?? undefined,
+    performer_category: performerFlag.category ? [performerFlag.category] : undefined,
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -422,6 +431,17 @@ function MetaIndexPage() {
     });
   }
 
+  function setPerformerFlagFilter(value: PerformerFlagFilters) {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        performer_flag: value.level ?? undefined,
+        performer_category: value.category ?? undefined,
+        page: 1,
+      }),
+    });
+  }
+
   function setCompletenessFilter(value: CompletenessFilter) {
     setItemsModePending(value.mode === "items");
     void navigate({
@@ -455,6 +475,7 @@ function MetaIndexPage() {
     discarded !== null ||
     phaseActive ||
     completenessActive ||
+    performerFlagActive ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -667,6 +688,8 @@ function MetaIndexPage() {
           onFilePhaseChange={setFilePhaseFilter}
           completeness={completeness}
           onCompletenessChange={setCompletenessFilter}
+          performerFlag={performerFlag}
+          onPerformerFlagChange={setPerformerFlagFilter}
         />
       }
     >
@@ -796,6 +819,24 @@ function MetaIndexPage() {
               color="grape"
               label={`${t("search.contentType")}: ${t(`search.contentTypes.${filePhase.content_type}`)}`}
               onRemove={() => setFilePhaseFilter({ ...filePhase, content_type: null })}
+            />
+          )}
+          {performerFlagActive && (
+            <BrowseFilterChip
+              color="orange"
+              label={`${t("search.performerFlag")}: ${[
+                performerFlag.level === null
+                  ? null
+                  : performerFlag.level === "any"
+                    ? t("search.performerFlagAny")
+                    : t(`search.performerFlagLevels.${performerFlag.level}`),
+                performerFlag.category === null
+                  ? null
+                  : t(`performerFlag.categories.${performerFlag.category}`),
+              ]
+                .filter((part) => part !== null)
+                .join(" / ")}`}
+              onRemove={() => setPerformerFlagFilter({ level: null, category: null })}
             />
           )}
           {completenessActive && (
