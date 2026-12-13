@@ -390,6 +390,33 @@ class TestExternalSubtitle:
         assert reads == []
 
     @pytest.mark.asyncio
+    async def test_library_subtitle_switch_change_invalidates_the_cache(
+        self, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """库的字幕发现开关变了: 字幕文件没变也不沿用旧记录, 关掉记 disabled, 再打开重新读."""
+        video = tmp_path / "MIDV-014.mp4"
+        video.touch()
+        (tmp_path / "MIDV-014.srt").write_text(CHINESE_SRT, encoding="utf-8")
+        library = await self._library(repo, tmp_path)
+        media = await register_media_file(repo, _library_id(library), video, library=library)
+        assert media.has_subtitle is True
+        reads: list[Path] = []
+        real = subtitle_judgement.judge_subtitle_file
+        monkeypatch.setattr(subtitle_judgement, "judge_subtitle_file", lambda path: (reads.append(path), real(path))[1])
+
+        closed = library.model_copy(update={"subtitle_extensions": []})
+        await refresh_external_subtitle(repo, media, closed)
+        assert (media.has_external_subtitle, media.chinese_subtitle, media.has_subtitle) == (False, False, False)
+        assert media.subtitle_judgement is not None
+        assert media.subtitle_judgement["outcome"] == "disabled"
+        assert reads == []
+
+        await refresh_external_subtitle(repo, media, library)  # 重新打开: 旧的 disabled 记录不能沿用
+        assert media.subtitle_judgement["outcome"] == "chinese"
+        assert reads == [tmp_path / "MIDV-014.srt"]
+        assert media.has_subtitle is True
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["MIDV-004-C.mp4", "MIDV-004-UC.mp4", "MIDV-004 中字.mp4", "[简中]MIDV-004.mp4"])
     async def test_name_marker_without_subtitle_file_gives_no_mark(self, repo: Repository, tmp_path: Path, name: str):
         video = tmp_path / name
