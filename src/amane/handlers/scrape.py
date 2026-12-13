@@ -140,6 +140,7 @@ from .identity import merge_identity_findings, source_identity_finding, update_i
 from .legacy_nfo import (
     DROPPED_ACTORS_KEY,
     NFO_SOURCE,
+    WRITTEN_BY_KEY,
     ImportOutcome,
     JudgeMemo,
     SnapshotImport,
@@ -1854,18 +1855,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         if screen.notes:
             outcome.field_notes[str(MetadataField.ACTORS)] = screen.notes
-        if not screen.dropped:
+        if not screen.unsupported:
             return
         dropped = list(screen.unsupported)
+        written = [f"{name}: {note}" for name, note in screen.written_notes.items()]
         existing = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
         if existing is not None:
-            existing.nfo_value = list(screen.original)
-            existing.evidence = {**existing.evidence, DROPPED_ACTORS_KEY: dropped}
-            if existing.reason:
-                existing.reason = f"{existing.reason} [{screen.reason}]"
+            existing.evidence = {**existing.evidence, WRITTEN_BY_KEY: written}
+            if screen.dropped:
+                existing.nfo_value = list(screen.original)
+                existing.evidence[DROPPED_ACTORS_KEY] = dropped
+                if existing.reason:
+                    existing.reason = f"{existing.reason} [{screen.reason}]"
             return
         c = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
-        if c is None or c.nfo is None or c.online is None:
+        if not screen.dropped or c is None or c.nfo is None or c.online is None:
             return
         outcome.reviews.append(
             NfoFieldReview(
@@ -1875,7 +1879,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 choice=NfoReviewChoice.ONLINE,
                 nfo_value=list(screen.original),
                 online_value=c.online,
-                evidence={**c.evidence, DROPPED_ACTORS_KEY: dropped},
+                evidence={**c.evidence, DROPPED_ACTORS_KEY: dropped, WRITTEN_BY_KEY: written},
                 confidence=None,
                 reason=f"{RULE_REASON_PREFIX} {screen.reason}",
             )

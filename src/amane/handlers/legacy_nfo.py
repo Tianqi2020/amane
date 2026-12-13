@@ -50,6 +50,11 @@ DROPPED_ACTORS_KEY = "_legacy_actors_dropped"
 下划线开头的键不是站点, 不算站点证据 (``site_evidence``)."""
 
 
+WRITTEN_BY_KEY = "_legacy_actors_written"
+"""判定行 ``evidence`` 里记进筛选的旧 NFO 演员各自的写过情况 (每人一条「名字: 文案」): 「只有一个站点组写过 (站名)」或「没有任何站写过」,
+审核时一眼分得出. 与 ``DROPPED_ACTORS_KEY`` 一样不算站点证据."""
+
+
 def site_evidence(evidence: Mapping[str, FieldValue]) -> dict[str, FieldValue]:
     """判定行的站点证据 (去掉下划线开头的内部记录)."""
     return {key: value for key, value in evidence.items() if not key.startswith("_")}
