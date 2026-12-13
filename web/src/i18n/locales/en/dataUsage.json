@@ -263,7 +263,7 @@
     "current": "{{value}} entries",
     "loadError": "Failed to load the output manifest",
     "disabled": "The output manifest is disabled (its database could not be opened); writes are unaffected.",
-    "unrecorded": "{{value}} writes since the last check were not recorded in the manifest ({{total}} in total; the manifest database could not be written; the write itself completed). See the log and outputs.unrecorded.jsonl in the data directory. The count restarts from 0 after the next check.",
+    "unrecorded": "{{value}} writes since the last full-library check were not recorded in the manifest ({{total}} in total; the manifest database could not be written; the write itself completed). See the log and outputs.unrecorded.jsonl in the data directory. The count restarts from 0 after the next full-library check (a check of one film or one library does not reset it).",
     "neverChecked": "Never checked.",
     "ok": "{{value}} match",
     "problems": "{{value}} with problems",

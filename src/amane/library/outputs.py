@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -49,6 +49,9 @@ from ..sources.safeopen import DatabaseUnavailable, OpenBackoff, precheck, sqlit
 from ..utils.path import link_target, path_key, strip_extended_prefix
 from .journal import HASH_LIMIT_BYTES, MTIME_TOLERANCE_NS, get_journal
 from .rules import RESERVED_DIRNAMES
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
 
 logger = structlog.get_logger()
 
@@ -809,6 +812,18 @@ class OutputsStore:
 _current = OutputsStore(None)
 
 
+async def refresh_library_registry(repo: Repository) -> None:
+    """增 / 删 / 改媒体库后重读库列表, 刷新清单的库登记 (按库根补库 id); 失败只记日志, 不影响库操作."""
+    store = _current
+    if not store.enabled:
+        return
+    try:
+        libraries = await repo.list_libraries()
+        store.register_libraries([(lib.path, lib.id) for lib in libraries if lib.id is not None])
+    except Exception as exc:
+        logger.warning("outputs library registry refresh failed", error=str(exc))
+
+
 def get_outputs() -> OutputsStore:
     return _current
 
@@ -967,7 +982,8 @@ def record_move(
             is_dir = moved is not None and moved.entry == "dir"
         if not src_reserved and not dest_only:
             action = OutputAction.REMOVE if dst_reserved else OutputAction.MOVE_OUT
-            # 源侧的库按源路径所在的已登记库根推断 (整理是从别的库 / 库外挪进来的), 推断不出才用调用方给的库根与归属上下文.
+            # 源侧的库按源路径所在的已登记库根推断 (整理是从别的库 / 库外挪进来的). 推断不出 (源不在任何已登记库里) 时库根留空:
+            # 调用方给的库根是目标库的, 安到库外的源头上会让核对按目标库的可达性误判; 库 id 仍取归属上下文 (这部片所属的库), 只供按库筛选.
             located = store.locate(source)
             rows.append(
                 _row(
@@ -1197,14 +1213,20 @@ def _settle_row(store: OutputsStore, path: str, previous: Mapping[str, Any], seq
 
     路径上没东西 → ``undone``. 路径上有东西 (撤回把原件放回来了) → 在这个路径的历史行里从新到旧找「应有东西」的行, 跳过本条账本条目自己
     写的行, 取第一条指纹与磁盘一致的, 追加一行复制它 (放回的正是 amane 撤回前写的成果, 例如测试模式关着时写的 NFO); 找不到才 ``undone``.
+    历史里没有可匹配的行时不给磁盘上的文件算指纹 (整理 MDCx 旧库再撤回时, 放回来的原件是图片 / NFO / 预告片, 白读一遍 NAS).
     """
-    disk = take_print(Path(path), OutputKind.OTHER)
+    present = {a.value for a in PRESENT_ACTIONS}
+    candidates = [
+        c
+        for c in store.history_of(output_key(path))
+        if c["action"] in present
+        and not (
+            seq is not None and c["journal_seq"] == seq and c["test_mode"]
+        )  # 本条账本条目自己写出的行, 撤回已把产物去掉了
+    ]
+    disk = take_print(Path(path), OutputKind.OTHER) if candidates else None
     if disk is not None:
-        for candidate in store.history_of(output_key(path)):
-            if candidate["action"] not in {a.value for a in PRESENT_ACTIONS}:
-                continue
-            if seq is not None and candidate["journal_seq"] == seq and candidate["test_mode"]:
-                continue  # 本条账本条目自己写出的行, 撤回已把它的产物去掉了
+        for candidate in candidates:
             if not _same_as_disk(candidate, disk):
                 continue
             if candidate["id"] == previous["id"]:
@@ -1231,7 +1253,10 @@ def record_undone(path: Path | str, *, journal_seq: int | None = None) -> None:
             row = _settle_row(store, normalize_path(path), previous, journal_seq)
             if row is not None:
                 rows.append(row)
-        if journal_seq is not None:
+        # 子行只对目录查 (文件没有子行): 上一行记的是目录, 或磁盘上现在是目录.
+        if journal_seq is not None and (
+            (previous is not None and previous.get("entry") == "dir") or _is_dir_nofollow(path)
+        ):
             for child in store.current_under(output_key(path)):
                 if child["journal_seq"] != journal_seq or not child["test_mode"]:
                     continue

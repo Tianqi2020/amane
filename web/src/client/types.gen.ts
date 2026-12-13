@@ -10063,7 +10063,7 @@ export type OutputsSummaryResponse = {
     /**
      * Unrecorded Since Check
      *
-     * 上次核对以来新增的「没记进清单」次数 (没核对过时等于 unrecorded); 上次核对时的累计数记在核对结果里
+     * 上次全库核对以来新增的「没记进清单」次数 (只核对一部片 / 一个库 / 一种成果的核对不清零; 没做过全库核对时等于 unrecorded); 核对时的累计数记在核对结果里
      */
     unrecorded_since_check: number;
     /**
