@@ -186,7 +186,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ## 图像超分
 
-刮削主流程**不再超分** (不管 `sr.enabled`), serve 也不触发. 超分只经两个任务: `POSTER_UPSCALE` (批量补做影片海报, 手动或定时, 见下) 与通用 `UPSCALE` (扫描全部 Resource). `sr.enabled` 的含义是「是否允许批量超分任务运行」, 关闭时任务返回 `success=false` / `error="超分未启用: …"` / `result.enabled=false`; `sr.concurrency` 仍是全局并发上限.
+刮削主流程**不再超分** (不管 `sr.enabled`), serve 也不触发. 超分只经两个任务: `POSTER_UPSCALE` (批量补做影片海报, 手动或定时, 见下) 与通用 `UPSCALE` (扫描全部 Resource; 演员头像资源默认跳过, `sr.actor_avatar` 开启才处理, 头像集合按 `Actor.image_urls` 判, 成品另存、原图保留、失败不动原图). `sr.enabled` 的含义是「是否允许批量超分任务运行」, 关闭时任务返回 `success=false` / `error="超分未启用: …"` / `result.enabled=false`; `sr.concurrency` 仍是全局并发上限.
 
 **原图与成品分开存、互不覆盖**: `Resource` 的文件 (`resources/<xx>/<hash>.<ext>`) 永远是来源原图; 成品另存 `{data_dir}/resources-sr/<xx>/<hash>.<ext>`, 路径、尺寸、sha256、媒体类型与所用参数 (`preset` / `outscale` / `output_format` / `jpeg_quality`) 记在 `Resource.meta['sr']`, 不需要迁移. 对外提供 (`GET /resources/{hash}`、整理取图、`handlers/file.py`) 时有有效成品用成品 (`ResourceStore.served` / `preferred`: 成品文件在、大小相符、`src_sha256` 仍等于原图哈希), 否则回落原图; 库文件夹里只放一份. 重新超分永远从原图出发, 不叠加放大.
 
