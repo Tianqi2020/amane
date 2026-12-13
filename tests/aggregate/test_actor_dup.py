@@ -9,6 +9,7 @@ import pytest
 from amane.aggregate.actor_dup import (
     ActorDupInput,
     DupGroup,
+    FilmCredits,
     Verdict,
     is_group_name,
     judge_actor_duplicates,
@@ -327,3 +328,138 @@ def test_shared_films_are_noted_not_blocking(films: int) -> None:
     group = _only(judge_actor_duplicates([a, b]))
     assert group.verdict is Verdict.STRONG
     assert any("同时挂着两边" in e for e in group.evidence) == bool(films)
+
+
+# ---- 交叉署名佐证 (台账 Q185): 站 id 判强的组, 还要有影片站把一方的片署成另一方的名字 ----
+
+STRONG_IDS = {"minnano": "https://www.minnano-av.com/actress100.html", "avbase": "55"}
+
+
+def _pair(films: int = 1) -> list[ActorDupInput]:
+    """两个站 id 判强的实体 (甲: 影片 100; 乙: 影片 200)."""
+    return [_a(1, "测试甲", ids=STRONG_IDS, films=films), _a(2, "测试乙", ids=STRONG_IDS, films=films)]
+
+
+def _credits(**by_film: dict[str, tuple[str, ...]]) -> FilmCredits:
+    """``by_film``: ``f100={"javdb": ("测试乙",)}`` -> 影片 100 在 javdb 署成测试乙."""
+    sites = {int(k[1:]): v for k, v in by_film.items()}
+    return FilmCredits(numbers={f: f"NUM-{f}" for f in sites}, sites=sites)
+
+
+def _sole(groups: list[DupGroup]) -> DupGroup:
+    [group] = groups
+    return group
+
+
+def test_strong_with_cross_credit_stays_strong_and_lists_it() -> None:
+    group = _sole(judge_actor_duplicates(_pair(), _credits(f100={"javdb": ("测试乙",)})))
+    assert group.verdict is Verdict.STRONG and not group.weak_reasons
+    assert any("交叉署名: NUM-100 javdb=测试乙" in line for line in group.evidence)
+
+
+def test_cross_credit_works_in_both_directions_and_by_alias() -> None:
+    inputs = [_a(1, "测试甲", ids=STRONG_IDS), _a(2, "测试乙", ids=STRONG_IDS, aliases=("乙旧名",))]
+    group = _sole(judge_actor_duplicates(inputs, _credits(f200={"javlibrary": ("测试甲",)})))
+    assert group.verdict is Verdict.STRONG
+    group = _sole(judge_actor_duplicates(inputs, _credits(f100={"dmm": ("乙旧名",)})))
+    assert group.verdict is Verdict.STRONG
+
+
+def test_strong_without_cross_credit_is_demoted_to_weak() -> None:
+    group = _sole(judge_actor_duplicates(_pair(), _credits(f100={"javdb": ("测试甲",)})))  # 署的是自己, 不算
+    assert group.verdict is Verdict.WEAK
+    assert "没有交叉署名佐证" in group.weak_reasons
+    assert _sole(judge_actor_duplicates(_pair(), FilmCredits())).verdict is Verdict.WEAK
+
+
+def test_without_credits_argument_the_rule_is_off() -> None:
+    assert _sole(judge_actor_duplicates(_pair())).verdict is Verdict.STRONG
+
+
+@pytest.mark.parametrize("site", ["local_nfo", "avbase", "minnano_film", "minnano"])
+def test_excluded_sites_do_not_count(site: str) -> None:
+    group = _sole(judge_actor_duplicates(_pair(), _credits(f100={site: ("测试乙",)})))
+    assert group.verdict is Verdict.WEAK and "没有交叉署名佐证" in group.weak_reasons
+
+
+def test_language_variant_of_an_excluded_site_does_not_count_either() -> None:
+    group = _sole(judge_actor_duplicates(_pair(), _credits(f100={"local_nfo:zh": ("测试乙",)})))
+    assert group.verdict is Verdict.WEAK
+
+
+def test_site_listing_both_actors_on_a_film_is_not_a_cross_credit() -> None:
+    group = _sole(judge_actor_duplicates(_pair(), _credits(f100={"javdb": ("测试甲", "测试乙")})))
+    assert group.verdict is Verdict.WEAK
+
+
+def test_one_film_in_several_sites_counts_once_per_site() -> None:
+    credits = _credits(f100={"javdb": ("测试乙",), "javbus": ("测试乙",), "local_nfo": ("测试乙",)})
+    group = _sole(judge_actor_duplicates(_pair(), credits))
+    assert group.verdict is Verdict.STRONG
+    lines = [line for line in group.evidence if "交叉署名:" in line]
+    assert sorted(line.split(": ", 2)[2] for line in lines) == ["NUM-100 javbus=测试乙", "NUM-100 javdb=测试乙"]
+
+
+def test_evidence_lists_only_the_first_few_and_the_total() -> None:
+    inputs = _pair(films=6)
+    credits = _credits(**{f"f{100 + n}": {"javdb": ("测试乙",)} for n in range(6)})
+    group = _sole(judge_actor_duplicates(inputs, credits))
+    assert sum("交叉署名:" in line for line in group.evidence) == 3
+    assert any("交叉署名共 6 条" in line for line in group.evidence)
+
+
+def test_weak_group_keeps_weak_but_lists_cross_credits() -> None:
+    inputs = [
+        _a(1, "测试甲", ids={"avbase": "55"}),
+        _a(2, "测试乙", ids={"avbase": "55"}),
+    ]
+    group = _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙",)})))
+    assert group.verdict is Verdict.WEAK
+    assert "没有交叉署名佐证" not in group.weak_reasons  # 弱本来就不是因为这一条
+    assert any("交叉署名: NUM-100 javdb=测试乙" in line for line in group.evidence)
+
+
+def test_conflicting_pair_stays_weak_even_with_cross_credit() -> None:
+    inputs = [
+        _a(1, "测试甲", ids={**STRONG_IDS, "wikidata": "Q1"}),
+        _a(2, "测试乙", ids={**STRONG_IDS, "wikidata": "Q2"}),
+    ]
+    group = _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙",)})))
+    assert group.verdict is Verdict.WEAK and any("有矛盾" in r for r in group.weak_reasons)
+    assert any("交叉署名:" in line for line in group.evidence)
+
+
+def test_credits_never_turn_a_weak_pair_strong() -> None:
+    inputs = [_a(1, "测试甲", ids=MINNANO), _a(2, "测试乙", ids=MINNANO)]  # 只有一个站点组
+    group = _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙",)}, f200={"javdb": ("测试甲",)})))
+    assert group.verdict is Verdict.WEAK
+
+
+def test_three_member_group_needs_credit_on_the_linking_pairs() -> None:
+    """甲乙、乙丙站 id 判强: 乙丙那一对没有佐证就不并进来, 甲乙仍成组."""
+    ab = {"minnano": "https://www.minnano-av.com/actress300.html", "avbase": "300"}
+    bc = {"javdb": "J300", "theporndb": "T300"}
+    inputs = [_a(1, "测试甲", ids=ab), _a(2, "测试乙", ids={**ab, **bc}), _a(3, "测试丙", ids=bc)]
+    groups = judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙",)}))
+    strong = [g for g in groups if g.verdict is Verdict.STRONG]
+    assert [sorted(g.members) for g in strong] == [[1, 2]]
+    weak = [g for g in groups if g.verdict is Verdict.WEAK]
+    assert [sorted(g.members) for g in weak] == [[2, 3]] and "没有交叉署名佐证" in weak[0].weak_reasons
+
+
+def test_alias_lists_that_hold_each_others_formal_names_still_allow_a_credit() -> None:
+    """合并前两边的别名表互相收着对方的正式名 (资料站互相写成别名): 署成对方的正式名仍算佐证, 署成自己的正式名不算."""
+    inputs = [
+        _a(1, "测试甲", ids=STRONG_IDS, aliases=("测试乙", "共用别名")),
+        _a(2, "测试乙", ids=STRONG_IDS, aliases=("测试甲", "共用别名")),
+    ]
+    assert _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙",)}))).verdict is Verdict.STRONG
+    assert _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试甲",)}))).verdict is Verdict.WEAK
+    # 署成两边都有的别名: 分不出是谁, 不算
+    assert _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("共用别名",)}))).verdict is Verdict.WEAK
+
+
+def test_variant_glyph_names_count_as_different_names_for_credits() -> None:
+    """北条 / 北條: ``match_key`` 把它们当同一个名字, 但站点把一方的片写成另一个字形, 正是认定同一人的表现."""
+    inputs = [_a(1, "北条测试", ids=STRONG_IDS), _a(2, "北條测试", ids=STRONG_IDS)]
+    assert _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("北條测试",)}))).verdict is Verdict.STRONG
