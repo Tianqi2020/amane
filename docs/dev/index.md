@@ -21,6 +21,7 @@
 | 前端文件索引 (路由 → 文件) | [frontend.md](frontend.md) |
 | 表结构 / 迁移 | [database.md](database.md) |
 | 第二层: 字段来源 / 身份判定记录 / 来源追溯 | [lineage.md](lineage.md) |
+| 第三层: 成果清单 (写盘记录、核对任务) | [outputs.md](outputs.md) |
 | 翻译 / LLM | [llm.md](llm.md) |
 | 助理 (首页对话) | [agent.md](agent.md) |
 | 语义检索 (向量 sidecar / 索引生命周期) | [semantic.md](semantic.md) |

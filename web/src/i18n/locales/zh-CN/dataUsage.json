@@ -256,5 +256,61 @@
     },
     "confirmPlaceholder": "是占位图",
     "confirmNormal": "是正常图"
+  },
+  "outputs": {
+    "title": "成果清单",
+    "hint": "每次写入 NAS 媒体库 (整理视频、NFO、图片、链接、字幕) 都会记一行: 写了什么、什么时候、哪个任务、文件当时的指纹. 核对任务只读, 逐个对照清单与磁盘, 找出丢了、被改了、被换了的文件, 不会改动 NAS.",
+    "current": "{{value}} 条",
+    "loadError": "读取成果清单失败",
+    "disabled": "成果清单没有启用 (数据库打不开), 写盘不受影响.",
+    "unrecorded": "有 {{value}} 次写盘没记进清单 (清单库当时写不进去, 写盘本身已完成). 细节见日志与数据目录里的 outputs.unrecorded.jsonl.",
+    "neverChecked": "还没核对过.",
+    "ok": "一致 {{value}}",
+    "problems": "有问题 {{value}}",
+    "unreadable": "读不到 {{value}}",
+    "lastCheck": "最近一次核对 {{value}} 个文件, 完成于 {{at}}",
+    "viewTasks": "查看任务",
+    "check": "核对成果清单",
+    "checkStarted": "已提交核对任务",
+    "detailTitle": "已写到 NAS 的文件",
+    "testMode": "测试模式",
+    "columns": {
+      "path": "路径",
+      "kind": "种类",
+      "action": "动作",
+      "size": "大小",
+      "at": "时间",
+      "check": "核对"
+    },
+    "kinds": {
+      "nfo": "NFO",
+      "poster": "海报",
+      "fanart": "背景图",
+      "thumb": "缩略图",
+      "extrafanart": "剧照",
+      "actor_image": "演员头像",
+      "trailer": "预告片",
+      "subtitle": "字幕",
+      "video": "视频",
+      "link": "软链接",
+      "strm": "strm",
+      "other": "其他"
+    },
+    "actions": {
+      "create": "新建",
+      "replace": "覆盖",
+      "move_in": "挪入",
+      "move_out": "挪出",
+      "remove": "移除",
+      "undone": "已撤回"
+    },
+    "status": {
+      "ok": "一致",
+      "missing": "丢了",
+      "modified": "被改了",
+      "replaced": "被换了",
+      "unreadable": "读不到",
+      "unchecked": "未核对"
+    }
   }
 }
