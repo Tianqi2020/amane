@@ -118,6 +118,9 @@ def can_reuse(previous: Mapping[str, Any] | None, files: Sequence[SubtitleFile],
         return False
     if (previous.get("outcome") == SubtitleOutcome.DISABLED) is enabled:
         return False
+    # 读不出的记录不沿用: 一次偶发的读失败 (网络盘抖动) 不能被缓存成长期结论, 下次扫描重读.
+    if any(item.get("verdict") == SubtitleVerdict.UNREADABLE.value for item in previous.get("files", [])):
+        return False
     return _previous_key(previous) == _cache_key(files)
 
 

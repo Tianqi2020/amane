@@ -4769,7 +4769,7 @@ export type FileMarksConfig = {
     /**
      * Settle Seconds
      *
-     * 字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待
+     * 字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待; 字幕是小文本 (复制通常不到 1 秒), 10 秒足够覆盖慢盘与网络盘; 库里上次记录的大小与现在一致且已过 2 秒的字幕提前算稳定
      */
     settle_seconds?: number;
 };
@@ -11537,6 +11537,10 @@ export type RefreshResult = {
      * File Marks
      */
     file_marks?: number;
+    /**
+     * File Marks Deferred
+     */
+    file_marks_deferred?: number;
     /**
      * Duplicates
      */
