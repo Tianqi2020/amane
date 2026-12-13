@@ -338,6 +338,20 @@ class TestGatingAndSettings:
         assert result.costars == [] and result.rescue_sources == []
 
     @pytest.mark.asyncio
+    async def test_a_single_site_extra_is_never_dropped_silently_when_no_rescue_source_runs(self) -> None:
+        """Q178 H1 之后单站多出的人不再并进名单: 没有兜底来源可请求 (或都没结果) 时也要记成待审, 不能无声无息消失."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B))),
+            BUS: MockCrawler(_film(actors=_f(C, A, B))),
+        }
+        for rescue in ([], [AVB]):  # 没有兜底来源 / 兜底来源在路由里却没有这个crawler
+            result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=rescue)
+            assert _names(result) == [A, B]
+            assert _costars(result) == {C: ("pending", "single_source")}
+            assert result.costars[0]["groups"] == [BUS]
+
+    @pytest.mark.asyncio
     async def test_archive_sites_are_skipped_when_only_the_costar_gap_triggers(self) -> None:
         wb = MockCrawler(_film(actors=_f(A, B, C)))
         crawlers = {
