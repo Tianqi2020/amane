@@ -99,6 +99,7 @@ from .models import (
     FacetNamesRemovedTarget,
     FacetNamesRevertedSkip,
     FacetNamesSideEvidence,
+    FacetNamesSnapshotMismatch,
     FacetNamesSyncPayload,
     FacetNamesSyncResult,
     FacetNamesTwin,
@@ -357,6 +358,15 @@ def _changes(ops: list[_Op]) -> list[FacetNamesChange]:
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class SnapshotMismatch:
+    """一部片快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前)."""
+
+    number: str
+    snapshot_id: int
+    live_id: int
+
+
 @dataclass
 class KindAnalysis:
     """一类 (片商或厂牌) 的计划: 名字比对 + 按片反查."""
@@ -376,6 +386,8 @@ class KindAnalysis:
     """被守卫挡下 (名字下有别家的片) 但规则仍然保留的名字级规则; 不参与实体的整体改名 / 并入."""
     side: list[SideEvidenceItem] = field(default_factory=list)
     """旁证不一致: 不是取值站的快照把来源名写成了别的牌子 (不挡规则, 只列出来)."""
+    snapshot_mismatches: list[SnapshotMismatch] = field(default_factory=list)
+    """快照里的牌子编号和现查的不一致的片: 要重刮; 重刮之前同步按快照里的编号判断它们 (与刮削核对一致), 不跟着现查的编号改名字与规则."""
 
     def rules(self) -> dict[str, str]:
         """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
@@ -402,6 +414,14 @@ async def analyze_kind(
 
     ``stamp`` 是 r18dev 数据包的导入时间 (``imported_at``): 孪生与泛称按它缓存, 数据包不变就不重算.
     """
+    # 刮削核对牌子用快照里记的编号, 同步默认用现查的: r18dev 数据包更新之后、片重刮以前两者可能不一样. 不一样的片重刮之前按快照里的编号判断
+    # (固定到查询缓存里, 与刮削核对同一口径, 名字与规则这一轮不来回改), 并列进结果提示重刮.
+    mismatches: list[SnapshotMismatch] = []
+    for ref, snapshot_id in await repo.r18_snapshot_brand_ids(kind):
+        live = await lookup.brand_id(kind, ref)
+        if live.in_r18 and live.brand_id is not None and live.brand_id != snapshot_id:
+            mismatches.append(SnapshotMismatch(ref.number, snapshot_id, live.brand_id))
+            lookup.pin(kind, ref, snapshot_id)
     rows = await load_brand_rows(db, kind)
     derived = await _r18_derived(db, kind, rows, stamp)
     manual = await repo.list_manual_rules(kind)
@@ -528,6 +548,7 @@ async def analyze_kind(
         guarded=guarded,
         retained=retained,
         side=side_disagreements(plan, final_rules, side_sources),
+        snapshot_mismatches=sorted(mismatches, key=lambda m: (m.number, m.snapshot_id)),
     )
 
 
@@ -932,6 +953,21 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         reverted_skip = [
             FacetNamesRevertedSkip(names=list(b.names()), ids=list(b.ids)) for _i, b in plan.reverted_brands
         ]
+
+        def brand_shown(brand_id: int) -> str | None:
+            index = plan.brand_index(brand_id)
+            return plan.display_of(index) if index is not None else None
+
+        mismatch_items = [
+            FacetNamesSnapshotMismatch(
+                number=m.number,
+                snapshot_id=m.snapshot_id,
+                snapshot_brand=brand_shown(m.snapshot_id),
+                live_id=m.live_id,
+                live_brand=brand_shown(m.live_id),
+            )
+            for m in analysis.snapshot_mismatches
+        ]
         conflicts = [
             FacetNamesByFilmConflict(
                 name=c.name,
@@ -942,8 +978,10 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 samples=list(c.samples),
                 rule_removed=not c.keep_rule,
                 moved=c.moved,
+                suspect=c.suspect,
+                own_films=c.own_films,
             )
-            for c in by_film.conflicts
+            for c in sorted(by_film.conflicts, key=lambda c: not c.suspect)  # 规则牌子可能有误的排最前面
         ]
         return FacetNamesKindOutcome(
             brands=plan.brands,
@@ -984,6 +1022,8 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             display_fallbacks_total=len(fallback_items),
             film_changes=len(film_changes),
             film_rules=len(film_changes),
+            snapshot_mismatches=mismatch_items[:FACET_NAMES_SAMPLE_LIMIT],
+            snapshot_mismatches_total=len(mismatch_items),
             film_change_items=[
                 FacetNamesFilmChange(number=f.number, old=f.old, new=f.new)
                 for f in film_changes[:FACET_NAMES_SAMPLE_LIMIT]

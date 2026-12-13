@@ -1022,6 +1022,26 @@ class FacetNamesByFilmConflict(BaseModel):
     """这次同步已把这个名字的规则删掉 (原始快照证明来源名两家共用), 或根本没有规则可保留 (启用的争用牌子的显示名)."""
     moved: int = 0
     """``films`` 里已按片改成它自己牌子的显示名的部数 (其余没动)."""
+    suspect: bool = False
+    """规则牌子可能有误: 这个名字下指向别家的片 (``films``) 比指向规则牌子的片 (``own_films``) 还多. 只提示, 不改规则; 列在冲突清单最前面."""
+    own_films: int = 0
+    """本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 里取大的 (只在 ``suspect`` 时有意义)."""
+
+
+class FacetNamesSnapshotMismatch(BaseModel):
+    """快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.
+
+    刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致), 名字与规则这一轮不跟着现查的编号变, 只在这里提示.
+    """
+
+    number: str
+    snapshot_id: int
+    """快照里记的牌子编号."""
+    snapshot_brand: str | None = None
+    """快照里的编号对应的牌子 (显示名; 现在的数据包里认不出来为空)."""
+    live_id: int
+    """同步现查 r18dev 得到的牌子编号."""
+    live_brand: str | None = None
 
 
 class FacetNamesDisplayChange(BaseModel):
@@ -1110,7 +1130,10 @@ class FacetNamesKindOutcome(BaseModel):
     """旁证不一致 (只列前若干个): 非取值站的快照把规则的来源名写成了别的牌子, 不挡规则."""
     side_evidence_total: int = 0
     film_rules: int = 0
-    """这次新记 (或改写) 的逐片结论数: 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    """这次新记 (或改写) 的逐片结论数 (条): 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    snapshot_mismatches: list[FacetNamesSnapshotMismatch] = Field(default_factory=list)
+    """快照里的牌子编号和现查的不一致、要重刮的片 (只列前若干个)."""
+    snapshot_mismatches_total: int = 0
     reverted_skip: list[FacetNamesRevertedSkip] = Field(default_factory=list)
     """同步被撤回过、这次跳过的牌子 (只列前若干个)."""
     reverted_skip_total: int = 0
@@ -1210,6 +1233,8 @@ class FacetNamesRevertKind(BaseModel):
     """那次同步记下的逐片结论: 删掉的条数."""
     film_rules_restored: int = 0
     """那次同步改写过的逐片结论: 改回原目标的条数."""
+    film_rules_recovered: int = 0
+    """那次同步为了不把新值改回去而删掉的兄弟结论: 补回的条数."""
     marked_names: int = 0
     """记进「撤销过」标记的名字数 (比对键)."""
 

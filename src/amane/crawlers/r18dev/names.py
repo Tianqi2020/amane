@@ -102,11 +102,20 @@ class FilmBrandLookup:
     def __init__(self, db: R18Database) -> None:
         self._db = db
         self._cache: dict[tuple[str, int | None], tuple[bool, int | None, int | None]] = {}
+        self._pins: dict[tuple[FacetKind, str, int | None], int] = {}
+
+    def pin(self, kind: FacetKind, film: FilmRef, brand_id: int) -> None:
+        """这部片这一类的牌子编号固定用 ``brand_id`` (快照里记的编号), 不用现查的: 数据包更新之后、片重刮以前, 刮削核对用的是快照里的编号,
+        同步跟着它判断才不会和刮削来回改; 重刮之后快照与现查一致, 不再需要."""
+        self._pins[kind, film.number.upper(), film.year] = brand_id
 
     async def brand_id(self, kind: FacetKind, film: FilmRef) -> FilmBrandId:
         key = (film.number.upper(), film.year)
         if key not in self._cache:
             self._cache[key] = await self._fetch(film)
+        pinned = self._pins.get((kind, *key))
+        if pinned is not None:
+            return FilmBrandId(in_r18=True, brand_id=pinned)
         in_r18, maker_id, label_id = self._cache[key]
         return FilmBrandId(in_r18=in_r18, brand_id=maker_id if kind is FacetKind.STUDIO else label_id)
 
