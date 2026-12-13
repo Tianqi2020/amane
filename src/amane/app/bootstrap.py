@@ -25,7 +25,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
-from ..handlers.scan_duplicates import refresh_scan_only_alerts
+from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, rebuild_scan_alerts
 from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
@@ -175,21 +175,15 @@ class AppSession:
         embeddings = self.runtime.embeddings
         if embeddings is not None:
             await embeddings.close()
+        await cancel_scan_alert_rebuilds()
         await self._engine.dispose()
         set_archive_dir(None)
         set_journal(ChangeJournal(None))
         logger.info("amane service stopped")
 
 
-SCAN_ALERT_REBUILD_TIMEOUT = 120.0
-"""启动补算只扫描库同番号告警的时限 (秒); 超时放弃, 下次扫描会补上."""
-
-
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
-    try:
-        await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
-    except TimeoutError:
-        logger.warning("scan-only duplicate alerts rebuild timed out", timeout=SCAN_ALERT_REBUILD_TIMEOUT)
+    await rebuild_scan_alerts(repo, alerts)
 
 
 async def start_app(config: ConfigManager | None = None) -> AppSession:

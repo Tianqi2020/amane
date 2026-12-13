@@ -326,12 +326,92 @@ async def test_startup_rebuild_is_bounded(repo: Repository, board: AlertBoard, m
     import asyncio
 
     from amane.app import bootstrap
+    from amane.handlers import scan_duplicates
 
     async def hang(*_: object, **__: object) -> int:
         await asyncio.sleep(3600)
         return 0
 
-    monkeypatch.setattr(bootstrap, "refresh_scan_only_alerts", hang)
-    monkeypatch.setattr(bootstrap, "SCAN_ALERT_REBUILD_TIMEOUT", 0.05)
+    monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", hang)
+    monkeypatch.setattr(scan_duplicates, "SCAN_ALERT_REBUILD_TIMEOUT", 0.05)
 
     await asyncio.wait_for(bootstrap._rebuild_scan_alerts(repo, board), 5)
+
+
+async def _register(repo: Repository, lib: Library, *paths: Path) -> None:
+    assert lib.id is not None
+    for path in paths:
+        await repo.create_media_file(lib.id, path=str(path), number=NUMBER, size=5)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_peer_scan_only_library_in_same_group_is_refreshed(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    """只扫描库 X、Y 同在一组, 只扫 X 也要把 Y 的告警补上; X 的文件没了, Y 的旧告警也要清掉."""
+    x_file = _video(tmp_path / "x", f"{NUMBER}.mp4")
+    y_file = _video(tmp_path / "y", f"{NUMBER}.mkv")
+    x = await _library(repo, tmp_path / "x", "X库")
+    y = await _library(repo, tmp_path / "y", "Y库")
+    await _register(repo, x, x_file)
+    await _register(repo, y, y_file)
+
+    assert x.id is not None and y.id is not None
+    assert await refresh_scan_only_alerts(repo, board, {x.id}) == 1  # 返回值只计请求的库
+    assert {a.key for a in _alerts(board)} == {
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{x.id}",
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{y.id}",
+    }
+
+    x_file.unlink()
+    await refresh_scan_only_alerts(repo, board, {x.id})
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_registered_on_only_one_library_is_completed(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    """一组只登记到其中一个库时 (Y 的告警缺失), 重算 Y 的同伴 X 之后 Y 的也补齐."""
+    x_file = _video(tmp_path / "x", f"{NUMBER}.mp4")
+    y_file = _video(tmp_path / "y", f"{NUMBER}.mkv")
+    x = await _library(repo, tmp_path / "x", "X库")
+    y = await _library(repo, tmp_path / "y", "Y库")
+    await _register(repo, x, x_file)
+    await _register(repo, y, y_file)
+    assert x.id is not None and y.id is not None
+    board.raise_alert(
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{x.id}",
+        SCAN_ONLY_DUPLICATES_ALERT,
+        "warning",
+        library="X库",
+        count="1",
+        detail="d",
+    )
+
+    await refresh_scan_only_alerts(repo, board, {y.id})
+
+    assert {a.key for a in _alerts(board)} == {
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{x.id}",
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{y.id}",
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alert_detail_lists_at_most_three_groups(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    for i in range(1, 6):
+        number = f"AIAV-00{i}"
+        for suffix in ("a", "b"):
+            path = _video(tmp_path / "scan", f"{suffix}/{number}.mp4")
+            await repo.create_media_file(lib.id, path=str(path), number=number, size=5)
+
+    assert await refresh_scan_only_alerts(repo, board) == 5
+
+    [alert] = _alerts(board)
+    assert alert.params["count"] == "5"
+    detail = alert.params["detail"]
+    assert all(f"AIAV-00{i}:" in detail for i in (1, 2, 3))
+    assert "AIAV-004" not in detail and "AIAV-005" not in detail
+    assert detail.endswith("; ... (+2)")
