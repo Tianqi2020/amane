@@ -651,6 +651,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
+    # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
+    SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
     # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
     SiteName.JAVDB: {

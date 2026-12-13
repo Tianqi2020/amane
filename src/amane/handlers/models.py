@@ -712,6 +712,56 @@ class SourcesBackfillResult(BaseModel):
     """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
 
 
+# --- OUTPUTS CHECK ---
+
+
+class OutputsCheckPayload(BaseModel):
+    """核对成果清单 (``outputs.db``) 里 amane 写到媒体库的东西现在还在不在、有没有被改: 只读, 不改 NAS, 不修复. 只经 `POST /outputs/check` 提交."""
+
+    library_id: int | None = Field(default=None, description="只核对这个库 (留空: 全部库)")
+    metadata_id: int | None = Field(default=None, description="只核对这部片 (留空: 全部)")
+    kind: str | None = Field(default=None, description="只核对这种成果 (nfo / poster / fanart / ...; 留空: 全部)")
+    max_per_second: int = Field(
+        default=20, ge=1, le=200, description="读 NAS 的限速: 同一时刻只读一个文件, 每秒最多这么多个"
+    )
+
+
+class OutputsCheckProblem(BaseModel):
+    id: int = Field(description="清单行 id")
+    path: str
+    kind: str
+    library_id: int | None = None
+    metadata_id: int | None = None
+    number: str | None = None
+    status: str = Field(description="missing / modified / replaced / unreadable")
+    detail: str | None = Field(default=None, description="说明; NFO 被改时是和清单原文的差异摘要")
+
+
+class OutputsCheckResult(BaseModel):
+    type: Literal[TaskType.OUTPUTS_CHECK] = TaskType.OUTPUTS_CHECK
+    scanned: int = 0
+    """核对的当前行数 (只含清单认为路径上应有东西的行)."""
+    ok: int = 0
+    missing: int = 0
+    modified: int = 0
+    replaced: int = 0
+    unreadable: int = 0
+    not_expected: int = 0
+    """当前行记的是删除 / 挪走 / 撤回 (路径上不该有 amane 的产物), 没核对的行数 (按筛选条件算)."""
+    by_library: dict[str, dict[str, int]] = Field(default_factory=dict)
+    """库 id (没记库的是 ``unknown``) → 状态 → 条数."""
+    by_kind: dict[str, dict[str, int]] = Field(default_factory=dict)
+    """成果种类 → 状态 → 条数."""
+    problems: list[OutputsCheckProblem] = Field(default_factory=list)
+    """不是一致的行 (最多 200 条; 完整明细按 `GET /outputs?check_status=problem` 分页看)."""
+    truncated: bool = False
+    unrecorded: int = 0
+    """核对时清单里「有 N 次写盘没记进清单」的累计次数."""
+    unreachable_roots: list[str] = Field(default_factory=list)
+    """核对时读不到的库根 (其下的行记为 unreadable, 不当作丢了)."""
+    duration_s: float = 0.0
+
+
 # --- CLEANUP ---
 
 

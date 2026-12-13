@@ -9747,6 +9747,436 @@ export type OrphanKindReport = {
 };
 
 /**
+ * OutputItem
+ */
+export type OutputItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * At
+     *
+     * 写入时间 (UTC ISO, 毫秒)
+     */
+    at: string;
+    /**
+     * Path
+     *
+     * 规范化的绝对路径
+     */
+    path: string;
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Library Root
+     */
+    library_root?: string | null;
+    /**
+     * Kind
+     *
+     * nfo / poster / fanart / thumb / extrafanart / actor_image / trailer / subtitle / video / link / strm / other
+     */
+    kind: string;
+    /**
+     * Action
+     *
+     * create / replace / move_in / move_out / remove / undone
+     */
+    action: string;
+    /**
+     * From Path
+     */
+    from_path?: string | null;
+    /**
+     * To Path
+     */
+    to_path?: string | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Media File Id
+     */
+    media_file_id?: number | null;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Task Id
+     *
+     * 写盘时的任务号
+     */
+    task_id?: number | null;
+    /**
+     * Code Version
+     */
+    code_version: string;
+    /**
+     * Test Mode
+     *
+     * 写盘时测试模式是否开着
+     */
+    test_mode: boolean;
+    /**
+     * Journal Seq
+     *
+     * 测试模式账本里对应的序号
+     */
+    journal_seq?: number | null;
+    /**
+     * Entry
+     *
+     * 写出时的形态: file / link / dir
+     */
+    entry?: string | null;
+    /**
+     * Size
+     */
+    size?: number | null;
+    /**
+     * Mtime Ns
+     */
+    mtime_ns?: number | null;
+    /**
+     * Sha256
+     *
+     * 文件不超过 64MB 才有
+     */
+    sha256?: string | null;
+    /**
+     * Link Target
+     */
+    link_target?: string | null;
+    /**
+     * Has Content
+     *
+     * 清单里存了原文 (NFO / strm / 字幕), 核对时据此给差异摘要
+     */
+    has_content: boolean;
+    /**
+     * Note
+     */
+    note?: string | null;
+    /**
+     * Superseded By
+     *
+     * 取代它的新行 id; 空表示当前行
+     */
+    superseded_by?: number | null;
+    /**
+     * Superseded At
+     */
+    superseded_at?: string | null;
+    /**
+     * Check Status
+     *
+     * 最近一次核对: ok / missing / modified / replaced / unreadable; 空表示没核对过
+     */
+    check_status?: string | null;
+    /**
+     * Checked At
+     */
+    checked_at?: string | null;
+    /**
+     * Check Task Id
+     */
+    check_task_id?: number | null;
+    /**
+     * Check Detail
+     *
+     * 核对说明; NFO 被改时是差异摘要
+     */
+    check_detail?: string | null;
+};
+
+/**
+ * OutputsCheckProblem
+ */
+export type OutputsCheckProblem = {
+    /**
+     * Id
+     *
+     * 清单行 id
+     */
+    id: number;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Status
+     *
+     * missing / modified / replaced / unreadable
+     */
+    status: string;
+    /**
+     * Detail
+     *
+     * 说明; NFO 被改时是和清单原文的差异摘要
+     */
+    detail?: string | null;
+};
+
+/**
+ * OutputsCheckRequest
+ */
+export type OutputsCheckRequest = {
+    /**
+     * Library Id
+     *
+     * 只核对这个库
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     *
+     * 只核对这部片
+     */
+    metadata_id?: number | null;
+    /**
+     * Kind
+     *
+     * 只核对这种成果
+     */
+    kind?: string | null;
+    /**
+     * Max Per Second
+     *
+     * 读 NAS 的限速: 每秒最多读这么多个文件
+     */
+    max_per_second?: number;
+};
+
+/**
+ * OutputsCheckResponse
+ */
+export type OutputsCheckResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+};
+
+/**
+ * OutputsCheckResult
+ */
+export type OutputsCheckResult = {
+    /**
+     * Type
+     */
+    type?: 'outputs_check';
+    /**
+     * Scanned
+     */
+    scanned?: number;
+    /**
+     * Ok
+     */
+    ok?: number;
+    /**
+     * Missing
+     */
+    missing?: number;
+    /**
+     * Modified
+     */
+    modified?: number;
+    /**
+     * Replaced
+     */
+    replaced?: number;
+    /**
+     * Unreadable
+     */
+    unreadable?: number;
+    /**
+     * Not Expected
+     */
+    not_expected?: number;
+    /**
+     * By Library
+     */
+    by_library?: {
+        [key: string]: {
+            [key: string]: number;
+        };
+    };
+    /**
+     * By Kind
+     */
+    by_kind?: {
+        [key: string]: {
+            [key: string]: number;
+        };
+    };
+    /**
+     * Problems
+     */
+    problems?: Array<OutputsCheckProblem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+    /**
+     * Unrecorded
+     */
+    unrecorded?: number;
+    /**
+     * Unreachable Roots
+     */
+    unreachable_roots?: Array<string>;
+    /**
+     * Duration S
+     */
+    duration_s?: number;
+};
+
+/**
+ * OutputsLastCheck
+ */
+export type OutputsLastCheck = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    result: OutputsCheckResult;
+};
+
+/**
+ * OutputsLibraryCount
+ */
+export type OutputsLibraryCount = {
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Library Root
+     */
+    library_root?: string | null;
+    /**
+     * Count
+     */
+    count: number;
+};
+
+/**
+ * OutputsListResponse
+ */
+export type OutputsListResponse = {
+    /**
+     * Items
+     */
+    items: Array<OutputItem>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Limit
+     */
+    limit: number;
+};
+
+/**
+ * OutputsSummaryResponse
+ */
+export type OutputsSummaryResponse = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Current
+     *
+     * 当前行条数 (每个路径一条)
+     */
+    current: number;
+    /**
+     * Total
+     *
+     * 全部行条数 (含被取代的历史行)
+     */
+    total: number;
+    /**
+     * Present
+     *
+     * 当前行里清单认为路径上应有东西的条数 (create / replace / move_in)
+     */
+    present: number;
+    /**
+     * By Action
+     */
+    by_action?: {
+        [key: string]: number;
+    };
+    /**
+     * By Kind
+     */
+    by_kind?: {
+        [key: string]: number;
+    };
+    /**
+     * By Library
+     */
+    by_library?: Array<OutputsLibraryCount>;
+    /**
+     * Last At
+     */
+    last_at?: string | null;
+    /**
+     * Unrecorded
+     *
+     * 有这么多次写盘没记进清单 (清单库写不进去时记 ERROR 日志并计数, 写盘照常完成)
+     */
+    unrecorded: number;
+    /**
+     * Unrecorded Since Check
+     *
+     * 上次全库核对以来新增的「没记进清单」次数 (只核对一部片 / 一个库 / 一种成果的核对不清零; 没做过全库核对时等于 unrecorded); 核对时的累计数记在核对结果里
+     */
+    unrecorded_since_check: number;
+    /**
+     * Check Counts
+     *
+     * 当前行按最近一次核对状态的条数
+     */
+    check_counts?: {
+        [key: string]: number;
+    };
+    last_check?: OutputsLastCheck | null;
+};
+
+/**
  * OverviewTranslateCountResponse
  */
 export type OverviewTranslateCountResponse = {
@@ -15059,6 +15489,8 @@ export type TaskResponse = {
     } & DiscardMovieNfoResult) | ({
         type: 'sources_backfill';
     } & SourcesBackfillResult) | ({
+        type: 'outputs_check';
+    } & OutputsCheckResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'facet_names_sync';
@@ -15176,7 +15608,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'performer_flag_sync' | 'performer_flag_recompute' | 'file_marks';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'file_marks';
 
 /**
  * TaskWorkerHoldRequest
@@ -19430,6 +19862,115 @@ export type BackfillSourcesResponses = {
 };
 
 export type BackfillSourcesResponse = BackfillSourcesResponses[keyof BackfillSourcesResponses];
+
+export type ListOutputsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Media File Id
+         */
+        media_file_id?: number | null;
+        /**
+         * Library Id
+         */
+        library_id?: number | null;
+        /**
+         * Kind
+         */
+        kind?: string | null;
+        /**
+         * Check Status
+         *
+         * ok / missing / modified / replaced / unreadable / problem (核对过且不一致) / unchecked
+         */
+        check_status?: string | null;
+        /**
+         * Include History
+         *
+         * 含被取代的历史行 (默认只列每个路径的当前行)
+         */
+        include_history?: boolean;
+        /**
+         * Present Only
+         *
+         * 只列清单认为路径上现在应有东西的当前行 (create / replace / move_in)
+         */
+        present_only?: boolean;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/outputs';
+};
+
+export type ListOutputsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListOutputsError = ListOutputsErrors[keyof ListOutputsErrors];
+
+export type ListOutputsResponses = {
+    /**
+     * Successful Response
+     */
+    200: OutputsListResponse;
+};
+
+export type ListOutputsResponse = ListOutputsResponses[keyof ListOutputsResponses];
+
+export type OutputsSummaryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/outputs/summary';
+};
+
+export type OutputsSummaryResponses = {
+    /**
+     * Successful Response
+     */
+    200: OutputsSummaryResponse;
+};
+
+export type OutputsSummaryResponse2 = OutputsSummaryResponses[keyof OutputsSummaryResponses];
+
+export type CheckOutputsData = {
+    body: OutputsCheckRequest;
+    path?: never;
+    query?: never;
+    url: '/api/outputs/check';
+};
+
+export type CheckOutputsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CheckOutputsError = CheckOutputsErrors[keyof CheckOutputsErrors];
+
+export type CheckOutputsResponses = {
+    /**
+     * Successful Response
+     */
+    202: OutputsCheckResponse;
+};
+
+export type CheckOutputsResponse = CheckOutputsResponses[keyof CheckOutputsResponses];
 
 export type SyncPerformerFlagData = {
     body?: never;

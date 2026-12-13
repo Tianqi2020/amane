@@ -162,6 +162,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <VideoInfoCounts result={result} />;
     case "sources_backfill":
       return <SourcesBackfillCounts result={result} />;
+    case "outputs_check":
+      return <OutputsCheckCounts result={result} />;
     case "performer_flag_sync":
       return <PerformerFlagSyncCounts result={result} />;
     case "performer_flag_recompute":
@@ -1003,6 +1005,70 @@ function SourcesBackfillCounts({
       {result.backup ? (
         <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
           {t("result.sourcesBackfill.backup", { path: result.backup })}
+        </Text>
+      ) : null}
+    </Stack>
+  );
+}
+
+function OutputsCheckCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "outputs_check" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const roots = result.unreachable_roots ?? [];
+  const problems = result.problems ?? [];
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.outputsCheck.ok", { value: result.ok ?? 0 })}
+        </Badge>
+        {(result.missing ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.outputsCheck.missing", { value: result.missing ?? 0 })}
+          </Badge>
+        )}
+        {(result.modified ?? 0) > 0 && (
+          <Badge variant="light" color="orange">
+            {t("result.outputsCheck.modified", { value: result.modified ?? 0 })}
+          </Badge>
+        )}
+        {(result.replaced ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.outputsCheck.replaced", { value: result.replaced ?? 0 })}
+          </Badge>
+        )}
+        {(result.unreadable ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.outputsCheck.unreadable", { value: result.unreadable ?? 0 })}
+          </Badge>
+        )}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.outputsCheck.scanned", { value: result.scanned ?? 0 })}
+        {" · "}
+        {t("result.outputsCheck.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+      </Text>
+      {(result.unrecorded ?? 0) > 0 && (
+        <Text size="xs" c="red">
+          {t("result.outputsCheck.unrecorded", { value: result.unrecorded ?? 0 })}
+        </Text>
+      )}
+      {roots.length > 0 && (
+        <Text size="xs" c="yellow" style={{ wordBreak: "break-all" }}>
+          {t("result.outputsCheck.unreachableRoots", { roots: roots.join(", ") })}
+        </Text>
+      )}
+      {problems.slice(0, 20).map((p) => (
+        <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
+          {t(`result.outputsCheck.status.${p.status}`, { defaultValue: p.status })}: {p.path}
+        </Text>
+      ))}
+      {result.truncated ? (
+        <Text size="xs" c="dimmed">
+          {t("result.outputsCheck.truncated")}
         </Text>
       ) : null}
     </Stack>

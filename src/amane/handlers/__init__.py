@@ -14,6 +14,7 @@ from .legacy_cleanup import *
 from .models import *
 from .nfo_field_sync import *
 from .nfo_tag_repair import *
+from .outputs_check import *
 from .performer_flag_sync import *  # (fork)
 from .poster_upscale import *
 from .protocol import FollowupTask, ProgressCallback, TaskHandler, TaskResult
