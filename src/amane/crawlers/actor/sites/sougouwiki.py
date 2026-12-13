@@ -4,8 +4,9 @@
 改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
 末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行).
 
-最新艺名: 跳转之后的页面名 (改名时站点把旧名页改成跳转页、指向新名页). 不按作品标题 / 出演者里的出现次数挑名字:
-该站以素人系作品为主, 企划单体常用「あん」「葵」一类单名, 短名又会在标题文字里随处命中, 按次数挑会把正式艺名换成企划名 (Q152).
+最新艺名: 只有查询的名字是跳转页 (改名时站点把旧名页改成跳转页、指向新名页) 时, 才取跳转之后的页面名; 直接命中的页面不给最新艺名.
+演员刮削会依次用正式名和各别名去查, 用别名 (常是企划单名「あん」「葵」) 直接命中该别名自己的页面不说明改过名;
+也不按作品标题 / 出演者里的出现次数挑名字: 短名在标题文字里随处命中, 会把正式艺名换成企划名 (Q152).
 该站只提供名字, 不抢其它站的档案字段, 注册在演员来源的最后.
 """
 
@@ -189,7 +190,8 @@ class SougouWikiActorCrawler(ActorCrawler):
         if looked is None:
             return None
         page_name, url, page = looked
-        if page.redirect is not None:
+        redirected = page.redirect is not None
+        if redirected:
             looked = await self._load(page.redirect)
             if looked is None:
                 return None
@@ -203,7 +205,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             name=page_name,
             aliases=page.names,
             source_url=url,
-            current_name=page_name,
+            current_name=page_name if redirected else None,
             film_numbers=film_numbers_of(page.works),
             films_complete=complete,
             films_oldest=oldest,
