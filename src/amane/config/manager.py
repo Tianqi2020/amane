@@ -1506,6 +1506,10 @@ class SrConfig(SettingsModel):
     concurrency: int = Field(default=2, ge=1, le=16)
     """同时运行的超分进程数上限 (全局, 跨任务). 热改后新值对之后的启动生效, 已在跑的不收缩."""
 
+    actor_avatar: bool = False
+    """演员头像是否也超分 (``upscale`` 任务). 关闭时头像资源一律跳过, 开启后与其它图片同一套阈值、模型与倍数;
+    成品另存, 原图保留, 参数与原图哈希记在资源的 ``meta["sr"]``. 海报超分 (``poster_upscale``) 只处理海报, 与此开关无关."""
+
 
 PROMPT_MAX_LENGTH = 2000
 """单条提示词长度上限, 避免超长文本撑大 TOML 与设置表单."""
