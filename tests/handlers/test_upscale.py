@@ -312,19 +312,21 @@ async def test_upscale_unloads_ollama_first_and_stops_when_translation_queued(
 _AVATAR_URL = "https://s/avatar.jpg"
 
 
-async def _seed_avatar(store: ResourceStore, repo, url: str = _AVATAR_URL) -> str:
-    """造一张低清头像资源并挂到演员的 ``image_urls`` (内部 URL 形式, 与线上一致). 返回资源 locator."""
+async def _seed_avatar(
+    store: ResourceStore, repo, url: str = _AVATAR_URL, *, name: str = "Avatar Actor", internal: bool = True
+) -> str:
+    """造一张低清头像资源并挂到演员的 ``image_urls`` (默认内部 URL 形式, 与线上一致; ``internal=False`` 直接挂资源地址). 返回资源 locator."""
     from amane.db.models import FacetKind
     from amane.db.repo_types import WriteMode
     from amane.media.resource_store import RESOURCE_URL_PREFIX
 
     await _seed_image(store, url, _LOW_QUALITY_SIZE)
     locator = derived_locator(url, "crop", "0.7")
-    await repo.upsert_metadata(number="AV-1", actors=["Avatar Actor"])
+    await repo.upsert_metadata(number=f"AV-{name}", actors=[name])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
-    actor_id = next(a.id for a in actors if a.name == "Avatar Actor")
-    internal = f"{RESOURCE_URL_PREFIX}/{store.url_hash(locator)}"
-    assert await repo.update_actor(actor_id, mode=WriteMode.MANUAL, image_urls=[internal]) is not None
+    actor_id = next(a.id for a in actors if a.name == name)
+    ref = f"{RESOURCE_URL_PREFIX}/{store.url_hash(locator)}" if internal else locator
+    assert await repo.update_actor(actor_id, mode=WriteMode.MANUAL, image_urls=[ref]) is not None
     return locator
 
 
@@ -402,3 +404,42 @@ async def test_actor_avatar_failure_keeps_original_and_counts(
     assert resource_store.full_path(record).read_bytes() == _jpeg_bytes(_LOW_QUALITY_SIZE, "blue")
     assert resource_store.sr_path(record) is None
     assert "sr" not in (record.meta or {})
+
+
+@pytest.mark.asyncio
+async def test_actor_avatar_with_direct_url_is_skipped(resource_store: ResourceStore, repo, _count_sr: dict[str, int]):
+    """``image_urls`` 里不是内部 URL (直接是资源地址) 的头像同样跳过."""
+    await _seed_avatar(resource_store, repo, internal=False)
+
+    result = await UpscaleHandler(resource_store, _hot(), repo=repo).handle(UpscalePayload())
+
+    assert result.result is not None and result.result.upscaled == 0 and result.result.skipped == 1
+    assert _count_sr["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_actor_avatar_skip_covers_all_pages(
+    resource_store: ResourceStore, repo, _count_sr: dict[str, int], monkeypatch: pytest.MonkeyPatch
+):
+    """演员数超过一页时, 每一页的头像都要跳过 (页大小改小, 3 个演员分 2 页)."""
+    monkeypatch.setattr(upscale_mod, "_ACTOR_PAGE", 2)
+    for i in range(3):
+        await _seed_avatar(resource_store, repo, f"https://s/a{i}.jpg", name=f"Actor {i}")
+
+    result = await UpscaleHandler(resource_store, _hot(), repo=repo).handle(UpscalePayload())
+
+    assert result.result is not None and result.result.upscaled == 0 and result.result.skipped == 3
+    assert _count_sr["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_avatar_off_without_repo_warns(resource_store: ResourceStore, _fake_sr):
+    """没给 repo 无法分辨头像: 开关关着时不能静默放过, 记 warning (图片照常处理)."""
+    from structlog.testing import capture_logs
+
+    await _seed_image(resource_store, _URL, _LOW_QUALITY_SIZE)
+    with capture_logs() as logs:
+        result = await UpscaleHandler(resource_store, _hot()).handle(UpscalePayload())
+
+    assert result.result is not None and result.result.upscaled == 1
+    assert any(e["log_level"] == "warning" and "actor_avatar" in e["event"] for e in logs)
