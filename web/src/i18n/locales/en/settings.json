@@ -2169,6 +2169,10 @@
       "nhpedia_refresh_days": {
         "label": "NHpedia recheck interval (days)",
         "description": "Days before an already fetched actor page is fetched again"
+      },
+      "recompute_min_interval_minutes": {
+        "label": "Minimum recompute interval (minutes)",
+        "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
       }
     },
     "facet_names": {

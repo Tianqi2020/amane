@@ -1,8 +1,10 @@
-"""定时同步: 后台循环按设置到期时入队 ``PERFORMER_FLAG_SYNC`` (与手动「立即同步」同一路径, 已有同类任务在排队 / 运行时不重复入队)."""
+"""定时同步: 后台循环按设置到期时入队 ``PERFORMER_FLAG_SYNC`` (与手动「立即同步」同一路径, 已有同类任务在排队 / 运行时不重复入队);
+同一个循环里还按「最短间隔」把刮削 / 改别名留下的「待重算」标记合成一条 ``PERFORMER_FLAG_RECOMPUTE``."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,7 +12,8 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskType
-from ..handlers.performer_flag_sync import STORE_FILENAME, PerformerFlagSyncPayload
+from ..handlers.models import PerformerFlagSyncPayload
+from ..handlers.performer_flag_sync import STORE_FILENAME
 from .kinds import ListSource
 from .store import ListStore
 
@@ -21,6 +24,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 CHECK_INTERVAL = 3600.0
+"""同步到期检查的间隔."""
+RECOMPUTE_CHECK_INTERVAL = 60.0
+"""「待重算」检查的间隔 (只看一个标记文件, 很便宜)."""
 FIRST_DELAY = 120.0
 CATCH_UP_DAYS = 1
 """NHpedia 还有没取过的演员页时, 隔这么多天再同步一批 (每批受 ``nhpedia_pages_per_run`` 限制)."""
@@ -49,6 +55,8 @@ class PerformerFlagAutoSync:
         self._repo = repo
         self._config = config
         self._path = data_dir / STORE_FILENAME
+        self._last_recompute: float | None = None
+        """上次排标记重算的 ``time.monotonic()`` (进程内; 重启后第一次不受限)."""
 
     async def tick(self) -> int | None:
         """到期就入队, 返回任务 id; 没到期 / 未启用 / 已有任务返回 ``None``."""
@@ -70,14 +78,43 @@ class PerformerFlagAutoSync:
         task = await self._repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload())
         return task.id if task is not None else None
 
+    async def tick_recompute(self, *, now: float | None = None) -> bool:
+        """有「待重算」标记、且距上次排重算已过最短间隔就排一条 RECOMPUTE (已有排队中的不重复排); 返回是否新建了任务.
+
+        刮削与改别名只记标记, 不各自排任务: 批量刮削时若干分钟内的变动合成一次全量重算.
+        """
+        cfg = self._config.hot.performer_flag
+        if not cfg.enabled or not self._repo.performer_flags_pending():
+            return False
+        now = time.monotonic() if now is None else now
+        if self._last_recompute is not None and now - self._last_recompute < cfg.recompute_min_interval_minutes * 60:
+            return False
+        # 先清标记再排: 排队之后到开跑之前的变动会被这次重算读到, 开跑之后的变动重新记标记, 下一轮再排.
+        self._repo.clear_performer_flags_pending()
+        try:
+            group = await self._repo.queue_performer_flag_recompute()
+        except Exception:
+            self._repo.mark_performer_flags_pending()
+            raise
+        self._last_recompute = now
+        return group is not None
+
     async def run_forever(self) -> None:
         await asyncio.sleep(FIRST_DELAY)
+        next_sync = 0.0
         while True:
+            if time.monotonic() >= next_sync:
+                next_sync = time.monotonic() + CHECK_INTERVAL
+                try:
+                    task_id = await self.tick()
+                except Exception:
+                    logger.warning("performer flag auto sync check failed", exc_info=True)
+                else:
+                    if task_id is not None:
+                        logger.info("performer flag auto sync queued", task_id=task_id)
             try:
-                task_id = await self.tick()
+                if await self.tick_recompute():
+                    logger.info("performer flag recompute queued")
             except Exception:
-                logger.warning("performer flag auto sync check failed", exc_info=True)
-            else:
-                if task_id is not None:
-                    logger.info("performer flag auto sync queued", task_id=task_id)
-            await asyncio.sleep(CHECK_INTERVAL)
+                logger.warning("performer flag recompute check failed", exc_info=True)
+            await asyncio.sleep(RECOMPUTE_CHECK_INTERVAL)

@@ -187,7 +187,7 @@ RESULT_CASES = [
         id="facet_names_sync",
     ),
     pytest.param(
-        PerformerFlagSyncResult(av_somurie_posts=4, films={"confirmed": 1}, actors={"name_only": 2}),
+        PerformerFlagSyncResult(av_somurie_posts=4, recompute_queued=True),
         id="performer_flag_sync",
     ),
     pytest.param(

@@ -569,6 +569,8 @@
       "skipped": "Skipped: {{value}}"
     },
     "performerFlagSync": {
+      "skipped": "Skipped: {{value}}",
+      "recomputeQueued": "A flag recompute was queued after the sync",
       "stopped": "Stopped by the source (refusal or challenge): {{value}}",
       "level": {
         "confirmed": "Confirmed",

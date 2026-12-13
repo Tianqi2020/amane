@@ -17969,6 +17969,14 @@ export const PerformerFlagConfigSchema = {
             title: 'Nhpedia Refresh Days',
             description: 'NHpedia 演员页取过之后多少天再取一次',
             default: 30
+        },
+        recompute_min_interval_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 1,
+            title: 'Recompute Min Interval Minutes',
+            description: '刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算',
+            default: 10
         }
     },
     additionalProperties: false,
@@ -18237,29 +18245,21 @@ export const PerformerFlagSyncResultSchema = {
             ],
             title: 'Stopped'
         },
-        films: {
-            additionalProperties: {
-                type: 'integer'
-            },
-            type: 'object',
-            title: 'Films'
+        recompute_queued: {
+            type: 'boolean',
+            title: 'Recompute Queued',
+            default: false
         },
-        actors: {
-            additionalProperties: {
-                type: 'integer'
-            },
-            type: 'object',
-            title: 'Actors'
-        },
-        films_judged: {
-            type: 'integer',
-            title: 'Films Judged',
-            default: 0
-        },
-        actors_judged: {
-            type: 'integer',
-            title: 'Actors Judged',
-            default: 0
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
         }
     },
     type: 'object',

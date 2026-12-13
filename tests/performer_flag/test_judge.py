@@ -265,3 +265,44 @@ def test_stars_416_shape_single_name_credit_is_not_prompted_despite_polluted_ali
     assert result.actors[1].level is FlagLevel.CONFIRMED
     flag = result.films.get(11)
     assert flag is None or not flag.prompted
+
+
+def test_same_name_other_person_films_do_not_inherit_the_anchored_one() -> None:
+    """同名两个人 (r18dev id 100 普通女优 / id 200 ニューハーフ): 库里只有 id 200 的一部片, 演员「ひな」判确认,
+    但 id 100 署名的片不能因此成疑似 (N1); 只有 id 200 作品里的片才算."""
+
+    def r18_works(aid: int, numbers: tuple[str, ...], flagged: int, cats: tuple[str, ...] = ()) -> R18Works:
+        return R18Works(aid, frozenset(key_of_number(n) or "" for n in numbers), len(numbers), flagged, cats)
+
+    result = judge(
+        [entry("hina", "ひな", cats=(C.NEWHALF,))],
+        [],
+        [actor(1, "ひな")],
+        [film(1, "NHX-001", web=("ひな",)), film(2, "ABC-001", web=("ひな",)), film(3, "ABC-002", web=("ひな",))],
+        {
+            match_key("ひな"): [
+                r18_works(100, ("ABC-001", "ABC-002"), 0),
+                r18_works(200, ("NHX-001", "NHX-002", "NHX-003"), 3, ("ニューハーフ",)),
+            ]
+        },
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    assert result.films[1].level is FlagLevel.SUSPECTED
+    for mid in (2, 3):  # 同名另一个人的片: 只同名, 单名不提示
+        assert result.films[mid].level is FlagLevel.NAME_ONLY and not result.films[mid].prompted
+
+
+def test_unofficial_name_evidence_shows_original_writing() -> None:
+    f = LibraryFilm(
+        1,
+        "REAL-923",
+        key_of_number("REAL-923"),
+        frozenset({match_key("某")}),
+        web_writings={match_key("某"): "某"},
+        unofficial_names={match_key("那々未"): ("javbus",)},
+        unofficial_writings={match_key("那々未"): "那々未"},
+        dmm_names=("ニューハーフ",),
+    )
+    result = judge([entry("a", "那々未", cats=(C.NEWHALF,))], [], [], [f])
+    item = next(e for e in result.films[1].evidence if e["kind"] == "unofficial_name")
+    assert item["name"] == "那々未"
