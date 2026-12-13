@@ -9900,7 +9900,8 @@ export const HotSettingsSchema = {
                 tile: 0,
                 jpeg_quality: 92,
                 tta: false,
-                concurrency: 2
+                concurrency: 2,
+                actor_avatar: false
             }
         },
         semantic: {
@@ -24290,6 +24291,11 @@ export const SrConfigSchema = {
             minimum: 1,
             title: 'Concurrency',
             default: 2
+        },
+        actor_avatar: {
+            type: 'boolean',
+            title: 'Actor Avatar',
+            default: false
         }
     },
     additionalProperties: false,
