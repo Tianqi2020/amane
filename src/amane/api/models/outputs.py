@@ -81,7 +81,7 @@ class OutputsSummaryResponse(BaseModel):
     last_at: str | None = None
     unrecorded: int = Field(description="有这么多次写盘没记进清单 (清单库写不进去时记 ERROR 日志并计数, 写盘照常完成)")
     unrecorded_since_check: int = Field(
-        description="上次核对以来新增的「没记进清单」次数 (没核对过时等于 unrecorded); 上次核对时的累计数记在核对结果里"
+        description="上次全库核对以来新增的「没记进清单」次数 (只核对一部片 / 一个库 / 一种成果的核对不清零; 没做过全库核对时等于 unrecorded); 核对时的累计数记在核对结果里"
     )
     check_counts: dict[str, int] = Field(default_factory=dict, description="当前行按最近一次核对状态的条数")
     last_check: OutputsLastCheck | None = None

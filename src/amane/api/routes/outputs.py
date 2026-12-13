@@ -87,13 +87,23 @@ async def outputs_summary(repo: RepoDep) -> OutputsSummaryResponse:
     except DatabaseUnavailable as exc:
         raise _unavailable(exc) from exc
     last_check: OutputsLastCheck | None = None
-    tasks = await repo.list_tasks(statuses=[TaskStatus.DONE], task_types=[TaskType.OUTPUTS_CHECK], limit=1)
+    tasks = await repo.list_tasks(statuses=[TaskStatus.DONE], task_types=[TaskType.OUTPUTS_CHECK], limit=50)
     if tasks and tasks[0].result is not None and tasks[0].id is not None:
         last_check = OutputsLastCheck(
             task_id=tasks[0].id,
             finished_at=tasks[0].finished_at.isoformat() if tasks[0].finished_at else None,
             result=OutputsCheckResult.model_validate(tasks[0].result),
         )
+    # 「上次核对以来」的基线只认全库核对: 只核对一部片 / 一个库 / 一种成果的核对没看过别处, 不能让别处的未记次数清零.
+    baseline = next(
+        (
+            int(task.result.get("unrecorded", 0))
+            for task in tasks
+            if task.result is not None
+            and not any(task.payload.get(scope) is not None for scope in ("library_id", "metadata_id", "kind"))
+        ),
+        None,
+    )
     return OutputsSummaryResponse(
         enabled=data["enabled"],
         current=data["current"],
@@ -104,9 +114,7 @@ async def outputs_summary(repo: RepoDep) -> OutputsSummaryResponse:
         by_library=[OutputsLibraryCount(**item) for item in data["by_library"]],
         last_at=data["last_at"],
         unrecorded=store.unrecorded,
-        unrecorded_since_check=max(0, store.unrecorded - last_check.result.unrecorded)
-        if last_check is not None
-        else store.unrecorded,
+        unrecorded_since_check=max(0, store.unrecorded - baseline) if baseline is not None else store.unrecorded,
         check_counts=data["check_counts"],
         last_check=last_check,
     )

@@ -587,7 +587,6 @@ async def reconcile_organize_intent(
                     outputs.record_move,
                     source,
                     dest,
-                    kind=OutputKind.VIDEO,
                     library_root=Path(intent.library_root),
                     note="启动对账: 补删源文件",
                 )
