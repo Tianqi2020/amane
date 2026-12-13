@@ -123,6 +123,7 @@ from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, n
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
+from .actor_final import merge_tidy, record_screen_evidence, record_tidy_evidence
 from .conflict_rules import (
     NOTE_MALE,
     ActorTidy,
@@ -144,9 +145,7 @@ from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_chan
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
     DROPPED_ACTORS_KEY,
-    MERGED_ACTORS_KEY,
     NFO_SOURCE,
-    SUSPECT_ACTORS_KEY,
     WRITTEN_BY_KEY,
     ImportOutcome,
     JudgeMemo,
@@ -634,12 +633,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)
+        adopted_costars = await self._adopted_costars(payload.number, variant, db_data)
+        result.adopted_costars = list(adopted_costars)
 
         snapshot_import: SnapshotImport | None = None
         try:
             if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
                 result = await self._fallback_local_nfo(q, result, field_language, collector)
+                result.adopted_costars = list(adopted_costars)
 
             # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
             rec.update_summary(sites_queried=list(result.sites_queried))
@@ -1702,6 +1704,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 unmask=unmask,
                 skip=frozen,
                 written=written_raw(result.raw),
+                adopted=await self._repo.approved_costar_names(prior.id),
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
@@ -1750,6 +1753,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         unmask: UnmaskOptions | None = None,
         skip: Collection[MetadataField] = (),
         written: Mapping[str, Mapping[str, Any]] | None = None,
+        adopted: Collection[str] = (),
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
@@ -1758,6 +1762,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ``reuse_identity=False`` (窄化后站点集合变了, 比的是另一批站) 时差别大就重新问身份.
         ``unmask`` 为 None (没开打码还原) 时不套「带打码的旧 NFO 简介」规则.
         ``skip`` 里的字段 (用户锁着, 值写不进去) 照常参与差别评估, 但不裁决、不改 ``metadata``、不产生判定行.
+        ``adopted`` 是用户在共演待审里采纳过的名字: 旧 NFO 里的这些人直接并进名单 (不算疑似、不按强证据去重).
         ``written`` 是各站快照的原始写法 (``written_raw``, 含兜底站没被采用的), 旧 NFO 演员筛选数「谁写过」用; 缺省退回 ``site_raw``.
         """
         online_found = bool(site_raw)
@@ -1868,6 +1873,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 site_lists,
                 min_confidence=min_confidence,
                 written_lists=written_lists,
+                adopted=adopted,
             )
             if tidy.ruling is not None:
                 rulings[MetadataField.ACTORS] = tidy.ruling
@@ -1885,7 +1891,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             self._record_actor_screen(outcome, comparisons, screen)
         outcome.duplicate_suspects = dict(tidy.suspects)
         if male_removed or tidy.removed:
-            tidy = dataclasses.replace(tidy, removed=[*male_removed, *tidy.removed], males=[*male_removed, *tidy.males])
+            tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
@@ -1903,6 +1909,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rulings={f: (by_field[f].nfo, by_field[f].online, r) for f, r in asked_rulings.items() if f in by_field},
         )
         return comparisons, conflicts, outcome
+
+    async def _adopted_costars(self, number: str, variant: str, db_data: Any) -> list[str]:
+        """用户在共演待审里采纳过的名字 (这部片还没入库时没有)."""
+        existing = db_data if db_data is not None else await self._repo.get_metadata_by_number(number, variant)
+        if existing is None or existing.id is None:
+            return []
+        return await self._repo.approved_costar_names(existing.id)
 
     @staticmethod
     def _add_duplicate_costars(result: AggregateResult, outcome: ImportOutcome | None) -> None:
@@ -1922,31 +1935,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             notes_ = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
             notes_.extend(f"{NOTE_MALE}:{n}" for n in tidy.males)
         review = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
-        if review is None:
-            return
-        prior = review.evidence.get(DROPPED_ACTORS_KEY)
-        before = [str(n) for n in prior] if isinstance(prior, list) else []
-        removed = [*before, *(n for n in tidy.removed if n not in before)]
-        review.nfo_value = list(original)
-        review.evidence = {**review.evidence, DROPPED_ACTORS_KEY: removed}
-        if tidy.merged:
-            review.evidence[MERGED_ACTORS_KEY] = [f"{n} = {o} ({kind})" for n, (o, kind) in tidy.merged.items()]
-        if tidy.suspects:
-            review.evidence[SUSPECT_ACTORS_KEY] = [f"{n} ≈ {o}" for n, o in tidy.suspects.items()]
-        notes = []
-        if tidy.males:
-            notes.append(f"男演员 {'、'.join(tidy.males)} 不收")
-        if tidy.merged:
-            notes.append(f"{'、'.join(tidy.merged)} 与网上名单是同一人 (强证据), 只留网上的写法")
-        if tidy.suspects:
-            notes.append(
-                f"{'、'.join(tidy.suspects)} 疑似与网上名单是同一人 (只有别名表), 先只写网上的写法, 已记共演待审"
-            )
-        others = [n for n in tidy.removed if n not in tidy.males and n not in tidy.merged and n not in tidy.suspects]
-        if others:
-            notes.append(f"{'、'.join(others)} 没过「写过」筛选, 不并入")
-        if review.reason and notes:
-            review.reason = f"{review.reason} [{'; '.join(notes)}]"
+        if review is not None:
+            record_tidy_evidence(review, tidy, original)
 
     @staticmethod
     def _record_actor_screen(
@@ -1968,12 +1958,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         written = [f"{name}: {note}" for name, note in screen.written_notes.items()]
         existing = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
         if existing is not None:
-            existing.evidence = {**existing.evidence, WRITTEN_BY_KEY: written}
-            if screen.dropped:
-                existing.nfo_value = list(screen.original)
-                existing.evidence[DROPPED_ACTORS_KEY] = dropped
-                if existing.reason:
-                    existing.reason = f"{existing.reason} [{screen.reason}]"
+            record_screen_evidence(existing, screen)
             return
         c = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
         if not screen.dropped or c is None or c.nfo is None or c.online is None:
@@ -2075,6 +2060,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             memo=memo,
             unmask=unmask,
             written=written_raw(result.raw),
+            adopted=result.adopted_costars,
         )
         self._add_duplicate_costars(result, outcome)
         if memo is not None:
@@ -2171,6 +2157,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         reuse_identity=False,
                         unmask=unmask,
                         written=written_raw(result.raw),
+                        adopted=result.adopted_costars,
                     )
                     self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)
@@ -2288,6 +2275,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         sites = {base_site(key) for key in cached}
         try:
             trial = await narrow(sites, cached)
+            trial.adopted_costars = list(result.adopted_costars)
         except Exception:
             current().warning("held release re-aggregation failed, staying held", number=number)
             return False, None

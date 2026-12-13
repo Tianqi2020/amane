@@ -26,6 +26,7 @@ from amane.handlers.conflict_rules import (
 from amane.handlers.legacy_nfo import DROPPED_ACTORS_KEY, effective_nfo_value
 from amane.llm.adjudicator import Choice, Ruling
 from tests.handlers.test_legacy_nfo_import import FakeAdjudicator, _handler
+from tests.handlers.test_nfo_snapshot_scrape import _plain
 from tests.handlers.test_legacy_only_actors import NFO_TEMPLATE, _actor_state, _media, _payload
 
 if TYPE_CHECKING:
@@ -168,8 +169,8 @@ async def test_actor_strong_links_reads_provider_ids_and_accepted_records_but_no
         await repo.upsert_metadata(f"X-{ord(name) % 1000:03d}", actors=[name])
     actors = {n: (await repo.lookup_actors_by_name(n))[0] for n in ("甲", "乙", "丙", "丁", "戊")}
     # 甲 / 乙: provider_ids 相同的重复实体; 丙 挂在 丁 的别名里 (没有别的证据); 戊 的 javdb 结果身份核对通过, 里面有别名 己
-    actors["甲"].provider_ids = {"javdb": "k1"}
-    actors["乙"].provider_ids = {"javdb": "k1"}
+    actors["甲"].provider_ids = {"javdb": "k1", "avbase": "a1"}
+    actors["乙"].provider_ids = {"javdb": "k1", "avbase": "a1"}
     actors["丙"].provider_ids = {"javdb": "k2"}
     actors["丁"].provider_ids = {"javdb": "k3"}
     for a in actors.values():
@@ -349,8 +350,6 @@ async def test_pipeline_union_leaves_out_the_male_and_the_second_spelling(
     handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(Choice.UNION))
     results = []
     for step in ("file", "plain", "file"):
-        from tests.handlers.test_nfo_snapshot_scrape import _plain
-
         await handler.handle(_payload(media.id) if step == "file" else _plain())
         meta, row = await _actor_state(repo)
         assert row is not None
@@ -394,3 +393,303 @@ async def test_review_retry_applies_the_same_tidy(
     await service._retry_fields(asked, meta.id, [r.review for r in rows if r.review.field is F.ACTORS], _Sink(), [])
     after, after_row = await _actor_state(repo)
     assert after_row is not None and after.actors == ["甲", "乙"]
+
+
+# --- M1: provider_ids 当强证据的口径 ---
+
+REAL_IDS = {  # 开发库实例 (演员实体 id -> provider_ids)
+    12: {"minnano": "https://www.minnano-av.com/actress747858.html", "avbase": "3424"},
+    595: {
+        "minnano": "https://www.minnano-av.com/actress709271.html",
+        "wikidata": "Q139589265",
+        "tmdb": "3782140",
+        "avbase": "3424",
+    },
+    756: {
+        "minnano": "https://www.minnano-av.com/actress705602.html",
+        "wikidata": "Q55525669",
+        "imdb": "nm10317310",
+        "tmdb": "3656208",
+        "fanza": "1045823",
+        "avbase": "859",
+    },
+    760: {
+        "minnano": "https://www.minnano-av.com/actress705602.html",
+        "wikidata": "Q139624245",
+        "fanza": "1063843",
+        "avbase": "859",
+    },
+    516: {"minnano": "https://www.minnano-av.com/actress831340.html", "avbase": "70552"},
+    769: {
+        "minnano": "https://www.minnano-av.com/actress831340.html",
+        "wikidata": "Q22127989",
+        "fanza": "1024647",
+        "avbase": "68140",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "strong"),
+    [
+        ({"javdb": "1", "avbase": "2"}, {"javdb": "1", "avbase": "3"}, False),  # 一站相同、另一站矛盾 -> 疑似
+        ({"javdb": "1"}, {"javdb": "1"}, False),  # 只有一站相同 -> 疑似
+        ({"javdb": "1"}, {"javdb": "1", "avbase": "3"}, False),  # 只有一站相同, 另一站只一方有 -> 疑似
+        ({"javdb": "1", "avbase": "2"}, {"javdb": "1", "avbase": "2"}, True),  # 两站相同、没有矛盾 -> 强证据
+        (
+            {"javdb": "1", "avbase": "2", "minnano": "m"},
+            {"javdb": "1", "avbase": "2"},
+            True,
+        ),  # 多出的站只一方有: 不算矛盾
+        ({"gfriends": "甲", "javdb": "1"}, {"gfriends": "甲", "javdb": "1"}, False),  # 名字当 id 的站不算独立站
+        ({"javdb": "1", "avbase": "2"}, {"javdb": "1", "avbase": "2", "gfriends": "x"}, True),
+        ({}, {}, False),
+        (REAL_IDS[12], REAL_IDS[595], False),  # 共用 avbase 3424, minnano 不同
+        (REAL_IDS[756], REAL_IDS[760], False),  # 共用 minnano + avbase, wikidata / fanza 不同
+        (REAL_IDS[516], REAL_IDS[769], False),  # 共用 minnano, avbase 不同
+    ],
+)
+def test_provider_ids_are_strong_only_with_two_agreeing_sites_and_no_contradiction(a, b, strong: bool) -> None:
+    from amane.db.repos.costars import provider_ids_same_person
+
+    assert provider_ids_same_person(a, b) is strong
+    assert provider_ids_same_person(b, a) is strong
+
+
+@pytest.mark.asyncio
+async def test_actor_strong_links_downgrades_one_site_or_contradicted_provider_ids(repo: Repository) -> None:
+    names = ["子", "丑", "寅", "卯", "辰", "巳"]
+    for i, name in enumerate(names):
+        await repo.upsert_metadata(f"Y-{i:03d}", actors=[name])
+    actors = {n: (await repo.lookup_actors_by_name(n))[0] for n in names}
+    actors["子"].provider_ids = {"javdb": "k1", "avbase": "a1"}
+    actors["丑"].provider_ids = {"javdb": "k1", "avbase": "a2"}  # 一站相同、一站矛盾
+    actors["寅"].provider_ids = {"javdb": "k5"}
+    actors["卯"].provider_ids = {"javdb": "k5"}  # 只有一站相同
+    actors["辰"].provider_ids = {"javdb": "k6", "avbase": "a6"}
+    actors["巳"].provider_ids = {"javdb": "k6", "avbase": "a6"}  # 两站相同、没有矛盾
+    for a in actors.values():
+        await repo.save_actor(a)
+    links = await repo.actor_strong_links([("子", "丑"), ("寅", "卯"), ("辰", "巳")])
+    assert links == {("辰", "巳"): "provider_id"}
+
+
+# --- H1: 用户采纳的疑似重复要补进名单 ---
+
+
+def _write_nfo(tmp_path: Path, names: Sequence[str]) -> Path:
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir(exist_ok=True)
+    video.write_bytes(b"")
+    (video.parent / "ABC-123.nfo").write_text(
+        NFO_TEMPLATE.format(actors="".join(f"<actor><name>{n}</name></actor>" for n in names)), encoding="utf-8"
+    )
+    return video
+
+
+@pytest.mark.asyncio
+async def test_tidy_puts_adopted_names_into_the_list_instead_of_dedupe_or_screen() -> None:
+    """采纳 = 他是另一个人: 即使别名表认作同一人 / 没有站写过, 也不去重、不过筛选、不记疑似."""
+    ctx = _ctx({"旧艺名": {1}, "新艺名": {1}})
+    sites = {"dmm": ["新艺名", "共同演员"]}
+    plain = await _tidy(["共同演员", "旧艺名"], ["新艺名", "共同演员"], sites, ctx)
+    assert plain.suspects == {"旧艺名": "新艺名"}
+    adopted = await _tidy(["共同演员", "旧艺名"], ["新艺名", "共同演员"], sites, ctx, adopted=["旧艺名"])
+    assert adopted.empty
+    # 没有任何站写过的采纳者也直接并进来 (不转待审)
+    nobody = await _tidy(["共同演员", "无人写"], ["新艺名", "共同演员"], sites, ctx, adopted=["无人写"])
+    assert nobody.empty
+
+
+@pytest.mark.asyncio
+async def test_adopted_duplicate_suspect_survives_a_rescrape(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """刮 -> 采纳 -> 重刮: 名单里有旧艺名, 共演记录仍是采纳 (界面的「已补入」是真的)."""
+    from amane.db.models import CostarStatus
+
+    await _make_actor(repo, "旧艺名", ActorGender.FEMALE)  # 库里有两个实体 (重复实体): 写库时不会把旧艺名并成新艺名
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    video = _write_nfo(tmp_path, ["共同演员", "旧艺名"])
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(Choice.UNION))
+    await handler.handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None and "旧艺名" not in meta.actors
+    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    assert record.id is not None
+    await repo.set_costar_decision(record.id, CostarStatus.ADOPTED)
+
+    for payload in (_payload(media.id), _plain()):
+        await handler.handle(payload)
+        meta, row = await _actor_state(repo)
+        assert meta.actors == ["共同演员", "新艺名", "另一人", "旧艺名"]
+        records = [r for r in await repo.list_costar_records(meta.id) if r.name == "旧艺名"]
+        assert [(r.status, r.reason) for r in records] == [(CostarStatus.ADOPTED, "approved")]
+        assert row is not None and "旧艺名" not in (row.evidence.get("_legacy_actors_duplicate_suspect") or [])
+
+
+@pytest.mark.asyncio
+async def test_revoked_duplicate_suspect_stays_out_of_the_list(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    from amane.db.models import CostarStatus
+
+    await _make_actor(repo, "旧艺名", ActorGender.FEMALE)
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "旧艺名"])))
+    assert media.id is not None
+    handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(Choice.UNION))
+    await handler.handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None
+    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    assert record.id is not None
+    await repo.set_costar_decision(record.id, CostarStatus.REVOKED)
+    await handler.handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert "旧艺名" not in meta.actors
+
+
+# --- L: U15 转待审时名单退回为只去掉男演员 ---
+
+
+@pytest.mark.asyncio
+async def test_pending_screen_falls_back_to_the_old_list_minus_only_the_males() -> None:
+    """并进来的人没过「写过」筛选转待审: 名单沿用旧 NFO, 只去掉男演员; 同一人的另一种写法 (疑似) 照旧留在里面, 不另记疑似."""
+    ctx = _ctx({"旧艺名": {1}, "新艺名": {1}}, males={"男優"})
+    tidy = await _tidy(["男優", "旧艺名", "无人写"], ["新艺名", "乙"], {"dmm": ["新艺名", "乙"]}, ctx)
+    assert tidy.ruling is not None and tidy.ruling.choice is Choice.UNDECIDED
+    assert tidy.removed == ["男優"] and tidy.males == ["男優"]
+    assert not tidy.suspects and not tidy.merged
+
+
+# --- M2: 刮削与审核页重试的结论、留痕一致 ---
+
+
+async def _provider_pair(repo: Repository, old_ids: dict[str, str], new_ids: dict[str, str]) -> None:
+    """库里有两个实体 旧艺名 / 新艺名 (新艺名的别名表里有旧艺名, 所以认作同一人), 各带 provider_ids."""
+    await _make_actor(repo, "旧艺名", ActorGender.FEMALE)
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    for name, ids in (("旧艺名", old_ids), ("新艺名", new_ids)):
+        actor = next(a for a in await repo.lookup_actors_by_name(name) if a.name == name)
+        actor.provider_ids = ids
+        await repo.save_actor(actor)
+
+
+STRONG = {"javdb": "1", "avbase": "2"}
+SCENARIOS = {
+    # 两个独立站 id 相同、没有矛盾: 强证据, 直接去重 (MERGED), 不记疑似
+    "strong": dict(
+        nfo=["共同演员", "旧艺名"],
+        online=["共同演员", "新艺名", "另一人"],
+        ids=(STRONG, STRONG),
+        males=(),
+        expect=dict(
+            actors=["共同演员", "新艺名", "另一人"],
+            status=NfoReviewStatus.LLM,
+            choice=NfoReviewChoice.UNION,
+            dropped=["旧艺名"],
+            merged=["旧艺名 = 新艺名 (provider_id)"],
+            suspect=None,
+            costars=[],
+            reason_has="旧艺名 与网上名单是同一人 (强证据)",
+        ),
+    ),
+    # 一站相同、另一站矛盾: 疑似, 只写网上写法, 记共演待审
+    "weak": dict(
+        nfo=["共同演员", "旧艺名"],
+        online=["共同演员", "新艺名", "另一人"],
+        ids=(STRONG, {"javdb": "1", "avbase": "9"}),
+        males=(),
+        expect=dict(
+            actors=["共同演员", "新艺名", "另一人"],
+            status=NfoReviewStatus.LLM,
+            choice=NfoReviewChoice.UNION,
+            dropped=["旧艺名"],
+            merged=None,
+            suspect=["旧艺名 ≈ 新艺名"],
+            costars=["旧艺名"],
+            reason_has="旧艺名 疑似与网上名单是同一人",
+        ),
+    ),
+    # 并进来的人没人写过: 转待审, 名单退回旧 NFO 去掉男演员 (U15)
+    "screened": dict(
+        nfo=["男優", "共同演员", "无人写"],
+        online=["共同演员", "新艺名"],
+        ids=({}, {}),
+        males=("男優",),
+        expect=dict(
+            actors=["共同演员", "无人写"],
+            status=NfoReviewStatus.PENDING,
+            choice=None,
+            dropped=["男優"],
+            merged=None,
+            suspect=None,
+            costars=[],
+            written=["无人写: 没有任何站写过"],
+            reason_has="待人工确认",
+        ),
+    ),
+    # 旧 NFO 的人一个都对不上网上名单: 比对前的筛选不动手, 大模型判并集后收口再筛一次 -> 转待审, 名单沿用旧 NFO
+    "forced": dict(
+        nfo=["丙", "无人写"],
+        online=["甲", "乙"],
+        ids=({}, {}),
+        males=(),
+        expect=dict(
+            actors=["丙", "无人写"],
+            status=NfoReviewStatus.PENDING,
+            choice=None,
+            dropped=None,
+            merged=None,
+            suspect=None,
+            costars=[],
+            written=["丙: 没有任何站写过", "无人写: 没有任何站写过"],
+            reason_has="待人工确认",
+        ),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["scrape", "retry"])
+@pytest.mark.parametrize("scenario", list(SCENARIOS))
+async def test_scrape_and_review_retry_reach_the_same_actor_conclusion_and_evidence(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, scenario: str, path: str
+) -> None:
+    """同一个输入走刮削 (大模型判并集) 与走审核页重试 (先没判、再重试), 名单、判定行状态、证据、疑似共演记录都一样."""
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    case = SCENARIOS[scenario]
+    await _provider_pair(repo, *case["ids"])
+    for name in case["males"]:
+        await _make_actor(repo, name, ActorGender.MALE)
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, case["nfo"])))
+    assert media.id is not None
+    asked = FakeAdjudicator(Choice.UNION)
+    if path == "scrape":
+        await _handler(repo, resource_store, _Crawler(case["online"]), asked).handle(_payload(media.id))
+    else:
+        await _handler(repo, resource_store, _Crawler(case["online"]), None).handle(_payload(media.id))
+        meta, row = await _actor_state(repo)
+        assert row is not None and row.status is NfoReviewStatus.PENDING and meta.id is not None
+        service = ReviewRetryService(repo, lambda: asked, lambda: 0.5)
+        await service._retry_fields(asked, meta.id, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert row is not None and meta.id is not None
+    got = dict(
+        actors=meta.actors,
+        status=row.status,
+        choice=row.choice,
+        dropped=row.evidence.get(DROPPED_ACTORS_KEY),
+        merged=row.evidence.get("_legacy_actors_merged"),
+        suspect=row.evidence.get("_legacy_actors_duplicate_suspect"),
+        costars=[r.name for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect"],
+        written=row.evidence.get("_legacy_actors_written"),
+    )
+    expect = {"written": None, **case["expect"]}
+    assert expect.pop("reason_has") in (row.reason or "")
+    assert got == expect
+    assert row.nfo_value == case["nfo"]
