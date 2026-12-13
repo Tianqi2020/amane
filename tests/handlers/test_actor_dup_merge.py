@@ -24,6 +24,8 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
+from amane.db.repo_types import ActorFieldChange, ActorMergeArchive
+from amane.db.repos.actor_merge_archive import restore_target_fields
 from amane.enums import ActorField
 from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload
 
@@ -40,6 +42,7 @@ pytestmark = pytest.mark.asyncio
 async def repo(fk_repo: Repository) -> Repository:
     """这个文件的合并与撤销一律在外键打开的库上跑 (与生产一致: 被并掉的演员的关联行随外键级联删除)."""
     return fk_repo
+
 
 _SITE_OF = {
     "minnano": "minnano",
@@ -445,19 +448,25 @@ async def test_undo_restores_field_sources_with_the_field(repo: Repository) -> N
     assert restored.field_sources.get("cup") == "javdb"
 
 
-async def test_undo_restores_the_previous_source_of_a_field(repo: Repository) -> None:
-    """主实体合并前就有来源记录的字段被合并改过 (主实体的来源记录是 javdb, 被并方是 minnano): 来源记录回到合并前的值."""
-    main, _gone, review_id = await _merged_pair(
-        repo, main_fields={"field_sources": {"bust": "javdb"}}, bust=88, field_sources={"bust": "minnano"}
+async def test_restore_puts_back_the_previous_source_record_of_a_field(repo: Repository) -> None:
+    """合并前就有来源记录的字段被合并改过: 字段还原时, 它的来源记录回到合并前的值 (直接用存档驱动, 不依赖合并怎么改来源记录)."""
+    main = await _actor(repo, "测试甲", ["A-1"])
+    before = await repo.get_actor(main)
+    assert before is not None
+    archive = ActorMergeArchive(
+        target_row={**before.model_dump(mode="json"), "bust": 80, "field_sources": {"bust": "javdb", "cup": "x"}},
+        target_changes={"bust": ActorFieldChange(before=80, after=88)},
     )
-    merged = await repo.get_actor(main)
-    assert merged is not None
-    undone = await repo.undo_facet_group(review_id)
-    assert undone is not None
+    await repo.update_actor(main, bust=88, field_sources={"bust": "minnano", "cup": "y"})
+    async with repo._write_session() as session:
+        target = await session.get(Actor, main)
+        assert target is not None
+        outcome = await restore_target_fields(session, archive, target)
+        await session.commit()
+    assert outcome.restored == ["bust"]
     restored = await repo.get_actor(main)
-    assert restored is not None and restored.field_sources.get("bust") == "javdb"
-    if merged.bust is not None:  # 合并时主实体的空位被填了, 还原后又是空
-        assert restored.bust is None
+    assert restored is not None and restored.bust == 80
+    assert restored.field_sources == {"bust": "javdb", "cup": "y"}  # 只动 bust 的来源记录
 
 
 async def test_undo_skips_a_field_changed_after_the_merge_and_says_so(repo: Repository) -> None:
