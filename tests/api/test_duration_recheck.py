@@ -275,7 +275,7 @@ async def test_confirm_without_auto_organize_queues_nothing(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_confirm_records_user_note_in_lineage(client: AsyncClient, repo: Repository, app: FastAPI) -> None:
-    """确认片长不符时用户的说明 (``note``) 记进第二层, ``decided_by=user``; 不排重刮."""
+    """确认片长不符时用户的说明 (``note``) 记进第二层, ``decided_by`` 记请求里的 (界面 ``ui``); 不排重刮."""
     from amane.db.models import TaskType
     from amane.lineage.store import JUDGMENTS
 
@@ -286,13 +286,14 @@ async def test_confirm_records_user_note_in_lineage(client: AsyncClient, repo: R
     store = app.state.runtime.lineage_store
 
     response = await client.post(
-        f"identity-reviews/{review.id}/resolve", json={"action": "same", "note": "用户原话: 确认是同一部"}
+        f"identity-reviews/{review.id}/resolve",
+        json={"action": "same", "note": "用户原话: 确认是同一部", "decided_by": "ui"},
     )
 
     assert response.status_code == 200
     current = await store.rows(JUDGMENTS, {"number": "CCC-002"})
     assert [(r["decided_by"], r["witness_decision"], r["review_id"], r["note"]) for r in current] == [
-        ("user", "user_same", review.id, "用户原话: 确认是同一部")
+        ("ui", "user_same", review.id, "用户原话: 确认是同一部")
     ]
     assert not await repo.list_tasks(task_types=[TaskType.SCRAPE])
 
