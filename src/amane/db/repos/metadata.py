@@ -36,6 +36,7 @@ from ..facet_rules import RulesByKind
 from ..models import (
     Comment,
     FacetFilmRule,
+    FacetFilmRuleRemoval,
     FacetKind,
     MediaFile,
     Metadata,
@@ -919,6 +920,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
                         source="manual",
                     )
                     await session.delete(row)
+                # 撤回要补回的被删兄弟结论也作废 (用户的决定取代系统按片的结论).
+                await session.exec(
+                    sqla_delete(FacetFilmRuleRemoval).where(
+                        col(FacetFilmRuleRemoval.metadata_id) == metadata.id,
+                        col(FacetFilmRuleRemoval.kind).in_(manual_kinds),
+                    )
+                )
         await apply_facet_rules_to_metadata(
             session,
             metadata,
