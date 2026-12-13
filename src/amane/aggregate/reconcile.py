@@ -512,7 +512,8 @@ def assess_difference(
         # 且两者相差不超过 ``EXPLAINABLE_RELEASE_GAP_DAYS`` 天时, 是日期不同但可解释, 不计入.
         if c.verdict is Verdict.CONFLICT or (c.verdict is Verdict.RULED and not _release_explainable(c)):
             fields.append(name)
-        elif c.verdict is Verdict.AGREE or (c.verdict is Verdict.RULED and _release_explainable(c)):
+        elif c.verdict is Verdict.AGREE:
+            # 别名放行的佐证只认正面一致; 可解释的日期差 (RULED) 只是不算冲突, 不算一致 (两部不同的片相差几个月很常见).
             agreeing.append(name)
     studio, publisher = cmp.get(MetadataField.STUDIO), cmp.get(MetadataField.PUBLISHER)
     nfo_makers = _norm_set(studio.nfo if studio else None) | _norm_set(publisher.nfo if publisher else None)
