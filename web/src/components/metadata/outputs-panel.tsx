@@ -13,12 +13,12 @@ const STATUS_COLOR: Record<string, string> = {
   unreadable: "yellow",
 };
 
-/** 影片详情「已写到 NAS」: 这部片写过哪些文件 (清单当前行), 最近一次核对的状态. 折叠, 展开才列表. */
+/** 影片详情「已写到 NAS」: 这部片现在应在 NAS 上的文件 (清单里应有东西的当前行, 不含删除 / 挪走 / 撤回), 写它的任务号与最近一次核对的状态. 折叠, 展开才列表. */
 export function OutputsPanel({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("dataUsage");
   const [open, setOpen] = useState(false);
   const { data } = useQuery({
-    ...listOutputsOptions({ query: { metadata_id: metadataId, limit: 200 } }),
+    ...listOutputsOptions({ query: { metadata_id: metadataId, present_only: true, limit: 200 } }),
     retry: false,
   });
   const items = data?.items ?? [];
@@ -54,6 +54,7 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
                 <Table.Th>{t("outputs.columns.action")}</Table.Th>
                 <Table.Th>{t("outputs.columns.size")}</Table.Th>
                 <Table.Th>{t("outputs.columns.at")}</Table.Th>
+                <Table.Th>{t("outputs.columns.task")}</Table.Th>
                 <Table.Th>{t("outputs.columns.check")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
@@ -70,6 +71,7 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
                   </Table.Td>
                   <Table.Td>{item.size != null ? formatFileSize(item.size) : "—"}</Table.Td>
                   <Table.Td>{new Date(item.at).toLocaleString()}</Table.Td>
+                  <Table.Td>{item.task_id != null ? `#${item.task_id}` : "—"}</Table.Td>
                   <Table.Td>
                     {item.check_status ? (
                       <Badge

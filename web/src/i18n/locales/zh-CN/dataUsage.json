@@ -263,7 +263,7 @@
     "current": "{{value}} 条",
     "loadError": "读取成果清单失败",
     "disabled": "成果清单没有启用 (数据库打不开), 写盘不受影响.",
-    "unrecorded": "有 {{value}} 次写盘没记进清单 (清单库当时写不进去, 写盘本身已完成). 细节见日志与数据目录里的 outputs.unrecorded.jsonl.",
+    "unrecorded": "上次核对以来有 {{value}} 次写盘没记进清单 (累计 {{total}} 次; 清单库当时写不进去, 写盘本身已完成). 细节见日志与数据目录里的 outputs.unrecorded.jsonl. 核对一次后会重新从 0 算起.",
     "neverChecked": "还没核对过.",
     "ok": "一致 {{value}}",
     "problems": "有问题 {{value}}",
@@ -280,7 +280,9 @@
       "action": "动作",
       "size": "大小",
       "at": "时间",
-      "check": "核对"
+      "check": "核对",
+      "task": "任务",
+      "detail": "说明"
     },
     "kinds": {
       "nfo": "NFO",
@@ -311,6 +313,9 @@
       "replaced": "被换了",
       "unreadable": "读不到",
       "unchecked": "未核对"
-    }
+    },
+    "problemsDetail": "问题明细",
+    "problemsHide": "收起明细",
+    "problemsEmpty": "没有核对出问题的文件."
   }
 }

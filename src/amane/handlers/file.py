@@ -28,11 +28,12 @@ from ..library import (
     ancestor_dirs,
     fsops,
     move_to_trash,
+    outputs,
     prune_empty_dirs,
     undo_trash,
 )
 from ..library.journal import JournalOp, get_journal
-from ..library.outputs import OutputKind, OutputOwner, owned_by
+from ..library.outputs import OutputKind, OutputOwner, output_owner, owned_by
 from ..library.rules import WORK_LOG_FILENAME, is_in_reserved_dir
 from ..media import (
     CoverKind,
@@ -575,6 +576,21 @@ async def reconcile_organize_intent(
                     "organize intent: removing the copied source failed", media_file_id=media_id, error=str(exc)
                 )
                 return IntentOutcome.KEPT
+            # 删源没经 fsops, 成果清单补记这次挪动 (源 move_out、目标 move_in); 记失败只记日志.
+            with output_owner(
+                metadata_id=media.metadata_id,
+                media_file_id=media.id,
+                number=media.number,
+                library_id=intent.dest_library_id,
+            ):
+                await asyncio.to_thread(
+                    outputs.record_move,
+                    source,
+                    dest,
+                    kind=OutputKind.VIDEO,
+                    library_root=Path(intent.library_root),
+                    note="启动对账: 补删源文件",
+                )
     dest_library = await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
     # 先标「附属文件待补」再提交路径: 提交写库期间被取消 (run_uncancellable 让提交做完再抛取消) 或进程被杀时,
     # 记录已是 sidecars_pending, 下次对账走待补分支照样排补写; 反过来顺序则会停在 move,

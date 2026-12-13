@@ -462,14 +462,15 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         with contextlib.suppress(OSError):
             tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
-            backed_up = backup_existing_nfo.sync(nfo)
+            backed_up = backup_existing_nfo.sync(nfo, library_root=library_root)
         existed = os.path.lexists(nfo)
         tmp.replace(nfo)
     except OSError as exc:
         try:
             if backed_up:
                 try:
-                    nfo_backup_path(nfo).replace(nfo)
+                    # 经 fsops: 备份当初是 fsops.move 改名的, 还原也要在成果清单里留下一行.
+                    fsops.move(nfo_backup_path(nfo), nfo, library_root=library_root, mover=fsops.rename)
                 except OSError as restore_exc:
                     raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
         finally:

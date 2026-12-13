@@ -10061,6 +10061,12 @@ export type OutputsSummaryResponse = {
      */
     unrecorded: number;
     /**
+     * Unrecorded Since Check
+     *
+     * 上次核对以来新增的「没记进清单」次数 (没核对过时等于 unrecorded); 上次核对时的累计数记在核对结果里
+     */
+    unrecorded_since_check: number;
+    /**
      * Check Counts
      *
      * 当前行按最近一次核对状态的条数
@@ -19769,6 +19775,12 @@ export type ListOutputsData = {
          * 含被取代的历史行 (默认只列每个路径的当前行)
          */
         include_history?: boolean;
+        /**
+         * Present Only
+         *
+         * 只列清单认为路径上现在应有东西的当前行 (create / replace / move_in)
+         */
+        present_only?: boolean;
         /**
          * Offset
          */
