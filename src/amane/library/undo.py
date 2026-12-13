@@ -7,7 +7,8 @@
 - 逐条独立, 单条异常不影响其余.
 
 本模块只管文件系统条目; ``MEDIA_PATH`` (数据库行) 由 ``handlers/test_mode.py`` 处理.
-所有磁盘操作都不记账 (不经 ``fsops``).
+所有磁盘操作都不记账 (不经 ``fsops``); 但成果清单 (``outputs.py``) 要和磁盘一致: 每条撤回成功 (``UNDONE``) 后, 对它碰过的路径追加
+``undone`` 行 (``journal_seq`` 是账本序号).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import structlog
 
+from . import outputs
 from .fsops import prune_undo_dirs, raw_move
 from .journal import ChangeJournal, JournalEntry, JournalOp, fingerprint_of, same_print
 from .rules import UNDO_DIRNAME
@@ -149,8 +151,30 @@ def plan_undo(entries: list[JournalEntry]) -> dict[int, str]:
     return original_at
 
 
+def _touched_paths(entry: JournalEntry) -> list[str]:
+    """撤回这条账本条目时磁盘上被动过的路径 (成果清单要给它们记 ``undone``)."""
+    match entry.op:
+        case JournalOp.MOVE:
+            return [p for p in (entry.dest, entry.path) if p]
+        case JournalOp.CREATE | JournalOp.PRESERVE:
+            return [entry.path] if entry.path else []
+        case _:
+            return []
+
+
 def undo_fs_entry(entry: JournalEntry, original_at: str | None = None) -> UndoOutcome:
-    """撤回一条文件系统条目; 任何异常都折成 FAILED, 不外抛. ``original_at`` 来自 ``plan_undo``, 须按倒序逐条调用."""
+    """撤回一条文件系统条目; 任何异常都折成 FAILED, 不外抛. ``original_at`` 来自 ``plan_undo``, 须按倒序逐条调用.
+
+    撤回成功后在成果清单里给碰过的路径追加 ``undone`` 行 (记清单失败只记日志, 不改变撤回结果).
+    """
+    outcome = _undo_fs_entry(entry, original_at)
+    if outcome.status is UndoStatus.UNDONE:
+        for path in _touched_paths(entry):
+            outputs.record_undone(path, journal_seq=entry.seq)
+    return outcome
+
+
+def _undo_fs_entry(entry: JournalEntry, original_at: str | None) -> UndoOutcome:
     if entry.done and not entry.ok:
         return UndoOutcome(UndoStatus.NOOP)
     try:
