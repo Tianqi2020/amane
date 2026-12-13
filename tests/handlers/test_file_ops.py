@@ -423,7 +423,7 @@ def _stamp_placer(tmp_path: Path, targets: list[WatermarkTarget] | None) -> Libr
         watermark = WatermarkConfig(enabled=True, scale=0.2, targets=targets)
     return LibraryImagePlacer(
         config=HotSettings(scraping=ScrapingConfig(verify_cover=False), watermark=watermark),
-        file_info=parse_file_info(Path("MIDV-123-C.mp4")),
+        file_info=parse_file_info(Path("MIDV-123-C.mp4"), has_subtitle=True),  # 中字只认外挂字幕判定 (Q163)
         content_type=ContentType.CENSORED,
         watermark_dir=user_dir,
         library_root=tmp_path / "lib",
@@ -499,7 +499,7 @@ async def test_organize_targets_stamp_selected_only(
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=True),  # 中字只认外挂字幕判定 (Q163)
         web_client=client,
         config=HotSettings(watermark=watermark),
         watermark_dir=user_dir,
