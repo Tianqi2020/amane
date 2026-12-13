@@ -212,9 +212,11 @@ TWO_ACTORS_NFO = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-class OneActorCrawler:
+class ThreeActorCrawler:
     async def fetch(self, query, options=None) -> MediaMetadata | None:
-        return MediaMetadata.model_validate({"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"]})
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲", "演员乙", "演员丙"]}
+        )
 
 
 async def _actors_case(repo: Repository, tmp_path: Path) -> int:
@@ -234,7 +236,7 @@ async def test_no_llm_pending_actor_row_is_stable_across_file_import_and_plain_s
 ) -> None:
     """P14: 没有大模型时演员冲突待审、理由为空; 普通刮削不套兜底规则, 与带文件导入一致, 交替跑不变."""
     media_id = await _actors_case(repo, tmp_path)
-    handler = _handler(repo, resource_store, OneActorCrawler(), None)
+    handler = _handler(repo, resource_store, ThreeActorCrawler(), None)
     seen = []
     for step in ("file", "plain", "file", "plain"):
         await handler.handle(_payload(media_id, reset=False) if step == "file" else _plain())
@@ -327,15 +329,15 @@ async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     adjudicator: FakeAdjudicator | None,
     status: NfoReviewStatus,
 ) -> None:
-    """旧版本留下的演员锁在全量重导时解开; 旧 NFO [甲, 乙] 与网上 [甲] 冲突: 没有大模型 -> 待审暂用 NFO 名单;
+    """旧版本留下的演员锁在全量重导时解开; 旧 NFO [甲, 乙] 与网上 [甲, 乙, 丙] 冲突 (旧 NFO 里没有网上名单之外的人, 不触发 Q178 的筛选): 没有大模型 -> 待审暂用 NFO 名单;
     大模型判不了 -> 兜底规则 2 (只有一个站) 保留 NFO. 两种情况最终写进去的都是 NFO 名单, 旧值不留."""
     media_id = await _actors_case(repo, tmp_path)
-    await _handler(repo, resource_store, OneActorCrawler(), None).handle(_payload(media_id, reset=False))
+    await _handler(repo, resource_store, ThreeActorCrawler(), None).handle(_payload(media_id, reset=False))
     meta = await _meta(repo)
     await repo.update_metadata(_id(meta), actors=["旧演员"])  # 默认写入, 不加锁
     await legacy_lock(repo, _id(meta), "actors", sources={"actors": "local_nfo"})
 
-    await _handler(repo, resource_store, OneActorCrawler(), adjudicator).handle(_payload(media_id, reset=True))
+    await _handler(repo, resource_store, ThreeActorCrawler(), adjudicator).handle(_payload(media_id, reset=True))
 
     after = await _meta(repo)
     assert after.actors == ["演员甲", "演员乙"] and "actors" not in after.locked_fields
@@ -390,9 +392,9 @@ async def test_unlocked_actors_with_locked_note_stay_consistent_without_llm(
 ) -> None:
     """Q13: 没有大模型时, 盖了「字段被手改」的演员待审行在解锁后: 普通刮削不套兜底规则, 与带文件导入一致, 交替不变."""
     media_id = await _actors_case(repo, tmp_path)
-    handler = _handler(repo, resource_store, OneActorCrawler(), None)
+    handler = _handler(repo, resource_store, ThreeActorCrawler(), None)
     await handler.handle(_payload(media_id, reset=False))
-    meta_id = await _lock_then_unlock(repo, resource_store, OneActorCrawler(), F.ACTORS)
+    meta_id = await _lock_then_unlock(repo, resource_store, ThreeActorCrawler(), F.ACTORS)
 
     seen = []
     for step in ("plain", "file", "plain", "file"):
