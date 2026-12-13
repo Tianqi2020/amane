@@ -899,3 +899,58 @@ def test_half_done_move_in_test_mode_records_destination(
     (row,) = current(store)
     assert row["path"] == str(dest) and row["action"] == "move_in" and "半成功" in row["note"]
     assert row["test_mode"] == 1 and row["journal_seq"] is not None
+
+
+# --- 第 2 轮审核: 撤回不白读文件、不对文件查子行 ---
+
+
+def test_undo_without_matching_history_does_not_fingerprint_restored_file(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧库里本来就有的文件 (清单没记过它写出) 被测试模式挪走、再撤回放回来: 历史里没有可匹配的行, 不给它算指纹, 结果仍是 undone."""
+    original = root / "old.nfo"
+    original.write_text("mdcx original")
+    moved = root / "new" / "old.nfo"
+    moved.parent.mkdir()
+    fsops.move(original, moved, library_root=root)
+
+    seen: list[str] = []
+    real = outputs_module.take_print
+
+    def spy(path: Path, kind: OutputKind | str) -> object:
+        seen.append(str(path))
+        return real(path, kind)
+
+    children_queries: list[str] = []
+    real_under = store.current_under
+
+    def under_spy(key: str) -> list[dict]:
+        children_queries.append(key)
+        return real_under(key)
+
+    monkeypatch.setattr(outputs_module, "take_print", spy)
+    monkeypatch.setattr(store, "current_under", under_spy)
+    undo_all(test_mode_journal)
+
+    assert original.read_text() == "mdcx original"
+    assert seen == []  # 放回来的文件与挪走后的路径都没被读
+    assert children_queries == []  # 文件路径不查子行
+    rows = by_path(store, root)
+    assert rows["old.nfo"]["action"] == "undone" and rows["new/old.nfo"]["action"] == "undone"
+
+
+def test_undo_still_fingerprints_when_history_has_a_candidate(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """有可匹配的历史行时照常算指纹 (场景 1 的守卫: 优化不能把恢复行丢了)."""
+    nfo = root / "a.nfo"
+    test_mode_journal.set_active(False)
+    fsops.create(nfo, lambda: nfo.write_text("real"), library_root=root)
+    test_mode_journal.set_active(True)
+    fsops.remove(nfo, library_root=root)
+    seen: list[str] = []
+    real = outputs_module.take_print
+    monkeypatch.setattr(outputs_module, "take_print", lambda p, k: (seen.append(str(p)), real(p, k))[1])
+    undo_all(test_mode_journal)
+    assert str(nfo) in seen
+    assert present_by_path(store, root)["a.nfo"]["note"] == UNDO_RESTORE_NOTE

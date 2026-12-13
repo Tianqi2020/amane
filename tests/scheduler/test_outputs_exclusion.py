@@ -12,6 +12,12 @@ RENAMING = (
     TaskType.DISCARD_RESTORE,
     TaskType.LEGACY_CLEANUP,
     TaskType.TEST_MODE_UNDO,
+    TaskType.POSTER_UPSCALE,
+    TaskType.NFO_FIELD_SYNC,
+    TaskType.NFO_TAG_REPAIR,
+    TaskType.DISCARD_MOVIE_NFO,
+    TaskType.SCAN_INVALID,
+    TaskType.REFRESH,
 )
 
 

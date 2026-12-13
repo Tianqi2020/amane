@@ -115,3 +115,40 @@ async def test_disabled_manifest_endpoints_return_empty_not_500(client: AsyncCli
         set_outputs(previous)
     assert listing.status_code == 200 and listing.json()["total"] == 0
     assert summary.status_code == 200 and summary.json()["enabled"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scoped_check_does_not_reset_unrecorded_baseline(
+    client: AsyncClient, store: OutputsStore, repo: Repository
+) -> None:
+    """只核对一部片 / 一个库的核对不清零「上次核对以来」的基线, 只有全库核对才清零."""
+    from amane.handlers import OutputsCheckResult
+    from tests.helpers import finish_task
+
+    store.note_failure("a", "write", RuntimeError("1"))
+    full = await repo.create_task(TaskType.OUTPUTS_CHECK, {})
+    assert full.id is not None
+    await finish_task(repo, full.id, OutputsCheckResult(unrecorded=store.unrecorded).model_dump(mode="json"))
+    store.note_failure("b", "write", RuntimeError("2"))
+    scoped = await repo.create_task(TaskType.OUTPUTS_CHECK, {"metadata_id": 5})
+    assert scoped.id is not None
+    await finish_task(repo, scoped.id, OutputsCheckResult(unrecorded=store.unrecorded).model_dump(mode="json"))
+    store.note_failure("c", "write", RuntimeError("3"))
+    summary = (await client.get("outputs/summary")).json()
+    assert summary["last_check"]["task_id"] == scoped.id
+    assert (summary["unrecorded"], summary["unrecorded_since_check"]) == (3, 2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_scoped_checks_leave_baseline_at_zero(
+    client: AsyncClient, store: OutputsStore, repo: Repository
+) -> None:
+    from amane.handlers import OutputsCheckResult
+    from tests.helpers import finish_task
+
+    store.note_failure("a", "write", RuntimeError("1"))
+    scoped = await repo.create_task(TaskType.OUTPUTS_CHECK, {"library_id": 1})
+    assert scoped.id is not None
+    await finish_task(repo, scoped.id, OutputsCheckResult(unrecorded=1).model_dump(mode="json"))
+    summary = (await client.get("outputs/summary")).json()
+    assert (summary["unrecorded"], summary["unrecorded_since_check"]) == (1, 1)

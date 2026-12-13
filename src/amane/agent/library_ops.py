@@ -11,6 +11,7 @@ from ..db.models import Library, TaskType
 from ..db.repo_types import LibraryUpdates
 from ..enums import LibraryAutomation, LibraryIngest
 from ..handlers.models import RefreshPayload, ScanMode
+from ..library.outputs import refresh_library_registry
 from .tools import TOOL_OK, AgentDeps, require_approval, unknown_field_error
 
 _LIBRARY_UPDATE_KEYS = frozenset(
@@ -92,6 +93,7 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
         except ValueError as exc:
             return {"error": str(exc)}
         assert lib.id is not None
+        await refresh_library_registry(ctx.deps.repo)
         _sync_library(ctx.deps, lib)
         out: dict[str, Any] = {"library_id": lib.id}
         if scan:
@@ -141,6 +143,8 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
             return {"error": str(exc)}
         if lib is None:
             return {"error": f"library {library_id} 不存在"}
+        if "path" in patch:
+            await refresh_library_registry(ctx.deps.repo)
         watch_fields = {
             "automation",
             "ingest",
@@ -176,6 +180,7 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
         if ctx.deps.bridge.watcher is not None:
             ctx.deps.bridge.watcher.remove_library(library_id)
         await ctx.deps.repo.delete_library(library_id)
+        await refresh_library_registry(ctx.deps.repo)
         return TOOL_OK
 
     @cap.tool
