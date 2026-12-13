@@ -1082,6 +1082,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         source: tuple[str, str | None] | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         unlock: bool = False,
+        evidence: Mapping[str, Any] | None = None,
     ) -> NfoFieldReview | None:
         """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
 
@@ -1128,6 +1129,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             review.choice = choice
             review.confidence = confidence
             review.reason = reason
+            if evidence is not None:
+                review.evidence = dict(evidence)
             review.updated_at = _utcnow()
             session.add(review)
             await session.commit()
