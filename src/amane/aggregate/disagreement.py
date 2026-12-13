@@ -7,13 +7,14 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
+from functools import partial
 from typing import Any
 
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
 from .identity import DATE_AGREE_DAYS, norm_person_name, parse_date
 from .models import AggregatedMetadata
-from .reconcile import RUNTIME_TOLERANCE_MINUTES, norm_text
+from .reconcile import RUNTIME_TOLERANCE_MINUTES, ActorIdentity, name_lists_share_person, norm_text
 
 MIN_MAJORITY_SITES = 2
 
@@ -72,10 +73,15 @@ def _name_sets_agree(a: Value, b: Value) -> bool:
     return {norm_text(x) for x in a} == {norm_text(x) for x in b}
 
 
-def _actors_agree(a: Value, b: Value) -> bool:
+def _person_keys(name: str) -> set[str]:
+    return {key} if (key := norm_person_name(name)) else set()
+
+
+def _actors_agree(a: Value, b: Value, identity: ActorIdentity | None = None) -> bool:
+    """有一个人相同即一致; 与身份核对共用 ``name_lists_share_person`` (名字写法加演员库实体: 正名与别名是同一人)."""
     if not (isinstance(a, list) and isinstance(b, list)):
         return False
-    return bool({norm_person_name(x) for x in a} & {norm_person_name(x) for x in b} - {""})
+    return name_lists_share_person(a, b, identity, name_keys=_person_keys)
 
 
 _AGREE: dict[MetadataField, Callable[[Value, Value], bool]] = {
@@ -93,10 +99,12 @@ def find_field_disagreements(
     result: AggregatedMetadata,
     nodes: Sequence[tuple[str, str]],
     usable: Mapping[str, MediaMetadata | None],
+    actor_identity: ActorIdentity | None = None,
 ) -> list[dict[str, Any]]:
     """``nodes`` 是 (站名, cache_key) 按路由顺序, ``usable`` 是排除后的结果视图 (被排除的站为 None).
 
     同站多个语言节点取第一个有值的. 取值站由 ``result.field_sources`` 给出 (cache_key 折回站名).
+    ``actor_identity`` (名字 → 演员库实体, 聚合已查好) 缺省时演员只按名字写法比.
     """
     site_of = {key: site for site, key in nodes}
     out: list[dict[str, Any]] = []
@@ -117,6 +125,8 @@ def find_field_disagreements(
         if chosen is None:
             continue
         agree = _AGREE[field]
+        if field is MetadataField.ACTORS:
+            agree = partial(_actors_agree, identity=actor_identity)
         clusters: list[list[str]] = []
         for site, value in values.items():
             # 与取值站同组 (数据同源, 如 dmm 与 r18dev) 的站不算独立来源, 不参与「多数」.
