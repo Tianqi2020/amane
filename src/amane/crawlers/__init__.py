@@ -62,6 +62,7 @@ from .sites import (
     WaybackOfficialCrawler,
     XCityCrawler,
 )
+from .sites.fc2cmadb import FC2CMADBCrawler  # (fork) fc2ppvdb 迁到 fc2cmadb.com
 
 registry.register(JavDBCrawler)
 registry.register(DmmCrawler)
@@ -91,7 +92,7 @@ registry.register(AuroraCrawler)
 registry.register(GigaCrawler)
 registry.register(Kin8Crawler)
 registry.register(FC2ClubCrawler)
-registry.register(FC2PPVDBCrawler)
+registry.register(FC2CMADBCrawler)  # (fork) 来源 ID fc2ppvdb 由 fc2cmadb.com 的爬虫实现, 上游 FC2PPVDBCrawler 不再注册
 registry.register(GetchuCrawler)
 registry.register(IqqtvCrawler)
 registry.register(PrestigeCrawler)
