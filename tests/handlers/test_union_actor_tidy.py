@@ -178,7 +178,7 @@ async def test_actor_strong_links_reads_provider_ids_and_accepted_records_but_no
     async with repo._write_session() as session:
         session.add(
             ActorIdentityRecord(
-                actor_id=actors["戊"].id,
+                actor_id=actors["戊"].id or 0,
                 site="javdb",
                 evidence="confirmed",
                 status="accepted",
