@@ -22,6 +22,7 @@ import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -40,6 +41,7 @@ from ..aggregate.reconcile import (
     rule_by_order,
     snapshot_actor_names,
     split_sites_by_nfo,
+    values_agree,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
 from ..aggregate.stale import current_sources, vote_sources
@@ -54,8 +56,10 @@ from ..db.models import (
 )
 from ..enums import Language, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
+    AUTO_RULE_PREFIX,
     Adjudication,
     CheckedAdjudicator,
+    Choice,
     ConflictAdjudicator,
     IdentityAdjudicator,
     IdentityQuestion,
@@ -65,7 +69,15 @@ from ..llm.protocol import Translator
 from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
-from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
+from .conflict_rules import (
+    RuleContext,
+    apply_conflict_rules,
+    apply_fallback_rules,
+    genders_from_raw,
+    load_actor_identity,
+    pending_ruling,
+    screen_legacy_actors,
+)
 from .genre_canon import DEFAULT_TAG_TARGET
 from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
@@ -78,6 +90,7 @@ from .legacy_nfo import (
     import_untouched,
     judge_identity,
     metadata_update,
+    site_evidence,
 )
 from .models import CacheKind, OrganizePayload, ScrapePayload
 from .untouched_context import build_untouched_context, user_locked
@@ -170,7 +183,7 @@ def comparison_from_review(review: NfoFieldReview) -> FieldComparison:
         verdict=Verdict.CONFLICT,
         nfo=review.nfo_value,
         online=review.online_value,
-        evidence=dict(review.evidence),
+        evidence=site_evidence(review.evidence),
     )
 
 
@@ -238,10 +251,11 @@ async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_d
 def _online_source(review: NfoFieldReview, raw: Mapping[str, Any], order: OrderRule | None = None) -> str | None:
     """选网上值时记的来源站点: 原值与网上值相同的站点里排位最靠前的 (没有来源顺序时取证据里第一个);
     没有证据时取提供过数据的第一个站点."""
-    same = [site for site, value in review.evidence.items() if value == review.online_value]
+    evidence = site_evidence(review.evidence)
+    same = [site for site, value in evidence.items() if value == review.online_value]
     if same:
         return min(same, key=order.online_rank) if order is not None else same[0]
-    for site in review.evidence:
+    for site in evidence:
         return site
     return next((site for site in raw if site != NFO_SOURCE), None)
 
@@ -575,8 +589,37 @@ class ReviewRetryService:
         ]
         ruled_fields = {c.field for c in comparisons if c.verdict is Verdict.RULED}
         # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
-        ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(raw))
-        rule_rulings, asked = await apply_conflict_rules([c for c in comparisons if c.verdict is Verdict.CONFLICT], ctx)
+        ctx = RuleContext(
+            self._repo.actor_ids_by_name,
+            self._repo.get_actor_genders,
+            genders_from_raw(raw),
+            actor_identity=partial(load_actor_identity, self._repo),
+        )
+        # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
+        screened: dict[MetadataField, Ruling] = {}
+        for i, (r, comparison) in enumerate(zip(usable, comparisons, strict=True)):
+            if r.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
+                continue
+            if not (isinstance(r.nfo_value, list) and isinstance(r.online_value, list)):
+                continue
+            site_lists = {
+                key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
+                for key, snap in raw.items()
+                if key != NFO_SOURCE and isinstance(snap, dict)
+            }
+            screen = await screen_legacy_actors(r.nfo_value, r.online_value, site_lists, ctx)
+            if screen.pending:
+                screened[r.field] = pending_ruling(screen)
+            elif screen.dropped:
+                comparisons[i] = dataclasses.replace(comparison, nfo=screen.kept)
+                if values_agree(MetadataField.ACTORS, screen.kept, r.online_value):
+                    screened[r.field] = Ruling(
+                        choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
+                    )
+        rule_rulings, asked = await apply_conflict_rules(
+            [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in screened], ctx
+        )
+        rule_rulings = {**rule_rulings, **screened}
         asked_rulings: dict[MetadataField, Ruling] | None = {}
         if asked:
             if adjudicator is None:
@@ -615,7 +658,8 @@ class ReviewRetryService:
             if value_changes:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
-                value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value, comparison.majority)
+                nfo_side = comparison.nfo if comparison.nfo is not None else review.nfo_value
+                value: FieldValue = chosen_value(new.choice, nfo_side, review.online_value, comparison.majority)
                 value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
@@ -627,7 +671,7 @@ class ReviewRetryService:
                 if new.choice is NfoReviewChoice.UNION:
                     site: str | None = NFO_SOURCE
                 elif new.choice is NfoReviewChoice.CUSTOM:
-                    site = majority_site(review.evidence, value) or _online_source(review, raw, order)
+                    site = majority_site(site_evidence(review.evidence), value) or _online_source(review, raw, order)
                 else:
                     site = _online_source(review, raw, order)
                 source = (str(review.field), site)
