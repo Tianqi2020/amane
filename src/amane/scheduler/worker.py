@@ -31,6 +31,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.GENRE_CANONICALIZE: 1,
     TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
     TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
+    TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
@@ -51,6 +52,7 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.DISCARD_MOVIE_NFO}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.SCAN_INVALID}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.REFRESH}),
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.FILE_MARKS}),  # (fork) 就地改 NFO 与 poster / thumb
 )
 """同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 前者两者都会改名 / 并入分类实体与规则; 后者见注释."""
 

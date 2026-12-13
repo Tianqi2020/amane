@@ -107,6 +107,8 @@ class SubtitleJudgement:
     letters: int = 0
     #: 读不出或文字不足时的原因, 其余为空.
     reason: str = ""
+    #: 读文件时出了 ``OSError`` (网络盘抖动等偶发失败); 空文件 / 编码不支持 / 二进制是确定的结论, 不置位.
+    read_error: bool = False
 
     @property
     def is_chinese(self) -> bool:

@@ -45,6 +45,7 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
     TaskType.ACTOR_SCRAPE: "actor_id",
     TaskType.DISCARD: "metadata_id",
     TaskType.DISCARD_RESTORE: "metadata_id",
+    TaskType.FILE_MARKS: "media_file_id",  # (fork) 同一视频排了多次只跑一次
 }
 
 

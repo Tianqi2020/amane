@@ -199,6 +199,7 @@ class TestSubmitTask:
                 TaskType.NFO_FIELD_SYNC,
                 TaskType.PERFORMER_FLAG_SYNC,
                 TaskType.PERFORMER_FLAG_RECOMPUTE,
+                TaskType.FILE_MARKS,
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
@@ -522,7 +523,18 @@ class TestTaskResult:
                     "outcomes": [],
                 },
             ),
-            (TaskType.REFRESH, {"type": "refresh", "added": 2, "removed": 0, "scrape": 1, "duplicates": 0}),
+            (
+                TaskType.REFRESH,
+                {
+                    "type": "refresh",
+                    "added": 2,
+                    "removed": 0,
+                    "scrape": 1,
+                    "file_marks": 0,
+                    "file_marks_deferred": 0,
+                    "duplicates": 0,
+                },
+            ),
             (
                 TaskType.ACTOR_SCRAPE,
                 {

@@ -20,7 +20,7 @@ from ..enums import WatermarkTarget
 from ..library import TrashBatch, TrashBatchKind
 from ..library.outputs import media_arg, owned_by
 from ..media import ResourceStore
-from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_file_marks
+from ..media.nfo_marks import FileMarksNfoOutcome, nfo_exists, patch_nfo_file_marks
 from ..media.placeholders import size_policy_from_config
 from ..net.http import WebClient
 from ..observability.recorder import get_task_id
@@ -44,19 +44,9 @@ from ._common import (
     sync_effective_definition,
 )
 from .file import LibraryImagePlacer, PlaceResult, acquire_first_local
+from .models import FileMarksImageOutcome
 
 logger = structlog.get_logger()
-
-
-class FileMarksImageOutcome(StrEnum):
-    UPDATED = "updated"
-    UNCHANGED = "unchanged"
-    SKIPPED_NO_SOURCE = "skipped_no_source"
-    SKIPPED_NO_TARGET = "skipped_no_target"
-    SKIPPED_WATERMARK_OFF = "skipped_watermark_off"
-    SKIPPED_LINK = "skipped_link"
-    SKIPPED_UNBOUND = "skipped_unbound"
-    FAILED = "failed"
 
 
 class FileMarksItem(BaseModel):
@@ -74,6 +64,8 @@ class FileMarksItem(BaseModel):
     nfo_added: list[str] = Field(default_factory=list, description="NFO 新增的标签值")
     nfo_removed: list[str] = Field(default_factory=list, description="NFO 删除的标签值")
     images: FileMarksImageOutcome
+    poster: FileMarksImageOutcome | None = Field(default=None, description="海报自己的结果 (没有处理到为空)")
+    thumb: FileMarksImageOutcome | None = Field(default=None, description="缩略图自己的结果 (没有处理到为空)")
     notes: list[str] = Field(default_factory=list, description="失败或跳过的原因")
 
 
@@ -102,6 +94,15 @@ def summarize_images(reports: Sequence[_ImageReport]) -> FileMarksImageOutcome:
     if _ImageOutcome.NO_SOURCE in outcomes:
         return FileMarksImageOutcome.SKIPPED_NO_SOURCE
     return FileMarksImageOutcome.SKIPPED_NO_TARGET
+
+
+_REPORT_TO_OUTCOME = {
+    _ImageOutcome.WRITTEN: FileMarksImageOutcome.UPDATED,
+    _ImageOutcome.UNCHANGED: FileMarksImageOutcome.UNCHANGED,
+    _ImageOutcome.NO_SOURCE: FileMarksImageOutcome.SKIPPED_NO_SOURCE,
+    _ImageOutcome.NO_TARGET: FileMarksImageOutcome.SKIPPED_NO_TARGET,
+    _ImageOutcome.FAILED: FileMarksImageOutcome.FAILED,
+}
 
 
 _PLACE_TO_REPORT = {
@@ -182,9 +183,11 @@ async def _update_images(
     web_client: WebClient,
     watermark_dir: Path | None,
     trash_batch: TrashBatch,
-) -> tuple[FileMarksImageOutcome, list[str]]:
+) -> tuple[FileMarksImageOutcome, list[str], tuple[FileMarksImageOutcome, FileMarksImageOutcome]]:
+    """返回 (汇总桶, 备注, (海报结果, 缩略图结果))."""
     if not config.watermark.enabled:
-        return FileMarksImageOutcome.SKIPPED_WATERMARK_OFF, ["水印总开关已关闭, 已跳过图片"]
+        off = FileMarksImageOutcome.SKIPPED_WATERMARK_OFF
+        return off, ["水印总开关已关闭, 已跳过图片"], (off, off)
 
     # 源图只取 Resource 里的无水印原图 (本地有就不联网), 与整理的取法一致.
     # 先看目标在不在: 都不在时不取源图, 免得无谓联网; 海报在而封面不在时, 封面仍要取来裁海报.
@@ -223,7 +226,12 @@ async def _update_images(
         library_root=Path(library.path),
         trash_batch=trash_batch,
     )
-    return summarize_images(reports), [report.note for report in reports if report.note is not None]
+    thumb_report, poster_report = reports  # 顺序见 _place_marked_covers: 缩略图在前, 海报在后
+    return (
+        summarize_images(reports),
+        [report.note for report in reports if report.note is not None],
+        (_REPORT_TO_OUTCOME[poster_report.outcome], _REPORT_TO_OUTCOME[thumb_report.outcome]),
+    )
 
 
 async def render_companion_paths(
@@ -297,6 +305,8 @@ async def _update_one(
         nfo_outcome, nfo_added, nfo_removed = nfo.outcome, nfo.added, nfo.removed
         notes = [nfo.reason] if nfo.reason else []
 
+    # 没有逐张结果的分支, 海报与缩略图都取汇总桶的值.
+    per_image: tuple[FileMarksImageOutcome, FileMarksImageOutcome] | None = None
     if metadata is None:
         images, image_notes = FileMarksImageOutcome.SKIPPED_UNBOUND, ["视频未绑定影片条目, 只更新 NFO"]
     elif linked:
@@ -305,7 +315,7 @@ async def _update_one(
         images, image_notes = FileMarksImageOutcome.FAILED, [path_error or "附属文件路径渲染失败"]
     else:
         try:
-            images, image_notes = await _update_images(
+            images, image_notes, per_image = await _update_images(
                 metadata,
                 library,
                 paths,
@@ -319,7 +329,33 @@ async def _update_one(
         except Exception as exc:  # 单个视频的图片失败不能中断整批, 其余视频照常处理
             logger.exception("file marks images failed", media_id=media.id, path=media.path)
             images, image_notes = FileMarksImageOutcome.FAILED, [f"图片更新出错: {exc}"]
-    return _item(media, is_vr, nfo_outcome, nfo_added, nfo_removed, images, [*notes, *image_notes])
+    return _item(media, is_vr, nfo_outcome, nfo_added, nfo_removed, images, [*notes, *image_notes], per_image=per_image)
+
+
+async def auto_marks_ineligible_reason(repo: Repository, media: MediaFile, library: Library) -> str | None:
+    """自动更新模式只管「已整理、库里有 NFO」的视频; 不满足返回原因, 满足返回 ``None``.
+
+    刚入库、还没整理的视频走入库模式 (整理时按当时的字幕一并处理), 这里不碰:
+    所在库设了整理去向 (源库) 或没绑定影片条目的算还没整理; 设了链接模板的库 NFO 位置不确定, 更新文件标记本来就跳过.
+    """
+    if library.organize_target_id is not None:
+        return "所在库设了整理去向 (源库), 影片尚未整理"
+    if media.metadata_id is None:
+        return "视频未绑定影片条目, 尚未整理"
+    if normalize_link_template(library.link_template) is not None:
+        return "库设置了链接模板, NFO 位置不确定"
+    metadata = await repo.get_metadata(media.metadata_id)
+    video = Path(media.path)
+    nfo_path: Path | None = None
+    if metadata is not None:
+        try:
+            file_info = parse_file_info(media.path, has_subtitle=media.has_subtitle)
+            nfo_path = (await render_companion_paths(repo, metadata, library, video, file_info, None)).nfo
+        except ValueError:
+            nfo_path = None  # 渲染失败时退回视频旁的口径, 与 _update_one 一致
+    if not await nfo_exists(video, nfo_path=nfo_path, trailer_pattern=library.trailer_pattern):
+        return "库里没有这个视频的 NFO"
+    return None
 
 
 async def _best_effort_is_vr(repo: Repository, media: MediaFile) -> bool:
@@ -372,7 +408,10 @@ def _item(
     removed: list[str],
     images: FileMarksImageOutcome,
     notes: list[str],
+    *,
+    per_image: tuple[FileMarksImageOutcome, FileMarksImageOutcome] | None = None,
 ) -> FileMarksItem:
+    poster, thumb = per_image if per_image is not None else (images, images)
     return FileMarksItem(
         id=media.id,
         path=media.path,
@@ -384,6 +423,8 @@ def _item(
         nfo_added=added,
         nfo_removed=removed,
         images=images,
+        poster=poster,
+        thumb=thumb,
         notes=[note for note in notes if note],
     )
 

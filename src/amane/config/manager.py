@@ -2158,6 +2158,29 @@ class VideoInfoConfig(SettingsModel):
     )
 
 
+class FileMarksConfig(SettingsModel):
+    """(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标."""
+
+    auto_update: bool = Field(
+        default=False,
+        description=(
+            "扫描时发现已整理 (库里有 NFO、所在库不是待整理的源库) 的影片「中字」生效值变了 (无→有或有→无), "
+            "自动排一个更新文件标记任务, 就地改 NFO 的中字标签与 poster / thumb 角标 (会写文件, 旧图进可还原的回收批次); "
+            "刚入库未整理的影片不触发; 关闭时扫描与现在完全一样"
+        ),
+    )
+    settle_seconds: int = Field(
+        default=10,
+        ge=0,
+        le=3600,
+        description=(
+            "字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待; "
+            "字幕是小文本 (复制通常不到 1 秒), 10 秒足够覆盖慢盘与网络盘; "
+            "库里已有上次记录的字幕, 大小与记录一致且已过 2 秒的提前算稳定 (新放进来的字幕没有记录, 要等满设定的秒数)"
+        ),
+    )
+
+
 class MediaServerConfig(SettingsModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
@@ -2436,6 +2459,7 @@ class HotSettings(SettingsModel):
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
+    file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod
