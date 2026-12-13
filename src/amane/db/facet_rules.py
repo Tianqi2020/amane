@@ -102,8 +102,8 @@ def r18_ids_from_snapshots(snapshots: Mapping[str, object]) -> dict[FacetKind, i
         if snap.get("_stale") is not None:
             continue
         identity = snap.get("_identity")
-        if isinstance(identity, Mapping) and identity.get("state") != "released":
-            continue
+        if identity is not None and not (isinstance(identity, Mapping) and identity.get("state") == "released"):
+            continue  # 身份没放行 (有 _identity 且状态不是 released 的都不要, 与 SNAPSHOT_LIVE_SQL 同一口径)
         for kind, field in BRAND_ID_KEYS.items():
             value = snap.get(field)
             if isinstance(value, int) and not isinstance(value, bool) and out[kind] is None:
