@@ -1,7 +1,6 @@
 import asyncio
 import copy
 import dataclasses
-import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -106,9 +105,10 @@ from ..llm.failures import (
     collect_failures,
     record_failure,
 )
-from ..llm.protocol import TranslationOutputs
+from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
+from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..media import RatioGate, materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
@@ -186,23 +186,15 @@ from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
 
-_KANA_RESIDUE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc]{4,}")
-"""译文里残留的连续假名 (4 个起; 中点「・」不算, 名字按它拆开后多半不到 4 个): 去掉片内人名后还有, 说明有一段没译 (Q129)."""
 
-
-_KANA_READING = re.compile(r"(?<=[\u3400-\u9fff々])[（(][\u3041-\u309f\u30fc・ ]{2,16}[）)]")
-"""汉字名后括号里的纯平假名读音 (「堀田真央（ほったまお）」): 名字的注音, 不是漏译的句子."""
+def _residue_names(terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> tuple[str, ...]:
+    """残留假名核对时要先去掉的人名: 必需与别名."""
+    return (*terms[0], *terms[1])
 
 
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
-    """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段.
-
-    只由长音符「ー」组成的不算 (分隔线「ーーーー」, SONE-544).
-    """
-    for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
-        text = compiled_term(name).sub("", text)
-    text = _KANA_READING.sub("", text)
-    return [run for run in _KANA_RESIDUE.findall(text) if run.strip("ー")]
+    """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段 (口径见 ``llm/term_keep.py``)."""
+    return kana_residue(text, _residue_names(terms))
 
 
 UNAVAILABLE_STREAK_LOG_EVERY = 50
@@ -875,6 +867,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
+        plot_kept_terms: list[str] = []
         with collect_failures() as recorder:
             if translator is not None:
                 translation_failed = await self._translate_metadata(
@@ -888,6 +881,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         variant,
                         barred={str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)},
                     ),
+                    kept_terms_out=plot_kept_terms,
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if result.metadata.tags and await self._canonicalize_tags(
@@ -897,6 +891,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if translator is not None:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
+
+        # 简介里合法保留的原文词 (译不好就保留) 记进取值留痕, 核对工具据此不把它们当漏译; 简介锁着时库里原值不换, 不记.
+        plot_name = str(MetadataField.PLOT)
+        if plot_kept_terms and plot_name not in (locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}):
+            notes = result.field_notes.setdefault(plot_name, [])
+            notes.extend(f"{KEPT_NOTE_PREFIX}{t}" for t in plot_kept_terms)
+            if isinstance(translator, OverviewTranslator):
+                notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         await self._release_stale_locks(
@@ -2502,10 +2504,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translator: Translator,
         hot: HotSettings,
         existing_plot: str | None = None,
+        kept_terms_out: list[str] | None = None,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
-        返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名.
+        返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名. ``kept_terms_out`` 非空时收集简介里合法保留的原文词.
         """
         failed: list[str] = []
         fields = hot.llm.translate_fields
@@ -2524,8 +2527,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot:
             terms = await self._plot_terms(metadata)
+            kept: list[str] = []
             translated, names_altered = await self._translate_plot(
-                translator, metadata, field_language, use_cache, terms
+                translator, metadata, field_language, use_cache, terms, kept_out=kept
             )
             target = field_language.get(MetadataField.PLOT)
             if (
@@ -2545,6 +2549,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translated = strip_promo_boilerplate(translated)
             if translated:
                 metadata.plot = translated
+                # 留痕记在落库值上: 套话清理之后仍在简介里的词才算.
+                if kept_terms_out is not None:
+                    kept_terms_out.extend(t for t in kept if t in translated)
             elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
                 failed.append(str(MetadataField.PLOT))
         return failed
@@ -2648,6 +2655,47 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             metadata.plot or "",
         )
 
+    @staticmethod
+    def _retry_worse(
+        plot: str, first: str, retry: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]
+    ) -> bool:
+        """有残留假名而跳过缓存重译后, 重译是否比首译更差: 漏译残留段的假名总数更多 (按长度, 不按段数: 一段长句漏译
+        比两个短词更差). 只看能客观判定的指标, 不因两次译法不同就回退: 重译把词译成了中文就是译好了."""
+        names = _residue_names(terms)
+        before, after = judge_residue(first, plot, names), judge_residue(retry, plot, names)
+        return sum(map(len, after.failed)) > sum(map(len, before.failed))
+
+    @staticmethod
+    async def _recache_first(
+        translator: Translator, text: str, translation: str, field_language: FieldLanguage, glossary: Sequence[str]
+    ) -> None:
+        """回退用首译时把首译写回缓存: 重译 (跳过缓存读取) 已回写了它那份, 不盖掉的话下次刮削会命中更差的重译."""
+        target = field_language.get(MetadataField.PLOT)
+        if target is None or not isinstance(translator, TranslationCacheWriter):
+            return
+        try:
+            await translator.remember(text, target, MetadataField.PLOT, translation, glossary=glossary)
+        except Exception as e:
+            current().warning("restoring first plot translation to cache failed", error=str(e))
+
+    @staticmethod
+    def _settle_residue(
+        text: str,
+        plot: str,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        *,
+        number: str,
+        also_in: Sequence[str],
+        kept_out: list[str] | None,
+    ) -> None:
+        """定稿译文里残留的假名: 漏译的记 warning; 专有名词只有「两次译文都保留原样」才收进 ``kept_out``
+        (``also_in`` 是两次译文, 词要在每一份里都原样出现; 没有第二次译文时为空, 此时不算保留)."""
+        judgement = judge_residue(text, plot, _residue_names(terms))
+        if judgement.failed:
+            current().warning("plot translation still has Japanese", number=number, residue=list(judgement.failed[:3]))
+        if kept_out is not None and also_in:
+            kept_out.extend(t for t in judgement.kept if all(t in text_ for text_ in also_in))
+
     async def _translate_plot(
         self,
         translator: Translator,
@@ -2655,10 +2703,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         field_language: FieldLanguage,
         use_cache: bool,
         terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        *,
+        kept_out: list[str] | None = None,
     ) -> tuple[str | None, bool]:
         """翻译影片简介并保护人名: 演员名等换成占位符送翻译, 译后还原并核对 (见 ``llm/term_guard.py``);
         片商 / 系列名只进提示词参考表. 占位符丢失或必需名字没有原样出现在译文里时跳过缓存重试一次, 仍不合格记
-        ``names_altered``. 返回 ``(译文, 是否因改名失败)``, 译文为 ``None`` 时调用方保留原文."""
+        ``names_altered``. 返回 ``(译文, 是否因改名失败)``, 译文为 ``None`` 时调用方保留原文.
+
+        译文里残留假名时跳过缓存重译一次, 再按 ``llm/term_keep.py`` 的口径判定: 合法保留的专有名词收进 ``kept_out``
+        (两次译文都保留原样的专有名词才算), 整句漏译只记 warning. 译文本身照常返回.
+        """
         plot = metadata.plot or ""
         required, aliases, glossary = terms
         guarded = protect(plot, required, aliases)
@@ -2672,17 +2726,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw = await self._translate_field(
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
             )
+            both: tuple[str, ...] = ()
             if raw is not None and _kana_residue(raw, terms):
-                # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 仍有就用重译的并记 warning.
+                # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 再按口径判定.
                 current().info("plot translation left Japanese, retrying", number=metadata.number)
                 retry = await self._translate_field(
                     translator, plot, field_language, MetadataField.PLOT, False, glossary=glossary
                 )
-                raw = retry or raw
-                if left := _kana_residue(raw, terms):
-                    current().warning("plot translation still has Japanese", number=metadata.number, residue=left[:3])
+                if retry:
+                    both = (raw, retry)
+                    if self._retry_worse(plot, raw, retry, terms):
+                        await self._recache_first(translator, plot, raw, field_language, glossary)
+                    else:
+                        raw = retry
+            if raw is not None:
+                self._settle_residue(raw, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
             return raw, False
-        fallback: str | None = None
+        fallback: str | None = None  # 首译 (已还原人名), 重译不可用时回退到它
+        fallback_raw = ""  # 首译的模型原样输出 (含占位符), 回退时写回缓存
         for attempt in (1, 2):
             raw = await self._translate_field(
                 translator,
@@ -2693,16 +2754,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 glossary=glossary,
             )
             if raw is None:
-                return None, False
+                if fallback is None:
+                    return None, False
+                # 重译请求失败: 不丢掉好的首译 (只残留一段日文). 没有第二份译文, 不算保留.
+                self._settle_residue(fallback, plot, terms, number=metadata.number, also_in=(), kept_out=kept_out)
+                return fallback, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
-                if left := _kana_residue(restored, terms):
-                    if attempt == 1:
-                        # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的.
-                        current().info("plot translation left Japanese, retrying", number=metadata.number)
-                        fallback = restored
-                        continue
-                    current().warning("plot translation still has Japanese", number=metadata.number, residue=left[:3])
+                if attempt == 1 and _kana_residue(restored, terms):
+                    # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的.
+                    current().info("plot translation left Japanese, retrying", number=metadata.number)
+                    fallback, fallback_raw = restored, raw
+                    continue
+                both = ()
+                if fallback is not None:
+                    both = (fallback, restored)
+                    if self._retry_worse(plot, fallback, restored, terms):
+                        await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
+                        restored = fallback
+                self._settle_residue(restored, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
                 if unromanized := unromanized_glossary(restored, glossary):
                     current().warning(
                         "plot translation may have transliterated studio / series names",
@@ -2712,6 +2782,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return restored, False
             current().info("plot translation altered names", number=metadata.number, attempt=attempt)
         if fallback is not None:
+            # 重译改坏了人名: 用首译, 并把首译写回缓存 (盖掉重译回写的那份). 没有合格的第二份译文, 不算保留.
+            await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
+            self._settle_residue(fallback, plot, terms, number=metadata.number, also_in=(), kept_out=kept_out)
             return fallback, False
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
         return None, True
