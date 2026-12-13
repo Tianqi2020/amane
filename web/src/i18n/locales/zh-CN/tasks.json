@@ -85,6 +85,7 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "facet_names_sync": "同步片商 / 厂牌名",
+    "actor_dup_merge": "从站点 id 合并重复演员",
     "performer_flag_sync": "同步变性/伪娘类演员名单",
     "performer_flag_recompute": "重算变性/伪娘类演员标记",
     "nfo_field_sync": "同步 NFO 名称",
@@ -528,6 +529,17 @@
       },
       "foreignNfo": "{{value}} 个文件夹里已有别人写的 movie.nfo, 没有补写: Emby 会读它, 看不到 Amane 的元数据和「弃置」标签. 确认不需要后删掉或改名它, 再点补写."
     },
+    "actorDupMerge": {
+      "strong": "强证据 {{value}} 组",
+      "weak": "弱证据 {{value}} 组",
+      "merged": "已并掉 {{value}} 个实体",
+      "pendingAdded": "新记待审 {{value}} 条",
+      "dryRun": "预演: 没有写库",
+      "verdict": {
+        "strong": "强",
+        "weak": "弱"
+      }
+    },
     "performerFlagRecompute": {
       "skipped": "已跳过: {{value}}"
     },
@@ -610,6 +622,7 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "facet_names_sync": "同步片商 / 厂牌名",
+      "actor_dup_merge": "从站点 id 合并重复演员",
       "performer_flag_sync": "同步变性/伪娘类演员名单",
       "performer_flag_recompute": "重算变性/伪娘类演员标记",
       "nfo_field_sync": "同步 NFO 名称",
@@ -987,6 +1000,16 @@
           "tag": "标签",
           "director": "导演"
         }
+      }
+    },
+    "actor_dup_merge": {
+      "dry_run": {
+        "label": "只试跑",
+        "description": "只列出每组的强弱、依据与计划动作, 不写库、不合并"
+      },
+      "confirm_all": {
+        "label": "确认全库真跑",
+        "description": "会合并演员库里站点 id 判为同一人的实体 (强证据), 弱证据只记待审: 真跑须开启; 只试跑时不需要"
       }
     },
     "facet_names_sync": {

@@ -750,7 +750,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 session.add(existing)
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
-                await clean_actor_names(session, existing, actor_genders, rules_by_kind, align_keys=True)
+                await clean_actor_names(
+                    session, existing, actor_genders, rules_by_kind, align_keys=True, legacy_unlink=True
+                )
                 await apply_facet_rules_to_metadata(
                     session, existing, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
                 )
@@ -770,7 +772,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 session.add(meta)
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
-                await clean_actor_names(session, meta, actor_genders, rules_by_kind, align_keys=True)
+                await clean_actor_names(
+                    session, meta, actor_genders, rules_by_kind, align_keys=True, legacy_unlink=True
+                )
                 await apply_facet_rules_to_metadata(
                     session, meta, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
                 )
@@ -889,7 +893,15 @@ class MetadataRepoMixin(RepositoryMixinBase):
         rules_by_kind = await load_all_rules(session)
         if align_keys is None:
             align_keys = mode is WriteMode.AUTO
-        await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
+        # 旧 NFO 独有的人不建实体 (Q185) 只在自动写入、或写入里没有演员名单时 (保持现状) 适用; 手动写入 / 人工选定的名单照常建实体.
+        await clean_actor_names(
+            session,
+            metadata,
+            actor_genders,
+            rules_by_kind,
+            align_keys=align_keys,
+            legacy_unlink=("actors" not in updates) or (mode is WriteMode.AUTO and not bypass_locks),
+        )
         if mode is WriteMode.MANUAL and metadata.id is not None:
             # 手动写入片商 / 厂牌: 用户的决定取代系统按片的结论 (删掉这部片这个字段的逐片结论); 手动写入也不套逐片结论.
             manual_kinds = [kind for kind in (FacetKind.STUDIO, FacetKind.PUBLISHER) if str(kind) in updates]
