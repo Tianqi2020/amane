@@ -1909,7 +1909,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if review is None:
             return
         prior = review.evidence.get(DROPPED_ACTORS_KEY)
-        removed = [*(prior if isinstance(prior, list) else []), *(n for n in tidy.removed if n not in (prior or []))]
+        before = [str(n) for n in prior] if isinstance(prior, list) else []
+        removed = [*before, *(n for n in tidy.removed if n not in before)]
         review.nfo_value = list(original)
         review.evidence = {**review.evidence, DROPPED_ACTORS_KEY: removed}
         notes = []
