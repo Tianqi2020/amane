@@ -109,7 +109,7 @@ def _work(date: str, title: str = "", cast: tuple[str, ...] = ()) -> SougouWork:
 
 class TestFetch:
     @pytest.mark.asyncio
-    async def test_direct_hit_fills_names_numbers_and_current_name(self) -> None:
+    async def test_direct_hit_fills_names_and_numbers_without_current_name(self) -> None:
         crawler, requested = _crawler({_url("河北彩花"): _page("kawakita_ka")})
         meta = await crawler.fetch("河北彩花")
         assert meta is not None
@@ -117,7 +117,7 @@ class TestFetch:
         assert meta.name == "河北彩花"
         assert meta.aliases == ["河北彩伽", "河北彩花"]
         assert meta.source_url == _url("河北彩花")
-        assert meta.current_name == "河北彩花"
+        assert meta.current_name is None  # 直接命中不说明改过名
         assert meta.film_numbers[:2] == ["SNOS-535", "SNOS-422"]
         assert len(meta.film_numbers) == len(set(meta.film_numbers)) == 115
         assert meta.fetched_at is not None
@@ -132,6 +132,7 @@ class TestFetch:
         assert requested == [_url("河北彩伽"), _url("河北彩花")]
         assert meta.name == "河北彩花"
         assert meta.source_url == _url("河北彩花")
+        assert meta.current_name == "河北彩花"  # 旧名页跳到新名页: 改过名
 
     @pytest.mark.asyncio
     async def test_film_numbers_capped_newest_first(self) -> None:
@@ -142,7 +143,7 @@ class TestFetch:
         # 日期最新的在前, 与页面章节顺序无关 (这里最新的是年份章节之外的精选集).
         assert meta.film_numbers[:2] == ["IBW-991", "AKO-514"]
         assert meta.aliases == ["つぼみ", "のぞみ"]
-        assert meta.current_name == "つぼみ"
+        assert meta.current_name is None
 
     @pytest.mark.asyncio
     async def test_name_matched_after_width_folding(self) -> None:
@@ -221,8 +222,23 @@ class TestRegistration:
 
 
 @pytest.mark.asyncio
-async def test_current_name_is_page_name_not_most_frequent_short_alias() -> None:
-    """Q152: 标题里列着企划单名 (「あん」), 最新作品也都用它, 最新艺名仍是页面名; 只有跳转 (旧名页指向新名页) 才算改名."""
+async def test_alias_hitting_its_own_page_gives_no_current_name() -> None:
+    """Q152: 演员刮削用别名 (企划单名「あん」) 去查, 直接命中「あん」自己的页面; 这不是改名证据, 不给最新艺名."""
+    page = (
+        '<div class="user-area"><h3>あん</h3>'
+        '<div class="wiki-section-body">'
+        "2024/05/01 ABC-001<br>あんちゃん<br>出演者：あん<br></div></div>"
+    )
+    crawler, _ = _crawler({_url("あん"): page})
+    meta = await crawler.fetch("あん")
+    assert meta is not None
+    assert meta.aliases == ["あん"]
+    assert meta.current_name is None
+
+
+@pytest.mark.asyncio
+async def test_most_frequent_short_alias_is_not_taken_as_current_name() -> None:
+    """Q152: 标题里列着企划单名 (「あん」), 最新作品也都用它; 不按出现次数挑名, 直接命中不给最新艺名."""
     page = (
         '<div class="user-area"><h3>藤井蘭々／あん</h3>'
         '<div class="wiki-section-body">'
@@ -233,4 +249,4 @@ async def test_current_name_is_page_name_not_most_frequent_short_alias() -> None
     meta = await crawler.fetch("藤井蘭々")
     assert meta is not None
     assert meta.aliases == ["藤井蘭々", "あん"]
-    assert meta.current_name == "藤井蘭々"
+    assert meta.current_name is None
