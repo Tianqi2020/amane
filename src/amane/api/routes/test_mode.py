@@ -29,6 +29,7 @@ router = APIRouter(prefix="/test-mode", tags=["test-mode"])
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _BLOCKS_COMMIT = (
     TaskType.TEST_MODE_UNDO,
+    TaskType.FILE_MARKS,  # (fork)
     TaskType.ORGANIZE,
     TaskType.DELETE,
     TaskType.LEGACY_CLEANUP,
@@ -36,6 +37,7 @@ _BLOCKS_COMMIT = (
 )
 _BLOCKS_UNDO = (
     TaskType.ORGANIZE,
+    TaskType.FILE_MARKS,  # (fork)
     TaskType.SCRAPE,
     TaskType.RESCRAPE,
     TaskType.DELETE,

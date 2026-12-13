@@ -15,6 +15,7 @@ from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource, MetadataField
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
+from ..media.nfo_marks import FileMarksNfoOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
@@ -100,6 +101,8 @@ class RefreshResult(BaseModel):
     added: int
     removed: int
     scrape: int
+    file_marks: int = 0
+    """(fork) 已整理影片的中字生效值变了、因此排了「更新文件标记」的个数 (``file_marks.auto_update`` 关闭时恒为 0)."""
     duplicates: int = 0
     """本库与它的整理 / 纠错去向库中, 只扫描库的同番号重复组数合计 (只提醒); 同一组出现在几个库就计几次.
     这些库都不是只扫描库时为 0."""
@@ -1465,6 +1468,51 @@ class VideoInfoBackfillResult(BaseModel):
     """补读后做了片长核对的影片数."""
     duration_flagged: int = 0
     """核对后新进身份审核的「片长不符」数."""
+
+
+# --- FILE MARKS (自动更新模式) ---
+
+
+class FileMarksImageOutcome(StrEnum):
+    """一次更新文件标记里图片的结果; 汇总桶与 poster / thumb 各自的结果共用这组取值."""
+
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"
+    SKIPPED_NO_SOURCE = "skipped_no_source"
+    SKIPPED_NO_TARGET = "skipped_no_target"
+    SKIPPED_WATERMARK_OFF = "skipped_watermark_off"
+    SKIPPED_LINK = "skipped_link"
+    SKIPPED_UNBOUND = "skipped_unbound"
+    FAILED = "failed"
+
+
+class FileMarksPayload(BaseModel):
+    """扫描发现一个已整理视频的中字生效值变了, 排来就地校正 NFO 与 poster / thumb 角标; 执行时重新检测, 以当时的字幕为准."""
+
+    media_file_id: int = Field(description="视频的 MediaFile ID; 同一个视频排队中的同类任务只留一个")
+    previous: bool | None = Field(default=None, description="触发时记下的旧中字生效值")
+    current: bool | None = Field(default=None, description="触发时扫描得到的新中字生效值")
+    subtitle_files: list[str] = Field(default_factory=list, description="触发依据: 判为中文 (或刚消失) 的字幕文件")
+    reason: str = Field(default="", description="触发原因的一句话说明 (进任务详情与日志)")
+
+
+class FileMarksTaskResult(BaseModel):
+    type: Literal[TaskType.FILE_MARKS] = TaskType.FILE_MARKS
+    media_file_id: int
+    path: str | None = None
+    skipped: str | None = None
+    """没有执行的原因 (视频已不在库里、设置已关闭、没有 NFO 等); 执行了为空."""
+    trigger: str = ""
+    """触发原因: 旧值 → 新值与字幕文件."""
+    has_subtitle: bool | None = None
+    """执行时重新检测得到的中字生效值."""
+    nfo: FileMarksNfoOutcome | None = None
+    nfo_added: list[str] = Field(default_factory=list)
+    nfo_removed: list[str] = Field(default_factory=list)
+    images: FileMarksImageOutcome | None = None
+    poster: FileMarksImageOutcome | None = None
+    thumb: FileMarksImageOutcome | None = None
+    notes: list[str] = Field(default_factory=list)
 
 
 # --- FACET DEDUP ---
