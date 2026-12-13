@@ -68,6 +68,7 @@ from ..models import (
     Tag,
     UserTag,
 )
+from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..repo_types import (
     FacetBatchResult,
     FacetChange,
@@ -83,7 +84,7 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_overview import move_overview_records
-from .base import chunks
+from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .media import sync_definition
 
 logger = structlog.get_logger()
@@ -1273,6 +1274,9 @@ async def delete_link_facets(
     if spec.kind == FacetKind.ACTOR:
         # 显式删除别名行与用户标签挂载, 不依赖 FK pragma.
         await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id).in_(removed)))
+        await session.exec(
+            sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id).in_(removed))
+        )  # (fork)
         await session.exec(sqla_delete(ActorUserTag).where(col(ActorUserTag.actor_id).in_(removed)))
     for entity in entities:
         await session.delete(entity)
@@ -1354,6 +1358,9 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     # 逐片结论按影片 id 记: 编号会被复用, 不删会套到不相干的新片上.
     await session.exec(sqla_delete(FacetFilmRule).where(col(FacetFilmRule.metadata_id) == metadata_id))
     await session.exec(sqla_delete(FacetFilmRuleRemoval).where(col(FacetFilmRuleRemoval.metadata_id) == metadata_id))
+    await session.exec(
+        sqla_delete(MoviePerformerFlag).where(col(MoviePerformerFlag.metadata_id) == metadata_id)
+    )  # (fork)
     await session.delete(metadata)
 
 
@@ -1404,6 +1411,9 @@ async def replace_actor_aliases(session: AsyncSession, actor: Actor, names: Sequ
     """整表替换别名行 (保序写入 position); 不动 person 字段."""
     assert actor.id is not None
     await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == actor.id))
+    session.info.setdefault(PERFORMER_FLAG_PENDING_KEY, set()).add(
+        actor.id
+    )  # (fork) 提交前记「待重算」 (旧标记留着, 重算覆盖)
     await session.flush()
     await add_actor_aliases(session, actor, names)
 
@@ -1941,6 +1951,9 @@ async def merge_link_facets(
         await move_overview_records(session, [s.id for s in actor_sources if s.id is not None], target_id)
         for src in actor_sources:
             await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == src.id))
+            await session.exec(
+                sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id) == src.id)
+            )  # (fork)
         await session.flush()
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for source in sources:

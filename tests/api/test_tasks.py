@@ -196,6 +196,8 @@ class TestSubmitTask:
                 TaskType.DISCARD_MOVIE_NFO,
                 TaskType.SOURCES_BACKFILL,
                 TaskType.NFO_FIELD_SYNC,
+                TaskType.PERFORMER_FLAG_SYNC,
+                TaskType.PERFORMER_FLAG_RECOMPUTE,
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."

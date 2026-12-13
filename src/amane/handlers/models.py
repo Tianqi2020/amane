@@ -1749,3 +1749,46 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+
+
+# --- PERFORMER FLAG SYNC (fork) ---
+
+
+class PerformerFlagSyncPayload(BaseModel):
+    """同步名单来源并重算标记. 只经 `POST /performer-flag/sync` 与定时循环提交."""
+
+    recompute_only: bool = False
+    """只用已存的名单重算标记, 不请求来源."""
+
+
+class PerformerFlagSyncResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_SYNC] = TaskType.PERFORMER_FLAG_SYNC
+    av_somurie_posts: int = 0
+    av_somurie_actors: int = 0
+    av_somurie_works: int = 0
+    nhpedia_listed: int = 0
+    nhpedia_fetched: int = 0
+    nhpedia_pending: int = 0
+    nhpedia_missing: int = 0
+    requests: int = 0
+    stopped: str | None = None
+    """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
+    recompute_queued: bool = False
+    """同步完之后会有一条标记重算读到这次的名单: 新排的, 或已在排队中的那条 (还没开跑, 开跑时读最新名单).
+    本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做; 排队失败时为 ``False``."""
+    skipped: str | None = None
+    """没有同步的原因 (如标记功能未启用); 同步了为空."""
+
+
+class PerformerFlagRecomputePayload(BaseModel):
+    """只用已存的名单重算标记 (一律全量, 没有参数). 同步完成后、与刮削 / 改别名之后按最短间隔由 ``performer_flag.auto`` 排队."""
+
+
+class PerformerFlagRecomputeResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_RECOMPUTE] = TaskType.PERFORMER_FLAG_RECOMPUTE
+    films: dict[str, int] = Field(default_factory=dict)
+    actors: dict[str, int] = Field(default_factory=dict)
+    films_judged: int = 0
+    actors_judged: int = 0
+    skipped: str | None = None
+    """没有重算的原因 (如标记功能未启用); 重算了为空."""
