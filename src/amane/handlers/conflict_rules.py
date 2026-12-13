@@ -266,7 +266,7 @@ class LegacyActorPolicy(StrEnum):
 
 LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.PENDING
 """网上有演员名单、旧 NFO 里却有名单上没有的人时怎么办. 默认 ``PENDING``: 名单不动、转人工待审, 不会误删; ``DROP`` 把这些人从名单里去掉.
-开发库实测 (1140 部有旧 NFO 名单的片) ``DROP`` 会去掉 23 个名字, 其中删错的 (演员库里认得出是改过艺名的同一人、或站点漏列) 比删对的多,
+开发库实测 (1140 部有旧 NFO 名单的片) ``DROP`` 会去掉 8 部片的 8 个名字, 其中只有部分确认是错的 (其余可能是站点漏列或演员库缺别名),
 所以默认不自动删; 要不要改成 ``DROP`` 由用户定. 已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时, 这里只对「有交集」的名单起作用."""
 
 NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
