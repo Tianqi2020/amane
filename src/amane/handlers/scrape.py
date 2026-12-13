@@ -123,12 +123,13 @@ from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, n
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
-from .actor_final import merge_tidy, record_screen_evidence, record_tidy_evidence
+from .actor_final import merge_tidy, record_adopted_male, record_screen_evidence, record_tidy_evidence
 from .conflict_rules import (
     NOTE_MALE,
     ActorTidy,
     LegacyActorScreen,
     RuleContext,
+    adopted_extras,
     apply_conflict_rules,
     apply_fallback_rules,
     duplicate_costar_entry,
@@ -1893,6 +1894,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if male_removed or tidy.removed:
             tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
+        if MetadataField.ACTORS not in skip and online_found and adopted:
+            # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
+            extra, blocked = adopted_extras(adopted, full_nfo_names, male_removed, [a.name for a in metadata.actors])
+            metadata.actors = [*metadata.actors, *(FilmActor(name=n) for n in extra)]
+            if blocked:
+                outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(
+                    f"adopted_male:{n}" for n in blocked
+                )
+                if review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None):
+                    record_adopted_male(review, blocked)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
