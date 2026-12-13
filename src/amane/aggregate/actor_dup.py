@@ -23,6 +23,11 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
 (2) 该站的身份核对记录 (``actor_identity_records``) 若判了不通过 (``identity_failed_sites``), 这个站的票不算; 没有记录 (存量没核对过) 不当作不通过.
 展示名的比对键少于 3 个字符、或不含汉字与假名 (如 ``miru``、``Nia``) 的, 同名的人多, 两边必须有共同作品佐证, 否则降为待审.
 
+**交叉署名佐证** (``judge_actor_duplicates`` 的 ``credits``): 影片站各自维护演员档案, 演员改名后站点会把旧片挂到新名字下. 实体 A 名下的影片 F, 在某个站 S 的
+最新快照里署名含 B 的正式名或别名、且不含 A 的正式名或别名, 就记一条 ``(F, S, B 的名字)`` (反方向也算; 同一部片在多个站出现按站各记一条). 它**只当佐证、不当锚点**:
+站点自己也会认错人, 所以不能单靠它判强证据; 站 id 的强证据条件不变, 再加一条: 至少要有 1 条交叉署名, 否则降为待审 (写明「没有交叉署名佐证」). 弱证据的组也统计、列在依据里,
+但不改变它们的判定. 这条规则只会把原来的强降级, 不会把弱升级. 算数的站见 ``CROSS_CREDIT_EXCLUDED_GROUPS``. ``credits=None`` 表示不核这一条 (只给单元测试 / 无来源库的纯函数用).
+
 主实体 (``primary``): 影片数多者, 打平取 id 小者 (被并掉的一方影片改指过去, 改动最少, id 稳定).
 """
 
@@ -37,15 +42,20 @@ from enum import StrEnum
 from urllib.parse import unquote, urlsplit
 
 from ..utils.name_key import has_han_or_kana, match_key
+from .actor_merge import site_group
 
 __all__ = [
     "ANCHOR_GROUPS",
     "COLLECTIVE_MIN_SHARERS",
+    "CROSS_CREDIT_EXCLUDED_GROUPS",
+    "CROSS_CREDIT_SHOWN",
+    "NO_CROSS_CREDIT_REASON",
     "SHORT_NAME_MIN_KEY",
     "SITE_KEYS",
     "STRONG_MIN_GROUPS",
     "ActorDupInput",
     "DupGroup",
+    "FilmCredits",
     "Verdict",
     "is_group_name",
     "is_weak_name",
@@ -74,6 +84,19 @@ SITE_KEYS: Mapping[str, frozenset[str]] = {
 
 ANCHOR_GROUPS: frozenset[str] = frozenset({"minnano", "javdb", "theporndb"})
 """强证据里至少要有一个的站点组."""
+
+CROSS_CREDIT_EXCLUDED_GROUPS: frozenset[str] = frozenset({"local_nfo", "avbase", "minnano_film"})
+"""不算交叉署名的站点组 (按 ``actor_merge.site_group`` 归组; 其余影片站都算, 含 javdb / javlibrary / javbus / dmm / r18dev 等).
+
+- ``local_nfo``: 旧 MDCx 的 NFO 是用户自己的旧数据, 不是站点对影片的独立陈述, 也不独立于演员库本身 (演员名就是从它来的).
+- ``avbase``: 已在站 id 投票里出现过 (一组一票); 它的影片署名与站 id 同源, 不另算一票.
+- ``minnano_film``: ``minnano`` 与 ``minnano`` 的影片来源同属这一组 (同是みんなのAV), 理由同上.
+"""
+
+CROSS_CREDIT_SHOWN = 3
+"""依据里最多逐条列几条交叉署名 (其余只写总数)."""
+
+NO_CROSS_CREDIT_REASON = "没有交叉署名佐证"
 
 _GROUP_NAME_RE = re.compile(r"[&＆×／/+＋]|\s(?:and|と)\s|ユニット|グループ")
 """页面名里出现这些字样的当成组合名 (``A & B``、``A×B``、``A／B``). ``・`` 与 ``、`` 不算: 外国人的名字里常有 ``・``."""
@@ -129,6 +152,15 @@ class ActorDupInput:
     @property
     def aliases_locked(self) -> bool:
         return "aliases" in self.locked_fields
+
+
+@dataclass(frozen=True)
+class FilmCredits:
+    """影片站对影片的署名 (取自来源库 ``snapshots`` 的最新快照): 影片 id -> 站点 -> 该站这部片署名里的演员名."""
+
+    numbers: Mapping[int, str] = field(default_factory=dict)
+    """影片 id -> 番号 (只用来写依据)."""
+    sites: Mapping[int, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
 
 
 def normalize_id(key: str, raw: object) -> str | None:
@@ -248,14 +280,33 @@ class _Pair:
     alias_only: bool = False
     short_name: list[str] = field(default_factory=list)
     """展示名太短或不含汉字假名、又没有共同作品: 同名的人多, 不自动合并."""
+    cross: list[tuple[str, str, str]] = field(default_factory=list)
+    """交叉署名: (番号, 站, 署名里的对方名字)."""
+    cross_required: bool = False
+    """是否核交叉署名 (``judge_actor_duplicates`` 给了 ``credits``)."""
 
     @property
     def anchored(self) -> bool:
         return bool(ANCHOR_GROUPS & self.agree.keys())
 
     @property
-    def strong(self) -> bool:
+    def id_strong(self) -> bool:
+        """站 id 的强证据条件 (不含交叉署名)."""
         return not self.conflicts and not self.short_name and len(self.agree) >= STRONG_MIN_GROUPS and self.anchored
+
+    @property
+    def strong(self) -> bool:
+        return self.id_strong and (bool(self.cross) or not self.cross_required)
+
+    @property
+    def lacks_credit(self) -> bool:
+        return self.id_strong and not self.strong
+
+    def cross_evidence(self) -> list[str]:
+        lines = [f"交叉署名: {number} {site}={name}" for number, site, name in self.cross[:CROSS_CREDIT_SHOWN]]
+        if len(self.cross) > CROSS_CREDIT_SHOWN:
+            lines.append(f"交叉署名共 {len(self.cross)} 条")
+        return lines
 
 
 @dataclass
@@ -287,8 +338,12 @@ def _compare(
     votes: Mapping[int, _Votes],
     holders: Mapping[tuple[str, str, str], set[int]],
     collective_keys: set[tuple[str, str, str]],
+    credits: FilmCredits | None = None,
 ) -> _Pair:
     pair = _Pair(x.id, y.id)
+    if credits is not None:
+        pair.cross_required = True
+        pair.cross = _cross_credits(x, y, credits)
     vx, vy = votes[x.id], votes[y.id]
     for group in sorted(vx.seen.keys() & vy.seen.keys()):
         sx, sy = vx.seen[group], vy.seen[group]
@@ -330,17 +385,53 @@ def _name_keys(item: ActorDupInput) -> set[str]:
     return {k for n in item.aliases if (k := match_key(n))}
 
 
+def _credit_key(name: str) -> str:
+    """交叉署名用的名字键: 只做全半角、大小写与空白归一, **不**做 ``match_key`` 的汉字转简体 (``北条`` / ``北條`` 两条实体的区别就在字形上,
+    站点把一方的片写成另一方的字形, 正是它认定是同一人的表现)."""
+    return "".join(unicodedata.normalize("NFKC", name).split()).casefold()
+
+
+def _own_keys(item: ActorDupInput) -> set[str]:
+    """正式名与别名的署名比对键 (交叉署名用)."""
+    return {k for n in (item.name, *item.aliases) if (k := _credit_key(n))}
+
+
+def _cross_credits(x: ActorDupInput, y: ActorDupInput, credits: FilmCredits) -> list[tuple[str, str, str]]:
+    """两个实体之间的交叉署名 (见模块说明): 一方名下的影片, 在某影片站里署成了对方的名字、且没署自己的名字. 两个方向都查, 同片同站同名只记一条."""
+    found: dict[tuple[str, str, str], None] = {}
+    # 别名表互相收着对方的正式名 (合并前站点资料里就互相写成别名): 判断「署名里有没有自己」时, 自己的名字集合要去掉对方的正式名,
+    # 否则署成对方的正式名就算「署名里有自己」, 永远没有佐证.
+    kx, ky = _credit_key(x.name), _credit_key(y.name)
+    keys = {x.id: _own_keys(x) - {ky}, y.id: _own_keys(y) - {kx}}
+    for owner, other in ((x, y), (y, x)):
+        for film in sorted(owner.films):
+            number = credits.numbers.get(film, str(film))
+            for site, names in sorted(credits.sites.get(film, {}).items()):
+                base = site.split(":", 1)[0]
+                if site_group(site) in CROSS_CREDIT_EXCLUDED_GROUPS:
+                    continue
+                signed = {k for n in names if (k := _credit_key(n))}
+                if signed & keys[owner.id]:
+                    continue  # 署名里仍有自己: 同时列了两边 (或根本没改名), 站点没有认定是同一人
+                hits = [n for n in names if _credit_key(n) in keys[other.id]]
+                if hits:
+                    found.setdefault((number, base, hits[0]), None)
+    return list(found)
+
+
 def _alias_link(x: ActorDupInput, y: ActorDupInput) -> bool:
     """一边的展示名 (含汉字或假名, 至少 3 个字符的比对键) 写在另一边的别名里."""
-    kx, ky = match_key(x.name), match_key(y.name)
+    kx, ky = _credit_key(x.name), _credit_key(y.name)
     return bool(
         (kx and len(kx) >= 3 and has_han_or_kana(x.name) and kx in _name_keys(y))
         or (ky and len(ky) >= 3 and has_han_or_kana(y.name) and ky in _name_keys(x))
     )
 
 
-def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
+def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits | None = None) -> list[DupGroup]:
     """演员实体里的重复候选: 强证据的合并成组 (传递闭包, 组内两两无矛盾), 其余候选对记弱证据 (待审).
+
+    ``credits`` 给了就核交叉署名 (站 id 判强的每一对还要有至少 1 条交叉署名, 否则降为待审); 不给 (``None``) 不核这一条.
 
     返回按主实体 id 排序; 没有候选的实体不出现. 同一个实体可以同时出现在一个强组和别的弱对里.
     """
@@ -385,7 +476,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
 
     pairs: dict[tuple[int, int], _Pair] = {}
     for p, q in sorted(candidates):
-        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys)
+        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits)
         if not pair.agree and not pair.image_only and _alias_link(by_id[p], by_id[q]):
             pair.alias_only = True
             pair.notes.append("一边的展示名写在另一边的别名里, 没有站点 id 一致")
@@ -409,11 +500,12 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
         clusters[find(i)].add(i)
 
     out: list[DupGroup] = []
+    emitted: list[set[int]] = []
     downgraded: set[tuple[int, int]] = set()
     for members in clusters.values():
         ordered = sorted(members)
         inner = {
-            (p, q): pairs.get((p, q)) or _compare(by_id[p], by_id[q], votes, holders, collective_keys)
+            (p, q): pairs.get((p, q)) or _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits)
             for n, p in enumerate(ordered)
             for q in ordered[n + 1 :]
         }
@@ -439,7 +531,9 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
                 )
                 agree_groups.update(v.agree)
             evidence.extend(f"{p}/{q}: {c}" for c in v.collective)
+            evidence.extend(f"{p}/{q}: {c}" for c in v.cross_evidence())
             evidence.extend(f"{p}/{q}: {n}" for n in v.notes)
+        emitted.append(set(ordered))
         out.append(
             DupGroup(
                 Verdict.STRONG,
@@ -453,6 +547,8 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
     for (p, q), pair in pairs.items():
         if pair.strong and (p, q) not in downgraded:
             continue
+        if pair.lacks_credit and any({p, q} <= members for members in emitted):
+            continue  # 已经在别的成员的强证据组里 (站 id 判强, 只是这一对自己没有交叉署名)
         reasons: list[str] = []
         if pair.conflicts:
             reasons.append("有矛盾: " + "; ".join(pair.conflicts))
@@ -461,6 +557,8 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
         if pair.collective:
             reasons.append("共用 id 疑似合集页或同一人的多条实体")
         reasons.extend(pair.short_name)
+        if pair.lacks_credit:
+            reasons.append(NO_CROSS_CREDIT_REASON)
         if not pair.conflicts and pair.agree and len(pair.agree) < STRONG_MIN_GROUPS:
             reasons.append(f"只有 {len(pair.agree)} 个独立站点组一致 (至少要 {STRONG_MIN_GROUPS} 个)")
         elif not pair.conflicts and pair.agree and not pair.anchored:
@@ -479,6 +577,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput]) -> list[DupGroup]:
             evidence.append("一致: " + "; ".join(f"{g}({', '.join(keys)})" for g, keys in sorted(pair.agree.items())))
         evidence.extend(pair.collective)
         evidence.extend(pair.conflicts)
+        evidence.extend(pair.cross_evidence())
         evidence.extend(pair.notes)
         lead = _pick_primary((p, q), films)
         out.append(

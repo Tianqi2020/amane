@@ -491,6 +491,42 @@ class SourcesStore:
             return None
         return (rows[0]["kind"] or None) if rows else None
 
+    async def movie_actor_credits(self, numbers: Sequence[str]) -> dict[str, dict[str, tuple[str, ...]]]:
+        """这些番号的影片, 各站最新快照 (同站有多个详情页时取抓取时间最晚的一份) 署名里的演员名: ``{番号: {站点键: 演员名}}`` (只读, 不写).
+
+        只取当前行 (``superseded_by`` 为空); 没有 ``actors`` 的快照不出现. 库不可用时抛 ``DatabaseUnavailable`` (调用方决定怎么办).
+        """
+        wanted = sorted(set(numbers))
+        latest: dict[tuple[str, str], tuple[tuple[str, int], bytes]] = {}
+        conn = await self.connection()
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            async with conn.execute(
+                f"SELECT id, subject_key, site_key, fetched_at, payload FROM {SNAPSHOTS} "
+                f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND subject_key IN ({marks})",
+                chunk,
+            ) as cur:
+                rows = await cur.fetchall()
+            for row_id, subject, site, fetched_at, blob in rows:
+                order = (str(fetched_at), int(row_id))
+                key = (str(subject), str(site))
+                if key not in latest or order > latest[key][0]:
+                    latest[key] = (order, blob)
+        out: dict[str, dict[str, tuple[str, ...]]] = {}
+        for (subject, site), (_, blob) in latest.items():
+            actors = decode_payload(blob).get("actors")
+            if not isinstance(actors, list):
+                continue
+            names = tuple(
+                str(a["name"]) if isinstance(a, Mapping) else str(a)
+                for a in actors
+                if (a.get("name") if isinstance(a, Mapping) else a)
+            )
+            if names:
+                out.setdefault(subject, {})[site] = names
+        return out
+
     @staticmethod
     async def _append_resource_row(conn: aiosqlite.Connection, row: Mapping[str, Any]) -> int:
         """持着写入锁追加一行, 不提交 (调用方提交 / 回滚)."""
