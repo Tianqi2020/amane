@@ -7,12 +7,15 @@
 - 合法保留只认专有名词, 必须同时满足:
   - 原文里这个词恰好被「」或『』括起来 (只认这两种括号; 其余括号与标点之间的词不认), 因此不会是助词、动词活用的碎片
     (「全裸でおねだり」的「でおねだり」、「激しくイク瞬間」的「しくイク」);
+  - 原文里这个词作为完整的词 (前后不紧挨别的片假名) 出现至少 ``MIN_SOURCE_MENTIONS`` 次. 这是「原文把它当名号反复用」
+    的证据: 只出现一次的括号词多是为了强调 (「ファミリーレストラン」で働く), 常用外来语无穷无尽, 列不全, 只靠词表排除
+    挡不住表外的词 (コミュニケーション、ボランティア), 所以改为要原文给出正面证据;
   - 含片假名 (纯平假名多是普通词或语法碎片: おっぱい、いちゃいちゃ);
   - 至少 ``MIN_KEPT_LEN`` 个字 (更短的多是常用外来语: ナース、エステ);
   - 不是叠词拟声拟态 (ドキドキ、ムチムチ、いちゃいちゃ), 也不带谓语词尾 (「…あります」是一句话);
   - 不与类别表 (``data/javlibrary_genres.json``) 里的类别名重合或相含 (マッサージ、ナンパ);
-  - 不是常见外来语的复合词: 按常见片假名词根表 (``data/katakana_roots.json``) 拆出 2 个以上词根, 或词根合计占全词六成以上
-    (スーパーマーケット、バスケットボール、ミスコンテスト).
+  - 不含常见片假名词根 (``data/katakana_roots.json``): 含任一词根就当常见外来语或其复合词 (ファミリーレストラン、
+    ガールズバー、クリスマスパーティー). 这一条只是辅助, 宁可把含常见词根的名号判成漏译交人审, 也不把常见词标成保留.
 - 其余残留段都按漏译处理; 残留假名占译文三成以上 (主体没译) 时全部按漏译.
 - 一个词只有「重译后仍保留原样」才算保留; 这一步由调用方 (``handlers/scrape.py``) 用两次译文判定, 本模块只判单份译文.
 
@@ -51,6 +54,9 @@ MIN_RESIDUE_LEN = 4
 MIN_KEPT_LEN = 5
 """合法保留的最短长度: 更短的假名词多是常用外来语, 不够独特."""
 
+MIN_SOURCE_MENTIONS = 2
+"""合法保留要求原文里这个词 (作为完整的词) 至少出现的次数."""
+
 _KANA_CLASS = "ぁ-ゟァ-ヺー"
 _RESIDUE = re.compile(rf"[{_KANA_CLASS}]{{{MIN_RESIDUE_LEN},}}")
 _RUN = re.compile(rf"[{_KANA_CLASS}]+")
@@ -62,9 +68,6 @@ _PREDICATE = re.compile(
     r"ます|ました|ません|です|でした|ください|ている|ていた|たい|ない|ある|いる|する|した|して|れる|から|けど|ので|のに|って|という"
 )
 """谓语 / 助动词词尾: 带这些的假名段是一句话, 不是名号."""
-
-_ROOT_MIN_COUNT = 2
-_ROOT_COVERAGE = 0.6
 
 _BODY_RATIO = 0.3
 """残留假名占译文的比例达到这个值, 视为主体没译 (整段保留的都算漏译)."""
@@ -132,15 +135,14 @@ def _common_roots() -> tuple[str, ...]:
     return tuple(sorted(roots, key=len, reverse=True))
 
 
-def _is_common_compound(run: str) -> bool:
-    """按常见词根从长到短依次扫描 (不重叠), 拆出 2 个以上词根, 或词根合计占全词 ``_ROOT_COVERAGE`` 以上."""
-    rest, found, covered = run, 0, 0
-    for root in _common_roots():
-        while root in rest:
-            rest = rest.replace(root, "\0", 1)
-            found += 1
-            covered += len(root)
-    return found >= _ROOT_MIN_COUNT or covered >= _ROOT_COVERAGE * len(run)
+def _has_common_root(run: str) -> bool:
+    """含任一常见片假名词根: 常见外来语本身或其复合词."""
+    return any(root in run for root in _common_roots())
+
+
+def _source_mentions(run: str, source: str) -> int:
+    """原文里这个词作为完整的词出现的次数 (前后紧挨片假名的不算, 免得「ヴェルクス」数进「ヴェルクスター」)."""
+    return len(re.findall(rf"(?<![ァ-ヺー]){re.escape(run)}(?![ァ-ヺー])", source))
 
 
 def is_proper_noun(run: str, source: str) -> bool:
@@ -151,8 +153,9 @@ def is_proper_noun(run: str, source: str) -> bool:
         and not _is_reduplication(run)
         and _PREDICATE.search(run) is None
         and not _is_common(run)
-        and not _is_common_compound(run)
+        and not _has_common_root(run)
         and _quoted_in(run, source)
+        and _source_mentions(run, source) >= MIN_SOURCE_MENTIONS
     )
 
 
