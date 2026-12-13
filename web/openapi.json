@@ -2346,6 +2346,45 @@
               "title": "Missing Unscraped"
             },
             "description": "With missing / missing_required: ignore items no source provides"
+          },
+          {
+            "name": "performer_flag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FlagFilterLevel"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by performer flag level (confirmed / suspected / name_only / any prompted)",
+              "title": "Performer Flag"
+            },
+            "description": "Filter by performer flag level (confirmed / suspected / name_only / any prompted)"
+          },
+          {
+            "name": "performer_category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PerformerCategory"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR",
+              "title": "Performer Category"
+            },
+            "description": "Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR"
           }
         ],
         "responses": {
@@ -4404,7 +4443,7 @@
           "identity-reviews"
         ],
         "summary": "Resolve Identity Review",
-        "description": "处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):\n旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by=user``.\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
+        "description": "处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).\n\n- ``same`` 只放行整理: 不改变身份判定, 不动站点快照.\n- ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.\n- ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.\n- ``rejudge`` 按现规则重判: 把「只放行整理」放行过的旧 NFO 审核转回待确认, 并排一次缓存重刮 (只刮削, 不整理) 按现行规则重新判定\n  (判成同一部则清掉, 否则按本次内容留在待确认); 只对 ``kind=nfo`` 且已「只放行整理」的项有效, 其余返回 409. 重刮任务 id 在 ``rescrape_task_ids``.\n- ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).\n\n「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):\n旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的\n全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.\n每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by`` 取请求里的 ``decided_by`` (界面 ``ui``, 线程 ``thread:<名字>``, 不传记 ``api``).\n确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.\n\n「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).\n已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).",
         "operationId": "resolve_identity_review",
         "parameters": [
           {
@@ -4870,6 +4909,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SourcesBackfillResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/performer-flag/sync": {
+      "post": {
+        "tags": [
+          "performer-flag"
+        ],
+        "summary": "Sync Performer Flag",
+        "description": "立即同步名单来源 (av-somurie / NHpedia) 并重算标记; ``recompute_only`` 只用已存的名单重算. 已有同类任务在排队或运行时 409.",
+        "operationId": "sync_performer_flag",
+        "parameters": [
+          {
+            "name": "recompute_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Recompute Only"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerformerFlagSyncResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/performer-flag/status": {
+      "get": {
+        "tags": [
+          "performer-flag"
+        ],
+        "summary": "Performer Flag Status",
+        "operationId": "performer_flag_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerformerFlagStatus"
                 }
               }
             }
@@ -7010,6 +7114,81 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/facets/film-rules": {
+      "get": {
+        "tags": [
+          "facets"
+        ],
+        "summary": "List Film Rules",
+        "description": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 新的在前), 只读: 「同步片商 / 厂牌名」把名字按片改成各自牌子的显示名时记下, 重刮时照此写回.",
+        "operationId": "list_film_rules",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FacetKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看片商 (studio) 或发行商 (publisher)",
+              "title": "Kind"
+            },
+            "description": "只看片商 (studio) 或发行商 (publisher)"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FacetFilmRuleListResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -12911,6 +13090,16 @@
             ],
             "title": "Is Favorite"
           },
+          "performer_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PerformerFlagInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -17053,6 +17242,94 @@
         ],
         "title": "FacetDedupSubmission"
       },
+      "FacetFilmRuleListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetFilmRuleResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "FacetFilmRuleListResponse"
+      },
+      "FacetFilmRuleResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number",
+            "description": "影片番号 (影片已不在时为空)"
+          },
+          "source_name": {
+            "type": "string",
+            "title": "Source Name"
+          },
+          "target_name": {
+            "type": "string",
+            "title": "Target Name"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id",
+            "description": "写入 (或最后一次改写) 它的同步任务号"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "metadata_id",
+          "number",
+          "source_name",
+          "target_name",
+          "task_id",
+          "created_at"
+        ],
+        "title": "FacetFilmRuleResponse",
+        "description": "逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回)."
+      },
       "FacetKind": {
         "type": "string",
         "enum": [
@@ -17343,6 +17620,16 @@
           "moved": {
             "type": "integer",
             "title": "Moved",
+            "default": 0
+          },
+          "suspect": {
+            "type": "boolean",
+            "title": "Suspect",
+            "default": false
+          },
+          "own_films": {
+            "type": "integer",
+            "title": "Own Films",
             "default": 0
           }
         },
@@ -17767,6 +18054,18 @@
           "film_rules": {
             "type": "integer",
             "title": "Film Rules",
+            "default": 0
+          },
+          "snapshot_mismatches": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesSnapshotMismatch"
+            },
+            "type": "array",
+            "title": "Snapshot Mismatches"
+          },
+          "snapshot_mismatches_total": {
+            "type": "integer",
+            "title": "Snapshot Mismatches Total",
             "default": 0
           },
           "reverted_skip": {
@@ -18229,6 +18528,11 @@
             "title": "Film Rules Restored",
             "default": 0
           },
+          "film_rules_recovered": {
+            "type": "integer",
+            "title": "Film Rules Recovered",
+            "default": 0
+          },
           "marked_names": {
             "type": "integer",
             "title": "Marked Names",
@@ -18332,6 +18636,62 @@
         ],
         "title": "FacetNamesSideEvidence",
         "description": "旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对."
+      },
+      "FacetNamesSnapshotMismatch": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "snapshot_id": {
+            "type": "integer",
+            "title": "Snapshot Id"
+          },
+          "snapshot_brand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Brand"
+          },
+          "live_id": {
+            "type": "integer",
+            "title": "Live Id"
+          },
+          "live_brand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Brand"
+          },
+          "r18_sourced": {
+            "type": "boolean",
+            "title": "R18 Sourced",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "snapshot_id",
+          "live_id"
+        ],
+        "title": "FacetNamesSnapshotMismatch",
+        "description": "快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).\n\n只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,\n也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变)."
       },
       "FacetNamesSyncResult": {
         "properties": {
@@ -19667,6 +20027,25 @@
         "type": "object",
         "title": "FilePhaseSummary",
         "description": "条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档."
+      },
+      "FlagFilterLevel": {
+        "type": "string",
+        "enum": [
+          "confirmed",
+          "suspected",
+          "name_only",
+          "any"
+        ],
+        "title": "FlagFilterLevel"
+      },
+      "FlagLevel": {
+        "type": "string",
+        "enum": [
+          "confirmed",
+          "suspected",
+          "name_only"
+        ],
+        "title": "FlagLevel"
       },
       "FootprintNoticeKind": {
         "type": "string",
@@ -21733,6 +22112,9 @@
           "sources": {
             "$ref": "#/components/schemas/SourcesConfig"
           },
+          "performer_flag": {
+            "$ref": "#/components/schemas/PerformerFlagConfig"
+          },
           "plugins": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PluginConfig"
@@ -21753,6 +22135,7 @@
           "same",
           "nfo",
           "online",
+          "rejudge",
           "undo"
         ],
         "title": "IdentityAction"
@@ -21867,6 +22250,19 @@
               }
             ],
             "title": "Note"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^(ui|api|thread:\\S.*)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
           }
         },
         "type": "object",
@@ -21891,6 +22287,13 @@
             "type": "boolean",
             "title": "Organize Ready",
             "default": false
+          },
+          "rescrape_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Rescrape Task Ids"
           }
         },
         "type": "object",
@@ -26860,6 +27263,16 @@
             "title": "Missing Source None",
             "default": []
           },
+          "performer_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PerformerFlagInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -27554,6 +27967,16 @@
             "type": "array",
             "title": "Missing Source None",
             "default": []
+          },
+          "performer_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PerformerFlagInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "created_at": {
             "anyOf": [
@@ -29371,6 +29794,381 @@
         ],
         "title": "PathTemplateSchemaResponse",
         "description": "与 ORGANIZE 实际使用的默认值同源; 路径模板由 resolve_paths 解析, 剧照文件名模板由写盘阶段渲染."
+      },
+      "PerformerCategory": {
+        "type": "string",
+        "enum": [
+          "newhalf",
+          "otokonoko",
+          "crossdresser",
+          "crossdress_any",
+          "unknown"
+        ],
+        "title": "PerformerCategory"
+      },
+      "PerformerFlagBasis": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "description": "依据来源: dmm / av_somurie / nhpedia"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "来源上的原文依据 (日文类目名、定义句片段、文章统计)"
+          },
+          "category": {
+            "$ref": "#/components/schemas/PerformerCategory",
+            "description": "按映射得到的类别"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "text",
+          "category"
+        ],
+        "title": "PerformerFlagBasis"
+      },
+      "PerformerFlagConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留",
+            "default": true
+          },
+          "av_somurie": {
+            "type": "boolean",
+            "title": "Av Somurie",
+            "description": "使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)",
+            "default": true
+          },
+          "nhpedia": {
+            "type": "boolean",
+            "title": "Nhpedia",
+            "description": "使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)",
+            "default": true
+          },
+          "auto_sync": {
+            "type": "boolean",
+            "title": "Auto Sync",
+            "description": "按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步",
+            "default": true
+          },
+          "sync_interval_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Sync Interval Days",
+            "description": "自动同步的间隔 (天)",
+            "default": 7
+          },
+          "nhpedia_pages_per_run": {
+            "type": "integer",
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Nhpedia Pages Per Run",
+            "description": "NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)",
+            "default": 150
+          },
+          "nhpedia_refresh_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Nhpedia Refresh Days",
+            "description": "NHpedia 演员页取过之后多少天再取一次",
+            "default": 30
+          },
+          "recompute_min_interval_minutes": {
+            "type": "integer",
+            "maximum": 1440.0,
+            "minimum": 1.0,
+            "title": "Recompute Min Interval Minutes",
+            "description": "刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PerformerFlagConfig",
+        "description": "(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."
+      },
+      "PerformerFlagInfo": {
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/FlagLevel",
+            "description": "确认 / 疑似 (仅影片) / 只同名"
+          },
+          "prompted": {
+            "type": "boolean",
+            "title": "Prompted",
+            "description": "界面是否提示 (单名演员只同名时不提示)"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/PerformerCategory"
+            },
+            "type": "array",
+            "title": "Categories",
+            "description": "类别 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知)"
+          },
+          "category_conflict": {
+            "type": "boolean",
+            "title": "Category Conflict",
+            "description": "几个来源给出的类别不一致"
+          },
+          "evidence": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Evidence",
+            "description": "依据: 来源条目与共同番号 / DMM 类目 / 作品 / 演员"
+          },
+          "category_bases": {
+            "items": {
+              "$ref": "#/components/schemas/PerformerFlagBasis"
+            },
+            "type": "array",
+            "title": "Category Bases",
+            "description": "类别依据的来源原文"
+          }
+        },
+        "type": "object",
+        "required": [
+          "level",
+          "prompted",
+          "categories",
+          "category_conflict",
+          "evidence",
+          "category_bases"
+        ],
+        "title": "PerformerFlagInfo",
+        "description": "一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实."
+      },
+      "PerformerFlagRecomputeResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "performer_flag_recompute",
+            "title": "Type",
+            "default": "performer_flag_recompute"
+          },
+          "films": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Films"
+          },
+          "actors": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Actors"
+          },
+          "films_judged": {
+            "type": "integer",
+            "title": "Films Judged",
+            "default": 0
+          },
+          "actors_judged": {
+            "type": "integer",
+            "title": "Actors Judged",
+            "default": 0
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "title": "PerformerFlagRecomputeResult"
+      },
+      "PerformerFlagSourceStatus": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "actors": {
+            "type": "integer",
+            "title": "Actors"
+          },
+          "works": {
+            "type": "integer",
+            "title": "Works"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "pages": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Pages",
+            "description": "NHpedia 演员页队列: 状态 -> 页数"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "actors",
+          "works"
+        ],
+        "title": "PerformerFlagSourceStatus"
+      },
+      "PerformerFlagStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/PerformerFlagSourceStatus"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "movie_flags": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Movie Flags",
+            "description": "影片标记数, 按等级"
+          },
+          "actor_flags": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Actor Flags",
+            "description": "演员标记数, 按等级"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "sources",
+          "movie_flags",
+          "actor_flags"
+        ],
+        "title": "PerformerFlagStatus"
+      },
+      "PerformerFlagSyncResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id",
+            "description": "提交的 PERFORMER_FLAG_SYNC 任务 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "PerformerFlagSyncResponse"
+      },
+      "PerformerFlagSyncResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "performer_flag_sync",
+            "title": "Type",
+            "default": "performer_flag_sync"
+          },
+          "av_somurie_posts": {
+            "type": "integer",
+            "title": "Av Somurie Posts",
+            "default": 0
+          },
+          "av_somurie_actors": {
+            "type": "integer",
+            "title": "Av Somurie Actors",
+            "default": 0
+          },
+          "av_somurie_works": {
+            "type": "integer",
+            "title": "Av Somurie Works",
+            "default": 0
+          },
+          "nhpedia_listed": {
+            "type": "integer",
+            "title": "Nhpedia Listed",
+            "default": 0
+          },
+          "nhpedia_fetched": {
+            "type": "integer",
+            "title": "Nhpedia Fetched",
+            "default": 0
+          },
+          "nhpedia_pending": {
+            "type": "integer",
+            "title": "Nhpedia Pending",
+            "default": 0
+          },
+          "nhpedia_missing": {
+            "type": "integer",
+            "title": "Nhpedia Missing",
+            "default": 0
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests",
+            "default": 0
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "recompute_queued": {
+            "type": "boolean",
+            "title": "Recompute Queued",
+            "default": false
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "title": "PerformerFlagSyncResult"
       },
       "PlaceholderMinBytes": {
         "properties": {
@@ -37696,6 +38494,12 @@
                     "$ref": "#/components/schemas/FacetNamesSyncResult"
                   },
                   {
+                    "$ref": "#/components/schemas/PerformerFlagSyncResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PerformerFlagRecomputeResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/NfoFieldSyncResult"
                   },
                   {
@@ -37732,6 +38536,8 @@
                     "nfo_field_sync": "#/components/schemas/NfoFieldSyncResult",
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairResult",
                     "organize": "#/components/schemas/OrganizeResult",
+                    "performer_flag_recompute": "#/components/schemas/PerformerFlagRecomputeResult",
+                    "performer_flag_sync": "#/components/schemas/PerformerFlagSyncResult",
                     "poster_upscale": "#/components/schemas/PosterUpscaleResult",
                     "r18_import": "#/components/schemas/R18ImportResult",
                     "refresh": "#/components/schemas/RefreshResult",
@@ -37926,7 +38732,9 @@
           "legacy_cleanup",
           "discard_movie_nfo",
           "sources_backfill",
-          "facet_names_sync"
+          "facet_names_sync",
+          "performer_flag_sync",
+          "performer_flag_recompute"
         ],
         "title": "TaskType"
       },

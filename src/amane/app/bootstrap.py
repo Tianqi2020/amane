@@ -44,6 +44,7 @@ from ..media.trailer_retention import (
 )
 from ..net.site_session import STATE_FILE, SessionStore
 from ..observability import get_task_id, setup_logging
+from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
@@ -113,6 +114,7 @@ class AppSession:
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -122,6 +124,10 @@ class AppSession:
             self._emitter_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._emitter_task
+        if self._performer_flag_task is not None:  # (fork)
+            self._performer_flag_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._performer_flag_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -427,6 +433,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         TrashJanitor(repo, config, library_locks, sources_purger=sources_purger).run_forever()
     )
 
+    performer_flag_task = asyncio.create_task(  # (fork)
+        PerformerFlagAutoSync(repo, config, cold.data_dir).run_forever()
+    )
+
     watcher_service = None
     try:
         watcher_service = WatcherService(
@@ -512,4 +522,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _emitter_task=emitter_task,
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
+        _performer_flag_task=performer_flag_task,  # (fork)
     )
