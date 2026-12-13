@@ -28,7 +28,8 @@
 4 = 新增 ``resource_fetches`` 表 (``_create_tables`` 用 ``IF NOT EXISTS`` 建, 旧库打开时补上, 旧行不动);
 5 = ``resource_fetches`` 的逻辑键由 ``(url)`` 改成 ``(url, method)``, 按新键重算取代链 (``_migrate_4_to_5``), 单独升一版而不改 v4:
 版本号一旦在任何库上写过就不能再改含义, 升版本让已跑过 v4 的库也会补算;
-6 = 补列 ``restored_at`` (快照与下载记录: 还原出来的行保留期内不再被清) 与 ``page_fetches.size`` (``_migrate_5_to_6``).
+6 = 补列 ``restored_at`` (快照与下载记录: 还原出来的行保留期内不再被清) 与 ``page_fetches.size`` (``_migrate_5_to_6``);
+7 = ``purge_log`` 补列 ``retention_days`` (保留期改按天记; 旧行的 ``retention_months`` 原样留着不改, 新行只写天数, ``_migrate_6_to_7``).
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ PENDING_RESOURCE_FETCHES_MAX = 5000
 """下载记录补写队列的上限 (内存里最多排这么多行); 超过丢新来的并记 error."""
 RESOURCE_FETCH_BATCH = 200
 """补写队列每次拿写入锁最多写的行数 (一个事务), 写完放锁."""
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -106,7 +107,7 @@ _ATTEMPT_COLUMNS = (
     "task_id INTEGER, page_shas TEXT, duration_ms INTEGER"
 )
 _PURGE_LOG_COLUMNS = (
-    "action TEXT NOT NULL, ref_id INTEGER, cutoff TEXT, retention_months INTEGER, scope TEXT, "
+    "action TEXT NOT NULL, ref_id INTEGER, cutoff TEXT, retention_months INTEGER, retention_days INTEGER, scope TEXT, "
     "snapshots INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, page_fetches INTEGER NOT NULL DEFAULT 0, "
     "pages INTEGER NOT NULL DEFAULT 0, resource_fetches INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, "
     "skipped INTEGER NOT NULL DEFAULT 0, archive_path TEXT, archive_sha256 TEXT"
@@ -229,6 +230,8 @@ class SourcesStore:
                 await self._migrate_4_to_5(conn)
             if 0 < version < 6:
                 await self._migrate_5_to_6(conn)
+            if 0 < version < 7:
+                await self._migrate_6_to_7(conn)
             if version < SCHEMA_VERSION:
                 await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 await conn.commit()
@@ -307,6 +310,15 @@ class SourcesStore:
         """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_6_to_7(conn: aiosqlite.Connection) -> None:
+        """v6 -> v7: ``purge_log`` 补列 ``retention_days`` (保留期改按天). 旧行 ``retention_days`` 为空、``retention_months`` 照旧; 可重复执行."""
+        async with conn.execute(f"PRAGMA table_info({PURGE_LOG})") as cur:
+            have = {r[1] for r in await cur.fetchall()}
+        if "retention_days" not in have:
+            await conn.execute(f"ALTER TABLE {PURGE_LOG} ADD COLUMN retention_days INTEGER")
         await conn.commit()
 
     @staticmethod
