@@ -8,7 +8,7 @@ import sys
 from contextlib import contextmanager
 from ipaddress import ip_address
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -38,6 +38,27 @@ def _reset_known_secrets():
     """已知密钥登记是进程级状态: 每个测试后清空, 避免假密钥串到别的测试 (Q116)."""
     yield
     register_secrets({})
+
+
+@pytest.fixture(autouse=True)
+def _structlog_without_logger_cache(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    """测试里 structlog 一律不缓存 logger.
+
+    ``setup_logging`` 配的是 ``cache_logger_on_first_use=True``: 调过它的用例 (test_middleware / test_logging 等) 结束后配置留着,
+    同一 xdist 进程里之后第一次用到的模块级 logger (``net/http.py``、``media/resource_store.py`` 的 ``logger``) 被永久缓存,
+    绑定当时那份处理器列表; 再有用例 ``structlog.reset_defaults()`` 换了一份新列表后, ``capture_logs`` 改的是新列表,
+    缓存的 logger 不经过它, 日志断言就空了 (分到哪个进程、什么顺序决定会不会出现). 这里让测试里的 ``structlog.configure``
+    不开缓存, 每次写日志都按当前配置组装.
+    """
+    import structlog
+
+    real = structlog.configure
+
+    def configure(**kwargs: Any) -> None:
+        kwargs["cache_logger_on_first_use"] = False
+        real(**kwargs)
+
+    monkeypatch.setattr(structlog, "configure", configure)
 
 
 @pytest.fixture(autouse=True)
@@ -132,10 +153,10 @@ def candidates_first_scandir(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("amane.library.cleanup.inventory.os.scandir", ordered)
 
 
-def _file_engine(db_path: Path) -> AsyncEngine:
+def _file_engine(db_path: Path, *, foreign_keys: bool = False) -> AsyncEngine:
     """文件 SQLite 引擎 (与生产同构: 多连接 + WAL).
 
-    WAL 允许读取与写事务并行.
+    WAL 允许读取与写事务并行. ``foreign_keys=True`` 时每条连接都打开外键 (与生产一致, 级联删除生效).
     """
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", connect_args={"timeout": 5})
 
@@ -146,7 +167,7 @@ def _file_engine(db_path: Path) -> AsyncEngine:
         # 测试库数据可丢弃: 关闭 fsync 刷盘加速写入 (生产保持默认 FULL).
         cursor.execute("PRAGMA synchronous=OFF")
         # 旧内存库 (StaticPool) 不启用 FK; 保持该语义, 避免无归属 MediaFile 的用例集体失败.
-        cursor.execute("PRAGMA foreign_keys=OFF")
+        cursor.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
         cursor.close()
 
     return engine
@@ -163,6 +184,20 @@ async def repo(tmp_path: Path) -> AsyncGenerator[Repository]:
     copy_schema(db_path)
     engine = _file_engine(db_path)
     embeddings = EmbeddingStore(tmp_path / "embeddings.db")
+    yield Repository(engine, embeddings=embeddings)
+
+    await embeddings.close()
+
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def fk_repo(tmp_path: Path) -> AsyncGenerator[Repository]:
+    """与 ``repo`` 相同, 但每条连接都开着外键 (生产是 ON): 会级联删除的写入 (如演员合并) 用它测."""
+    db_path = tmp_path / "amane-fk.db"
+    copy_schema(db_path)
+    engine = _file_engine(db_path, foreign_keys=True)
+    embeddings = EmbeddingStore(tmp_path / "embeddings-fk.db")
     yield Repository(engine, embeddings=embeddings)
 
     await embeddings.close()

@@ -66,10 +66,12 @@ import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { CompletenessDetail } from "@/components/media/completeness-detail";
+import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
+import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -701,6 +703,8 @@ function TitleDetailPage() {
             )}
           </div>
 
+          <PerformerFlagNotice flag={item.performer_flag} />
+
           <Group gap="lg" wrap="wrap">
             {item.studio && (
               <FieldBlock label={t("detail.fields.studio")} lock={lockProps("studio")}>
@@ -1064,6 +1068,7 @@ function TitleDetailPage() {
       </SimpleGrid>
 
       <LineagePanel metadataId={id} />
+      <OutputsPanel metadataId={id} />
       <UnmaskEvidenceCard metadataId={id} />
 
       <Modal

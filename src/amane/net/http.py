@@ -595,6 +595,7 @@ class WebClient:
         challenge_fails_fast: bool = False,
         for_download: bool = False,
         fail_fast_statuses: frozenset[int] | None = None,
+        rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -642,6 +643,7 @@ class WebClient:
                 challenge_fails_fast=challenge_fails_fast,
                 for_download=for_download,
                 fail_fast_statuses=fail_fast_statuses,
+                rotate_on_block=rotate_on_block,  # (fork)
             )
 
         current_method: HttpMethod = method
@@ -665,6 +667,7 @@ class WebClient:
                 challenge_fails_fast=challenge_fails_fast,
                 for_download=for_download,
                 fail_fast_statuses=fail_fast_statuses,
+                rotate_on_block=rotate_on_block,  # (fork)
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -697,6 +700,7 @@ class WebClient:
         challenge_fails_fast: bool = False,
         for_download: bool = False,
         fail_fast_statuses: frozenset[int] | None = None,
+        rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
@@ -709,6 +713,7 @@ class WebClient:
         total_attempts = 1 + self._max_retries
         attempts = max(1, total_attempts if max_attempts is None else min(max_attempts, total_attempts))
         t0 = time.monotonic()
+        queue_s = 0.0  # 各次尝试里等并发名额与限速许可的时间合计: 记日志时从 elapsed_ms 里分出去, 别把排队当成请求变慢
         failure: RequestFailure | None = None
         resp: Response | None = None
         sent = 0
@@ -727,11 +732,14 @@ class WebClient:
             clock = _queue_clock()
             if clock is not None:
                 clock.begin()  # 等并发名额与限速许可的时间不计入调用方的总时限 (第三段取回时限)
+            queue_start: float | None = time.monotonic()
             try:
                 async with self._limiters.slot(host):
                     if need_permit:
                         await self._limiters.get(host).acquire()
                         need_permit = False
+                    queue_s += time.monotonic() - queue_start
+                    queue_start = None
                     if clock is not None:
                         clock.end()
                     self._gate_request(url, host)
@@ -763,7 +771,7 @@ class WebClient:
                     or resp.status_code in extra_ok
                     or (resp.status_code in _REDIRECT_STATUSES and resp.headers.get("Location"))
                 ):
-                    self._record_exchange(method, url, resp=resp, error=None, t0=t0)
+                    self._record_exchange(method, url, resp=resp, error=None, t0=t0, queue_s=queue_s)
                     return resp
 
                 challenged = _is_cloudflare_challenge(resp)
@@ -802,10 +810,12 @@ class WebClient:
             except Exception as e:
                 failure = RequestFailure(kind=FailureKind.UNEXPECTED, message=f"unexpected: {type(e).__name__}: {e}")
             finally:
+                if queue_start is not None:  # 排队中途被跳过 / 取消: 等过的时间也算排队
+                    queue_s += time.monotonic() - queue_start
                 if clock is not None:
                     clock.end()
 
-            if resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:
+            if rotate_on_block and resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:  # (fork)
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.
                 rotated = self._fingerprints.rotate(key)
                 if rotated is None:
@@ -855,9 +865,12 @@ class WebClient:
             url=url,
             error=failure.message if failure else None,
             attempts=sent,
-            duration_s=round(time.monotonic() - t0, 2),
+            duration_s=round(time.monotonic() - t0 - queue_s, 2),
+            queue_s=round(queue_s, 2),
         )
-        self._record_exchange(method, url, resp=resp, error=failure.message if failure else None, t0=t0, attempts=sent)
+        self._record_exchange(
+            method, url, resp=resp, error=failure.message if failure else None, t0=t0, attempts=sent, queue_s=queue_s
+        )
         raise RequestError(url, failure)
 
     def _observe_cookies(self, url: str, issued: int, resp: Response) -> None:
@@ -880,6 +893,7 @@ class WebClient:
         error: str | None,
         t0: float,
         attempts: int | None = None,
+        queue_s: float = 0.0,
     ) -> None:
         rec = get_bound_http_recorder()
         if rec is None:
@@ -901,7 +915,9 @@ class WebClient:
             error=error,
             content_type=content_type,
             body=body,
-            elapsed_ms=int((time.monotonic() - t0) * 1000),
+            # elapsed_ms 只计真正发请求到收完 (含重试间隔), 排队另记 queue_ms: 并发名额与限速许可挤占的时间不是请求变慢.
+            elapsed_ms=max(0, int((time.monotonic() - t0 - queue_s) * 1000)),
+            queue_ms=int(queue_s * 1000),
             attempts=attempts,
         )
 

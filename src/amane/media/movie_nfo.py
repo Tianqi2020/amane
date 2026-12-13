@@ -22,7 +22,7 @@ from urllib.parse import quote
 import structlog
 from pydantic import BaseModel, Field
 
-from ..library import fsops
+from ..library import fsops, outputs
 from ..library.journal import get_journal
 from ..library.rules import is_skipped_media
 from ..library.trash import TrashBatch, move_to_trash
@@ -180,13 +180,17 @@ def _write_bytes(target: Path, data: bytes, library_root: Path | None) -> None:
         fsops.create(target, lambda: target.write_bytes(data), library_root=library_root)
         return
     tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+    existed = False
     try:
         tmp.write_bytes(data)
+        existed = os.path.lexists(target)
         tmp.replace(target)
     except OSError:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
         raise
+    # 不经 fsops 的原地顶替: 成功之后补记成果清单.
+    outputs.record_write(target, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
 
 
 def _store(

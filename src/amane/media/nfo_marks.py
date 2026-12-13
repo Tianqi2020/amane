@@ -4,6 +4,7 @@ NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BO
 """
 
 import contextlib
+import os
 import re
 import shutil
 import stat
@@ -21,7 +22,7 @@ from ..config import NfoConfig, NfoTagRule
 from ..db.models import FacetKind
 from ..db.repo_types import FacetRename
 from ..enums import NfoTagCategory, NfoTagElement
-from ..library import fsops
+from ..library import fsops, outputs
 from ..library.journal import get_journal
 from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_media
 from ..parsing import NFO_DEFINITION_LABELS, is_protected_vr_spelling
@@ -414,6 +415,12 @@ def _locate_nfo(video_path: Path, nfo_path: Path | None, trailer_pattern: str | 
     return found
 
 
+@in_thread
+def nfo_exists(video_path: Path, *, nfo_path: Path | None = None, trailer_pattern: str | None = None) -> bool:
+    """更新文件标记会不会找到这个视频的 NFO (定位口径同 ``patch_nfo_file_marks``); 只读, 不写盘."""
+    return isinstance(_locate_nfo(video_path, nfo_path, trailer_pattern), Path)
+
+
 def _has_other_video(video_path: Path, trailer_pattern: str | None) -> bool:
     """目录里是否还有别的影片视频; 命中库预告片规则的文件是预告片, 不算."""
     try:
@@ -452,6 +459,7 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         return _write_journaled(nfo, data, backup=backup, library_root=library_root)
     tmp = nfo.with_name(f"{nfo.name}.{uuid.uuid4().hex[:8]}.tmp")
     backed_up = False
+    existed = False
     try:
         tmp.write_bytes(data)
         with contextlib.suppress(OSError):
@@ -460,18 +468,22 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         with contextlib.suppress(OSError):
             tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
-            backed_up = backup_existing_nfo.sync(nfo)
+            backed_up = backup_existing_nfo.sync(nfo, library_root=library_root)
+        existed = os.path.lexists(nfo)
         tmp.replace(nfo)
     except OSError as exc:
         try:
             if backed_up:
                 try:
-                    nfo_backup_path(nfo).replace(nfo)
+                    # 经 fsops: 备份当初是 fsops.move 改名的, 还原也要在成果清单里留下一行.
+                    fsops.move(nfo_backup_path(nfo), nfo, library_root=library_root, mover=fsops.rename)
                 except OSError as restore_exc:
                     raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
         finally:
             _discard_tmp(tmp)
         raise
+    # 不经 fsops 的原地顶替: 成功之后补记成果清单 (测试模式开着时走 _write_journaled, 由 fsops.create 记).
+    outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
     return backed_up
 
 

@@ -62,6 +62,11 @@ def _uri(path: Path, mode: str) -> str:
     return _uri_of(path.resolve(), mode)
 
 
+def sqlite_uri(path: Path | str, mode: str) -> str:
+    """``sqlite3.connect(..., uri=True)`` 用的 URI (同步连接也要处理 UNC 与盘符路径, 与本模块异步打开同一写法)."""
+    return _uri(Path(path), mode)
+
+
 def _uri_of(resolved: PurePath, mode: str) -> str:
     """SQLite URI. UNC 路径 (``\\\\server\\share\\x.db``) 不能用 ``as_uri()`` 的 ``file://server/share/...`` (SQLite 只认空的或 localhost 的
     authority, 会报 invalid uri authority), 要写成空 authority 加 ``//server/share/...``, 即 ``file:////server/share/x.db``."""

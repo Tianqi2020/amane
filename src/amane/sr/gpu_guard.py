@@ -37,7 +37,11 @@ _NON_LLM_TASKS = (
     "discard_restore",
     "r18_import",
     "facet_names_sync",
+    "outputs_check",
+    "performer_flag_sync",  # (fork)
+    "performer_flag_recompute",  # (fork)
     "nfo_field_sync",
+    "file_marks",  # (fork)
     "semantic_benchmark",
 )
 

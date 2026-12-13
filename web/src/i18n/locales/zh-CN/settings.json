@@ -24,6 +24,8 @@
     "discard": "弃置",
     "facet_dedup": "重名查重",
     "facet_names": "片商 / 厂牌名",
+    "performer_flag": "变性/伪娘类演员标记",
+    "file_marks": "更新文件标记",
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
     "trash": "回收站",
@@ -55,6 +57,7 @@
       "cleanup": "旧文件与回收站",
       "facet_dedup": "重名查重",
       "facet_names": "片商 / 厂牌名",
+      "performer_flag": "变性/伪娘类演员标记",
       "library_view": "片库显示与检索",
       "llm": "翻译",
       "ruling": "大模型裁决与查重",
@@ -91,12 +94,14 @@
     "trash": "删除文件与目录不再永久: 先同卷改名挪进媒体库根目录下的 .amane_trash (媒体库页面的「旧图片回收站」里按「删除」批次列出, 可还原), 到这里设的期限或容量才永久清理, 每次清理都写记录. 旧图片回收站里的其它批次不自动清理",
     "legacy_cleanup": "整理后留在源目录里的旧 NFO、图片、预告片、缩略图轨等. 全部默认关闭; 清除只把文件挪进源库的回收目录, 到媒体库的「旧图片回收站」可以还原, 旧 NFO 另在数据目录留一份底",
     "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
+    "file_marks": "扫描时发现已整理影片的中字状态变了 (无→有或有→无), 自动排一个「更新文件标记」任务, 就地改 NFO 的中字标签与 poster / thumb 角标。还没整理的影片、没有 NFO 的、以及设了整理去向的源库里的影片不动, 留给整理时处理。写文件的方式与手动「更新文件标记」相同 (被替换的旧图进可还原的回收站, 测试模式会记账), 可用「暂停任务类型」暂停。默认关闭",
     "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
     "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
-    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 清理只在「数据管理」页手动触发 (打开自动清理后每天最多一次); 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
-    "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理"
+    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 默认只在「数据管理」页手动清, 打开自动清理后每天最多自动清一次; 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围 (只删被替换的旧版本) 下当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
+    "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
+    "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -1366,9 +1371,14 @@
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
           "sources_backfill": "补全来源库",
+          "outputs_check": "核对成果清单",
           "facet_dedup": "分类去重",
           "facet_names_sync": "同步片商 / 厂牌名",
+          "actor_dup_merge": "从站点 id 合并重复演员",
+          "performer_flag_sync": "同步变性/伪娘类演员名单",
+          "performer_flag_recompute": "重算变性/伪娘类演员标记",
           "nfo_field_sync": "NFO 字段同步",
+          "file_marks": "更新文件标记",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
           "genre_canonicalize": "收敛标签",
@@ -1399,9 +1409,14 @@
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
             "sources_backfill": "补全来源库",
+            "outputs_check": "核对成果清单",
             "facet_dedup": "分类去重",
             "facet_names_sync": "同步片商 / 厂牌名",
+            "actor_dup_merge": "从站点 id 合并重复演员",
+            "performer_flag_sync": "同步变性/伪娘类演员名单",
+            "performer_flag_recompute": "重算变性/伪娘类演员标记",
             "nfo_field_sync": "NFO 字段同步",
+            "file_marks": "更新文件标记",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
             "genre_canonicalize": "收敛标签",
@@ -1436,9 +1451,14 @@
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
           "sources_backfill": "补全来源库",
+          "outputs_check": "核对成果清单",
           "facet_dedup": "分类去重",
           "facet_names_sync": "同步片商 / 厂牌名",
+          "actor_dup_merge": "从站点 id 合并重复演员",
+          "performer_flag_sync": "同步变性/伪娘类演员名单",
+          "performer_flag_recompute": "重算变性/伪娘类演员标记",
           "nfo_field_sync": "NFO 字段同步",
+          "file_marks": "更新文件标记",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
           "genre_canonicalize": "收敛标签",
@@ -1471,9 +1491,14 @@
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
           "sources_backfill": "补全来源库",
+          "outputs_check": "核对成果清单",
           "facet_dedup": "分类去重",
           "facet_names_sync": "同步片商 / 厂牌名",
+          "actor_dup_merge": "从站点 id 合并重复演员",
+          "performer_flag_sync": "同步变性/伪娘类演员名单",
+          "performer_flag_recompute": "重算变性/伪娘类演员标记",
           "nfo_field_sync": "NFO 字段同步",
+          "file_marks": "更新文件标记",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
           "genre_canonicalize": "收敛标签",
@@ -1504,9 +1529,14 @@
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
             "sources_backfill": "补全来源库",
+            "outputs_check": "核对成果清单",
             "facet_dedup": "分类去重",
             "facet_names_sync": "同步片商 / 厂牌名",
+            "actor_dup_merge": "从站点 id 合并重复演员",
+            "performer_flag_sync": "同步变性/伪娘类演员名单",
+            "performer_flag_recompute": "重算变性/伪娘类演员标记",
             "nfo_field_sync": "NFO 字段同步",
+            "file_marks": "更新文件标记",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
             "genre_canonicalize": "收敛标签",
@@ -1540,6 +1570,10 @@
       "enabled": {
         "label": "允许批量超分",
         "description": "刮削时不再超分; 开启后才能运行「补做海报超分」任务 (手动提交或定时), 它会集中处理库里还没超分的低分辨率海报. 关闭时该任务不运行"
+      },
+      "actor_avatar": {
+        "label": "演员头像也超分",
+        "description": "默认关闭. 开启后「超分」任务 (扫描全部已存图片) 也会处理演员头像, 关闭时它跳过头像, 沿用同一套阈值、模型与倍数. 成品另存, 原头像保留; 失败时原图不动, 并计入任务结果的失败数"
       },
       "max_dim_threshold": {
         "label": "超分尺寸阈值 (长边)",
@@ -1830,7 +1864,17 @@
     "watermark": {
       "enabled": {
         "label": "启用水印",
-        "description": "整理时按影片属性 (中字、无码、破解、流出、分辨率) 给封面和海报加角标; 原图另存, 关掉后重新整理即可去掉"
+        "description": "按影片属性 (中字、无码、破解、流出、分辨率) 加角标的总开关, 具体打在哪些图上由下面的「水印打在哪些图上」决定; 原图另存. 要去掉角标: 保持总开关开着, 在「水印打在哪些图上」里取消勾选, 再更新文件标记 (或重新整理); 总开关关着时更新文件标记会跳过图片"
+      },
+      "targets": {
+        "label": "水印打在哪些图上",
+        "description": "选择哪些图带角标. 默认只打海报, 封面 (thumb) 保持干净; 背景图 (fanart) 与剧照从不打角标. 整理和「更新文件标记」都按此执行",
+        "$": {
+          "options": {
+            "poster": "海报",
+            "thumb": "封面 (thumb)"
+          }
+        }
       },
       "scale": {
         "label": "水印大小",
@@ -2078,6 +2122,16 @@
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
       }
     },
+    "file_marks": {
+      "auto_update": {
+        "label": "自动更新文件标记",
+        "description": "扫描时发现已整理影片的中字状态变了, 就排一个更新文件标记任务, 改你媒体库里的 NFO 中字标签与 poster / thumb 角标; 旧图进回收站, 可还原。关闭时扫描与原来完全一样"
+      },
+      "settle_seconds": {
+        "label": "字幕稳定等待 (秒)",
+        "description": "字幕文件最近一次修改距今不足这么多秒, 视为还在复制: 本次扫描不记录变化, 下次扫描再记。字幕是小文本文件, 10 秒足够覆盖慢盘与网络盘; 库里已有上次记录的字幕, 大小与记录一致且已过 2 秒的提前算稳定 (新放进来的字幕没有记录, 要等满设定的秒数)。0 为不等待"
+      }
+    },
     "video_info": {
       "probe_concurrency": {
         "label": "补读视频信息的并发数",
@@ -2122,6 +2176,40 @@
             "director": "导演"
           }
         }
+      }
+    },
+    "performer_flag": {
+      "enabled": {
+        "label": "启用标记",
+        "description": "关闭后不再同步名单来源、不再重算标记 (已有标记保留, 片库里仍可看到)"
+      },
+      "av_somurie": {
+        "label": "使用 av-somurie",
+        "description": "取 av-somurie 的演员名单与出演作品 (WordPress 公开接口, 全量一次约 60 个请求, 之后只取改过的)"
+      },
+      "nhpedia": {
+        "label": "使用 NHpedia",
+        "description": "取 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)"
+      },
+      "auto_sync": {
+        "label": "定时同步",
+        "description": "按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
+      },
+      "sync_interval_days": {
+        "label": "同步间隔 (天)",
+        "description": "自动同步的间隔; NHpedia 还有没取过的页面时, 隔一天再取下一批"
+      },
+      "nhpedia_pages_per_run": {
+        "label": "NHpedia 每批页数",
+        "description": "每次同步最多取多少个 NHpedia 演员页 (每页间隔不小于 10 秒, 150 页约 25 分钟; 首次要分多次取完)"
+      },
+      "nhpedia_refresh_days": {
+        "label": "NHpedia 复查间隔 (天)",
+        "description": "取过的演员页隔多少天再取一次"
+      },
+      "recompute_min_interval_minutes": {
+        "label": "重算最短间隔 (分钟)",
+        "description": "刮削或改别名之后重算标记的最短间隔: 期间的变动只记「待重算」, 到点合成一次全量重算 (片库很大时调大)"
       }
     },
     "facet_names": {
@@ -2301,21 +2389,21 @@
       }
     },
     "sources": {
-      "retention_months": {
-        "label": "保留月数",
-        "description": "被新版本取代的旧快照保留的月数, 取代时间早于它才会被清理"
+      "retention_days": {
+        "label": "来源历史保留天数",
+        "description": "取代 (或最后一次出现) 时间早于这么多天的来源库历史才会被清理. 默认 183 天 (约 6 个月)"
       },
       "purge_scope": {
         "label": "清理范围",
-        "description": "「只清已被取代的旧快照」(默认): 当前快照不清. 「含当前快照」: 超过保留期没再观测到的当前快照也可清 —— 待用户确认, 确认前手动清理与自动清理都会拒绝",
+        "description": "只删被替换的旧版本 (推荐): 只清已被新版本替换、且超过保留期的旧版本. 全部: 当前版本超过保留期没再出现过的也删; 第二层还在引用的、回填来的唯一最新一份始终保留. 清掉的内容都先进回收包, 可以还原. 注意: 范围选「全部」且「自动清理」同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认",
         "options": {
-          "superseded_only": "只清已被取代的旧快照",
-          "all": "含当前快照"
+          "superseded_only": "只删被替换的旧版本 (推荐)",
+          "all": "全部 (含超期未再出现的当前版本)"
         }
       },
       "auto_purge": {
         "label": "自动清理",
-        "description": "默认关闭. 开启后每天最多自动执行一次与「数据管理」页相同的清理 (先打回收包)"
+        "description": "开了每天最多自动清一次 (先打回收包); 关了 (默认) 只在「数据管理」页手动清. 清理范围与保留天数都按上面两项. 注意: 范围选「全部」时同时开着自动清理, 每天会自动清掉超期的当前版本, 不经预览和确认"
       }
     }
   },

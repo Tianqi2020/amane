@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
 from ...handlers import (
+    ActorDupMergePayload,
+    ActorDupMergeResult,
     ActorOverviewTranslatePayload,
     ActorOverviewTranslateResult,
     ActorPushPayload,
@@ -25,6 +27,7 @@ from ...handlers import (
     FacetDedupResult,
     FacetNamesSyncPayload,
     FacetNamesSyncResult,
+    FileMarksTaskResult,  # (fork)
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
     LegacyCleanupPayload,
@@ -34,6 +37,9 @@ from ...handlers import (
     NfoTagRepairResult,
     OrganizePayload,
     OrganizeResult,
+    OutputsCheckResult,
+    PerformerFlagRecomputeResult,  # (fork)
+    PerformerFlagSyncResult,  # (fork)
     PosterUpscalePayload,
     PosterUpscaleResult,
     R18ImportPayload,
@@ -96,9 +102,14 @@ TaskResultPayload = Annotated[
     | DiscardRestoreResult
     | DiscardMovieNfoResult
     | SourcesBackfillResult
+    | OutputsCheckResult
     | FacetDedupResult
     | FacetNamesSyncResult
+    | ActorDupMergeResult
+    | PerformerFlagSyncResult  # (fork)
+    | PerformerFlagRecomputeResult  # (fork)
     | NfoFieldSyncResult
+    | FileMarksTaskResult  # (fork)
     | NfoTagRepairResult
     | GenreCanonicalizeResult
     | VideoInfoBackfillResult
@@ -412,6 +423,10 @@ class FacetNamesSyncSubmission(ConfirmAllSubmission, FacetNamesSyncPayload):
         return self.revert_task_id is None
 
 
+class ActorDupMergeSubmission(ConfirmAllSubmission, ActorDupMergePayload):
+    type: Literal["actor_dup_merge"]
+
+
 class VideoInfoBackfillSubmission(StrictSubmission, VideoInfoBackfillPayload):
     type: Literal["video_info_backfill"]
 
@@ -490,6 +505,7 @@ TaskSubmission = Annotated[
     | PosterUpscaleSubmission
     | FacetDedupSubmission
     | FacetNamesSyncSubmission
+    | ActorDupMergeSubmission
     | NfoTagRepairSubmission
     | GenreCanonicalizeSubmission
     | VideoInfoBackfillSubmission

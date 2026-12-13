@@ -210,13 +210,20 @@
       "online": "It's the online film",
       "release": "Release for organizing only",
       "undo": "Undo release",
+      "rejudge": "Rejudge by current rules",
       "different": "Not the same"
     },
     "actionHints": {
       "nfo": "Trust the old NFO: later scrapes exclude the online sources that disagree with it and stop using their data. A rescrape is queued automatically; this review no longer blocks organizing, but you still start organizing yourself.",
       "online": "Trust the online sources: sources held back or excluded are marked released, and later scrapes use their data as usual (they are re-checked if their content changes). A rescrape is queued automatically; this review no longer blocks organizing, but you still start organizing yourself.",
       "release": "Only lets this file past this review so it can be organized. No identity decision changes; the next scrape checks as before.",
-      "undo": "Undo \"the online film\": removes the release records on the sources and returns the review to pending; the next scrape checks again."
+      "undo": "Undo \"the online film\": removes the release records on the sources and returns the review to pending; the next scrape checks again.",
+      "rejudge": "Returns this review to pending so the earlier manual release no longer overrides it; the next scrape judges it by the current rules (cleared automatically if it is the same film, otherwise it stays pending with the new findings). A rescrape is queued automatically (nothing is organized)."
+    },
+    "rejudged": "Returned to pending; rescraping by the current rules (nothing is organized)",
+    "rejudgeConfirm": {
+      "title": "Rejudge by current rules",
+      "message": "\"{{number}}\" goes back to pending and must be rescraped and judged again before organizing. Continue?"
     },
     "readyToOrganize": "Confirmed. You can organize once the automatic re-scrape finishes (nothing is organized automatically)."
   },
@@ -242,7 +249,8 @@
       "llm": "Model judgment",
       "sougouwiki": "Source: sougouwiki",
       "manual": "Manual action",
-      "unmask": "Masked spelling matches a full one"
+      "unmask": "Masked spelling matches a full one",
+      "site_id": "Profile-site ids match"
     },
     "status": {
       "pending": "To review",
@@ -283,6 +291,9 @@
     "count_other": "facetDedup.count",
     "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
     "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
+    "undoneFieldsSkipped": "Undone, but these profile fields were changed after the merge and were not restored: {{fields}}",
+    "undoneGroupSkipped": "Undone, but the source group (provider IDs, raw snapshots, source links, image links) was changed after the merge, so the whole group was not restored",
+    "undoneNameConflict": "Not recreated: \"{{names}}\" - an actor with the same name already exists and was left untouched",
     "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?",
     "script": {
       "ja": "JA",
@@ -349,7 +360,8 @@
       "identity_ambiguous": "Name matches several people",
       "identity_suspect": "Identity check failed",
       "approved": "Adopted",
-      "identity_confirmed": "Listed on an actor page"
+      "identity_confirmed": "Listed on an actor page",
+      "duplicate_suspect": "Possibly the same person as an online name"
     },
     "actions": {
       "adopt": "Adopt",
