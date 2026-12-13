@@ -355,20 +355,21 @@ function ReviewRow({
       <Table.Td>
         <Stack gap={2}>
           {item.verdict != null && (
-          <Badge size="sm" variant="light" color="orange">
-            {item.difference_reasons.length === 1 &&
-            item.difference_reasons[0] === "source_conflict"
-              ? t("identity.sourceConflict")
-              : item.difference_reasons.length === 1 &&
-                  item.difference_reasons[0] === "witness_conflict"
-                ? t("identity.witnessConflict")
+            <Badge size="sm" variant="light" color="orange">
+              {item.difference_reasons.length === 1 &&
+              item.difference_reasons[0] === "source_conflict"
+                ? t("identity.sourceConflict")
                 : item.difference_reasons.length === 1 &&
-                    item.difference_reasons[0] === "witness_override"
-                  ? t("identity.witnessOverride")
-                  : item.verdict === "unavailable" && item.reason.startsWith(FAILURE_REASON_PREFIX)
-                    ? t("identity.requestFailed")
-                    : t(VERDICT_I18N_KEY[item.verdict])}
-          </Badge>
+                    item.difference_reasons[0] === "witness_conflict"
+                  ? t("identity.witnessConflict")
+                  : item.difference_reasons.length === 1 &&
+                      item.difference_reasons[0] === "witness_override"
+                    ? t("identity.witnessOverride")
+                    : item.verdict === "unavailable" &&
+                        item.reason.startsWith(FAILURE_REASON_PREFIX)
+                      ? t("identity.requestFailed")
+                      : t(VERDICT_I18N_KEY[item.verdict])}
+            </Badge>
           )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("source_conflict") && (
