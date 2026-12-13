@@ -72,6 +72,15 @@ function EvidenceLine({ item }: { item: Evidence }) {
           })}
         </>
       );
+    case "unofficial_name":
+      return (
+        <>
+          {t("performerFlag.evidence.unofficial", {
+            name: str(item.name),
+            sites: Array.isArray(item.sites) ? (item.sites as string[]).join(", ") : "",
+          })}
+        </>
+      );
     case "actor":
       return (
         <>
@@ -191,7 +200,7 @@ export function PerformerFlagBadge({
   );
 }
 
-/** 详情页提示: 「可能含竿あり演员: 依据 …」, 依据可展开. */
+/** 详情页提示: 「可能含变性/伪娘类演员: 依据 …」, 依据可展开. */
 export function PerformerFlagNotice({
   flag,
   subject = "movie",

@@ -95,7 +95,7 @@ router = APIRouter(prefix="/metadata", tags=["metadata"])
 
 
 async def build_metadata_responses(
-    repo: RepoDep, items: Sequence[Metadata], *, config: ConfigDep
+    repo: RepoDep, items: Sequence[Metadata], *, config: ConfigDep, include_silent_flags: bool = False
 ) -> list[MetadataListItem]:
     """列表与语义检索共用: 补 file_count / file_phase 聚合与收藏态; 列表项不含 raw / field_sources."""
     summaries = await repo.summarize_media_by_metadata(items)
@@ -110,7 +110,9 @@ async def build_metadata_responses(
                 "is_favorite": m.id is not None and m.id in favorites,
                 "missing": missing,
                 "missing_source_none": missing_source_none,
-                "performer_flag": flag_info(flags[m.id]) if m.id in flags else None,  # (fork)
+                "performer_flag": flag_info(flags[m.id], include_silent=include_silent_flags)
+                if m.id in flags
+                else None,  # (fork)
             }
         )
         if summary is not None:
@@ -239,7 +241,15 @@ async def list_metadata(
         missing_unscraped=filters.missing_unscraped,
         performer_flag=filters.performer_flag,  # (fork)
     )
-    return MetadataListResponse(items=await build_metadata_responses(repo, items, config=config), total=total)
+    return MetadataListResponse(
+        items=await build_metadata_responses(
+            repo,
+            items,
+            config=config,
+            include_silent_flags=filters.performer_flag is not None,  # (fork)
+        ),
+        total=total,
+    )
 
 
 async def _semantic_list(
@@ -298,7 +308,15 @@ async def _semantic_list(
     items, _ = await repo.list_metadata(ids=ids, limit=len(ids))
     by_id = {item.id: item for item in items}
     ordered = [by_id[hit.metadata_id] for hit in hits if hit.metadata_id in by_id]
-    responses = {response.id: response for response in await build_metadata_responses(repo, ordered, config=config)}
+    responses = {
+        response.id: response
+        for response in await build_metadata_responses(
+            repo,
+            ordered,
+            config=config,
+            include_silent_flags=filters.performer_flag is not None,  # (fork)
+        )
+    }
     return MetadataListResponse(
         items=[responses[hit.metadata_id] for hit in hits if hit.metadata_id in responses],
         total=total,

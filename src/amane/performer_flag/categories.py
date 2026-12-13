@@ -35,7 +35,6 @@ SOM_TOP_CATEGORIES: dict[str, PerformerCategory] = {
 _WORDS: tuple[tuple[str, PerformerCategory], ...] = (
     ("ニューハーフ", PerformerCategory.NEWHALF),
     ("男の娘", PerformerCategory.OTOKONOKO),
-    ("男の子", PerformerCategory.OTOKONOKO),
     ("女装子", PerformerCategory.CROSSDRESSER),
     ("女装", PerformerCategory.CROSSDRESSER),
 )

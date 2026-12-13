@@ -158,9 +158,9 @@ export const metaSearchSchema = z.object({
   missing_required: z.enum(["true"]).optional().catch(undefined),
   /** 只看没刮到的: 排除来源本来就没有的缺项. */
   missing_unscraped: z.enum(["true"]).optional().catch(undefined),
-  /** 竿あり演员标记: 提示依据 (any = 确认 + 疑似). */
+  /** 变性/伪娘类演员标记: 提示依据 (any = 确认 + 疑似). */
   performer_flag: z.enum(PERFORMER_FLAG_LEVELS).optional().catch(undefined),
-  /** 竿あり演员标记: 类别. */
+  /** 变性/伪娘类演员标记: 类别. */
   performer_category: z.enum(PERFORMER_CATEGORIES).optional().catch(undefined),
 });
 

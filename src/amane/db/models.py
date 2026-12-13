@@ -1768,5 +1768,5 @@ from amane.lineage.guard import install as _install_lineage_guard  # noqa: E402
 
 _install_lineage_guard()
 
-# (fork) 竿あり演员标记的判定结果表: 模型在独立文件, 这里只登记到同一份 metadata.
+# (fork) 变性/伪娘类演员标记的判定结果表: 模型在独立文件, 这里只登记到同一份 metadata.
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401

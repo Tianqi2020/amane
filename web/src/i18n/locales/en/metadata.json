@@ -35,13 +35,13 @@
       "name_only": "Name only"
     },
     "movie": {
-      "confirmed": "Includes an actor with male genitalia",
-      "suspected": "May include an actor with male genitalia",
+      "confirmed": "Includes a trans, otokonoko or crossdressing male performer",
+      "suspected": "May include a trans or crossdressing-type performer",
       "name_only": "May include such an actor (same name only)"
     },
     "actor": {
-      "confirmed": "Actor with male genitalia",
-      "suspected": "May be an actor with male genitalia",
+      "confirmed": "A trans, otokonoko or crossdressing male performer",
+      "suspected": "May be a trans or crossdressing-type performer",
       "name_only": "May be such an actor (same name only)"
     },
     "sources": {
@@ -67,16 +67,17 @@
       "nameOnly": "no shared works, same name only",
       "r18dev": "r18dev actor \"{{name}}\" has {{works}} works, {{flagged}} with related categories",
       "actor": "Actor \"{{name}}\" ({{level}})",
+      "unofficial": "Only {{sites}} credits \"{{name}}\"; the official credits (DMM etc.) do not (not used as evidence)",
       "open": "open source page",
       "common_one": "performerFlag.evidence.common",
       "common_other": "performerFlag.evidence.common"
     }
   },
   "search": {
-    "performerFlag": "Performer flag",
+    "performerFlag": "Trans / crossdressing-type performer",
     "performerFlagLevel": "Evidence",
     "performerFlagCategory": "Category",
-    "performerFlagAny": "Confirmed + suspected",
+    "performerFlagAny": "All with a hint",
     "performerFlagLevels": {
       "confirmed": "Confirmed",
       "suspected": "Suspected",

@@ -162,6 +162,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <SourcesBackfillCounts result={result} />;
     case "performer_flag_sync":
       return <PerformerFlagSyncCounts result={result} />;
+    case "performer_flag_recompute":
+      return <PerformerFlagRecomputeCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -887,6 +889,37 @@ function PerformerFlagSyncCounts({
           requests: result.requests ?? 0,
         })}
       </Text>
+      <Text size="xs" c="dimmed">
+        {t("result.performerFlagSync.judged", {
+          films: result.films_judged ?? 0,
+          actors: result.actors_judged ?? 0,
+        })}
+      </Text>
+    </Stack>
+  );
+}
+
+function PerformerFlagRecomputeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "performer_flag_recompute" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const films = Object.entries(result.films ?? {}).filter(([level]) => !level.endsWith(":silent"));
+  return (
+    <Stack gap={4}>
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.performerFlagRecompute.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      <Group gap="xs">
+        {films.map(([level, value]) => (
+          <Badge key={level} variant="light" color="teal">
+            {t(`result.performerFlagSync.level.${level}`, { defaultValue: level })} {value}
+          </Badge>
+        ))}
+      </Group>
       <Text size="xs" c="dimmed">
         {t("result.performerFlagSync.judged", {
           films: result.films_judged ?? 0,

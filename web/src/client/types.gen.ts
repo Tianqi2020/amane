@@ -9602,7 +9602,7 @@ export type PerformerFlagBasis = {
 /**
  * PerformerFlagConfig
  *
- * (fork) 竿あり演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.
+ * (fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.
  */
 export type PerformerFlagConfig = {
     /**
@@ -9652,7 +9652,7 @@ export type PerformerFlagConfig = {
 /**
  * PerformerFlagInfo
  *
- * 一部片或一位演员的标记. 只给出可能含 / 是竿あり演员的提示和依据, 不代表已核实.
+ * 一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实.
  */
 export type PerformerFlagInfo = {
     /**
@@ -9691,6 +9691,40 @@ export type PerformerFlagInfo = {
      * 类别依据的来源原文
      */
     category_bases: Array<PerformerFlagBasis>;
+};
+
+/**
+ * PerformerFlagRecomputeResult
+ */
+export type PerformerFlagRecomputeResult = {
+    /**
+     * Type
+     */
+    type?: 'performer_flag_recompute';
+    /**
+     * Films
+     */
+    films?: {
+        [key: string]: number;
+    };
+    /**
+     * Actors
+     */
+    actors?: {
+        [key: string]: number;
+    };
+    /**
+     * Films Judged
+     */
+    films_judged?: number;
+    /**
+     * Actors Judged
+     */
+    actors_judged?: number;
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
 };
 
 /**
@@ -14801,6 +14835,8 @@ export type TaskResponse = {
     } & FacetNamesSyncResult) | ({
         type: 'performer_flag_sync';
     } & PerformerFlagSyncResult) | ({
+        type: 'performer_flag_recompute';
+    } & PerformerFlagRecomputeResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
@@ -14908,7 +14944,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'performer_flag_sync';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'performer_flag_sync' | 'performer_flag_recompute';
 
 /**
  * TaskWorkerHoldRequest

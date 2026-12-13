@@ -255,7 +255,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "facet_names.sync_after_r18_import": (
         "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
     ),
-    # --- 竿あり演员标记 (fork) ---
+    # --- 变性/伪娘类演员标记 (fork) ---
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_followups_follow_the_setting",

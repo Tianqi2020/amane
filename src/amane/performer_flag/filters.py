@@ -18,7 +18,7 @@ class FlagFilterLevel(StrEnum):
     SUSPECTED = "suspected"
     NAME_ONLY = "name_only"
     ANY = "any"
-    """确认 + 疑似 + 会提示的只同名 (界面上看得到提示的影片)."""
+    """全部会提示的: 确认 + 疑似 + 会提示的只同名 (界面上看得到提示的影片)."""
 
 
 @dataclass(frozen=True)
@@ -34,9 +34,10 @@ class PerformerFlagFilter:
     def condition(self) -> ColumnElement[bool]:
         flags = MoviePerformerFlag
         conditions: list[ColumnElement[bool]] = []
-        if self.level is FlagFilterLevel.ANY:
+        if self.level is FlagFilterLevel.ANY or self.level is None:
+            # 只选类别不选等级时同样只要会提示的 (不提示的单名只同名只能在「只同名」里查到).
             conditions.append(col(flags.prompted).is_(True))
-        elif self.level is not None:
+        else:
             conditions.append(col(flags.level) == FlagLevel(self.level.value))
         if self.categories:
             wanted: set[PerformerCategory] = set()

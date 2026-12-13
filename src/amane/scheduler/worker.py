@@ -30,6 +30,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.FACET_NAMES_SYNC: 1,
     TaskType.GENRE_CANONICALIZE: 1,
     TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
+    TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 

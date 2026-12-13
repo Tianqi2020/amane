@@ -106,7 +106,7 @@ class ActorResponse(BaseModel):
     收藏态背书」, 与「明确未收藏」的 false 区分开. 客户端写后一律重取列表, 不按响应回填.
     """
     performer_flag: PerformerFlagInfo | None = None  # (fork)
-    """是 / 可能是竿あり演员的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
+    """是 / 可能是变性/伪娘类演员的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
     updated_at: datetime | None = None
 
     @field_validator("locked_fields", mode="before")
