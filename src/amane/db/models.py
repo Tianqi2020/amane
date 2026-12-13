@@ -1636,6 +1636,8 @@ class FacetDedupSource(StrEnum):
     """用户的手动操作留下的记录 (目前只有改演员展示名)."""
     UNMASK = "unmask"
     """打码写法 (●○ 等) 与库里完整写法通配一致 (``facet_dedup.mask_candidates``)."""
+    SITE_ID = "site_id"
+    """演员库里两条实体的资料站 id 一致 (Q185, ``ACTOR_DUP_MERGE``): 强证据自动合并 (``auto_merged``), 弱证据 / 有矛盾的记待审."""
 
 
 class FacetDedupReview(SQLModel, table=True):
