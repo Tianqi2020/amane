@@ -120,7 +120,16 @@ def test_theporndb_alone_cannot_make_strong_evidence() -> None:
         "homepage": "https://foo.example",
     }
     group = _only(
-        judge_actor_duplicates([_a(1, site_ids={"theporndb": page}), _a(2, site_ids={"theporndb": dict(page)})])
+        judge_actor_duplicates(
+            [
+                _a(1, site_ids={"theporndb": page}, page_names={"theporndb": "测试演员1", "wikipedia": "测试演员1"}),
+                _a(
+                    2,
+                    site_ids={"theporndb": dict(page)},
+                    page_names={"theporndb": "测试演员2", "wikipedia": "测试演员2"},
+                ),
+            ]
+        )
     )
     assert group.verdict is Verdict.WEAK and group.agree_groups == ["theporndb"]
     assert "只有 1 个独立站点组一致" in group.weak_reasons[0]
