@@ -18,7 +18,9 @@ pytestmark = pytest.mark.asyncio
 MINNANO = "https://www.minnano-av.com/actress100.html"
 
 
-async def _actor(repo: Repository, name: str, raw: dict[str, dict[str, object]], aliases: list[str] | None = None) -> int:
+async def _actor(
+    repo: Repository, name: str, raw: dict[str, dict[str, object]], aliases: list[str] | None = None
+) -> int:
     await repo.upsert_metadata(f"{name}-1", actors=[name])
     [actor] = await repo.get_actors_by_names([name])
     assert actor.id is not None
