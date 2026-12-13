@@ -14,6 +14,9 @@ from .models import SCRAPE_FACET_KINDS, FacetKind, FacetRuleAction, Metadata
 class RuleEntry:
     action: FacetRuleAction
     target_name: str | None = None
+    brand_ids: tuple[int, ...] = ()
+    """「同步片商 / 厂牌名」写的名字级自动规则依据里的 r18dev 牌子编号 (maker_id / label_id); 别的规则为空.
+    r18dev 说这部片属于别的牌子时不套用这条规则 (见 ``drop_foreign_brand_rules``)."""
 
 
 type RulesBySource = Mapping[str, RuleEntry]
@@ -57,6 +60,54 @@ def apply_list(names: list[str], rules: RulesBySource) -> list[str]:
             continue
         if resolved not in out:
             out.append(resolved)
+    return out
+
+
+PRIMARY_NAME_SITES = frozenset({"dmm", "r18dev"})
+"""取值站是这些站时, 它和 r18dev 对牌子的说法不一致是数据冲突 (同步列清单交人看), 刮削照常套规则, 不按牌子编号核对 (同步与刮削同一套判断)."""
+
+BRAND_ID_KEYS: dict[FacetKind, str] = {FacetKind.STUDIO: "maker_id", FacetKind.PUBLISHER: "label_id"}
+"""r18dev 快照里牌子编号的字段: 片商 ↔ maker_id, 发行商 ↔ label_id."""
+
+
+def drop_foreign_brand_rules(
+    rules_by_kind: RulesByKind, r18_ids: Mapping[FacetKind, int | None]
+) -> tuple[RulesByKind, list[tuple[FacetKind, str, str | None]]]:
+    """刮削写库套用名字级自动规则之前核对牌子: r18dev 已经说了这部片的牌子编号 (``r18_ids``), 而规则依据的牌子编号里没有它时, 这条规则不套用 (保留原名).
+
+    查不到牌子编号 (没有 r18dev 快照、快照里没有这个字段) 或规则没有牌子依据时照常套用. 返回 (过滤后的规则表, 被丢掉的规则 [(类别, 来源名, 目标)]).
+    """
+    dropped: list[tuple[FacetKind, str, str | None]] = []
+    out: dict[FacetKind, RulesBySource] = dict(rules_by_kind)
+    for kind, found in r18_ids.items():
+        if found is None:
+            continue
+        rules = rules_by_kind.get(kind)
+        if not rules:
+            continue
+        bad = {name for name, entry in rules.items() if entry.brand_ids and found not in entry.brand_ids}
+        if not bad:
+            continue
+        out[kind] = {name: entry for name, entry in rules.items() if name not in bad}
+        dropped.extend((kind, name, rules[name].target_name) for name in sorted(bad))
+    return out, dropped
+
+
+def r18_ids_from_snapshots(snapshots: Mapping[str, object]) -> dict[FacetKind, int | None]:
+    """影片的 r18dev 快照 (``Metadata.raw`` 里键以 ``r18dev`` 开头、没过期、身份放行的) 里记的牌子编号; 没有就是 ``None``."""
+    out: dict[FacetKind, int | None] = dict.fromkeys(BRAND_ID_KEYS)
+    for key, snap in snapshots.items():
+        if key.split(":", 1)[0] != "r18dev" or not isinstance(snap, Mapping):
+            continue
+        if snap.get("_stale") is not None:
+            continue
+        identity = snap.get("_identity")
+        if isinstance(identity, Mapping) and identity.get("state") != "released":
+            continue
+        for kind, field in BRAND_ID_KEYS.items():
+            value = snap.get(field)
+            if isinstance(value, int) and not isinstance(value, bool) and out[kind] is None:
+                out[kind] = value
     return out
 
 
