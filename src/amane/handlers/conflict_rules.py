@@ -41,6 +41,8 @@ type ActorIds = Callable[[Collection[str]], Awaitable[Mapping[str, int]]]
 """名字 → 演员 id (展示名或唯一别名命中; 无命中或歧义的名字不返回)."""
 type ActorIdentity = Callable[[Collection[str]], Awaitable[Mapping[str, ActorEntity]]]
 """名字 → 演员库实体 (展示名与别名命中的 id 合并, 与聚合同一口径: ``ScrapeHandler._load_actor_identity``)."""
+type ActorKeyIds = Callable[[Collection[str]], Awaitable[Mapping[str, frozenset[int]]]]
+"""名字比对键 (``match_key``) -> 演员库里展示名或别名的比对键与它相同的演员 id: 名字只差繁简 / 全半角时仍认得出 (``绀野光`` 与别名 ``紺野光``)."""
 type ActorGenders = Callable[[Sequence[str]], Awaitable[Mapping[str, ActorGender]]]
 
 
@@ -70,6 +72,7 @@ class RuleContext:
     """本片各站快照里的演员性别."""
     plot_unresolved: int | None = None
     """网上日文简介还原后仍定不下的打码处数 (``unmask.unresolved_masks``); None = 没开还原或网上简介不是日文, 不套简介规则."""
+    actor_key_ids: ActorKeyIds | None = None
     actor_identity: ActorIdentity | None = None
     """旧 NFO 演员筛选认人用 (``screen_legacy_actors``); None 时只按名字写法."""
 
@@ -337,7 +340,16 @@ async def screen_legacy_actors(
             for n in (*names, *online_names, *(n for lst in site_lists.values() for n in lst))
             for p in costar_pieces(n)
         }
-        identity = await ctx.actor_identity(pieces)
+        identity = dict(await ctx.actor_identity(pieces))
+        if ctx.actor_key_ids is not None:
+            by_key = await ctx.actor_key_ids({match_key(p) for p in pieces})
+            for piece in pieces:
+                extra = by_key.get(match_key(piece), frozenset())
+                known = identity.get(piece)
+                # 比对键命中多个实体 (同名异人) 不猜; 精确命中的实体已有 id 时并上 (繁简写法对上别名).
+                if len(extra) == 1 and (known is None or not known.ambiguous):
+                    ids = (known.ids if known is not None else frozenset()) | extra
+                    identity[piece] = ActorEntity(ids=ids, gender=known.gender if known else ActorGender.UNKNOWN)
     online_actors = [FilmActor(name=n) for n in online_names]
     matcher = costar_matcher(identity, [[FilmActor(name=n) for n in names], online_actors])
 
