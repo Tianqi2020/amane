@@ -5020,6 +5020,18 @@
             "description": "含被取代的历史行 (默认只列每个路径的当前行)"
           },
           {
+            "name": "present_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "只列清单认为路径上现在应有东西的当前行 (create / replace / move_in)",
+              "default": false,
+              "title": "Present Only"
+            },
+            "description": "只列清单认为路径上现在应有东西的当前行 (create / replace / move_in)"
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -30610,6 +30622,11 @@
             "title": "Unrecorded",
             "description": "有这么多次写盘没记进清单 (清单库写不进去时记 ERROR 日志并计数, 写盘照常完成)"
           },
+          "unrecorded_since_check": {
+            "type": "integer",
+            "title": "Unrecorded Since Check",
+            "description": "上次核对以来新增的「没记进清单」次数 (没核对过时等于 unrecorded); 上次核对时的累计数记在核对结果里"
+          },
           "check_counts": {
             "additionalProperties": {
               "type": "integer"
@@ -30635,7 +30652,8 @@
           "current",
           "total",
           "present",
-          "unrecorded"
+          "unrecorded",
+          "unrecorded_since_check"
         ],
         "title": "OutputsSummaryResponse"
       },

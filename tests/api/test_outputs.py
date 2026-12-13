@@ -65,3 +65,53 @@ async def test_check_submits_one_task_at_a_time(
     assert task is not None and task.type is TaskType.OUTPUTS_CHECK and task.payload["max_per_second"] == 5
     assert (await client.post("outputs/check", json={})).status_code == 409
     assert (await client.post("outputs/check", json={"max_per_second": 0})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_present_only_and_unrecorded_since_last_check(
+    client: AsyncClient, store: OutputsStore, tmp_path: Path
+) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    keep, gone = root / "keep.nfo", root / "gone.nfo"
+    with output_owner(metadata_id=21):
+        fsops.create(keep, lambda: keep.write_text("x"), library_root=root)
+        fsops.create(gone, lambda: gone.write_text("y"), library_root=root)
+        fsops.remove(gone, library_root=root)
+    listing = (await client.get("outputs", params={"metadata_id": 21})).json()
+    assert listing["total"] == 2
+    present = (await client.get("outputs", params={"metadata_id": 21, "present_only": True})).json()
+    assert [Path(i["path"]).name for i in present["items"]] == ["keep.nfo"]
+
+    store.note_failure(root / "lost", "write", RuntimeError("locked"))
+    summary = (await client.get("outputs/summary")).json()
+    assert summary["unrecorded"] == 1 and summary["unrecorded_since_check"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unrecorded_since_check_counts_from_last_check(
+    client: AsyncClient, store: OutputsStore, repo: Repository
+) -> None:
+    from amane.handlers import OutputsCheckResult
+    from tests.helpers import finish_task
+
+    store.note_failure("a", "write", RuntimeError("1"))
+    store.note_failure("b", "write", RuntimeError("2"))
+    task = await repo.create_task(TaskType.OUTPUTS_CHECK, {})
+    assert task.id is not None
+    await finish_task(repo, task.id, OutputsCheckResult(unrecorded=store.unrecorded).model_dump(mode="json"))
+    store.note_failure("c", "write", RuntimeError("3"))
+    summary = (await client.get("outputs/summary")).json()
+    assert (summary["unrecorded"], summary["unrecorded_since_check"]) == (3, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_disabled_manifest_endpoints_return_empty_not_500(client: AsyncClient) -> None:
+    previous = set_outputs(OutputsStore(None))
+    try:
+        listing = await client.get("outputs")
+        summary = await client.get("outputs/summary")
+    finally:
+        set_outputs(previous)
+    assert listing.status_code == 200 and listing.json()["total"] == 0
+    assert summary.status_code == 200 and summary.json()["enabled"] is False

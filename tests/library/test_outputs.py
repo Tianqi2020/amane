@@ -1,9 +1,11 @@
 """第三层成果清单: 写盘原语在测试模式开 / 关时都记, 撤回追加 undone, 记失败不挡写盘, 核对四种情形."""
 
+import asyncio
 import os
 import shutil
 import sqlite3
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -11,23 +13,29 @@ import pytest
 
 from amane.enums import LinkMode, MoveMode
 from amane.library import fsops
+from amane.library import outputs as outputs_module
+from amane.library import outputs_check as outputs_check_module
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.outputs import (
+    UNDO_RESTORE_NOTE,
     OutputKind,
+    OutputOwner,
     OutputQuery,
     OutputsStore,
     infer_kind,
     normalize_path,
     output_key,
     output_owner,
+    owned_by,
     record_write,
     set_outputs,
 )
 from amane.library.outputs_check import CheckStatus, check_batch, check_row, text_diff
 from amane.library.rules import TRASH_DIRNAME
-from amane.library.undo import undo_fs_entry
+from amane.library.undo import plan_undo, undo_fs_entry
 from amane.organize.file import execute_organize
 from amane.organize.link import create_video_link
+from amane.sources.safeopen import DatabaseUnavailable
 
 
 @pytest.fixture
@@ -165,11 +173,12 @@ def test_directory_remove_and_move_follow_children(store: OutputsStore, root: Pa
     folder.mkdir()
     nfo = folder / "a.nfo"
     fsops.create(nfo, lambda: nfo.write_text("x"), library_root=root)
+    written_sha = by_path(store, root)["film/a.nfo"]["sha256"]
     moved = root / "film2"
     fsops.move(folder, moved, library_root=root)
     rows = by_path(store, root)
     assert rows["film/a.nfo"]["action"] == "move_out" and rows["film2/a.nfo"]["action"] == "move_in"
-    assert rows["film2/a.nfo"]["sha256"] == rows["film2/a.nfo"]["sha256"] and rows["film2/a.nfo"]["has_content"]
+    assert rows["film2/a.nfo"]["sha256"] == written_sha and rows["film2/a.nfo"]["has_content"]
     fsops.remove_tree(moved, library_root=root)
     assert by_path(store, root)["film2/a.nfo"]["action"] == "remove"
 
@@ -181,8 +190,10 @@ def test_purge_is_recorded(store: OutputsStore, root: Path) -> None:
     trashed = next((root / TRASH_DIRNAME).rglob("x.nfo"))
     batch_dir = next(p for p in (root / TRASH_DIRNAME).iterdir() if p.is_dir())
     fsops.purge(batch_dir, library_root=root, reason="test")
-    rows = [r for r in current(store) if TRASH_DIRNAME in r["path"]]
-    assert [(r["action"], r["note"]) for r in rows] == [("remove", "purge: test")]
+    # 回收目录里的清理不是成果的变化: 不在回收目录里记行 (原路径那行 remove 的 to_path 已指向回收位置).
+    assert [r for r in current(store) if TRASH_DIRNAME in r["path"]] == []
+    (row,) = current(store)
+    assert row["path"] == str(victim) and row["action"] == "remove" and TRASH_DIRNAME in row["to_path"]
     assert not trashed.exists()
 
 
@@ -478,3 +489,410 @@ def test_check_results_are_saved_and_filterable(store: OutputsStore, root: Path)
 def test_text_diff_summarizes_changes() -> None:
     text = text_diff(b"a\nb\nc\n", b"a\nB\nc\nd\n")
     assert text.startswith("增 2 行 / 删 1 行") and "-b" in text and "+B" in text
+
+
+# --- 第 1 轮审核: 撤回按磁盘实况 (必修 1) ---
+
+
+def undo_all(journal: ChangeJournal) -> None:
+    entries = journal.effective_entries()
+    original_at = plan_undo(entries)
+    for entry in reversed(entries):
+        undo_fs_entry(entry, original_at.get(entry.seq))
+
+
+def present_by_path(store: OutputsStore, root: Path) -> dict[str, dict]:
+    rows, _ = store.list_rows(OutputQuery(present_only=True), limit=500)
+    return {str(Path(r["path"]).relative_to(root)).replace("\\", "/"): r for r in rows}
+
+
+def test_undo_restores_manifest_for_removed_pre_existing_output(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """场景 1: 测试模式关着时写的 NFO, 开着测试模式删除、再撤回: 磁盘上的 NFO 回来了, 清单当前行不能是 undone."""
+    nfo = root / "a.nfo"
+    test_mode_journal.set_active(False)
+    fsops.create(nfo, lambda: nfo.write_text("real"), library_root=root)
+    test_mode_journal.set_active(True)
+    fsops.remove(nfo, library_root=root)
+    assert current(store)[0]["action"] == "remove"
+
+    undo_all(test_mode_journal)
+
+    assert nfo.read_text() == "real"
+    row = present_by_path(store, root)["a.nfo"]
+    assert row["action"] == "create" and row["note"] == UNDO_RESTORE_NOTE and row["has_content"]
+    assert store.content_of(row["id"]) == b"real"
+    assert check_row(store.checkable(OutputQuery(), after_id=0, limit=5)[0]).status is CheckStatus.OK
+
+
+def test_undo_restores_manifest_when_overwrite_is_undone(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """场景 2: 关着时 create、开着时 create 覆盖, 撤回后旧产物回来: 当前行恢复成旧产物 (不是 undone)."""
+    nfo = root / "a.nfo"
+    test_mode_journal.set_active(False)
+    fsops.create(nfo, lambda: nfo.write_text("real"), library_root=root)
+    test_mode_journal.set_active(True)
+    fsops.create(nfo, lambda: nfo.write_text("changed by test mode"), library_root=root)
+    assert current(store)[0]["action"] == "replace"
+
+    undo_all(test_mode_journal)
+
+    assert nfo.read_text() == "real"
+    row = present_by_path(store, root)["a.nfo"]
+    assert row["note"] == UNDO_RESTORE_NOTE and row["size"] == len("real") and row["test_mode"] == 0
+    assert check_row(store.checkable(OutputQuery(), after_id=0, limit=5)[0]).status is CheckStatus.OK
+
+
+def test_undo_of_removed_directory_restores_children_rows(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """场景 3: 测试模式 remove_tree(film) 再撤回: 目录行不再是 remove, 子文件 a.nfo 回到磁盘且行恢复."""
+    film = root / "film"
+    film.mkdir()
+    nfo = film / "a.nfo"
+    test_mode_journal.set_active(False)
+    fsops.create(nfo, lambda: nfo.write_text("real"), library_root=root)
+    test_mode_journal.set_active(True)
+    fsops.remove_tree(film, library_root=root)
+    rows = by_path(store, root)
+    assert rows["film/a.nfo"]["action"] == "remove"
+
+    undo_all(test_mode_journal)
+
+    assert nfo.read_text() == "real"
+    rows = by_path(store, root)
+    assert rows["film/a.nfo"]["action"] == "create" and rows["film/a.nfo"]["note"] == UNDO_RESTORE_NOTE
+    assert rows["film"]["action"] == "undone"
+    assert list(present_by_path(store, root)) == ["film/a.nfo"]
+
+
+def test_undo_of_moved_directory_settles_both_sides(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """场景 4: 测试模式 film -> film2 整目录挪动再撤回: film2/a.nfo 记 undone, film/a.nfo 恢复成撤回前的成果."""
+    film = root / "film"
+    film.mkdir()
+    nfo = film / "a.nfo"
+    test_mode_journal.set_active(False)
+    fsops.create(nfo, lambda: nfo.write_text("real"), library_root=root)
+    test_mode_journal.set_active(True)
+    fsops.move(film, root / "film2", library_root=root)
+    rows = by_path(store, root)
+    assert rows["film/a.nfo"]["action"] == "move_out" and rows["film2/a.nfo"]["action"] == "move_in"
+
+    undo_all(test_mode_journal)
+
+    assert nfo.read_text() == "real" and not (root / "film2").exists()
+    rows = by_path(store, root)
+    assert rows["film2/a.nfo"]["action"] == "undone"
+    assert rows["film/a.nfo"]["action"] == "create" and rows["film/a.nfo"]["note"] == UNDO_RESTORE_NOTE
+    assert list(present_by_path(store, root)) == ["film/a.nfo"]
+    assert check_row(present_by_path(store, root)["film/a.nfo"]).status is CheckStatus.OK
+
+
+def test_undo_does_not_restore_when_disk_content_differs(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """放回的东西与任何历史产物的指纹都对不上 (例如用户自己的文件): 记 undone, 不冒认成 amane 的成果."""
+    nfo = root / "a.nfo"
+    nfo.write_text("user's own file")
+    test_mode_journal.set_active(True)
+    fsops.create(nfo, lambda: nfo.write_text("amane wrote this"), library_root=root)
+
+    undo_all(test_mode_journal)
+
+    assert nfo.read_text() == "user's own file"
+    assert current(store)[0]["action"] == "undone"
+    assert present_by_path(store, root) == {}
+
+
+# --- 第 1 轮审核: 核对遇到「路径不存在」先重探库根 (必修 2) ---
+
+
+def test_check_root_vanishing_mid_run_is_unreadable_not_missing(store: OutputsStore, root: Path) -> None:
+    """先可达后掉线: 第一次探测缓存了「可达」, 之后库根没了 (Windows 网络路径断开就是 FileNotFoundError), 后面的行不能报丢了."""
+    paths = [root / f"{i}.nfo" for i in range(3)]
+    for path in paths:
+        fsops.create(path, lambda path=path: path.write_text("x"), library_root=root)
+    first, second, third = store.checkable(OutputQuery(), after_id=0, limit=10)
+    reachable: dict[str, bool] = {}
+    ((_, ok),) = check_batch([first], max_per_second=1000, reachable=reachable)
+    assert ok.status is CheckStatus.OK and reachable == {str(root): True}
+
+    shutil.rmtree(root)  # 中途掉线
+
+    results = check_batch([second, third], max_per_second=1000, reachable=reachable)
+    assert [o.status for _, o in results] == [CheckStatus.UNREADABLE, CheckStatus.UNREADABLE]
+    assert reachable[str(root)] is False  # 缓存里把这个根标成不可达, 第三行没再读盘
+
+
+def test_check_row_without_library_root_probes_path_anchor(
+    store: OutputsStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """行没有库根 (无库根的 strm / 软链、.nfo.bak): 路径不存在时探路径的盘符根 / UNC 共享根, 探不到记 unreadable."""
+    link = tmp_path / "links" / "X-1.strm"
+    link.parent.mkdir()
+    fsops.create(link, lambda: link.write_text("http://x/1"), kind=OutputKind.STRM)  # 没传 library_root
+    (row,) = store.checkable(OutputQuery(), after_id=0, limit=5)
+    assert row["library_root"] is None
+    link.unlink()
+
+    assert check_row(row).status is CheckStatus.MISSING  # 盘符根读得到: 确实丢了
+
+    anchor = Path(row["path"]).anchor
+    real = outputs_check_module._probe_dir
+    monkeypatch.setattr(outputs_check_module, "_probe_dir", lambda path: False if path == anchor else real(path))
+    reachable: dict[str, bool] = {}
+    outcome = check_row(row, reachable)
+    assert outcome.status is CheckStatus.UNREADABLE and reachable == {anchor: False}
+    ((_, via_batch),) = check_batch([row], max_per_second=1000, reachable={})
+    assert via_batch.status is CheckStatus.UNREADABLE
+
+
+def test_strm_check_detail_never_shows_content(store: OutputsStore, root: Path) -> None:
+    """strm 原文可能带签名 / 令牌: 差异摘要只给增删行数."""
+    link = root / "X-1.strm"
+    fsops.create(link, lambda: link.write_text("http://nas/x.mp4?sign=OLDSECRET"), library_root=root)
+    link.write_text("http://nas/x.mp4?sign=NEWSECRET\nextra")
+    (row,) = store.checkable(OutputQuery(), after_id=0, limit=5)
+    detail = check_row(row).detail or ""
+    assert "SECRET" not in detail and "增" in detail
+    assert "SECRET" not in text_diff(b"a?sign=OLDSECRET", b"a?sign=NEWSECRET", counts_only=True)
+
+
+# --- 第 1 轮审核: 按目录查子行区分大小写 (必修 3) ---
+
+
+def test_current_under_filters_case_exactly(store: OutputsStore) -> None:
+    """SQLite 的 LIKE 对 ASCII 不分大小写: /lib/Film 与 /lib/film 在 Linux 上是两个目录, 子行查询不能混."""
+    sep = os.sep
+    keys = [
+        sep.join(("", "lib", "Film", "a.nfo")),
+        sep.join(("", "lib", "film", "b.nfo")),
+        sep.join(("", "lib", "Film2", "c")),
+    ]
+    store.append(
+        [
+            {
+                "at": "2026-12-13T00:00:00.000+00:00",
+                "path": key,
+                "path_key": key,
+                "kind": "nfo",
+                "action": "create",
+                "code_version": "t",
+                "test_mode": 0,
+            }
+            for key in keys
+        ]
+    )
+    assert [r["path_key"] for r in store.current_under(sep.join(("", "lib", "Film")))] == [keys[0]]
+    assert [r["path_key"] for r in store.current_under(sep.join(("", "lib", "film")))] == [keys[1]]
+
+
+def test_relative_rejects_paths_outside_base() -> None:
+    sep = os.sep
+    base = sep.join(("", "lib", "Film"))
+    assert outputs_module._relative(base + sep + "a" + sep + "b.nfo", base) == "a" + sep + "b.nfo"
+    if sys.platform != "win32":  # Windows 上大小写不分, relpath 本就当作同一个目录
+        assert outputs_module._relative(sep.join(("", "lib", "film", "b.nfo")), base) is None
+    assert outputs_module._relative(sep.join(("", "other", "b.nfo")), base) is None
+    assert outputs_module._relative(sep.join(("", "lib")), base) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="只有区分大小写的文件系统上 Film 与 film 才是两个目录")
+def test_moving_directory_leaves_same_name_other_case_directory_alone(store: OutputsStore, root: Path) -> None:
+    for name in ("Film", "film"):
+        folder = root / name
+        folder.mkdir()
+        nfo = folder / "a.nfo"
+        fsops.create(nfo, lambda nfo=nfo, name=name: nfo.write_text(name), library_root=root)
+    fsops.move(root / "Film", root / "Moved", library_root=root)
+    rows = by_path(store, root)
+    assert rows["Film/a.nfo"]["action"] == "move_out" and rows["Moved/a.nfo"]["action"] == "move_in"
+    assert rows["film/a.nfo"]["action"] == "create"
+    assert not any(key.startswith("Moved") and "film" in key for key in rows)
+
+
+# --- 第 1 轮审核: 建议 ---
+
+
+def test_move_into_trash_does_not_read_the_moved_file(
+    store: OutputsStore, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """建议 1: 目标在回收目录 / 存放处时只 lstat 判断是不是目录, 不给挪进去的旧文件算哈希."""
+    big = root / "big.mp4"
+    big.write_bytes(b"x" * 1000)
+    real = outputs_module.take_print
+    seen: list[str] = []
+
+    def spy(path: Path, kind: OutputKind | str) -> object:
+        seen.append(str(path))
+        return real(path, kind)
+
+    monkeypatch.setattr(outputs_module, "take_print", spy)
+    fsops.remove(big, library_root=root)
+    assert not any(TRASH_DIRNAME in p for p in seen)
+    assert current(store)[0]["action"] == "remove"
+
+
+def test_remove_tree_records_children_without_reading_trash(store: OutputsStore, root: Path) -> None:
+    folder = root / "film"
+    folder.mkdir()
+    nfo = folder / "a.nfo"
+    fsops.create(nfo, lambda: nfo.write_text("x"), library_root=root)
+    fsops.remove_tree(folder, library_root=root)
+    rows = by_path(store, root)
+    assert rows["film/a.nfo"]["action"] == "remove" and TRASH_DIRNAME in rows["film/a.nfo"]["to_path"]
+    assert not any(TRASH_DIRNAME in r["path"] for r in current(store))
+
+
+def test_note_failure_from_many_threads_keeps_memo_in_step_with_count(store: OutputsStore, root: Path) -> None:
+    """建议 4: 备忘行在锁内追加, 多线程同时失败时行数与计数一致."""
+
+    assert store.path is not None
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def fail(i: int) -> None:
+        for j in range(10):
+            store.note_failure(root / f"{i}-{j}", "write", RuntimeError("boom"))
+
+    threads = [threading.Thread(target=fail, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert store.unrecorded == 80
+    assert store.unrecorded_path is not None
+    assert len(store.unrecorded_path.read_text(encoding="utf-8").splitlines()) == 80
+
+
+def test_locked_database_short_circuits_following_writes(store: OutputsStore, root: Path) -> None:
+    """建议 4: 外部进程锁住 outputs.db 撞上超时后, 一段时间内的写入直接放弃 (照样计数进备忘), 不再每次白等."""
+    now = [100.0]
+    store._clock = lambda: now[0]
+    first = root / "first.nfo"
+    fsops.create(first, lambda: first.write_text("x"), library_root=root)
+    assert store.path is not None
+    blocker = sqlite3.connect(store.path, isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")
+    try:
+        second = root / "second.nfo"
+        fsops.create(second, lambda: second.write_text("y"), library_root=root)  # 等满超时后失败, 开始短路
+        assert store.unrecorded == 1
+        blocker.execute("ROLLBACK")  # 锁已经解开, 但短路期间仍不写
+        third = root / "third.nfo"
+        fsops.create(third, lambda: third.write_text("z"), library_root=root)
+        assert store.unrecorded == 2
+        with pytest.raises(DatabaseUnavailable):
+            store.append(
+                [{"at": "t", "path": "p", "path_key": "p", "kind": "nfo", "action": "create", "code_version": "v"}]
+            )
+        now[0] += 60
+        fourth = root / "fourth.nfo"
+        fsops.create(fourth, lambda: fourth.write_text("w"), library_root=root)
+        assert store.unrecorded == 2
+    finally:
+        blocker.close()
+    assert {Path(r["path"]).name for r in current(store)} == {"first.nfo", "fourth.nfo"}
+
+
+def test_disabled_store_reads_are_empty_not_errors() -> None:
+    """建议 7: 清单未启用 (OutputsStore(None)) 时 list_rows / summary / current_under 返回空, 不抛 AssertionError."""
+    disabled = OutputsStore(None)
+    assert disabled.list_rows(OutputQuery()) == ([], 0)
+    assert disabled.summary()["enabled"] is False
+    assert disabled.current_under("x") == [] and disabled.history_of("x") == []
+    assert disabled.checkable(OutputQuery(), after_id=0, limit=5) == []
+
+
+# --- 第 1 轮审核: 归属上下文 (建议 8) ---
+
+
+def test_owned_by_replaces_outer_owner_instead_of_merging(store: OutputsStore, root: Path) -> None:
+    """未绑定元数据的文件 (metadata_id 为空) 不能继承外层别的片的 metadata_id 与番号."""
+
+    @owned_by(lambda path: OutputOwner(media_file_id=9))
+    async def write(path: Path) -> None:
+        fsops.create(path, lambda: path.write_text("x"), library_root=root)
+
+    nfo = root / "a.nfo"
+    with output_owner(metadata_id=5, number="OTHER-1", media_file_id=1):
+        asyncio.run(write(nfo))
+    (row,) = current(store)
+    assert (row["metadata_id"], row["media_file_id"], row["number"]) == (None, 9, None)
+
+
+def test_owned_by_falls_back_to_no_owner_when_lookup_raises(store: OutputsStore, root: Path) -> None:
+    def boom(path: Path) -> OutputOwner:
+        raise AttributeError("no such attribute")
+
+    @owned_by(boom)
+    async def write(path: Path) -> str:
+        fsops.create(path, lambda: path.write_text("x"), library_root=root)
+        return "done"
+
+    nfo = root / "a.nfo"
+    with output_owner(metadata_id=5, number="OTHER-1"):
+        assert asyncio.run(write(nfo)) == "done"
+    (row,) = current(store)
+    assert (row["metadata_id"], row["number"]) == (None, None)
+
+
+def test_move_in_row_inherits_owner_of_source_row_when_no_context(store: OutputsStore, root: Path) -> None:
+    src, dest = root / "a.mp4", root / "b.mp4"
+    with output_owner(metadata_id=4, media_file_id=8, number="X-4"):
+        fsops.create(src, lambda: src.write_bytes(b"v"), library_root=root)
+    fsops.move(src, dest, library_root=root)
+    rows = by_path(store, root)
+    assert (rows["b.mp4"]["metadata_id"], rows["b.mp4"]["media_file_id"], rows["b.mp4"]["number"]) == (4, 8, "X-4")
+
+
+def test_move_out_row_uses_the_library_the_source_lies_in(store: OutputsStore, tmp_path: Path) -> None:
+    """整理源侧 move_out 行按源路径所在的已登记库根记库 id 与库根, 不用目标库的."""
+    lib_a, lib_b = tmp_path / "libA", tmp_path / "libB"
+    lib_a.mkdir()
+    lib_b.mkdir()
+    store.register_libraries([(lib_a, 1), (lib_b, 2)])
+    src, dest = lib_a / "v.mp4", lib_b / "v.mp4"
+    src.write_bytes(b"v")
+    with output_owner(library_id=2):
+        fsops.move(src, dest, library_root=lib_b)
+    rows = {Path(r["path"]).parent.name: r for r in current(store)}
+    assert (rows["libA"]["library_id"], rows["libA"]["library_root"]) == (1, str(lib_a))
+    assert (rows["libB"]["library_id"], rows["libB"]["library_root"]) == (2, str(lib_b))
+
+
+def test_dir_children_keep_their_own_library_on_move(store: OutputsStore, tmp_path: Path) -> None:
+    lib_a, lib_b = tmp_path / "libA", tmp_path / "libB"
+    lib_a.mkdir()
+    lib_b.mkdir()
+    store.register_libraries([(lib_a, 1), (lib_b, 2)])
+    folder = lib_a / "film"
+    folder.mkdir()
+    nfo = folder / "a.nfo"
+    fsops.create(nfo, lambda: nfo.write_text("x"), library_root=lib_a)
+    assert current(store)[0]["library_id"] == 1
+    with output_owner(library_id=2):
+        fsops.move(folder, lib_b / "film", library_root=lib_b)
+    rows = {str(Path(r["path"]).relative_to(tmp_path)).replace("\\", "/"): r for r in current(store)}
+    assert rows["libA/film/a.nfo"]["library_id"] == 1 and rows["libB/film/a.nfo"]["library_id"] == 1
+
+
+def test_half_done_move_in_test_mode_records_destination(
+    store: OutputsStore, root: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """测试模式下半成功挪动 (跨卷复制完、删源失败): 目标按实况记 move_in 并带账本序号与「半成功」备注."""
+    src, dest = root / "a.mp4", root / "b.mp4"
+    src.write_bytes(b"data")
+
+    def copy_then_fail(source: Path, target: Path) -> None:
+        shutil.copyfile(source, target)
+        raise OSError("cannot delete source")
+
+    with pytest.raises(OSError):
+        fsops.move(src, dest, library_root=root, mover=copy_then_fail)
+    (row,) = current(store)
+    assert row["path"] == str(dest) and row["action"] == "move_in" and "半成功" in row["note"]
+    assert row["test_mode"] == 1 and row["journal_seq"] is not None

@@ -1,16 +1,21 @@
-import { Badge, Button, Group, Paper, Stack, Text, Title } from "@mantine/core";
+import { Badge, Button, Group, Paper, Stack, Table, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   checkOutputsMutation,
+  listOutputsOptions,
   outputsSummaryOptions,
   outputsSummaryQueryKey,
 } from "@/client/@tanstack/react-query.gen";
+import { ListPagination } from "@/components/common/list-pagination";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 
-/** 成果清单 (第三层): 总条数、没记进清单的次数、最近一次核对结果, 以及发起只读核对. */
+const PROBLEM_PAGE_SIZE = 50;
+
+/** 成果清单 (第三层): 总条数、没记进清单的次数、最近一次核对结果、问题明细 (分页), 以及发起只读核对. */
 export function OutputsCard() {
   const { t } = useTranslation("dataUsage");
   const { data, error } = useQuery(outputsSummaryOptions());
@@ -22,7 +27,8 @@ export function OutputsCard() {
 
   const last = data?.last_check?.result;
   const problems = last ? (last.missing ?? 0) + (last.modified ?? 0) + (last.replaced ?? 0) : 0;
-  const unrecorded = data?.unrecorded ?? 0;
+  const unrecorded = data?.unrecorded_since_check ?? data?.unrecorded ?? 0;
+  const [detailOpen, setDetailOpen] = useState(false);
 
   return (
     <Paper withBorder p="md" data-testid="outputs-card">
@@ -48,7 +54,7 @@ export function OutputsCard() {
         ) : null}
         {unrecorded > 0 ? (
           <Text size="sm" c="red" data-testid="outputs-unrecorded">
-            {t("outputs.unrecorded", { value: unrecorded })}
+            {t("outputs.unrecorded", { value: unrecorded, total: data?.unrecorded ?? unrecorded })}
           </Text>
         ) : null}
         {last ? (
@@ -81,6 +87,7 @@ export function OutputsCard() {
             {t("outputs.neverChecked")}
           </Text>
         )}
+        {detailOpen ? <ProblemDetails /> : null}
         <Group>
           <Button
             size="xs"
@@ -91,8 +98,77 @@ export function OutputsCard() {
           >
             {t("outputs.check")}
           </Button>
+          {last && problems + (last.unreadable ?? 0) > 0 ? (
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={() => setDetailOpen((v) => !v)}
+              data-testid="outputs-problems-toggle"
+            >
+              {detailOpen ? t("outputs.problemsHide") : t("outputs.problemsDetail")}
+            </Button>
+          ) : null}
         </Group>
       </Stack>
     </Paper>
+  );
+}
+
+/** 最近一次核对出问题的文件 (含读不到的), 走 GET /outputs?check_status=problem 分页; 任务结果里只列前 200 条, 这里是全部. */
+function ProblemDetails() {
+  const { t } = useTranslation("dataUsage");
+  const [page, setPage] = useState(1);
+  const { data } = useQuery({
+    ...listOutputsOptions({
+      query: {
+        check_status: "problem",
+        limit: PROBLEM_PAGE_SIZE,
+        offset: (page - 1) * PROBLEM_PAGE_SIZE,
+      },
+    }),
+    retry: false,
+  });
+  const items = data?.items ?? [];
+  if (data && items.length === 0) {
+    return (
+      <Text size="xs" c="dimmed">
+        {t("outputs.problemsEmpty")}
+      </Text>
+    );
+  }
+  return (
+    <Stack gap="xs" data-testid="outputs-problems">
+      <Table withRowBorders={false} fz="xs">
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>{t("outputs.columns.path")}</Table.Th>
+            <Table.Th>{t("outputs.columns.kind")}</Table.Th>
+            <Table.Th>{t("outputs.columns.check")}</Table.Th>
+            <Table.Th>{t("outputs.columns.detail")}</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {items.map((item) => (
+            <Table.Tr key={item.id}>
+              <Table.Td style={{ wordBreak: "break-all" }}>{item.path}</Table.Td>
+              <Table.Td>{t(`outputs.kinds.${item.kind}`, { defaultValue: item.kind })}</Table.Td>
+              <Table.Td>
+                {item.check_status
+                  ? t(`outputs.status.${item.check_status}`, { defaultValue: item.check_status })
+                  : "—"}
+              </Table.Td>
+              <Table.Td style={{ wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
+                {item.check_detail ?? ""}
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+      <ListPagination
+        totalPages={Math.max(1, Math.ceil((data?.total ?? 0) / PROBLEM_PAGE_SIZE))}
+        page={page}
+        onChange={setPage}
+      />
+    </Stack>
   );
 }

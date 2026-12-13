@@ -27,6 +27,8 @@ logger = structlog.get_logger()
 __all__ = ["OutputsCheckHandler"]
 
 PROBLEM_LIMIT = 200
+PROBLEM_DETAIL_LIMIT = 300
+"""任务结果里每条问题的说明最多这么多字符; 完整说明留在 ``output_checks`` (影片详情 / 问题明细查看)."""
 _SAVE_EVERY = 5
 
 
@@ -90,7 +92,7 @@ class OutputsCheckHandler(TaskHandler[OutputsCheckPayload, OutputsCheckResult]):
                                 metadata_id=row.get("metadata_id"),
                                 number=row.get("number"),
                                 status=status,
-                                detail=outcome.detail,
+                                detail=outcome.detail[:PROBLEM_DETAIL_LIMIT] if outcome.detail else None,
                             )
                         )
                     else:

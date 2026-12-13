@@ -16,8 +16,8 @@
 
 撤回的实现见 ``undo.py``, 账本格式见 ``journal.py``.
 
-成果清单 (``outputs.py``, 第三层): ``create`` / ``move`` / ``remove`` / ``remove_tree`` / ``purge`` 在磁盘动作**成功之后** (半成功按实况)
-追加一行, 测试模式开或关都记; 记清单失败只记日志与计数, 不影响写盘. ``mkdir`` / ``rmdir`` 不记 (目录不是成果).
+成果清单 (``outputs.py``, 第三层): ``create`` / ``move`` / ``remove`` / ``remove_tree`` 在磁盘动作**成功之后** (半成功按实况)
+追加一行, 测试模式开或关都记; 记清单失败只记日志与计数, 不影响写盘. ``mkdir`` / ``rmdir`` 不记 (目录不是成果); 回收目录 / 存放处里的 ``purge`` 也不记.
 ``raw_move`` / ``staged_copy`` 是不记账的底层挪动, 只给本模块与撤回用.
 """
 
@@ -502,7 +502,7 @@ def _remove_untracked(
             outputs.record_remove(path, kind=kind, library_root=None, note="无库根: 直接删除")
         return None
     if in_store(path, library_root):
-        _purge_untracked(path, reason="direct", remover=None, record=False, library_root=library_root)
+        _purge_untracked(path, reason="direct", remover=None, record=False)
         return None
     gone_to = recycle(
         path, library_root=library_root, batch=batch if batch is not None else default_batch(library_root)
@@ -539,7 +539,7 @@ def purge(
         return
     if not os.path.lexists(path):
         raise FileNotFoundError(path)
-    _purge_untracked(path, reason=reason, remover=remover, record=record, library_root=library_root)
+    _purge_untracked(path, reason=reason, remover=remover, record=record)
 
 
 def _purge_untracked(
@@ -548,11 +548,10 @@ def _purge_untracked(
     reason: str,
     remover: Callable[[Path], None] | None,
     record: bool,
-    library_root: Path | None = None,
 ) -> None:
+    # 回收目录 / 存放处里的清理不是成果的变化, 不记成果清单 (原路径那行 remove 的 to_path 已指向回收位置).
     size = tree_size(path)
     (remover if remover is not None else rmtree_nofollow)(path)
-    outputs.record_remove(path, library_root=library_root, note=f"purge: {reason}")
     trash_dir = _store_root(path)
     shown = _relative_to_store(path, trash_dir)
     logger.info("trash purged", path=str(path), size=size, reason=reason)

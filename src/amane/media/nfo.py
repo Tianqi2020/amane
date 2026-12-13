@@ -8,7 +8,6 @@ from io import StringIO
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, unquote, urlsplit
 
-import aiofiles
 import structlog
 
 from ..config import NfoConfig
@@ -323,18 +322,15 @@ async def write_nfo(
                 library_root=library_root,
             )
         else:
-            existed = os.path.lexists(nfo_path)
-            async with aiofiles.open(nfo_path, "w", encoding="UTF-8") as f:
-                await f.write(code.getvalue())
-            # 不经 fsops 的原地覆盖写: 成功之后补记成果清单.
-            if outputs.tracking():
-                await asyncio.to_thread(
-                    outputs.record_write,
-                    nfo_path,
-                    kind=outputs.OutputKind.NFO,
-                    library_root=library_root,
-                    existed=existed,
-                )
+            text = code.getvalue()
+
+            def write_and_record() -> None:
+                # 判断「原来有没有」、写入、补记成果清单放在同一个线程里: 写完与记录之间被取消也不会漏记.
+                existed = os.path.lexists(nfo_path)
+                nfo_path.write_text(text, encoding="UTF-8")
+                outputs.record_write(nfo_path, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
+
+            await asyncio.to_thread(write_and_record)
 
         logger.debug("nfo written", path=str(nfo_path))
         await asyncio.to_thread(sync_after_write, nfo_path, library_root=library_root)
