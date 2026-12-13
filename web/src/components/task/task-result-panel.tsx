@@ -537,12 +537,17 @@ export function FacetNamesSyncCounts({
                   })}
                 </Text>
                 {(part.snapshot_mismatches ?? []).map((item) => (
-                  <Text key={item.number} size="xs" c="orange">
-                    {t("result.facetNamesSync.snapshotMismatchItem", {
-                      number: item.number,
-                      snapshot: item.snapshot_brand ?? `#${item.snapshot_id}`,
-                      live: item.live_brand ?? `#${item.live_id}`,
-                    })}
+                  <Text key={item.metadata_id} size="xs" c="orange">
+                    {t(
+                      item.r18_sourced
+                        ? "result.facetNamesSync.snapshotMismatchItemR18"
+                        : "result.facetNamesSync.snapshotMismatchItem",
+                      {
+                        number: item.number,
+                        snapshot: item.snapshot_brand ?? `#${item.snapshot_id}`,
+                        live: item.live_brand ?? `#${item.live_id}`,
+                      },
+                    )}
                   </Text>
                 ))}
               </Stack>

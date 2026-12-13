@@ -3144,6 +3144,8 @@ export type FacetFilmRuleResponse = {
     task_id: number | null;
     /**
      * Created At
+     *
+     * 写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务
      */
     created_at: string;
 };
@@ -4104,11 +4106,16 @@ export type FacetNamesSideEvidence = {
 /**
  * FacetNamesSnapshotMismatch
  *
- * 快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.
+ * 快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.
  *
- * 刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致), 名字与规则这一轮不跟着现查的编号变, 只在这里提示.
+ * 刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,
+ * 也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).
  */
 export type FacetNamesSnapshotMismatch = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
     /**
      * Number
      */
@@ -4129,6 +4136,10 @@ export type FacetNamesSnapshotMismatch = {
      * Live Brand
      */
     live_brand?: string | null;
+    /**
+     * R18 Sourced
+     */
+    r18_sourced?: boolean;
 };
 
 /**

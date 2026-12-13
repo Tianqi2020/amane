@@ -23,7 +23,7 @@ import asyncio
 import json
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -37,6 +37,7 @@ from ..config import DB_FILENAME, FacetNamesConfig, HotSettings
 from ..crawlers.r18dev import R18Database
 from ..crawlers.r18dev.names import (
     FilmBrandLookup,
+    LiveCompare,
     generic_keys,
     load_brand_rows,
     load_dvd_ids,
@@ -360,11 +361,33 @@ def _changes(ops: list[_Op]) -> list[FacetNamesChange]:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotMismatch:
-    """一部片快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前)."""
+    """一部片快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (同一牌子的两个编号、刮削与同步选了不同的行都不算): 这部片要重刮."""
 
+    metadata_id: int
     number: str
     snapshot_id: int
     live_id: int
+    r18_sourced: bool = False
+    """这个字段取自 r18dev (值本身可能就是旧的): 不固定编号, 同步照现查的改."""
+
+
+def needs_rescrape(plan: NamePlan, compare: LiveCompare) -> bool:
+    """快照里的牌子编号和现查的不一致, 重刮之后真会变才算 (提示重刮, 重刮之前这部片按快照里的编号判断、不改片):
+
+    - 现查认不到这部片 / 没有牌子编号 / 年份对不上分不清哪一行: 不提示 (重刮也认不出来; 仍按快照里的编号判断);
+    - 两个编号是同一个牌子 (r18dev 同名两行并成一个牌子, 配信 / 通販孪生牌子): 不提示, 名字、规则本来就一样;
+    - 快照记的行 (content_id) 和现查选中的主行不是同一行 (刮削按片长重选、可能换到通販行 / 特典版行, 同步只按番号 + 发行年份选): 与换号无关, 重刮不会变, 不提示.
+    """
+    if compare.live_id is None:
+        return False
+    snapshot_index, live_index = plan.brand_index(compare.snapshot_id), plan.brand_index(compare.live_id)
+    if snapshot_index is not None and snapshot_index == live_index:
+        return False
+    return not (
+        compare.snapshot_content_id
+        and compare.live_content_id
+        and compare.snapshot_content_id != compare.live_content_id
+    )
 
 
 @dataclass
@@ -414,14 +437,9 @@ async def analyze_kind(
 
     ``stamp`` 是 r18dev 数据包的导入时间 (``imported_at``): 孪生与泛称按它缓存, 数据包不变就不重算.
     """
-    # 刮削核对牌子用快照里记的编号, 同步默认用现查的: r18dev 数据包更新之后、片重刮以前两者可能不一样. 不一样的片重刮之前按快照里的编号判断
-    # (固定到查询缓存里, 与刮削核对同一口径, 名字与规则这一轮不来回改), 并列进结果提示重刮.
-    mismatches: list[SnapshotMismatch] = []
-    for ref, snapshot_id in await repo.r18_snapshot_brand_ids(kind):
-        live = await lookup.brand_id(kind, ref)
-        if live.in_r18 and live.brand_id is not None and live.brand_id != snapshot_id:
-            mismatches.append(SnapshotMismatch(ref.number, snapshot_id, live.brand_id))
-            lookup.pin(kind, ref, snapshot_id)
+    # 刮削核对牌子用快照里记的编号, 同步默认用现查的: r18dev 数据包更新之后、片重刮以前两者可能不一样. 快照编号一次读出, 同步查到哪部片才比哪部
+    # (按 (类别, 影片 id)); 不一致的片重刮之前按快照里的编号判断 (与刮削核对同一口径, 名字与规则这一轮不来回改).
+    lookup.set_snapshots(kind, await repo.r18_snapshot_brand_ids(kind))
     rows = await load_brand_rows(db, kind)
     derived = await _r18_derived(db, kind, rows, stamp)
     manual = await repo.list_manual_rules(kind)
@@ -515,6 +533,23 @@ async def analyze_kind(
         raw_films=raw_films,
         guarded={g.name: g.owner for g in guarded},
     )
+
+    # 要重刮的片 (快照编号和现查的不一致, 重刮会变): 只列出来, 不写片级改动、不进下面的复核. 守卫和规则判断已按快照里的编号做 (不整体改名、不改规则);
+    # 重刮之前再按快照编号写片级结论, 重刮之后片按新编号套规则, 旧结论会把它改回去.
+    def held(metadata_id: int) -> bool:
+        compare = lookup.compare_of(kind, metadata_id)
+        return compare is not None and not compare.r18_sourced and needs_rescrape(plan, compare)
+
+    kept_changes: list[FilmChange] = []
+    for change in by_film.film_changes:
+        if held(change.metadata_id):
+            by_film.conflicts[:] = [
+                replace(c, moved=max(0, c.moved - 1)) if change.old in (c.name, c.target) else c
+                for c in by_film.conflicts
+            ]
+        else:
+            kept_changes.append(change)
+    by_film.film_changes[:] = kept_changes
     # 已有的逐片结论每次同步都重新核对: r18dev 更正了这部片的牌子之后, 结论跟着改 (片改成新牌子的显示名), 不一直锁住旧判断.
     changed = {c.metadata_id for c in by_film.film_changes}
     reverted = {index for index, _brand in plan.reverted_brands}
@@ -522,6 +557,8 @@ async def analyze_kind(
         if metadata_id in changed or current != target or match_key(target) in excluded:
             continue  # 已有改动 / 值已被别处改过 (用户或别的规则) / 目标写法在排除名单里: 不碰
         found = await lookup.brand_id(kind, FilmRef(metadata_id, number, year))
+        if held(metadata_id):
+            continue  # 要重刮的片: 只列出来, 不动它的结论
         index = plan.brand_index(found.brand_id) if found.in_r18 and found.brand_id is not None else None
         display = plan.display_of(index) if index is not None and index not in reverted else None
         if index is not None and display is not None and display != target:
@@ -538,6 +575,14 @@ async def analyze_kind(
     for conflict in data_conflicts(plan, final_rules, conflict_sources):
         if not any(c.name == conflict.name for c in by_film.conflicts):
             by_film.conflicts.append(conflict)
+    mismatches = sorted(
+        (
+            SnapshotMismatch(c.ref.metadata_id, c.ref.number, c.snapshot_id, c.live_id, c.r18_sourced)
+            for c in lookup.compares(kind)
+            if c.live_id is not None and needs_rescrape(plan, c)
+        ),
+        key=lambda m: (m.number, m.snapshot_id, m.metadata_id),
+    )
     return KindAnalysis(
         plan=plan,
         in_use=in_use,
@@ -548,7 +593,7 @@ async def analyze_kind(
         guarded=guarded,
         retained=retained,
         side=side_disagreements(plan, final_rules, side_sources),
-        snapshot_mismatches=sorted(mismatches, key=lambda m: (m.number, m.snapshot_id)),
+        snapshot_mismatches=mismatches,
     )
 
 
@@ -740,12 +785,13 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         ops: dict[FacetKind, list[_Op]] = {k: _entity_ops(analyses[k].rules(), entities0[k]) for k in NAME_KINDS}
         done: dict[FacetKind, list[FacetNamesChange]] = {}
         film_done: dict[FacetKind, list[FilmChange]] = {}
+        film_rules: dict[FacetKind, int] = dict.fromkeys(NAME_KINDS, 0)
         rejected: dict[FacetKind, list[FacetNamesRejected]] = {k: [] for k in NAME_KINDS}
         still: dict[FacetKind, list[FacetNamesMultiple]] = {k: [] for k in NAME_KINDS}
 
         if result.refused and not payload.dry_run:
             logger.warning("facet names sync refused", reasons=result.refused)
-            await self._fill(result, analyses, diffs, desired, entities0, {}, {}, rejected, still, applied=False)
+            await self._fill(result, analyses, diffs, desired, entities0, {}, {}, {}, rejected, still, applied=False)
             return TaskResult(success=False, result=result, error="; ".join(result.refused))
 
         if not payload.dry_run:
@@ -754,7 +800,9 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             if has_changes and await self._backup() is False:
                 reason = "数据库备份失败, 规则与库里的名字都没有改动"
                 result.refused = [reason]
-                await self._fill(result, analyses, diffs, desired, entities0, {}, {}, rejected, still, applied=False)
+                await self._fill(
+                    result, analyses, diffs, desired, entities0, {}, {}, {}, rejected, still, applied=False
+                )
                 return TaskResult(success=False, result=result, error=reason)
             await self.report_progress(2, 4, "写规则")
             for kind in NAME_KINDS:
@@ -769,21 +817,17 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 )
                 rejected[kind].extend(film_rejected)
                 # 逐片结论存起来 (影片 + 字段 + 来源名 → 显示名): 重刮把站点原样的写法写回来时刮削写入照这条改回去; 绝不是名字级规则.
-                spellings = await self._repo.film_raw_spellings(kind, {c.metadata_id for c in film_done[kind]})
-                await self._repo.upsert_film_rules(
-                    kind,
-                    [
-                        (c.metadata_id, source, c.new)
-                        for c in film_done[kind]
-                        for source in {c.old, *spellings.get(c.metadata_id, ())}  # 站点原样的写法也认: 重刮写回来的是它
-                    ],
-                    task_id=get_task_id(),
+                # 结果里的条数是实际新增或改动的行数 (``upsert_film_rules`` 的返回值), 不是片数.
+                film_rules[kind] = await self._repo.upsert_film_rules(
+                    kind, await self._film_rule_items(kind, film_done[kind]), task_id=get_task_id()
                 )
                 still[kind] = await self._still_multiple(kind, analyses[kind].rules())
         else:
             for kind in NAME_KINDS:
                 done[kind] = _changes(ops[kind])
                 film_done[kind] = list(analyses[kind].by_film.film_changes)
+                # 预演: 按同一个 (片, 来源名) 集合预算要写的结论条数 (不看库里已有哪些, 是上限).
+                film_rules[kind] = len(await self._film_rule_items(kind, film_done[kind]))
                 for change in done[kind]:
                     logger.info(
                         "facet names sync: planned change (dry run)",
@@ -802,7 +846,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                         new=film.new,
                     )
 
-        await self._fill(result, analyses, diffs, desired, entities0, done, film_done, rejected, still)
+        await self._fill(result, analyses, diffs, desired, entities0, done, film_done, film_rules, rejected, still)
         logger.info(
             "facet names sync done",
             dry_run=payload.dry_run,
@@ -830,6 +874,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         entities: Mapping[FacetKind, Mapping[str, tuple[int, int]]],
         done: Mapping[FacetKind, list[FacetNamesChange]],
         film_done: Mapping[FacetKind, list[FilmChange]],
+        film_rules: Mapping[FacetKind, int],
         rejected: Mapping[FacetKind, list[FacetNamesRejected]],
         still: Mapping[FacetKind, list[FacetNamesMultiple]],
         *,
@@ -844,6 +889,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 desired[kind],
                 done.get(kind, []),
                 film_done.get(kind, []),
+                film_rules.get(kind, 0),
                 rejected[kind],
                 still[kind],
             )
@@ -866,6 +912,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         desired: Mapping[str, object],
         changes: list[FacetNamesChange],
         film_changes: list[FilmChange],
+        film_rules: int,
         rejected: list[FacetNamesRejected],
         still: list[FacetNamesMultiple],
     ) -> FacetNamesKindOutcome:
@@ -955,16 +1002,21 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
         ]
 
         def brand_shown(brand_id: int) -> str | None:
+            """牌子的显示名; 没有显示名 (被跳过、争用) 的用它的第一个名字; 现在的数据包里认不出来为空."""
             index = plan.brand_index(brand_id)
-            return plan.display_of(index) if index is not None else None
+            if index is None:
+                return None
+            return plan.display_of(index) or (plan.brand_of(index).names() or (None,))[0]
 
         mismatch_items = [
             FacetNamesSnapshotMismatch(
+                metadata_id=m.metadata_id,
                 number=m.number,
                 snapshot_id=m.snapshot_id,
                 snapshot_brand=brand_shown(m.snapshot_id),
                 live_id=m.live_id,
                 live_brand=brand_shown(m.live_id),
+                r18_sourced=m.r18_sourced,
             )
             for m in analysis.snapshot_mismatches
         ]
@@ -1021,7 +1073,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             display_fallbacks=fallback_items[:FACET_NAMES_SAMPLE_LIMIT],
             display_fallbacks_total=len(fallback_items),
             film_changes=len(film_changes),
-            film_rules=len(film_changes),
+            film_rules=film_rules,
             snapshot_mismatches=mismatch_items[:FACET_NAMES_SAMPLE_LIMIT],
             snapshot_mismatches_total=len(mismatch_items),
             film_change_items=[
@@ -1038,6 +1090,19 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             still_multiple_total=len(still),
             manual_display=manual_brands[:FACET_NAMES_SAMPLE_LIMIT],
             manual_display_total=len(manual_brands),
+        )
+
+    async def _film_rule_items(self, kind: FacetKind, changes: Sequence[FilmChange]) -> list[tuple[int, str, str]]:
+        """这些片级改动要记的逐片结论 (影片 id, 来源名, 显示名): 来源名是改前的名字加这部片各站原始快照里写过的写法 (重刮写回来的是它).
+        真跑与预演共用, 预演的条数预算与真跑写的是同一个集合."""
+        spellings = await self._repo.film_raw_spellings(kind, {c.metadata_id for c in changes})
+        return sorted(
+            {
+                (c.metadata_id, source, c.new)
+                for c in changes
+                for source in {c.old, *spellings.get(c.metadata_id, ())}
+                if source != c.new
+            }
         )
 
     async def _backup(self) -> Path | bool | None:
