@@ -770,13 +770,19 @@ async def test_m3_rule_is_checked_against_the_raw_snapshots_of_films_that_arrive
     handler = _handler(repo, r18, tmp_path)
     await _run(handler)
     assert (await _rules(repo, FacetKind.STUDIO))["WANZ"] == ("WANZ FACTORY", "r18dev")
-    await repo.upsert_metadata("WANZ-009", studio="WANZ", raw={"local_nfo": {"studio": "WANZ"}}, release="2020-06-01")
+    await repo.upsert_metadata(
+        "WANZ-009",
+        studio="WANZ",
+        raw={"local_nfo": {"studio": "WANZ"}},
+        field_sources={"studio": "local_nfo"},
+        release="2020-06-01",
+    )
     assert (await _names(repo, FacetKind.STUDIO)) == {"WANZ FACTORY": 4}  # 规则把它改成了目标
 
     second = await _run(handler)
 
     # 第 4 轮 S2: raw 证明来源名两家共用 -> 不留名字级规则, 只逐片改 (重刮也不会再被并回去, 见 test_facet_names_r4).
-    assert "WANZ" not in await _rules(repo, FacetKind.STUDIO)
+    assert "WANZ" in await _rules(repo, FacetKind.STUDIO)  # 规则保留
     [conflict] = second.studio.by_film_conflicts
     assert (conflict.name, conflict.target, conflict.others, conflict.films) == (
         "WANZ",

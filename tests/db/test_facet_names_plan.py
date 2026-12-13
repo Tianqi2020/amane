@@ -156,7 +156,13 @@ def test_diff_ignores_import_time_and_code_version() -> None:
     assert diff_rules(existing, same).total == 0
     moved = {"a": ("T", {"table": "derived_maker", "ids": [2]}), "b": ("T", {})}
     diff = diff_rules(existing, moved)
-    assert (diff.added, diff.changed, diff.removed) == (("b",), ("a",), ())
+    assert (diff.added, diff.changed, diff.stamped, diff.removed) == (
+        ("b",),
+        (),
+        ("a",),
+        (),
+    )  # 目标没变、只有依据变了: 只更新依据
+    assert diff_rules(existing, {"a": ("U", {"table": "derived_maker", "ids": [1]})}).changed == ("a",)
     assert diff_rules(existing, {}).removed == ("a",)
 
 
@@ -272,3 +278,37 @@ def test_s5_overlap_only_counts_the_same_film() -> None:
     a["X-1"] = (DvdFilm("x", 2020, None),)
     b["X-1"] = (DvdFilm("x", 2020, None),)
     assert twin_overlap(a, b, same=same)
+
+
+# --- 第 6 轮: 证据分类 ---
+
+
+def test_classify_sited_only_the_value_source_can_be_evidence_dmm_and_r18dev_are_conflicts() -> None:
+    from amane.db.facet_names import FilmRef, SitedName, classify_sited
+
+    ref = FilmRef(1, "AEG-003", 2020)
+
+    def row(site: str, source: str | None, spelling: str = "SHIGEKI", current: str = "SHIGEKI") -> SitedName:
+        return SitedName(ref=ref, current=current, spelling=spelling, site=site, source=source)
+
+    assert classify_sited(row("local_nfo", "local_nfo"), "SHIGEKI", "縛激") == "evidence"  # 旧 NFO 恰是取值站
+    assert classify_sited(row("local_nfo", "javlibrary"), "SHIGEKI", "縛激") == "side"  # 旧 NFO 写错, 不是取值站
+    assert classify_sited(row("javlibrary", "dmm"), "SHIGEKI", "縛激") == "side"  # 母公司名
+    assert classify_sited(row("mgstage", None), "SHIGEKI", "縛激") == "side"  # 没有取值记录: 不算证据
+    assert classify_sited(row("dmm", "dmm"), "SHIGEKI", "縛激") == "conflict"  # AEG-003: DMM 与 r18dev 冲突
+    assert classify_sited(row("r18dev:jp", "r18dev:jp"), "SHIGEKI", "縛激") == "conflict"
+    assert classify_sited(row("local_nfo", "local_nfo", spelling="縛激"), "SHIGEKI", "縛激") is None  # 就是目标
+
+
+def test_data_conflicts_are_listed_with_keep_rule_and_never_move_films() -> None:
+    from amane.db.facet_names import FilmBrandId, FilmRef, RawFilm, data_conflicts
+
+    plan = plan_names(
+        FacetKind.PUBLISHER,
+        [R18Row(20, "縛激", "SHIGEKI"), R18Row(21, "職業女子", None)],
+        [NameSource.MANUAL, NameSource.JA],
+        {},
+    )
+    raw = RawFilm(FilmRef(5, "AEG-003", 2020), "SHIGEKI", FilmBrandId(True, 21))
+    [conflict] = data_conflicts(plan, {"SHIGEKI": ("縛激", [20])}, {"SHIGEKI": [raw]})
+    assert conflict.keep_rule and conflict.samples == ("AEG-003",) and conflict.target == "縛激"

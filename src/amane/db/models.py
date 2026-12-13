@@ -962,6 +962,65 @@ class FacetRule(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class FacetRuleChange(SQLModel, table=True):
+    """「同步片商 / 厂牌名」每次写自动规则时留下的前后值 (新增 / 修改 / 删除各一行), 撤回一次同步时按它把规则恢复原状."""
+
+    __tablename__ = "facet_rule_changes"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    task_id: int | None = Field(default=None, index=True)
+    """做这次改动的 FACET_NAMES_SYNC 任务号 (没有任务号时为空)."""
+    kind: FacetKind = Field(index=True)
+    source_name: str = Field(nullable=False)
+    change: str = Field(nullable=False)
+    """``added`` / ``changed`` / ``removed``; 另有 ``run`` 记号行 (``source_name`` 为空): 新版本真跑的同步每类写一行, 用来分辨它与没有前后值记录的旧任务, 撤回时跳过它."""
+    before_target: str | None = Field(default=None)
+    before_evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    after_target: str | None = Field(default=None)
+    after_evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class FacetNameRevert(SQLModel, table=True):
+    """撤回过某次同步的「撤销过」标记: 名字的比对键落在 ``name_keys`` 里的牌子, 之后的同步一律跳过 (不动规则、不改名), 清掉这行才重新处理."""
+
+    __tablename__ = "facet_name_reverts"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    task_id: int | None = Field(default=None, index=True)
+    """被撤回的 FACET_NAMES_SYNC 任务号."""
+    name_keys: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """那次同步改过的名字 (改前改后的写法、规则的来源名与目标) 的比对键."""
+    names_sample: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """给人看的名字样例 (最多 50 个)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class FacetFilmRule(SQLModel, table=True):
+    """逐片结论: 这部片 (``metadata_id``) 的片商 / 发行商字段里写着 ``source_name`` 时改成 ``target_name``.
+
+    「同步片商 / 厂牌名」把名字按片各改成自己牌子的显示名之后, 重刮会把站点原样的写法写回来; 这张表让刮削写入与导入套用这个结论.
+    键是 (kind, metadata_id, source_name): 只管这一部片, 不会变成名字级规则 (同名的另一部片指向别的牌子时不受影响).
+    """
+
+    __tablename__ = "facet_film_rules"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("kind", "metadata_id", "source_name", name="uq_facet_film_rules_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    metadata_id: int = Field(index=True)
+    source_name: str = Field(nullable=False)
+    target_name: str = Field(nullable=False)
+    task_id: int | None = Field(default=None, index=True)
+    """写下 (或最后一次改写) 这条结论的 FACET_NAMES_SYNC 任务号."""
+    previous_target: str | None = Field(default=None)
+    """这条结论被同一部片、同一来源名的新结论改写前的目标 (撤回时改回; 空表示这次是新建的, 撤回就删)."""
+    previous_task_id: int | None = Field(default=None)
+    """改写前这条结论的任务号 (撤回改回旧目标时一并恢复, 这样按「从最新往回撤」的顺序撤完不留残留)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class TagTranslation(SQLModel, table=True):
     """标签译名表: 同一个原文 (按比对键) 在同一目标语言下固定同一个译名.
 
