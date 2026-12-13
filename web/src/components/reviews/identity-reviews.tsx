@@ -111,7 +111,11 @@ export function IdentityReviews() {
 
   const resolve = useMutation({
     ...resolveIdentityReviewMutation(),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.body.action === "rejudge") {
+        notifications.show({ message: t("identity.rejudged"), color: "teal" });
+        return;
+      }
       notifications.show({ message: t("identity.confirmed"), color: "teal" });
       if (res.organize_ready) {
         notifications.show({ message: t("identity.readyToOrganize"), color: "blue" });
@@ -196,7 +200,10 @@ export function IdentityReviews() {
                   retryDisabled={retry.submitting}
                   onRetry={() => retry.retry({ identity_review_ids: [item.id] })}
                   onAction={(action) =>
-                    resolve.mutate({ path: { review_id: item.id }, body: { action } })
+                    resolve.mutate({
+                      path: { review_id: item.id },
+                      body: { action, decided_by: "ui" },
+                    })
                   }
                 />
               ))}
