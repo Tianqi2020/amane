@@ -4,6 +4,7 @@ import json
 import zipfile
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 import structlog
@@ -403,3 +404,12 @@ def test_site_outcome_record_reads_old_payload_without_new_fields():
         {"type": "scrape", "metadata_id": 1, "field_sources": {}, "failed_sites": [], "outcomes": [old]}
     )
     assert (result.skipped_by_prefix, result.fallback_sites, result.fallback_hits) == ([], [], [])
+
+
+def test_record_http_keeps_queue_ms_separate(tmp_path: Path, task: Task):
+    """Q184: queue_ms 与 elapsed_ms 各自落进 http 记录; 不传 queue_ms 的旧调用该项为空."""
+    rec = Recorder.begin(tmp_path, task, HotSettings())
+    kw: dict[str, Any] = {"method": "GET", "status": 200, "error": None, "content_type": None, "body": b"x"}
+    rec.record_http(url="https://e.com/a", elapsed_ms=900, queue_ms=250_000, **kw)
+    rec.record_http(url="https://e.com/b", elapsed_ms=5, **kw)
+    assert [(p.meta.elapsed_ms, p.meta.queue_ms) for p in rec._exchanges] == [(900, 250_000), (5, None)]
