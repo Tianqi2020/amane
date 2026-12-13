@@ -15,11 +15,13 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ...aggregate.actor_merge import costar_pieces
 from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
+from ...utils.name_key import has_han_or_kana
 from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
@@ -46,6 +48,8 @@ from ..models import (
     ActorAlias,
     ActorUserTag,
     Comment,
+    CostarRecord,
+    CostarStatus,
     Director,
     FacetFilmRule,
     FacetFilmRuleRemoval,
@@ -85,6 +89,7 @@ from ..repo_types import (
 )
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
+from .costars import APPROVED
 from .media import sync_definition
 
 logger = structlog.get_logger()
@@ -590,39 +595,187 @@ async def _write_facet_values(
         await connection.execute(statement, params)
 
 
+async def _actor_alias_owners(
+    session: AsyncSession, names: Collection[str], exclude_ids: Collection[int] = ()
+) -> dict[str, int]:
+    """名字 -> 唯一拥有这条别名的演员 id (只读); 多个实体共用的别名、只在 ``exclude_ids`` 里的实体上的别名不在结果里."""
+    owners: dict[str, set[int]] = {}
+    excluded = set(exclude_ids)
+    for chunk in chunks(sorted({name for name in names if name})):
+        rows = (
+            await session.exec(select(ActorAlias.name, ActorAlias.actor_id).where(col(ActorAlias.name).in_(chunk)))
+        ).all()
+        for name, actor_id in rows:
+            if int(actor_id) not in excluded:
+                owners.setdefault(str(name), set()).add(int(actor_id))
+    return {name: next(iter(ids)) for name, ids in owners.items() if len(ids) == 1}
+
+
+async def _actor_key_owners(
+    session: AsyncSession, names: Collection[str], exclude_ids: Collection[int] = ()
+) -> dict[str, int]:
+    """名字 -> 展示名或别名的比对键与它相同的唯一演员 id (只读; 名字含汉字或假名才比, 与 ``resolve_actor_by_name`` 同一口径)."""
+    excluded = set(exclude_ids)
+    out: dict[str, int] = {}
+    for name in names:
+        key = compute_match_key(name) if has_han_or_kana(name) else ""
+        if not key:
+            continue
+        ids = {int(i) for i in (await session.exec(select(Actor.id).where(Actor.match_key == key))).all() if i}
+        ids |= {
+            int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.match_key == key))).all()
+        }
+        ids -= excluded
+        if len(ids) == 1:
+            out[name] = next(iter(ids))
+    return out
+
+
+async def _link_entity_ids(
+    session: AsyncSession,
+    spec: _LinkFacetSpec,
+    names: Iterable[str],
+    *,
+    alias_names: Collection[str] = (),
+    exclude_ids: Collection[int] = (),
+) -> dict[str, int]:
+    """关联行用的「名字 -> 实体 id」: 展示名精确命中, 找不到就新建 (``_ensure_named_entities``).
+
+    唯一的例外由调用方显式给出: ``alias_names`` 里的演员名 (这部片采纳过的「另一个人」, 见 ``_adopted_link_names``)
+    没有自己的展示名实体时, 挂到唯一拥有这条别名的实体上, 再不行挂到比对键唯一相同的实体上, 都没有才新建.
+    这样不为采纳的写法建展示名实体 (建了会让别的片里这个别名都解析到新实体上, 展示名优先). 默认为空: 撤销合并
+    (``restore_facet_values``)、规则改写之类的路径不传, 名字一律按展示名精确找或新建, 不会无声地挂到别人名下.
+    ``exclude_ids`` 是这次要删掉的实体 (合并的源、删除的分类), 它们身上的别名与比对键不算.
+    """
+    wanted = {name for name in names if name}
+    lookup = wanted & set(alias_names)
+    if spec.entity is not Actor or not lookup:
+        return await _ensure_named_entities(session, spec.entity, wanted)
+    found = await _named_entity_ids(session, Actor, wanted)
+    found.update(await _actor_alias_owners(session, lookup - found.keys(), exclude_ids))
+    found.update(await _actor_key_owners(session, lookup - found.keys(), exclude_ids))
+    if missing := wanted - found.keys():
+        found.update(await _ensure_named_entities(session, Actor, missing))
+    return found
+
+
+def _costar_keys(name: str) -> set[str]:
+    """名字的共演比对键: 原写法、规范名与括号别名 (``costar_pieces``), 与 ``costars._keys`` / ``conflict_rules.is_adopted`` 同一口径."""
+    return {key for piece in costar_pieces(name) if (key := compute_match_key(piece))}
+
+
+async def _approved_costar_keys_by_film(session: AsyncSession, metadata_ids: Collection[int]) -> dict[int, set[str]]:
+    """影片 id -> 这部片里用户在共演待审里采纳的名字的比对键 (只读; 没有采纳的片不在结果里).
+
+    只认用户的决定: ``reason`` 为 ``approved`` 的 ``ADOPTED`` (含采纳后来源已无的 ``SOURCE_GONE``);
+    机器按规则补入的 ``ADOPTED`` (``reason`` 为空) 不算.
+    """
+    out: dict[int, set[str]] = {}
+    for chunk in chunks(sorted(set(metadata_ids))):
+        rows = await session.exec(
+            select(col(CostarRecord.metadata_id), col(CostarRecord.name)).where(
+                col(CostarRecord.metadata_id).in_(chunk),
+                col(CostarRecord.status).in_([CostarStatus.ADOPTED, CostarStatus.SOURCE_GONE]),
+                col(CostarRecord.reason) == APPROVED,
+            )
+        )
+        for metadata_id, name in rows.all():
+            if keys := _costar_keys(str(name)):
+                out.setdefault(int(metadata_id), set()).update(keys)
+    return out
+
+
+async def _adopted_link_names(
+    session: AsyncSession, spec: _LinkFacetSpec, rows: Sequence[tuple[int, Sequence[str]]]
+) -> dict[int, set[str]]:
+    """影片 id -> 真值里这部片采纳过的演员名 (可按别名挂到已有实体的名字, 传给 ``_link_entity_ids`` 的 ``alias_names``).
+
+    只有演员有; 只看这部片自己的采纳记录, 别的片不受影响. 名字已有自己的展示名实体时照常精确命中, 用不到别名.
+    """
+    if spec.entity is not Actor or not rows:
+        return {}
+    keys_by_film = await _approved_costar_keys_by_film(session, [metadata_id for metadata_id, _ in rows])
+    out: dict[int, set[str]] = {}
+    for metadata_id, names in rows:
+        keys = keys_by_film.get(metadata_id)
+        if keys and (adopted := {name for name in names if name and _costar_keys(name) & keys}):
+            out[metadata_id] = adopted
+    return out
+
+
+async def _link_ids_by_film(
+    session: AsyncSession,
+    spec: _LinkFacetSpec,
+    rows: Sequence[tuple[int, Sequence[str]]],
+    *,
+    alias_names: Mapping[int, Collection[str]] | None = None,
+    exclude_ids: Collection[int] = (),
+) -> dict[int, list[int]]:
+    """影片 id -> 关联实体 (按真值顺序, 保序去重: 两个写法挂到同一个实体时只留一行, 主键是影片 + 实体).
+
+    ``alias_names`` 按片给出可按别名挂的名字 (``_adopted_link_names``); 同一个名字在别的片里不在集合里时,
+    那些片照旧按展示名精确找或新建. 省略 = 全部照旧.
+    """
+    allowed = alias_names or {}
+    adopted_in = [name for metadata_id, names in rows for name in names if name in allowed.get(metadata_id, ())]
+    plain_in = [name for metadata_id, names in rows for name in names if name not in allowed.get(metadata_id, ())]
+    by_alias = (
+        await _link_entity_ids(session, spec, adopted_in, alias_names=adopted_in, exclude_ids=exclude_ids)
+        if adopted_in
+        else {}
+    )
+    plain = await _link_entity_ids(session, spec, plain_in) if plain_in else {}
+    return {
+        metadata_id: list(
+            dict.fromkeys(
+                (by_alias if name in allowed.get(metadata_id, ()) else plain)[name]
+                for name in normalize_names(list(names))
+            )
+        )
+        for metadata_id, names in rows
+    }
+
+
 async def _rebuild_link_projections(
-    session: AsyncSession, spec: _LinkFacetSpec, rows: Sequence[tuple[int, list[str]]]
+    session: AsyncSession,
+    spec: _LinkFacetSpec,
+    rows: Sequence[tuple[int, list[str]]],
+    *,
+    alias_names: Mapping[int, Collection[str]] | None = None,
 ) -> None:
-    """按最终真值整体重写某个 kind 的关联行: 一次删除、一次批量插入, position 取列表下标."""
+    """按最终真值整体重写某个 kind 的关联行: 一次删除、一次批量插入, position 取列表下标.
+
+    ``alias_names`` 见 ``_link_ids_by_film``; 撤销合并 (``restore_facet_values``) 不传.
+    """
     if not rows or spec.build is None:
         return
-    ids_by_name = await _ensure_named_entities(
-        session, spec.entity, [name for _metadata_id, names in rows for name in names]
-    )
+    ids_by_film = await _link_ids_by_film(session, spec, rows, alias_names=alias_names)
     for chunk in chunks([metadata_id for metadata_id, _names in rows]):
         await session.exec(sqla_delete(spec.link).where(col(spec.link.metadata_id).in_(chunk)))
     session.add_all(
-        spec.build(metadata_id, ids_by_name[name], position)
-        for metadata_id, names in rows
-        for position, name in enumerate(normalize_names(names))
+        spec.build(metadata_id, entity_id, position)
+        for metadata_id in dict.fromkeys(metadata_id for metadata_id, _names in rows)
+        for position, entity_id in enumerate(ids_by_film[metadata_id])
     )
     await session.flush()
 
 
 async def _align_link_positions(
-    session: AsyncSession, spec: _LinkFacetSpec, rows: Sequence[tuple[int, list[str]]]
+    session: AsyncSession,
+    spec: _LinkFacetSpec,
+    rows: Sequence[tuple[int, list[str]]],
+    *,
+    alias_names: Mapping[int, Collection[str]] | None = None,
+    exclude_ids: Collection[int] = (),
 ) -> None:
     """按最终真值校正合并后的关联行: 顺序与真值不符的行整体重写, 其余保持原行.
 
     批量 ``UPDATE OR IGNORE`` 只保证去重, 同一影片同时挂源与目标时保留下来的 position
-    不一定是真值里的位置; 只重写这部分行.
+    不一定是真值里的位置; 只重写这部分行. ``alias_names`` / ``exclude_ids`` 见 ``_link_ids_by_film``.
     """
     if not rows or spec.build is None or spec.link_position is None:
         return
-    ids_by_name = await _ensure_named_entities(
-        session, spec.entity, [name for _metadata_id, names in rows for name in names]
-    )
-    desired = {metadata_id: [ids_by_name[name] for name in normalize_names(names)] for metadata_id, names in rows}
+    desired = await _link_ids_by_film(session, spec, rows, alias_names=alias_names, exclude_ids=exclude_ids)
     actual: dict[int, list[tuple[int, int]]] = {}
     for chunk in chunks(list(desired)):
         stmt = select(col(spec.link.metadata_id), col(spec.link_fk), col(spec.link_position)).where(
@@ -1180,8 +1333,10 @@ async def _strip_names_from_link_metadata(session: AsyncSession, spec: _LinkFace
     await session.exec(sqla_delete(spec.link).where(col(spec.link_fk).in_(entity_ids)))
     await session.flush()
     # 关联行已删, 剩下的 position 出现空位; 按最终真值下标补齐, 与其它写入路径保持同一形态.
+    # 只有这部片采纳过的名字可按别名挂 (要删的实体不算); 其余照旧按展示名精确找或新建.
+    rows = [(metadata_id, after.names(spec.kind)) for metadata_id, _before, after in rewrites]
     await _align_link_positions(
-        session, spec, [(metadata_id, after.names(spec.kind)) for metadata_id, _before, after in rewrites]
+        session, spec, rows, alias_names=await _adopted_link_names(session, spec, rows), exclude_ids=entity_ids
     )
 
 
@@ -1478,6 +1633,13 @@ def _is_blocked(rules: Mapping[str, RuleEntry], name: str) -> bool:
     return rule is not None and rule.action == FacetRuleAction.BLOCK
 
 
+async def approved_costar_keys(session: AsyncSession, metadata_id: int | None) -> set[str]:
+    """这部片里用户在共演待审里采纳的名字的比对键 (只读; 口径见 ``_approved_costar_keys_by_film``)."""
+    if metadata_id is None:
+        return set()
+    return (await _approved_costar_keys_by_film(session, [metadata_id])).get(metadata_id, set())
+
+
 async def clean_actor_names(
     session: AsyncSession,
     meta: Metadata,
@@ -1494,6 +1656,14 @@ async def clean_actor_names(
 
     ``rules_by_kind`` 是调用方按本行候选名定向读取的规则, 覆盖原始名、``name(alias)`` 拆出的展示名
     省略时现读规则表. ``align_keys`` 只在刮削 (自动写入) 打开: 名字按比对键归到已有演员, 手动写入保留用户写的名字.
+
+    用户在共演待审里采纳的人 (``approved_costar_keys``, 采纳 = 他是另一个人; 比对键按 ``costar_pieces`` 口径, 含括号写法)
+    如果只靠别名或比对键归到了这部片名单里另一个名字的实体上, 就照原写法留在这部片的名单里, 不归并、不当重复去掉,
+    也不为他建展示名实体 (关联行见 ``_adopted_link_names`` / ``_link_entity_ids``): 这只是这一部片的人工结论,
+    演员库与别的片里这个别名的归并不变; 撤回后下一次写入照常归并. 归到被屏蔽实体上的名字先按屏蔽去掉, 不保留原写法.
+
+    已知限制 (L1): 这样保留的写法在关联行里没有自己的一行 (挂到别名主人上, 同一部片已挂着主人时去重成一行),
+    所以按演员筛选看不到「他」这一行, 只看得到别名主人; NFO 按真值 (``Metadata.actors``) 写, 名单里有他.
     """
     raw_names = normalize_names(meta.actors)
     if not raw_names:
@@ -1501,16 +1671,28 @@ async def clean_actor_names(
     genders = actor_genders or {}
     rules = rules_by_kind if rules_by_kind is not None else await load_all_rules(session)
     actor_rules = rules.get(FacetKind.ACTOR, {})
-    seen: set[str] = set()
-    canonical: list[str] = []
-    alias_targets: dict[int, list[str]] = {}
+    adopted_keys = await approved_costar_keys(session, meta.id)
+    resolved: list[tuple[str, str, list[str], Actor]] = []
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
         actor = await resolve_actor_by_name(session, name, by_key=align_keys)
         assert actor is not None
+        resolved.append((raw, name, aliases, actor))
+    claims: dict[int | None, int] = {}
+    for *_, actor in resolved:
+        claims[actor.id] = claims.get(actor.id, 0) + 1
+    seen: set[str] = set()
+    canonical: list[str] = []
+    alias_targets: dict[int, list[str]] = {}
+    for raw, name, aliases, actor in resolved:
         if _is_blocked(actor_rules, actor.name):
+            continue  # 先于采纳: 归到被屏蔽实体上的名字 (含采纳过的别名写法) 不保留原写法
+        if actor.name != name and claims[actor.id] > 1 and _costar_keys(raw) & adopted_keys:
+            if name not in seen:
+                seen.add(name)
+                canonical.append(name)
             continue
         seed = genders.get(raw) or genders.get(name)
         if (
@@ -1544,10 +1726,12 @@ async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:
     metadata_id = meta.id
 
     await session.exec(sqla_delete(MetadataActor).where(col(MetadataActor.metadata_id) == metadata_id))
-    for position, name in enumerate(normalize_names(meta.actors)):
-        actor = await _get_or_create_named(session, Actor, name)
-        assert actor.id is not None
-        session.add(MetadataActor(metadata_id=metadata_id, actor_id=actor.id, position=position))
+    actor_spec, actor_rows = LINK_FACETS[FacetKind.ACTOR], [(metadata_id, list(meta.actors))]
+    actor_ids = await _link_ids_by_film(
+        session, actor_spec, actor_rows, alias_names=await _adopted_link_names(session, actor_spec, actor_rows)
+    )
+    for position, actor_id in enumerate(actor_ids[metadata_id]):
+        session.add(MetadataActor(metadata_id=metadata_id, actor_id=actor_id, position=position))
 
     await session.exec(sqla_delete(MetadataDirector).where(col(MetadataDirector.metadata_id) == metadata_id))
     for position, name in enumerate(normalize_names(meta.directors)):
@@ -1643,7 +1827,8 @@ async def _rewrite_renamed_metadata(
                 rebuild.setdefault(kind, []).append((metadata_id, after.names(kind)))
     await _write_facet_values(session, rewrites, _utcnow())
     for kind, rows in rebuild.items():
-        await _rebuild_link_projections(session, LINK_FACETS[kind], rows)
+        link = LINK_FACETS[kind]
+        await _rebuild_link_projections(session, link, rows, alias_names=await _adopted_link_names(session, link, rows))
     await _ensure_scalar_entities(session, rewrites)
     return rewrites
 
@@ -1752,9 +1937,16 @@ async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: S
 
 
 async def restore_facet_values(
-    session: AsyncSession, kind: FacetKind, changes: Sequence[MetadataFacetChange]
+    session: AsyncSession,
+    kind: FacetKind,
+    changes: Sequence[MetadataFacetChange],
+    *,
+    adopt_aliases: bool = False,
 ) -> list[MetadataFacetChange]:
     """撤销合并: 本 kind 真值仍等于 ``after`` 的影片改回 ``before``, 并按改回的值重建投影; 返回实际改回的.
+
+    ``adopt_aliases``: 重建关联行时, 这部片采纳过的演员名可按别名挂到已有实体 (``_adopted_link_names``), 不为它新建展示名实体;
+    调用方须先把被并掉实体的别名建回. 其余名字仍按展示名精确找或新建.
 
     真值已被别处再改过的影片不动. 不执行治理规则: 调用方须先删掉合并写下的别名规则. 须在写事务内调用.
     """
@@ -1769,8 +1961,13 @@ async def restore_facet_values(
         restored.append(change)
     await _write_facet_values(session, rewrites, _utcnow())
     if kind in LINK_FACETS and LINK_FACETS[kind].build is not None:
+        spec = LINK_FACETS[kind]
+        rows = [(metadata_id, after.names(kind)) for metadata_id, _, after in rewrites]
         await _rebuild_link_projections(
-            session, LINK_FACETS[kind], [(metadata_id, after.names(kind)) for metadata_id, _, after in rewrites]
+            session,
+            spec,
+            rows,
+            alias_names=await _adopted_link_names(session, spec, rows) if adopt_aliases else None,
         )
     await _ensure_scalar_entities(session, rewrites)
     return restored
@@ -1936,7 +2133,13 @@ async def merge_link_facets(
                 rebuild.setdefault(kind, []).append((metadata_id, after.names(kind)))
     await _write_facet_values(session, rewrites, _utcnow())
     await _move_links_to_target(session, spec, target_id, source_id_set)
-    await _align_link_positions(session, spec, final_names)
+    await _align_link_positions(
+        session,
+        spec,
+        final_names,
+        alias_names=await _adopted_link_names(session, spec, final_names),
+        exclude_ids=source_id_set,
+    )
     for kind, rows in rebuild.items():
         await _rebuild_link_projections(session, LINK_FACETS[kind], rows)
     await _ensure_scalar_entities(session, rewrites)

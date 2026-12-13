@@ -702,12 +702,13 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                         canonical_entity.updated_at = _utcnow()
                         session.add(canonical_entity)
                         await session.flush()
-            restored = await restore_facet_values(session, kind, record.changes)
+            if kind == FacetKind.ACTOR:
+                # 先把源演员连同别名建回, 重建关联行时这部片采纳的写法才能按别名挂回源演员, 不新建展示名实体.
+                await _restore_source_actors(session, record)
+            restored = await restore_facet_values(session, kind, record.changes, adopt_aliases=kind == FacetKind.ACTOR)
             if kind == FacetKind.TAG:
                 await _restore_translation_rows(session, record)
-            if kind == FacetKind.ACTOR:
-                await _restore_source_actors(session, record)
-            else:
+            if kind != FacetKind.ACTOR:
                 await _restore_named_entities(session, kind, record)
             review.status = FacetDedupStatus.UNDONE
             review.decided_at = _utcnow()

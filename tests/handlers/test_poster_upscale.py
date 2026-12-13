@@ -368,6 +368,32 @@ async def test_organized_library_poster_updated_unorganized_untouched(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_library_poster_update_is_recorded_in_outputs_manifest_with_owner(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    """库内海报被替换时, 成果清单记一行 poster, 归属是这部片 (番号、元数据、媒体文件)."""
+    from amane.library.outputs import OutputQuery, OutputsStore, set_outputs
+
+    store = OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = set_outputs(store)
+    try:
+        lib_id, root = await _setup(repo, tmp_path)
+        await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p1", _SMALL), organized=True)
+        await _film(repo, lib_id, root, "A-002", await _poster(resource_store, "p2", _SMALL), organized=False)
+        result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+        assert result.result is not None and result.result.placed == 1
+        rows, _ = store.list_rows(OutputQuery(), limit=20)
+        (row,) = [r for r in rows if r["kind"] == "poster"]
+        assert row["path"] == str(root / "S" / "A-001" / "poster.jpg") and row["action"] in {"create", "replace"}
+        assert row["number"] == "A-001" and row["metadata_id"] is not None and row["media_file_id"] is not None
+        assert row["library_id"] == lib_id
+    finally:
+        set_outputs(previous)
+        store.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_library_poster_update_is_journaled_in_test_mode(
     repo: Repository,
     resource_store: ResourceStore,
