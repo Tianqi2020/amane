@@ -2342,6 +2342,12 @@ class PerformerFlagConfig(SettingsModel):
         description="NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)",
     )
     nhpedia_refresh_days: int = Field(default=30, ge=1, le=365, description="NHpedia 演员页取过之后多少天再取一次")
+    recompute_min_interval_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=1440,
+        description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+    )
 
 
 class HotSettings(SettingsModel):

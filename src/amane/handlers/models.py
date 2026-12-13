@@ -1742,20 +1742,14 @@ class PerformerFlagSyncResult(BaseModel):
     requests: int = 0
     stopped: str | None = None
     """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
-    films: dict[str, int] = Field(default_factory=dict)
-    """重算后各等级的影片标记数 (``:silent`` 结尾 = 只同名且不提示)."""
-    actors: dict[str, int] = Field(default_factory=dict)
-    films_judged: int = 0
-    actors_judged: int = 0
+    recompute_queued: bool = False
+    """同步完另排了一条标记重算 (本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做)."""
+    skipped: str | None = None
+    """没有同步的原因 (如标记功能未启用); 同步了为空."""
 
 
 class PerformerFlagRecomputePayload(BaseModel):
-    """只用已存的名单重算标记. 刮削 / 演员刮削 / 改别名后入队, 排队中的同类任务把 id 合并进同一条 (不会一部片排一个任务)."""
-
-    metadata_ids: list[int] = Field(default_factory=list)
-    """触发重算的影片 (只作记录: 重算一律全量)."""
-    actor_ids: list[int] = Field(default_factory=list)
-    """触发重算的演员 (同上)."""
+    """只用已存的名单重算标记 (一律全量, 没有参数). 同步完成后、与刮削 / 改别名之后按最短间隔由 ``performer_flag.auto`` 排队."""
 
 
 class PerformerFlagRecomputeResult(BaseModel):

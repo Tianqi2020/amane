@@ -59,6 +59,8 @@ class LibraryFilm:
     """比对键 -> 本片上的原写法 (判断单名要看本片真正写的是什么)."""
     unofficial_names: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     """只有众包站列出、官方署名里没有的名字 (比对键 -> 站点); 不当证据, 对上名单时只记进依据."""
+    unofficial_writings: Mapping[str, str] = field(default_factory=dict)
+    """``unofficial_names`` 各名字的原写法 (依据里显示原写法, 不显示比对键)."""
     dmm_names: tuple[str, ...] = ()
     """DMM 系站快照里的原始类目名 (``categories.DMM_CATEGORIES`` 命中的才有用)."""
 
@@ -91,6 +93,9 @@ class Flag:
     """对上名单的名字 (比对键); 影片的「只同名」只认这些."""
     confirmed_names: frozenset[str] = frozenset()
     """其中有作品证据的名字; 影片的「疑似」只认这些."""
+    foreign_keys: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """名字 (比对键) -> 只出现在 r18dev 里 *别的* 同名演员 (没锚定的 id) 作品里的番号;
+    这些番号的片即使名字对上也不当疑似 (同名另一个人的片, 不沾锚定那一位的光)."""
 
 
 @dataclass
@@ -209,6 +214,7 @@ def _judge_actor(
     evidence: list[dict[str, Any]] = []
     bases: list[CategoryBasis] = []
     confirmed: set[str] = set()
+    foreign: dict[str, frozenset[str]] = {}
     used_entries: dict[tuple[str, str], SourceActor] = {}
     for mk, name in names.items():
         library_keys = set(keys_by_name.get(mk, ()))
@@ -217,6 +223,13 @@ def _judge_actor(
         own = library_keys.union(*(w.film_keys for w in anchored))
         remote = max((w for w in anchored if w.mutual), key=lambda w: w.flagged, default=None)
         mutual = remote is not None
+        if remote is not None:
+            good = [w for w in anchored if w.mutual]
+            proven = frozenset().union(*(w.film_keys for w in good))
+            other = frozenset().union(*(w.film_keys for w in r18.get(mk, ()) if w not in good))
+            listed = frozenset().union(*(_entry_numbers(index, e) for e in index.entries_by_name[mk]))
+            if other - proven - listed:
+                foreign[mk] = other - proven - listed
         for entry in index.entries_by_name[mk]:
             common = sorted(_entry_numbers(index, entry) & own)
             if not common and not mutual:
@@ -262,6 +275,7 @@ def _judge_actor(
         resolved.bases,
         matched_names=frozenset(names),
         confirmed_names=frozenset(confirmed),
+        foreign_keys=foreign,
     )
 
 
@@ -323,7 +337,7 @@ def _judge_film(
         flag = actor_flags.get(actor.actor_id) if actor is not None else None
         if actor is None or flag is None:
             continue
-        if mk in flag.confirmed_names:
+        if mk in flag.confirmed_names and not (film.key is not None and film.key in flag.foreign_keys.get(mk, ())):
             strong[actor.actor_id] = flag
         elif mk in flag.matched_names:
             weak[actor.actor_id] = flag
@@ -347,7 +361,9 @@ def _judge_film(
         evidence.append({"kind": "actor", "actor_id": aid, "name": actor_by_id[aid].name, "level": str(flag.level)})
     for mk, sites in film.unofficial_names.items():
         if mk in index.entries_by_name:
-            evidence.append({"kind": "unofficial_name", "name": mk, "sites": list(sites)})
+            evidence.append(
+                {"kind": "unofficial_name", "name": film.unofficial_writings.get(mk, mk), "sites": list(sites)}
+            )
     # 只同名要不要提示, 只看本片真正写的那个写法是不是单名 (演员记录下别的写法 / 被并进来的别名不算).
     prompted = level is not FlagLevel.NAME_ONLY or any(
         not is_single_name(film.web_writings.get(mk, mk)) for mk in weak_names

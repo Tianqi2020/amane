@@ -866,35 +866,33 @@ function PerformerFlagSyncCounts({
   result: Extract<TaskResult, { type: "performer_flag_sync" }>;
 }) {
   const { t } = useTranslation("tasks");
-  const films = Object.entries(result.films ?? {}).filter(([level]) => !level.endsWith(":silent"));
   return (
     <Stack gap={4}>
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.performerFlagSync.skipped", { value: result.skipped })}
+        </Text>
+      )}
       {result.stopped && (
         <Text size="sm" c="red">
           {t("result.performerFlagSync.stopped", { value: result.stopped })}
         </Text>
       )}
-      <Group gap="xs">
-        {films.map(([level, value]) => (
-          <Badge key={level} variant="light" color="teal">
-            {t(`result.performerFlagSync.level.${level}`, { defaultValue: level })} {value}
-          </Badge>
-        ))}
-      </Group>
-      <Text size="xs" c="dimmed">
-        {t("result.performerFlagSync.lists", {
-          posts: result.av_somurie_posts ?? 0,
-          fetched: result.nhpedia_fetched ?? 0,
-          pending: result.nhpedia_pending ?? 0,
-          requests: result.requests ?? 0,
-        })}
-      </Text>
-      <Text size="xs" c="dimmed">
-        {t("result.performerFlagSync.judged", {
-          films: result.films_judged ?? 0,
-          actors: result.actors_judged ?? 0,
-        })}
-      </Text>
+      {!result.skipped && (
+        <Text size="xs" c="dimmed">
+          {t("result.performerFlagSync.lists", {
+            posts: result.av_somurie_posts ?? 0,
+            fetched: result.nhpedia_fetched ?? 0,
+            pending: result.nhpedia_pending ?? 0,
+            requests: result.requests ?? 0,
+          })}
+        </Text>
+      )}
+      {result.recompute_queued && (
+        <Text size="xs" c="dimmed">
+          {t("result.performerFlagSync.recomputeQueued")}
+        </Text>
+      )}
     </Stack>
   );
 }

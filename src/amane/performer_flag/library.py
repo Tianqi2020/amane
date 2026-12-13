@@ -8,11 +8,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
 from ..aggregate.actor_merge import costar_pieces
 from ..aggregate.stale import current_sources
-from ..utils.name_key import match_key
+from ..aggregate.unmask import MAKER_SITES, STORE_SITES
+from ..enums import SiteName
+from ..utils.name_key import match_key as _match_key
 from .categories import DMM_CATEGORIES
 from .judge import LibraryFilm
 from .numbers import key_of_number
@@ -20,8 +23,31 @@ from .numbers import key_of_number
 _LOCAL_SITE = "local_nfo"
 DMM_SITES = frozenset({"dmm", "r18dev", "wayback_dmm"})
 """类目取自这些站的快照 (DMM 本站、r18dev 数据包、DMM 的网页存档)."""
-OFFICIAL_SITES = frozenset({"dmm", "r18dev", "wayback_dmm", "mgstage", "official", "wayback_official", "prestige"})
-"""官方署名来源: 平台 / 片商自己的演员表 (众包站与旧 NFO 不是)."""
+_UNCENSORED_MAKER_SITES = frozenset(
+    {
+        SiteName.CARIBBEANCOM,
+        SiteName.ONEPONDO,
+        SiteName.TENMUSUME,
+        SiteName.HEYZO,
+        SiteName.PACOPACOMAMA,
+        SiteName.MURAMURA,
+        SiteName.KIN8,
+        SiteName.H4610,
+        SiteName.H0930,
+        SiteName.C0930,
+    }
+)
+OFFICIAL_SITES = frozenset(
+    str(s)
+    for s in (STORE_SITES | MAKER_SITES | _UNCENSORED_MAKER_SITES | {SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL})
+)
+"""官方署名来源: 平台 (DMM / r18dev / MGS) 与片商自己的演员表 (片商官网各站, 与 ``aggregate.unmask`` 的清单共用; 无码片商站); 众包站与旧 NFO 不是."""
+
+
+@lru_cache(maxsize=262144)
+def match_key(name: str) -> str:
+    """``utils.name_key.match_key`` 的带缓存版: 全量重算时同一个署名在成千上万部片里反复出现, 比对键的转换 (繁简转换等) 是大头."""
+    return _match_key(name)
 
 
 def site_of(key: str) -> str:
@@ -70,7 +96,7 @@ def film_from_row(metadata_id: int, number: str, raw: Mapping[str, Any] | None) 
                     dmm[tag.strip()] = None
     if official:
         used = official
-        unofficial = {mk: sorted(sites) for mk, (_, sites) in other.items() if mk not in official}
+        unofficial = {mk: (piece, sorted(sites)) for mk, (piece, sites) in other.items() if mk not in official}
     else:
         used = other
         unofficial = {}
@@ -80,6 +106,7 @@ def film_from_row(metadata_id: int, number: str, raw: Mapping[str, Any] | None) 
         key=key_of_number(number),
         web_names=frozenset(used),
         web_writings={mk: piece for mk, (piece, _) in used.items()},
-        unofficial_names={mk: tuple(sites) for mk, sites in unofficial.items()},
+        unofficial_names={mk: tuple(sites) for mk, (_, sites) in unofficial.items()},
+        unofficial_writings={mk: piece for mk, (piece, _) in unofficial.items()},
         dmm_names=tuple(dmm),
     )

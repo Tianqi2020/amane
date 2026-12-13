@@ -128,7 +128,8 @@ async def test_handler_disabled_does_nothing(repo: Repository, tmp_path: Path) -
     hot.performer_flag.enabled = False
     handler = PerformerFlagSyncHandler(repo, hot, object(), data_dir=tmp_path)  # type: ignore[arg-type]
     outcome = await handler.handle(PerformerFlagSyncPayload())
-    assert outcome.success and outcome.result is not None and outcome.result.stopped is not None  # 已跳过, 不算失败
+    assert outcome.success and outcome.result is not None and outcome.result.skipped  # 已跳过, 不算失败
+    assert outcome.result.stopped is None
     assert not (tmp_path / "performer-lists.db").exists()
     recompute = PerformerFlagRecomputeHandler(repo, hot, data_dir=tmp_path)
     skipped = await recompute.handle(PerformerFlagRecomputePayload())
@@ -136,49 +137,91 @@ async def test_handler_disabled_does_nothing(repo: Repository, tmp_path: Path) -
     assert not (tmp_path / "performer-lists.db").exists()
 
 
-async def test_handler_recompute_only_never_requests_sources(repo: Repository, tmp_path: Path) -> None:
-    await repo.upsert_metadata("DMM-001", raw={"dmm": {"actors": [], "tags": ["ニューハーフ"]}})
+async def test_handler_recompute_only_never_requests_sources_and_queues_a_recompute(
+    repo: Repository, tmp_path: Path
+) -> None:
     handler = PerformerFlagSyncHandler(repo, HotSettings(), object(), data_dir=tmp_path)  # type: ignore[arg-type]
     outcome = await handler.handle(PerformerFlagSyncPayload(recompute_only=True))
     assert outcome.success and outcome.result is not None
-    assert outcome.result.requests == 0 and outcome.result.films == {"confirmed": 1}
+    assert outcome.result.requests == 0 and outcome.result.recompute_queued
+    # 同步任务不在本任务里算标记, 另排一条 (loose 组); 已有排队中的不重复排
+    await handler.handle(PerformerFlagSyncPayload(recompute_only=True))
+    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)
+    assert len(tasks) == 1 and tasks[0].payload == {}
 
 
-async def test_recompute_tasks_merge_into_one_queued_task_and_do_not_block_sync(repo: Repository) -> None:
+class _Cfg:
+    def __init__(self, hot: HotSettings) -> None:
+        self.hot = hot
+
+
+async def test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop(
+    repo: Repository, tmp_path: Path
+) -> None:
     hot = HotSettings()
+    repo.set_performer_flag_pending(tmp_path / "pending")
     for metadata_id in (5, 6, 7):
         await queue_performer_flag_recompute(repo, hot, metadata_id=metadata_id)
     await queue_performer_flag_recompute(repo, hot, actor_id=9)
-    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=50)
-    assert len(tasks) == 1
-    assert tasks[0].payload == {"metadata_ids": [5, 6, 7], "actor_ids": [9]}
-    # 同步是另一个类型: 不被排队中的重算挡住
-    assert await repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload()) is not None
-    # 关闭功能不排; 缺 id 不排
+    assert repo.performer_flags_pending()
+    assert await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=50) == []  # 只记标记
+    # 关闭功能不记; 缺 id 不记
+    repo.clear_performer_flags_pending()
     hot.performer_flag.enabled = False
     await queue_performer_flag_recompute(repo, hot, metadata_id=8)
-    await queue_performer_flag_recompute(repo, HotSettings())  # 没给 id
+    await queue_performer_flag_recompute(repo, HotSettings())
+    assert not repo.performer_flags_pending()
+    # 自动循环: 有标记才排; 同步是另一个类型, 不被排队中的重算挡住
+    auto = PerformerFlagAutoSync(repo, _Cfg(HotSettings()), tmp_path)  # type: ignore[arg-type]
+    assert not await auto.tick_recompute(now=0.0)
+    repo.mark_performer_flags_pending()
+    assert await auto.tick_recompute(now=0.0)
+    assert not repo.performer_flags_pending()
     tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=50)
-    assert len(tasks) == 1 and tasks[0].payload["metadata_ids"] == [5, 6, 7]
+    assert len(tasks) == 1 and tasks[0].payload == {}
+    assert await repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload()) is not None
 
 
-async def test_alias_change_queues_a_recompute_when_enabled(repo: Repository) -> None:
+async def test_recompute_min_interval_merges_pending_marks(repo: Repository, tmp_path: Path) -> None:
+    hot = HotSettings()
+    hot.performer_flag.recompute_min_interval_minutes = 10
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    auto = PerformerFlagAutoSync(repo, _Cfg(hot), tmp_path)  # type: ignore[arg-type]
+    repo.mark_performer_flags_pending()
+    assert await auto.tick_recompute(now=1000.0)
+    assert len(await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)) == 1
+    repo.mark_performer_flags_pending()
+    assert not await auto.tick_recompute(now=1000.0 + 599)  # 不到最短间隔: 标记留着, 不排
+    assert repo.performer_flags_pending()
+    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)
+    assert len(tasks) == 1
+    assert not await auto.tick_recompute(now=1000.0 + 601)  # 到点: 清标记, 已有排队中的任务就不另建
+    assert not repo.performer_flags_pending()
+    assert len(await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)) == 1
+    # 功能关闭: 不排, 标记也不动
+    hot.performer_flag.enabled = False
+    repo.mark_performer_flags_pending()
+    assert not await auto.tick_recompute(now=99999.0)
+    assert repo.performer_flags_pending()
+
+
+async def test_alias_change_marks_pending_when_enabled(repo: Repository, tmp_path: Path) -> None:
     await repo.upsert_metadata("ABC-001", actors=["某演员"])
     actor = (await repo.get_actors_by_names(["某演员"]))[0]
     assert actor.id is not None
-    await repo.update_actor(actor.id, aliases=["別名A"])  # 没挂开关: 不排
-    assert await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10) == []
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    await repo.update_actor(actor.id, aliases=["別名A"])  # 没挂开关: 不记
+    assert not repo.performer_flags_pending()
     repo.set_performer_flag_gate(lambda: True)
     await repo.update_actor(actor.id, aliases=["別名B"])
-    await repo.update_actor(actor.id, aliases=["別名C"])
-    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)
-    assert len(tasks) == 1 and tasks[0].payload["actor_ids"] == [actor.id]
+    assert repo.performer_flags_pending()
+    assert await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10) == []
 
 
 async def test_recompute_handler_runs_full(repo: Repository, tmp_path: Path) -> None:
     await repo.upsert_metadata("DMM-001", raw={"dmm": {"actors": [], "tags": ["ニューハーフ"]}})
     handler = PerformerFlagRecomputeHandler(repo, HotSettings(), data_dir=tmp_path)
-    outcome = await handler.handle(PerformerFlagRecomputePayload(metadata_ids=[1]))
+    outcome = await handler.handle(PerformerFlagRecomputePayload())
     assert outcome.success and outcome.result is not None
     assert outcome.result.films == {"confirmed": 1} and outcome.result.skipped is None
 

@@ -57,6 +57,7 @@ from ..handlers import (
     VideoInfoBackfillHandler,
 )
 from ..handlers.duration_review import check_durations
+from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.store import LineageStore
@@ -486,6 +487,7 @@ class AppRuntime:
         # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
         self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
+        self.repo.set_performer_flag_pending(self.config.cold.data_dir / PENDING_FILENAME)  # (fork)
         self._bind_semantic_bridge()
 
     def _bind_semantic_bridge(self) -> None:

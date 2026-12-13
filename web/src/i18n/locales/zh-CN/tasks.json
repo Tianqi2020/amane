@@ -503,6 +503,8 @@
       "skipped": "已跳过: {{value}}"
     },
     "performerFlagSync": {
+      "skipped": "已跳过: {{value}}",
+      "recomputeQueued": "同步完成后已另排一条标记重算",
       "stopped": "来源拒绝或要求验证, 已停止: {{value}}",
       "level": {
         "confirmed": "确认",
