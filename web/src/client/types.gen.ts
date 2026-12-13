@@ -1685,7 +1685,7 @@ export type CostarEntry = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'approved' | null;
     /**
      * Sources
      */
@@ -1735,7 +1735,7 @@ export type CostarItem = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'approved' | null;
     /**
      * Sources
      */
@@ -4816,7 +4816,7 @@ export type FileMarksItem = {
     /**
      * Has Subtitle
      *
-     * 重新检测后的中字相位 (文件名标记或同目录外挂字幕)
+     * 重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)
      */
     has_subtitle: boolean;
     /**
@@ -7526,8 +7526,30 @@ export type MediaFileResponse = {
     uncensored?: boolean;
     /**
      * Has Subtitle
+     *
+     * 中字生效值: 已判定取 chinese_subtitle, 否则取 has_external_subtitle; 文件名里的标记不算
      */
     has_subtitle?: boolean;
+    /**
+     * Has External Subtitle
+     *
+     * 同目录有关联字幕文件 (第一层事实, 不看语言)
+     */
+    has_external_subtitle?: boolean;
+    /**
+     * Chinese Subtitle
+     *
+     * 关联字幕正文是否判为中文; 空为还没判定
+     */
+    chinese_subtitle?: boolean | null;
+    /**
+     * Subtitle Judgement
+     *
+     * 判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论
+     */
+    subtitle_judgement?: {
+        [key: string]: unknown;
+    } | null;
     /**
      * Definition
      */
@@ -11434,6 +11456,10 @@ export type RefreshResult = {
      * Scrape
      */
     scrape: number;
+    /**
+     * Duplicates
+     */
+    duplicates?: number;
 };
 
 /**
