@@ -494,3 +494,49 @@ async def test_write_tools_declared_up_front(write_deps: AgentDeps, api_type: Ap
     assert "load_capability" not in names
     assert _write_tool_names() <= names
     assert {"sql_explore", "sql_deliver", "inspect_result"} <= names
+
+
+@pytest.mark.asyncio
+async def test_agent_library_changes_maintain_scan_only_alerts(write_deps: AgentDeps, tmp_path: Path) -> None:
+    """AI 助手删库清告警 (含别的库的同组告警)、改库名后告警正文随之重算, 与 HTTP 路由走同一套."""
+    import asyncio
+
+    from amane.app.alerts import AlertBoard
+    from amane.handlers import scan_duplicates
+    from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT, refresh_scan_only_alerts
+    from amane.handlers.scrape import set_alert_sink
+
+    board = AlertBoard()
+    set_alert_sink(board)
+    try:
+        repo = write_deps.repo
+        libs = []
+        for name, folder in (("甲库", "dir_a"), ("乙库", "dir_b")):
+            root = tmp_path / folder
+            root.mkdir()
+            (root / "AIAV-001.mp4").write_bytes(b"v")
+            lib = await repo.create_library(name=name, path=str(root))
+            assert lib.id is not None
+            await repo.create_media_file(lib.id, path=str(root / "AIAV-001.mp4"), number="AIAV-001", size=1)
+            libs.append(lib)
+        first, second = libs
+        await refresh_scan_only_alerts(repo, board)
+        assert len(board.items()) == 2
+        cap = build_library_ops_capability()
+
+        updated = await tool_fn(cap, "update_library")(
+            ToolCallContext(write_deps), library_id=second.id, patch={"name": "丙库"}
+        )
+        assert updated == TOOL_OK
+        await asyncio.gather(*scan_duplicates._background)
+        first_alert = next(a for a in board.items() if a.key == f"{SCAN_ONLY_DUPLICATES_ALERT}:{first.id}")
+        assert "丙库" in first_alert.params["detail"] and "乙库" not in first_alert.params["detail"]
+
+        deleted = await tool_fn(cap, "delete_library")(
+            ToolCallContext(write_deps, tool_call_id="tc", tool_call_approved=True), library_id=second.id
+        )
+        assert deleted == TOOL_OK
+        await asyncio.gather(*scan_duplicates._background)
+        assert board.items() == []
+    finally:
+        set_alert_sink(None)

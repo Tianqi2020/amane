@@ -20036,6 +20036,11 @@ export const RefreshResultSchema = {
         scrape: {
             type: 'integer',
             title: 'Scrape'
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
         }
     },
     type: 'object',
