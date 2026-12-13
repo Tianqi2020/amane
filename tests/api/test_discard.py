@@ -720,4 +720,3 @@ async def test_batch_discard_endpoints_reject_unknown_fields(
     assert await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=10) == []
     ok = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": meta.id}]})
     assert ok.status_code == 202
-
