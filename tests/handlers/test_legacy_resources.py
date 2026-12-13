@@ -9,6 +9,7 @@ from structlog.testing import capture_logs
 
 from amane.config import HotSettings, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
+from amane.enums import WatermarkTarget
 from amane.handlers.file import execute_file_operations
 from amane.media import ResourceStore
 from amane.net.http import WebClient
@@ -718,18 +719,26 @@ async def test_existing_thumb_prefers_legacy_fanart(resource_store: ResourceStor
 
 @pytest.mark.asyncio
 async def test_existing_thumb_fanart_follows_watermark_setting(resource_store: ResourceStore, tmp_path: Path):
-    """L-c: 没有旧 fanart 时, 只有没开封面角标才用新位置的 thumb 补 fanart."""
-    for enabled in (False, True):
-        root = tmp_path / f"out{enabled}"
-        src = tmp_path / f"s{enabled}" / "STARS-160" / "STARS-160.mp4"
+    """L-c: 没有旧 fanart 时, 只有没开水印才用新位置的 thumb 补 fanart.
+
+    只有水印总开关关着才补 (库里的 thumb 可能是旧版本打过角标的, 开着水印时一律不用它补, 不看 targets)."""
+    cases = [
+        ("off", WatermarkConfig(enabled=False, targets=[WatermarkTarget.THUMB]), True),
+        ("poster_only", WatermarkConfig(enabled=True), False),
+        ("thumb", WatermarkConfig(enabled=True, targets=[WatermarkTarget.THUMB]), False),
+        ("both", WatermarkConfig(enabled=True, targets=list(WatermarkTarget)), False),
+    ]
+    for name, watermark, expect_fanart in cases:
+        root = tmp_path / f"out{name}"
+        src = tmp_path / f"s{name}" / "STARS-160" / "STARS-160.mp4"
         src.parent.mkdir(parents=True)
         src.write_bytes(b"movie")
         meta = Metadata(number="STARS-160")
         paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=src)
         _img(paths.thumb, "red")
         _img(paths.poster, "green")
-        await _run(resource_store, src, root, meta, None, config=_hot(watermark=WatermarkConfig(enabled=enabled)))
-        assert paths.fanart.exists() is (not enabled)
+        await _run(resource_store, src, root, meta, None, config=_hot(watermark=watermark))
+        assert paths.fanart.exists() is expect_fanart, name
 
 
 @pytest.mark.asyncio

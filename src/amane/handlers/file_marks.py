@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from ..config import HotSettings
 from ..db.models import Library, MediaFile, Metadata
 from ..db.repository import Repository
+from ..enums import WatermarkTarget
 from ..library import TrashBatch, TrashBatchKind
 from ..media import ResourceStore
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_file_marks
@@ -136,14 +137,16 @@ def _place_marked_covers(
         keep=False,
     ) as placer:
 
-        def report(label: str, target: Path, source: Path | None, *, crop: bool = False) -> _ImageReport:
+        def report(
+            label: str, target: Path, source: Path | None, kind: WatermarkTarget, *, crop: bool = False
+        ) -> _ImageReport:
             if target not in existing:
                 return _ImageReport(outcome=_ImageOutcome.NO_TARGET, note=f"库里没有{label} ({target.name}), 已跳过")
             if source is None:
                 return _ImageReport(outcome=_ImageOutcome.NO_SOURCE, note=f"{label}没有可用的无水印源图, 已跳过")
             try:
                 result = (
-                    placer.place_cropped_poster(source, target) if crop else placer.place(source, target, cover=True)
+                    placer.place_cropped_poster(source, target) if crop else placer.place(source, target, cover=kind)
                 )
             except OSError as exc:
                 logger.warning("file marks image failed", target=str(target), error=str(exc))
@@ -156,12 +159,12 @@ def _place_marked_covers(
                 return _ImageReport(outcome=_ImageOutcome.FAILED, note=f"{label}从封面裁切失败, 原图保留")
             return _ImageReport(outcome=_PLACE_TO_REPORT[result])
 
-        reports.append(report("缩略图", paths.thumb, thumb_local))
+        reports.append(report("缩略图", paths.thumb, thumb_local, WatermarkTarget.THUMB))
         # 海报没有源图时按整理同样的规则从封面裁切.
         if poster_local is not None:
-            reports.append(report("海报", paths.poster, poster_local))
+            reports.append(report("海报", paths.poster, poster_local, WatermarkTarget.POSTER))
         else:
-            reports.append(report("海报", paths.poster, thumb_local, crop=True))
+            reports.append(report("海报", paths.poster, thumb_local, WatermarkTarget.POSTER, crop=True))
     return reports
 
 
