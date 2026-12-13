@@ -453,3 +453,22 @@ async def test_review_retry_applies_the_same_screen(
     else:
         assert after_row.status is NfoReviewStatus.LLM and after_row.choice is NfoReviewChoice.ONLINE
         assert after.actors == ["演员甲"]
+
+
+@pytest.mark.asyncio
+async def test_variant_spelling_is_recognised_through_the_match_key() -> None:
+    """旧 NFO 写繁体、网上写简体 (别名 ``紺野光``, 网上 ``绀野光``): 展示名查不到, 比对键能对上同一个演员."""
+    from amane.utils.name_key import match_key
+
+    async def by_key(keys: Collection[str]) -> Mapping[str, frozenset[int]]:
+        return {k: frozenset({424}) for k in keys if k == match_key("紺野光")}
+
+    ctx = RuleContext(actor_identity=_ctx().actor_identity, actor_key_ids=by_key)
+    screen = await screen_legacy_actors(
+        ["紺野光", "咲坂花恋"],
+        ["绀野光", "咲坂花恋"],
+        {"javbus": ["绀野光", "咲坂花恋"]},
+        ctx,
+        policy=LegacyActorPolicy.DROP,
+    )
+    assert not screen.unsupported
