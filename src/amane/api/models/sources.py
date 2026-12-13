@@ -29,8 +29,8 @@ class SourcesPurgeRequest(BaseModel):
         default=None,
         description="真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409",
     )
-    retention_months: int | None = Field(
-        default=None, ge=0, description="真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值"
+    retention_days: int | None = Field(
+        default=None, ge=1, description="真清必填: 预览返回的 ``retention_days``; 清理记录里记这个值"
     )
 
     @model_validator(mode="after")
@@ -41,10 +41,10 @@ class SourcesPurgeRequest(BaseModel):
             or self.snapshots is None
             or self.resource_fetches is None
             or self.ids_digest is None
-            or self.retention_months is None
+            or self.retention_days is None
         ):
             raise ValueError(
-                "真清必须带上预览得到的 cutoff、scope、snapshots、resource_fetches、ids_digest 和 retention_months"
+                "真清必须带上预览得到的 cutoff、scope、snapshots、resource_fetches、ids_digest 和 retention_days"
             )
         return self
 
