@@ -155,7 +155,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `sources` (Hot)
 
-第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). `retention_months` (默认 6): 被新版本取代的旧快照按取代时间超过它才清, 默认范围 (`purge_scope = superseded_only`) 下每个对象每个站 (含规范化后的详情页网址) 的当前快照不清 (`resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `purge_scope = all` 当前快照也可清, **待用户确认**: 设置里藏起来, 确认前接口与自动清理遇到它一律拒绝; `auto_purge` (默认关) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
+第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). 三项设置 (设置页「来源库」一节, 用户 2026-12-12 定): `retention_days` (默认 183 (旧默认 6 个月的换算), 范围 1 ~ 3650 天; 旧键 `retention_months` 加载时由 `SourcesConfig` 的 before 校验器换算成天, 一个月按 30.4375 天四舍五入, 新旧键同时在时以新键为准); `purge_scope` (单选, 默认 `superseded_only` 只清被新版本取代、取代时间超过保留期的旧快照; `all` 连超期没再出现 (最后一次观测早于保留期) 的当前快照也清, 预览与确认框有明显警告; 两种范围下 `superseded_by = 0` 的行 (回填来的、该站该片仅有的最新一份) 与第二层还在引用的快照都永不清; 当前快照只在 `all` 范围下才可能被清, `resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `auto_purge` (默认关; 与范围 `all` 同时开着时每天会自动清掉超期的当前版本, 不经预览和确认, 设置说明里写明了, 设置页没有按字段的警告机制所以没加警告) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环), 关着只在数据管理页手动清, 自动与手动用同一份范围和天数. 预览返回 `retention_days`, 真清必须带回它, `purge_log` 新行记 `retention_days` (表结构 v7 补列; 旧行的 `retention_months` 原样保留, 还原 / 到期写的 `restore` / `expire` 行把两列都从原行抄过去; 回收包的 manifest 不记保留期, 所以旧包不受影响). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
 
 ## `test_mode` (Hot)
 
