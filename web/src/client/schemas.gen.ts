@@ -10224,6 +10224,7 @@ export const IdentityActionSchema = {
         'same',
         'nfo',
         'online',
+        'rejudge',
         'undo'
     ],
     title: 'IdentityAction'
@@ -10342,6 +10343,19 @@ export const IdentityResolveRequestSchema = {
                 }
             ],
             title: 'Note'
+        },
+        decided_by: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 100,
+                    pattern: '^(ui|api|thread:\\S.*)$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided By'
         }
     },
     type: 'object',
@@ -10367,6 +10381,13 @@ export const IdentityResolveResponseSchema = {
             type: 'boolean',
             title: 'Organize Ready',
             default: false
+        },
+        rescrape_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Rescrape Task Ids'
         }
     },
     type: 'object',
