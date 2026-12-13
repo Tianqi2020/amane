@@ -18,6 +18,7 @@ RENAMING = (
     TaskType.DISCARD_MOVIE_NFO,
     TaskType.SCAN_INVALID,
     TaskType.REFRESH,
+    TaskType.FILE_MARKS,
 )
 
 

@@ -368,6 +368,8 @@
       "nameCheckStopped": "Requests kept failing, so the name check stopped early; failed ones will be checked next time",
       "nameCheckUnavailable": "The sougouwiki source is unavailable; names were not checked"
     },
+    "fileMarksDeferred_one": "{{count}} subtitle was just modified or could not be read; scan again shortly",
+    "fileMarksDeferred_other": "{{count}} subtitles were just modified or could not be read; scan again shortly",
     "fileMarks": {
       "trigger": "Why: {{value}}",
       "skipped": "Not run: {{value}}",
@@ -639,7 +641,9 @@
         "replaced": "Replaced",
         "unreadable": "Unreadable"
       }
-    }
+    },
+    "fileMarksDeferred_one": "result.fileMarksDeferred",
+    "fileMarksDeferred_other": "result.fileMarksDeferred"
   },
   "status": {
     "queued": "Queued",
