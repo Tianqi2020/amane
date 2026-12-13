@@ -304,6 +304,11 @@ def set_alert_sink(sink: _AlertSink | None) -> None:
     _alert_sink = sink
 
 
+def alert_sink() -> _AlertSink | None:
+    """当前的系统告警栏; 没装配 (测试) 时为 None."""
+    return _alert_sink
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 

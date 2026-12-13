@@ -1,0 +1,163 @@
+"""只扫描的库: 扫描后对同番号文件只提醒, 不拦、不改库、不动文件."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.app.alerts import AlertBoard
+from amane.handlers import RefreshHandler, RefreshPayload, ScanMode
+from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT
+from amane.handlers.scrape import set_alert_sink
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+    from amane.app.alerts import SystemAlert
+    from amane.db.models import Library
+    from amane.db.repository import Repository
+    from amane.handlers.models import RefreshResult
+
+NUMBER = "AIAV-001"
+UNCENSORED_NFO = "<movie><tag>无码</tag></movie>"
+
+
+@pytest.fixture
+def board() -> Iterator[AlertBoard]:
+    alerts = AlertBoard()
+    set_alert_sink(alerts)
+    yield alerts
+    set_alert_sink(None)
+
+
+def _video(root: Path, rel: str, nfo: str | None = None) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"video")
+    if nfo is not None:
+        path.with_suffix(".nfo").write_text(nfo, encoding="utf-8")
+    return path
+
+
+async def _library(
+    repo: Repository, root: Path, name: str, *, auto_organize: bool = False, organize_target_id: int | None = None
+) -> Library:
+    root.mkdir(parents=True, exist_ok=True)
+    return await repo.create_library(
+        name=name, path=str(root), write_nfo=False, auto_organize=auto_organize, organize_target_id=organize_target_id
+    )
+
+
+async def _refresh(repo: Repository, lib: Library) -> RefreshResult:
+    assert lib.id is not None
+    result = await RefreshHandler(repo).handle(RefreshPayload(library_id=lib.id, path=lib.path))
+    assert result.success is True
+    assert result.result is not None
+    return result.result
+
+
+def _alerts(board: AlertBoard) -> list[SystemAlert]:
+    return [a for a in board.items() if a.code == SCAN_ONLY_DUPLICATES_ALERT]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_same_number_in_scan_only_library_raises_alert(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    a = _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    b = _video(tmp_path / "scan", f"b/{NUMBER} 2.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+
+    result = await _refresh(repo, lib)
+
+    assert result.duplicates == 1
+    [alert] = _alerts(board)
+    assert alert.params["library"] == "只扫描"
+    assert alert.params["count"] == "1"
+    assert NUMBER in alert.params["detail"]
+    assert str(a) in alert.params["detail"]
+    assert str(b) in alert.params["detail"]
+    assert "normal" in alert.params["detail"]
+    # 只提醒: 文件与库记录都不动, 没有搁置的审核.
+    assert a.exists() and b.exists()
+    assert len(await repo.list_media_files(library_id=lib.id, limit=None)) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_same_number_across_libraries_raises_alert(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    _video(tmp_path / "scan", f"{NUMBER}.mp4")
+    other = await _library(repo, tmp_path / "other", "别的库", auto_organize=True)
+    _video(tmp_path / "other", f"{NUMBER}.mkv")
+    await _refresh(repo, other)
+    assert _alerts(board) == []  # 会整理的库不提醒
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+
+    result = await _refresh(repo, lib)
+
+    assert result.duplicates == 1
+    assert "别的库" in _alerts(board)[0].params["detail"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_version_is_not_reported(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "scan", f"b/{NUMBER}.mp4", nfo=UNCENSORED_NFO)
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+
+    result = await _refresh(repo, lib)
+
+    assert result.duplicates == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organizing_library_is_left_to_organize_check(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    _video(tmp_path / "auto", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "auto", f"b/{NUMBER} 2.mp4")
+    lib = await _library(repo, tmp_path / "auto", "自动整理", auto_organize=True)
+
+    result = await _refresh(repo, lib)
+
+    assert result.duplicates == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_target_library_is_not_scan_only(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    _video(tmp_path / "dest", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "dest", f"b/{NUMBER} 2.mp4")
+    dest = await _library(repo, tmp_path / "dest", "去向库")
+    await _library(repo, tmp_path / "src", "来源库", organize_target_id=dest.id)
+
+    assert (await _refresh(repo, dest)).duplicates == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_repeated_scan_does_not_repeat_alert(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    gone = _video(tmp_path / "scan", f"b/{NUMBER} 2.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    changes: list[int] = []
+    board.on_change = lambda: changes.append(1)
+
+    await _refresh(repo, lib)
+    first = _alerts(board)[0]
+    await _refresh(repo, lib)
+    await _refresh(repo, lib)
+
+    assert len(_alerts(board)) == 1
+    assert _alerts(board)[0] is first  # 没有重新登记
+    assert len(changes) == 1
+
+    # 重复消失后告警清掉.
+    gone.unlink()
+    assert lib.id is not None
+    await RefreshHandler(repo).handle(
+        RefreshPayload(library_id=lib.id, path=lib.path, scan={ScanMode.add, ScanMode.remove})
+    )
+    assert _alerts(board) == []
