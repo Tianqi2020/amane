@@ -3,7 +3,7 @@
 import asyncio
 import random
 import tracemalloc
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -341,6 +341,70 @@ class TestExchangeQueueTime:
             await client.request("GET", "https://example.com/x")
         [ex] = recorder.exchanges
         assert ex["queue_ms"] >= 350 and ex["elapsed_ms"] < 200
+
+
+_REAL_SLEEP = asyncio.sleep
+
+
+class _FailingLimiter:
+    """排队等了一会儿之后在 acquire 里出错 (模拟排队中途被取消 / 站点被停用)."""
+
+    def __init__(self, delay: float) -> None:
+        self._delay = delay
+
+    async def acquire(self) -> None:
+        await _REAL_SLEEP(self._delay)
+        raise RuntimeError("boom")
+
+
+def _slow_slot(delay: float) -> Any:
+    @asynccontextmanager
+    async def slot(_host: str | None) -> AsyncIterator[None]:
+        await _REAL_SLEEP(delay)
+        yield
+
+    return slot
+
+
+class TestQueueTimeAccounting:
+    """Q184 补测: 多次尝试的排队累加, 排队中途出错也计排队, 失败日志的 duration_s 不含排队."""
+
+    @pytest.mark.asyncio
+    async def test_queue_accumulates_across_retries(self, monkeypatch: pytest.MonkeyPatch):
+        recorder = _FakeRecorder()
+        monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
+        client = WebClient(max_retries=1, limiters=RateLimiters(default_rate=100))
+        stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=503), _StubResponse()))
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)  # 重试间隔不真等; 排队用 _REAL_SLEEP
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(0.0))
+        monkeypatch.setattr(client._limiters, "slot", _slow_slot(0.2))
+        await client.request("GET", "https://example.com/x")
+        [ex] = recorder.exchanges
+        assert ex["queue_ms"] >= 380  # 两次尝试各等一次名额
+        assert ex["elapsed_ms"] < 200
+
+    @pytest.mark.asyncio
+    async def test_queue_interrupted_by_error_still_counts(self, monkeypatch: pytest.MonkeyPatch):
+        recorder = _FakeRecorder()
+        monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
+        stub_web_session(monkeypatch, client, _StubSession(_StubResponse()))
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _FailingLimiter(0.4))
+        with pytest.raises(RequestError):
+            await client.request("GET", "https://example.com/x")
+        [ex] = recorder.exchanges
+        assert ex["queue_ms"] >= 350 and ex["elapsed_ms"] < 200
+
+    @pytest.mark.asyncio
+    async def test_request_failed_log_duration_excludes_queue(self, monkeypatch: pytest.MonkeyPatch):
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
+        stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=404)))
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(0.4))
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", "https://example.com/x")
+        [failed] = [e for e in logs if e["event"] == "request failed"]
+        assert failed["queue_s"] >= 0.35
+        assert failed["duration_s"] < 0.2
 
 
 async def _no_sleep(_seconds: float) -> None:
