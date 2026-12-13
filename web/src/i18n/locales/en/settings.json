@@ -24,6 +24,7 @@
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
     "facet_names": "Studio / label names",
+    "performer_flag": "Performer flag",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
@@ -55,6 +56,7 @@
       "cleanup": "Legacy files & trash",
       "facet_dedup": "Duplicate names",
       "facet_names": "Studio / label names",
+      "performer_flag": "Performer flag",
       "library_view": "Library display & search",
       "llm": "Translation",
       "ruling": "LLM rulings & dedup",
@@ -96,7 +98,8 @@
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand on the Data page (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
-    "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing"
+    "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
+    "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -1369,6 +1372,8 @@
           "outputs_check": "Verify output manifest",
           "facet_dedup": "Facet dedup",
           "facet_names_sync": "Sync studio / label names",
+          "performer_flag_sync": "Sync performer flag lists",
+          "performer_flag_recompute": "Recompute performer flags",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1403,6 +1408,8 @@
             "outputs_check": "Verify output manifest",
             "facet_dedup": "Facet dedup",
             "facet_names_sync": "Sync studio / label names",
+            "performer_flag_sync": "Sync performer flag lists",
+            "performer_flag_recompute": "Recompute performer flags",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -1441,6 +1448,8 @@
           "outputs_check": "Verify output manifest",
           "facet_dedup": "Facet dedup",
           "facet_names_sync": "Sync studio / label names",
+          "performer_flag_sync": "Sync performer flag lists",
+          "performer_flag_recompute": "Recompute performer flags",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1477,6 +1486,8 @@
           "outputs_check": "Verify output manifest",
           "facet_dedup": "Facet dedup",
           "facet_names_sync": "Sync studio / label names",
+          "performer_flag_sync": "Sync performer flag lists",
+          "performer_flag_recompute": "Recompute performer flags",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
@@ -1511,6 +1522,8 @@
             "outputs_check": "Verify output manifest",
             "facet_dedup": "Facet dedup",
             "facet_names_sync": "Sync studio / label names",
+            "performer_flag_sync": "Sync performer flag lists",
+            "performer_flag_recompute": "Recompute performer flags",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
@@ -2131,6 +2144,40 @@
             "director": "Director"
           }
         }
+      }
+    },
+    "performer_flag": {
+      "enabled": {
+        "label": "Enable flags",
+        "description": "When off, list sources are not synced and flags are not recalculated (existing flags are kept and still shown)"
+      },
+      "av_somurie": {
+        "label": "Use av-somurie",
+        "description": "Fetch actor list and works from av-somurie (public WordPress API; a full pass takes about 60 requests, later passes only fetch what changed)"
+      },
+      "nhpedia": {
+        "label": "Use NHpedia",
+        "description": "Fetch actor list, aliases and works from NHpedia (one page per actor, in batches)"
+      },
+      "auto_sync": {
+        "label": "Scheduled sync",
+        "description": "Sync the list sources every sync interval; when off, only the manual Sync now button syncs"
+      },
+      "sync_interval_days": {
+        "label": "Sync interval (days)",
+        "description": "Interval of the scheduled sync; while NHpedia still has pages not fetched yet, the next batch runs a day later"
+      },
+      "nhpedia_pages_per_run": {
+        "label": "NHpedia pages per batch",
+        "description": "Most NHpedia actor pages fetched per sync (at least 10 s apart, 150 pages take about 25 minutes; the first full fetch needs several syncs)"
+      },
+      "nhpedia_refresh_days": {
+        "label": "NHpedia recheck interval (days)",
+        "description": "Days before an already fetched actor page is fetched again"
+      },
+      "recompute_min_interval_minutes": {
+        "label": "Minimum recompute interval (minutes)",
+        "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
       }
     },
     "facet_names": {
