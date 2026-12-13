@@ -1748,6 +1748,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             self._repo.get_actor_genders,
             genders_from_raw(site_raw),
             plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
+            actor_identity=self._load_actor_identity,
         )
         # 旧 NFO 独有的演员 (网上有名单却没有这个人) 进比对前先筛 (Q178); 用户锁着的演员字段不碰.
         screen: LegacyActorScreen | None = None
