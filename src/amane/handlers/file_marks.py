@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from ..config import HotSettings
 from ..db.models import Library, MediaFile, Metadata
 from ..db.repository import Repository
+from ..enums import WatermarkTarget
 from ..library import TrashBatch, TrashBatchKind
 from ..media import ResourceStore
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_file_marks
@@ -62,7 +63,9 @@ class FileMarksItem(BaseModel):
 
     id: int | None
     path: str
-    has_subtitle: bool = Field(description="重新检测后的中字相位 (文件名标记或同目录外挂字幕)")
+    has_subtitle: bool = Field(
+        description="重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)"
+    )
     definition: str | None = Field(description="有效分辨率档位 (实测优先, 否则文件名标记)")
     frame_rate: int | None = Field(description="标称帧率 (整数 fps), 读不出为空")
     stereo_format: StereoFormat | None = Field(description="有效立体排布, 无 / 未知为空")
@@ -136,14 +139,16 @@ def _place_marked_covers(
         keep=False,
     ) as placer:
 
-        def report(label: str, target: Path, source: Path | None, *, crop: bool = False) -> _ImageReport:
+        def report(
+            label: str, target: Path, source: Path | None, kind: WatermarkTarget, *, crop: bool = False
+        ) -> _ImageReport:
             if target not in existing:
                 return _ImageReport(outcome=_ImageOutcome.NO_TARGET, note=f"库里没有{label} ({target.name}), 已跳过")
             if source is None:
                 return _ImageReport(outcome=_ImageOutcome.NO_SOURCE, note=f"{label}没有可用的无水印源图, 已跳过")
             try:
                 result = (
-                    placer.place_cropped_poster(source, target) if crop else placer.place(source, target, cover=True)
+                    placer.place_cropped_poster(source, target) if crop else placer.place(source, target, cover=kind)
                 )
             except OSError as exc:
                 logger.warning("file marks image failed", target=str(target), error=str(exc))
@@ -156,12 +161,12 @@ def _place_marked_covers(
                 return _ImageReport(outcome=_ImageOutcome.FAILED, note=f"{label}从封面裁切失败, 原图保留")
             return _ImageReport(outcome=_PLACE_TO_REPORT[result])
 
-        reports.append(report("缩略图", paths.thumb, thumb_local))
+        reports.append(report("缩略图", paths.thumb, thumb_local, WatermarkTarget.THUMB))
         # 海报没有源图时按整理同样的规则从封面裁切.
         if poster_local is not None:
-            reports.append(report("海报", paths.poster, poster_local))
+            reports.append(report("海报", paths.poster, poster_local, WatermarkTarget.POSTER))
         else:
-            reports.append(report("海报", paths.poster, thumb_local, crop=True))
+            reports.append(report("海报", paths.poster, thumb_local, WatermarkTarget.POSTER, crop=True))
     return reports
 
 
@@ -259,10 +264,8 @@ async def _update_one(
     is_vr = metadata.vr if metadata is not None else False
     # 分辨率按当前 VR 状态现算: 标签手动编辑等路径不会重算存的列.
     definition = await sync_effective_definition(repo, media, is_vr=is_vr)
-    # 水印相位与整理同源: 文件名标记 + 外挂字幕, 分辨率换成有效值 (实测优先).
-    file_info = replace(
-        parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle), definition=definition
-    )
+    # 水印相位与整理同源: 中字取生效值 (判为中文的外挂字幕), 分辨率换成有效值 (实测优先).
+    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
 
     linked = normalize_link_template(library.link_template) is not None
     paths: ResolvedPaths | None = None
