@@ -1,17 +1,15 @@
-"""界面文案: 快照里已有键的插值变量不能变 (全局替换变量名曾把别人的文案改坏).
+"""界面文案: 同一个键在 en 与 zh-CN 里的插值变量集合必须一致 (全局替换变量名、删掉 ``{{x}}`` 都会让两边对不上).
 
-基线是 ``tests/i18n_placeholders.json`` (各语言文件现有键的插值变量快照), 不依赖 git. 有意改变量或新增键时更新快照:
-``uv run python tests/test_i18n_placeholders.py --update`` (只存带变量的键; 只增补新键、不改已有键的变量, 改已有键的变量须手改快照并在评审里说明).
+不冻快照、不依赖 git: 新增键与合理的改动不会让测试变红, 只有两种语言的变量对不上才失败.
+英文的复数键 (``_one`` / ``_other``) 中文没有对应键时跳过, 只比两边都有的键.
 """
 
 import json
 import re
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCALES = ROOT / "web" / "src" / "i18n" / "locales"
-SNAPSHOT = Path(__file__).with_name("i18n_placeholders.json")
 _VAR = re.compile(r"\{\{\s*([\w.]+)")
 
 
@@ -21,31 +19,40 @@ def _flatten(node: object, prefix: str = "") -> dict[str, str]:
     return {prefix[:-1]: node} if isinstance(node, str) else {}
 
 
-def _current() -> dict[str, dict[str, list[str]]]:
-    out: dict[str, dict[str, list[str]]] = {}
-    for path in sorted(LOCALES.glob("*/*.json")):
-        texts = _flatten(json.loads(path.read_text(encoding="utf-8")))
-        out[f"{path.parent.name}/{path.name}"] = {
-            k: sorted(set(_VAR.findall(t))) for k, t in texts.items() if "{{" in t
-        }
+def _load(lang: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for path in sorted((LOCALES / lang).glob("*.json")):
+        for key, text in _flatten(json.loads(path.read_text(encoding="utf-8"))).items():
+            out[f"{path.name}:{key}"] = text
     return out
 
 
-def test_existing_keys_keep_their_interpolation_variables() -> None:
-    baseline = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
-    current = _current()
-    changed = {
-        f"{file}:{key}": (variables, current[file][key])
-        for file, keys in baseline.items()
-        for key, variables in keys.items()
-        if current.get(file, {}).get(key, variables) != variables
+def _variables(text: str) -> set[str]:
+    return set(_VAR.findall(text))
+
+
+def _mismatches(en: dict[str, str], zh: dict[str, str]) -> dict[str, tuple[set[str], set[str]]]:
+    return {
+        key: (_variables(en[key]), _variables(zh[key]))
+        for key in en.keys() & zh.keys()
+        if _variables(en[key]) != _variables(zh[key])
     }
-    assert changed == {}, "插值变量变了; 有意改动请更新 tests/i18n_placeholders.json"
 
 
-if __name__ == "__main__":
-    if "--update" not in sys.argv:
-        raise SystemExit("用法: python tests/test_i18n_placeholders.py --update")
-    old = json.loads(SNAPSHOT.read_text(encoding="utf-8")) if SNAPSHOT.exists() else {}
-    merged = {file: {**keys, **old.get(file, {})} for file, keys in _current().items()}
-    SNAPSHOT.write_text(json.dumps(merged, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+def test_en_and_zh_cn_use_the_same_interpolation_variables() -> None:
+    en, zh = _load("en"), _load("zh-CN")
+    assert en and zh
+    assert _mismatches(en, zh) == {}
+
+
+def test_detector_catches_a_deleted_placeholder() -> None:
+    """变异: 删掉某个键里的某个 ``{{x}}`` (其余变量还在也算), 检查必须失败."""
+    en, zh = _load("en"), _load("zh-CN")
+    key = next(k for k in sorted(en.keys() & zh.keys()) if _variables(zh[k]))
+    name = min(_variables(zh[key]))
+    mutated = {**zh, key: re.sub(r"\{\{\s*" + re.escape(name) + r"[^}]*\}\}", "", zh[key])}
+    assert _variables(mutated[key]) != _variables(zh[key])
+    assert key in _mismatches(en, mutated)
+    # 整个键的变量被删光: 同样必须被发现.
+    stripped = {**zh, key: re.sub(r"\{\{[^}]*\}\}", "", zh[key])}
+    assert key in _mismatches(en, stripped)

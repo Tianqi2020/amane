@@ -1,5 +1,6 @@
 """/libraries 端点测试"""
 
+import asyncio
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -7,7 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import TaskType
-from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT
+from amane.handlers import scan_duplicates
+from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT, refresh_scan_only_alerts
 from amane.organize import VIDEO_TEMPLATE_DEFAULT
 from tests.helpers import requires_symlink
 
@@ -833,4 +835,116 @@ class TestScanOnlyDuplicateAlerts:
         resp = await client.patch(f"libraries/{lib['id']}", json={"organize_target_path": str(safe_path / "dest")})
 
         assert resp.status_code == 200, resp.text
+        await self._drain()
         assert key not in {a.key for a in app.state.runtime.alerts.items()}
+
+    @staticmethod
+    async def _seed(app: FastAPI, lib: dict[str, object], root: Path, *names: str) -> None:
+        """在库目录里放真实文件并登记库内索引 (文件名即番号来源)."""
+        repo: Repository = app.state.runtime.repo
+        for name in names:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"video")
+            await repo.create_media_file(int(str(lib["id"])), path=str(path), size=5)
+
+    @staticmethod
+    async def _drain() -> None:
+        """等后台重算跑完."""
+        await asyncio.gather(*scan_duplicates._background)
+
+    @staticmethod
+    def _alerts(app: FastAPI) -> dict[str, dict[str, str]]:
+        return {a.key: dict(a.params) for a in app.state.runtime.alerts.items() if a.code == SCAN_ONLY_DUPLICATES_ALERT}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_delete_library_refreshes_other_alerts(self, client: AsyncClient, app: FastAPI, safe_path: Path):
+        """A、B 同番号: 删掉 B 后 A 的告警随之消失 (不再列着 B 的文件)."""
+        a = await self._create(client, safe_path / "a")
+        b = await self._create(client, safe_path / "b")
+        await self._seed(app, a, safe_path / "a", "AIAV-001.mp4")
+        await self._seed(app, b, safe_path / "b", "AIAV-001.mkv")
+        repo, alerts = app.state.runtime.repo, app.state.runtime.alerts
+        await refresh_scan_only_alerts(repo, alerts)
+        assert set(self._alerts(app)) == {
+            f"{SCAN_ONLY_DUPLICATES_ALERT}:{a['id']}",
+            f"{SCAN_ONLY_DUPLICATES_ALERT}:{b['id']}",
+        }
+
+        assert (await client.delete(f"libraries/{b['id']}")).status_code == 200
+        await self._drain()
+
+        assert self._alerts(app) == {}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_delete_target_library_makes_source_scan_only(
+        self, client: AsyncClient, app: FastAPI, safe_path: Path
+    ):
+        """删掉去向库 T: 指向它的来源库 S 变成只扫描库, 它的同番号提醒随之出现."""
+        target = await self._create(client, safe_path / "t")
+        source = await self._create(client, safe_path / "s", organize_target_id=target["id"])
+        await self._seed(app, source, safe_path / "s", "a/AIAV-001.mp4", "b/AIAV-001 2.mp4")
+        await refresh_scan_only_alerts(app.state.runtime.repo, app.state.runtime.alerts)
+        assert self._alerts(app) == {}  # S 配了去向, 由整理阶段查重
+
+        assert (await client.delete(f"libraries/{target['id']}")).status_code == 200
+        await self._drain()
+
+        assert list(self._alerts(app)) == [f"{SCAN_ONLY_DUPLICATES_ALERT}:{source['id']}"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_rename_updates_library_name_in_other_alerts(
+        self, client: AsyncClient, app: FastAPI, safe_path: Path
+    ):
+        a = await self._create(client, safe_path / "a", name="甲库")
+        b = await self._create(client, safe_path / "b", name="乙库")
+        await self._seed(app, a, safe_path / "a", "AIAV-001.mp4")
+        await self._seed(app, b, safe_path / "b", "AIAV-001.mkv")
+        await refresh_scan_only_alerts(app.state.runtime.repo, app.state.runtime.alerts)
+        assert "乙库" in self._alerts(app)[f"{SCAN_ONLY_DUPLICATES_ALERT}:{a['id']}"]["detail"]
+
+        assert (await client.patch(f"libraries/{b['id']}", json={"name": "丙库"})).status_code == 200
+        await self._drain()
+
+        detail = self._alerts(app)[f"{SCAN_ONLY_DUPLICATES_ALERT}:{a['id']}"]["detail"]
+        assert "丙库" in detail and "乙库" not in detail
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_patch_does_not_wait_for_slow_disk(
+        self, client: AsyncClient, app: FastAPI, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """读盘卡住 (NAS 离线) 时 PATCH 照常返回; 重算在后台, 超时后放弃."""
+        lib = await self._create(client, safe_path / "scan")
+
+        async def hang(*_: object, **__: object) -> int:
+            await asyncio.sleep(3600)
+            return 0
+
+        monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", hang)
+        monkeypatch.setattr(scan_duplicates, "SCAN_ALERT_REBUILD_TIMEOUT", 0.05)
+
+        resp = await asyncio.wait_for(client.patch(f"libraries/{lib['id']}", json={"name": "新名"}), 5)
+
+        assert resp.status_code == 200
+        await asyncio.wait_for(self._drain(), 5)  # 限时到了, 后台任务自己结束
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_patch_of_unrelated_field_does_not_recompute(
+        self, client: AsyncClient, app: FastAPI, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        lib = await self._create(client, safe_path / "scan")
+        calls: list[object] = []
+
+        async def spy(*args: object, **_: object) -> int:
+            calls.append(args)
+            return 0
+
+        monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", spy)
+
+        assert (await client.patch(f"libraries/{lib['id']}", json={"write_nfo": False})).status_code == 200
+        await self._drain()
+        assert calls == []
+
+        assert (await client.patch(f"libraries/{lib['id']}", json={"auto_organize": True})).status_code == 200
+        await self._drain()
+        assert len(calls) == 1
