@@ -60,6 +60,7 @@ export type PanelOnlyTaskType =
   | "facet_names_sync"
   | "performer_flag_sync"
   | "performer_flag_recompute"
+  | "file_marks"
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "video_info_backfill"
@@ -148,6 +149,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "performer_flag_sync",
   "performer_flag_recompute",
   "nfo_field_sync",
+  "file_marks",
   "nfo_tag_repair",
   "genre_canonicalize",
   "video_info_backfill",

@@ -196,6 +196,7 @@ export const SETTINGS_LAYOUT = [
             fields: ["duplicate_check", "series_folder_check"],
           },
           { section: "video_info", advanced: ["probe_concurrency"] },
+          { section: "file_marks", advanced: ["settle_seconds"] },
           { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
         ],
       },
