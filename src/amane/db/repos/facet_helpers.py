@@ -1937,9 +1937,16 @@ async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: S
 
 
 async def restore_facet_values(
-    session: AsyncSession, kind: FacetKind, changes: Sequence[MetadataFacetChange]
+    session: AsyncSession,
+    kind: FacetKind,
+    changes: Sequence[MetadataFacetChange],
+    *,
+    adopt_aliases: bool = False,
 ) -> list[MetadataFacetChange]:
     """撤销合并: 本 kind 真值仍等于 ``after`` 的影片改回 ``before``, 并按改回的值重建投影; 返回实际改回的.
+
+    ``adopt_aliases``: 重建关联行时, 这部片采纳过的演员名可按别名挂到已有实体 (``_adopted_link_names``), 不为它新建展示名实体;
+    调用方须先把被并掉实体的别名建回. 其余名字仍按展示名精确找或新建.
 
     真值已被别处再改过的影片不动. 不执行治理规则: 调用方须先删掉合并写下的别名规则. 须在写事务内调用.
     """
@@ -1954,8 +1961,13 @@ async def restore_facet_values(
         restored.append(change)
     await _write_facet_values(session, rewrites, _utcnow())
     if kind in LINK_FACETS and LINK_FACETS[kind].build is not None:
+        spec = LINK_FACETS[kind]
+        rows = [(metadata_id, after.names(kind)) for metadata_id, _, after in rewrites]
         await _rebuild_link_projections(
-            session, LINK_FACETS[kind], [(metadata_id, after.names(kind)) for metadata_id, _, after in rewrites]
+            session,
+            spec,
+            rows,
+            alias_names=await _adopted_link_names(session, spec, rows) if adopt_aliases else None,
         )
     await _ensure_scalar_entities(session, rewrites)
     return restored
