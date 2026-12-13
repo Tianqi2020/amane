@@ -528,6 +528,30 @@ export function FacetNamesSyncCounts({
                 {t("result.facetNamesSync.filmRules", { value: part.film_rules })}
               </Text>
             )}
+            {(part.snapshot_mismatches ?? []).length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.snapshotMismatchList", {
+                    value:
+                      part.snapshot_mismatches_total ?? (part.snapshot_mismatches ?? []).length,
+                  })}
+                </Text>
+                {(part.snapshot_mismatches ?? []).map((item) => (
+                  <Text key={item.metadata_id} size="xs" c="orange">
+                    {t(
+                      item.r18_sourced
+                        ? "result.facetNamesSync.snapshotMismatchItemR18"
+                        : "result.facetNamesSync.snapshotMismatchItem",
+                      {
+                        number: item.number,
+                        snapshot: item.snapshot_brand ?? `#${item.snapshot_id}`,
+                        live: item.live_brand ?? `#${item.live_id}`,
+                      },
+                    )}
+                  </Text>
+                ))}
+              </Stack>
+            )}
             {revertedSkip.length > 0 && (
               <Stack gap={2}>
                 <Text size="xs" c="orange">
@@ -572,6 +596,11 @@ export function FacetNamesSyncCounts({
                     size="xs"
                     c="orange"
                   >
+                    {conflict.suspect &&
+                      `${t("result.facetNamesSync.byFilmConflictSuspect", {
+                        others: conflict.films,
+                        own: conflict.own_films ?? 0,
+                      })} `}
                     {t(
                       conflict.rule_removed
                         ? "result.facetNamesSync.byFilmConflictRemoved"
@@ -745,11 +774,14 @@ function FacetNamesRevertCounts({
                   untouched: (part.rules_untouched ?? []).length,
                 })}
               </Badge>
-              {((part.film_rules_removed ?? 0) > 0 || (part.film_rules_restored ?? 0) > 0) && (
+              {((part.film_rules_removed ?? 0) > 0 ||
+                (part.film_rules_restored ?? 0) > 0 ||
+                (part.film_rules_recovered ?? 0) > 0) && (
                 <Badge variant="light" color="blue">
                   {t("result.facetNamesSync.revertFilmRules", {
                     removed: part.film_rules_removed ?? 0,
                     restored: part.film_rules_restored ?? 0,
+                    recovered: part.film_rules_recovered ?? 0,
                   })}
                 </Badge>
               )}
