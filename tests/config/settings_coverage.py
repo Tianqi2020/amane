@@ -338,14 +338,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
-    "sources.retention_months": ("tests/sources/test_purge.py::test_retention_months_setting_moves_the_cutoff",),
+    "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),
     "sources.purge_scope": (
         "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",
         "tests/sources/test_purge.py::test_current_rows_survive_even_when_ancient",
+        "tests/sources/test_purge.py::test_scope_all_is_selectable_and_runs_in_automatic_purges",
     ),
     "sources.auto_purge": (
         "tests/sources/test_purge.py::test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled",
         "tests/sources/test_purge.py::test_janitor_expires_packages_and_runs_auto_purge_from_settings",
+        "tests/sources/test_purge.py::test_janitor_does_not_auto_purge_when_switched_off",
     ),
     # --- 日志 ---
     "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
@@ -433,6 +435,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.jpeg_quality": ("tests/sr/test_post.py::test_jpeg_quality_controls_size",),
+    "sr.actor_avatar": ("tests/handlers/test_upscale.py::test_actor_avatar_follows_toggle",),
     "schedule.payload.cleanup": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.r18_import": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
