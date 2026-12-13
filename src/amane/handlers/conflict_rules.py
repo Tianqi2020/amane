@@ -261,9 +261,10 @@ class LegacyActorPolicy(StrEnum):
     """名单不动, 判定行转待审 (期间沿用旧 NFO)."""
 
 
-LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.DROP
-"""网上有演员名单、旧 NFO 里却有名单上没有的人时怎么办. 推荐 ``DROP``: 网上名单已按多源投票与别名认过人, 剩下的人要么是
-站点没采用的单站误配, 要么是站点本来就不收的男优 / 素人, 留着等于让旧 NFO 绕过来源顺序; 转待审则这些值在人工处理前一直留在库里."""
+LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.PENDING
+"""网上有演员名单、旧 NFO 里却有名单上没有的人时怎么办. 默认 ``PENDING``: 名单不动、转人工待审, 不会误删; ``DROP`` 把这些人从名单里去掉.
+开发库实测 (N 部有旧 NFO 名单的片) ``DROP`` 会去掉 23 个名字, 其中删错的 (演员库里认得出是改过艺名的同一人、或站点漏列) 比删对的多,
+所以默认不自动删; 要不要改成 ``DROP`` 由用户定. 已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时, 这里只对「有交集」的名单起作用."""
 
 NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
 NOTE_DROPPED = "legacy_actor_dropped"
@@ -275,6 +276,8 @@ NOTE_PENDING = "legacy_actor_pending"
 class LegacyActorScreen:
     kept: list[str]
     """进比对的旧 NFO 演员 (保序)."""
+    original: list[str] = field(default_factory=list)
+    """旧 NFO 的完整名单 (保序); 去掉了人时判定行靠它保留原样, 用户选「保留 NFO」能恢复."""
     unsupported: dict[str, list[str]] = field(default_factory=dict)
     """网上名单里没有的旧 NFO 演员 -> 单独给过他的站 (可空)."""
     policy: LegacyActorPolicy | None = None
@@ -324,8 +327,9 @@ async def screen_legacy_actors(
     names = [n for n in nfo_names if n.strip()]
     if not names:
         return LegacyActorScreen(kept=[])
+    original = list(names)
     if not online_names or not any(site_lists.values()):
-        return LegacyActorScreen(kept=names, no_site_list=True)
+        return LegacyActorScreen(kept=names, original=original, no_site_list=True)
     identity: Mapping[str, ActorEntity] = {}
     if ctx is not None and ctx.actor_identity is not None:
         pieces = {
@@ -342,13 +346,27 @@ async def screen_legacy_actors(
 
     supported = [same_as_any(n, online_names) for n in names]
     if not any(supported):
-        return LegacyActorScreen(kept=names)
+        return LegacyActorScreen(kept=names, original=original)
     unsupported: dict[str, list[str]] = {}
     for name, ok in zip(names, supported, strict=True):
         if ok:
             continue
         unsupported[name] = sorted({base_site(site) for site, lst in site_lists.items() if same_as_any(name, lst)})
     if not unsupported:
-        return LegacyActorScreen(kept=names)
+        return LegacyActorScreen(kept=names, original=original)
     kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
-    return LegacyActorScreen(kept=kept, unsupported=unsupported, policy=policy)
+    return LegacyActorScreen(kept=kept, original=original, unsupported=unsupported, policy=policy)
+
+
+def pending_ruling(screen: LegacyActorScreen) -> Ruling:
+    """转待审的演员判定: 不问模型、不套兜底规则, 留待人工 (期间沿用旧 NFO). 刮削与审核页重试共用."""
+    return Ruling(choice=Choice.UNDECIDED, confidence=0.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}")
+
+
+async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, ActorEntity]:
+    """名字 -> 演员库实体 (``Repository.actor_entities_with_ambiguity``), 与聚合同一口径; 审核页重试用."""
+    found = await repo.actor_entities_with_ambiguity(names)
+    return {
+        name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+        for name, (ids, gender, ambiguous) in found.items()
+    }
