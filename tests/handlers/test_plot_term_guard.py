@@ -353,10 +353,111 @@ async def test_plot_kana_names_do_not_trigger_retry(repo: Repository, resource_s
         # 括号里不是纯假名 / 前面不是汉字名: 照常报出
         ("她说（マジックはあります）", ["マジックはあります"]),
         ("堀田真央（マジックはあります。ね）", ["マジックはあります"]),
-        # 不足 4 个假名
-        ("みれい担", []),
+        # 不足 3 个假名
+        ("みれ担", []),
         ("", []),
     ],
 )
 def test_kana_residue(text: str, expected: list[str]) -> None:
     assert _kana_residue(text, ((), (), ())) == expected
+
+
+# --- 译不好就保留: 合法保留的专有名词 (F30) ---
+
+KEEP_PLOT = "木下ひまりは深夜番組「ウルトラスーパーショー」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
+KEEP_OUT = "⟦T1⟧在深夜的综艺节目「ウルトラスーパーショー」中出场，和嘉宾一起挑战了各种离奇的企划。"
+
+
+class KeptReplay(Replay):
+    """带「已确认保留的词」记录的翻译器 (``KeptTermStore``)."""
+
+    def __init__(self, outputs: list[str], known: Sequence[str] = ()) -> None:
+        super().__init__(outputs)
+        self.known = list(known)
+
+    async def kept_terms(self) -> list[str]:
+        return list(self.known)
+
+    async def remember_kept_terms(self, terms: Sequence[str]) -> None:
+        self.known.extend(t for t in terms if t not in self.known)
+
+
+async def _run_keep(
+    repo: Repository, resource_store: ResourceStore, translator: Replay, plot: str = KEEP_PLOT
+) -> tuple[AggregatedMetadata, list[str], list[str]]:
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-2", plot=plot, actors=[FilmActor(name="木下ひまり")])
+    kept: list[str] = []
+    failed = await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=translator, hot=hot, kept_terms_out=kept
+    )
+    return meta, failed, kept
+
+
+@pytest.mark.asyncio
+async def test_quoted_title_kept_after_retry_and_remembered(repo: Repository, resource_store: ResourceStore) -> None:
+    """节目名两次都没译: 重译一次后确认保留, 收进留痕并记下; 简介照常写入、不算翻译失败."""
+    translator = KeptReplay([KEEP_OUT, KEEP_OUT])
+
+    meta, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert [use_cache for _, use_cache in translator.calls] == [True, False]
+    assert meta.plot == KEEP_OUT.replace("⟦T1⟧", "木下ひまり") and failed == []
+    assert kept == ["ウルトラスーパーショー"] and translator.known == ["ウルトラスーパーショー"]
+
+
+@pytest.mark.asyncio
+async def test_known_kept_term_is_protected_without_retry(repo: Repository, resource_store: ResourceStore) -> None:
+    """已确认保留的词按占位符保护: 送翻译的文本里是占位符, 不重译, 仍记进留痕."""
+    translator = KeptReplay(
+        ["⟦T1⟧在深夜的综艺节目⟦T2⟧中出场，和嘉宾一起挑战了各种离奇的企划。"], known=["ウルトラスーパーショー"]
+    )
+
+    meta, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert len(translator.calls) == 1 and "ウルトラスーパーショー" not in translator.calls[0][0]
+    assert "「ウルトラスーパーショー」" not in meta.plot and "ウルトラスーパーショー" in meta.plot
+    assert failed == [] and kept == ["ウルトラスーパーショー"]
+
+
+@pytest.mark.asyncio
+async def test_whole_sentence_left_untranslated_is_not_kept(repo: Repository, resource_store: ResourceStore) -> None:
+    """整句漏译 (带谓语): 重译后仍有就不算保留, 不留痕、不记住."""
+    leaked = "【成人式マジックはあります】⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划与游戏。"
+    plot = "【成人式マジックはあります】木下ひまりは深夜番組に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"
+    translator = KeptReplay([leaked, leaked])
+
+    meta, _, kept = await _run_keep(repo, resource_store, translator, plot)
+
+    assert len(translator.calls) == 2 and kept == [] and translator.known == []
+    assert "マジックはあります" in meta.plot  # 照现有逻辑: 译文照写, 只记 warning
+
+
+@pytest.mark.asyncio
+async def test_retry_translates_term_consistently_is_not_kept(repo: Repository, resource_store: ResourceStore) -> None:
+    """重译把残留的词译成了中文: 能译就译, 不留痕."""
+    translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的超级综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    meta, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert "超级综艺" in meta.plot and kept == [] and translator.known == []
+
+
+@pytest.mark.asyncio
+async def test_unstable_term_rendering_keeps_original(repo: Repository, resource_store: ResourceStore) -> None:
+    """第一次保留原样、重译却音译成汉字: 同一个词两次译法不一致, 倾向保留原文."""
+    translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的「乌尔特拉超级秀」中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    meta, _, kept = await _run_keep(repo, resource_store, translator)
+
+    assert "ウルトラスーパーショー" in meta.plot and kept == ["ウルトラスーパーショー"]
+
+
+@pytest.mark.asyncio
+async def test_translated_plot_without_residue_is_untouched(repo: Repository, resource_store: ResourceStore) -> None:
+    translator = KeptReplay(["⟦T1⟧在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
+
+    meta, failed, kept = await _run_keep(repo, resource_store, translator)
+
+    assert len(translator.calls) == 1 and failed == [] and kept == [] and translator.known == []
+    assert meta.plot.startswith("木下ひまり在深夜")

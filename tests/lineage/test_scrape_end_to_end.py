@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Iterable
 from io import BytesIO
 from pathlib import Path
@@ -13,7 +14,7 @@ from PIL import Image
 
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
-from amane.enums import MetadataField
+from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.lineage import runtime
 from amane.lineage.store import LineageStore
@@ -458,3 +459,50 @@ async def test_poster_gate_uses_the_poster_tolerance_not_the_cover_one(
     meta = await repo.get_metadata(result.result.metadata_id)
     assert meta is not None
     assert meta.poster_urls[0] == f"http://{first_site}/p.jpg"
+
+
+class _KeepTranslator:
+    """把简介里的「ウルトラスーパーショー」原样留在译文里 (译不好就保留), 并记下确认保留的词."""
+
+    def __init__(self) -> None:
+        self.known: list[str] = []
+
+    async def translate(self, text: str, *_: object, **__: object) -> str:
+        return "在深夜的综艺节目「ウルトラスーパーショー」中出场，和嘉宾一起挑战了各种离奇的企划。"
+
+    async def kept_terms(self) -> list[str]:
+        return list(self.known)
+
+    async def remember_kept_terms(self, terms: Iterable[str]) -> None:
+        self.known.extend(terms)
+
+
+@pytest.mark.asyncio
+async def test_plot_kept_original_terms_are_recorded_in_steps(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """简介里合法保留的原文词写进简介来源记录的留痕 (``kept_original:<词>``), 核对工具据此不把它当漏译."""
+    cfg = _config()
+    cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
+    cfg.llm.translate_fields = [MetadataField.PLOT]
+    meta = _extras(yonaka(runtime=147), DMM).model_copy(
+        update={"plot": "深夜番組「ウルトラスーパーショー」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"}
+    )
+    translator = _KeepTranslator()
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory({DMM: meta}),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        translator=translator,  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success
+
+    [row] = [r for r in await _rows(store) if r["field"] == "plot"]
+    assert "ウルトラスーパーショー" in row["value"]
+    assert "kept_original:ウルトラスーパーショー" in json.loads(row["steps"] or "[]")
+    assert translator.known == ["ウルトラスーパーショー"]
