@@ -185,7 +185,7 @@ def nfo_part_of(review: IdentityReview) -> IdentityFinding | None:
         line for line in review.reason.split("\n") if line and not line.startswith(_SITE_REASON_PREFIXES)
     )
     return IdentityFinding(
-        verdict=review.verdict,
+        verdict=review.verdict or IdentityVerdict.UNDECIDED,  # 待确认的行必有判定; 结案行清空了, 不会走到这里
         confidence=review.confidence,
         reason=nfo_reason,
         file_duration=review.file_duration,

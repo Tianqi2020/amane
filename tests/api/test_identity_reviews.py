@@ -50,6 +50,17 @@ async def test_list(client: AsyncClient, repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_list_recheck_passed_has_no_stale_verdict(client: AsyncClient, repo: Repository) -> None:
+    """Q183: 重新核对通过的项, 接口不再带着上一次的 verdict / reason / 差别."""
+    _, media_id = await _seed(repo, auto_organize=False)
+    assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is True
+    item = (await client.get("identity-reviews", params={"status": "resolved"})).json()["items"][0]
+    assert item["resolution"] == "recheck_passed"
+    assert item["verdict"] is None and item["reason"] == "" and item["confidence"] is None
+    assert item["differences"] == [] and item["difference_reasons"] == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_same_queues_organize_when_library_auto_organizes(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:

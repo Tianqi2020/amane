@@ -5545,7 +5545,7 @@ export type IdentityReviewItem = {
     path: string;
     status: IdentityReviewStatus;
     resolution: IdentityResolution | null;
-    verdict: IdentityVerdict;
+    verdict: IdentityVerdict | null;
     /**
      * Confidence
      */
@@ -7821,6 +7821,8 @@ export type MetadataBatchResponse = {
 
 /**
  * MetadataBatchScrapeRequest
+ *
+ * 批量重刮; 不认识的字段 (如 ``dry_run``) 一律 422, 免得调用方以为只是预演而真提交了任务 (Q190, 同 Q170).
  */
 export type MetadataBatchScrapeRequest = {
     /**
@@ -7845,6 +7847,12 @@ export type MetadataBatchScrapeRequest = {
      * 旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用
      */
     reimport_reset?: boolean;
+    /**
+     * No Organize
+     *
+     * 这批重刮不排自动整理
+     */
+    no_organize?: boolean;
     /**
      * Reimport Fields
      *
@@ -8005,7 +8013,7 @@ export type MetadataDiscardBatchItem = {
 /**
  * MetadataDiscardBatchRequest
  *
- * 批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409).
+ * 批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409). 未知字段 422 (Q190).
  */
 export type MetadataDiscardBatchRequest = {
     /**
