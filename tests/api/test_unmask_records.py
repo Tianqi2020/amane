@@ -108,6 +108,7 @@ async def test_resolve_writes_decisions_and_queues_cached_rescrape(
     assert task.payload["number"] == "ABC-123"
     assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
     assert not task.payload.get("legacy_nfo")
+    assert task.payload["no_organize"] is True
 
     # 再交一次相同判定: 不重写, 不再排重刮.
     again = (
@@ -205,4 +206,8 @@ async def test_resolve_rescrapes_legacy_import_with_its_file(
 
     task = await repo.get_task(body["rescrape_task_id"])
     assert task is not None
-    assert (task.payload["media_file_id"], task.payload["legacy_nfo"]) == (media.id, True)
+    assert (task.payload["media_file_id"], task.payload["legacy_nfo"], task.payload["no_organize"]) == (
+        media.id,
+        True,
+        True,
+    )
