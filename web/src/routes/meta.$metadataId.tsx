@@ -66,6 +66,7 @@ import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { CompletenessDetail } from "@/components/media/completeness-detail";
+import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
@@ -701,6 +702,8 @@ function TitleDetailPage() {
               </Group>
             )}
           </div>
+
+          <PerformerFlagNotice flag={item.performer_flag} />
 
           <Group gap="lg" wrap="wrap">
             {item.studio && (

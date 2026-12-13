@@ -26,6 +26,7 @@ from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
+from ...performer_flag.filters import PerformerFlagFilter  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
@@ -342,6 +343,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         match_any: Collection[MetadataMatchGroup] = (),
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
+        performer_flag: PerformerFlagFilter | None = None,  # (fork)
     ) -> list[ColumnElement[bool]] | None:
         """列表与候选集共用的 WHERE 条件; ``None`` 表示条件互斥, 结果必为空."""
         conditions: list[ColumnElement[bool]] = []
@@ -423,6 +425,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing = missing_condition(missing_items, unscraped_only=missing_unscraped)
         if missing is not None:
             conditions.append(missing)
+        if performer_flag is not None and performer_flag.active:  # (fork)
+            conditions.append(performer_flag.condition())
         return conditions
 
     async def list_metadata(
@@ -455,6 +459,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         match_any: Collection[MetadataMatchGroup] = (),
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
+        performer_flag: PerformerFlagFilter | None = None,  # (fork)
     ) -> tuple[list[Metadata], int]:
         """关联类 facet 同 kind 默认 AND, match_any 指定 OR; 标量类同 kind 始终为 OR.
         跨 kind 始终 AND. 相位筛选项: 布尔 True=至少一份具备, False=没有任何一份具备.
@@ -486,6 +491,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 match_any=match_any,
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
+                performer_flag=performer_flag,
             )
             if conditions is None:
                 return [], 0
@@ -532,6 +538,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         match_any: Collection[MetadataMatchGroup] = (),
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
+        performer_flag: PerformerFlagFilter | None = None,  # (fork)
     ) -> list[int]:
         """与 :meth:`list_metadata` 同一套筛选, 只取 id; 供语义检索先收窄候选集."""
         async with self._session() as session:
@@ -560,6 +567,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 match_any=match_any,
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
+                performer_flag=performer_flag,
             )
             if conditions is None:
                 return []

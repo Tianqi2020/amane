@@ -1004,6 +1004,16 @@ export const ActorResponseSchema = {
             ],
             title: 'Is Favorite'
         },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         updated_at: {
             anyOf: [
                 {
@@ -8121,6 +8131,27 @@ export const FilePhaseSummarySchema = {
     description: '条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.'
 } as const;
 
+export const FlagFilterLevelSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'suspected',
+        'name_only',
+        'any'
+    ],
+    title: 'FlagFilterLevel'
+} as const;
+
+export const FlagLevelSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'suspected',
+        'name_only'
+    ],
+    title: 'FlagLevel'
+} as const;
+
 export const FootprintNoticeKindSchema = {
     type: 'string',
     enum: [
@@ -10202,6 +10233,9 @@ export const HotSettingsSchema = {
         },
         sources: {
             $ref: '#/components/schemas/SourcesConfig'
+        },
+        performer_flag: {
+            $ref: '#/components/schemas/PerformerFlagConfig'
         },
         plugins: {
             additionalProperties: {
@@ -15456,6 +15490,16 @@ export const MetadataListItemSchema = {
             title: 'Missing Source None',
             default: []
         },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             anyOf: [
                 {
@@ -16156,6 +16200,16 @@ export const MetadataResponseSchema = {
             type: 'array',
             title: 'Missing Source None',
             default: []
+        },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         created_at: {
             anyOf: [
@@ -18737,6 +18791,390 @@ export const PathTemplateSchemaResponseSchema = {
     ],
     title: 'PathTemplateSchemaResponse',
     description: '与 ORGANIZE 实际使用的默认值同源; 路径模板由 resolve_paths 解析, 剧照文件名模板由写盘阶段渲染.'
+} as const;
+
+export const PerformerCategorySchema = {
+    type: 'string',
+    enum: [
+        'newhalf',
+        'otokonoko',
+        'crossdresser',
+        'crossdress_any',
+        'unknown'
+    ],
+    title: 'PerformerCategory'
+} as const;
+
+export const PerformerFlagBasisSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source',
+            description: '依据来源: dmm / av_somurie / nhpedia'
+        },
+        text: {
+            type: 'string',
+            title: 'Text',
+            description: '来源上的原文依据 (日文类目名、定义句片段、文章统计)'
+        },
+        category: {
+            $ref: '#/components/schemas/PerformerCategory',
+            description: '按映射得到的类别'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'text',
+        'category'
+    ],
+    title: 'PerformerFlagBasis'
+} as const;
+
+export const PerformerFlagConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留',
+            default: true
+        },
+        av_somurie: {
+            type: 'boolean',
+            title: 'Av Somurie',
+            description: '使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)',
+            default: true
+        },
+        nhpedia: {
+            type: 'boolean',
+            title: 'Nhpedia',
+            description: '使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)',
+            default: true
+        },
+        auto_sync: {
+            type: 'boolean',
+            title: 'Auto Sync',
+            description: '按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步',
+            default: true
+        },
+        sync_interval_days: {
+            type: 'integer',
+            maximum: 365,
+            minimum: 1,
+            title: 'Sync Interval Days',
+            description: '自动同步的间隔 (天)',
+            default: 7
+        },
+        nhpedia_pages_per_run: {
+            type: 'integer',
+            maximum: 2000,
+            minimum: 1,
+            title: 'Nhpedia Pages Per Run',
+            description: 'NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)',
+            default: 150
+        },
+        nhpedia_refresh_days: {
+            type: 'integer',
+            maximum: 365,
+            minimum: 1,
+            title: 'Nhpedia Refresh Days',
+            description: 'NHpedia 演员页取过之后多少天再取一次',
+            default: 30
+        },
+        recompute_min_interval_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 1,
+            title: 'Recompute Min Interval Minutes',
+            description: '刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算',
+            default: 10
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'PerformerFlagConfig',
+    description: '(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.'
+} as const;
+
+export const PerformerFlagInfoSchema = {
+    properties: {
+        level: {
+            $ref: '#/components/schemas/FlagLevel',
+            description: '确认 / 疑似 (仅影片) / 只同名'
+        },
+        prompted: {
+            type: 'boolean',
+            title: 'Prompted',
+            description: '界面是否提示 (单名演员只同名时不提示)'
+        },
+        categories: {
+            items: {
+                $ref: '#/components/schemas/PerformerCategory'
+            },
+            type: 'array',
+            title: 'Categories',
+            description: '类别 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知)'
+        },
+        category_conflict: {
+            type: 'boolean',
+            title: 'Category Conflict',
+            description: '几个来源给出的类别不一致'
+        },
+        evidence: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Evidence',
+            description: '依据: 来源条目与共同番号 / DMM 类目 / 作品 / 演员'
+        },
+        category_bases: {
+            items: {
+                $ref: '#/components/schemas/PerformerFlagBasis'
+            },
+            type: 'array',
+            title: 'Category Bases',
+            description: '类别依据的来源原文'
+        }
+    },
+    type: 'object',
+    required: [
+        'level',
+        'prompted',
+        'categories',
+        'category_conflict',
+        'evidence',
+        'category_bases'
+    ],
+    title: 'PerformerFlagInfo',
+    description: '一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实.'
+} as const;
+
+export const PerformerFlagRecomputeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_recompute',
+            title: 'Type',
+            default: 'performer_flag_recompute'
+        },
+        films: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Films'
+        },
+        actors: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actors'
+        },
+        films_judged: {
+            type: 'integer',
+            title: 'Films Judged',
+            default: 0
+        },
+        actors_judged: {
+            type: 'integer',
+            title: 'Actors Judged',
+            default: 0
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagRecomputeResult'
+} as const;
+
+export const PerformerFlagSourceStatusSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        actors: {
+            type: 'integer',
+            title: 'Actors'
+        },
+        works: {
+            type: 'integer',
+            title: 'Works'
+        },
+        last_success_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Success At'
+        },
+        pages: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Pages',
+            description: 'NHpedia 演员页队列: 状态 -> 页数'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'actors',
+        'works'
+    ],
+    title: 'PerformerFlagSourceStatus'
+} as const;
+
+export const PerformerFlagStatusSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        sources: {
+            items: {
+                $ref: '#/components/schemas/PerformerFlagSourceStatus'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        movie_flags: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Movie Flags',
+            description: '影片标记数, 按等级'
+        },
+        actor_flags: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actor Flags',
+            description: '演员标记数, 按等级'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'sources',
+        'movie_flags',
+        'actor_flags'
+    ],
+    title: 'PerformerFlagStatus'
+} as const;
+
+export const PerformerFlagSyncResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 PERFORMER_FLAG_SYNC 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'PerformerFlagSyncResponse'
+} as const;
+
+export const PerformerFlagSyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_sync',
+            title: 'Type',
+            default: 'performer_flag_sync'
+        },
+        av_somurie_posts: {
+            type: 'integer',
+            title: 'Av Somurie Posts',
+            default: 0
+        },
+        av_somurie_actors: {
+            type: 'integer',
+            title: 'Av Somurie Actors',
+            default: 0
+        },
+        av_somurie_works: {
+            type: 'integer',
+            title: 'Av Somurie Works',
+            default: 0
+        },
+        nhpedia_listed: {
+            type: 'integer',
+            title: 'Nhpedia Listed',
+            default: 0
+        },
+        nhpedia_fetched: {
+            type: 'integer',
+            title: 'Nhpedia Fetched',
+            default: 0
+        },
+        nhpedia_pending: {
+            type: 'integer',
+            title: 'Nhpedia Pending',
+            default: 0
+        },
+        nhpedia_missing: {
+            type: 'integer',
+            title: 'Nhpedia Missing',
+            default: 0
+        },
+        requests: {
+            type: 'integer',
+            title: 'Requests',
+            default: 0
+        },
+        stopped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stopped'
+        },
+        recompute_queued: {
+            type: 'boolean',
+            title: 'Recompute Queued',
+            default: false
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagSyncResult'
 } as const;
 
 export const PlaceholderMinBytesSchema = {
@@ -27239,6 +27677,12 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/FacetNamesSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/PerformerFlagSyncResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/PerformerFlagRecomputeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
@@ -27276,6 +27720,8 @@ export const TaskResponseSchema = {
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
                             outputs_check: '#/components/schemas/OutputsCheckResult',
+                            performer_flag_recompute: '#/components/schemas/PerformerFlagRecomputeResult',
+                            performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
@@ -27477,7 +27923,9 @@ export const TaskTypeSchema = {
         'discard_movie_nfo',
         'sources_backfill',
         'facet_names_sync',
-        'outputs_check'
+        'outputs_check',
+        'performer_flag_sync',
+        'performer_flag_recompute'
     ],
     title: 'TaskType'
 } as const;

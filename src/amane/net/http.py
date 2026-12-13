@@ -595,6 +595,7 @@ class WebClient:
         challenge_fails_fast: bool = False,
         for_download: bool = False,
         fail_fast_statuses: frozenset[int] | None = None,
+        rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -642,6 +643,7 @@ class WebClient:
                 challenge_fails_fast=challenge_fails_fast,
                 for_download=for_download,
                 fail_fast_statuses=fail_fast_statuses,
+                rotate_on_block=rotate_on_block,  # (fork)
             )
 
         current_method: HttpMethod = method
@@ -665,6 +667,7 @@ class WebClient:
                 challenge_fails_fast=challenge_fails_fast,
                 for_download=for_download,
                 fail_fast_statuses=fail_fast_statuses,
+                rotate_on_block=rotate_on_block,  # (fork)
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -697,6 +700,7 @@ class WebClient:
         challenge_fails_fast: bool = False,
         for_download: bool = False,
         fail_fast_statuses: frozenset[int] | None = None,
+        rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
@@ -805,7 +809,7 @@ class WebClient:
                 if clock is not None:
                     clock.end()
 
-            if resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:
+            if rotate_on_block and resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:  # (fork)
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.
                 rotated = self._fingerprints.rotate(key)
                 if rotated is None:

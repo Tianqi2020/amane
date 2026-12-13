@@ -197,6 +197,8 @@ class TestSubmitTask:
                 TaskType.SOURCES_BACKFILL,
                 TaskType.OUTPUTS_CHECK,
                 TaskType.NFO_FIELD_SYNC,
+                TaskType.PERFORMER_FLAG_SYNC,
+                TaskType.PERFORMER_FLAG_RECOMPUTE,
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
