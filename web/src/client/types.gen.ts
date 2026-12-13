@@ -195,7 +195,7 @@ export type ActorDupMergeSubmission = {
     /**
      * Dry Run
      *
-     * 只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并
+     * 只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并. 默认预演; 真合并须显式传 false (提交时另须 confirm_all)
      */
     dry_run?: boolean;
     /**
