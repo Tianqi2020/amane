@@ -35476,18 +35476,18 @@
             "maximum": 3650.0,
             "minimum": 1.0,
             "title": "Retention Days",
-            "description": "保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 180 天",
-            "default": 180
+            "description": "保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 183 天 (约 6 个月)",
+            "default": 183
           },
           "purge_scope": {
             "$ref": "#/components/schemas/SourcesPurgeScope",
-            "description": "清理范围. \"superseded_only\" (默认, 推荐) 只清已被替换的旧版本; \"all\" 当前版本超过保留期没再出现过的也清, 但第二层还在引用的、以及回填来的唯一最新一份始终保留",
+            "description": "清理范围. \"superseded_only\" (默认, 推荐) 只清已被替换的旧版本; \"all\" 当前版本超过保留期没再出现过的也清, 但第二层还在引用的、以及回填来的唯一最新一份始终保留. 与自动清理同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认",
             "default": "superseded_only"
           },
           "auto_purge": {
             "type": "boolean",
             "title": "Auto Purge",
-            "description": "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清",
+            "description": "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. 范围为 \"all\" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认",
             "default": false
           }
         },
