@@ -297,6 +297,10 @@ class MediaRepoMixin(RepositoryMixinBase):
                 media.definition = updates["definition"]
             if "has_external_subtitle" in updates:
                 media.has_external_subtitle = updates["has_external_subtitle"]
+            if "chinese_subtitle" in updates:
+                media.chinese_subtitle = updates["chinese_subtitle"]
+            if "subtitle_judgement" in updates:
+                media.subtitle_judgement = updates["subtitle_judgement"]
             if "mosaic" in updates:
                 media.mosaic = updates["mosaic"]
             media.updated_at = _utcnow()
