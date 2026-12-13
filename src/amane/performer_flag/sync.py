@@ -19,6 +19,11 @@ from .store import ListStore
 logger = structlog.get_logger()
 
 _MODIFIED_KEY = "modified_after"
+_RUNS_KEY = "runs_since_full"
+FULL_RECONCILE_EVERY = 8
+"""av-somurie 增量同步拿不到「文章被删」: 每隔这么多次同步做一次全量对账 (忽略 ``modified_after``, 没再出现的出处标移除)."""
+_MIN_LISTED_RATIO = 0.5
+"""NHpedia 首页索引条数低于已登记页数的这个比例时当作取页异常, 不据此把页面标成消失."""
 
 
 @dataclass
@@ -46,19 +51,34 @@ async def sync_av_somurie(fetcher: Fetcher, store: ListStore, report: SyncReport
         cats = av_somurie.parse_categories(await av_somurie.fetch_all_categories(fetcher))
         await store.upsert_actors(cats.actors)
         report.av_somurie_actors = len(cats.actors)
+        if cats.actors:
+            await store.retire_missing_actors(ListSource.AV_SOMURIE, [a.key for a in cats.actors])
         after = await store.get_state(ListSource.AV_SOMURIE, _MODIFIED_KEY)
+        runs = int(await store.get_state(ListSource.AV_SOMURIE, _RUNS_KEY) or 0) + 1
+        reconcile = after is None or runs >= FULL_RECONCILE_EVERY
+        seen_refs: set[str] = set()
 
         async def keep(_page: int, works: list) -> None:
             await store.replace_works(ListSource.AV_SOMURIE, works, scope_refs={w.ref for w in works})
+            seen_refs.update(w.ref for w in works)
             report.av_somurie_works += len(works)
 
-        result = await av_somurie.sync_posts(fetcher, cats, modified_after=after, on_page=keep)
+        result = await av_somurie.sync_posts(fetcher, cats, modified_after=None if reconcile else after, on_page=keep)
         report.av_somurie_posts = result.posts
         if result.complete and result.newest_modified:
             await store.set_state(ListSource.AV_SOMURIE, _MODIFIED_KEY, result.newest_modified)
+        if result.complete and reconcile:
+            if result.posts > 0:  # 站点一篇都没给 (异常) 时不据此清空
+                await store.retire_missing_works(ListSource.AV_SOMURIE, seen_refs)
+            runs = 0
+        await store.set_state(ListSource.AV_SOMURIE, _RUNS_KEY, str(runs))
     except SyncStopped as exc:
         status = "partial"
         report.stopped = str(exc)
+        raise
+    except BaseException:
+        # 其它异常 (解析 / 写库出错、任务被取消) 不能记成成功: last_success_at 据此判断「上次成功」.
+        status = "failed"
         raise
     finally:
         await store.finish_run(
@@ -73,7 +93,10 @@ async def sync_nhpedia(
     status = "done"
     try:
         listed = await nhpedia.fetch_index(fetcher)
+        known = sum((await store.page_counts(ListSource.NHPEDIA)).values())
         report.nhpedia_listed = await store.list_pages(ListSource.NHPEDIA, [(e.page, e.display) for e in listed])
+        if listed and len(listed) >= known * _MIN_LISTED_RATIO:
+            await store.retire_unlisted_pages(ListSource.NHPEDIA, [e.page for e in listed])
         stale = (datetime.now(UTC) - timedelta(days=refresh_days)).isoformat(timespec="seconds")
         pages = await store.pages_to_fetch(ListSource.NHPEDIA, pages_per_run, stale_before=stale)
         for index, page in enumerate(pages, start=1):
@@ -95,6 +118,10 @@ async def sync_nhpedia(
     except SyncStopped as exc:
         status = "partial"
         report.stopped = str(exc)
+        raise
+    except BaseException:
+        # 其它异常 (解析 / 写库出错、任务被取消) 不能记成成功: last_success_at 据此判断「上次成功」.
+        status = "failed"
         raise
     finally:
         await store.finish_run(

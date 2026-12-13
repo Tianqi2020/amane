@@ -1,7 +1,8 @@
 """名单来源库 (``performer-lists.db``, 第一层原始数据): 独立 SQLite, 不经 Alembic, 数据管理页归「受保护」.
 
 只存来源给出的东西与取得时间: 演员条目 (名字、别名、来源地址、类别原文依据、原文字段)、作品记录 (番号比对键、出处地址),
-同步运行记录与游标. 来源不再给出的作品只标 ``removed_at``, 不删行; 判定读 ``removed_at IS NULL`` 的行.
+同步运行记录与游标. 来源不再给出的作品 / 演员只标 ``removed_at``, 不删行; 判定读 ``removed_at IS NULL`` 的行.
+演员条目内容变了 (改名、别名增删) 时旧内容整行追加进 ``list_actor_history``, 不覆盖丢掉.
 判定结果 (第二层) 在主库 ``movie_performer_flags`` / ``actor_performer_flags``, 随时可由本库重算.
 """
 
@@ -25,7 +26,11 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS list_actors (
         source TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, names TEXT NOT NULL, url TEXT NOT NULL,
         categories TEXT NOT NULL, bases TEXT NOT NULL, profile TEXT NOT NULL, payload_sha TEXT NOT NULL,
-        first_seen_at TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (source, key))""",
+        first_seen_at TEXT NOT NULL, fetched_at TEXT NOT NULL, removed_at TEXT, PRIMARY KEY (source, key))""",
+    """CREATE TABLE IF NOT EXISTS list_actor_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
+        names TEXT NOT NULL, url TEXT NOT NULL, categories TEXT NOT NULL, bases TEXT NOT NULL, profile TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL, fetched_at TEXT NOT NULL, replaced_at TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS list_works (
         source TEXT NOT NULL, actor_key TEXT NOT NULL, ref TEXT NOT NULL, number_key TEXT NOT NULL, label TEXT NOT NULL,
         url TEXT NOT NULL, cats TEXT NOT NULL, words TEXT NOT NULL, cast_size INTEGER,
@@ -92,6 +97,9 @@ class ListStore:
             await conn.execute("PRAGMA journal_mode=WAL")
             for statement in _SCHEMA:
                 await conn.execute(statement)
+            columns = {row["name"] for row in await (await conn.execute("PRAGMA table_info(list_actors)")).fetchall()}
+            if "removed_at" not in columns:  # 旧库补列
+                await conn.execute("ALTER TABLE list_actors ADD COLUMN removed_at TEXT")
             await conn.commit()
             self._conn = conn
         return self._conn
@@ -111,21 +119,38 @@ class ListStore:
         for actor in actors:
             sha = _actor_sha(actor)
             row = await (
-                await db.execute(
-                    "SELECT payload_sha FROM list_actors WHERE source=? AND key=?", (actor.source, actor.key)
-                )
+                await db.execute("SELECT * FROM list_actors WHERE source=? AND key=?", (actor.source, actor.key))
             ).fetchone()
             if row is not None and row["payload_sha"] == sha:
                 await db.execute(
-                    "UPDATE list_actors SET fetched_at=? WHERE source=? AND key=?", (stamp, actor.source, actor.key)
+                    "UPDATE list_actors SET fetched_at=?, removed_at=NULL WHERE source=? AND key=?",
+                    (stamp, actor.source, actor.key),
                 )
                 continue
             changed += 1
+            if row is not None:
+                await db.execute(
+                    "INSERT INTO list_actor_history (source,key,name,names,url,categories,bases,profile,first_seen_at,fetched_at,replaced_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        row["source"],
+                        row["key"],
+                        row["name"],
+                        row["names"],
+                        row["url"],
+                        row["categories"],
+                        row["bases"],
+                        row["profile"],
+                        row["first_seen_at"],
+                        row["fetched_at"],
+                        stamp,
+                    ),
+                )
             await db.execute(
                 "INSERT INTO list_actors (source,key,name,names,url,categories,bases,profile,payload_sha,first_seen_at,fetched_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,key) DO UPDATE SET name=excluded.name,"
                 " names=excluded.names, url=excluded.url, categories=excluded.categories, bases=excluded.bases,"
-                " profile=excluded.profile, payload_sha=excluded.payload_sha, fetched_at=excluded.fetched_at",
+                " profile=excluded.profile, payload_sha=excluded.payload_sha, fetched_at=excluded.fetched_at, removed_at=NULL",
                 (
                     actor.source,
                     actor.key,
@@ -207,9 +232,53 @@ class ListStore:
         await db.commit()
         return added, removed
 
+    async def retire_missing_actors(self, source: ListSource, present: Iterable[str]) -> int:
+        """来源这次完整的名单里没有的演员标 ``removed_at`` (判定不再用, 行留着); 返回新标的条数. 调用方保证 ``present`` 是完整名单."""
+        db = await self._db()
+        keep = set(present)
+        rows = await (
+            await db.execute("SELECT key FROM list_actors WHERE source=? AND removed_at IS NULL", (source,))
+        ).fetchall()
+        gone = [row["key"] for row in rows if row["key"] not in keep]
+        stamp = now_iso()
+        for key in gone:
+            await db.execute("UPDATE list_actors SET removed_at=? WHERE source=? AND key=?", (stamp, source, key))
+        await db.commit()
+        return len(gone)
+
+    async def retire_missing_works(self, source: ListSource, seen_refs: Iterable[str]) -> int:
+        """一次完整遍历 (全量对账) 没再出现的出处 (文章 / 演员页) 下的作品标 ``removed_at``; 返回新标的行数.
+        增量同步拿不到「文章被删」, 所以每隔几次要做一次全量对账."""
+        db = await self._db()
+        seen = set(seen_refs)
+        rows = await (
+            await db.execute("SELECT DISTINCT ref FROM list_works WHERE source=? AND removed_at IS NULL", (source,))
+        ).fetchall()
+        stamp = now_iso()
+        removed = 0
+        for row in rows:
+            if row["ref"] in seen:
+                continue
+            cur = await db.execute(
+                "UPDATE list_works SET removed_at=? WHERE source=? AND ref=? AND removed_at IS NULL",
+                (stamp, source, row["ref"]),
+            )
+            removed += cur.rowcount
+        await db.commit()
+        return removed
+
+    async def actor_history(self, source: ListSource, key: str) -> list[dict[str, Any]]:
+        db = await self._db()
+        rows = await (
+            await db.execute("SELECT * FROM list_actor_history WHERE source=? AND key=? ORDER BY id", (source, key))
+        ).fetchall()
+        return [{**dict(row), "names": json.loads(row["names"]), "replaced_at": row["replaced_at"]} for row in rows]
+
     async def load_actors(self) -> list[SourceActor]:
         db = await self._db()
-        rows = await (await db.execute("SELECT * FROM list_actors ORDER BY source, key")).fetchall()
+        rows = await (
+            await db.execute("SELECT * FROM list_actors WHERE removed_at IS NULL ORDER BY source, key")
+        ).fetchall()
         return [
             SourceActor(
                 source=ListSource(row["source"]),
@@ -255,15 +324,42 @@ class ListStore:
                 (source, page, display, stamp),
             )
             new += cur.rowcount
+            # 之前从索引里消失 (``gone``) 又回来的页面重新排队.
+            await db.execute(
+                "UPDATE list_pages SET status='new', fetched_at=NULL WHERE source=? AND page=? AND status='gone'",
+                (source, page),
+            )
         await db.commit()
         return new
+
+    async def retire_unlisted_pages(self, source: ListSource, listed: Iterable[str]) -> int:
+        """索引里不再列出的页面标 ``gone``, 它对应的演员与作品标 ``removed_at``; 返回新标的页数. 调用方保证 ``listed`` 是完整索引."""
+        db = await self._db()
+        present = set(listed)
+        rows = await (
+            await db.execute("SELECT page FROM list_pages WHERE source=? AND status != 'gone'", (source,))
+        ).fetchall()
+        gone = [row["page"] for row in rows if row["page"] not in present]
+        stamp = now_iso()
+        for page in gone:
+            await db.execute("UPDATE list_pages SET status='gone' WHERE source=? AND page=?", (source, page))
+            await db.execute(
+                "UPDATE list_actors SET removed_at=? WHERE source=? AND key=? AND removed_at IS NULL",
+                (stamp, source, page),
+            )
+            await db.execute(
+                "UPDATE list_works SET removed_at=? WHERE source=? AND actor_key=? AND removed_at IS NULL",
+                (stamp, source, page),
+            )
+        await db.commit()
+        return len(gone)
 
     async def pages_to_fetch(self, source: ListSource, limit: int, *, stale_before: str) -> list[str]:
         """还没取过的页面优先, 然后是取得时间早于 ``stale_before`` 的 (最旧的先); 不是演员页的 (``non_actor``) 取得后很久才重查."""
         db = await self._db()
         rows = await (
             await db.execute(
-                "SELECT page FROM list_pages WHERE source=? AND (fetched_at IS NULL OR fetched_at < ?)"
+                "SELECT page FROM list_pages WHERE source=? AND status != 'gone' AND (fetched_at IS NULL OR fetched_at < ?)"
                 " ORDER BY fetched_at IS NOT NULL, fetched_at, listed_at, page LIMIT ?",
                 (source, stale_before, limit),
             )
@@ -350,7 +446,9 @@ class ListStore:
 
     async def counts(self, source: ListSource) -> tuple[int, int]:
         db = await self._db()
-        actors = await (await db.execute("SELECT COUNT(*) n FROM list_actors WHERE source=?", (source,))).fetchone()
+        actors = await (
+            await db.execute("SELECT COUNT(*) n FROM list_actors WHERE source=? AND removed_at IS NULL", (source,))
+        ).fetchone()
         works = await (
             await db.execute("SELECT COUNT(*) n FROM list_works WHERE source=? AND removed_at IS NULL", (source,))
         ).fetchone()

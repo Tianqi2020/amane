@@ -1728,10 +1728,6 @@ class PerformerFlagSyncPayload(BaseModel):
 
     recompute_only: bool = False
     """只用已存的名单重算标记, 不请求来源."""
-    metadata_ids: list[int] = Field(default_factory=list)
-    """只重算这些影片及其演员 (刮削保存后的后继); 与 ``actor_ids`` 都空 = 全库."""
-    actor_ids: list[int] = Field(default_factory=list)
-    """只重算这些演员及其出演的影片."""
 
 
 class PerformerFlagSyncResult(BaseModel):
@@ -1751,3 +1747,22 @@ class PerformerFlagSyncResult(BaseModel):
     actors: dict[str, int] = Field(default_factory=dict)
     films_judged: int = 0
     actors_judged: int = 0
+
+
+class PerformerFlagRecomputePayload(BaseModel):
+    """只用已存的名单重算标记. 刮削 / 演员刮削 / 改别名后入队, 排队中的同类任务把 id 合并进同一条 (不会一部片排一个任务)."""
+
+    metadata_ids: list[int] = Field(default_factory=list)
+    """触发重算的影片 (只作记录: 重算一律全量)."""
+    actor_ids: list[int] = Field(default_factory=list)
+    """触发重算的演员 (同上)."""
+
+
+class PerformerFlagRecomputeResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_RECOMPUTE] = TaskType.PERFORMER_FLAG_RECOMPUTE
+    films: dict[str, int] = Field(default_factory=dict)
+    actors: dict[str, int] = Field(default_factory=dict)
+    films_judged: int = 0
+    actors_judged: int = 0
+    skipped: str | None = None
+    """没有重算的原因 (如标记功能未启用); 重算了为空."""

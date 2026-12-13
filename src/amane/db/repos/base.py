@@ -9,6 +9,8 @@ from ..shielded import PRE_COMMIT_KEY
 
 #: 写会话 ``info`` 里本事务入队任务所属分组 (``set[int]``) 的键, 提交后据此通知分组计数.
 ENQUEUED_GROUPS_KEY = "enqueued_group_ids"
+PERFORMER_FLAG_PENDING_KEY = "performer_flag_pending_actors"  # (fork)
+"""写会话 ``info`` 里「改了别名、标记待重算」的演员 id 集合; 提交前钩子把它们并进一条排队中的 PERFORMER_FLAG_RECOMPUTE."""
 
 logger = structlog.get_logger()
 
@@ -59,6 +61,8 @@ class RepositoryMixinBase:
     _group_notifier: Callable[[list[int]], None] | None
     # 「新建演员时是否自动排 ACTOR_SCRAPE」的开关读取 (运行时挂接到 ``actor_scraping.auto_scrape``); None 时不排.
     _actor_scrape_gate: Callable[[], bool] | None
+    # (fork) 「变性/伪娘类演员标记」是否启用的读取 (运行时挂接); None 时改别名不排重算.
+    _performer_flag_gate: Callable[[], bool] | None
 
     def _session(self) -> AsyncSession:
         raise NotImplementedError

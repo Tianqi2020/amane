@@ -1,4 +1,4 @@
-"""竿あり演员标记的判定结果表 (fork 自有; 来源名单在 ``performer-lists.db``, 见 ``amane.performer_flag.store``).
+"""变性/伪娘类演员标记的判定结果表 (fork 自有; 来源名单在 ``performer-lists.db``, 见 ``amane.performer_flag.store``).
 
 两张表各存一类对象的当前标记, 随影片 / 演员删除级联清掉; 每次重算整行替换, 来源与依据在 ``evidence``.
 ``level`` / ``categories`` 存枚举取值 (``performer_flag.kinds``), 不用 ``Field(Enum)`` (筛选走 LIKE / 等值, 不要成员名落库).

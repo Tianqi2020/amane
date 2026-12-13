@@ -1,6 +1,6 @@
-"""竿あり演员标记 (fork): 读取判定输入、整批替换判定结果、按对象取标记. 判定算法在 ``amane.performer_flag.judge``."""
+"""变性/伪娘类演员标记 (fork): 读取判定输入、整批替换判定结果、按对象取标记. 判定算法在 ``amane.performer_flag.judge``."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -10,7 +10,7 @@ from sqlmodel import col, select
 
 from ...build_info import code_version
 from ...performer_flag.judge import Flag, LibraryActor
-from ..models import Actor, ActorAlias, Metadata, MetadataActor
+from ..models import Actor, ActorAlias, Metadata
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag
 from .base import RepositoryMixinBase, chunks
 
@@ -90,28 +90,14 @@ class PerformerFlagsRepoMixin(RepositoryMixinBase):
         return [LibraryActor(i, n, tuple(aliases.get(i, ()))) for i, n in actors if i is not None]
 
     async def replace_performer_flags(
-        self,
-        *,
-        films: Mapping[int, Flag],
-        actors: Mapping[int, Flag],
-        film_scope: Collection[int] | None,
-        actor_scope: Collection[int] | None,
+        self, *, films: Mapping[int, Flag], actors: Mapping[int, Flag]
     ) -> tuple[int, int]:
-        """整批替换标记: ``*_scope`` 为 ``None`` 表示全部对象, 否则只替换范围内的对象 (范围内这次没有标记的行删掉).
-        返回 (影片标记行数, 演员标记行数)."""
+        """整批替换全部标记 (同一个事务: 先清空再写); 返回 (影片标记行数, 演员标记行数)."""
         stamp = datetime.now(UTC)
         version = code_version()
         async with self._write_session() as session:
-            for model, scope, flags, key in (
-                (MoviePerformerFlag, film_scope, films, MoviePerformerFlag.metadata_id),
-                (ActorPerformerFlag, actor_scope, actors, ActorPerformerFlag.actor_id),
-            ):
-                key_column = col(key)
-                if scope is None:
-                    await session.exec(delete(model))  # type: ignore[call-overload]
-                else:
-                    for chunk in chunks(sorted(set(scope) | set(flags))):
-                        await session.exec(delete(model).where(key_column.in_(chunk)))  # type: ignore[call-overload]
+            await session.exec(delete(MoviePerformerFlag))  # type: ignore[call-overload]
+            await session.exec(delete(ActorPerformerFlag))  # type: ignore[call-overload]
             for subject_id, flag in films.items():
                 session.add(
                     MoviePerformerFlag(metadata_id=subject_id, judged_at=stamp, code_version=version, **_columns(flag))
@@ -122,21 +108,6 @@ class PerformerFlagsRepoMixin(RepositoryMixinBase):
                 )
             await session.commit()
         return len(films), len(actors)
-
-    async def performer_flag_related(
-        self, metadata_ids: Sequence[int], actor_ids: Sequence[int] = ()
-    ) -> tuple[list[int], list[int]]:
-        """一批影片 / 演员涉及的演员 id, 与这些演员出演的全部影片 id (局部重算要用演员的全部出演作品)."""
-        async with self._session() as session:
-            related: set[int] = set(actor_ids)
-            for chunk in chunks(sorted(set(metadata_ids))):
-                stmt = select(col(MetadataActor.actor_id)).where(col(MetadataActor.metadata_id).in_(chunk))
-                related.update((await session.exec(stmt)).all())
-            film_ids: set[int] = set(metadata_ids)
-            for chunk in chunks(sorted(related)):
-                stmt = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(chunk))
-                film_ids.update((await session.exec(stmt)).all())
-        return sorted(related), sorted(film_ids)
 
     async def movie_performer_flags(self, metadata_ids: Sequence[int]) -> dict[int, StoredFlag]:
         out: dict[int, StoredFlag] = {}

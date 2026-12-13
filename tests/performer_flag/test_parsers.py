@@ -117,3 +117,24 @@ def test_nhpedia_index_lists_distinct_actor_pages(nhpedia_top: str) -> None:
 def test_nhpedia_page_without_profile_or_category_word_is_not_an_actor() -> None:
     html = '<html><body><div class="user-area"><p>ただの記事です。</p></div></body></html>'
     assert nhpedia.parse_actor_page(html, "記事", nhpedia.page_url("記事")).actor is None
+
+
+def test_nhpedia_works_only_come_from_the_works_section() -> None:
+    """脚注 / 侧栏 / 广告里的 cid 链接不是她的作品."""
+    html = (
+        '<div class="user-area"><table class="profile"><tr><th>竿・玉</th><td>あり</td></tr></table>'
+        "<p>A（あ）は、日本のニューハーフのAV女優。</p>"
+        '<h3 id="content_1">略歴</h3><a href="https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=pets00099/">x</a>'
+        '<h3 id="content_4">作品</h3><h4>FANZA動画</h4>'
+        '<a href="https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=pets00073/">a</a>'
+        '<h3 id="content_5">脚注</h3><a href="https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=bokd00185/">b</a>'
+        "</div>"
+    )
+    page = nhpedia.parse_actor_page(html, "A", nhpedia.page_url("A"))
+    assert [w.number_key for w in page.works] == ["pets:73"]
+
+
+def test_otoko_no_ko_boy_word_is_not_mapped() -> None:
+    from amane.performer_flag.categories import words_in
+
+    assert words_in("男の子と先生") == []

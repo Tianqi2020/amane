@@ -35,14 +35,14 @@
       "name_only": "只同名"
     },
     "movie": {
-      "confirmed": "片中含竿あり演员",
-      "suspected": "可能含竿あり演员",
-      "name_only": "可能含竿あり演员 (只是名字相同)"
+      "confirmed": "片中含变性人、伪娘或女装男性演员",
+      "suspected": "可能含变性/伪娘类演员",
+      "name_only": "可能含变性/伪娘类演员 (只是名字相同)"
     },
     "actor": {
-      "confirmed": "竿あり演员",
-      "suspected": "可能是竿あり演员",
-      "name_only": "可能是竿あり演员 (只是名字相同)"
+      "confirmed": "变性人、伪娘或女装男性演员",
+      "suspected": "可能是变性/伪娘类演员",
+      "name_only": "可能是变性/伪娘类演员 (只是名字相同)"
     },
     "sources": {
       "av_somurie": "av-somurie",
@@ -67,14 +67,15 @@
       "nameOnly": "没有共同作品, 只是名字相同",
       "r18dev": "r18dev 同名演员「{{name}}」署名 {{works}} 部, 其中 {{flagged}} 部带相关类目",
       "actor": "演员「{{name}}」({{level}})",
+      "unofficial": "只有 {{sites}} 署名「{{name}}」, DMM 等官方署名里没有 (不当证据)",
       "open": "打开来源页"
     }
   },
   "search": {
-    "performerFlag": "竿あり演员",
+    "performerFlag": "变性/伪娘类演员",
     "performerFlagLevel": "提示依据",
     "performerFlagCategory": "类别",
-    "performerFlagAny": "确认 + 疑似",
+    "performerFlagAny": "全部有提示的",
     "performerFlagLevels": {
       "confirmed": "确认",
       "suspected": "疑似",

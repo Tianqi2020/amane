@@ -1,6 +1,11 @@
-"""PERFORMER_FLAG_SYNC (fork): 同步竿あり演员名单来源 (av-somurie / NHpedia) 到 ``performer-lists.db``, 然后重算标记.
+"""PERFORMER_FLAG_SYNC / PERFORMER_FLAG_RECOMPUTE (fork): 变性 / 伪娘类演员标记.
 
-只经 ``POST /api/performer-flag/sync`` (手动) 与定时循环 (``performer_flag.auto``) 提交. 不改文件、不弃置, 只写名单来源库与主库里的标记表.
+- SYNC: 同步演员名单来源 (av-somurie / NHpedia) 到 ``performer-lists.db``, 然后重算标记; 只经 ``POST /api/performer-flag/sync`` (手动)
+  与定时循环 (``performer_flag.auto``) 提交.
+- RECOMPUTE: 只用已存的名单重算; 刮削 / 演员刮削保存后与改别名后入队. 单独一个类型, 同步任务因此不会被它们挡住;
+  排队中的重算任务把后来的 id 合并进同一条 (``Repository.queue_performer_flag_recompute``), 批量刮削不会排出成百上千个重算.
+
+不改文件、不弃置, 只写名单来源库与主库里的标记表.
 """
 
 from __future__ import annotations
@@ -11,14 +16,18 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..crawlers.http import HttpClient
-from ..db.models import TaskType
 from ..performer_flag.fetch import MIN_INTERVAL, HostFetcher, SyncStopped
 from ..performer_flag.service import recompute
 from ..performer_flag.store import ListStore
 from ..performer_flag.sync import SyncReport, sync_av_somurie, sync_nhpedia
 from .hot_source import HotSource
-from .models import PerformerFlagSyncPayload, PerformerFlagSyncResult
-from .protocol import FollowupTask, TaskHandler, TaskResult
+from .models import (
+    PerformerFlagRecomputePayload,
+    PerformerFlagRecomputeResult,
+    PerformerFlagSyncPayload,
+    PerformerFlagSyncResult,
+)
+from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -29,14 +38,14 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 __all__ = [
+    "PerformerFlagRecomputeHandler",
+    "PerformerFlagRecomputePayload",
+    "PerformerFlagRecomputeResult",
     "PerformerFlagSyncHandler",
     "PerformerFlagSyncPayload",
     "PerformerFlagSyncResult",
-    "performer_flag_followups",
+    "queue_performer_flag_recompute",
 ]
-
-PERFORMER_FLAG_PRIORITY = -2
-"""刮削后的重算后继优先级: 低于刮削与一般任务."""
 
 STORE_FILENAME = "performer-lists.db"
 SOMURIE_HOST = "main.av-somurie.xyz"
@@ -67,7 +76,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             return TaskResult(False, error="没有数据目录, 无法保存名单来源库")
         cfg = (self._hot_source.hot() if self._hot_source is not None else self._hot).performer_flag
         if not cfg.enabled:
-            return TaskResult(False, error="竿あり演员标记未启用")
+            return TaskResult(True, result=PerformerFlagSyncResult(stopped="已跳过: 变性 / 伪娘类演员标记未启用"))
         store = ListStore(self._data_dir / STORE_FILENAME)
         report = SyncReport()
         try:
@@ -75,9 +84,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
                 await self._sync(
                     cfg.av_somurie, cfg.nhpedia, cfg.nhpedia_pages_per_run, cfg.nhpedia_refresh_days, store, report
                 )
-            stats = await recompute(
-                self._repo, store, r18=self._r18_db, metadata_ids=payload.metadata_ids, actor_ids=payload.actor_ids
-            )
+            stats = await recompute(self._repo, store, r18=self._r18_db)
         finally:
             await store.close()
         result = PerformerFlagSyncResult(
@@ -138,23 +145,55 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             report.stopped = str(exc)
 
 
-def performer_flag_followups(
-    hot: HotSettings, *, metadata_id: int | None = None, actor_id: int | None = None
-) -> list[FollowupTask]:
-    """影片 / 演员刮削保存后的重算后继 (只重算相关的几部与演员); 未启用时不入队."""
-    if not hot.performer_flag.enabled or (metadata_id is None and actor_id is None):
-        return []
-    payload = PerformerFlagSyncPayload(
-        recompute_only=True,
-        metadata_ids=[] if metadata_id is None else [metadata_id],
-        actor_ids=[] if actor_id is None else [actor_id],
-    )
-    key = f"performer-flag:m{metadata_id}" if metadata_id is not None else f"performer-flag:a{actor_id}"
-    return [
-        FollowupTask(
-            key=key,
-            task_type=TaskType.PERFORMER_FLAG_SYNC,
-            payload=payload.model_dump(mode="json"),
-            priority=PERFORMER_FLAG_PRIORITY,
+class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, PerformerFlagRecomputeResult]):
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        data_dir: Path | None,
+        hot_source: HotSource | None = None,
+        r18_db: R18Database | None = None,
+    ) -> None:
+        super().__init__(payload_t=PerformerFlagRecomputePayload, result_t=PerformerFlagRecomputeResult)
+        self._repo = repo
+        self._data_dir = data_dir
+        self._hot = hot
+        self._hot_source = hot_source
+        self._r18_db = r18_db
+
+    async def handle(self, payload: PerformerFlagRecomputePayload) -> TaskResult[PerformerFlagRecomputeResult]:
+        cfg = (self._hot_source.hot() if self._hot_source is not None else self._hot).performer_flag
+        if not cfg.enabled:
+            # 关了功能时已排队的重算不算失败: 标「已跳过」.
+            return TaskResult(True, result=PerformerFlagRecomputeResult(skipped="变性 / 伪娘类演员标记未启用"))
+        if self._data_dir is None:
+            return TaskResult(False, error="没有数据目录, 无法读取名单来源库")
+        store = ListStore(self._data_dir / STORE_FILENAME)
+        try:
+            stats = await recompute(self._repo, store, r18=self._r18_db)
+        finally:
+            await store.close()
+        return TaskResult(
+            True,
+            result=PerformerFlagRecomputeResult(
+                films=dict(stats.films),
+                actors=dict(stats.actors),
+                films_judged=stats.films_judged,
+                actors_judged=stats.actors_judged,
+            ),
         )
-    ]
+
+
+async def queue_performer_flag_recompute(
+    repo: Repository, hot: HotSettings, *, metadata_id: int | None = None, actor_id: int | None = None
+) -> None:
+    """影片 / 演员刮削保存后排标记重算 (并进排队中的同类任务); 未启用时不排. 失败只记 warning, 不影响刮削结果."""
+    if not hot.performer_flag.enabled or (metadata_id is None and actor_id is None):
+        return
+    try:
+        await repo.queue_performer_flag_recompute(
+            metadata_ids=[] if metadata_id is None else [metadata_id], actor_ids=[] if actor_id is None else [actor_id]
+        )
+    except Exception:
+        logger.warning("performer flag recompute enqueue failed", exc_info=True)
