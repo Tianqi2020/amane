@@ -70,8 +70,10 @@ from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
 from .actor_final import (
+    adopted_in_list,
     clear_tidy_evidence,
     merge_tidy,
+    record_adopted,
     record_adopted_male,
     record_screen_evidence,
     record_tidy_evidence,
@@ -616,6 +618,8 @@ class ReviewRetryService:
             key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
             for key, snap in written.items()
         }
+        # 用户在共演待审里采纳过的人: 筛选不转待审 / 不去掉, 收口不去重, 取值之后补进名单 (与刮削同一套).
+        adopted = await self._repo.approved_costar_names(metadata_id)
         # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
         screened: dict[MetadataField, Ruling] = {}
         screens: dict[MetadataField, LegacyActorScreen] = {}
@@ -645,7 +649,9 @@ class ReviewRetryService:
                         reason=f"{AUTO_RULE_PREFIX} 旧 NFO 的男演员 {'、'.join(males)} 不收",
                     )
                     continue
-            screen = await screen_legacy_actors(nfo_names, r.online_value, site_lists, ctx, written_lists=written_lists)
+            screen = await screen_legacy_actors(
+                nfo_names, r.online_value, site_lists, ctx, written_lists=written_lists, adopted=adopted
+            )
             if males:
                 screen = dataclasses.replace(screen, original=list(r.nfo_value))
             screens[r.field] = screen
@@ -680,7 +686,6 @@ class ReviewRetryService:
             **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence),
         }
         # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选; 用户采纳过的共演直接并进名单.
-        adopted = await self._repo.approved_costar_names(metadata_id)
         tidies: dict[MetadataField, ActorTidy] = {}
         for i, comparison in enumerate(comparisons):
             if comparison.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
@@ -727,6 +732,7 @@ class ReviewRetryService:
             assert review.id is not None
             updates = None
             source = None
+            final_actors: list[str] = []
             value_changes = new.status is NfoReviewStatus.LLM and new.choice not in (None, NfoReviewChoice.NFO)
             if value_changes:
                 assert new.choice is not None
@@ -740,8 +746,9 @@ class ReviewRetryService:
                     and isinstance(review.nfo_value, list)
                 ):
                     # 用户采纳过的人在任何裁决下都进名单 (与刮削同一个函数).
-                    extra, _ = adopted_extras(adopted, review.nfo_value, male_removed.get(review.field, []), value)
-                    value = [*value, *extra]
+                    added, _ = adopted_extras(adopted, review.nfo_value, male_removed.get(review.field, []), value)
+                    value = [*value, *added]
+                    final_actors = [str(n) for n in value]
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
                     value, translation_failed = await self._translate(review.field, value, meta.number)
@@ -771,6 +778,11 @@ class ReviewRetryService:
                         adopted, review.nfo_value, male_removed.get(review.field, []), review.online_value
                     )[1]
                     record_adopted_male(new, blocked)
+                if isinstance(review.nfo_value, list) and isinstance(review.online_value, list):
+                    kept = adopted_in_list(
+                        adopted, review.nfo_value, male_removed.get(review.field, []), review.online_value, final_actors
+                    )
+                    record_adopted(new, None, kept)
                 evidence = new.evidence
             settled = await self._repo.settle_nfo_review(
                 review.id,
