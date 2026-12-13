@@ -256,5 +256,66 @@
     },
     "confirmPlaceholder": "Placeholder",
     "confirmNormal": "Normal image"
+  },
+  "outputs": {
+    "title": "Output manifest",
+    "hint": "Every write into the NAS media library (organized videos, NFO, images, links, subtitles) is recorded: what, when, which task, and the file's fingerprint. The check task is read-only: it compares the manifest with the disk to find files that went missing, were edited, or were replaced, and never changes the NAS.",
+    "current": "{{value}} entries",
+    "loadError": "Failed to load the output manifest",
+    "disabled": "The output manifest is disabled (its database could not be opened); writes are unaffected.",
+    "unrecorded": "{{value}} writes since the last full-library check were not recorded in the manifest ({{total}} in total; the manifest database could not be written; the write itself completed). See the log and outputs.unrecorded.jsonl in the data directory. The count restarts from 0 after the next full-library check (a check of one film or one library does not reset it).",
+    "neverChecked": "Never checked.",
+    "ok": "{{value}} match",
+    "problems": "{{value}} with problems",
+    "unreadable": "{{value}} unreadable",
+    "lastCheck": "Last check covered {{value}} files, finished {{at}}",
+    "viewTasks": "View tasks",
+    "check": "Check output manifest",
+    "checkStarted": "Check task submitted",
+    "detailTitle": "Files written to the NAS",
+    "testMode": "test mode",
+    "columns": {
+      "path": "Path",
+      "kind": "Kind",
+      "action": "Action",
+      "size": "Size",
+      "at": "Time",
+      "check": "Check",
+      "task": "Task",
+      "detail": "Detail"
+    },
+    "kinds": {
+      "nfo": "NFO",
+      "poster": "Poster",
+      "fanart": "Fanart",
+      "thumb": "Thumb",
+      "extrafanart": "Extra fanart",
+      "actor_image": "Actor image",
+      "trailer": "Trailer",
+      "subtitle": "Subtitle",
+      "video": "Video",
+      "link": "Symlink",
+      "strm": "strm",
+      "other": "Other"
+    },
+    "actions": {
+      "create": "Created",
+      "replace": "Replaced",
+      "move_in": "Moved in",
+      "move_out": "Moved out",
+      "remove": "Removed",
+      "undone": "Undone"
+    },
+    "status": {
+      "ok": "Match",
+      "missing": "Missing",
+      "modified": "Modified",
+      "replaced": "Replaced",
+      "unreadable": "Unreadable",
+      "unchecked": "Unchecked"
+    },
+    "problemsDetail": "Problem details",
+    "problemsHide": "Hide details",
+    "problemsEmpty": "No problem files found by the last check."
   }
 }
