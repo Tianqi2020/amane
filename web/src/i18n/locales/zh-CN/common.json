@@ -81,7 +81,7 @@
     "en": "English"
   },
   "pagination": {
-    "totalItems": "(共 {{groups}} 条)",
+    "totalItems": "(共 {{count}} 条)",
     "range": "第 {{start}}–{{end}} 条, 共 {{total}} 条",
     "pageSizeShort": "{{size}}/页",
     "loadedOfTotal": "已加载 {{loaded}} / {{total}}",
@@ -110,7 +110,7 @@
     "metadataUpdated": "影片已更新",
     "metadataDeleted": "影片已删除",
     "configSaved": "配置已保存",
-    "configInvalid": "没有保存: {{first}} (共 {{groups}} 处, 见字段下方红字)",
+    "configInvalid": "没有保存: {{first}} (共 {{count}} 处, 见字段下方红字)",
     "watchPathAdded": "监控路径已添加",
     "watchPathRemoved": "监控路径已移除",
     "watchPathUpdated": "监控路径已更新",
@@ -130,7 +130,7 @@
     "userTagCreated": "用户标签已创建",
     "userTagExists": "用户标签已存在",
     "userTagAttached": "已添加用户标签",
-    "userTagBatchUpdated": "已更新 {{groups}} 条影片",
+    "userTagBatchUpdated": "已更新 {{count}} 条影片",
     "userTagDetached": "已移除用户标签",
     "userTagDeleted": "用户标签已删除",
     "facetDeleted": "分类已删除",
@@ -141,7 +141,7 @@
     "commentDeleted": "评论已删除"
   },
   "batch": {
-    "selected": "已选 {{groups}} 项"
+    "selected": "已选 {{count}} 项"
   },
   "about": {
     "version": "v{{version}}",
@@ -154,7 +154,7 @@
     "openRelease": "打开 GitHub Release",
     "restart": "重启服务器",
     "restartConfirm": "正在进行的任务将被取消, 确认重启？",
-    "restartRunning": "正在进行的 {{groups}} 个任务将被取消, 确定重启？",
+    "restartRunning": "正在进行的 {{count}} 个任务将被取消, 确定重启？",
     "restarting": "正在重启…"
   },
   "auth": {
