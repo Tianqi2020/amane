@@ -27,7 +27,7 @@ CrawlerFactory (缓存实例)
 
 ## 演员来源的身份线索
 
-`ActorMetadata` 的 `current_name` (来源认为的最新艺名)、作品列表 (`film_numbers` 番号; minnano 只给标题, 记 `film_titles`)、`films_complete` (页面是否列全; 默认假, 分页、截断或没认出分页栏都按没列全, javdb 要认出分页栏且没有「下一頁」才算列全)、`films_oldest` (留下来的作品里最早的日期, 截断后按留下的算)、`fetched_at` 只进 `Actor.raw` 快照, 不参与聚合标量; 演员刮削处理 (`handlers/actor_scrape.py`) 读它们做身份核对 (规则见 task-system.md ACTOR_SCRAPE), 查到同名的另一个人时该站结果不用. 采信之后的改名与并入见 [task-system.md](task-system.md) ACTOR_SCRAPE. 只提供名字的来源 (sougouwiki) 注册在演员来源最后, 默认限速约每 3 秒一次, 地址里的名字按 `euc_jis_2004` 编码 (编不出的异体字先换常用字再试), 页面同样按它解码, 且不使用站内搜索.
+`ActorMetadata` 的 `current_name` (来源认为的最新艺名)、作品列表 (`film_numbers` 番号; minnano 只给标题, 记 `film_titles`)、`films_complete` (页面是否列全; 默认假, 分页、截断或没认出分页栏都按没列全, javdb 要认出分页栏且没有「下一頁」才算列全)、`films_oldest` (留下来的作品里最早的日期, 截断后按留下的算)、`fetched_at` 只进 `Actor.raw` 快照, 不参与聚合标量; 演员刮削处理 (`handlers/actor_scrape.py`) 读它们做身份核对 (规则见 task-system.md ACTOR_SCRAPE), 查到同名的另一个人时该站结果不用. 采信之后的改名与并入见 [task-system.md](task-system.md) ACTOR_SCRAPE. 只提供名字的来源 (sougouwiki) 注册在演员来源最后, 默认限速约每 3 秒一次, 地址里的名字按 `euc_jis_2004` 编码 (编不出的异体字先换常用字再试), 页面同样按它解码, 且不使用站内搜索. 作品行除「日期 番号」外还认「日期 FC2 PPV 编号」, 记成库内 FC2 写法 `FC2-<id>`; 「日期 番号」后直接接列表 (不换行) 的页面每个列表项算一行 (`_body_lines`).
 
 ## 片商与发行商
 
