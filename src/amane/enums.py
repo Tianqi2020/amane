@@ -308,6 +308,7 @@ class TaskType(StrEnum):
     OUTPUTS_CHECK = "outputs_check"
     PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)
     PERFORMER_FLAG_RECOMPUTE = "performer_flag_recompute"  # (fork)
+    FILE_MARKS = "file_marks"  # (fork)
 
 
 class GenreMappingAction(StrEnum):

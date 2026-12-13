@@ -415,6 +415,12 @@ def _locate_nfo(video_path: Path, nfo_path: Path | None, trailer_pattern: str | 
     return found
 
 
+@in_thread
+def nfo_exists(video_path: Path, *, nfo_path: Path | None = None, trailer_pattern: str | None = None) -> bool:
+    """更新文件标记会不会找到这个视频的 NFO (定位口径同 ``patch_nfo_file_marks``); 只读, 不写盘."""
+    return isinstance(_locate_nfo(video_path, nfo_path, trailer_pattern), Path)
+
+
 def _has_other_video(video_path: Path, trailer_pattern: str | None) -> bool:
     """目录里是否还有别的影片视频; 命中库预告片规则的文件是预告片, 不算."""
     try:

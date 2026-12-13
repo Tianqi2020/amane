@@ -25,6 +25,7 @@
     "facet_dedup": "Duplicate names",
     "facet_names": "Studio / label names",
     "performer_flag": "Performer flag",
+    "file_marks": "File marks update",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
@@ -93,6 +94,7 @@
     "trash": "Deleting files and folders is no longer permanent: they are first renamed into .amane_trash under the library root (listed as Delete batches in the library's Replaced images trash, restorable) and purged for good only after the retention period or capacity set here; every purge is logged. Other batches in that trash are never purged automatically",
     "legacy_cleanup": "Old NFOs, images, trailers and thumbnail tracks left in the source folders after organizing. Everything is off by default; cleanup only moves files into the source library's recycle folder (restorable in the library's Replaced images trash), and old NFOs are also kept as a copy in the data directory",
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
+    "file_marks": "When a scan finds that the Chinese-subtitle state of an already organized film changed (none to some, or some to none), queue an \"update file marks\" task that rewrites the subtitle tag in its NFO and the poster / thumb badges. Films not yet organized, with no NFO, or in a staging library (one with an organize destination) are left to organize time. The task writes files like the manual \"Update file marks\" (replaced images go to the restorable trash; test mode records it) and can be paused with Pause task types. Off by default",
     "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
@@ -1375,6 +1377,7 @@
           "performer_flag_sync": "Sync performer flag lists",
           "performer_flag_recompute": "Recompute performer flags",
           "nfo_field_sync": "NFO field sync",
+          "file_marks": "Update file marks",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
           "genre_canonicalize": "Canonicalize tags",
@@ -1411,6 +1414,7 @@
             "performer_flag_sync": "Sync performer flag lists",
             "performer_flag_recompute": "Recompute performer flags",
             "nfo_field_sync": "NFO field sync",
+            "file_marks": "Update file marks",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
             "genre_canonicalize": "Canonicalize tags",
@@ -1451,6 +1455,7 @@
           "performer_flag_sync": "Sync performer flag lists",
           "performer_flag_recompute": "Recompute performer flags",
           "nfo_field_sync": "NFO field sync",
+          "file_marks": "Update file marks",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
           "genre_canonicalize": "Canonicalize tags",
@@ -1489,6 +1494,7 @@
           "performer_flag_sync": "Sync performer flag lists",
           "performer_flag_recompute": "Recompute performer flags",
           "nfo_field_sync": "NFO field sync",
+          "file_marks": "Update file marks",
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
           "genre_canonicalize": "Canonicalize tags",
@@ -1525,6 +1531,7 @@
             "performer_flag_sync": "Sync performer flag lists",
             "performer_flag_recompute": "Recompute performer flags",
             "nfo_field_sync": "NFO field sync",
+            "file_marks": "Update file marks",
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
             "genre_canonicalize": "Canonicalize tags",
@@ -2108,6 +2115,16 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      }
+    },
+    "file_marks": {
+      "auto_update": {
+        "label": "Update file marks automatically",
+        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before"
+      },
+      "settle_seconds": {
+        "label": "Subtitle settle time (seconds)",
+        "description": "A subtitle file modified less than this many seconds ago is treated as still being copied: this scan does not record the change, the next scan does. Subtitles are small text files, so 10 seconds covers slow and network drives; a subtitle already recorded by the last scan whose size still matches and is older than 2 seconds counts as settled early (a newly added subtitle has no record and waits the full time). 0 means no waiting"
       }
     },
     "video_info": {
