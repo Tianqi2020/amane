@@ -12144,7 +12144,7 @@ export type ScrapingConfig = {
     /**
      * Costar Supplement
      *
-     * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审
+     * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失
      */
     costar_supplement?: boolean;
     /**
@@ -16437,6 +16437,10 @@ export type WatermarkConfig = {
     corners?: {
         [key in WatermarkKind]?: WatermarkCorner;
     };
+    /**
+     * Targets
+     */
+    targets?: Array<WatermarkTarget>;
 };
 
 /**
@@ -16452,6 +16456,13 @@ export type WatermarkCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom
  * 整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.
  */
 export type WatermarkKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | 'definition';
+
+/**
+ * WatermarkTarget
+ *
+ * 角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.
+ */
+export type WatermarkTarget = 'poster' | 'thumb';
 
 /**
  * WitnessOutcome

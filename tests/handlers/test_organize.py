@@ -11,7 +11,7 @@ from PIL import Image
 
 from amane.config import HotSettings, WatermarkConfig
 from amane.db.models import MediaFileStatus
-from amane.enums import DownloadableResource, LinkMode, MoveMode
+from amane.enums import DownloadableResource, LinkMode, MoveMode, WatermarkTarget
 from amane.handlers import DeleteHandler, DeletePayload, LibraryTaskLocks, OrganizeHandler, OrganizePayload
 from amane.handlers._common import register_media_file
 from amane.handlers.file import FileOperationsResult, _record_conflicts, commit_organized_media_file
@@ -480,7 +480,7 @@ async def test_organize_marks_follow_the_subtitle_language(
     watermark_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(watermark_dir / "subtitle.png")
 
-    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2))
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
     with patch(
         "amane.handlers.file.apply_cover_watermarks_from_info", wraps=apply_cover_watermarks_from_info
     ) as watermark:
@@ -535,7 +535,7 @@ async def test_organize_stamps_uncensored_from_entry_type(
     watermark_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(watermark_dir / "uncensored.png")
 
-    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2))
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
     org = OrganizeHandler(
         repo, config, resource_store, web_client=cast("WebClient", _FakeImageClient()), watermark_dir=watermark_dir
     )
