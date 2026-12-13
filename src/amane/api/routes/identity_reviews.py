@@ -180,10 +180,13 @@ async def resolve_identity_review(
         if reopened is None:
             raise HTTPException(status_code=404, detail="待确认项不存在")
         logger.info("identity release undone", review_id=review_id, sites=cleared)
-        await _after_click(repo, review, metadata, "undo", released=cleared, note="撤销", decided_by=decided_by)
+        rescrape = await _after_click(
+            repo, review, metadata, "undo", released=cleared, note="撤销", decided_by=decided_by
+        )
         return IdentityResolveResponse(
             review=_item(reopened, number=metadata.number, title=metadata.title, path=media.path),
             organize_task_ids=[],
+            rescrape_task_ids=rescrape,
         )
     if req.action is IdentityAction.REJUDGE:
         try:
