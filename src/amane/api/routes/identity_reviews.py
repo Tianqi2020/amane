@@ -94,11 +94,12 @@ async def _after_click(
     *,
     released: list[str],
     note: str,
+    decided_by: str,
 ) -> list[int]:
-    """用户点了「是网上那部」「是旧 NFO 那部」「撤销」之后: 把选择记进第二层 (``decided_by=user``, 用户的选择以那条记录为准),
+    """用户点了「是网上那部」「是旧 NFO 那部」「撤销」之后: 把选择记进第二层 (用户的选择以那条记录为准),
     再排一次缓存重刮 (只刮削: 不落盘、不整理, 只用库里已有的快照与翻译缓存, 不联网重新取) 让新的判定立刻生效.
     第二层写失败只记 error, 不挡点击; 返回排出的重刮任务 id."""
-    await _record_decision(review, metadata, decision, released=released, note=note)
+    await _record_decision(review, metadata, decision, released=released, note=note, decided_by=decided_by)
     if review.kind is not IdentityReviewKind.NFO:
         return []
     payload = ScrapePayload(
@@ -114,9 +115,9 @@ async def _after_click(
 
 
 async def _record_decision(
-    review: IdentityReview, metadata: Metadata, decision: str, *, released: list[str], note: str
+    review: IdentityReview, metadata: Metadata, decision: str, *, released: list[str], note: str, decided_by: str
 ) -> None:
-    """把用户在身份待审上的选择 (连同说明) 记进第二层 (``decided_by=user``); 写失败只记 error, 不挡点击."""
+    """把用户在身份待审上的选择 (连同说明) 记进第二层 (``decided_by`` 记谁点的); 写失败只记 error, 不挡点击."""
     store = lineage_runtime.get_store()
     if store is not None:
         try:
@@ -128,6 +129,7 @@ async def _record_decision(
                 released_sites=released,
                 review_id=review.id,
                 note=note,
+                decided_by=decided_by,
             )
         except Exception:
             logger.error("lineage user decision record failed", review_id=review.id, exc_info=True)
@@ -142,19 +144,20 @@ async def resolve_identity_review(
     - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
     - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.
     - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
-    - ``rejudge`` 按现规则重判: 把「只放行整理」放行过的旧 NFO 审核转回待确认, 不排任务 (之后的刮削按现行规则重新判定);
-      只对 ``kind=nfo`` 且已「只放行整理」的项有效, 其余返回 409. 动作与说明记进第二层 (``decided_by=user``).
+    - ``rejudge`` 按现规则重判: 把「只放行整理」放行过的旧 NFO 审核转回待确认, 并排一次缓存重刮 (只刮削, 不整理) 按现行规则重新判定
+      (判成同一部则清掉, 否则按本次内容留在待确认); 只对 ``kind=nfo`` 且已「只放行整理」的项有效, 其余返回 409. 重刮任务 id 在 ``rescrape_task_ids``.
     - ``undo`` 撤销「是网上那部」: 去掉放行记录, 待审回到待确认 (只对 ``online`` 已处理的项有效).
 
     「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):
     旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的
     全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.
-    每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by=user``.
+    每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by`` 取请求里的 ``decided_by`` (界面 ``ui``, 线程 ``thread:<名字>``, 不传记 ``api``).
     确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
 
     「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
     已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).
     """
+    decided_by = req.decided_by or "api"
     review = await repo.get_identity_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
@@ -177,7 +180,7 @@ async def resolve_identity_review(
         if reopened is None:
             raise HTTPException(status_code=404, detail="待确认项不存在")
         logger.info("identity release undone", review_id=review_id, sites=cleared)
-        await _after_click(repo, review, metadata, "undo", released=cleared, note="撤销")
+        await _after_click(repo, review, metadata, "undo", released=cleared, note="撤销", decided_by=decided_by)
         return IdentityResolveResponse(
             review=_item(reopened, number=metadata.number, title=metadata.title, path=media.path),
             organize_task_ids=[],
@@ -190,10 +193,13 @@ async def resolve_identity_review(
         if reopened is None:
             raise HTTPException(status_code=404, detail="待确认项不存在")
         logger.info("identity review reopened for rejudge", review_id=review_id)
-        await _record_decision(review, metadata, "rejudge", released=[], note=req.note or "按现规则重判")
+        rescrape = await _after_click(
+            repo, review, metadata, "rejudge", released=[], note=req.note or "按现规则重判", decided_by=decided_by
+        )
         return IdentityResolveResponse(
             review=_item(reopened, number=metadata.number, title=metadata.title, path=media.path),
             organize_task_ids=[],
+            rescrape_task_ids=rescrape,
         )
     if review.status is not IdentityReviewStatus.PENDING:
         raise HTTPException(status_code=409, detail="该项已处理")
@@ -226,14 +232,26 @@ async def resolve_identity_review(
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
+    rescrape: list[int] = []
     if req.action in (IdentityAction.NFO, IdentityAction.ONLINE):
-        await _after_click(
-            repo, review, metadata, str(req.action), released=released, note=req.note or f"用户选了 {req.action}"
+        rescrape = await _after_click(
+            repo,
+            review,
+            metadata,
+            str(req.action),
+            released=released,
+            note=req.note or f"用户选了 {req.action}",
+            decided_by=decided_by,
         )
     else:
         # 「只放行整理」不改判定、不重刮, 只把谁定的、怎么说的记进第二层.
         await _record_decision(
-            review, metadata, str(req.action), released=[], note=req.note or f"用户选了 {req.action}"
+            review,
+            metadata,
+            str(req.action),
+            released=[],
+            note=req.note or f"用户选了 {req.action}",
+            decided_by=decided_by,
         )
     task_ids: list[int] = []
     library = await repo.get_library(media.library_id)
@@ -254,5 +272,6 @@ async def resolve_identity_review(
     return IdentityResolveResponse(
         review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path),
         organize_task_ids=task_ids,
+        rescrape_task_ids=rescrape,
         organize_ready=req.action in (IdentityAction.NFO, IdentityAction.ONLINE) or not task_ids,
     )
