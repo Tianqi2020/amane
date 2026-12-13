@@ -72,6 +72,10 @@ class IdentityAlreadyResolved(Exception):
     """待审已被别人处理 (并发点击的后到者)."""
 
 
+class IdentityNotRejudgeable(Exception):
+    """只有「只放行整理」放行过的旧 NFO 审核可以按现规则重判; 其余状态 (待确认、重核对通过、选过哪部) 不可."""
+
+
 class IdentityFindingFields(Protocol):
     """``settle_identity_review`` 需要的判定内容 (``handlers.legacy_nfo.IdentityFinding`` 满足)."""
 
@@ -236,6 +240,32 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 return None
             if review.status is not IdentityReviewStatus.RESOLVED:
                 return review
+            review.status = IdentityReviewStatus.PENDING
+            review.resolution = None
+            review.prev_state = None
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def rejudge_identity(self, review_id: int) -> IdentityReview | None:
+        """把「只放行整理」放行过的旧 NFO 审核转回待确认, 让下次刮削按现行规则重新判定 (不再被那次人工确认盖住).
+
+        写锁内核对 ``kind=nfo`` 且已处理为 ``confirmed``, 否则抛 ``IdentityNotRejudgeable``; 不存在返回 None.
+        ``nfo`` / ``online`` 的选择有「撤销」, ``recheck_passed`` 本来就是按现行规则判的, 都不在此列.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(IdentityReview, review_id)
+            if review is None:
+                return None
+            if (
+                review.kind is not IdentityReviewKind.NFO
+                or review.status is not IdentityReviewStatus.RESOLVED
+                or review.resolution is not IdentityResolution.CONFIRMED
+            ):
+                raise IdentityNotRejudgeable(review_id)
             review.status = IdentityReviewStatus.PENDING
             review.resolution = None
             review.prev_state = None

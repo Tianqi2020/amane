@@ -38,7 +38,7 @@
 
 ## 用户的选择与换源
 
-- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用 (判定记录里 `cached` 如实记缓存复用, `snapshot_task_id` 沿用上一条判定里同一份内容记的任务, `main_sites` 记引擎认定的主群)、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo` 和 `no_organize`: 库开了自动整理也不链整理, 来源追溯的一键重刮同样带它; 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它.
+- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用 (判定记录里 `cached` 如实记缓存复用, `snapshot_task_id` 沿用上一条判定里同一份内容记的任务, `main_sites` 记引擎认定的主群)、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo` 和 `no_organize`: 库开了自动整理也不链整理, 来源追溯的一键重刮同样带它; 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它. 第二层的 `decided_by` 取请求的 `decided_by` (`ui` / `api` / `thread:<名字>`, 默认 `api`). `rejudge` (只放行整理过的旧 NFO 审核转回待确认) 记 `user_rejudge`, 同样排一次缓存重刮.
 - 刮削写库前重读库里这部片 (`prior`), 其间用户的放行点击不会被开头读到的旧值冲掉.
 - 详情页「字段来源」: 锁定值的来源站被判成另一部时给红色提示和「改用 X 站」按钮 (也可直接解锁); 字段分歧 (多个独立站点组与取值站不一致) 给黄色卡片和一键换源 (`POST /api/lineage/movie/{id}/choose-source`: 取该站快照里的值写入, `field_sources` 记这个站, 第二层记 `decided_by=user`、`steps=["user_chose_source"]`). 被排除 / 定不下 / 存疑 / 旧数据的站不能当来源.
 - 其它入口的轻量记录: 手改 (`update_metadata`, MANUAL) 与分类批量改名 / 去掉 (`facet_rename` / `facet_delete`) 记 `decided_by=user`、`origin`、改前值 (`field_values.before_value`) 和新值; 规则批量应用 (`facet_rewrite`) 记 `decided_by=system` 加改前值. `settings_fingerprint` 取判定时刮削设置的指纹 (`recorder.settings_fingerprint`). `ruling_id` 见上一节后续项.
