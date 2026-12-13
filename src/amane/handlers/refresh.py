@@ -197,16 +197,13 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         self, media: MediaFile, hit: LibraryHit, duration_changed: set[int], library: Library | None
     ) -> int:
         updates: MediaFileUpdates = {}
-        # 命中里的 has_companion_subtitle 只说明有关联字幕文件, 中字还要正文判为中文.
-        has_chinese_subtitle = (
-            hit.has_companion_subtitle
-            and library is not None
-            and await judge_external_subtitle(
-                hit.path, library.subtitle_extensions, previous=media.has_external_subtitle
+        # 字幕随遍历已建好索引 (hit.subtitles); 没有 (None) 时 judge_external_subtitle 自行列同目录.
+        # 字幕文件与规则都没变时沿用库里的判定记录, 不重读.
+        if library is not None:
+            state = await judge_external_subtitle(
+                hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
             )
-        )
-        if media.has_external_subtitle != has_chinese_subtitle:
-            updates["has_external_subtitle"] = has_chinese_subtitle
+            updates.update(state.changes_for(media))
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
         if media.video_height is None or "size" in updates:
@@ -231,4 +228,4 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             duration_changed.add(media.metadata_id)
         assert media.id is not None
         updated = await self._repo.update_media_file(media.id, **updates)
-        return int(updated is not None and "has_external_subtitle" in updates)
+        return int(updated is not None and bool(updates.keys() & {"has_external_subtitle", "chinese_subtitle"}))
