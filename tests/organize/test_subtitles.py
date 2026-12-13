@@ -262,7 +262,7 @@ async def test_place_subtitles_follow_renamed_video_without_collision(tmp_path: 
         dest,
         library,
         Metadata(number="XVSR-807"),
-        parse_file_info(path=video, has_external_subtitle=True),
+        parse_file_info(path=video, has_subtitle=True),
         MoveMode.COPY,
         (),
     )
