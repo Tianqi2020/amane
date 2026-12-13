@@ -45,7 +45,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -124,13 +124,17 @@ from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import (
+    NOTE_MALE,
+    ActorTidy,
     LegacyActorScreen,
     RuleContext,
     apply_conflict_rules,
     apply_fallback_rules,
     genders_from_raw,
+    male_actor_names,
     pending_ruling,
     screen_legacy_actors,
+    tidy_actor_decision,
 )
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import apply_witness_fallback, build_file_witness
@@ -1694,6 +1698,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 memo=memo_from_reviews(old_rows),
                 unmask=unmask,
                 skip=frozen,
+                written=written_raw(result.raw),
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
@@ -1740,6 +1745,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         reuse_identity: bool = True,
         unmask: UnmaskOptions | None = None,
         skip: Collection[MetadataField] = (),
+        written: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
@@ -1748,6 +1754,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ``reuse_identity=False`` (窄化后站点集合变了, 比的是另一批站) 时差别大就重新问身份.
         ``unmask`` 为 None (没开打码还原) 时不套「带打码的旧 NFO 简介」规则.
         ``skip`` 里的字段 (用户锁着, 值写不进去) 照常参与差别评估, 但不裁决、不改 ``metadata``、不产生判定行.
+        ``written`` 是各站快照的原始写法 (``written_raw``, 含兜底站没被采用的), 旧 NFO 演员筛选数「谁写过」用; 缺省退回 ``site_raw``.
         """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
@@ -1758,16 +1765,37 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
             actor_identity=self._load_actor_identity,
             actor_key_ids=self._repo.actor_ids_by_match_key,
+            actor_males=self._repo.actor_male_names,
+        )
+        site_lists = {key: [a.name for a in item.actors] for key, item in site_results.items() if key != NFO_SOURCE}
+        written_lists = (
+            {
+                key: [a.get("name", "") if isinstance(a, Mapping) else str(a) for a in snap.get("actors") or []]
+                for key, snap in written.items()
+                if key != NFO_SOURCE
+            }
+            if written is not None
+            else None
         )
         # 旧 NFO 独有的演员 (网上有名单却没有这个人) 进比对前先筛 (Q178); 用户锁着的演员字段不碰.
         screen: LegacyActorScreen | None = None
+        # 只收女演员: 旧 NFO 里有男性证据的人先去掉, 不进筛选也不进比对 (去掉的留痕在判定行证据里).
+        full_nfo_names = [a.name for a in nfo.actors]
+        male_removed: list[str] = []
+        if MetadataField.ACTORS not in skip and nfo.actors and online_found:
+            male_removed = await male_actor_names(full_nfo_names, ctx)
+            if male_removed:
+                nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name not in male_removed]})
         if MetadataField.ACTORS not in skip and nfo.actors:
             screen = await screen_legacy_actors(
                 [a.name for a in nfo.actors],
                 [a.name for a in metadata.actors] if online_found else [],
-                {key: [a.name for a in item.actors] for key, item in site_results.items() if key != NFO_SOURCE},
+                site_lists,
                 ctx,
+                written_lists=written_lists,
             )
+            if male_removed:
+                screen = dataclasses.replace(screen, original=full_nfo_names)
             if screen.dropped:
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
         comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
@@ -1824,11 +1852,35 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         else:
             asked_rulings = {}
         rulings = {**rulings, **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence)}
+        # 最终名单收口: 不管谁判的 (大模型 / 规则 / 兜底规则), 并进来的旧 NFO 演员都要过女演员、同一人去重与「写过」筛选.
+        tidy = ActorTidy()
+        actor_conflict = next((c for c in conflicts if c.field is MetadataField.ACTORS), None)
+        if actor_conflict is not None:
+            tidy = await tidy_actor_decision(
+                actor_conflict,
+                rulings.get(MetadataField.ACTORS),
+                ctx,
+                site_lists,
+                min_confidence=min_confidence,
+                written_lists=written_lists,
+            )
+            if tidy.ruling is not None:
+                rulings[MetadataField.ACTORS] = tidy.ruling
+        applied = comparisons
+        if tidy.removed and actor_conflict is not None:
+            nfo_now = actor_conflict.nfo if isinstance(actor_conflict.nfo, list) else []
+            trimmed = dataclasses.replace(actor_conflict, nfo=[n for n in nfo_now if n not in tidy.removed])
+            applied = [trimmed if c is actor_conflict else c for c in comparisons]
         outcome = apply_import(
-            metadata, [c for c in comparisons if c.field not in skip], rulings, min_confidence=min_confidence
+            metadata, [c for c in applied if c.field not in skip], rulings, min_confidence=min_confidence
         )
+        if tidy.screen is not None:
+            screen = tidy.screen if screen is None or not screen.unsupported else screen
         if screen is not None:
             self._record_actor_screen(outcome, comparisons, screen)
+        if male_removed or tidy.removed:
+            tidy = dataclasses.replace(tidy, removed=[*male_removed, *tidy.removed], males=[*male_removed, *tidy.males])
+            self._record_actor_tidy(outcome, tidy, full_nfo_names)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
@@ -1845,6 +1897,29 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rulings={f: (by_field[f].nfo, by_field[f].online, r) for f, r in asked_rulings.items() if f in by_field},
         )
         return comparisons, conflicts, outcome
+
+    @staticmethod
+    def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:
+        """最终名单收口去掉的旧 NFO 演员 (男演员 / 同一人的另一种写法 / 没过筛选被去掉的) 留痕: 判定行存旧 NFO 的完整名单,
+        被去掉的人记在证据里 (与旧 NFO 独有演员被去掉同一套, 重算时按它还原比对值, 审核选「保留 NFO」整份恢复)."""
+        if tidy.males:
+            notes_ = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
+            notes_.extend(f"{NOTE_MALE}:{n}" for n in tidy.males)
+        review = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+        if review is None:
+            return
+        prior = review.evidence.get(DROPPED_ACTORS_KEY)
+        removed = [*(prior if isinstance(prior, list) else []), *(n for n in tidy.removed if n not in (prior or []))]
+        review.nfo_value = list(original)
+        review.evidence = {**review.evidence, DROPPED_ACTORS_KEY: removed}
+        notes = []
+        if tidy.males:
+            notes.append(f"男演员 {'、'.join(tidy.males)} 不收")
+        others = [n for n in tidy.removed if n not in tidy.males]
+        if others:
+            notes.append(f"{'、'.join(others)} 与网上名单是同一人或没过筛选, 不并入")
+        if review.reason and notes:
+            review.reason = f"{review.reason} [{'; '.join(notes)}]"
 
     @staticmethod
     def _record_actor_screen(
@@ -1972,6 +2047,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             order=order,
             memo=memo,
             unmask=unmask,
+            written=written_raw(result.raw),
         )
         if memo is not None:
             # 第一次比对的结论原样保留: 第二次比的是扣掉 held 站后的结果, 不能用它推翻 / 抹掉前一次的结论.
@@ -2066,6 +2142,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         memo=memo,
                         reuse_identity=False,
                         unmask=unmask,
+                        written=written_raw(result.raw),
                     )
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:

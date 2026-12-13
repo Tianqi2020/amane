@@ -283,6 +283,17 @@ _FIELD_KEYS: dict[str, tuple[str, ...]] = {
 _ACTORS = str(MetadataField.ACTORS)
 
 
+def written_raw(raw: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """「谁写过这个名字」(旧 NFO 演员筛选) 用的各站快照: 站点原始写法, 兜底站的快照也整份算 (不像 ``evidence_raw`` 只留被采用的字段:
+    它没被采用不影响它写过什么); 旧 NFO 自己与被身份核对排除的快照 (另一部片) 不算."""
+    return {
+        key: dict(snapshot)
+        for key, snapshot in raw.items()
+        if key.split(":", 1)[0] != "local_nfo"
+        and not (is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held")
+    }
+
+
 def evidence_raw(
     raw: Mapping[str, Mapping[str, Any]],
     field_sources: Mapping[str, str],
