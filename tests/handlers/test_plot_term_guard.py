@@ -516,6 +516,21 @@ async def test_kept_term_removed_by_promo_cleanup_is_not_recorded(
 
 
 @pytest.mark.asyncio
+async def test_kept_term_inside_stripped_promo_is_not_recorded(repo: Repository, resource_store: ResourceStore) -> None:
+    """套话清理只删掉带词的那一句、简介其余部分留下: 词不在落库的简介里, 不记保留."""
+    out = "她在深夜的节目里挑战了各种离奇的企划。点击这里查看「ヴェルフィーネクロニカ」原作（从12月1日开始分发）"
+    plot = "彼女は深夜番組で奇抜な企画に挑戦した。「ヴェルフィーネクロニカ」を配信中。"
+    hot = _hot()
+    meta = AggregatedMetadata(number="X-4", plot=plot)
+    kept: list[str] = []
+    await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=Replay([out, out]), hot=hot, kept_terms_out=kept
+    )
+
+    assert "ヴェルフィーネクロニカ" not in (meta.plot or "") and kept == []
+
+
+@pytest.mark.asyncio
 async def test_single_translation_is_not_enough_to_keep(repo: Repository, resource_store: ResourceStore) -> None:
     """重译请求失败 (没有第二次译文): 没有确认, 不算保留."""
 
