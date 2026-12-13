@@ -1432,3 +1432,113 @@ async def test_cross_library_carry_over_uses_source_library_subtitle_extensions(
     assert (dest.parent / "NSFS-039.ass").read_bytes() == b"ass subtitle"
     assert not (dest.parent / "NSFS-039.srt").exists()
     assert (src.parent / "NSFS-039.srt").exists() and not (src.parent / "NSFS-039.ass").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_source_removal_is_recorded_in_outputs_manifest(repo: Repository, tmp_path: Path) -> None:
+    """启动对账补删源文件没经 fsops: 成果清单补记这次挪动 (源 move_out、目标 move_in), 归属是这个文件所属的片."""
+    import shutil
+
+    from amane.enums import MoveMode
+    from amane.library.outputs import OutputQuery, OutputsStore, set_outputs
+
+    store = OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = set_outputs(store)
+    try:
+        lib, media, src, dest = await _setup(repo, tmp_path)
+        assert media.id is not None
+        await repo.begin_organize_intent(
+            media.id,
+            source_path=str(src),
+            dest_path=str(dest),
+            library_root=lib.path,
+            dest_library_id=None,
+            move_mode=str(MoveMode.MOVE),
+        )
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(src.read_bytes())
+        shutil.copystat(src, dest)
+        assert await reconcile_organize_intents(repo) == (1, 0, 0)
+        assert not src.exists()
+        rows, _ = store.list_rows(OutputQuery(), limit=10)
+        by_action = {r["action"]: r for r in rows}
+        assert by_action["move_out"]["path"] == str(src) and by_action["move_out"]["to_path"] == str(dest)
+        assert by_action["move_in"]["path"] == str(dest) and by_action["move_in"]["from_path"] == str(src)
+        assert (
+            by_action["move_in"]["media_file_id"] == media.id
+            and by_action["move_in"]["metadata_id"] == media.metadata_id
+        )
+        assert by_action["move_in"]["kind"] == "video"
+    finally:
+        set_outputs(previous)
+        store.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_records_strm_kind_by_file_name(repo: Repository, tmp_path: Path) -> None:
+    """启动对账补记挪动时不写死 video: 按文件名推断, .strm 记成 strm."""
+    import shutil
+
+    from amane.enums import MoveMode
+    from amane.library.outputs import OutputQuery, OutputsStore, set_outputs
+
+    store = OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = set_outputs(store)
+    try:
+        lib, media, src, dest = await _setup(repo, tmp_path)
+        assert media.id is not None
+        dest = dest.with_suffix(".strm")
+        await repo.begin_organize_intent(
+            media.id,
+            source_path=str(src),
+            dest_path=str(dest),
+            library_root=lib.path,
+            dest_library_id=None,
+            move_mode=str(MoveMode.MOVE),
+        )
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(src.read_bytes())
+        shutil.copystat(src, dest)
+        assert await reconcile_organize_intents(repo) == (1, 0, 0)
+        rows, _ = store.list_rows(OutputQuery(), limit=10)
+        by_action = {r["action"]: r for r in rows}
+        assert by_action["move_in"]["path"] == str(dest) and by_action["move_in"]["kind"] == "strm"
+    finally:
+        set_outputs(previous)
+        store.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_records_outputs_under_the_films_owner(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """整理一部片: 视频挪动与 NFO 都记进成果清单, 归属 (元数据 / 媒体文件 / 番号 / 库) 来自 execute_file_operations 的 @owned_by."""
+    from amane.library.outputs import OutputQuery, OutputsStore, set_outputs
+
+    store = OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = set_outputs(store)
+    try:
+        lib, media, src, dest = await _setup(repo, tmp_path)
+        assert lib.id is not None
+        result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+            OrganizePayload(library_id=lib.id, path=lib.path)
+        )
+        assert result.success is True and dest.exists()
+        rows, _ = store.list_rows(OutputQuery(), limit=50)
+        by_name = {Path(r["path"]).name: r for r in rows if r["action"] != "move_out"}
+        for name in ("NSFS-039.mp4", "NSFS-039.nfo"):
+            row = by_name[name]
+            assert (row["metadata_id"], row["media_file_id"], row["number"], row["library_id"]) == (
+                media.metadata_id,
+                media.id,
+                "NSFS-039",
+                lib.id,
+            ), name
+        assert by_name["NSFS-039.mp4"]["action"] == "move_in"
+        assert by_name["NSFS-039.mp4"]["from_path"] == str(src)
+    finally:
+        set_outputs(previous)
+        store.close()
