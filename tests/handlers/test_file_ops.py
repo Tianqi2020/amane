@@ -467,6 +467,39 @@ def test_placer_stamps_only_selected_targets(
 
 
 @pytest.mark.asyncio
+async def test_organize_default_targets_stamp_poster_only(resource_store: ResourceStore, tmp_path: Path):
+    """整理端到端: 默认 targets 下 thumb 与源图字节相同, poster 带角标, fanart 干净."""
+    client = cast("WebClient", FakeClient())
+    src = tmp_path / "src" / "MIDV-123-C.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+    user_dir = tmp_path / "watermarks"
+    user_dir.mkdir()
+    Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+    mf = MediaFile(path=str(src), library_id=1)
+    meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], poster_urls=["https://s/p.jpg"])
+    paths = _paths(tmp_path / "out")
+    result = await execute_file_operations(
+        media_file=mf,
+        metadata=meta,
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=resource_store,
+        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        web_client=client,
+        config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2)),
+        watermark_dir=user_dir,
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    original = await resource_store.resolve("https://s/t.jpg")
+    assert original is not None
+    assert paths.thumb.read_bytes() == original.read_bytes()
+    assert paths.fanart.read_bytes() == original.read_bytes()
+    assert _is_stamped(paths.poster)
+    assert not _is_stamped(paths.thumb)
+
+
+@pytest.mark.asyncio
 async def test_watermark_from_external_subtitle(resource_store: ResourceStore, tmp_path: Path):
     """文件名没有 -C 时, 库里的同目录字幕命中同样打出封面中字角标."""
     client = cast("WebClient", FakeClient())

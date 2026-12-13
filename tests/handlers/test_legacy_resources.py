@@ -719,12 +719,12 @@ async def test_existing_thumb_prefers_legacy_fanart(resource_store: ResourceStor
 
 @pytest.mark.asyncio
 async def test_existing_thumb_fanart_follows_watermark_setting(resource_store: ResourceStore, tmp_path: Path):
-    """L-c: 没有旧 fanart 时, 只有 thumb 不会打角标才用新位置的 thumb 补 fanart.
+    """L-c: 没有旧 fanart 时, 只有没开水印才用新位置的 thumb 补 fanart.
 
-    关总开关, 或开了但 targets 只含海报 (默认) 时 thumb 是干净的, 补; targets 含封面时不补."""
+    只有水印总开关关着才补 (库里的 thumb 可能是旧版本打过角标的, 开着水印时一律不用它补, 不看 targets)."""
     cases = [
         ("off", WatermarkConfig(enabled=False, targets=[WatermarkTarget.THUMB]), True),
-        ("poster_only", WatermarkConfig(enabled=True), True),
+        ("poster_only", WatermarkConfig(enabled=True), False),
         ("thumb", WatermarkConfig(enabled=True, targets=[WatermarkTarget.THUMB]), False),
         ("both", WatermarkConfig(enabled=True, targets=list(WatermarkTarget)), False),
     ]
