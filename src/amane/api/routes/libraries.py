@@ -8,6 +8,7 @@ from ...app.runtime import AppRuntime
 from ...db.models import Library, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
+from ...library.outputs import refresh_library_registry
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
 from ..models import (
@@ -111,6 +112,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     assert lib.id is not None
+    await refresh_library_registry(repo)
 
     logger.info(
         "library created",
@@ -175,6 +177,8 @@ async def update_library(
     if lib is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
     logger.info("library updated", library_id=library_id, fields=list(updates.keys()))
+    if "path" in updates:
+        await refresh_library_registry(repo)
 
     watch_fields = {
         "automation",
@@ -228,6 +232,7 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
         runtime.watcher_service.remove_library(library_id)
 
     report = await repo.delete_library_report(library_id)
+    await refresh_library_registry(repo)
     runtime.inventory_store.drop_library(library_id)
     runtime.legacy_cleanup_store.drop_library(library_id)
     logger.info(

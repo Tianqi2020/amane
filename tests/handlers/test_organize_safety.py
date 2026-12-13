@@ -1476,6 +1476,41 @@ async def test_reconcile_source_removal_is_recorded_in_outputs_manifest(repo: Re
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_records_strm_kind_by_file_name(repo: Repository, tmp_path: Path) -> None:
+    """启动对账补记挪动时不写死 video: 按文件名推断, .strm 记成 strm."""
+    import shutil
+
+    from amane.enums import MoveMode
+    from amane.library.outputs import OutputQuery, OutputsStore, set_outputs
+
+    store = OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = set_outputs(store)
+    try:
+        lib, media, src, dest = await _setup(repo, tmp_path)
+        assert media.id is not None
+        dest = dest.with_suffix(".strm")
+        await repo.begin_organize_intent(
+            media.id,
+            source_path=str(src),
+            dest_path=str(dest),
+            library_root=lib.path,
+            dest_library_id=None,
+            move_mode=str(MoveMode.MOVE),
+        )
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(src.read_bytes())
+        shutil.copystat(src, dest)
+        assert await reconcile_organize_intents(repo) == (1, 0, 0)
+        rows, _ = store.list_rows(OutputQuery(), limit=10)
+        by_action = {r["action"]: r for r in rows}
+        assert by_action["move_in"]["path"] == str(dest) and by_action["move_in"]["kind"] == "strm"
+    finally:
+        set_outputs(previous)
+        store.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_organize_records_outputs_under_the_films_owner(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
