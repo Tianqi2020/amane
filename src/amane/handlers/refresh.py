@@ -15,6 +15,8 @@ from ._common import judge_external_subtitle, register_media_file
 from .duration_review import check_durations
 from .models import RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .scan_duplicates import refresh_scan_only_alerts, related_library_ids
+from .scrape import alert_sink
 
 if TYPE_CHECKING:
     from ..config import VideoInfoConfig
@@ -187,11 +189,26 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             )
             scrape += 1
 
-        logger.info(
-            "scan completed", path=payload.path, added=added, removed=removed, scrape=scrape, subtitles=subtitles
+        # 只扫描的库: 同番号只提醒, 不影响扫描结果; 会整理的库由整理阶段的查重管.
+        duplicates = (
+            await refresh_scan_only_alerts(self._repo, alert_sink(), related_library_ids(library)) if library else 0
         )
 
-        return TaskResult(True, result=RefreshResult(added=added, removed=removed, scrape=scrape), followups=followups)
+        logger.info(
+            "scan completed",
+            path=payload.path,
+            added=added,
+            removed=removed,
+            scrape=scrape,
+            subtitles=subtitles,
+            duplicates=duplicates,
+        )
+
+        return TaskResult(
+            True,
+            result=RefreshResult(added=added, removed=removed, scrape=scrape, duplicates=duplicates),
+            followups=followups,
+        )
 
     async def _sync_media_file(
         self, media: MediaFile, hit: LibraryHit, duration_changed: set[int], library: Library | None

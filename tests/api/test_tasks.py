@@ -195,6 +195,7 @@ class TestSubmitTask:
                 TaskType.DISCARD_RESTORE,
                 TaskType.DISCARD_MOVIE_NFO,
                 TaskType.SOURCES_BACKFILL,
+                TaskType.OUTPUTS_CHECK,
                 TaskType.NFO_FIELD_SYNC,
                 TaskType.PERFORMER_FLAG_SYNC,
                 TaskType.PERFORMER_FLAG_RECOMPUTE,
@@ -521,7 +522,7 @@ class TestTaskResult:
                     "outcomes": [],
                 },
             ),
-            (TaskType.REFRESH, {"type": "refresh", "added": 2, "removed": 0, "scrape": 1}),
+            (TaskType.REFRESH, {"type": "refresh", "added": 2, "removed": 0, "scrape": 1, "duplicates": 0}),
             (
                 TaskType.ACTOR_SCRAPE,
                 {

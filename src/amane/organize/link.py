@@ -2,6 +2,7 @@ from pathlib import Path
 
 from ..enums import LinkMode
 from ..library import fsops
+from ..library.outputs import OutputKind
 from ..utils.threads import in_thread
 from .file import OrganizeResult, PlaceOutcome
 
@@ -36,8 +37,8 @@ def _write_strm(target: Path, link_path: Path, content: str | None = None) -> Or
         else:
             return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"拒绝覆盖 {link_path}")
     if link_path.exists() or link_path.is_symlink():
-        fsops.remove(link_path)
-    fsops.create(link_path, lambda: link_path.write_text(text, encoding="utf-8"))
+        fsops.remove(link_path, kind=OutputKind.STRM)
+    fsops.create(link_path, lambda: link_path.write_text(text, encoding="utf-8"), kind=OutputKind.STRM)
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
 
 
@@ -48,8 +49,8 @@ def _write_symlink(target: Path, link_path: Path) -> OrganizeResult:
                 return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
         except OSError:
             pass
-        fsops.remove(link_path)
+        fsops.remove(link_path, kind=OutputKind.LINK)
     elif link_path.exists():
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"拒绝覆盖 {link_path}")
-    fsops.create(link_path, lambda: link_path.symlink_to(target))
+    fsops.create(link_path, lambda: link_path.symlink_to(target), kind=OutputKind.LINK)
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)

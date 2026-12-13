@@ -25,9 +25,11 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
+from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
@@ -112,6 +114,7 @@ class AppSession:
     _feed_task: asyncio.Task[None]
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
@@ -130,6 +133,10 @@ class AppSession:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._janitor_task
+        if self._scan_alert_task is not None:
+            self._scan_alert_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._scan_alert_task
         if self.runtime.watcher_service is not None:
             await self.runtime.watcher_service.stop()
         await self._feed_service.stop()
@@ -169,10 +176,20 @@ class AppSession:
         embeddings = self.runtime.embeddings
         if embeddings is not None:
             await embeddings.close()
+        await cancel_scan_alert_rebuilds()
         await self._engine.dispose()
         set_archive_dir(None)
         set_journal(ChangeJournal(None))
+        outputs_store = get_outputs()
+        if outputs_store.enabled:
+            set_outputs(OutputsStore(None))
+            outputs_store.close()
         logger.info("amane service stopped")
+
+
+async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
+    # 与删库、改库触发的重算共用同一个单飞任务, 不并行写告警栏.
+    await request_scan_alert_rebuild(repo, alerts)
 
 
 async def start_app(config: ConfigManager | None = None) -> AppSession:
@@ -195,6 +212,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     journal.task_id_source = get_task_id
     journal.set_active(hot.test_mode.enabled)
     set_journal(journal)
+    # 成果清单 (第三层): 一直在记 (测试模式开或关都记), 独立 SQLite, 只追加, 不经 Alembic; 首次有东西要记才建文件.
+    outputs_store = OutputsStore(cold.data_dir / OUTPUTS_DB_NAME)
+    outputs_store.task_id_source = get_task_id
+    set_outputs(outputs_store)
     if hot.test_mode.enabled:
         logger.warning("test mode enabled: library changes are journaled and originals are preserved")
 
@@ -287,7 +308,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     # 信任边界: 安全目录 + API token
-    safe_dirs = build_safe_dirs(cold, repo_watch_paths=[lib.path for lib in await repo.list_libraries()])
+    libraries_at_start = await repo.list_libraries()
+    outputs_store.register_libraries([(lib.path, lib.id) for lib in libraries_at_start if lib.id is not None])
+    safe_dirs = build_safe_dirs(cold, repo_watch_paths=[lib.path for lib in libraries_at_start])
     if safe_dirs is None:
         logger.info("safe dirs unrestricted", sentinel=SAFE_DIRS_ALLOW_ALL)
     else:
@@ -399,6 +422,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
+    # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
+    scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
@@ -502,5 +527,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _feed_task=feed_task,
         _emitter_task=emitter_task,
         _janitor_task=janitor_task,
+        _scan_alert_task=scan_alert_task,
         _performer_flag_task=performer_flag_task,  # (fork)
     )
