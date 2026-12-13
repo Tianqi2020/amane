@@ -204,3 +204,21 @@ class FacetNameRevertResponse(BaseModel):
 
 class FacetNameRevertListResponse(BaseModel):
     items: list[FacetNameRevertResponse]
+
+
+class FacetFilmRuleResponse(BaseModel):
+    """逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回)."""
+
+    id: int
+    kind: str
+    metadata_id: int
+    number: str | None = Field(description="影片番号 (影片已不在时为空)")
+    source_name: str
+    target_name: str
+    task_id: int | None = Field(description="写入 (或最后一次改写) 它的同步任务号")
+    created_at: datetime
+
+
+class FacetFilmRuleListResponse(BaseModel):
+    items: list[FacetFilmRuleResponse]
+    total: int
