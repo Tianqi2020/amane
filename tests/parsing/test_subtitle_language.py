@@ -9,6 +9,7 @@ from amane.parsing.subtitle_language import (
     KANA_RATIO_JAPANESE,
     MIN_HAN_FOR_ZH_ONLY,
     MIN_LETTER_COUNT,
+    MIN_LETTERS_FOR_ZH_ONLY,
     MIN_ZH_ONLY_DISTINCT,
     UTF8_BAD_RATIO_TOLERATED,
     ZH_ONLY_CHARS,
@@ -264,3 +265,21 @@ def test_gb18030_is_preferred_when_both_encodings_decode_and_score_the_same() ->
     data = ("1\r\n00:00:01,000 --> 00:00:02,500\r\n" + "鼹鼠鳐鳗鲲鳕鳜鲟鲢鳝鳟" * 3 + "\r\n\r\n").encode("gb18030")
     assert data.decode("big5") is not None  # 前提: Big5 也解得出
     assert judge_subtitle_bytes(data).encoding == "gb18030"
+
+
+def test_zh_only_shortcut_needs_enough_text() -> None:
+    """快捷判定要求正文 >= MIN_LETTERS_FOR_ZH_ONLY 个字; 短的中日双语走完整判定 (假名比高判日文)."""
+    assert MIN_LETTERS_FOR_ZH_ONLY == 200
+    long_text = _text(han=98, zh_only=2, kana=100)  # 恰 200 个字: 快捷判定生效
+    assert judge_subtitle_bytes(long_text).verdict is C
+    short_text = _text(han=97, zh_only=2, kana=100)  # 199 个字: 走完整判定, 假名比高
+    assert judge_subtitle_bytes(short_text).verdict is J
+
+
+def test_short_bilingual_subtitle_goes_through_the_full_judgement() -> None:
+    """3 条的短中日双语: 不走快捷判定, 完整判定里假名比高判日文 (记录在案的取舍)."""
+    short = srt(_bilingual(ZH12[:3], JA12[:3]))
+    result = judge_subtitle_bytes(short.encode("utf-8"))
+    assert result.letters < MIN_LETTERS_FOR_ZH_ONLY
+    assert result.kana_ratio >= KANA_RATIO_JAPANESE
+    assert result.verdict is J  # 已知取舍: 过短的中日双语判不成中文, 不打中字标签
