@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
 from ...handlers import (
+    ActorDupMergePayload,
+    ActorDupMergeResult,
     ActorOverviewTranslatePayload,
     ActorOverviewTranslateResult,
     ActorPushPayload,
@@ -103,6 +105,7 @@ TaskResultPayload = Annotated[
     | OutputsCheckResult
     | FacetDedupResult
     | FacetNamesSyncResult
+    | ActorDupMergeResult
     | PerformerFlagSyncResult  # (fork)
     | PerformerFlagRecomputeResult  # (fork)
     | NfoFieldSyncResult
@@ -420,6 +423,10 @@ class FacetNamesSyncSubmission(ConfirmAllSubmission, FacetNamesSyncPayload):
         return self.revert_task_id is None
 
 
+class ActorDupMergeSubmission(ConfirmAllSubmission, ActorDupMergePayload):
+    type: Literal["actor_dup_merge"]
+
+
 class VideoInfoBackfillSubmission(StrictSubmission, VideoInfoBackfillPayload):
     type: Literal["video_info_backfill"]
 
@@ -498,6 +505,7 @@ TaskSubmission = Annotated[
     | PosterUpscaleSubmission
     | FacetDedupSubmission
     | FacetNamesSyncSubmission
+    | ActorDupMergeSubmission
     | NfoTagRepairSubmission
     | GenreCanonicalizeSubmission
     | VideoInfoBackfillSubmission

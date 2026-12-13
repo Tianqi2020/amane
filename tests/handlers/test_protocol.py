@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from amane.db.models import FacetKind
 from amane.handlers import models as handler_models
 from amane.handlers.models import (
+    ActorDupMergeResult,
     ActorOverviewTranslateResult,
     ActorPushResult,
     ActorScrapeResult,
@@ -195,6 +196,9 @@ RESULT_CASES = [
     pytest.param(
         PerformerFlagRecomputeResult(films={"suspected": 1}, films_judged=5, actors_judged=3),
         id="performer_flag_recompute",
+    ),
+    pytest.param(
+        ActorDupMergeResult(actors_checked=9, strong=1, weak=1, merged_groups=1, merged_actors=1), id="actor_dup_merge"
     ),
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),

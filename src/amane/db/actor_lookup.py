@@ -77,8 +77,10 @@ async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[
     return [*names, *variants]
 
 
-async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: bool = False) -> Actor | None:
-    """空名返回 None. 歧义或无命中时以该名字新建展示名实体.
+async def resolve_actor_by_name(
+    session: AsyncSession, name: str, *, by_key: bool = False, create: bool = True
+) -> Actor | None:
+    """空名返回 None. 歧义或无命中时以该名字新建展示名实体; ``create=False`` 时不建 (返回 ``None``).
 
     ``by_key`` 只在刮削 (自动写入) 路径打开; 名字没有汉字或假名时也不按比对键解析 (``AIKA`` 与 ``Aika`` 不自动认成同一人).
     """
@@ -109,6 +111,8 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
             if actor is not None:
                 return actor
     # 歧义或无命中: 以该名字本身新建展示名实体
+    if not create:
+        return None
     actor = Actor(name=name)
     session.add(actor)
     await session.flush()
