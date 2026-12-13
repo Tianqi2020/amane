@@ -5,8 +5,10 @@ Revises: b3e8d2a47c15
 Create Date: 2026-12-12 19:54:57.516097
 
 中字只认判为中文的外挂字幕, 文件名里的标记不再算: 删掉 `has_subtitle_in_name`.
-`has_external_subtitle` 的口径从「有关联字幕」改为「有判为中文的关联字幕」, 存量值没有读过字幕正文, 一律清为假;
-判定需要读磁盘, 迁移内不做 (见 d9dec3f83da7), 由库扫描与文件登记按新口径写回
+中字分三层取值, 迁移不动存量: `has_external_subtitle` 仍是「有关联字幕文件」(第一层事实, 存量值原样保留);
+新增 `chinese_subtitle` (可空, NULL 为还没判定) 与 `subtitle_judgement` (判定记录 JSON); 生效值是
+`coalesce(chinese_subtitle, has_external_subtitle)`, 未判定的行因此沿用旧值.
+判定需要读磁盘, 迁移内不做 (见 d9dec3f83da7), 由库扫描与文件登记写入
 (`src/amane/handlers/_common.py::judge_external_subtitle`).
 """
 
