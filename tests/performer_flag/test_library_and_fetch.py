@@ -84,11 +84,15 @@ class FakeClient:
         self._handler = handler
         self.calls: list[tuple[str, float]] = []
         self.max_attempts: list[int | None] = []
+        self.rotate: list[bool] = []
 
-    async def request(self, method: str, url: str, *, max_attempts: int | None = None, **_: Any) -> FakeResponse:
+    async def request(
+        self, method: str, url: str, *, max_attempts: int | None = None, rotate_on_block: bool = True, **_: Any
+    ) -> FakeResponse:
         assert method == "GET"
         self.calls.append((url, time.monotonic()))
         self.max_attempts.append(max_attempts)
+        self.rotate.append(rotate_on_block)
         return FakeResponse(self._handler(url))
 
 
@@ -119,6 +123,7 @@ async def test_blocked_status_stops_immediately_without_retry(status: int) -> No
     assert info.value.status == status
     assert len(client.calls) == 1
     assert client.max_attempts == [1]  # 网络栈不得对这些状态 / 连接错误退避重试
+    assert client.rotate == [False]  # 也不得换指纹重发
 
 
 @pytest.mark.asyncio

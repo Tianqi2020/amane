@@ -1,6 +1,6 @@
 """名单来源的取页: 每个主机全局串行、间隔不小于 10 秒 (经 ``crawlers.host_gate.paced``), 直连, 遇到 403 / 429 / 挑战 / 其它请求错误立即停.
 
-不重试、不换出口、不用过盾服务: 停下就把原因交给调用方记 warning, 下次同步再来. 请求一律只发一次 (``max_attempts=1``):
+不重试、不换出口、不用过盾服务: 停下就把原因交给调用方记 warning, 下次同步再来. 请求一律只发一次 (``max_attempts=1``, 403 / 406 也不换指纹重发 ``rotate_on_block=False``):
 网络栈默认对 408 / 503 / 504 / 连接错误退避重试, 间隔达不到 10 秒, 而 Cloudflare 的挑战常是 503, 所以这里全部当失败立即停.
 """
 
@@ -67,7 +67,7 @@ class HostFetcher:
             raise SyncStopped(url, str(exc.reason), exc.http_status) from exc
 
     async def _get(self, url: str) -> Response:
-        return await self._client.request("GET", url, max_attempts=1)
+        return await self._client.request("GET", url, max_attempts=1, rotate_on_block=False)
 
     async def json(self, url: str) -> Any:
         # WP 的页码越界回 400 (rest_post_invalid_page_number), 当作没有下一页.

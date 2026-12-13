@@ -509,6 +509,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         allow_redirects: bool = True,
         max_attempts: int | None = None,
+        rotate_on_block: bool = True,  # (fork)
     ) -> Response:
         """需要读取响应头的单次请求 (年龄确认、ETag 探测); 默认 cookie 与其它入口一致."""
         return await self._web.request(
@@ -518,6 +519,7 @@ class HttpClient:
             cookies=self._cookie_source(url, cookies),
             allow_redirects=allow_redirects,
             max_attempts=max_attempts,
+            rotate_on_block=rotate_on_block,  # (fork)
         )
 
     async def get_text(
