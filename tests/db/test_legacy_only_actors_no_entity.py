@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.actor_merge import legacy_only_names
-from amane.db.models import FacetKind
+from amane.db.models import FacetKind, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.repo_types import WriteMode
+from amane.enums import MetadataField
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -85,6 +87,53 @@ async def test_rebuilds_do_not_create_the_entity_later(repo: Repository) -> None
     assert await _names(repo, "旧NFO人") == set()
     meta = await repo.get_metadata_by_number("F-8")
     assert meta is not None and meta.actors == ["甲", "旧NFO人"]
+
+
+async def test_order_of_unlinked_names_is_kept(repo: Repository) -> None:
+    """不建实体的名字留在原来的位置, 不被挪到名单末尾."""
+    await repo.upsert_metadata("F-9", actors=["旧NFO人", "甲", "乙"], raw=_raw(["甲", "乙"], ["旧NFO人", "甲", "乙"]))
+    meta = await repo.get_metadata_by_number("F-9")
+    assert meta is not None and meta.actors == ["旧NFO人", "甲", "乙"]
+    assert await _names(repo, "旧NFO人") == set()
+
+
+async def test_manual_write_creates_entities_for_the_names_the_user_adds(repo: Repository) -> None:
+    """手动加的名字照常建实体 (哪怕它只在旧 NFO 的名单里); 只改别的字段则保持现状, 不顺手把没建实体的人建出来."""
+    film = await repo.upsert_metadata("F-10", actors=["甲", "旧NFO人"], raw=_raw(["甲"], ["甲", "旧NFO人"]))
+    assert film.id is not None
+    assert await _names(repo, "旧NFO人") == set()
+    await repo.update_metadata(film.id, mode=WriteMode.MANUAL, title="新标题")
+    assert await _names(repo, "旧NFO人") == set()
+    await repo.update_metadata(film.id, mode=WriteMode.MANUAL, actors=["甲", "旧NFO人", "手动加的"])
+    assert await _names(repo, "旧NFO人", "手动加的") == {"旧NFO人", "手动加的"}
+    [actor] = await repo.get_actors_by_names(["旧NFO人"])
+    assert await repo.get_actor_film_numbers(actor.id or 0) == ["F-10"]
+
+
+async def test_q178_keep_nfo_choice_creates_the_entity(repo: Repository) -> None:
+    """Q178 字段审核里用户选「保留 NFO」的人: 照常建实体."""
+    film = await repo.upsert_metadata("F-11", actors=["甲"], raw=_raw(["甲"], ["甲", "旧NFO人"]))
+    assert film.id is not None
+    async with repo._write_session() as session:
+        review = NfoFieldReview(
+            metadata_id=film.id,
+            field=MetadataField.ACTORS,
+            status=NfoReviewStatus.PENDING,
+            nfo_value=["甲", "旧NFO人"],
+            online_value=["甲"],
+        )
+        session.add(review)
+        await session.commit()
+        await session.refresh(review)
+        review_id = review.id
+    assert review_id is not None
+    assert await repo.resolve_nfo_review(review_id, NfoReviewChoice.NFO, {"actors": ["甲", "旧NFO人"]}) is not None
+    assert await _names(repo, "旧NFO人") == {"旧NFO人"}
+    # 名单被锁 (用户定的): 之后重建关联行 (如合并别的演员) 也不再当成「旧 NFO 独有」
+    [a] = await repo.get_actors_by_names(["甲"])
+    [b] = await repo.get_actors_by_names(["旧NFO人"])
+    assert a.id and b.id
+    assert sorted(await repo.get_actor_film_numbers(b.id)) == ["F-11"]
 
 
 async def test_pure_helper() -> None:
