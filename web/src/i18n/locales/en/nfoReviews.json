@@ -356,7 +356,8 @@
       "identity_ambiguous": "Name matches several people",
       "identity_suspect": "Identity check failed",
       "approved": "Adopted",
-      "identity_confirmed": "Listed on an actor page"
+      "identity_confirmed": "Listed on an actor page",
+      "duplicate_suspect": "Possibly the same person as an online name"
     },
     "actions": {
       "adopt": "Adopt",

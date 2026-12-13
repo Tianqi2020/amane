@@ -11,8 +11,9 @@ from PIL import Image
 
 from amane.config import HotSettings, WatermarkConfig
 from amane.db.models import MediaFileStatus
-from amane.enums import DownloadableResource, LinkMode, MoveMode
+from amane.enums import DownloadableResource, LinkMode, MoveMode, WatermarkTarget
 from amane.handlers import DeleteHandler, DeletePayload, LibraryTaskLocks, OrganizeHandler, OrganizePayload
+from amane.handlers._common import register_media_file
 from amane.handlers.file import FileOperationsResult, _record_conflicts, commit_organized_media_file
 from amane.handlers.models import ORGANIZE_CONFLICT_LIMIT
 from amane.library import DeleteOutcome, InventoryStore, LibraryScan, scan_inventory
@@ -24,6 +25,16 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
     from amane.media import ResourceStore
     from amane.net.http import WebClient
+
+
+_ZH_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\n"
+_JA_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\nはい、すぐに行きますので、少し待ってください。\n"
+_ZH_JA_SRT = (
+    "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n"
+    "2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\nはい、すぐに行きますので、少し待ってください。\n"
+)
+# 中日双语: 中文行占对白行一半 (>= ZH_LINE_SHARE_CHINESE), 判中文; 重复几遍让样例像一份真字幕.
+_ZH_JA_SRT = _ZH_JA_SRT * 6
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -374,7 +385,7 @@ async def test_organize_custom_cd_suffix(repo: Repository, resource_store: Resou
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_organize_writes_subtitle_tag(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
-    """源文件名含 -C 时, 默认模板可选组写出 -C; 无标记则不写."""
+    """记着有中文外挂字幕时, 默认模板可选组写出 -C; 没有则不写 (文件名里的 -C 不算)."""
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
@@ -389,7 +400,12 @@ async def test_organize_writes_subtitle_tag(repo: Repository, resource_store: Re
     meta_b = await repo.upsert_metadata(number="NSFS-040", studio="Studio")
     assert meta_c.id is not None and meta_b.id is not None
     src_c = await repo.create_media_file(
-        lib.id, path=str(tagged), number="NSFS-039", status=MediaFileStatus.SCRAPED, metadata_id=meta_c.id
+        lib.id,
+        path=str(tagged),
+        number="NSFS-039",
+        status=MediaFileStatus.SCRAPED,
+        metadata_id=meta_c.id,
+        has_external_subtitle=True,
     )
     src_b = await repo.create_media_file(
         lib.id, path=str(bare), number="NSFS-040", status=MediaFileStatus.SCRAPED, metadata_id=meta_b.id
@@ -422,43 +438,49 @@ class _FakeImageClient:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_organize_writes_subtitle_tag_for_external_subtitle(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+@pytest.mark.parametrize(
+    ("subtitle_text", "chinese"),
+    [
+        pytest.param(_ZH_SRT, True, id="中文字幕"),
+        pytest.param(_ZH_JA_SRT, True, id="中日双语"),
+        pytest.param(_JA_SRT, False, id="日文字幕"),
+    ],
+)
+async def test_organize_marks_follow_the_subtitle_language(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, subtitle_text: str, chinese: bool
 ) -> None:
-    """源文件名无 -C 但同目录有字幕时, 落盘写出 -C, 封面与海报也打中字角标."""
+    """源文件名无 -C 时, 只有同目录外挂字幕判为中文才在落盘写出 -C、NFO 中字标签与封面角标; 日文字幕三处都没有."""
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
     src = src_dir / "MIDV-123.mp4"
     src.write_bytes(b"video")
-    (src_dir / "MIDV-123.srt").write_text("sub")
+    (src_dir / "MIDV-123.srt").write_text(subtitle_text, encoding="utf-8")
 
     lib = await repo.create_library(
         name="t",
         path=str(lib_root),
-        write_nfo=False,
+        write_nfo=True,
         subtitle_extensions=["srt"],
         video_template="{studio}/{number}/{number}[-{sub?}].{ext}",
     )
     assert lib.id is not None
     meta = await repo.upsert_metadata(number="MIDV-123", studio="Studio", thumb_urls=["https://s/t.jpg"])
     assert meta.id is not None
-    source = await repo.create_media_file(
-        lib.id,
-        path=str(src),
-        number="MIDV-123",
-        status=MediaFileStatus.SCRAPED,
-        metadata_id=meta.id,
-        has_external_subtitle=True,
+    registered = await register_media_file(repo, lib.id, src, library=lib)  # 登记时判定同目录字幕
+    assert registered.id is not None
+    source = await repo.update_media_file(
+        registered.id, number="MIDV-123", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
     )
-    assert source.id is not None
+    assert source is not None and source.id is not None
+    assert (source.has_external_subtitle, source.has_subtitle) == (True, chinese)
 
     paths_dir = lib_root / "Studio" / "MIDV-123"
     watermark_dir = tmp_path / "watermarks"
     watermark_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(watermark_dir / "subtitle.png")
 
-    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2))
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
     with patch(
         "amane.handlers.file.apply_cover_watermarks_from_info", wraps=apply_cover_watermarks_from_info
     ) as watermark:
@@ -470,17 +492,22 @@ async def test_organize_writes_subtitle_tag_for_external_subtitle(
     assert result.result is not None
     assert (result.result.organized, result.result.failed) == (1, 0)
 
-    dest = paths_dir / "MIDV-123-C.mp4"
+    stem = "MIDV-123-C" if chinese else "MIDV-123"
+    dest = paths_dir / f"{stem}.mp4"
     assert dest.exists()
-    assert (paths_dir / "MIDV-123-C.srt").exists()  # 字幕跟随改名后的视频
+    assert (paths_dir / f"{stem}.srt").exists()  # 字幕跟随改名后的视频, 不管什么语言
+    assert not (paths_dir / ("MIDV-123.mp4" if chinese else "MIDV-123-C.mp4")).exists()
+    nfo_text = next(paths_dir.glob("*.nfo")).read_text(encoding="utf-8")
+    assert ("中文字幕" in nfo_text) is chinese
     updated = await repo.get_media_file(source.id)
     assert updated is not None and updated.path == str(dest)
-    assert [call.args[1].has_subtitle for call in watermark.call_args_list] == [True, True]
+    assert [call.args[1].has_subtitle for call in watermark.call_args_list] == [chinese, chinese]
     for image in (paths_dir / "thumb.jpg", paths_dir / "poster.jpg"):
         with Image.open(image) as painted:
             pixel = painted.convert("RGB").getpixel((20, 20))
         assert isinstance(pixel, tuple)
-        assert pixel[0] > 180 and pixel[2] < 80
+        stamped = pixel[0] > 180 and pixel[2] < 80
+        assert stamped is chinese
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -508,7 +535,7 @@ async def test_organize_stamps_uncensored_from_entry_type(
     watermark_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(watermark_dir / "uncensored.png")
 
-    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2))
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
     org = OrganizeHandler(
         repo, config, resource_store, web_client=cast("WebClient", _FakeImageClient()), watermark_dir=watermark_dir
     )

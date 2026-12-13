@@ -209,7 +209,7 @@ def test_media_file_phase_columns_backfill_from_path(tmp_path: Path) -> None:
 
     assert {"content_type", "mosaic", "has_subtitle", "definition"} <= _columns(engine, "media_files")
     assert _file_phase(engine) == {
-        "/media/MIDV-123-UC-4K.mp4": ("CENSORED", "CRACKED", True, "4K"),
+        "/media/MIDV-123-UC-4K.mp4": ("CENSORED", "CRACKED", False, "4K"),
         "/media/HEYZO-1234.mp4": ("UNCENSORED", None, False, None),
     }
 

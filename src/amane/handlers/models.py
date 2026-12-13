@@ -100,6 +100,9 @@ class RefreshResult(BaseModel):
     added: int
     removed: int
     scrape: int
+    duplicates: int = 0
+    """本库与它的整理 / 纠错去向库中, 只扫描库的同番号重复组数合计 (只提醒); 同一组出现在几个库就计几次.
+    这些库都不是只扫描库时为 0."""
 
 
 # --- SCRAPE ---
@@ -223,7 +226,15 @@ class CostarEntry(BaseModel):
     status: Literal["adopted", "source_gone", "pending"]
     """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
     reason: (
-        Literal["single_source", "identity_ambiguous", "identity_suspect", "identity_confirmed", "approved"] | None
+        Literal[
+            "single_source",
+            "identity_ambiguous",
+            "identity_suspect",
+            "identity_confirmed",
+            "duplicate_suspect",
+            "approved",
+        ]
+        | None
     ) = None
     """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
     sources: list[str] = Field(default_factory=list)
@@ -1022,6 +1033,32 @@ class FacetNamesByFilmConflict(BaseModel):
     """这次同步已把这个名字的规则删掉 (原始快照证明来源名两家共用), 或根本没有规则可保留 (启用的争用牌子的显示名)."""
     moved: int = 0
     """``films`` 里已按片改成它自己牌子的显示名的部数 (其余没动)."""
+    suspect: bool = False
+    """规则牌子可能有误: 这个名字下指向别家的片 (``films``) 比指向规则牌子的片 (``own_films``) 还多. 只提示, 不改规则; 列在冲突清单最前面."""
+    own_films: int = 0
+    """本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 里取大的 (只在 ``suspect`` 时有意义)."""
+
+
+class FacetNamesSnapshotMismatch(BaseModel):
+    """快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).
+
+    只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).
+
+    刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,
+    也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).
+    """
+
+    metadata_id: int
+    number: str
+    snapshot_id: int
+    """快照里记的牌子编号."""
+    snapshot_brand: str | None = None
+    """快照里的编号对应的牌子 (显示名, 没有显示名用它的名字; 现在的数据包里认不出来为空)."""
+    live_id: int
+    """同步现查 r18dev 得到的牌子编号."""
+    live_brand: str | None = None
+    r18_sourced: bool = False
+    """这个字段取自 r18dev (值本身可能就是旧的, 最需要用强制刷新 (不用元数据缓存) 重刮); 只列出同步真正查到的片: 不固定快照编号, 同步照现查的牌子改, 单独标出."""
 
 
 class FacetNamesDisplayChange(BaseModel):
@@ -1110,7 +1147,10 @@ class FacetNamesKindOutcome(BaseModel):
     """旁证不一致 (只列前若干个): 非取值站的快照把规则的来源名写成了别的牌子, 不挡规则."""
     side_evidence_total: int = 0
     film_rules: int = 0
-    """这次新记 (或改写) 的逐片结论数: 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    """这次实际新记 (或改写) 的逐片结论条数 (一部片可有几条: 改前的名字加各站快照里的写法; 预演是按同一集合预算的预计条数, 不看库里已有的, 真跑可能比预演多): 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    snapshot_mismatches: list[FacetNamesSnapshotMismatch] = Field(default_factory=list)
+    """快照里的牌子编号和现查的不一致、要用强制刷新 (不用元数据缓存) 重刮的片 (只列前若干个)."""
+    snapshot_mismatches_total: int = 0
     reverted_skip: list[FacetNamesRevertedSkip] = Field(default_factory=list)
     """同步被撤回过、这次跳过的牌子 (只列前若干个)."""
     reverted_skip_total: int = 0
@@ -1210,6 +1250,8 @@ class FacetNamesRevertKind(BaseModel):
     """那次同步记下的逐片结论: 删掉的条数."""
     film_rules_restored: int = 0
     """那次同步改写过的逐片结论: 改回原目标的条数."""
+    film_rules_recovered: int = 0
+    """那次同步为了不把新值改回去而删掉的兄弟结论: 补回的条数."""
     marked_names: int = 0
     """记进「撤销过」标记的名字数 (比对键)."""
 
@@ -1718,3 +1760,46 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+
+
+# --- PERFORMER FLAG SYNC (fork) ---
+
+
+class PerformerFlagSyncPayload(BaseModel):
+    """同步名单来源并重算标记. 只经 `POST /performer-flag/sync` 与定时循环提交."""
+
+    recompute_only: bool = False
+    """只用已存的名单重算标记, 不请求来源."""
+
+
+class PerformerFlagSyncResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_SYNC] = TaskType.PERFORMER_FLAG_SYNC
+    av_somurie_posts: int = 0
+    av_somurie_actors: int = 0
+    av_somurie_works: int = 0
+    nhpedia_listed: int = 0
+    nhpedia_fetched: int = 0
+    nhpedia_pending: int = 0
+    nhpedia_missing: int = 0
+    requests: int = 0
+    stopped: str | None = None
+    """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
+    recompute_queued: bool = False
+    """同步完之后会有一条标记重算读到这次的名单: 新排的, 或已在排队中的那条 (还没开跑, 开跑时读最新名单).
+    本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做; 排队失败时为 ``False``."""
+    skipped: str | None = None
+    """没有同步的原因 (如标记功能未启用); 同步了为空."""
+
+
+class PerformerFlagRecomputePayload(BaseModel):
+    """只用已存的名单重算标记 (一律全量, 没有参数). 同步完成后、与刮削 / 改别名之后按最短间隔由 ``performer_flag.auto`` 排队."""
+
+
+class PerformerFlagRecomputeResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_RECOMPUTE] = TaskType.PERFORMER_FLAG_RECOMPUTE
+    films: dict[str, int] = Field(default_factory=dict)
+    actors: dict[str, int] = Field(default_factory=dict)
+    films_judged: int = 0
+    actors_judged: int = 0
+    skipped: str | None = None
+    """没有重算的原因 (如标记功能未启用); 重算了为空."""

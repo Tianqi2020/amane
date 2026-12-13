@@ -352,7 +352,8 @@
       "identity_ambiguous": "名字对应多个人",
       "identity_suspect": "身份核对未通过",
       "approved": "已采纳",
-      "identity_confirmed": "演员页作品列表里有本片"
+      "identity_confirmed": "演员页作品列表里有本片",
+      "duplicate_suspect": "疑似与网上写法是同一人"
     },
     "actions": {
       "adopt": "采纳",
