@@ -456,20 +456,57 @@ async def test_review_retry_applies_the_same_screen(
         assert after.actors == ["演员甲"]
 
 
+def _key_ctx(by_key: Mapping[str, frozenset[int]]) -> RuleContext:
+    async def lookup(keys: Collection[str]) -> Mapping[str, frozenset[int]]:
+        return {k: by_key[k] for k in keys if k in by_key}
+
+    return RuleContext(actor_identity=_ctx().actor_identity, actor_key_ids=lookup)
+
+
 @pytest.mark.asyncio
-async def test_variant_spelling_is_recognised_through_the_match_key() -> None:
-    """旧 NFO 写繁体、网上写简体 (别名 ``紺野光``, 网上 ``绀野光``): 展示名查不到, 比对键能对上同一个演员."""
+async def test_two_spellings_with_the_same_alias_key_are_one_person() -> None:
+    """旧 NFO 写 ``紺野ひかる``、网上写 ``绀野光``: 两个写法互不相同, 展示名精确查询也都查不到, 只有比对键各自命中同一演员 (别名 紺野光) 才认得出."""
     from amane.utils.name_key import match_key
 
-    async def by_key(keys: Collection[str]) -> Mapping[str, frozenset[int]]:
-        return {k: frozenset({424}) for k in keys if k == match_key("紺野光")}
+    ctx = _key_ctx({match_key("紺野ひかる"): frozenset({424}), match_key("绀野光"): frozenset({424})})
+    args = (["紺野ひかる", "咲坂花恋"], ["绀野光", "咲坂花恋"], {"javbus": ["绀野光", "咲坂花恋"]})
 
-    ctx = RuleContext(actor_identity=_ctx().actor_identity, actor_key_ids=by_key)
+    screen = await screen_legacy_actors(*args, ctx, policy=LegacyActorPolicy.DROP)
+    assert not screen.unsupported and screen.kept == ["紺野ひかる", "咲坂花恋"]
+    # 没有比对键这一层, 同一份输入里 紺野ひかる 是独有
+    bare = await screen_legacy_actors(*args, _ctx(), policy=LegacyActorPolicy.DROP)
+    assert list(bare.unsupported) == ["紺野ひかる"]
+
+
+@pytest.mark.asyncio
+async def test_a_key_shared_by_several_actors_is_not_guessed() -> None:
+    """比对键命中多个演员 (同名异人) 时不猜, 仍当独有."""
+    from amane.utils.name_key import match_key
+
+    ctx = _key_ctx({match_key("紺野ひかる"): frozenset({424, 425}), match_key("绀野光"): frozenset({424, 425})})
     screen = await screen_legacy_actors(
-        ["紺野光", "咲坂花恋"],
+        ["紺野ひかる", "咲坂花恋"],
         ["绀野光", "咲坂花恋"],
         {"javbus": ["绀野光", "咲坂花恋"]},
         ctx,
         policy=LegacyActorPolicy.DROP,
     )
-    assert not screen.unsupported
+    assert list(screen.unsupported) == ["紺野ひかる"]
+
+
+@pytest.mark.asyncio
+async def test_actor_ids_by_match_key_reads_display_names_and_aliases(repo: Repository) -> None:
+    from amane.utils.name_key import match_key
+
+    await repo.upsert_metadata("ABC-123", actors=["紺野ひかる", "別人A", "別人B"])
+    hikaru = (await repo.lookup_actors_by_name("紺野ひかる"))[0]
+    await repo.save_actor(hikaru, aliases=["紺野光"])
+    for name in ("別人A", "別人B"):
+        await repo.save_actor((await repo.lookup_actors_by_name(name))[0], aliases=["共用"])
+
+    found = await repo.actor_ids_by_match_key(
+        [match_key("绀野光"), match_key("紺野ひかる"), match_key("共用"), "", "zzz"]
+    )
+
+    assert found[match_key("绀野光")] == found[match_key("紺野ひかる")] == frozenset({hikaru.id})
+    assert len(found[match_key("共用")]) == 2 and "zzz" not in found and "" not in found
