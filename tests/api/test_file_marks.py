@@ -13,6 +13,7 @@ from PIL import Image
 
 from amane.api.models import FileMarksImageCounts, FileMarksNfoCounts
 from amane.config import HotSettings, WatermarkConfig
+from amane.enums import WatermarkTarget
 from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload, file_marks
 from amane.handlers.file_marks import FileMarksImageOutcome, _ImageOutcome, _ImageReport, summarize_images
 from amane.library import TRASH_DIRNAME
@@ -62,7 +63,7 @@ class FakeClient:
 @pytest.fixture
 def app(tmp_path: Path) -> FastAPI:
     """水印总开关打开的应用 (默认关闭会让图片整段跳过)."""
-    hot = HotSettings(watermark=WatermarkConfig(enabled=True))
+    hot = HotSettings(watermark=WatermarkConfig(enabled=True, targets=list(WatermarkTarget)))
     return make_app(hot, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
 
 
@@ -318,6 +319,41 @@ async def test_watermark_follows_file_phase(
     assert case.thumb.read_bytes() == expected
     plain = await _expected(runtime, THUMB_URL, tmp_path)
     assert (expected != plain) is (name != "plain")  # 有标记的和无标记的产物确实不同
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_targets_remove_thumb_watermark(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    """targets 含封面时 thumb 带角标; 改成只打海报后再更新, 库里 thumb 重做成干净原图, 海报仍带角标."""
+    case = await make_case("ABC-123-C.mp4")
+    await _run(client, case.media_id)
+    original = await runtime.resource_store.resolve(THUMB_URL)
+    assert original is not None
+    stamped = await _expected(runtime, THUMB_URL, tmp_path, subtitle=True)
+    assert stamped != original.read_bytes()
+    assert case.thumb.read_bytes() == stamped
+    poster_stamped = case.poster.read_bytes()
+
+    runtime.config.update({"watermark": {"targets": ["poster"]}})
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["images"] == "updated"
+    assert case.thumb.read_bytes() == original.read_bytes()
+    assert case.poster.read_bytes() == poster_stamped  # 海报照旧打角标
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_targets_thumb_only_leaves_poster_clean(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    case = await make_case("ABC-123-C.mp4", poster_urls=["https://s/poster.jpg"])
+    runtime.config.update({"watermark": {"targets": ["thumb"]}})
+    await _run(client, case.media_id)
+    poster_original = await runtime.resource_store.resolve("https://s/poster.jpg")
+    assert poster_original is not None
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path, subtitle=True)
+    assert case.poster.read_bytes() == poster_original.read_bytes()
 
 
 @pytest.mark.asyncio(loop_scope="function")
