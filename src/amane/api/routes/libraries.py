@@ -8,6 +8,7 @@ from ...app.runtime import AppRuntime
 from ...db.models import Library, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
+from ...handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
 from ..models import (
@@ -193,6 +194,7 @@ async def update_library(
     if "path" in updates:
         runtime.inventory_store.drop_library(library_id)
         runtime.legacy_cleanup_store.drop_library(library_id)
+    runtime.alerts.clear(f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}")
 
     return (await _library_responses(repo, [lib]))[0]
 

@@ -1,7 +1,11 @@
 """只扫描的库在扫描后的同番号提醒: 只提醒, 不搁置、不改库、不动文件. 判定规则复用 ``organize/duplicates.py::are_duplicates``.
 
-只扫描的库: 不自动整理 (``auto_organize`` 关) 且不是别的库的整理 / 纠错去向. 会整理的库由整理阶段的重复影片检查
-(``handlers/duplicates.py``) 处理, 这里不重复提醒.
+只扫描的库: 自己没配整理去向与纠错去向 (多半是去向库, 或纯只扫描的库), 也不自动整理. 配了去向的来源库由整理阶段的
+重复影片检查 (``handlers/duplicates.py``) 处理, 这里不重复提醒. 局限: 去向都为空时库也可以原地整理, 这类库同样算
+只扫描库, 整理阶段的查重照常生效, 两处各自提醒不冲突.
+
+规模: 文件多半没刮削 (``MediaFile.number`` 为空), 所以番号取文件名解析的结果, 全部在内存里按番号分组; 只有成员 2 个及以上
+且含只扫描库文件的组才去读盘 (存在性、NFO 版本).
 """
 
 import asyncio
@@ -19,6 +23,7 @@ from ..parsing import ContentType, parse_file_info
 from ..utils.threads import existing_disk_path
 
 if TYPE_CHECKING:
+    from ..app.alerts import SystemAlert
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -33,6 +38,8 @@ class _AlertSink(Protocol):
     def raise_alert(self, key: str, code: str, severity: Literal["warning", "error"], **params: str) -> bool: ...
 
     def clear(self, key: str) -> bool: ...
+
+    def items(self) -> Sequence[SystemAlert]: ...
 
 
 @dataclass(frozen=True)
@@ -50,13 +57,19 @@ class DuplicateGroup:
 
 
 def scan_only_library_ids(libraries: Sequence[Library]) -> set[int]:
-    """不自动整理、且不是别的库整理 / 纠错去向的库."""
-    targets = {t for lib in libraries for t in (lib.organize_target_id, lib.misfit_target_id) if t is not None}
-    return {lib.id for lib in libraries if lib.id is not None and not lib.auto_organize and lib.id not in targets}
+    """自己没配整理去向与纠错去向、也不自动整理的库."""
+    return {
+        lib.id
+        for lib in libraries
+        if lib.id is not None
+        and not lib.auto_organize
+        and lib.organize_target_id is None
+        and lib.misfit_target_id is None
+    }
 
 
 def _numbered(files: Sequence[MediaFile]) -> list[MediaFile]:
-    """带上番号的文件: 还没刮削的 (``number`` 为空) 取文件名里解析出的, 解析不出的丢弃."""
+    """带上番号的文件: 还没刮削的 (``number`` 为空) 取文件名里解析出的, 解析不出的丢弃. 纯 CPU, 调用方放线程里跑."""
     out: list[MediaFile] = []
     for media in files:
         number = media.number or parse_file_info(path=Path(media.path)).number
@@ -65,56 +78,88 @@ def _numbered(files: Sequence[MediaFile]) -> list[MediaFile]:
     return out
 
 
-async def find_scan_only_duplicates(repo: Repository, library: Library) -> list[DuplicateGroup]:
-    """``library`` 里的文件与 (任何库里) 同番号同版本的其它文件分成组, 每组至少含 ``library`` 里的一个文件; 按番号排序.
+async def find_scan_only_duplicates(
+    repo: Repository, library_ids: set[int] | None = None
+) -> dict[int, list[DuplicateGroup]]:
+    """每个只扫描库 (``library_ids`` 为空取全部) 的同番号重复组, 每组至少含该库的一个文件, 按番号排序.
 
-    文件须仍在磁盘上、不在保留目录; 预告片不算. 已绑定条目的两个文件须是同一条目 (兄弟条目不算), 没绑定的按番号相同算.
+    文件须仍在磁盘上、不在保留目录. 已绑定条目的两个文件须是同一条目 (兄弟条目不算), 没绑定的按番号相同算.
     """
-    assert library.id is not None
     libraries = {lib.id: lib for lib in await repo.list_libraries() if lib.id is not None}
-    mine = _numbered(await repo.list_media_files(library_id=library.id, limit=None))
+    targets = scan_only_library_ids(list(libraries.values()))
+    if library_ids is not None:
+        targets &= library_ids
+    result: dict[int, list[DuplicateGroup]] = {lid: [] for lid in targets}
+    if not targets:
+        return result
+    files = await asyncio.to_thread(_numbered, await repo.list_media_files(limit=None))
     by_number: dict[str, list[MediaFile]] = {}
-    for media in _numbered(await repo.list_media_files_by_numbers({m.number for m in mine if m.number})):
+    for media in files:
         if not is_in_reserved_dir(Path(media.path)):
             by_number.setdefault(str(media.number).upper(), []).append(media)
     trailer_patterns = {lid: lib.trailer_pattern for lid, lib in libraries.items()}
-    metadata_ids = {m.metadata_id for m in mine if m.metadata_id is not None}
+    candidates = {
+        number: members
+        for number, members in by_number.items()
+        if len(members) > 1 and any(m.library_id in targets for m in members)
+    }
+    metadata_ids = {m.metadata_id for members in candidates.values() for m in members if m.metadata_id is not None}
     content_types = {md.id: md.content_type for md in await repo.get_metadata_by_ids(sorted(metadata_ids))}
-    members: dict[str, dict[int, MediaFile]] = {}
-    for media in mine:
-        assert media.number is not None and media.id is not None
-        if is_in_reserved_dir(Path(media.path)) or await existing_disk_path(Path(media.path)) is None:
-            continue
-        content_type = content_types.get(media.metadata_id) or parse_file_info(path=Path(media.path)).content_type
-        version = await asyncio.to_thread(file_version, media, content_type, trailer_patterns.get(media.library_id))
-        for other in by_number.get(media.number.upper(), []):
-            if other.id == media.id or await existing_disk_path(Path(other.path)) is None:
+    versions: dict[int, FileVersion] = {}
+
+    def content_type_of(media: MediaFile) -> ContentType | None:
+        return content_types.get(media.metadata_id) or parse_file_info(path=Path(media.path)).content_type
+
+    async def version_of(media: MediaFile) -> FileVersion:
+        assert media.id is not None
+        if media.id not in versions:
+            versions[media.id] = await asyncio.to_thread(
+                file_version, media, content_type_of(media), trailer_patterns.get(media.library_id)
+            )
+        return versions[media.id]
+
+    present: dict[int, bool] = {}
+
+    async def on_disk(media: MediaFile) -> bool:
+        assert media.id is not None
+        if media.id not in present:
+            present[media.id] = await existing_disk_path(Path(media.path)) is not None
+        return present[media.id]
+
+    for number, members in sorted(candidates.items()):
+        grouped: dict[int, MediaFile] = {}
+        for media in members:
+            if media.library_id not in targets or not await on_disk(media):
                 continue
-            if await asyncio.to_thread(
-                are_duplicates, media, other, content_type, trailer_patterns, version, unbound_by_number=True
-            ):
-                group = members.setdefault(media.number.upper(), {})
-                group[media.id] = media
-                assert other.id is not None
-                group[other.id] = other
-    return [await _group(number, files, libraries, trailer_patterns) for number, files in sorted(members.items())]
-
-
-async def _group(
-    number: str, files: dict[int, MediaFile], libraries: dict[int, Library], trailer_patterns: dict[int, str]
-) -> DuplicateGroup:
-    out: list[DuplicateMember] = []
-    for media in sorted(files.values(), key=lambda f: f.id or 0):
-        content_type = parse_file_info(path=Path(media.path)).content_type
-        version = await asyncio.to_thread(
-            file_version,
-            media,
-            content_type if isinstance(content_type, ContentType) else None,
-            trailer_patterns.get(media.library_id),
-        )
-        lib = libraries.get(media.library_id)
-        out.append(DuplicateMember(media.library_id, lib.name if lib is not None else "", media.path, version))
-    return DuplicateGroup(number, tuple(out))
+            for other in members:
+                if other.id == media.id or not await on_disk(other):
+                    continue
+                if await asyncio.to_thread(
+                    are_duplicates,
+                    media,
+                    other,
+                    content_type_of(media),
+                    trailer_patterns,
+                    await version_of(media),
+                    unbound_by_number=True,
+                ):
+                    assert media.id is not None and other.id is not None
+                    grouped[media.id] = media
+                    grouped[other.id] = other
+        if not grouped:
+            continue
+        out = []
+        for media in sorted(grouped.values(), key=lambda f: f.id or 0):
+            lib = libraries.get(media.library_id)
+            out.append(
+                DuplicateMember(
+                    media.library_id, lib.name if lib is not None else "", media.path, await version_of(media)
+                )
+            )
+        group = DuplicateGroup(number, tuple(out))
+        for lid in {m.library_id for m in group.members} & targets:
+            result[lid].append(group)
+    return result
 
 
 def _describe(group: DuplicateGroup) -> str:
@@ -124,48 +169,52 @@ def _describe(group: DuplicateGroup) -> str:
     return f"{group.number}: {items}"
 
 
-async def notify_scan_only_duplicates(repo: Repository, library_id: int, alerts: _AlertSink | None) -> int:
-    """扫描后的提醒: 只扫描的库有同番号的重复文件时登记告警 (按库一条, 内容相同不重复登记也不重复写日志), 没有了就清掉.
+def _alert_key(library_id: int) -> str:
+    return f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}"
 
-    只读; 返回重复的组数. 任何失败都只写日志, 不影响扫描结果.
+
+async def refresh_scan_only_alerts(
+    repo: Repository, alerts: _AlertSink | None, library_ids: set[int] | None = None
+) -> int:
+    """按库里现状更新只扫描库的同番号告警 (按库一条): 有重复就登记, 没有了、库已删或不再是只扫描库就清掉.
+
+    告警内容不变时不重复登记也不重复写日志. 只读; 任何失败只写日志. 返回涉及的重复组数合计.
+    ``library_ids`` 限定只处理这些库 (扫描一个库后); 为空处理全部库 (启动补算).
     """
-    key = f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}"
     try:
-        libraries = await repo.list_libraries()
-        library = next((lib for lib in libraries if lib.id == library_id), None)
-        groups = (
-            await find_scan_only_duplicates(repo, library)
-            if library is not None and library_id in scan_only_library_ids(libraries)
-            else []
-        )
+        found = await find_scan_only_duplicates(repo, library_ids)
+        names = {lib.id: lib.name for lib in await repo.list_libraries()}
     except Exception:
-        logger.warning("scan-only duplicate check failed", library_id=library_id, exc_info=True)
+        logger.warning("scan-only duplicate check failed", exc_info=True)
         return 0
-    if not groups:
-        if alerts is not None:
-            alerts.clear(key)
-        return 0
-    assert library is not None
-    detail = "; ".join(_describe(g) for g in groups[:_DETAIL_GROUPS])
-    if len(groups) > _DETAIL_GROUPS:
-        detail += f"; ... (+{len(groups) - _DETAIL_GROUPS})"
-    changed = (
-        alerts.raise_alert(
-            key,
+    if alerts is None:
+        return sum(len(groups) for groups in found.values())
+    for lid, groups in found.items():
+        if not groups:
+            alerts.clear(_alert_key(lid))
+            continue
+        detail = "; ".join(_describe(g) for g in groups[:_DETAIL_GROUPS])
+        if len(groups) > _DETAIL_GROUPS:
+            detail += f"; ... (+{len(groups) - _DETAIL_GROUPS})"
+        if alerts.raise_alert(
+            _alert_key(lid),
             SCAN_ONLY_DUPLICATES_ALERT,
             "warning",
-            library=library.name,
+            library=names.get(lid, ""),
             count=str(len(groups)),
             detail=detail,
-        )
-        if alerts is not None
-        else True
-    )
-    if changed:
-        logger.warning(
-            "scan-only library has duplicate numbers",
-            library=library.name,
-            groups=len(groups),
-            items=[_describe(g) for g in groups],
-        )
-    return len(groups)
+        ):
+            logger.warning(
+                "scan-only library has duplicate numbers",
+                library=names.get(lid, ""),
+                groups=len(groups),
+                items=[_describe(g) for g in groups],
+            )
+    # 库已删或不再是只扫描库: 它的告警清掉.
+    for lid in (library_ids or set()) - found.keys():
+        alerts.clear(_alert_key(lid))
+    if library_ids is None:
+        for alert in alerts.items():
+            if alert.code == SCAN_ONLY_DUPLICATES_ALERT and alert.key not in {_alert_key(lid) for lid in found}:
+                alerts.clear(alert.key)
+    return sum(len(groups) for groups in found.values())
