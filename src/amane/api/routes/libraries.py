@@ -8,6 +8,7 @@ from ...app.runtime import AppRuntime
 from ...db.models import Library, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
+from ...handlers.scan_duplicates import library_changed
 from ...library.outputs import refresh_library_registry
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
@@ -170,6 +171,7 @@ async def update_library(
         await validate_directory_path(updates["path"], runtime.safe_dirs)
     await _check_target_paths(runtime, updates.get("organize_target_path"), updates.get("misfit_target_path"))
 
+    before = await repo.get_library(library_id)
     try:
         lib = await repo.update_library(library_id, **updates)
     except ValueError as exc:
@@ -197,6 +199,8 @@ async def update_library(
     if "path" in updates:
         runtime.inventory_store.drop_library(library_id)
         runtime.legacy_cleanup_store.drop_library(library_id)
+    # 去向 / 自动整理 / 库名的值变了: 谁是只扫描库、告警正文里的库名跟着变. 读盘的重算放后台限时, 不拖请求.
+    library_changed(repo, runtime.alerts, library_id, before=before, after=lib)
 
     return (await _library_responses(repo, [lib]))[0]
 
@@ -235,6 +239,7 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
     await refresh_library_registry(repo)
     runtime.inventory_store.drop_library(library_id)
     runtime.legacy_cleanup_store.drop_library(library_id)
+    library_changed(repo, runtime.alerts, library_id, deleted=True)  # 清它自己的告警, 别的库的在后台重算
     logger.info(
         "library deleted",
         library_id=library_id,

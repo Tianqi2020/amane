@@ -64,7 +64,9 @@ class FileMarksItem(BaseModel):
 
     id: int | None
     path: str
-    has_subtitle: bool = Field(description="重新检测后的中字相位 (文件名标记或同目录外挂字幕)")
+    has_subtitle: bool = Field(
+        description="重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)"
+    )
     definition: str | None = Field(description="有效分辨率档位 (实测优先, 否则文件名标记)")
     frame_rate: int | None = Field(description="标称帧率 (整数 fps), 读不出为空")
     stereo_format: StereoFormat | None = Field(description="有效立体排布, 无 / 未知为空")
@@ -264,10 +266,8 @@ async def _update_one(
     is_vr = metadata.vr if metadata is not None else False
     # 分辨率按当前 VR 状态现算: 标签手动编辑等路径不会重算存的列.
     definition = await sync_effective_definition(repo, media, is_vr=is_vr)
-    # 水印相位与整理同源: 文件名标记 + 外挂字幕, 分辨率换成有效值 (实测优先).
-    file_info = replace(
-        parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle), definition=definition
-    )
+    # 水印相位与整理同源: 中字取生效值 (判为中文的外挂字幕), 分辨率换成有效值 (实测优先).
+    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
 
     linked = normalize_link_template(library.link_template) is not None
     paths: ResolvedPaths | None = None

@@ -100,6 +100,9 @@ class RefreshResult(BaseModel):
     added: int
     removed: int
     scrape: int
+    duplicates: int = 0
+    """本库与它的整理 / 纠错去向库中, 只扫描库的同番号重复组数合计 (只提醒); 同一组出现在几个库就计几次.
+    这些库都不是只扫描库时为 0."""
 
 
 # --- SCRAPE ---
@@ -223,7 +226,15 @@ class CostarEntry(BaseModel):
     status: Literal["adopted", "source_gone", "pending"]
     """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
     reason: (
-        Literal["single_source", "identity_ambiguous", "identity_suspect", "identity_confirmed", "approved"] | None
+        Literal[
+            "single_source",
+            "identity_ambiguous",
+            "identity_suspect",
+            "identity_confirmed",
+            "duplicate_suspect",
+            "approved",
+        ]
+        | None
     ) = None
     """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
     sources: list[str] = Field(default_factory=list)

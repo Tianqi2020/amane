@@ -2981,6 +2981,7 @@ export const CostarEntrySchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -3076,6 +3077,7 @@ export const CostarItemSchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -7955,7 +7957,7 @@ export const FileMarksItemSchema = {
         has_subtitle: {
             type: 'boolean',
             title: 'Has Subtitle',
-            description: '重新检测后的中字相位 (文件名标记或同目录外挂字幕)'
+            description: '重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)'
         },
         definition: {
             anyOf: [
@@ -14263,7 +14265,39 @@ export const MediaFileResponseSchema = {
         has_subtitle: {
             type: 'boolean',
             title: 'Has Subtitle',
+            description: '中字生效值: 已判定取 chinese_subtitle, 否则取 has_external_subtitle; 文件名里的标记不算',
             default: false
+        },
+        has_external_subtitle: {
+            type: 'boolean',
+            title: 'Has External Subtitle',
+            description: '同目录有关联字幕文件 (第一层事实, 不看语言)',
+            default: false
+        },
+        chinese_subtitle: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chinese Subtitle',
+            description: '关联字幕正文是否判为中文; 空为还没判定'
+        },
+        subtitle_judgement: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subtitle Judgement',
+            description: '判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论'
         },
         definition: {
             anyOf: [
@@ -20726,6 +20760,11 @@ export const RefreshResultSchema = {
         scrape: {
             type: 'integer',
             title: 'Scrape'
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
         }
     },
     type: 'object',
