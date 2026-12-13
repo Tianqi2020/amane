@@ -22017,7 +22017,10 @@
                 "leaked": "top_left",
                 "subtitle": "top_left",
                 "uncensored": "top_left"
-              }
+              },
+              "targets": [
+                "poster"
+              ]
             }
           },
           "llm": {
@@ -33716,7 +33719,7 @@
           "costar_supplement": {
             "type": "boolean",
             "title": "Costar Supplement",
-            "description": "演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+            "description": "演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失",
             "default": true
           },
           "field_priority": {
@@ -40776,6 +40779,13 @@
             "type": "object",
             "title": "Corners",
             "x-frozen-keys": true
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/WatermarkTarget"
+            },
+            "type": "array",
+            "title": "Targets"
           }
         },
         "additionalProperties": false,
@@ -40805,6 +40815,15 @@
         ],
         "title": "WatermarkKind",
         "description": "整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p."
+      },
+      "WatermarkTarget": {
+        "type": "string",
+        "enum": [
+          "poster",
+          "thumb"
+        ],
+        "title": "WatermarkTarget",
+        "description": "角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标."
       },
       "WitnessOutcome": {
         "properties": {
