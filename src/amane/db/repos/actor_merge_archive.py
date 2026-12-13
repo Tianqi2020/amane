@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import delete as sqla_delete
@@ -17,7 +18,14 @@ from ..models import Actor, ActorAlias, ActorCorrection, ActorFieldReview, Actor
 from ..performer_flag_models import ActorPerformerFlag
 from ..repo_types import ActorFieldChange, ActorMergeArchive, ActorSourceArchive, _utcnow
 
-__all__ = ["capture_actor_archive", "record_target_changes", "restore_actor_source", "restore_target_fields"]
+__all__ = [
+    "SOURCE_DATA_GROUP",
+    "TargetRestore",
+    "capture_actor_archive",
+    "record_target_changes",
+    "restore_actor_source",
+    "restore_target_fields",
+]
 
 _NOT_PERSON_FIELDS = frozenset({"id", "name", "match_key", "overview_hash", "created_at", "updated_at"})
 """不参与「合并改了哪些字段」比较的列 (标识列与由写入事件维护的列)."""
@@ -71,23 +79,74 @@ async def record_target_changes(session: AsyncSession, archive: ActorMergeArchiv
             archive.target_changes[name] = ActorFieldChange(before=before, after=after)
 
 
-async def restore_target_fields(session: AsyncSession, archive: ActorMergeArchive, target: Actor) -> list[str]:
-    """撤销: 主实体被合并改动的字段还原成合并前的值. 现值已不是合并后的值 (之后又被改过) 的字段不动. 返回还原了的字段名."""
+@dataclass(frozen=True)
+class TargetRestore:
+    """撤销时主实体字段的还原结果."""
+
+    restored: list[str] = field(default_factory=list)
+    skipped_fields: list[str] = field(default_factory=list)
+    """合并改过、但之后又被改过因此没还原的单个字段."""
+    skipped_groups: list[str] = field(default_factory=list)
+    """整组没还原的组 (见 ``SOURCE_DATA_GROUP``)."""
+
+
+SOURCE_DATA_GROUP = "source_data"
+"""资料来源组的名字 (撤销结果里用它指整组)."""
+
+_SOURCE_DATA_FIELDS: tuple[str, ...] = ("provider_ids", "raw", "source_urls", "image_urls")
+"""互相牵连的四个字段: 来源 id、各站原始快照、来源链接、图片链接是一起写的, 其中任一项合并后被改过, 整组都不还原, 免得半新半旧."""
+
+_FIELD_SOURCES = "field_sources"
+"""各字段的来源记录; 不整体还原, 只跟着被还原的字段逐项还原, 免得字段与来源记录对不上."""
+
+
+async def restore_target_fields(session: AsyncSession, archive: ActorMergeArchive, target: Actor) -> TargetRestore:
+    """撤销: 主实体被合并改动的字段还原成合并前的值, 现值已不是合并后的值 (之后又被改过) 的字段不动.
+
+    还原字段 X 时 ``field_sources[X]`` 同时还原成合并前的值 (合并前没有就去掉), 字段与来源记录始终成对. 资料来源组
+    (``provider_ids`` / ``raw`` / ``source_urls`` / ``image_urls``) 是一个整体: 组里任一项合并后被改过, 整组都不还原.
+    被跳过的字段与组都在返回值里.
+    """
     if not archive.target_changes:
-        return []
+        return TargetRestore()
     now = target.model_dump(mode="json")
-    before = Actor.model_validate({k: v for k, v in archive.target_row.items() if k != "aliases"})
-    restored: list[str] = []
-    for name, change in archive.target_changes.items():
-        if name in _NOT_PERSON_FIELDS or now.get(name) != change.after:
+    before_row = {k: v for k, v in archive.target_row.items() if k != "aliases"}
+    before = Actor.model_validate(before_row)
+    changes = archive.target_changes
+    result = TargetRestore()
+
+    def untouched(name: str) -> bool:
+        """现值仍是合并后的值 (合并没改它的字段, 合并后的值就是合并前的值)."""
+        expected = changes[name].after if name in changes else before_row.get(name)
+        return now.get(name) == expected
+
+    group_changed = [name for name in _SOURCE_DATA_FIELDS if name in changes]
+    group_blocked = bool(group_changed) and not all(untouched(name) for name in _SOURCE_DATA_FIELDS)
+    if group_blocked:
+        result.skipped_groups.append(SOURCE_DATA_GROUP)
+    sources = dict(target.field_sources or {})
+    before_sources = dict(before.field_sources or {})
+    for name in changes:
+        if name in _NOT_PERSON_FIELDS or name == _FIELD_SOURCES:
+            continue
+        if name in _SOURCE_DATA_FIELDS:
+            if group_blocked:
+                continue
+        elif not untouched(name):
+            result.skipped_fields.append(name)
             continue
         setattr(target, name, getattr(before, name))
-        restored.append(name)
-    if restored:
+        if name in before_sources:
+            sources[name] = before_sources[name]
+        else:
+            sources.pop(name, None)
+        result.restored.append(name)
+    if result.restored:
+        target.field_sources = sources
         target.updated_at = _utcnow()
         session.add(target)
         await session.flush()
-    return restored
+    return result
 
 
 async def restore_actor_source(session: AsyncSession, entry: ActorSourceArchive) -> Actor | None:
@@ -106,7 +165,7 @@ async def restore_actor_source(session: AsyncSession, entry: ActorSourceArchive)
     await session.flush()
     assert actor.id is not None
     for attr, model in _RELATED:
-        # 外键没级联删掉的残留行 (同一个 id 的旧行) 先清掉, 免得与存档的行撞唯一约束.
+        # 只在外键关闭 (测试) 时才会有残留行: 外键打开时被并掉的演员的关联行已级联删除. 有残留就先清掉, 免得与存档的行撞唯一约束.
         await session.exec(sqla_delete(model).where(col(model.actor_id) == actor.id))
         for data in getattr(entry, attr):
             values = {k: v for k, v in data.items() if k != "id"}

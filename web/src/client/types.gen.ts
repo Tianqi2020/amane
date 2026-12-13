@@ -2964,6 +2964,18 @@ export type FacetDedupActionResponse = {
      * Restored
      */
     restored?: number;
+    /**
+     * Skipped Fields
+     */
+    skipped_fields?: Array<string>;
+    /**
+     * Skipped Groups
+     */
+    skipped_groups?: Array<string>;
+    /**
+     * Name Conflicts
+     */
+    name_conflicts?: Array<string>;
 };
 
 export type FacetDedupAutoKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag' | 'director';

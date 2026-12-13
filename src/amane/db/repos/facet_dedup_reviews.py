@@ -45,6 +45,7 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_merge_archive import (
+    TargetRestore,
     capture_actor_archive,
     record_target_changes,
     restore_actor_source,
@@ -205,15 +206,19 @@ async def _merge(session: AsyncSession, kind: FacetKind, target_id: int, source_
     return await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_ids)
 
 
-async def _restore_source_actors(session: AsyncSession, record: MergeRecord) -> None:
-    """被并掉的演员建回 (没有影片挂着的也建), 原来的别名挂回去. 有存档 (``record.actor_archive``) 的按存档的整行与关联行建回, 没有的按名字建空壳."""
+async def _restore_source_actors(session: AsyncSession, record: MergeRecord) -> list[str]:
+    """被并掉的演员建回 (没有影片挂着的也建), 原来的别名挂回去. 有存档 (``record.actor_archive``) 的按存档的整行与关联行建回, 没有的按名字建空壳.
+
+    返回有存档却没能建回的名字: 演员库里已有同名实体 (用户后来又建了), 这时存档不动它, 由调用方告诉用户.
+    """
+    conflicts: list[str] = []
     archived = {
         str(entry.row.get("name")): entry for entry in (record.actor_archive.sources if record.actor_archive else [])
     }
     for name, aliases in record.source_aliases.items():
         entry = archived.get(name)
-        if entry is not None:
-            await restore_actor_source(session, entry)
+        if entry is not None and await restore_actor_source(session, entry) is None:
+            conflicts.append(name)
         actor = (await _entities_by_name(session, FacetKind.ACTOR, [name])).get(name)
         if actor is None:
             actor = Actor(name=name)
@@ -221,6 +226,7 @@ async def _restore_source_actors(session: AsyncSession, record: MergeRecord) -> 
             await session.flush()
         assert isinstance(actor, Actor)
         await add_actor_aliases(session, actor, aliases)
+    return conflicts
 
 
 async def _restore_named_entities(session: AsyncSession, kind: FacetKind, record: MergeRecord) -> None:
@@ -852,11 +858,13 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                         canonical_entity.updated_at = _utcnow()
                         session.add(canonical_entity)
                         await session.flush()
+            name_conflicts: list[str] = []
+            target_restore = TargetRestore()
             if kind == FacetKind.ACTOR:
                 # 先把源演员连同别名建回, 重建关联行时这部片采纳的写法才能按别名挂回源演员, 不新建展示名实体.
-                await _restore_source_actors(session, record)
+                name_conflicts = await _restore_source_actors(session, record)
                 if record.actor_archive is not None and isinstance(canonical_entity, Actor):
-                    await restore_target_fields(session, record.actor_archive, canonical_entity)
+                    target_restore = await restore_target_fields(session, record.actor_archive, canonical_entity)
             restored = await restore_facet_values(session, kind, record.changes, adopt_aliases=kind == FacetKind.ACTOR)
             if kind == FacetKind.TAG:
                 await _restore_translation_rows(session, record)
@@ -867,4 +875,11 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             session.add(review)
             await session.commit()
             await session.refresh(review)
-            return FacetUndo(review=review, restored=restored, skipped=len(record.changes) - len(restored))
+            return FacetUndo(
+                review=review,
+                restored=restored,
+                skipped=len(record.changes) - len(restored),
+                skipped_fields=target_restore.skipped_fields,
+                skipped_groups=target_restore.skipped_groups,
+                name_conflicts=name_conflicts,
+            )

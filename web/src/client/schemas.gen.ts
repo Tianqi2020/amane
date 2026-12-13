@@ -5046,6 +5046,27 @@ export const FacetDedupActionResponseSchema = {
             type: 'integer',
             title: 'Restored',
             default: 0
+        },
+        skipped_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped Fields'
+        },
+        skipped_groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped Groups'
+        },
+        name_conflicts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Name Conflicts'
         }
     },
     type: 'object',
