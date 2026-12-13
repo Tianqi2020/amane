@@ -299,6 +299,7 @@ async def aggregate(
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
     costar_supplement: bool = True,
+    costar_record: bool = True,
     suppressed_costars: Collection[str] = (),
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
@@ -329,6 +330,7 @@ async def aggregate(
         rescue_fields=rescue_fields,
         load_actor_identity=load_actor_identity,
         costar_supplement=costar_supplement,
+        costar_record=costar_record,
         suppressed_costars=suppressed_costars,
         approved_costars=approved_costars,
         check_costar_identity=check_costar_identity,
@@ -603,7 +605,10 @@ class ExecutionState:
     rescue_field_sources: dict[str, list[SourceKey]] = _f(default_factory=dict)
     """第三段补上的字段 → 给出被采用值的兜底来源键."""
     costar_supplement: bool = True
-    """名单不空时是否也核实并补充漏掉的共演 (``scraping.costar_supplement``)."""
+    """名单不空时是否也请第三段核实并补充漏掉的共演 (``scraping.costar_supplement``); 关闭时不为共演请求兜底站."""
+    costar_record: bool = True
+    """前两段只有单个站点组列了的共演是否记成待审 (``state.costars``). 与 ``costar_supplement`` 分开: 设置关闭时也记 (不请求兜底站),
+    只有演员字段被用户锁定时才不记, 不让多出来的人无声消失 (Q178)."""
     suppressed_costars: tuple[str, ...] = ()
     """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
     approved_costars: tuple[str, ...] = ()
@@ -644,6 +649,7 @@ async def execute_graph(
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
     costar_supplement: bool = True,
+    costar_record: bool = True,
     suppressed_costars: Collection[str] = (),
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
@@ -655,6 +661,7 @@ async def execute_graph(
     state = ExecutionState(
         number=query.number,
         costar_supplement=costar_supplement,
+        costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
         approved_costars=tuple(approved_costars),
         witness=witness,
@@ -2175,7 +2182,7 @@ async def _guarded_rescue(
         # 没有兜底来源可请求: 前两段只有单个站点组列了的共演 (主合并不再单凭一个站点组并进名单, Q178) 仍要记成待审, 不能无声无息消失.
         try:
             if (
-                state.costar_supplement
+                state.costar_record
                 and has_non_male_actor(state.result)
                 and _costar_gap(graph, state)
                 and not state.costar_triggered
@@ -2657,12 +2664,17 @@ async def _supplement_costars(
     用户采纳过的直接补. 都不改各来源快照 (第一层). 名单是空的 (整份靠兜底补) 已由 ``_adopt_rescue`` 处理, 这里不动.
     """
     if (
-        not state.costar_supplement
-        or not state.costar_triggered
+        not state.costar_record
         or not has_non_male_actor(state.result)
         or str(MetadataField.ACTORS) in state.rescue_field_sources
     ):
         return
+    if not state.costar_triggered:
+        # 设置关闭 (不请求兜底站) 时没有第三段触发它: 这里自己看缺口, 只记待审; 设置开着则只认第三段的触发.
+        if state.costar_supplement or not _costar_gap(graph, state):
+            return
+        state.costar_triggered = True
+    approved_names = state.approved_costars if state.costar_supplement else ()
     cands = [c for c in state.rescue_candidates if MetadataField.ACTORS in c.wanted]
     by_key = {c.key: c for c in cands}
     sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
@@ -2683,7 +2695,7 @@ async def _supplement_costars(
             current().warning("costar identity check failed, continuing without it", error=str(error))
     adopted: list[tuple[FilmActor, tuple[SourceKey, ...]]] = []
     for extra in extras:
-        approved = any(matcher.same(extra.actor.name, name) for name in state.approved_costars)
+        approved = any(matcher.same(extra.actor.name, name) for name in approved_names)
         via_rescue = any(key in by_key for key in extra.sources)
         if not via_rescue and not approved and len(extra.groups) >= MIN_COSTAR_GROUPS:
             continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判
@@ -2703,7 +2715,7 @@ async def _supplement_costars(
             adopted.append((extra.actor, extra.sources))
     # 用户采纳过、这次来源里却找不到的人: 记「来源已无」, 不能写成已补入; 已经在名单里的 (别的来源也列了) 仍记已补入.
     covered = [e.actor.name for e in extras]
-    for name in state.approved_costars:
+    for name in approved_names:
         if any(matcher.same(name, other) for other in covered):
             continue
         listed = any(matcher.same(item.name, name) for item in state.result.actors)
