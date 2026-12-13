@@ -30,7 +30,7 @@ from ..models import (
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id
-from .base import ENQUEUED_GROUPS_KEY, RepositoryMixinBase, chunks
+from .base import ENQUEUED_GROUPS_KEY, PERFORMER_FLAG_PENDING_KEY, RepositoryMixinBase, chunks
 
 logger = structlog.get_logger()
 
@@ -435,6 +435,30 @@ async def _ids_with_external_descendants(session: AsyncSession, ids: Sequence[in
     return protected
 
 
+PERFORMER_FLAG_RECOMPUTE_PRIORITY = -2  # (fork)
+"""刮削后的标记重算: 低于刮削与一般任务."""
+
+
+async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, int | None]:  # (fork)
+    """排一条「变性/伪娘类标记重算」: 已有排队中 (还没开始跑) 的同类任务就不再排 (它开跑时读的是最新数据). 返回 (新建了吗, 所属分组).
+
+    调用方须已持有写锁 (写会话内). 一律放「零散任务」组, 不挂在触发它的刮削请求组下; 正在运行的重算看不到之后的变动, 所以只认排队中的.
+    """
+    task_type = TaskType.PERFORMER_FLAG_RECOMPUTE
+    queued = (
+        await session.exec(
+            select(Task)
+            .where(col(Task.type) == task_type, col(Task.status) == TaskStatus.QUEUED)
+            .order_by(col(Task.id))
+        )
+    ).first()
+    if queued is not None:
+        return False, queued.group_id
+    group = await _loose_group_id(session)
+    await _insert_tasks(session, [_PendingTask(task_type, {}, PERFORMER_FLAG_RECOMPUTE_PRIORITY, None, group)])
+    return True, group
+
+
 class TasksRepoMixin(RepositoryMixinBase):
     async def _enqueue_created_actors(self, session: AsyncSession) -> None:
         """提交前钩子 (见 ``_write_session``): 本事务新建的演员排 ACTOR_SCRAPE, 与写入同事务.
@@ -442,6 +466,11 @@ class TasksRepoMixin(RepositoryMixinBase):
         开关关着 (或没挂接) 不排; 同一演员已有 queued / running 的 ACTOR_SCRAPE 时 ``_insert_tasks`` 复用、不另建 (L7).
         刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
         """
+        # (fork) 改了别名的演员: 记「待重算」 (重算按最短间隔另排, 见 ``performer_flag.auto``).
+        pending_flags = session.info.pop(PERFORMER_FLAG_PENDING_KEY, None)  # (fork)
+        flag_gate = self._performer_flag_gate  # (fork)
+        if pending_flags and flag_gate is not None and flag_gate():  # (fork)
+            self.mark_performer_flags_pending()  # (fork)
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
         if not created or gate is None or not gate():
@@ -473,6 +502,18 @@ class TasksRepoMixin(RepositoryMixinBase):
     ) -> Task:
         tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id)
         return tasks[0]
+
+    async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
+        """排一条标记重算 (已有排队中的就不再排); 返回新建任务所在分组, 没新建返回 ``None``. 刮削 / 改别名不走这里, 只记「待重算」."""
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            created, group = await _queue_performer_flag_recompute(session)
+            await session.commit()
+        if created:
+            self._notify_groups([group])
+            return group
+        return None
 
     async def create_task_if_none_active(
         self, task_type: TaskType, payload: dict[str, object] | BaseModel, priority: int = 0

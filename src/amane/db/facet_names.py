@@ -825,6 +825,19 @@ class FilmRef:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotBrandId:
+    """一部片 r18dev 快照里记的牌子编号 (刮削核对牌子用的编号), 以及比对「重刮会不会变」要用的信息."""
+
+    ref: FilmRef
+    brand_id: int
+    """快照里的牌子编号 (maker_id / label_id)."""
+    content_id: str | None
+    """快照里记的 r18dev 行 (content_id, ``external_id``); 没记为 ``None``."""
+    r18_sourced: bool
+    """这个字段实际取值的站就是 r18dev: 值本身来自 r18dev, 快照过期时值也旧 (不固定编号, 单独列出); 取值站是 dmm 的不进来."""
+
+
+@dataclass(frozen=True, slots=True)
 class SitedName:
     """某部片某个站点的原始快照里这个字段写着的名字: 它是不是这部片这个字段实际取值的那个站 (``field_sources``) 要分开看."""
 
@@ -961,6 +974,10 @@ class ByFilmConflict:
     """已有的规则原样保留 (来自库里的名字核对, 或只因原始快照里别家的片没法按名字并入); 为假: 没有规则可保留 (启用的争用牌子的显示名), 或规则因别的原因 (来源名两家共用、归了别的牌子等) 删掉, 只逐片改."""
     moved: int = 0
     """这条冲突里已按片改成它自己牌子的显示名的片数 (``films`` 里其余的没动)."""
+    suspect: bool = False
+    """规则牌子可能有误: 名字下指向别家的片 (``films``) 比指向规则牌子的片 (``own_films``) 还多. 只提示, 不改规则."""
+    own_films: int = 0
+    """本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 里取大的."""
 
 
 @dataclass
@@ -1289,14 +1306,25 @@ def plan_by_film(
             others = sorted(set(by_brand) - {rule_index})
             if others:
                 contesters = plan.contested_of(rule_index)
+                foreign_films = sum(len(by_brand[i]) for i in others)
+                # 本家的片数取三者里最大的 (它们可能是同一批片, 不相加): 名字下现在指向规则牌子的片; 规则写下时认到本牌子的片 (改名之后已不在这个名字下);
+                # 原始快照 (取值站的) 里写着这个来源名、在 r18dev 里属于规则牌子的片 (规则写下之后新来的本家片被规则直接改成显示名, 既不在名字下也不在上一项里).
+                recorded = (rule_row[1] or {}).get("by_film")
+                own_films = max(
+                    len(by_brand.get(rule_index, ())),
+                    int(recorded.get("resolved", 0)) if isinstance(recorded, Mapping) else 0,
+                    sum(1 for raw in raw_by_key.get(match_key(name), {}).values() if raw_found(raw) == rule_index),
+                )
                 out.conflicts.append(
                     ByFilmConflict(
                         name=name,
                         target=rule_row[0] or rule_shown,
                         others=tuple(brand_name(i) for i in others),
-                        films=sum(len(by_brand[i]) for i in others),
+                        films=foreign_films,
                         contested=contesters is not None and any(i in contesters[1] for i in others),
                         samples=samples([ref for i in others for ref in by_brand[i]]),
+                        suspect=foreign_films > own_films,
+                        own_films=own_films,
                     )
                 )
                 out._override[name] = UnmappedReason.BY_FILM_CONFLICT
