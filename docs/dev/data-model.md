@@ -146,6 +146,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 身份待审 (`identity_reviews`, 差异行是 JSON, 不需要迁移): `difference_reasons` 取 `DifferenceReason`, 除旧 NFO 与网上差别很大的几种外还有 `source_conflict` (网上来源之间认成了不同的片, 由站级身份核对产生, 见 [task-system.md](task-system.md) 「字段级多源聚合」). 这类差异行 `nfo` 是主群取值、`online` 是存疑站取值 (存疑不排除), 另带 `site`; 刮削时与旧 NFO 的结论合并写入同一条待审.
 
+`identity_reviews.verdict` 可空, `prior_findings` (JSON 列表, 可空) 记旧结论: 待审结案为「重新核对通过」(`RECHECKED`, 含片长审核 / 副本变动时撤回) 时, 本行的判定、把握、理由、片长、差别原因与差别按结案先后追加进 `prior_findings` (每条带 `settled_at`, ISO 带时区), 再清空本行对应列, 不让旧结论冒充现状; 没有旧结论 (`verdict` 为空) 的行不追加. 迁移 `c7a3e5b19d40` 把存量 `RECHECKED` 行的旧结论搬进来; 降级时最后一条写回本行, 更早的几条随列删除.
+
 `link_template` 为空则不创建链接, 非空时 ORGANIZE 在视频就位后按该模板写一条指向真实视频的链接 (`link_mode=strm` 写 `.strm`, `symlink` 做符号链接). 链接必须在库外, 否则 REFRESH 会把链接再扫描为媒体. `.strm` 正文由库级 `strm_content_template` 决定 (空则写一行视频绝对路径); 模板引用 `{video_relpath}` 且整理后路径不在本库内时失败, 不写出错误正文. 默认附属模板用 `{link_dir}`, 因此填链接模板后 NFO / 海报自动跟随链接.
 
 模板语言在 `organize/template.py`, 只约束以下几点: 占位符分相位注入 (`metadata` → file 相位 → `apply_video` → `apply_link`), file 相位未检出是**空串**不是 `Unknown`; `{index}` / `{index_padded}` 不在这些相位里, 只在剧照文件名模板的写盘渲染中有值 (补零宽度取本轮张数位数), 其它模板输出 `Unknown`, 因此剧照文件名由复制阶段渲染并依赖 `ResolvedPaths.context` 携带同一份取值, 不由 `resolve_paths` 产出; 渲染时把 `{title}` / `{actor}` 等分量截到 200 UTF-8 字节 (不切开多字节字符), 但不截断渲染后的路径分量; 可选组 `[...]` 内直接占位符全空则整段丢弃, 有一个非空时其余输出空串. 普通占位符缺失回退 `Unknown`. **段名按 Windows 创建结果对齐**: 每个路径段去掉段尾的 `.` 与空格, 控制字符替换为空格 — 创建与 `os.path.abspath` 对段尾字符的处理不同, 不对齐会让索引记录磁盘上不存在的名字; `.` / `..` 原样保留给逃逸检查. **逃逸防护**: 校验对渲染结果做 realpath (跟随符号链接), 相对模板的真实写出路径必须在本库内 (`ALLOW_ALL` 也不例外), 绝对模板必须位于本库或 `safe_dirs` 内, 否则 `ValueError`; 多盘分存要求目标盘在 `safe_dirs` 内. 细则见 `organize/path_templates.py`.

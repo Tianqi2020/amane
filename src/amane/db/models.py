@@ -1509,7 +1509,7 @@ class IdentityReview(SQLModel, table=True):
     kind: IdentityReviewKind = Field(default=IdentityReviewKind.NFO)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
     verdict: IdentityVerdict | None = None
-    """大模型的判定; 待确认的行一定有值. 结案为 ``recheck_passed`` 时清空 (旧结论搬进 ``prior_finding``), 不再冒充现状."""
+    """大模型的判定; 待确认的行一定有值. 结案为 ``recheck_passed`` 时清空 (旧结论搬进 ``prior_findings``), 不再冒充现状."""
     confidence: float | None = None
     """大模型给出的把握程度; 没有判断时为 None."""
     reason: str = ""
