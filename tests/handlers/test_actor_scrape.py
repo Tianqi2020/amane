@@ -22,6 +22,7 @@ from amane.media.resource_store import RESOURCE_URL_PREFIX
 from amane.net.errors import SourceError
 from amane.observability.models import SiteOutcomeKind
 from amane.observability.recorder import Recorder
+from tests.helpers import own_followups
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -886,7 +887,7 @@ async def test_actor_scrape_enqueues_media_server_push(repo: Repository, hot: Ho
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
 
     assert result.success
-    assert len(result.followups) == 1
+    assert [f.task_type for f in result.followups] == [TaskType.ACTOR_PUSH, TaskType.PERFORMER_FLAG_SYNC]
     followup = result.followups[0]
     assert followup.key == f"actor-push:{actor_id}"
     assert followup.task_type is TaskType.ACTOR_PUSH
@@ -910,7 +911,7 @@ async def test_actor_scrape_skips_push_when_unconfigured(repo: Repository, hot: 
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
 
     assert result.success
-    assert result.followups == []
+    assert own_followups(result.followups) == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -962,7 +963,7 @@ async def test_auto_push_switch_decides_push_followup(repo: Repository, hot: Hot
         result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
 
         assert result.success
-        followups[enabled] = [f.task_type for f in result.followups]
+        followups[enabled] = [f.task_type for f in own_followups(result.followups)]
     assert followups == {True: [TaskType.ACTOR_PUSH], False: []}
 
 

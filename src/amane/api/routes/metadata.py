@@ -79,9 +79,11 @@ from ..models import (
     UserTagResponse,
     to_media_file_response,
 )
+from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.costars import costar_item
 from ..support.feature_tags import favorited_ids
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
+from ..support.performer_flag import flag_info  # (fork)
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
@@ -98,6 +100,7 @@ async def build_metadata_responses(
     """列表与语义检索共用: 补 file_count / file_phase 聚合与收藏态; 列表项不含 raw / field_sources."""
     summaries = await repo.summarize_media_by_metadata(items)
     favorites = await favorited_ids(repo, config.hot, [m.id for m in items if m.id is not None])
+    flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])  # (fork)
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
@@ -107,6 +110,7 @@ async def build_metadata_responses(
                 "is_favorite": m.id is not None and m.id in favorites,
                 "missing": missing,
                 "missing_source_none": missing_source_none,
+                "performer_flag": flag_info(flags[m.id]) if m.id in flags else None,  # (fork)
             }
         )
         if summary is not None:
@@ -118,6 +122,11 @@ async def build_metadata_responses(
             )
         responses.append(response)
     return responses
+
+
+async def _performer_flag_of(repo: RepoDep, metadata_id: int) -> PerformerFlagInfo | None:  # (fork)
+    flag = (await repo.movie_performer_flags([metadata_id])).get(metadata_id)
+    return flag_info(flag) if flag is not None else None
 
 
 def _completeness_marks(
@@ -228,6 +237,7 @@ async def list_metadata(
         random_seed=seed,
         missing_items=missing_items,
         missing_unscraped=filters.missing_unscraped,
+        performer_flag=filters.performer_flag,  # (fork)
     )
     return MetadataListResponse(items=await build_metadata_responses(repo, items, config=config), total=total)
 
@@ -274,6 +284,7 @@ async def _semantic_list(
             id_subquery_sql=id_subquery_sql,
             missing_items=filters.missing_items(config.hot.completeness.required),
             missing_unscraped=filters.missing_unscraped,
+            performer_flag=filters.performer_flag,  # (fork)
         )
     kind = None if semantic_kind == "all" else EmbeddingKind(semantic_kind)
     try:
@@ -489,6 +500,7 @@ async def get_metadata(
                     summarize_file_phases((file_phase_of(f) for f in files), metadata.content_type)
                 ),
                 "is_favorite": metadata_id in favorites,
+                "performer_flag": await _performer_flag_of(repo, metadata_id),  # (fork)
             }
         ),
         files=[to_media_file_response(f, metadata.content_type) for f in files],
