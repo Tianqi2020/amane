@@ -35,7 +35,9 @@ import structlog
 
 from ..config import HotSettings
 from ..db.models import MediaFile, Metadata
+from ..enums import WatermarkTarget
 from ..library import TrashBatch, TrashBatchKind
+from ..library.outputs import OutputKind, output_owner
 from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
 from ..media.images import crop_poster
@@ -227,7 +229,7 @@ def _place_poster(
         trash_batch=batch,
         keep=keep,
     ) as placer:
-        return placer.place(source, target, cover=True)
+        return placer.place(source, target, cover=WatermarkTarget.POSTER, kind=OutputKind.POSTER)
 
 
 def _hhmm(text: str) -> time:
@@ -666,9 +668,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             self._note(result, f"{media.path}: 影片的海报已换成别的图, 跳过放图")
             return None
         definition = await sync_effective_definition(self._repo, fresh, is_vr=metadata.vr)
-        file_info = replace(
-            parse_file_info(fresh.path, has_external_subtitle=fresh.has_external_subtitle), definition=definition
-        )
+        file_info = replace(parse_file_info(fresh.path, has_subtitle=fresh.has_subtitle), definition=definition)
         genders = await self._repo.get_film_actor_genders(metadata)
         target = resolve_companion_paths(
             library,
@@ -684,14 +684,17 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             # 库内那份海报不一定是 amane 写的: 只替换有 DONE 整理记录 (确认是 amane 写出的) 的.
             self._note(result, f"{media.path}: 未经 amane 整理, 库内海报不动")
             return None
-        return await _place_poster(
-            source,
-            target,
-            config=cfg,
-            file_info=file_info,
-            content_type=metadata.content_type,
-            watermark_dir=self._watermark_dir,
-            library_root=Path(library.path),
-            batch=batch,
-            keep=cfg.scraping.keep_existing_images,
-        )
+        with output_owner(
+            metadata_id=metadata.id, media_file_id=fresh.id, number=metadata.number, library_id=library.id
+        ):
+            return await _place_poster(
+                source,
+                target,
+                config=cfg,
+                file_info=file_info,
+                content_type=metadata.content_type,
+                watermark_dir=self._watermark_dir,
+                library_root=Path(library.path),
+                batch=batch,
+                keep=cfg.scraping.keep_existing_images,
+            )

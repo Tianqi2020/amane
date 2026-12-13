@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, assert_never
 
 from ...db.models import TaskType
 from ...handlers import (
+    ActorDupMergePayload,
     ActorOverviewTranslatePayload,
     ActorPushPayload,
     ActorScrapePayload,
@@ -30,6 +31,7 @@ from ...handlers import (
     VideoInfoBackfillPayload,
 )
 from ..models import (
+    ActorDupMergeSubmission,
     ActorOverviewTranslateSubmission,
     ActorPushSubmission,
     ActorScrapeSubmission,
@@ -80,6 +82,7 @@ ResolvedPayload = (
     | PosterUpscalePayload
     | FacetDedupPayload
     | FacetNamesSyncPayload
+    | ActorDupMergePayload
     | NfoTagRepairPayload
     | GenreCanonicalizePayload
     | VideoInfoBackfillPayload
@@ -155,6 +158,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.GENRE_CANONICALIZE, GenreCanonicalizePayload(
                 dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags
             )
+        case ActorDupMergeSubmission():
+            return TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=req.dry_run)
         case NfoTagRepairSubmission():
             return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
         case VideoInfoBackfillSubmission():

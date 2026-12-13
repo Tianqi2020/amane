@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from amane.db.models import FacetKind
 from amane.handlers import models as handler_models
 from amane.handlers.models import (
+    ActorDupMergeResult,
     ActorOverviewTranslateResult,
     ActorPushResult,
     ActorScrapeResult,
@@ -27,11 +28,15 @@ from amane.handlers.models import (
     FacetNamesChange,
     FacetNamesKindOutcome,
     FacetNamesSyncResult,
+    FileMarksTaskResult,
     GenreCanonicalizeResult,
     LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
+    OutputsCheckResult,
+    PerformerFlagRecomputeResult,
+    PerformerFlagSyncResult,
     PosterUpscaleResult,
     R18ImportResult,
     RefreshResult,
@@ -184,6 +189,17 @@ RESULT_CASES = [
         ),
         id="facet_names_sync",
     ),
+    pytest.param(
+        PerformerFlagSyncResult(av_somurie_posts=4, recompute_queued=True),
+        id="performer_flag_sync",
+    ),
+    pytest.param(
+        PerformerFlagRecomputeResult(films={"suspected": 1}, films_judged=5, actors_judged=3),
+        id="performer_flag_recompute",
+    ),
+    pytest.param(
+        ActorDupMergeResult(actors_checked=9, strong=1, weak=1, merged_groups=1, merged_actors=1), id="actor_dup_merge"
+    ),
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
     pytest.param(TagTranslateLeftoverResult(candidates=2, translated=1, failed=1), id="tag_translate_leftover"),
@@ -194,6 +210,8 @@ RESULT_CASES = [
         VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
         id="video_info_backfill",
     ),
+    pytest.param(FileMarksTaskResult(media_file_id=3, trigger="t"), id="file_marks"),
+    pytest.param(OutputsCheckResult(scanned=4, ok=1, missing=1, modified=1, replaced=1), id="outputs_check"),
     pytest.param(
         SourcesBackfillResult(metadata_scanned=3, written=5, written_by_basis={"task": 5}), id="sources_backfill"
     ),

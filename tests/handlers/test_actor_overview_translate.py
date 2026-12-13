@@ -615,8 +615,12 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
     # 内置默认只在 worker 一处; 配置模型默认为空, 用户列出同一类型则以用户为准
     assert DEFAULT_TYPE_CONCURRENCY == {
         TaskType.ACTOR_OVERVIEW_TRANSLATE: 1,
+        TaskType.ACTOR_DUP_MERGE: 1,
         TaskType.FACET_NAMES_SYNC: 1,
         TaskType.GENRE_CANONICALIZE: 1,
+        TaskType.PERFORMER_FLAG_SYNC: 1,
+        TaskType.PERFORMER_FLAG_RECOMPUTE: 1,
+        TaskType.FILE_MARKS: 1,
     }
     assert HotSettings().worker.type_concurrency == {}
 

@@ -106,6 +106,193 @@ export const ActorBatchResponseSchema = {
     description: '批量动作的结果计数, 字段按 action 解释; 未定义的结果恒为空.'
 } as const;
 
+export const ActorDupGroupItemSchema = {
+    properties: {
+        verdict: {
+            type: 'string',
+            enum: [
+                'strong',
+                'weak'
+            ],
+            title: 'Verdict'
+        },
+        action: {
+            type: 'string',
+            enum: [
+                'merge',
+                'pending',
+                'none'
+            ],
+            title: 'Action'
+        },
+        primary: {
+            $ref: '#/components/schemas/ActorDupMember'
+        },
+        sources: {
+            items: {
+                $ref: '#/components/schemas/ActorDupMember'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        evidence: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Evidence'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        outcome: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Outcome'
+        }
+    },
+    type: 'object',
+    required: [
+        'verdict',
+        'action',
+        'primary',
+        'sources'
+    ],
+    title: 'ActorDupGroupItem'
+} as const;
+
+export const ActorDupMemberSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'name'
+    ],
+    title: 'ActorDupMember'
+} as const;
+
+export const ActorDupMergeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'actor_dup_merge',
+            title: 'Type',
+            default: 'actor_dup_merge'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        actors_checked: {
+            type: 'integer',
+            title: 'Actors Checked',
+            default: 0
+        },
+        strong: {
+            type: 'integer',
+            title: 'Strong',
+            default: 0
+        },
+        weak: {
+            type: 'integer',
+            title: 'Weak',
+            default: 0
+        },
+        merged_groups: {
+            type: 'integer',
+            title: 'Merged Groups',
+            default: 0
+        },
+        merged_actors: {
+            type: 'integer',
+            title: 'Merged Actors',
+            default: 0
+        },
+        pending_added: {
+            type: 'integer',
+            title: 'Pending Added',
+            default: 0
+        },
+        declined: {
+            type: 'integer',
+            title: 'Declined',
+            default: 0
+        },
+        stale: {
+            type: 'integer',
+            title: 'Stale',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        groups: {
+            items: {
+                $ref: '#/components/schemas/ActorDupGroupItem'
+            },
+            type: 'array',
+            title: 'Groups'
+        }
+    },
+    type: 'object',
+    title: 'ActorDupMergeResult'
+} as const;
+
+export const ActorDupMergeSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并. 默认预演; 真合并须显式传 false (提交时另须 confirm_all)',
+            default: true
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'actor_dup_merge',
+            title: 'Type'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorDupMergeSubmission'
+} as const;
+
 export const ActorFieldSchema = {
     type: 'string',
     enum: [
@@ -1003,6 +1190,16 @@ export const ActorResponseSchema = {
                 }
             ],
             title: 'Is Favorite'
+        },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         updated_at: {
             anyOf: [
@@ -2971,6 +3168,7 @@ export const CostarEntrySchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -3066,6 +3264,7 @@ export const CostarItemSchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -4847,6 +5046,27 @@ export const FacetDedupActionResponseSchema = {
             type: 'integer',
             title: 'Restored',
             default: 0
+        },
+        skipped_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped Fields'
+        },
+        skipped_groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped Groups'
+        },
+        name_conflicts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Name Conflicts'
         }
     },
     type: 'object',
@@ -5214,7 +5434,8 @@ export const FacetDedupSourceSchema = {
         'llm',
         'sougouwiki',
         'manual',
-        'unmask'
+        'unmask',
+        'site_id'
     ],
     title: 'FacetDedupSource'
 } as const;
@@ -5268,6 +5489,96 @@ export const FacetDedupSubmissionSchema = {
         'type'
     ],
     title: 'FacetDedupSubmission'
+} as const;
+
+export const FacetFilmRuleListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetFilmRuleResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'FacetFilmRuleListResponse'
+} as const;
+
+export const FacetFilmRuleResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number',
+            description: '影片番号 (影片已不在时为空)'
+        },
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        target_name: {
+            type: 'string',
+            title: 'Target Name'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '写入 (或最后一次改写) 它的同步任务号'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At',
+            description: '写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'metadata_id',
+        'number',
+        'source_name',
+        'target_name',
+        'task_id',
+        'created_at'
+    ],
+    title: 'FacetFilmRuleResponse',
+    description: '逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回).'
 } as const;
 
 export const FacetKindSchema = {
@@ -5569,6 +5880,16 @@ export const FacetNamesByFilmConflictSchema = {
         moved: {
             type: 'integer',
             title: 'Moved',
+            default: 0
+        },
+        suspect: {
+            type: 'boolean',
+            title: 'Suspect',
+            default: false
+        },
+        own_films: {
+            type: 'integer',
+            title: 'Own Films',
             default: 0
         }
     },
@@ -6003,6 +6324,18 @@ export const FacetNamesKindOutcomeSchema = {
         film_rules: {
             type: 'integer',
             title: 'Film Rules',
+            default: 0
+        },
+        snapshot_mismatches: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesSnapshotMismatch'
+            },
+            type: 'array',
+            title: 'Snapshot Mismatches'
+        },
+        snapshot_mismatches_total: {
+            type: 'integer',
+            title: 'Snapshot Mismatches Total',
             default: 0
         },
         reverted_skip: {
@@ -6472,6 +6805,11 @@ export const FacetNamesRevertKindSchema = {
             title: 'Film Rules Restored',
             default: 0
         },
+        film_rules_recovered: {
+            type: 'integer',
+            title: 'Film Rules Recovered',
+            default: 0
+        },
         marked_names: {
             type: 'integer',
             title: 'Marked Names',
@@ -6578,6 +6916,63 @@ export const FacetNamesSideEvidenceSchema = {
     ],
     title: 'FacetNamesSideEvidence',
     description: '旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.'
+} as const;
+
+export const FacetNamesSnapshotMismatchSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        snapshot_id: {
+            type: 'integer',
+            title: 'Snapshot Id'
+        },
+        snapshot_brand: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshot Brand'
+        },
+        live_id: {
+            type: 'integer',
+            title: 'Live Id'
+        },
+        live_brand: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Live Brand'
+        },
+        r18_sourced: {
+            type: 'boolean',
+            title: 'R18 Sourced',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'snapshot_id',
+        'live_id'
+    ],
+    title: 'FacetNamesSnapshotMismatch',
+    description: '快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).\n\n只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,\n也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).'
 } as const;
 
 export const FacetNamesSyncResultSchema = {
@@ -7688,6 +8083,29 @@ export const FileListResponseSchema = {
     title: 'FileListResponse'
 } as const;
 
+export const FileMarksConfigSchema = {
+    properties: {
+        auto_update: {
+            type: 'boolean',
+            title: 'Auto Update',
+            description: '扫描时发现已整理 (库里有 NFO、所在库不是待整理的源库) 的影片「中字」生效值变了 (无→有或有→无), 自动排一个更新文件标记任务, 就地改 NFO 的中字标签与 poster / thumb 角标 (会写文件, 旧图进可还原的回收批次); 刚入库未整理的影片不触发; 关闭时扫描与现在完全一样',
+            default: false
+        },
+        settle_seconds: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 0,
+            title: 'Settle Seconds',
+            description: '字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待; 字幕是小文本 (复制通常不到 1 秒), 10 秒足够覆盖慢盘与网络盘; 库里已有上次记录的字幕, 大小与记录一致且已过 2 秒的提前算稳定 (新放进来的字幕没有记录, 要等满设定的秒数)',
+            default: 10
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'FileMarksConfig',
+    description: '(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标.'
+} as const;
+
 export const FileMarksImageCountsSchema = {
     properties: {
         updated: {
@@ -7748,7 +8166,8 @@ export const FileMarksImageOutcomeSchema = {
         'skipped_unbound',
         'failed'
     ],
-    title: 'FileMarksImageOutcome'
+    title: 'FileMarksImageOutcome',
+    description: '一次更新文件标记里图片的结果; 汇总桶与 poster / thumb 各自的结果共用这组取值.'
 } as const;
 
 export const FileMarksItemSchema = {
@@ -7771,7 +8190,7 @@ export const FileMarksItemSchema = {
         has_subtitle: {
             type: 'boolean',
             title: 'Has Subtitle',
-            description: '重新检测后的中字相位 (文件名标记或同目录外挂字幕)'
+            description: '重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)'
         },
         definition: {
             anyOf: [
@@ -7829,6 +8248,28 @@ export const FileMarksItemSchema = {
         },
         images: {
             $ref: '#/components/schemas/FileMarksImageOutcome'
+        },
+        poster: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '海报自己的结果 (没有处理到为空)'
+        },
+        thumb: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '缩略图自己的结果 (没有处理到为空)'
         },
         notes: {
             items: {
@@ -7905,6 +8346,125 @@ export const FileMarksNfoOutcomeSchema = {
     title: 'FileMarksNfoOutcome'
 } as const;
 
+export const FileMarksTaskResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'file_marks',
+            title: 'Type',
+            default: 'file_marks'
+        },
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Path'
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        },
+        trigger: {
+            type: 'string',
+            title: 'Trigger',
+            default: ''
+        },
+        has_subtitle: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Has Subtitle'
+        },
+        nfo: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksNfoOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        nfo_added: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Added'
+        },
+        nfo_removed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Removed'
+        },
+        images: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        poster: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        thumb: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
+        }
+    },
+    type: 'object',
+    required: [
+        'media_file_id'
+    ],
+    title: 'FileMarksTaskResult'
+} as const;
+
 export const FilePhaseSummarySchema = {
     properties: {
         has_subtitle: {
@@ -7945,6 +8505,27 @@ export const FilePhaseSummarySchema = {
     type: 'object',
     title: 'FilePhaseSummary',
     description: '条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.'
+} as const;
+
+export const FlagFilterLevelSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'suspected',
+        'name_only',
+        'any'
+    ],
+    title: 'FlagFilterLevel'
+} as const;
+
+export const FlagLevelSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'suspected',
+        'name_only'
+    ],
+    title: 'FlagLevel'
 } as const;
 
 export const FootprintNoticeKindSchema = {
@@ -9071,7 +9652,7 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         on_demand: false,
-                        rate_limit: 2,
+                        rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -9727,7 +10308,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/RatingConfig',
             default: {
                 mode: 'weighted',
-                prior_mean: 8,
+                prior_mean: 5,
                 min_votes: 10,
                 assumed_votes: 20,
                 max_votes_per_site: 100
@@ -9900,7 +10481,8 @@ export const HotSettingsSchema = {
                 tile: 0,
                 jpeg_quality: 92,
                 tta: false,
-                concurrency: 2
+                concurrency: 2,
+                actor_avatar: false
             }
         },
         semantic: {
@@ -9933,7 +10515,10 @@ export const HotSettingsSchema = {
                     leaked: 'top_left',
                     subtitle: 'top_left',
                     uncensored: 'top_left'
-                }
+                },
+                targets: [
+                    'poster'
+                ]
             }
         },
         llm: {
@@ -10028,6 +10613,12 @@ export const HotSettingsSchema = {
         sources: {
             $ref: '#/components/schemas/SourcesConfig'
         },
+        performer_flag: {
+            $ref: '#/components/schemas/PerformerFlagConfig'
+        },
+        file_marks: {
+            $ref: '#/components/schemas/FileMarksConfig'
+        },
         plugins: {
             additionalProperties: {
                 $ref: '#/components/schemas/PluginConfig'
@@ -10049,6 +10640,7 @@ export const IdentityActionSchema = {
         'same',
         'nfo',
         'online',
+        'rejudge',
         'undo'
     ],
     title: 'IdentityAction'
@@ -10167,6 +10759,19 @@ export const IdentityResolveRequestSchema = {
                 }
             ],
             title: 'Note'
+        },
+        decided_by: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 100,
+                    pattern: '^(ui|api|thread:\\S.*)$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided By'
         }
     },
     type: 'object',
@@ -10192,6 +10797,13 @@ export const IdentityResolveResponseSchema = {
             type: 'boolean',
             title: 'Organize Ready',
             default: false
+        },
+        rescrape_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Rescrape Task Ids'
         }
     },
     type: 'object',
@@ -10252,7 +10864,14 @@ export const IdentityReviewItemSchema = {
             ]
         },
         verdict: {
-            $ref: '#/components/schemas/IdentityVerdict'
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/IdentityVerdict'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         confidence: {
             anyOf: [
@@ -14030,7 +14649,39 @@ export const MediaFileResponseSchema = {
         has_subtitle: {
             type: 'boolean',
             title: 'Has Subtitle',
+            description: '中字生效值: 已判定取 chinese_subtitle, 否则取 has_external_subtitle; 文件名里的标记不算',
             default: false
+        },
+        has_external_subtitle: {
+            type: 'boolean',
+            title: 'Has External Subtitle',
+            description: '同目录有关联字幕文件 (第一层事实, 不看语言)',
+            default: false
+        },
+        chinese_subtitle: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chinese Subtitle',
+            description: '关联字幕正文是否判为中文; 空为还没判定'
+        },
+        subtitle_judgement: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subtitle Judgement',
+            description: '判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论'
         },
         definition: {
             anyOf: [
@@ -14422,6 +15073,12 @@ export const MetadataBatchScrapeRequestSchema = {
             description: '旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用',
             default: false
         },
+        no_organize: {
+            type: 'boolean',
+            title: 'No Organize',
+            description: '这批重刮不排自动整理',
+            default: false
+        },
         reimport_fields: {
             items: {
                 $ref: '#/components/schemas/MetadataField'
@@ -14431,11 +15088,13 @@ export const MetadataBatchScrapeRequestSchema = {
             description: '只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'ids'
     ],
-    title: 'MetadataBatchScrapeRequest'
+    title: 'MetadataBatchScrapeRequest',
+    description: '批量重刮; 不认识的字段 (如 ``dry_run``) 一律 422, 免得调用方以为只是预演而真提交了任务 (Q190, 同 Q170).'
 } as const;
 
 export const MetadataBatchScrapeResponseSchema = {
@@ -14669,6 +15328,7 @@ export const MetadataDiscardBatchItemSchema = {
             title: 'Metadata Id'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'metadata_id'
@@ -14689,12 +15349,13 @@ export const MetadataDiscardBatchRequestSchema = {
             description: '待弃置的影片; 重复 id 只取第一条'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'items'
     ],
     title: 'MetadataDiscardBatchRequest',
-    description: '批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409).'
+    description: '批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409). 未知字段 422 (Q190).'
 } as const;
 
 export const MetadataDiscardBatchResponseSchema = {
@@ -14761,6 +15422,7 @@ export const MetadataDiscardRequestSchema = {
             default: ''
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'MetadataDiscardRequest',
     description: '弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.'
@@ -14806,6 +15468,7 @@ export const MetadataDiscardRestoreBatchRequestSchema = {
             description: '试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 (压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态'
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'ids'
@@ -14895,6 +15558,7 @@ export const MetadataDiscardRestoreRequestSchema = {
             default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'MetadataDiscardRestoreRequest'
 } as const;
@@ -15259,6 +15923,16 @@ export const MetadataListItemSchema = {
             type: 'array',
             title: 'Missing Source None',
             default: []
+        },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         created_at: {
             anyOf: [
@@ -15960,6 +16634,16 @@ export const MetadataResponseSchema = {
             type: 'array',
             title: 'Missing Source None',
             default: []
+        },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         created_at: {
             anyOf: [
@@ -17745,6 +18429,728 @@ export const OrphanKindReportSchema = {
     title: 'OrphanKindReport'
 } as const;
 
+export const OutputItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        at: {
+            type: 'string',
+            title: 'At',
+            description: '写入时间 (UTC ISO, 毫秒)'
+        },
+        path: {
+            type: 'string',
+            title: 'Path',
+            description: '规范化的绝对路径'
+        },
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        library_root: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Root'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind',
+            description: 'nfo / poster / fanart / thumb / extrafanart / actor_image / trailer / subtitle / video / link / strm / other'
+        },
+        action: {
+            type: 'string',
+            title: 'Action',
+            description: 'create / replace / move_in / move_out / remove / undone'
+        },
+        from_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'From Path'
+        },
+        to_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'To Path'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        media_file_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Media File Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '写盘时的任务号'
+        },
+        code_version: {
+            type: 'string',
+            title: 'Code Version'
+        },
+        test_mode: {
+            type: 'boolean',
+            title: 'Test Mode',
+            description: '写盘时测试模式是否开着'
+        },
+        journal_seq: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Journal Seq',
+            description: '测试模式账本里对应的序号'
+        },
+        entry: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Entry',
+            description: '写出时的形态: file / link / dir'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size'
+        },
+        mtime_ns: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Mtime Ns'
+        },
+        sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Sha256',
+            description: '文件不超过 64MB 才有'
+        },
+        link_target: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Link Target'
+        },
+        has_content: {
+            type: 'boolean',
+            title: 'Has Content',
+            description: '清单里存了原文 (NFO / strm / 字幕), 核对时据此给差异摘要'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        },
+        superseded_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded By',
+            description: '取代它的新行 id; 空表示当前行'
+        },
+        superseded_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Superseded At'
+        },
+        check_status: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Check Status',
+            description: '最近一次核对: ok / missing / modified / replaced / unreadable; 空表示没核对过'
+        },
+        checked_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Checked At'
+        },
+        check_task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Check Task Id'
+        },
+        check_detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Check Detail',
+            description: '核对说明; NFO 被改时是差异摘要'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'at',
+        'path',
+        'kind',
+        'action',
+        'code_version',
+        'test_mode',
+        'has_content'
+    ],
+    title: 'OutputItem'
+} as const;
+
+export const OutputsCheckProblemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id',
+            description: '清单行 id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        status: {
+            type: 'string',
+            title: 'Status',
+            description: 'missing / modified / replaced / unreadable'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail',
+            description: '说明; NFO 被改时是和清单原文的差异摘要'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'kind',
+        'status'
+    ],
+    title: 'OutputsCheckProblem'
+} as const;
+
+export const OutputsCheckRequestSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只核对这个库'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id',
+            description: '只核对这部片'
+        },
+        kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind',
+            description: '只核对这种成果'
+        },
+        max_per_second: {
+            type: 'integer',
+            maximum: 200,
+            minimum: 1,
+            title: 'Max Per Second',
+            description: '读 NAS 的限速: 每秒最多读这么多个文件',
+            default: 20
+        }
+    },
+    type: 'object',
+    title: 'OutputsCheckRequest'
+} as const;
+
+export const OutputsCheckResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'OutputsCheckResponse'
+} as const;
+
+export const OutputsCheckResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'outputs_check',
+            title: 'Type',
+            default: 'outputs_check'
+        },
+        scanned: {
+            type: 'integer',
+            title: 'Scanned',
+            default: 0
+        },
+        ok: {
+            type: 'integer',
+            title: 'Ok',
+            default: 0
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing',
+            default: 0
+        },
+        modified: {
+            type: 'integer',
+            title: 'Modified',
+            default: 0
+        },
+        replaced: {
+            type: 'integer',
+            title: 'Replaced',
+            default: 0
+        },
+        unreadable: {
+            type: 'integer',
+            title: 'Unreadable',
+            default: 0
+        },
+        not_expected: {
+            type: 'integer',
+            title: 'Not Expected',
+            default: 0
+        },
+        by_library: {
+            additionalProperties: {
+                additionalProperties: {
+                    type: 'integer'
+                },
+                type: 'object'
+            },
+            type: 'object',
+            title: 'By Library'
+        },
+        by_kind: {
+            additionalProperties: {
+                additionalProperties: {
+                    type: 'integer'
+                },
+                type: 'object'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        problems: {
+            items: {
+                $ref: '#/components/schemas/OutputsCheckProblem'
+            },
+            type: 'array',
+            title: 'Problems'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            default: 0
+        },
+        unreachable_roots: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unreachable Roots'
+        },
+        duration_s: {
+            type: 'number',
+            title: 'Duration S',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'OutputsCheckResult'
+} as const;
+
+export const OutputsLastCheckSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        result: {
+            $ref: '#/components/schemas/OutputsCheckResult'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'result'
+    ],
+    title: 'OutputsLastCheck'
+} as const;
+
+export const OutputsLibraryCountSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        library_root: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Root'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: [
+        'count'
+    ],
+    title: 'OutputsLibraryCount'
+} as const;
+
+export const OutputsListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/OutputItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        offset: {
+            type: 'integer',
+            title: 'Offset'
+        },
+        limit: {
+            type: 'integer',
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total',
+        'offset',
+        'limit'
+    ],
+    title: 'OutputsListResponse'
+} as const;
+
+export const OutputsSummaryResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        current: {
+            type: 'integer',
+            title: 'Current',
+            description: '当前行条数 (每个路径一条)'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '全部行条数 (含被取代的历史行)'
+        },
+        present: {
+            type: 'integer',
+            title: 'Present',
+            description: '当前行里清单认为路径上应有东西的条数 (create / replace / move_in)'
+        },
+        by_action: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Action'
+        },
+        by_kind: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        by_library: {
+            items: {
+                $ref: '#/components/schemas/OutputsLibraryCount'
+            },
+            type: 'array',
+            title: 'By Library'
+        },
+        last_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last At'
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            description: '有这么多次写盘没记进清单 (清单库写不进去时记 ERROR 日志并计数, 写盘照常完成)'
+        },
+        unrecorded_since_check: {
+            type: 'integer',
+            title: 'Unrecorded Since Check',
+            description: '上次全库核对以来新增的「没记进清单」次数 (只核对一部片 / 一个库 / 一种成果的核对不清零; 没做过全库核对时等于 unrecorded); 核对时的累计数记在核对结果里'
+        },
+        check_counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Check Counts',
+            description: '当前行按最近一次核对状态的条数'
+        },
+        last_check: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/OutputsLastCheck'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'current',
+        'total',
+        'present',
+        'unrecorded',
+        'unrecorded_since_check'
+    ],
+    title: 'OutputsSummaryResponse'
+} as const;
+
 export const OverviewTranslateCountResponseSchema = {
     properties: {
         count: {
@@ -17825,6 +19231,390 @@ export const PathTemplateSchemaResponseSchema = {
     ],
     title: 'PathTemplateSchemaResponse',
     description: '与 ORGANIZE 实际使用的默认值同源; 路径模板由 resolve_paths 解析, 剧照文件名模板由写盘阶段渲染.'
+} as const;
+
+export const PerformerCategorySchema = {
+    type: 'string',
+    enum: [
+        'newhalf',
+        'otokonoko',
+        'crossdresser',
+        'crossdress_any',
+        'unknown'
+    ],
+    title: 'PerformerCategory'
+} as const;
+
+export const PerformerFlagBasisSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source',
+            description: '依据来源: dmm / av_somurie / nhpedia'
+        },
+        text: {
+            type: 'string',
+            title: 'Text',
+            description: '来源上的原文依据 (日文类目名、定义句片段、文章统计)'
+        },
+        category: {
+            $ref: '#/components/schemas/PerformerCategory',
+            description: '按映射得到的类别'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'text',
+        'category'
+    ],
+    title: 'PerformerFlagBasis'
+} as const;
+
+export const PerformerFlagConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留',
+            default: true
+        },
+        av_somurie: {
+            type: 'boolean',
+            title: 'Av Somurie',
+            description: '使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)',
+            default: true
+        },
+        nhpedia: {
+            type: 'boolean',
+            title: 'Nhpedia',
+            description: '使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)',
+            default: true
+        },
+        auto_sync: {
+            type: 'boolean',
+            title: 'Auto Sync',
+            description: '按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步',
+            default: true
+        },
+        sync_interval_days: {
+            type: 'integer',
+            maximum: 365,
+            minimum: 1,
+            title: 'Sync Interval Days',
+            description: '自动同步的间隔 (天)',
+            default: 7
+        },
+        nhpedia_pages_per_run: {
+            type: 'integer',
+            maximum: 2000,
+            minimum: 1,
+            title: 'Nhpedia Pages Per Run',
+            description: 'NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)',
+            default: 150
+        },
+        nhpedia_refresh_days: {
+            type: 'integer',
+            maximum: 365,
+            minimum: 1,
+            title: 'Nhpedia Refresh Days',
+            description: 'NHpedia 演员页取过之后多少天再取一次',
+            default: 30
+        },
+        recompute_min_interval_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 1,
+            title: 'Recompute Min Interval Minutes',
+            description: '刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算',
+            default: 10
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'PerformerFlagConfig',
+    description: '(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.'
+} as const;
+
+export const PerformerFlagInfoSchema = {
+    properties: {
+        level: {
+            $ref: '#/components/schemas/FlagLevel',
+            description: '确认 / 疑似 (仅影片) / 只同名'
+        },
+        prompted: {
+            type: 'boolean',
+            title: 'Prompted',
+            description: '界面是否提示 (单名演员只同名时不提示)'
+        },
+        categories: {
+            items: {
+                $ref: '#/components/schemas/PerformerCategory'
+            },
+            type: 'array',
+            title: 'Categories',
+            description: '类别 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知)'
+        },
+        category_conflict: {
+            type: 'boolean',
+            title: 'Category Conflict',
+            description: '几个来源给出的类别不一致'
+        },
+        evidence: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Evidence',
+            description: '依据: 来源条目与共同番号 / DMM 类目 / 作品 / 演员'
+        },
+        category_bases: {
+            items: {
+                $ref: '#/components/schemas/PerformerFlagBasis'
+            },
+            type: 'array',
+            title: 'Category Bases',
+            description: '类别依据的来源原文'
+        }
+    },
+    type: 'object',
+    required: [
+        'level',
+        'prompted',
+        'categories',
+        'category_conflict',
+        'evidence',
+        'category_bases'
+    ],
+    title: 'PerformerFlagInfo',
+    description: '一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实.'
+} as const;
+
+export const PerformerFlagRecomputeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_recompute',
+            title: 'Type',
+            default: 'performer_flag_recompute'
+        },
+        films: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Films'
+        },
+        actors: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actors'
+        },
+        films_judged: {
+            type: 'integer',
+            title: 'Films Judged',
+            default: 0
+        },
+        actors_judged: {
+            type: 'integer',
+            title: 'Actors Judged',
+            default: 0
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagRecomputeResult'
+} as const;
+
+export const PerformerFlagSourceStatusSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        actors: {
+            type: 'integer',
+            title: 'Actors'
+        },
+        works: {
+            type: 'integer',
+            title: 'Works'
+        },
+        last_success_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Success At'
+        },
+        pages: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Pages',
+            description: 'NHpedia 演员页队列: 状态 -> 页数'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'actors',
+        'works'
+    ],
+    title: 'PerformerFlagSourceStatus'
+} as const;
+
+export const PerformerFlagStatusSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        sources: {
+            items: {
+                $ref: '#/components/schemas/PerformerFlagSourceStatus'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        movie_flags: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Movie Flags',
+            description: '影片标记数, 按等级'
+        },
+        actor_flags: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actor Flags',
+            description: '演员标记数, 按等级'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'sources',
+        'movie_flags',
+        'actor_flags'
+    ],
+    title: 'PerformerFlagStatus'
+} as const;
+
+export const PerformerFlagSyncResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 PERFORMER_FLAG_SYNC 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'PerformerFlagSyncResponse'
+} as const;
+
+export const PerformerFlagSyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_sync',
+            title: 'Type',
+            default: 'performer_flag_sync'
+        },
+        av_somurie_posts: {
+            type: 'integer',
+            title: 'Av Somurie Posts',
+            default: 0
+        },
+        av_somurie_actors: {
+            type: 'integer',
+            title: 'Av Somurie Actors',
+            default: 0
+        },
+        av_somurie_works: {
+            type: 'integer',
+            title: 'Av Somurie Works',
+            default: 0
+        },
+        nhpedia_listed: {
+            type: 'integer',
+            title: 'Nhpedia Listed',
+            default: 0
+        },
+        nhpedia_fetched: {
+            type: 'integer',
+            title: 'Nhpedia Fetched',
+            default: 0
+        },
+        nhpedia_pending: {
+            type: 'integer',
+            title: 'Nhpedia Pending',
+            default: 0
+        },
+        nhpedia_missing: {
+            type: 'integer',
+            title: 'Nhpedia Missing',
+            default: 0
+        },
+        requests: {
+            type: 'integer',
+            title: 'Requests',
+            default: 0
+        },
+        stopped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stopped'
+        },
+        recompute_queued: {
+            type: 'boolean',
+            title: 'Recompute Queued',
+            default: false
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagSyncResult'
 } as const;
 
 export const PlaceholderMinBytesSchema = {
@@ -18960,9 +20750,9 @@ export const PurgeReportSchema = {
             type: 'string',
             title: 'Cutoff'
         },
-        retention_months: {
+        retention_days: {
             type: 'integer',
-            title: 'Retention Months'
+            title: 'Retention Days'
         },
         scope: {
             $ref: '#/components/schemas/SourcesPurgeScope'
@@ -19090,7 +20880,7 @@ export const PurgeReportSchema = {
     required: [
         'dry_run',
         'cutoff',
-        'retention_months',
+        'retention_days',
         'scope'
     ],
     title: 'PurgeReport',
@@ -19266,7 +21056,7 @@ export const RatingConfigSchema = {
             minimum: 0,
             title: 'Prior Mean',
             description: '先验均分 (0-10), 评分人数不足时综合分向它靠拢',
-            default: 8
+            default: 5
         },
         min_votes: {
             type: 'integer',
@@ -19367,6 +21157,21 @@ export const RefreshResultSchema = {
         scrape: {
             type: 'integer',
             title: 'Scrape'
+        },
+        file_marks: {
+            type: 'integer',
+            title: 'File Marks',
+            default: 0
+        },
+        file_marks_deferred: {
+            type: 'integer',
+            title: 'File Marks Deferred',
+            default: 0
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
         }
     },
     type: 'object',
@@ -21413,7 +23218,7 @@ export const ScrapingConfigSchema = {
         costar_supplement: {
             type: 'boolean',
             title: 'Costar Supplement',
-            description: '演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审',
+            description: '演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失',
             default: true
         },
         field_priority: {
@@ -24057,31 +25862,30 @@ export const SourcesBackfillResultSchema = {
 
 export const SourcesConfigSchema = {
     properties: {
-        retention_months: {
+        retention_days: {
             type: 'integer',
-            maximum: 120,
+            maximum: 3650,
             minimum: 1,
-            title: 'Retention Months',
-            description: '被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理',
-            default: 6
+            title: 'Retention Days',
+            description: '保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 183 天 (约 6 个月)',
+            default: 183
         },
         purge_scope: {
             $ref: '#/components/schemas/SourcesPurgeScope',
-            description: '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)',
-            default: 'superseded_only',
-            'x-hidden': true
+            description: '清理范围. "superseded_only" (默认, 推荐) 只清已被替换的旧版本; "all" 当前版本超过保留期没再出现过的也清, 但第二层还在引用的、以及回填来的唯一最新一份始终保留. 与自动清理同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认',
+            default: 'superseded_only'
         },
         auto_purge: {
             type: 'boolean',
             title: 'Auto Purge',
-            description: '自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭',
+            description: '自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. 范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认',
             default: false
         }
     },
     additionalProperties: false,
     type: 'object',
     title: 'SourcesConfig',
-    description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
+    description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
 } as const;
 
 export const SourcesPurgeListResponseSchema = {
@@ -24185,18 +25989,18 @@ export const SourcesPurgeRequestSchema = {
             title: 'Ids Digest',
             description: '真清必填: 预览返回的 ``ids_digest`` (待删行 id 集合的 sha256); 重算对不上 (条数一样、行换了一批) 就 409'
         },
-        retention_months: {
+        retention_days: {
             anyOf: [
                 {
                     type: 'integer',
-                    minimum: 0
+                    minimum: 1
                 },
                 {
                     type: 'null'
                 }
             ],
-            title: 'Retention Months',
-            description: '真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值'
+            title: 'Retention Days',
+            description: '真清必填: 预览返回的 ``retention_days``; 清理记录里记这个值'
         }
     },
     type: 'object',
@@ -24290,6 +26094,11 @@ export const SrConfigSchema = {
             minimum: 1,
             title: 'Concurrency',
             default: 2
+        },
+        actor_avatar: {
+            type: 'boolean',
+            title: 'Actor Avatar',
+            default: false
         }
     },
     additionalProperties: false,
@@ -25223,6 +27032,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetNamesSyncSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/ActorDupMergeSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/NfoTagRepairSubmission'
                     },
                     {
@@ -25241,6 +27053,7 @@ export const TaskBatchSubmitRequestSchema = {
                 discriminator: {
                     propertyName: 'type',
                     mapping: {
+                        actor_dup_merge: '#/components/schemas/ActorDupMergeSubmission',
                         actor_overview_translate: '#/components/schemas/ActorOverviewTranslateSubmission',
                         actor_push: '#/components/schemas/ActorPushSubmission',
                         actor_scrape: '#/components/schemas/ActorScrapeSubmission',
@@ -26314,13 +28127,28 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SourcesBackfillResult'
                         },
                         {
+                            $ref: '#/components/schemas/OutputsCheckResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
                             $ref: '#/components/schemas/FacetNamesSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/ActorDupMergeResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/PerformerFlagSyncResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/PerformerFlagRecomputeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/FileMarksTaskResult'
                         },
                         {
                             $ref: '#/components/schemas/NfoTagRepairResult'
@@ -26341,6 +28169,7 @@ export const TaskResponseSchema = {
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_dup_merge: '#/components/schemas/ActorDupMergeResult',
                             actor_overview_translate: '#/components/schemas/ActorOverviewTranslateResult',
                             actor_push: '#/components/schemas/ActorPushResult',
                             actor_scrape: '#/components/schemas/ActorScrapeResult',
@@ -26351,11 +28180,15 @@ export const TaskResponseSchema = {
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             facet_names_sync: '#/components/schemas/FacetNamesSyncResult',
+                            file_marks: '#/components/schemas/FileMarksTaskResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            outputs_check: '#/components/schemas/OutputsCheckResult',
+                            performer_flag_recompute: '#/components/schemas/PerformerFlagRecomputeResult',
+                            performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
@@ -26556,7 +28389,12 @@ export const TaskTypeSchema = {
         'legacy_cleanup',
         'discard_movie_nfo',
         'sources_backfill',
-        'facet_names_sync'
+        'facet_names_sync',
+        'outputs_check',
+        'performer_flag_sync',
+        'performer_flag_recompute',
+        'file_marks',
+        'actor_dup_merge'
     ],
     title: 'TaskType'
 } as const;
@@ -28635,6 +30473,13 @@ export const WatermarkConfigSchema = {
             type: 'object',
             title: 'Corners',
             'x-frozen-keys': true
+        },
+        targets: {
+            items: {
+                $ref: '#/components/schemas/WatermarkTarget'
+            },
+            type: 'array',
+            title: 'Targets'
         }
     },
     additionalProperties: false,
@@ -28666,6 +30511,16 @@ export const WatermarkKindSchema = {
     ],
     title: 'WatermarkKind',
     description: '整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.'
+} as const;
+
+export const WatermarkTargetSchema = {
+    type: 'string',
+    enum: [
+        'poster',
+        'thumb'
+    ],
+    title: 'WatermarkTarget',
+    description: '角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.'
 } as const;
 
 export const WitnessOutcomeSchema = {

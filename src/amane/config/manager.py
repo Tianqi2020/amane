@@ -44,6 +44,7 @@ from ..enums import (
     TaskType,
     WatermarkCorner,
     WatermarkKind,
+    WatermarkTarget,
 )
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
@@ -650,6 +651,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
+    # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
+    SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
     # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
     SiteName.JAVDB: {
@@ -840,9 +843,10 @@ class ScrapingConfig(SettingsModel):
     costar_supplement: bool = Field(
         default=True,
         description="演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; "
-        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. "
+        "关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失",
     )
-    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单."""
+    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单, 不请求兜底站核实共演 (单站列的共演仍记待审)."""
 
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
@@ -1116,6 +1120,14 @@ class WatermarkConfig(SettingsModel):
         json_schema_extra={"x-frozen-keys": True},
     )
     """缺 key 补左上; 未知 key 丢弃."""
+
+    targets: list[WatermarkTarget] = Field(default_factory=lambda: [WatermarkTarget.POSTER])
+    """角标打在哪些图上; 默认只打海报, 封面 (thumb) 保持干净. 空列表等于不打任何图. 旧配置没有此项时取默认."""
+
+    @field_validator("targets")
+    @classmethod
+    def _dedupe_targets(cls, value: list[WatermarkTarget]) -> list[WatermarkTarget]:
+        return list(dict.fromkeys(value))
 
     @field_validator("corners", mode="before")
     @classmethod
@@ -1451,34 +1463,57 @@ class SourcesPurgeScope(StrEnum):
     SUPERSEDED_ONLY = "superseded_only"
     """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
     ALL = "all"
-    """当前快照也可以清 (超过保留期没再观测到的); **待用户确认**: 确认前接口与自动清理遇到它一律拒绝 (409 / 跳过)."""
+    """当前快照也可以清 (超过保留期没再观测到的); 第二层在用的快照与回填来的唯一最新一份 (``superseded_by = 0``) 仍永不清."""
 
 
 class SourcesConfig(SettingsModel):
     """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
 
-    清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
     保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
     """
 
-    retention_months: int = Field(
-        default=6,
+    retention_days: int = Field(
+        default=183,
         ge=1,
-        le=120,
-        description="被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理",
+        le=3650,
+        description="保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 183 天 (约 6 个月)",
     )
     purge_scope: SourcesPurgeScope = Field(
         default=SourcesPurgeScope.SUPERSEDED_ONLY,
         description=(
-            '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: '
-            "确认前手动清理与自动清理遇到它一律拒绝)"
+            '清理范围. "superseded_only" (默认, 推荐) 只清已被替换的旧版本; "all" 当前版本超过保留期没再出现过的也清, '
+            "但第二层还在引用的、以及回填来的唯一最新一份始终保留. 与自动清理同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认"
         ),
-        json_schema_extra={"x-hidden": True},
     )
     auto_purge: bool = Field(
         default=False,
-        description="自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭",
+        description=(
+            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. "
+            '范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认'
+        ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_retention_months(cls, data: Any) -> Any:
+        """旧键 ``retention_months`` (月) 换成 ``retention_days`` (天): 一个月按 30.4375 天四舍五入, 上限夹在 3650.
+
+        只有「大于等于 1 的整数 (不含 bool)」才换算; 其他值 (0、负数、小数、字符串、bool) 不夹成 1 天, 也不悄悄收成能用的值,
+        一律抛校验错误, ``load_lenient`` 对这类非法值照原有办法处理 (不剔除, 照常抛出).
+        新键已存在时旧键直接丢弃 (以新键为准). 旧键只在磁盘上的旧配置里出现过, 不能被 ``load_lenient`` 当未知键悄悄丢掉.
+        """
+        if not isinstance(data, dict) or "retention_months" not in data:
+            return data
+        migrated = dict(data)
+        months = migrated.pop("retention_months")
+        if "retention_days" not in migrated:
+            if isinstance(months, int) and not isinstance(months, bool) and months >= 1:
+                migrated["retention_days"] = min(3650, round(months * 30.4375))
+            else:
+                # 不能原样塞给 retention_days: pydantic 宽松模式会把 "6" / 6.0 / True 悄悄收成 6 / 6 / 1 天
+                raise ValueError(f"旧键 retention_months 必须是大于等于 1 的整数 (月), 收到 {months!r}")
+        return migrated
 
 
 class SrConfig(SettingsModel):
@@ -1505,6 +1540,10 @@ class SrConfig(SettingsModel):
 
     concurrency: int = Field(default=2, ge=1, le=16)
     """同时运行的超分进程数上限 (全局, 跨任务). 热改后新值对之后的启动生效, 已在跑的不收缩."""
+
+    actor_avatar: bool = False
+    """演员头像是否也超分 (``upscale`` 任务). 关闭时头像资源一律跳过, 开启后与其它图片同一套阈值、模型与倍数;
+    成品另存, 原图保留, 参数与原图哈希记在资源的 ``meta["sr"]``. 海报超分 (``poster_upscale``) 只处理海报, 与此开关无关."""
 
 
 PROMPT_MAX_LENGTH = 2000
@@ -2119,6 +2158,29 @@ class VideoInfoConfig(SettingsModel):
     )
 
 
+class FileMarksConfig(SettingsModel):
+    """(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标."""
+
+    auto_update: bool = Field(
+        default=False,
+        description=(
+            "扫描时发现已整理 (库里有 NFO、所在库不是待整理的源库) 的影片「中字」生效值变了 (无→有或有→无), "
+            "自动排一个更新文件标记任务, 就地改 NFO 的中字标签与 poster / thumb 角标 (会写文件, 旧图进可还原的回收批次); "
+            "刚入库未整理的影片不触发; 关闭时扫描与现在完全一样"
+        ),
+    )
+    settle_seconds: int = Field(
+        default=10,
+        ge=0,
+        le=3600,
+        description=(
+            "字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待; "
+            "字幕是小文本 (复制通常不到 1 秒), 10 秒足够覆盖慢盘与网络盘; "
+            "库里已有上次记录的字幕, 大小与记录一致且已过 2 秒的提前算稳定 (新放进来的字幕没有记录, 要等满设定的秒数)"
+        ),
+    )
+
+
 class MediaServerConfig(SettingsModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
@@ -2219,7 +2281,7 @@ class RatingConfig(SettingsModel):
         default=RatingMode.WEIGHTED,
         description="综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分",
     )
-    prior_mean: float = Field(default=8.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
+    prior_mean: float = Field(default=5.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
     min_votes: int = Field(default=10, ge=0, description="贝叶斯修正的先验权重 (等效票数); 0 表示不修正")
     assumed_votes: int = Field(default=20, ge=1, description="来源不提供评分人数时按多少人计")
     max_votes_per_site: int = Field(
@@ -2295,6 +2357,34 @@ class LibraryDefaultsConfig(SettingsModel):
         return data
 
 
+class PerformerFlagConfig(SettingsModel):
+    """(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."""
+
+    enabled: bool = Field(
+        default=True,
+        description="启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留",
+    )
+    av_somurie: bool = Field(default=True, description="使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)")
+    nhpedia: bool = Field(default=True, description="使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)")
+    auto_sync: bool = Field(
+        default=True, description="按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
+    )
+    sync_interval_days: int = Field(default=7, ge=1, le=365, description="自动同步的间隔 (天)")
+    nhpedia_pages_per_run: int = Field(
+        default=150,
+        ge=1,
+        le=2000,
+        description="NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)",
+    )
+    nhpedia_refresh_days: int = Field(default=30, ge=1, le=365, description="NHpedia 演员页取过之后多少天再取一次")
+    recompute_min_interval_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=1440,
+        description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+    )
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -2368,6 +2458,8 @@ class HotSettings(SettingsModel):
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
+    performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
+    file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

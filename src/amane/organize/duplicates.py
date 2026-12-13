@@ -263,10 +263,13 @@ def are_duplicates(
     content_type: ContentType | None,
     trailer_patterns: Mapping[int, str] | None = None,
     left_version: FileVersion | None = None,
+    *,
+    unbound_by_number: bool = False,
 ) -> bool:
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
-    - 绑定同一个条目.
+    - 绑定同一个条目. ``unbound_by_number`` 为真时 (扫描阶段的提醒, 文件多半还没刮削): 两边都已绑定仍须同一条目,
+      任一边还没绑定则按 ``number`` 相同 (忽略大小写) 算.
     - 一边的 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 ``max(3 分, 3%)``:
       是不同的内容版次, 不算重复. 时长缺失、差在窗口内、带标签的更短、整片对分段时判断不了, 照下面的规则走.
     - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本); 版本不同时, 内容明显不同
@@ -277,7 +280,12 @@ def are_duplicates(
     中文字幕与分辨率不区分版本. ``trailer_patterns`` 是各库的预告片规则 (找 NFO 时用); ``left_version`` 是已算好的
     ``left`` 的版本, 反复拿一个文件对比多个候选时传入, 省得重复读 NFO.
     """
-    if left.id == right.id or left.metadata_id is None or left.metadata_id != right.metadata_id:
+    if left.id == right.id:
+        return False
+    if left.metadata_id is not None and right.metadata_id is not None:
+        if left.metadata_id != right.metadata_id:
+            return False
+    elif not (unbound_by_number and left.number and right.number and left.number.upper() == right.number.upper()):
         return False
     left_cd = parse_file_info(path=Path(left.path)).cd
     right_cd = parse_file_info(path=Path(right.path)).cd

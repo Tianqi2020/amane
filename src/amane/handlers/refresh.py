@@ -1,30 +1,121 @@
-from collections.abc import Sequence
+import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from ..db import TaskType
 from ..library import MEDIA_EXTENSIONS, InventoryStore, LibraryHit, LibraryScan, OrphanScan, scan_inventory
 from ..library.rules import POINTER_EXTENSIONS
+from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
 from ..utils.threads import path_exists, path_is_dir
-from ._common import register_media_file
+from ._common import ExternalSubtitleState, judge_external_subtitle, register_media_file
 from .duration_review import check_durations
-from .models import RefreshPayload, RefreshResult, ScanMode, ScrapePayload
+from .file_marks import auto_marks_ineligible_reason
+from .models import FileMarksPayload, RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .scan_duplicates import refresh_scan_only_alerts, related_library_ids
+from .scrape import alert_sink
 
 if TYPE_CHECKING:
-    from ..config import VideoInfoConfig
-    from ..db.models import MediaFile
+    from ..config import FileMarksConfig, VideoInfoConfig
+    from ..db.models import Library, MediaFile
     from ..db.repo_types import MediaFileUpdates
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
 
 _WALK_LOG_EVERY = 500
+FILE_MARKS_PRIORITY = -1  # (fork) 自动更新文件标记不抢刮削 / 整理的位置
+
+
+def chinese_subtitle_files(record: Mapping[str, Any] | None) -> list[str]:
+    """判定记录里判为中文的字幕文件路径."""
+    if record is None:
+        return []
+    return [str(item["path"]) for item in record.get("files", []) if item.get("verdict") == "chinese"]
+
+
+SIZE_STABLE_FLOOR_SECONDS = 2
+"""库里上次记录的 size 与现在一致时, 修改时间距今超过这个下限就算稳定 (不必等满 ``settle_seconds``)."""
+
+
+def subtitle_still_settling(
+    record: Mapping[str, Any],
+    settle_seconds: int,
+    *,
+    previous: Mapping[str, Any] | None = None,
+    now_ns: int | None = None,
+) -> bool:
+    """记录里有字幕文件还在复制 / 写入: 最近 ``settle_seconds`` 秒内改过; 修改时间在未来 (时钟不一致) 不算.
+
+    复制中的文件每写一块 mtime 就刷新, 复制完才会稳定; 复制工具事后把 mtime 改回原值的, 复制期间的 mtime
+    仍是新的, 同样会被等到. 例外 (size 稳定): ``previous`` (库里上次的判定记录) 里同一路径的 size 与现在一致,
+    且修改时间距今已超过 ``SIZE_STABLE_FLOOR_SECONDS``, 就算稳定 -- 文件在长大 (复制中) 时 size 一定对不上.
+    取舍: 只比 size, 不读内容; 同 size 改写中途被判稳定的概率可以忽略, 判错一次也只是多更新一次标记.
+    """
+    if settle_seconds <= 0:
+        return False
+    now = time.time_ns() if now_ns is None else now_ns
+    window = settle_seconds * 1_000_000_000
+    floor = SIZE_STABLE_FLOOR_SECONDS * 1_000_000_000
+    recorded = {
+        item.get("path"): item.get("size") for item in (previous or {}).get("files", []) if isinstance(item, Mapping)
+    }
+    for item in record.get("files", []):
+        mtime = item.get("mtime_ns")
+        if not isinstance(mtime, int) or not 0 <= now - mtime < window:
+            continue
+        size = item.get("size")
+        if size is not None and recorded.get(item.get("path")) == size and now - mtime >= floor:
+            continue
+        return True
+    return False
+
+
+def subtitle_detection_disabled(record: Mapping[str, Any] | None) -> bool:
+    """判定记录是「库关闭了字幕发现」: 生效值为假只是没去找."""
+    return record is not None and record.get("outcome") == SubtitleOutcome.DISABLED
+
+
+def chinese_file_read_failed(record: Mapping[str, Any] | None, chinese_paths: Sequence[str]) -> bool:
+    """上次判成中文的那几份字幕, 这次有没有因读文件出错 (``OSError``) 而读不出.
+
+    只有这种情况才是「没读到」, 不能据此去掉中字标记; 空文件 / 编码不支持 / 二进制是确定结论, 照常采用.
+    """
+    if record is None or not chinese_paths:
+        return False
+    paths = set(chinese_paths)
+    return any(is_read_error(item) and item.get("path") in paths for item in record.get("files", []))
+
+
+def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[str, Any]) -> bool:
+    """这次判定与上次的口径不同 (库刚关闭 / 重新开启字幕发现、字幕扩展名改了、判定规则版本变了).
+
+    此时生效值的变化来自规则, 不是 NAS 上的文件变了, 只改库不排任务: 否则会给库里所有有中字的片改写从没变过的文件.
+    判断只看上次与这次的记录 (outcome 为 disabled、规则版本、扩展名集合), 不用另存状态; 旧记录没有扩展名键时不算变.
+    """
+    if previous is None:
+        return False
+    if previous.get("outcome") == SubtitleOutcome.DISABLED or current.get("outcome") == SubtitleOutcome.DISABLED:
+        return True
+    if previous.get("rule_version") != current.get("rule_version"):
+        return True
+    return "extensions" in previous and previous["extensions"] != current.get("extensions")
+
+
+class _ScanMarks:
+    """一次扫描里自动更新文件标记的收集: 要排的任务与推迟 (字幕还在写入或暂时读不出) 的个数."""
+
+    __slots__ = ("deferred", "payloads")
+
+    def __init__(self) -> None:
+        self.payloads: list[FileMarksPayload] = []
+        self.deferred = 0
 
 
 class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
@@ -37,12 +128,14 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         inventory_store: InventoryStore | None = None,
         *,
         video_info: VideoInfoConfig | None = None,
+        file_marks: FileMarksConfig | None = None,
     ):
         super().__init__(payload_t=RefreshPayload, result_t=RefreshResult)
         self._repo = repo
         self._media_extensions = frozenset(media_extensions) if media_extensions else MEDIA_EXTENSIONS
         self._inventory_store = inventory_store
         self._video_info = video_info
+        self._file_marks = file_marks
 
     async def handle(self, payload: RefreshPayload) -> TaskResult[RefreshResult]:
         scan_dir = Path(payload.path)
@@ -61,6 +154,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
 
         added = removed = scrape = subtitles = 0
         duration_changed: set[int] = set()
+        marks = _ScanMarks()
 
         existing = await self._repo.list_media_files(library_id=payload.library_id, limit=None)
         existing_by_path = {nfc_path(f.path): f for f in existing}
@@ -112,11 +206,15 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                     if walked % _WALK_LOG_EVERY == 0:
                         logger.info("scan walking", path=payload.path, seen=walked, added=added)
                     if file_key not in existing_by_path:
-                        media = await register_media_file(self._repo, payload.library_id, file_path, scan_hit=hit)
+                        media = await register_media_file(
+                            self._repo, payload.library_id, file_path, library=library, scan_hit=hit
+                        )
                         existing_by_path[file_key] = media
                         added += 1
                     else:
-                        subtitles += await self._sync_media_file(existing_by_path[file_key], hit, duration_changed)
+                        subtitles += await self._sync_media_file(
+                            existing_by_path[file_key], hit, duration_changed, library, marks
+                        )
                 if added:
                     logger.info("new files discovered", path=payload.path, count=added)
 
@@ -183,16 +281,129 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             )
             scrape += 1
 
-        logger.info(
-            "scan completed", path=payload.path, added=added, removed=removed, scrape=scrape, subtitles=subtitles
+        # (fork) 更新模式: 已整理影片的中字生效值变了, 排一个更新文件标记; 同一视频已有排队 / 运行中的合并成一个.
+        followups.extend(
+            FollowupTask(
+                key=f"file_marks:{mark.media_file_id}",
+                task_type=TaskType.FILE_MARKS,
+                payload=mark.model_dump(mode="json"),
+                priority=FILE_MARKS_PRIORITY,
+            )
+            for mark in marks.payloads
         )
 
-        return TaskResult(True, result=RefreshResult(added=added, removed=removed, scrape=scrape), followups=followups)
+        # 只扫描的库: 同番号只提醒, 不影响扫描结果; 会整理的库由整理阶段的查重管.
+        duplicates = (
+            await refresh_scan_only_alerts(self._repo, alert_sink(), related_library_ids(library)) if library else 0
+        )
 
-    async def _sync_media_file(self, media: MediaFile, hit: LibraryHit, duration_changed: set[int]) -> int:
+        logger.info(
+            "scan completed",
+            path=payload.path,
+            added=added,
+            removed=removed,
+            scrape=scrape,
+            subtitles=subtitles,
+            file_marks=len(marks.payloads),
+            file_marks_deferred=marks.deferred,
+            duplicates=duplicates,
+        )
+
+        return TaskResult(
+            True,
+            result=RefreshResult(
+                added=added,
+                removed=removed,
+                scrape=scrape,
+                file_marks=len(marks.payloads),
+                file_marks_deferred=marks.deferred,
+                duplicates=duplicates,
+            ),
+            followups=followups,
+        )
+
+    async def _auto_file_marks(
+        self, media: MediaFile, state: ExternalSubtitleState, library: Library
+    ) -> tuple[FileMarksPayload | None, bool]:
+        """(fork) 中字生效值变了且开着自动更新时: 返回 (要排的任务, 是否先不记录这次变化).
+
+        只管已整理且库里有 NFO 的视频 (入库模式不在这里); 字幕还在复制时 (修改时间太新) 不记录变化,
+        留到下次扫描, 否则判定结果会被记下, 之后「值没变」就再也触发不了.
+        规则变了 (库关闭 / 重开字幕发现、扩展名改了、判定规则版本变了) 只改库不排任务, 见 ``subtitle_rules_changed``.
+        字幕偶发读失败 (``OSError``) 只在「上次判成中文的那份这次读不出」(有→无) 时推迟;
+        无→有时已有一份读得出的中文字幕, 其余读不出的不影响; 空文件 / 编码不支持 / 二进制是确定结论, 不推迟.
+        """
+        config = self._file_marks
+        previous, current = media.has_subtitle, state.has_subtitle
+        if config is None or not config.auto_update or previous == current or media.id is None:
+            return None, False
+        reason = await auto_marks_ineligible_reason(self._repo, media, library)
+        if reason is not None:
+            logger.debug("auto file marks not applicable", media_file_id=media.id, path=media.path, reason=reason)
+            return None, False
+        if subtitle_rules_changed(media.subtitle_judgement, state.judgement):
+            logger.info(
+                "auto file marks skipped, subtitle rules changed",
+                media_file_id=media.id,
+                path=media.path,
+                previous=previous,
+                current=current,
+            )
+            return None, False
+        if not current and chinese_file_read_failed(state.judgement, chinese_subtitle_files(media.subtitle_judgement)):
+            # 读字幕偶发失败 (网络盘抖动等) 会让生效值从有变无: 不记录这次变化, 下次扫描再试, 不能据此去掉 NAS 上的标记.
+            logger.warning("auto file marks deferred, subtitle unreadable", media_file_id=media.id, path=media.path)
+            return None, True
+        if subtitle_still_settling(state.judgement, config.settle_seconds, previous=media.subtitle_judgement):
+            logger.info(
+                "auto file marks deferred, subtitle still being written",
+                media_file_id=media.id,
+                path=media.path,
+                settle_seconds=config.settle_seconds,
+            )
+            return None, True
+        files = chinese_subtitle_files(state.judgement if current else media.subtitle_judgement)
+        label = {True: "有中字", False: "无中字"}
+        reason = f"扫描发现中字生效值 {label[previous]} → {label[current]}" + (
+            f" (字幕: {', '.join(Path(f).name for f in files)})" if files else ""
+        )
+        logger.info(
+            "auto file marks queued",
+            media_file_id=media.id,
+            path=media.path,
+            previous=previous,
+            current=current,
+            subtitle_files=files,
+        )
+        return (
+            FileMarksPayload(
+                media_file_id=media.id, previous=previous, current=current, subtitle_files=files, reason=reason
+            ),
+            False,
+        )
+
+    async def _sync_media_file(
+        self,
+        media: MediaFile,
+        hit: LibraryHit,
+        duration_changed: set[int],
+        library: Library | None,
+        marks: _ScanMarks,
+    ) -> int:
         updates: MediaFileUpdates = {}
-        if media.has_external_subtitle != hit.has_companion_subtitle:
-            updates["has_external_subtitle"] = hit.has_companion_subtitle
+        mark: FileMarksPayload | None = None
+        # 字幕随遍历已建好索引 (hit.subtitles); 没有 (None) 时 judge_external_subtitle 自行列同目录.
+        # 字幕文件与规则都没变时沿用库里的判定记录, 不重读.
+        if library is not None:
+            state = await judge_external_subtitle(
+                hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
+            )
+            changes = state.changes_for(media)
+            mark, defer = await self._auto_file_marks(media, state, library) if changes else (None, False)
+            if defer:
+                marks.deferred += 1
+            else:
+                updates.update(changes)
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
         if media.video_height is None or "size" in updates:
@@ -217,4 +428,6 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             duration_changed.add(media.metadata_id)
         assert media.id is not None
         updated = await self._repo.update_media_file(media.id, **updates)
-        return int(updated is not None and "has_external_subtitle" in updates)
+        if mark is not None and updated is not None:
+            marks.payloads.append(mark)
+        return int(updated is not None and bool(updates.keys() & {"has_external_subtitle", "chinese_subtitle"}))

@@ -283,6 +283,17 @@ _FIELD_KEYS: dict[str, tuple[str, ...]] = {
 _ACTORS = str(MetadataField.ACTORS)
 
 
+def written_raw(raw: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """「谁写过这个名字」(旧 NFO 演员筛选) 用的各站快照: 站点原始写法, 兜底站的快照也整份算 (不像 ``evidence_raw`` 只留被采用的字段:
+    它没被采用不影响它写过什么); 旧 NFO 自己与被身份核对排除的快照 (另一部片) 不算."""
+    return {
+        key: dict(snapshot)
+        for key, snapshot in raw.items()
+        if key.split(":", 1)[0] != "local_nfo"
+        and not (is_identity_marked(snapshot) and snapshot["_identity"].get("state") != "held")
+    }
+
+
 def evidence_raw(
     raw: Mapping[str, Mapping[str, Any]],
     field_sources: Mapping[str, str],
@@ -620,6 +631,9 @@ class CostarReason(StrEnum):
     """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁."""
     IDENTITY_SUSPECT = "identity_suspect"
     """演员库里这个人的站点结果身份核对 (Q108) 都不通过 (suspect / foreign), 不能当作是这个人."""
+    DUPLICATE_SUSPECT = "duplicate_suspect"
+    """旧 NFO 里的这个人与网上名单里的某人疑似是同一人 (只有演员库别名表或比对键撞上, 没有强证据), 最终名单先只写网上的写法;
+    采纳 = 他是另一个人, 补进名单; 撤回 = 确是同一人."""
     APPROVED = "approved"
     """``ADOPTED`` / ``SOURCE_GONE`` 的原因: 用户在待审里采纳的."""
     IDENTITY_CONFIRMED = "identity_confirmed"

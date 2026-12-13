@@ -9,7 +9,7 @@ from PIL import Image
 
 from amane.config import HotSettings, MediaServerConfig, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
-from amane.enums import DownloadableResource
+from amane.enums import DownloadableResource, WatermarkTarget
 from amane.handlers.file import LibraryImagePlacer, PlaceResult, _write_into_library, execute_file_operations
 from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, TrashBatch, TrashBatchKind, TrashBatchManifest
 from amane.media import ResourceStore
@@ -298,7 +298,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
     ("src_name", "has_external_subtitle", "expect_tag"),
     [
         ("MIDV-123.mp4", False, False),
-        ("MIDV-123-C.mp4", False, True),
+        ("MIDV-123-C.mp4", False, False),  # 文件名里的 -C 不产生中字
         ("MIDV-123.mp4", True, True),
     ],
 )
@@ -306,7 +306,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
 async def test_nfo_has_subtitle_tag(
     resource_store: ResourceStore, tmp_path: Path, src_name: str, has_external_subtitle: bool, expect_tag: bool
 ):
-    """整理写出的 NFO: 文件名带中字标记或有外挂字幕时带中文字幕标签, 否则不带."""
+    """整理写出的 NFO: 有判为中文的外挂字幕时带中文字幕标签, 否则不带."""
     src = tmp_path / "src" / src_name
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
@@ -318,7 +318,7 @@ async def test_nfo_has_subtitle_tag(
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=has_external_subtitle),
         download_images=False,
         config=HotSettings(nfo=NfoConfig()),
     )
@@ -390,7 +390,7 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
     user_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), library_id=1, has_external_subtitle=True)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -399,9 +399,9 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=mf.has_subtitle),
         web_client=client,
-        config=HotSettings(watermark=WatermarkConfig(enabled=enabled, scale=0.2)),
+        config=HotSettings(watermark=WatermarkConfig(enabled=enabled, scale=0.2, targets=list(WatermarkTarget))),
         watermark_dir=user_dir,
     )
     assert result.outcome is PlaceOutcome.PLACED
@@ -412,6 +412,107 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
         assert pixel[0] > 180 and pixel[2] < 80
     else:
         assert pixel[2] > 180 and pixel[0] < 80
+
+
+def _stamp_placer(tmp_path: Path, targets: list[WatermarkTarget] | None) -> LibraryImagePlacer:
+    user_dir = tmp_path / "watermarks"
+    user_dir.mkdir(exist_ok=True)
+    Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+    watermark = WatermarkConfig(enabled=True, scale=0.2)
+    if targets is not None:
+        watermark = WatermarkConfig(enabled=True, scale=0.2, targets=targets)
+    return LibraryImagePlacer(
+        config=HotSettings(scraping=ScrapingConfig(verify_cover=False), watermark=watermark),
+        file_info=parse_file_info(Path("MIDV-123-C.mp4"), has_subtitle=True),  # 中字只认外挂字幕判定 (Q163)
+        content_type=ContentType.CENSORED,
+        watermark_dir=user_dir,
+        library_root=tmp_path / "lib",
+        trash_batch=TrashBatch.start(TrashBatchKind.UNKNOWN),
+    )
+
+
+def _is_stamped(path: Path) -> bool:
+    with Image.open(path) as img:
+        pixel = img.convert("RGB").getpixel((20, 20))
+    assert isinstance(pixel, tuple)
+    return pixel[0] > 180 and pixel[2] < 80
+
+
+@pytest.mark.parametrize(
+    ("targets", "thumb_stamped", "poster_stamped"),
+    [
+        (None, False, True),  # 默认: 只打海报
+        ([WatermarkTarget.THUMB], True, False),
+        ([WatermarkTarget.POSTER, WatermarkTarget.THUMB], True, True),
+        ([], False, False),
+    ],
+    ids=["default", "thumb_only", "both", "none"],
+)
+def test_placer_stamps_only_selected_targets(
+    tmp_path: Path, targets: list[WatermarkTarget] | None, thumb_stamped: bool, poster_stamped: bool
+) -> None:
+    (tmp_path / "lib").mkdir()
+    cover = tmp_path / "cover.jpg"
+    Image.new("RGB", (800, 538), "blue").save(cover)
+    thumb, poster, cropped = (tmp_path / "lib" / name for name in ("thumb.jpg", "poster.jpg", "cropped.jpg"))
+    with _stamp_placer(tmp_path, targets) as placer:
+        placer.place(cover, thumb, cover=WatermarkTarget.THUMB)
+        placer.place(cover, poster, cover=WatermarkTarget.POSTER)
+        assert placer.place_cropped_poster(cover, cropped) is PlaceResult.WRITTEN
+    assert _is_stamped(thumb) is thumb_stamped
+    assert _is_stamped(poster) is poster_stamped
+    assert _is_stamped(cropped) is poster_stamped  # 裁出的海报与海报同口径
+    if not thumb_stamped:
+        assert thumb.read_bytes() == cover.read_bytes()  # 不打的图是干净的原图
+
+
+@pytest.mark.parametrize(
+    ("targets", "thumb_stamped", "poster_stamped"),
+    [(None, False, True), ([WatermarkTarget.THUMB], True, False)],
+    ids=["default", "thumb_only"],
+)
+@pytest.mark.asyncio
+async def test_organize_targets_stamp_selected_only(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    targets: list[WatermarkTarget] | None,
+    thumb_stamped: bool,
+    poster_stamped: bool,
+):
+    """整理端到端: 默认只给 poster 打角标; targets=thumb 时只给 thumb 打; fanart 任何情况都干净."""
+    client = cast("WebClient", FakeClient())
+    src = tmp_path / "src" / "MIDV-123-C.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+    user_dir = tmp_path / "watermarks"
+    user_dir.mkdir()
+    Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+    mf = MediaFile(path=str(src), library_id=1)
+    meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], poster_urls=["https://s/p.jpg"])
+    paths = _paths(tmp_path / "out")
+    watermark = WatermarkConfig(enabled=True, scale=0.2)
+    if targets is not None:
+        watermark = WatermarkConfig(enabled=True, scale=0.2, targets=targets)
+    result = await execute_file_operations(
+        media_file=mf,
+        metadata=meta,
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=resource_store,
+        file_info=parse_file_info(src, has_subtitle=True),  # 中字只认外挂字幕判定 (Q163)
+        web_client=client,
+        config=HotSettings(watermark=watermark),
+        watermark_dir=user_dir,
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    original = await resource_store.resolve("https://s/t.jpg")
+    assert original is not None
+    assert paths.fanart.read_bytes() == original.read_bytes()
+    assert not _is_stamped(paths.fanart)
+    assert _is_stamped(paths.poster) is poster_stamped
+    assert _is_stamped(paths.thumb) is thumb_stamped
+    if not thumb_stamped:
+        assert paths.thumb.read_bytes() == original.read_bytes()
 
 
 @pytest.mark.asyncio
@@ -435,9 +536,9 @@ async def test_watermark_from_external_subtitle(resource_store: ResourceStore, t
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=mf.has_subtitle),
         web_client=client,
-        config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2)),
+        config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget))),
         watermark_dir=user_dir,
     )
     assert result.outcome is PlaceOutcome.PLACED
@@ -779,11 +880,11 @@ async def _organize_images(
         paths=paths,
         move_mode=MoveMode.MOVE,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=media.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=media.has_subtitle),
         web_client=cast("WebClient", FakeClient()),
         config=HotSettings(
             scraping=scraping.model_copy(update={"keep_existing_images": keep}),
-            watermark=WatermarkConfig(enabled=watermark_dir is not None, scale=0.2),
+            watermark=WatermarkConfig(enabled=watermark_dir is not None, scale=0.2, targets=list(WatermarkTarget)),
         ),
         library=library,
         trash_batch=batch,
@@ -981,7 +1082,7 @@ async def test_write_failure_restores_replaced_file(
     Image.new("RGB", (800, 538), "red").save(paths.thumb)
     old = paths.thumb.read_bytes()
 
-    def broken(source: Path, target: Path, library_root: Path | None = None) -> None:
+    def broken(source: Path, target: Path, library_root: Path | None = None, kind: object = None) -> None:
         target.unlink(missing_ok=True)
         target.write_bytes(b"partial")
         raise OSError("disk full")
@@ -1224,7 +1325,7 @@ async def test_trailer_cache_kept_when_library_file_differs(
 ) -> None:
     """库内文件与缓存大小或哈希不一致时不清缓存."""
 
-    def corrupt(source: Path, target: Path, library_root: Path | None = None) -> None:
+    def corrupt(source: Path, target: Path, library_root: Path | None = None, kind: object = None) -> None:
         target.write_bytes(written if target.name == "trailer.mp4" else source.read_bytes())
 
     monkeypatch.setattr("amane.handlers.file._write_into_library", corrupt)
@@ -1264,7 +1365,14 @@ async def test_trailer_vanished_cache_only_skips_trailer(
     """放置时缓存文件已被并发任务清掉: 只跳过预告片, 封面照常, 任务不失败."""
     original = LibraryImagePlacer.place
 
-    def place(self: LibraryImagePlacer, source: Path, target: Path, *, cover: bool = False) -> PlaceResult:
+    def place(
+        self: LibraryImagePlacer,
+        source: Path,
+        target: Path,
+        *,
+        cover: WatermarkTarget | None = None,
+        kind: object = None,
+    ) -> PlaceResult:
         if target.name == "trailer.mp4":
             source.unlink()
         return original(self, source, target, cover=cover)
