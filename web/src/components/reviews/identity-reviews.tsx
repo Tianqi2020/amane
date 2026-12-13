@@ -354,6 +354,7 @@ function ReviewRow({
       </Table.Td>
       <Table.Td>
         <Stack gap={2}>
+          {item.verdict != null && (
           <Badge size="sm" variant="light" color="orange">
             {item.difference_reasons.length === 1 &&
             item.difference_reasons[0] === "source_conflict"
@@ -368,6 +369,7 @@ function ReviewRow({
                     ? t("identity.requestFailed")
                     : t(VERDICT_I18N_KEY[item.verdict])}
           </Badge>
+          )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("source_conflict") && (
               <Badge size="sm" variant="outline" color="orange">

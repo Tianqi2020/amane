@@ -5545,7 +5545,7 @@ export type IdentityReviewItem = {
     path: string;
     status: IdentityReviewStatus;
     resolution: IdentityResolution | null;
-    verdict: IdentityVerdict;
+    verdict: IdentityVerdict | null;
     /**
      * Confidence
      */
