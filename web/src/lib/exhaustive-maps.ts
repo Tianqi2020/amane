@@ -28,6 +28,8 @@ import type {
   MediaSortField,
   MetadataField,
   MetadataMatchGroup,
+  PerformerCategory,
+  FlagFilterLevel,
   MetadataSortField,
   Mosaic,
   RescrapeTarget,
@@ -56,6 +58,8 @@ export type PanelOnlyTaskType =
   | "semantic_benchmark"
   | "facet_dedup"
   | "facet_names_sync"
+  | "performer_flag_sync"
+  | "performer_flag_recompute"
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "video_info_backfill"
@@ -141,6 +145,8 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "series_refresh",
   "facet_dedup",
   "facet_names_sync",
+  "performer_flag_sync",
+  "performer_flag_recompute",
   "nfo_field_sync",
   "nfo_tag_repair",
   "genre_canonicalize",
@@ -358,4 +364,19 @@ export const LOG_LEVELS = exhaustiveTuple<LogLevel>()(
   "WARNING",
   "ERROR",
   "CRITICAL",
+);
+
+/** 变性/伪娘类演员标记 (fork): 片库筛选的提示依据与类别. */
+export const PERFORMER_FLAG_LEVELS = exhaustiveTuple<FlagFilterLevel>()(
+  "any",
+  "confirmed",
+  "suspected",
+  "name_only",
+);
+export const PERFORMER_CATEGORIES = exhaustiveTuple<PerformerCategory>()(
+  "newhalf",
+  "otokonoko",
+  "crossdresser",
+  "crossdress_any",
+  "unknown",
 );
