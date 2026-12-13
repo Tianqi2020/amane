@@ -1,0 +1,97 @@
+"""只出现在旧 NFO 里、网上来源的名单里没有的演员名: 不新建演员实体 (台账 Q185), 名字仍留在影片的演员名单里."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.aggregate.actor_merge import legacy_only_names
+from amane.db.models import FacetKind
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio
+
+F = "female"
+
+
+def _snap(*names: str) -> dict[str, object]:
+    return {"actors": [{"name": n, "gender": F} for n in names]}
+
+
+def _raw(web: list[str] | None, nfo: list[str], **extra: dict[str, object]) -> dict[str, dict[str, object]]:
+    raw: dict[str, dict[str, object]] = {"local_nfo": _snap(*nfo)}
+    if web is not None:
+        raw["javdb"] = _snap(*web)
+    raw.update(extra)
+    return raw
+
+
+async def _names(repo: Repository, *names: str) -> set[str]:
+    return {a.name for a in await repo.get_actors_by_names(list(names))}
+
+
+async def test_legacy_only_name_gets_no_entity_but_stays_in_the_cast(repo: Repository) -> None:
+    await repo.upsert_metadata("F-1", actors=["甲", "旧NFO人"], raw=_raw(["甲"], ["甲", "旧NFO人"]))
+    meta = await repo.get_metadata_by_number("F-1")
+    assert meta is not None
+    assert meta.actors == ["甲", "旧NFO人"]  # 名单不丢信息 (NFO 照写)
+    assert await _names(repo, "甲", "旧NFO人") == {"甲"}  # 只为网上有的人建实体
+    assert await repo.get_actor_film_numbers((await repo.get_actors_by_names(["甲"]))[0].id or 0) == ["F-1"]
+
+
+async def test_no_web_list_keeps_creating_entities(repo: Repository) -> None:
+    """所有来源都没有名单 (旧 NFO 是唯一依据): 照常建."""
+    await repo.upsert_metadata("F-2", actors=["乙"], raw=_raw(None, ["乙"]))
+    assert await _names(repo, "乙") == {"乙"}
+    await repo.upsert_metadata("F-3", actors=["丙"], raw={"local_nfo": _snap("丙"), "javdb": {"title": "x"}})
+    assert await _names(repo, "丙") == {"丙"}  # 来源没有演员名单也算「没有名单」
+
+
+async def test_existing_entity_is_linked_as_before(repo: Repository) -> None:
+    await repo.upsert_metadata("F-4", actors=["旧NFO人"])  # 没有来源快照: 建出实体
+    await repo.upsert_metadata("F-5", actors=["甲", "旧NFO人"], raw=_raw(["甲"], ["甲", "旧NFO人"]))
+    [actor] = await repo.get_actors_by_names(["旧NFO人"])
+    assert sorted(await repo.get_actor_film_numbers(actor.id or 0)) == ["F-4", "F-5"]
+
+
+async def test_name_listed_by_a_web_source_creates_the_entity(repo: Repository) -> None:
+    await repo.upsert_metadata("F-6", actors=["甲", "丁"], raw=_raw(["甲"], ["甲", "丁"]))
+    assert await _names(repo, "丁") == set()
+    await repo.upsert_metadata("F-6", actors=["甲", "丁"], raw=_raw(["甲", "丁"], ["甲", "丁"]))
+    assert await _names(repo, "丁") == {"丁"}
+
+
+async def test_stale_or_unreleased_snapshots_do_not_count_as_web(repo: Repository) -> None:
+    raw = _raw(
+        ["甲"],
+        ["甲", "戊"],
+        dmm={**_snap("戊"), "_stale": {"since": "x"}},
+        avbase={**_snap("戊"), "_identity": {"state": "held"}},
+    )
+    await repo.upsert_metadata("F-7", actors=["甲", "戊"], raw=raw)
+    assert await _names(repo, "戊") == set()
+
+
+async def test_rebuilds_do_not_create_the_entity_later(repo: Repository) -> None:
+    """合并两个别的演员会重写这部片的关联行: 只在旧 NFO 里的名字仍不建实体."""
+    await repo.upsert_metadata("F-8", actors=["甲", "乙", "旧NFO人"], raw=_raw(["甲", "乙"], ["甲", "乙", "旧NFO人"]))
+    [a] = await repo.get_actors_by_names(["甲"])
+    [b] = await repo.get_actors_by_names(["乙"])
+    assert a.id and b.id
+    assert await repo.merge_facets(FacetKind.ACTOR, a.id, [b.id]) is not None
+    assert await _names(repo, "旧NFO人") == set()
+    meta = await repo.get_metadata_by_number("F-8")
+    assert meta is not None and meta.actors == ["甲", "旧NFO人"]
+
+
+async def test_pure_helper() -> None:
+    raw = _raw(["甲", "乙"], ["甲", "丙", "ＡＢ"])
+    assert legacy_only_names(raw, ["甲", "乙", "丙", "ＡＢ", "不在NFO"]) == {"丙", "ＡＢ"}
+    assert legacy_only_names(raw, ["AB"]) == {"AB"}  # 全角半角同一个比对键
+    assert legacy_only_names(None, ["甲"]) == set()
+    assert legacy_only_names(_raw(None, ["甲"]), ["甲"]) == set()
+    # 全半角、空格写法差异不算不同
+    assert legacy_only_names(_raw(["成瀬心美"], ["成瀬 心美"]), ["成瀬 心美"]) == set()

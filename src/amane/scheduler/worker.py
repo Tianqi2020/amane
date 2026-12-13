@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.ACTOR_OVERVIEW_TRANSLATE: 1,
     TaskType.FACET_NAMES_SYNC: 1,
+    TaskType.ACTOR_DUP_MERGE: 1,
     TaskType.GENRE_CANONICALIZE: 1,
     TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
     TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
@@ -36,7 +37,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
 MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
-    frozenset({TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP}),
+    frozenset({TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE}),
     # 成果清单核对要读媒体库里的文件 (NAS 上 Windows / SMB 的共享冲突会让同一时刻的改名 / 挪动失败), 与会改名、挪动库内文件的任务两两互斥.
     # 一对一对写而不并成一组: 并成一组的话, 整理与删除同时在跑会把整组 (含整理自己) 都挡住, 整理再也认领不了新任务.
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.ORGANIZE}),

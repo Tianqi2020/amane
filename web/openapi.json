@@ -10188,6 +10188,9 @@
                     "$ref": "#/components/schemas/FacetNamesSyncSubmission"
                   },
                   {
+                    "$ref": "#/components/schemas/ActorDupMergeSubmission"
+                  },
+                  {
                     "$ref": "#/components/schemas/NfoTagRepairSubmission"
                   },
                   {
@@ -10225,6 +10228,7 @@
                     "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                     "facet_dedup": "#/components/schemas/FacetDedupSubmission",
                     "facet_names_sync": "#/components/schemas/FacetNamesSyncSubmission",
+                    "actor_dup_merge": "#/components/schemas/ActorDupMergeSubmission",
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairSubmission",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeSubmission",
                     "video_info_backfill": "#/components/schemas/VideoInfoBackfillSubmission",
@@ -12434,6 +12438,189 @@
         "type": "object",
         "title": "ActorBatchResponse",
         "description": "批量动作的结果计数, 字段按 action 解释; 未定义的结果恒为空."
+      },
+      "ActorDupGroupItem": {
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "strong",
+              "weak"
+            ],
+            "title": "Verdict"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "merge",
+              "pending",
+              "none"
+            ],
+            "title": "Action"
+          },
+          "primary": {
+            "$ref": "#/components/schemas/ActorDupMember"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ActorDupMember"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verdict",
+          "action",
+          "primary",
+          "sources"
+        ],
+        "title": "ActorDupGroupItem"
+      },
+      "ActorDupMember": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ActorDupMember"
+      },
+      "ActorDupMergeResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "actor_dup_merge",
+            "title": "Type",
+            "default": "actor_dup_merge"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "actors_checked": {
+            "type": "integer",
+            "title": "Actors Checked",
+            "default": 0
+          },
+          "strong": {
+            "type": "integer",
+            "title": "Strong",
+            "default": 0
+          },
+          "weak": {
+            "type": "integer",
+            "title": "Weak",
+            "default": 0
+          },
+          "merged_groups": {
+            "type": "integer",
+            "title": "Merged Groups",
+            "default": 0
+          },
+          "merged_actors": {
+            "type": "integer",
+            "title": "Merged Actors",
+            "default": 0
+          },
+          "pending_added": {
+            "type": "integer",
+            "title": "Pending Added",
+            "default": 0
+          },
+          "declined": {
+            "type": "integer",
+            "title": "Declined",
+            "default": 0
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale",
+            "default": 0
+          },
+          "nfo_sync_tasks": {
+            "type": "integer",
+            "title": "Nfo Sync Tasks",
+            "default": 0
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ActorDupGroupItem"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "title": "ActorDupMergeResult"
+      },
+      "ActorDupMergeSubmission": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并",
+            "default": false
+          },
+          "confirm_all": {
+            "type": "boolean",
+            "title": "Confirm All",
+            "description": "范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要",
+            "default": false
+          },
+          "type": {
+            "type": "string",
+            "const": "actor_dup_merge",
+            "title": "Type"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ActorDupMergeSubmission"
       },
       "ActorField": {
         "type": "string",
@@ -17419,7 +17606,8 @@
           "llm",
           "sougouwiki",
           "manual",
-          "unmask"
+          "unmask",
+          "site_id"
         ],
         "title": "FacetDedupSource"
       },
@@ -38591,6 +38779,9 @@
                   "$ref": "#/components/schemas/FacetNamesSyncSubmission"
                 },
                 {
+                  "$ref": "#/components/schemas/ActorDupMergeSubmission"
+                },
+                {
                   "$ref": "#/components/schemas/NfoTagRepairSubmission"
                 },
                 {
@@ -38609,6 +38800,7 @@
               "discriminator": {
                 "propertyName": "type",
                 "mapping": {
+                  "actor_dup_merge": "#/components/schemas/ActorDupMergeSubmission",
                   "actor_overview_translate": "#/components/schemas/ActorOverviewTranslateSubmission",
                   "actor_push": "#/components/schemas/ActorPushSubmission",
                   "actor_scrape": "#/components/schemas/ActorScrapeSubmission",
@@ -39670,6 +39862,9 @@
                     "$ref": "#/components/schemas/FacetNamesSyncResult"
                   },
                   {
+                    "$ref": "#/components/schemas/ActorDupMergeResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/PerformerFlagSyncResult"
                   },
                   {
@@ -39700,6 +39895,7 @@
                 "discriminator": {
                   "propertyName": "type",
                   "mapping": {
+                    "actor_dup_merge": "#/components/schemas/ActorDupMergeResult",
                     "actor_overview_translate": "#/components/schemas/ActorOverviewTranslateResult",
                     "actor_push": "#/components/schemas/ActorPushResult",
                     "actor_scrape": "#/components/schemas/ActorScrapeResult",
@@ -39917,7 +40113,8 @@
           "outputs_check",
           "performer_flag_sync",
           "performer_flag_recompute",
-          "file_marks"
+          "file_marks",
+          "actor_dup_merge"
         ],
         "title": "TaskType"
       },

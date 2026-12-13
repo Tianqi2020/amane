@@ -86,6 +86,131 @@ export type ActorBatchResponse = {
 };
 
 /**
+ * ActorDupGroupItem
+ */
+export type ActorDupGroupItem = {
+    /**
+     * Verdict
+     */
+    verdict: 'strong' | 'weak';
+    /**
+     * Action
+     */
+    action: 'merge' | 'pending' | 'none';
+    primary: ActorDupMember;
+    /**
+     * Sources
+     */
+    sources: Array<ActorDupMember>;
+    /**
+     * Evidence
+     */
+    evidence?: Array<string>;
+    /**
+     * Reasons
+     */
+    reasons?: Array<string>;
+    /**
+     * Outcome
+     */
+    outcome?: string | null;
+};
+
+/**
+ * ActorDupMember
+ */
+export type ActorDupMember = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Films
+     */
+    films?: number;
+};
+
+/**
+ * ActorDupMergeResult
+ */
+export type ActorDupMergeResult = {
+    /**
+     * Type
+     */
+    type?: 'actor_dup_merge';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Actors Checked
+     */
+    actors_checked?: number;
+    /**
+     * Strong
+     */
+    strong?: number;
+    /**
+     * Weak
+     */
+    weak?: number;
+    /**
+     * Merged Groups
+     */
+    merged_groups?: number;
+    /**
+     * Merged Actors
+     */
+    merged_actors?: number;
+    /**
+     * Pending Added
+     */
+    pending_added?: number;
+    /**
+     * Declined
+     */
+    declined?: number;
+    /**
+     * Stale
+     */
+    stale?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+    /**
+     * Groups
+     */
+    groups?: Array<ActorDupGroupItem>;
+};
+
+/**
+ * ActorDupMergeSubmission
+ */
+export type ActorDupMergeSubmission = {
+    /**
+     * Dry Run
+     *
+     * 只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并
+     */
+    dry_run?: boolean;
+    /**
+     * Confirm All
+     *
+     * 范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要
+     */
+    confirm_all?: boolean;
+    /**
+     * Type
+     */
+    type: 'actor_dup_merge';
+};
+
+/**
  * ActorField
  *
  * 演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形.
@@ -3058,7 +3183,7 @@ export type FacetDedupReviewListResponse = {
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask' | 'site_id';
 
 /**
  * FacetDedupSourcesResponse
@@ -14842,7 +14967,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | FacetNamesSyncSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | FacetNamesSyncSubmission | ActorDupMergeSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -15507,6 +15632,8 @@ export type TaskResponse = {
     } & FacetDedupResult) | ({
         type: 'facet_names_sync';
     } & FacetNamesSyncResult) | ({
+        type: 'actor_dup_merge';
+    } & ActorDupMergeResult) | ({
         type: 'performer_flag_sync';
     } & PerformerFlagSyncResult) | ({
         type: 'performer_flag_recompute';
@@ -15620,7 +15747,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'file_marks';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'file_marks' | 'actor_dup_merge';
 
 /**
  * TaskWorkerHoldRequest
@@ -22913,6 +23040,8 @@ export type SubmitTaskData = {
     } & FacetDedupSubmission) | ({
         type: 'facet_names_sync';
     } & FacetNamesSyncSubmission) | ({
+        type: 'actor_dup_merge';
+    } & ActorDupMergeSubmission) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairSubmission) | ({
         type: 'genre_canonicalize';
