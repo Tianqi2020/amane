@@ -1945,6 +1945,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
                 if review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None):
                     record_adopted_male(review, blocked)
+        if assessment.alias_matches:
+            # 演员只靠演员库别名交上、片子另有佐证而放行: 留痕, 演员库别名污染清掉后可据此查出这些片 (台账 Q181).
+            outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(
+                match.note() for match in assessment.alias_matches
+            )
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
@@ -2386,7 +2391,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for c in comparisons:
             if c.field is MetadataField.ACTORS:
                 for side in (c.nfo, primary_actors or c.online):
-                    for item in side if isinstance(side, list) else []:
+                    for item in side if isinstance(side, Sequence) and not isinstance(side, str) else []:
                         canonical, aliases = split_actor_aliases(normalize_actor_name(item))
                         names.update(piece for piece in (item, canonical, *aliases) if piece)
         if not names:
@@ -2394,7 +2399,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             return await self._load_actor_identity(names)
         except Exception as error:
-            current().warning("actor identity lookup failed, comparing by name only", error=str(error))
+            current().warning("actor identity lookup failed, comparing by name only", error=str(error), exc_info=True)
             return {}
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
