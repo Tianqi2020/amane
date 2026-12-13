@@ -175,4 +175,4 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `watermark` (Hot)
 
-只在 ORGANIZE 落盘封面时绘制, 不修改 Resource; 片库 CSS overlay 不读 `enabled`. 角标高度 = 图高 × `scale` (不按宽、不按 PNG 原图像素); `corners` 是 `x-frozen-keys` 五类到四角的映射 (取值 `none` 表示该类不加角标, 其余类不受影响), 同角按中字 / 无码 / 破解 / 流出 / 分辨率向内叠. PNG 覆盖仍是 `{data_dir}/watermarks/{stem}.png`; `480p` / `720p` 在同一目录层内回退别名 `sd` / `hd`.
+只在 ORGANIZE 落盘封面时绘制 (「更新文件标记」同口径), 不修改 Resource; `targets` (`poster` / `thumb` 的列表, 默认只含 `poster`, 旧配置缺此项取默认) 决定打在哪些图上, 判据是「总开关开着且图在 `targets` 里」(整理放图器 `_stamps_target` 与「更新文件标记」各自判断, 配置类不提供方法): 不在其中的图写干净的源图, 「更新文件标记」会把库里旧的带角标图重做成干净图; fanart 从不打角标, 无旧 fanart 时仅当水印总开关关着才用库里的 thumb 补 fanart (库里的 thumb 可能是旧版本打过角标的, 不看 targets); 片库 CSS overlay 不读 `enabled`. 角标高度 = 图高 × `scale` (不按宽、不按 PNG 原图像素); `corners` 是 `x-frozen-keys` 五类到四角的映射 (取值 `none` 表示该类不加角标, 其余类不受影响), 同角按中字 / 无码 / 破解 / 流出 / 分辨率向内叠. PNG 覆盖仍是 `{data_dir}/watermarks/{stem}.png`; `480p` / `720p` 在同一目录层内回退别名 `sd` / `hd`.
