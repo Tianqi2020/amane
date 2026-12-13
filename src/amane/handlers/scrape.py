@@ -153,6 +153,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
+from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -1125,6 +1126,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             organize_followups=len(organize_followups),
         )
 
+        await queue_performer_flag_recompute(self._repo, self._hot(), metadata_id=meta.id)  # (fork)
         return TaskResult(
             success=True,
             result=ScrapeResult(
