@@ -7874,6 +7874,29 @@ export const FileListResponseSchema = {
     title: 'FileListResponse'
 } as const;
 
+export const FileMarksConfigSchema = {
+    properties: {
+        auto_update: {
+            type: 'boolean',
+            title: 'Auto Update',
+            description: '扫描时发现已整理 (库里有 NFO、所在库不是待整理的源库) 的影片「中字」生效值变了 (无→有或有→无), 自动排一个更新文件标记任务, 就地改 NFO 的中字标签与 poster / thumb 角标 (会写文件, 旧图进可还原的回收批次); 刚入库未整理的影片不触发; 关闭时扫描与现在完全一样',
+            default: false
+        },
+        settle_seconds: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 0,
+            title: 'Settle Seconds',
+            description: '字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待',
+            default: 120
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'FileMarksConfig',
+    description: '(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标.'
+} as const;
+
 export const FileMarksImageCountsSchema = {
     properties: {
         updated: {
@@ -7934,7 +7957,8 @@ export const FileMarksImageOutcomeSchema = {
         'skipped_unbound',
         'failed'
     ],
-    title: 'FileMarksImageOutcome'
+    title: 'FileMarksImageOutcome',
+    description: '一次更新文件标记里图片的结果; 汇总桶与 poster / thumb 各自的结果共用这组取值.'
 } as const;
 
 export const FileMarksItemSchema = {
@@ -8016,6 +8040,28 @@ export const FileMarksItemSchema = {
         images: {
             $ref: '#/components/schemas/FileMarksImageOutcome'
         },
+        poster: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '海报自己的结果 (没有处理到为空)'
+        },
+        thumb: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '缩略图自己的结果 (没有处理到为空)'
+        },
         notes: {
             items: {
                 type: 'string'
@@ -8089,6 +8135,125 @@ export const FileMarksNfoOutcomeSchema = {
         'failed'
     ],
     title: 'FileMarksNfoOutcome'
+} as const;
+
+export const FileMarksTaskResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'file_marks',
+            title: 'Type',
+            default: 'file_marks'
+        },
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Path'
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        },
+        trigger: {
+            type: 'string',
+            title: 'Trigger',
+            default: ''
+        },
+        has_subtitle: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Has Subtitle'
+        },
+        nfo: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksNfoOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        nfo_added: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Added'
+        },
+        nfo_removed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Removed'
+        },
+        images: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        poster: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        thumb: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FileMarksImageOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
+        }
+    },
+    type: 'object',
+    required: [
+        'media_file_id'
+    ],
+    title: 'FileMarksTaskResult'
 } as const;
 
 export const FilePhaseSummarySchema = {
@@ -10241,6 +10406,9 @@ export const HotSettingsSchema = {
         },
         performer_flag: {
             $ref: '#/components/schemas/PerformerFlagConfig'
+        },
+        file_marks: {
+            $ref: '#/components/schemas/FileMarksConfig'
         },
         plugins: {
             additionalProperties: {
@@ -20039,6 +20207,11 @@ export const RefreshResultSchema = {
             type: 'integer',
             title: 'Scrape'
         },
+        file_marks: {
+            type: 'integer',
+            title: 'File Marks',
+            default: 0
+        },
         duplicates: {
             type: 'integer',
             title: 'Duplicates',
@@ -27009,6 +27182,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/FileMarksTaskResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoTagRepairResult'
                         },
                         {
@@ -27037,6 +27213,7 @@ export const TaskResponseSchema = {
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             facet_names_sync: '#/components/schemas/FacetNamesSyncResult',
+                            file_marks: '#/components/schemas/FileMarksTaskResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
@@ -27246,7 +27423,8 @@ export const TaskTypeSchema = {
         'sources_backfill',
         'facet_names_sync',
         'performer_flag_sync',
-        'performer_flag_recompute'
+        'performer_flag_recompute',
+        'file_marks'
     ],
     title: 'TaskType'
 } as const;
