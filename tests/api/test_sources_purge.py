@@ -69,7 +69,7 @@ async def test_dry_run_is_default_and_purge_then_restore_roundtrip(client: Async
     assert preview.status_code == 200
     body = preview.json()
     assert body["dry_run"] is True and body["snapshots"] == 1 and body["purge_id"] is None and body["blocked"] is None
-    assert body["retention_days"] == 180 and body["scope"] == "superseded_only"
+    assert body["retention_days"] == 183 and body["scope"] == "superseded_only"
     assert (await client.get("sources/purges")).json()["purges"] == []
 
     done = await client.post("sources/purge", json=_confirm(body))
@@ -104,7 +104,7 @@ async def test_unreadable_lineage_is_503_and_nothing_is_deleted(client: AsyncCli
                 "snapshots": 1,
                 "resource_fetches": 0,
                 "ids_digest": "0" * 64,
-                "retention_days": 180,
+                "retention_days": 183,
             }
         ),
     ):
@@ -217,11 +217,26 @@ async def test_scope_all_is_previewed_and_purged_not_refused(
     await _seed(runtime)
     monkeypatch.setattr(runtime.config.hot.sources, "purge_scope", SourcesPurgeScope.ALL)
     preview = (await client.post("sources/purge", json={})).json()
-    assert preview["scope"] == "all" and preview["blocked"] is None and preview["retention_days"] == 180
+    assert preview["scope"] == "all" and preview["blocked"] is None and preview["retention_days"] == 183
     resp = await client.post("sources/purge", json=_confirm(preview))
     assert resp.status_code == 200 and resp.json()["scope"] == "all"
     conn = await runtime.sources_store.connection()  # pyright: ignore[reportOptionalMemberAccess]
     assert len(await ao.history_rows(conn, "purge_log")) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirm_after_the_scope_setting_changed_is_409(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """先按 ``superseded_only`` 预览, 再把设置改成 ``all``, 然后确认 (带预览的范围): 409, 什么都没删."""
+    runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
+    await _seed(runtime)
+    preview = (await client.post("sources/purge", json={})).json()
+    assert preview["scope"] == "superseded_only"
+    monkeypatch.setattr(runtime.config.hot.sources, "purge_scope", SourcesPurgeScope.ALL)
+    assert (await client.post("sources/purge", json=_confirm(preview))).status_code == 409
+    conn = await runtime.sources_store.connection()  # pyright: ignore[reportOptionalMemberAccess]
+    assert len(await ao.history_rows(conn, "purge_log")) == 0 and len(await ao.history_rows(conn, "snapshots")) == 2
 
 
 @pytest.mark.asyncio(loop_scope="function")

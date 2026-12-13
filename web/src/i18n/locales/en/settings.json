@@ -2302,12 +2302,12 @@
     },
     "sources": {
       "retention_days": {
-        "label": "Retention (days)",
-        "description": "Source history is only cleaned once it was superseded (or last seen) more than this many days ago. Default 180 days (about 6 months)"
+        "label": "Source history retention (days)",
+        "description": "Source history is only cleaned once it was superseded (or last seen) more than this many days ago. Default 183 days (about 6 months)"
       },
       "purge_scope": {
         "label": "Cleanup scope",
-        "description": "Superseded old versions only (recommended): only old versions that were replaced by a newer one and are past the retention period. All: current versions not seen again within the retention period are removed too; snapshots the second layer still references, and backfilled sole-latest rows, are always kept. Everything removed goes into a recovery package first and can be restored",
+        "description": "Superseded old versions only (recommended): only old versions that were replaced by a newer one and are past the retention period. All: current versions not seen again within the retention period are removed too; snapshots the second layer still references, and backfilled sole-latest rows, are always kept. Everything removed goes into a recovery package first and can be restored. Note: with this set to All and Automatic cleanup on, current versions past the retention period are removed automatically every day, without a preview or confirmation",
         "options": {
           "superseded_only": "Superseded old versions only (recommended)",
           "all": "All (including current versions not seen again)"
@@ -2315,7 +2315,7 @@
       },
       "auto_purge": {
         "label": "Automatic cleanup",
-        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand on the Data management page. Uses the scope and retention days above"
+        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand on the Data management page. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
       }
     }
   },
