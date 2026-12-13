@@ -238,9 +238,7 @@ def test_render_from_file(case: _RenderCase, media: Path) -> None:
     """模板引擎核心表: source → FileInfo → template → 相对库根目录的路径."""
     wp = Library(name="t", path=str(media), video_template=case.template)
     file_info = (
-        parse_file_info(case.source, has_external_subtitle=_has_zh_subtitle(case.source))
-        if case.source is not None
-        else None
+        parse_file_info(case.source, has_subtitle=_has_zh_subtitle(case.source)) if case.source is not None else None
     )
     result = resolve_paths(wp, _meta(**(case.meta or {})), ext="mp4", file_info=file_info)
     assert result.video == media.joinpath(*case.expected.split("/"))
@@ -1004,7 +1002,7 @@ class TestRenderedNamePlaceholders:
             nfo_template="{video_dir}/{video_name}.nfo",
         )
         source = media / "inbox" / "MIDV-123-CD2-C.mp4"
-        info = parse_file_info(source, has_external_subtitle=True)
+        info = parse_file_info(source, has_subtitle=True)
         result = resolve_paths(wp, _meta(), ext="mp4", source_path=source, file_info=info)
         assert result.video == media / "ABC-123" / "ABC-123-CD2-C.mp4"
         assert result.nfo == media / "ABC-123" / "ABC-123-CD2-C.nfo"
