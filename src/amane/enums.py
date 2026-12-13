@@ -233,6 +233,13 @@ class WatermarkKind(StrEnum):
     DEFINITION = "definition"
 
 
+class WatermarkTarget(StrEnum):
+    """角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标."""
+
+    POSTER = "poster"
+    THUMB = "thumb"
+
+
 class NfoTagElement(StrEnum):
     """标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份."""
 
@@ -298,6 +305,8 @@ class TaskType(StrEnum):
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
     SOURCES_BACKFILL = "sources_backfill"
     FACET_NAMES_SYNC = "facet_names_sync"
+    PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)
+    PERFORMER_FLAG_RECOMPUTE = "performer_flag_recompute"  # (fork)
 
 
 class GenreMappingAction(StrEnum):

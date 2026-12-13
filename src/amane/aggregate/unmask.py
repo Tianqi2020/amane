@@ -83,6 +83,8 @@ _MAKER_SITES = frozenset(
         SiteName.GIGA,
     }
 )
+STORE_SITES = _STORE_SITES  # (fork) 公开, 变性/伪娘标记的官方署名口径共用
+MAKER_SITES = _MAKER_SITES  # (fork)
 _NOT_A_SOURCE = frozenset({SiteName.LOCAL_NFO})
 # 词表补字的打码样式在 r18dev 全库标题里至少出现几部才自动填 (见 ``count_attested``).
 MIN_ATTESTED = 3

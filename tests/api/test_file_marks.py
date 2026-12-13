@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from PIL import Image
 
 from amane.api.models import FileMarksImageCounts, FileMarksNfoCounts
 from amane.config import HotSettings, WatermarkConfig
+from amane.enums import WatermarkTarget
 from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload, file_marks
 from amane.handlers.file_marks import FileMarksImageOutcome, _ImageOutcome, _ImageReport, summarize_images
 from amane.library import TRASH_DIRNAME
@@ -37,6 +39,11 @@ if TYPE_CHECKING:
 THUMB_URL = "https://s/ABC-123/thumb.jpg"
 POSTER_URL = "https://s/ABC-123/poster.jpg"
 OLD = b"old-mdcx-image"
+ZH_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\n"
+JA_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\nはい、すぐに行きますので、少し待ってください。\n"
+ZH_JA_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\nはい、すぐに行きますので、少し待ってください。\n"
+# 中日双语: 中文行占对白行一半 (>= ZH_LINE_SHARE_CHINESE), 判中文; 重复几遍让样例像一份真字幕.
+ZH_JA_SRT = ZH_JA_SRT * 6
 NFO = "<movie>\n  <title>T</title>\n</movie>\n"
 
 
@@ -62,7 +69,7 @@ class FakeClient:
 @pytest.fixture
 def app(tmp_path: Path) -> FastAPI:
     """水印总开关打开的应用 (默认关闭会让图片整段跳过)."""
-    hot = HotSettings(watermark=WatermarkConfig(enabled=True))
+    hot = HotSettings(watermark=WatermarkConfig(enabled=True, targets=list(WatermarkTarget)))
     return make_app(hot, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
 
 
@@ -157,7 +164,13 @@ async def make_case(
                 tags=tags or [],
             )
             metadata_id = metadata.id
-        media = await seed_library.create_media_file(library_id=lib.id, path=str(video_path), metadata_id=metadata_id)
+        # 视频名带 -C / -UC 的用例代表「同目录有中文外挂字幕」: 文件名标记本身不再产生中字.
+        zh_subtitle = re.search(r"-U?C(?![A-Za-z0-9])", video_name) is not None
+        if zh_subtitle:
+            video_path.with_suffix(".srt").write_text(ZH_SRT, encoding="utf-8")
+        media = await seed_library.create_media_file(
+            library_id=lib.id, path=str(video_path), metadata_id=metadata_id, has_external_subtitle=zh_subtitle
+        )
         assert media.id is not None
         return Case(media.id, lib.id, root, folder, video_path)
 
@@ -321,6 +334,41 @@ async def test_watermark_follows_file_phase(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_targets_remove_thumb_watermark(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    """targets 含封面时 thumb 带角标; 改成只打海报后再更新, 库里 thumb 重做成干净原图, 海报仍带角标."""
+    case = await make_case("ABC-123-C.mp4")
+    await _run(client, case.media_id)
+    original = await runtime.resource_store.resolve(THUMB_URL)
+    assert original is not None
+    stamped = await _expected(runtime, THUMB_URL, tmp_path, subtitle=True)
+    assert stamped != original.read_bytes()
+    assert case.thumb.read_bytes() == stamped
+    poster_stamped = case.poster.read_bytes()
+
+    runtime.config.update({"watermark": {"targets": ["poster"]}})
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["images"] == "updated"
+    assert case.thumb.read_bytes() == original.read_bytes()
+    assert case.poster.read_bytes() == poster_stamped  # 海报照旧打角标
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_targets_thumb_only_leaves_poster_clean(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    case = await make_case("ABC-123-C.mp4", poster_urls=["https://s/poster.jpg"])
+    runtime.config.update({"watermark": {"targets": ["thumb"]}})
+    await _run(client, case.media_id)
+    poster_original = await runtime.resource_store.resolve("https://s/poster.jpg")
+    assert poster_original is not None
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path, subtitle=True)
+    assert case.poster.read_bytes() == poster_original.read_bytes()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_measured_definition_changes_watermark(
     client: AsyncClient,
     runtime: AppRuntime,
@@ -355,7 +403,7 @@ async def test_adding_and_removing_subtitle(
     assert plain == await _expected(runtime, THUMB_URL, tmp_path)
 
     srt = case.folder / "ABC-123.srt"
-    srt.write_text("1\n", encoding="utf-8")
+    srt.write_text(ZH_SRT, encoding="utf-8")
     added = (await _run(client, case.media_id))["results"][0]
     assert (added["has_subtitle"], added["nfo"], added["images"]) == (True, "changed", "updated")
     assert "中文字幕" in added["nfo_added"]
@@ -368,6 +416,28 @@ async def test_adding_and_removing_subtitle(
     assert removed["nfo_removed"] == ["中文字幕"]
     assert case.nfo.read_text(encoding="utf-8") == NFO
     assert case.thumb.read_bytes() == plain
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_japanese_subtitle_gives_no_mark(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    """同目录只有日文外挂字幕: 文件在 (事实真) 但不是中文, NFO 与封面都不打中字; 换成中日双语后才打."""
+    case = await make_case()
+    srt = case.folder / "ABC-123.srt"
+    srt.write_text(JA_SRT, encoding="utf-8")
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["has_subtitle"] is False
+    assert "中文字幕" not in case.nfo.read_text(encoding="utf-8")
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path)
+
+    srt.write_text(ZH_JA_SRT, encoding="utf-8")
+    (item,) = (await _run(client, case.media_id))["results"]
+    assert item["has_subtitle"] is True
+    assert "<tag>中文字幕</tag>" in case.nfo.read_text(encoding="utf-8")
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path, subtitle=True)
 
 
 # ---------------------------------------------------------------- NFO
@@ -826,7 +896,7 @@ async def test_test_mode_adding_and_removing_subtitle_then_undo(
     case = await make_case(poster_urls=[POSTER_URL])
     before = tree_snapshot(case.library_root)
     srt = case.folder / "ABC-123.srt"
-    srt.write_text("1\n", encoding="utf-8")
+    srt.write_text(ZH_SRT, encoding="utf-8")
 
     added = (await _run(client, case.media_id))["results"][0]
     assert (added["nfo"], added["images"]) == ("changed", "updated")
@@ -838,7 +908,7 @@ async def test_test_mode_adding_and_removing_subtitle_then_undo(
     assert not list(case.folder.glob("*.tmp"))  # 库内没有临时文件残留
     assert tree_snapshot(case.library_root) != before
 
-    srt.write_text("1\n", encoding="utf-8")  # 撤回只管 amane 的改动, 字幕是用户的文件, 恢复到初始状态
+    srt.write_text(ZH_SRT, encoding="utf-8")  # 撤回只管 amane 的改动, 字幕是用户的文件, 恢复到初始状态
     srt.unlink()
     result = await TestModeUndoHandler(seed_library, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
 

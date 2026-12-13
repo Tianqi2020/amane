@@ -1004,6 +1004,16 @@ export const ActorResponseSchema = {
             ],
             title: 'Is Favorite'
         },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         updated_at: {
             anyOf: [
                 {
@@ -2971,6 +2981,7 @@ export const CostarEntrySchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -3066,6 +3077,7 @@ export const CostarItemSchema = {
                         'identity_ambiguous',
                         'identity_suspect',
                         'identity_confirmed',
+                        'duplicate_suspect',
                         'approved'
                     ]
                 },
@@ -5270,6 +5282,96 @@ export const FacetDedupSubmissionSchema = {
     title: 'FacetDedupSubmission'
 } as const;
 
+export const FacetFilmRuleListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetFilmRuleResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'FacetFilmRuleListResponse'
+} as const;
+
+export const FacetFilmRuleResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number',
+            description: '影片番号 (影片已不在时为空)'
+        },
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        target_name: {
+            type: 'string',
+            title: 'Target Name'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '写入 (或最后一次改写) 它的同步任务号'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At',
+            description: '写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'metadata_id',
+        'number',
+        'source_name',
+        'target_name',
+        'task_id',
+        'created_at'
+    ],
+    title: 'FacetFilmRuleResponse',
+    description: '逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回).'
+} as const;
+
 export const FacetKindSchema = {
     type: 'string',
     enum: [
@@ -5569,6 +5671,16 @@ export const FacetNamesByFilmConflictSchema = {
         moved: {
             type: 'integer',
             title: 'Moved',
+            default: 0
+        },
+        suspect: {
+            type: 'boolean',
+            title: 'Suspect',
+            default: false
+        },
+        own_films: {
+            type: 'integer',
+            title: 'Own Films',
             default: 0
         }
     },
@@ -6003,6 +6115,18 @@ export const FacetNamesKindOutcomeSchema = {
         film_rules: {
             type: 'integer',
             title: 'Film Rules',
+            default: 0
+        },
+        snapshot_mismatches: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesSnapshotMismatch'
+            },
+            type: 'array',
+            title: 'Snapshot Mismatches'
+        },
+        snapshot_mismatches_total: {
+            type: 'integer',
+            title: 'Snapshot Mismatches Total',
             default: 0
         },
         reverted_skip: {
@@ -6472,6 +6596,11 @@ export const FacetNamesRevertKindSchema = {
             title: 'Film Rules Restored',
             default: 0
         },
+        film_rules_recovered: {
+            type: 'integer',
+            title: 'Film Rules Recovered',
+            default: 0
+        },
         marked_names: {
             type: 'integer',
             title: 'Marked Names',
@@ -6578,6 +6707,63 @@ export const FacetNamesSideEvidenceSchema = {
     ],
     title: 'FacetNamesSideEvidence',
     description: '旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.'
+} as const;
+
+export const FacetNamesSnapshotMismatchSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        snapshot_id: {
+            type: 'integer',
+            title: 'Snapshot Id'
+        },
+        snapshot_brand: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshot Brand'
+        },
+        live_id: {
+            type: 'integer',
+            title: 'Live Id'
+        },
+        live_brand: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Live Brand'
+        },
+        r18_sourced: {
+            type: 'boolean',
+            title: 'R18 Sourced',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'snapshot_id',
+        'live_id'
+    ],
+    title: 'FacetNamesSnapshotMismatch',
+    description: '快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).\n\n只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,\n也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).'
 } as const;
 
 export const FacetNamesSyncResultSchema = {
@@ -7771,7 +7957,7 @@ export const FileMarksItemSchema = {
         has_subtitle: {
             type: 'boolean',
             title: 'Has Subtitle',
-            description: '重新检测后的中字相位 (文件名标记或同目录外挂字幕)'
+            description: '重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)'
         },
         definition: {
             anyOf: [
@@ -7945,6 +8131,27 @@ export const FilePhaseSummarySchema = {
     type: 'object',
     title: 'FilePhaseSummary',
     description: '条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.'
+} as const;
+
+export const FlagFilterLevelSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'suspected',
+        'name_only',
+        'any'
+    ],
+    title: 'FlagFilterLevel'
+} as const;
+
+export const FlagLevelSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'suspected',
+        'name_only'
+    ],
+    title: 'FlagLevel'
 } as const;
 
 export const FootprintNoticeKindSchema = {
@@ -9934,7 +10141,10 @@ export const HotSettingsSchema = {
                     leaked: 'top_left',
                     subtitle: 'top_left',
                     uncensored: 'top_left'
-                }
+                },
+                targets: [
+                    'poster'
+                ]
             }
         },
         llm: {
@@ -10028,6 +10238,9 @@ export const HotSettingsSchema = {
         },
         sources: {
             $ref: '#/components/schemas/SourcesConfig'
+        },
+        performer_flag: {
+            $ref: '#/components/schemas/PerformerFlagConfig'
         },
         plugins: {
             additionalProperties: {
@@ -14052,7 +14265,39 @@ export const MediaFileResponseSchema = {
         has_subtitle: {
             type: 'boolean',
             title: 'Has Subtitle',
+            description: '中字生效值: 已判定取 chinese_subtitle, 否则取 has_external_subtitle; 文件名里的标记不算',
             default: false
+        },
+        has_external_subtitle: {
+            type: 'boolean',
+            title: 'Has External Subtitle',
+            description: '同目录有关联字幕文件 (第一层事实, 不看语言)',
+            default: false
+        },
+        chinese_subtitle: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chinese Subtitle',
+            description: '关联字幕正文是否判为中文; 空为还没判定'
+        },
+        subtitle_judgement: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subtitle Judgement',
+            description: '判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论'
         },
         definition: {
             anyOf: [
@@ -15282,6 +15527,16 @@ export const MetadataListItemSchema = {
             title: 'Missing Source None',
             default: []
         },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             anyOf: [
                 {
@@ -15982,6 +16237,16 @@ export const MetadataResponseSchema = {
             type: 'array',
             title: 'Missing Source None',
             default: []
+        },
+        performer_flag: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/PerformerFlagInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         created_at: {
             anyOf: [
@@ -17849,6 +18114,390 @@ export const PathTemplateSchemaResponseSchema = {
     description: '与 ORGANIZE 实际使用的默认值同源; 路径模板由 resolve_paths 解析, 剧照文件名模板由写盘阶段渲染.'
 } as const;
 
+export const PerformerCategorySchema = {
+    type: 'string',
+    enum: [
+        'newhalf',
+        'otokonoko',
+        'crossdresser',
+        'crossdress_any',
+        'unknown'
+    ],
+    title: 'PerformerCategory'
+} as const;
+
+export const PerformerFlagBasisSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source',
+            description: '依据来源: dmm / av_somurie / nhpedia'
+        },
+        text: {
+            type: 'string',
+            title: 'Text',
+            description: '来源上的原文依据 (日文类目名、定义句片段、文章统计)'
+        },
+        category: {
+            $ref: '#/components/schemas/PerformerCategory',
+            description: '按映射得到的类别'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'text',
+        'category'
+    ],
+    title: 'PerformerFlagBasis'
+} as const;
+
+export const PerformerFlagConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留',
+            default: true
+        },
+        av_somurie: {
+            type: 'boolean',
+            title: 'Av Somurie',
+            description: '使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)',
+            default: true
+        },
+        nhpedia: {
+            type: 'boolean',
+            title: 'Nhpedia',
+            description: '使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)',
+            default: true
+        },
+        auto_sync: {
+            type: 'boolean',
+            title: 'Auto Sync',
+            description: '按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步',
+            default: true
+        },
+        sync_interval_days: {
+            type: 'integer',
+            maximum: 365,
+            minimum: 1,
+            title: 'Sync Interval Days',
+            description: '自动同步的间隔 (天)',
+            default: 7
+        },
+        nhpedia_pages_per_run: {
+            type: 'integer',
+            maximum: 2000,
+            minimum: 1,
+            title: 'Nhpedia Pages Per Run',
+            description: 'NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)',
+            default: 150
+        },
+        nhpedia_refresh_days: {
+            type: 'integer',
+            maximum: 365,
+            minimum: 1,
+            title: 'Nhpedia Refresh Days',
+            description: 'NHpedia 演员页取过之后多少天再取一次',
+            default: 30
+        },
+        recompute_min_interval_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 1,
+            title: 'Recompute Min Interval Minutes',
+            description: '刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算',
+            default: 10
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'PerformerFlagConfig',
+    description: '(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.'
+} as const;
+
+export const PerformerFlagInfoSchema = {
+    properties: {
+        level: {
+            $ref: '#/components/schemas/FlagLevel',
+            description: '确认 / 疑似 (仅影片) / 只同名'
+        },
+        prompted: {
+            type: 'boolean',
+            title: 'Prompted',
+            description: '界面是否提示 (单名演员只同名时不提示)'
+        },
+        categories: {
+            items: {
+                $ref: '#/components/schemas/PerformerCategory'
+            },
+            type: 'array',
+            title: 'Categories',
+            description: '类别 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知)'
+        },
+        category_conflict: {
+            type: 'boolean',
+            title: 'Category Conflict',
+            description: '几个来源给出的类别不一致'
+        },
+        evidence: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Evidence',
+            description: '依据: 来源条目与共同番号 / DMM 类目 / 作品 / 演员'
+        },
+        category_bases: {
+            items: {
+                $ref: '#/components/schemas/PerformerFlagBasis'
+            },
+            type: 'array',
+            title: 'Category Bases',
+            description: '类别依据的来源原文'
+        }
+    },
+    type: 'object',
+    required: [
+        'level',
+        'prompted',
+        'categories',
+        'category_conflict',
+        'evidence',
+        'category_bases'
+    ],
+    title: 'PerformerFlagInfo',
+    description: '一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实.'
+} as const;
+
+export const PerformerFlagRecomputeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_recompute',
+            title: 'Type',
+            default: 'performer_flag_recompute'
+        },
+        films: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Films'
+        },
+        actors: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actors'
+        },
+        films_judged: {
+            type: 'integer',
+            title: 'Films Judged',
+            default: 0
+        },
+        actors_judged: {
+            type: 'integer',
+            title: 'Actors Judged',
+            default: 0
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagRecomputeResult'
+} as const;
+
+export const PerformerFlagSourceStatusSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        actors: {
+            type: 'integer',
+            title: 'Actors'
+        },
+        works: {
+            type: 'integer',
+            title: 'Works'
+        },
+        last_success_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Success At'
+        },
+        pages: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Pages',
+            description: 'NHpedia 演员页队列: 状态 -> 页数'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'actors',
+        'works'
+    ],
+    title: 'PerformerFlagSourceStatus'
+} as const;
+
+export const PerformerFlagStatusSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        sources: {
+            items: {
+                $ref: '#/components/schemas/PerformerFlagSourceStatus'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        movie_flags: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Movie Flags',
+            description: '影片标记数, 按等级'
+        },
+        actor_flags: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actor Flags',
+            description: '演员标记数, 按等级'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'sources',
+        'movie_flags',
+        'actor_flags'
+    ],
+    title: 'PerformerFlagStatus'
+} as const;
+
+export const PerformerFlagSyncResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 PERFORMER_FLAG_SYNC 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'PerformerFlagSyncResponse'
+} as const;
+
+export const PerformerFlagSyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_sync',
+            title: 'Type',
+            default: 'performer_flag_sync'
+        },
+        av_somurie_posts: {
+            type: 'integer',
+            title: 'Av Somurie Posts',
+            default: 0
+        },
+        av_somurie_actors: {
+            type: 'integer',
+            title: 'Av Somurie Actors',
+            default: 0
+        },
+        av_somurie_works: {
+            type: 'integer',
+            title: 'Av Somurie Works',
+            default: 0
+        },
+        nhpedia_listed: {
+            type: 'integer',
+            title: 'Nhpedia Listed',
+            default: 0
+        },
+        nhpedia_fetched: {
+            type: 'integer',
+            title: 'Nhpedia Fetched',
+            default: 0
+        },
+        nhpedia_pending: {
+            type: 'integer',
+            title: 'Nhpedia Pending',
+            default: 0
+        },
+        nhpedia_missing: {
+            type: 'integer',
+            title: 'Nhpedia Missing',
+            default: 0
+        },
+        requests: {
+            type: 'integer',
+            title: 'Requests',
+            default: 0
+        },
+        stopped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stopped'
+        },
+        recompute_queued: {
+            type: 'boolean',
+            title: 'Recompute Queued',
+            default: false
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagSyncResult'
+} as const;
+
 export const PlaceholderMinBytesSchema = {
     properties: {
         cover: {
@@ -19389,6 +20038,11 @@ export const RefreshResultSchema = {
         scrape: {
             type: 'integer',
             title: 'Scrape'
+        },
+        duplicates: {
+            type: 'integer',
+            title: 'Duplicates',
+            default: 0
         }
     },
     type: 'object',
@@ -21435,7 +22089,7 @@ export const ScrapingConfigSchema = {
         costar_supplement: {
             type: 'boolean',
             title: 'Costar Supplement',
-            description: '演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审',
+            description: '演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失',
             default: true
         },
         field_priority: {
@@ -26346,6 +27000,12 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/FacetNamesSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/PerformerFlagSyncResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/PerformerFlagRecomputeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
@@ -26382,6 +27042,8 @@ export const TaskResponseSchema = {
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            performer_flag_recompute: '#/components/schemas/PerformerFlagRecomputeResult',
+                            performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
@@ -26582,7 +27244,9 @@ export const TaskTypeSchema = {
         'legacy_cleanup',
         'discard_movie_nfo',
         'sources_backfill',
-        'facet_names_sync'
+        'facet_names_sync',
+        'performer_flag_sync',
+        'performer_flag_recompute'
     ],
     title: 'TaskType'
 } as const;
@@ -28661,6 +29325,13 @@ export const WatermarkConfigSchema = {
             type: 'object',
             title: 'Corners',
             'x-frozen-keys': true
+        },
+        targets: {
+            items: {
+                $ref: '#/components/schemas/WatermarkTarget'
+            },
+            type: 'array',
+            title: 'Targets'
         }
     },
     additionalProperties: false,
@@ -28692,6 +29363,16 @@ export const WatermarkKindSchema = {
     ],
     title: 'WatermarkKind',
     description: '整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.'
+} as const;
+
+export const WatermarkTargetSchema = {
+    type: 'string',
+    enum: [
+        'poster',
+        'thumb'
+    ],
+    title: 'WatermarkTarget',
+    description: '角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.'
 } as const;
 
 export const WitnessOutcomeSchema = {

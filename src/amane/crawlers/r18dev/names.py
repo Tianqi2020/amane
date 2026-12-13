@@ -3,15 +3,34 @@
 import datetime
 from collections import defaultdict
 from collections.abc import Collection
+from dataclasses import dataclass
 
 from sqlalchemy import text
 
-from ...db.facet_names import R18_TABLES, DvdFilm, FilmBrandId, FilmRef, Ids, R18Row, build_brands, match_key
+from ...db.facet_names import (
+    R18_TABLES,
+    DvdFilm,
+    FilmBrandId,
+    FilmRef,
+    Ids,
+    R18Row,
+    SnapshotBrandId,
+    build_brands,
+    match_key,
+)
 from ...db.models import FacetKind
 from .database import R18Database
 from .repository import R18Repository, _same_film, content_id_candidates, pick_rows, year_matched
 
-__all__ = ["FilmBrandLookup", "generic_keys", "generic_names", "load_brand_rows", "load_dvd_ids", "same_dvd_film"]
+__all__ = [
+    "FilmBrandLookup",
+    "LiveCompare",
+    "generic_keys",
+    "generic_names",
+    "load_brand_rows",
+    "load_dvd_ids",
+    "same_dvd_film",
+]
 
 _BRAND_COLUMN = {FacetKind.STUDIO: "maker_id", FacetKind.PUBLISHER: "label_id"}
 
@@ -93,29 +112,67 @@ async def generic_names(db: R18Database, kind: FacetKind, names: Collection[str]
     return {n for n in names if match_key(n) in keys}
 
 
+@dataclass(frozen=True, slots=True)
+class LiveCompare:
+    """一部片快照里记的牌子编号和现查的不一致 (只记同步真正查过的片, 按需比较)."""
+
+    ref: FilmRef
+    snapshot_id: int
+    live_id: int | None
+    """现查的牌子编号; 现查认不到这部片 / 没有牌子编号 / 年份对不上分不清哪一行时为 ``None``."""
+    snapshot_content_id: str | None
+    live_content_id: str | None
+    """现查选中的主行 (``content_id``); 认不到为 ``None``."""
+    r18_sourced: bool
+
+
 class FilmBrandLookup:
     """一部片在 r18dev 里属于哪个牌子 (maker_id / label_id): 与刮削同一套选行逻辑 (``find_video_rows`` + ``pick_rows``, 不取演员等别的信息).
 
     同一部片 (番号 + 年份) 只查一次, 片商与厂牌两类共用缓存. 查询失败照常抛出, 由调用方决定怎么降级.
+
+    快照里的编号 (``set_snapshots``): 刮削核对牌子用快照里记的编号, 现查的可能不一样 (r18dev 数据包更新之后、片重刮以前). 按 (类别, 影片 id)
+    查到这部片时才拿快照编号和现查的比一次 (不为没用到的片多查 PG); 不一致的、字段不是取自 r18dev 的, 返回快照里的编号 (与刮削核对同一口径, 同步不来回改),
+    并记下比较结果 (``compares``) 给调用方判断要不要提示重刮.
     """
 
     def __init__(self, db: R18Database) -> None:
         self._db = db
-        self._cache: dict[tuple[str, int | None], tuple[bool, int | None, int | None]] = {}
+        self._cache: dict[tuple[str, int | None], tuple[bool, int | None, int | None, str | None]] = {}
+        self._snapshots: dict[FacetKind, dict[int, SnapshotBrandId]] = {}
+        self._compares: dict[FacetKind, dict[int, LiveCompare]] = {}
+
+    def set_snapshots(self, kind: FacetKind, snapshots: Collection[SnapshotBrandId]) -> None:
+        self._snapshots[kind] = {s.ref.metadata_id: s for s in snapshots}
+        self._compares[kind] = {}
+
+    def compares(self, kind: FacetKind) -> list[LiveCompare]:
+        return list(self._compares.get(kind, {}).values())
+
+    def compare_of(self, kind: FacetKind, metadata_id: int) -> LiveCompare | None:
+        return self._compares.get(kind, {}).get(metadata_id)
 
     async def brand_id(self, kind: FacetKind, film: FilmRef) -> FilmBrandId:
         key = (film.number.upper(), film.year)
         if key not in self._cache:
             self._cache[key] = await self._fetch(film)
-        in_r18, maker_id, label_id = self._cache[key]
-        return FilmBrandId(in_r18=in_r18, brand_id=maker_id if kind is FacetKind.STUDIO else label_id)
+        in_r18, maker_id, label_id, content_id = self._cache[key]
+        live = maker_id if kind is FacetKind.STUDIO else label_id
+        snap = self._snapshots.get(kind, {}).get(film.metadata_id)
+        if snap is not None and not (in_r18 and live == snap.brand_id):
+            self._compares[kind][film.metadata_id] = LiveCompare(
+                film, snap.brand_id, live if in_r18 else None, snap.content_id, content_id, snap.r18_sourced
+            )
+            if not snap.r18_sourced:
+                return FilmBrandId(in_r18=True, brand_id=snap.brand_id)
+        return FilmBrandId(in_r18=in_r18, brand_id=live)
 
-    async def _fetch(self, film: FilmRef) -> tuple[bool, int | None, int | None]:
+    async def _fetch(self, film: FilmRef) -> tuple[bool, int | None, int | None, str | None]:
         async with self._db.session() as session:
             rows = await R18Repository(session).find_video_rows(film.number)
         picked = pick_rows(rows, content_id_candidates(film.number), film.year)
         if picked is None:
-            return False, None, None
+            return False, None, None, None
         main, partner = picked
         # 年份没选中行、而候选行里有不止一个牌子编号 (同一个番号被不同年代 / 不同牌子复用): 分不清是哪一部, 按认不到处理.
         ambiguous = not year_matched(rows, film.year)
@@ -127,4 +184,5 @@ class FilmBrandLookup:
             else (main.get(column) if main.get(column) is not None else (partner or {}).get(column))
             for column in (_BRAND_COLUMN[FacetKind.STUDIO], _BRAND_COLUMN[FacetKind.PUBLISHER])
         ]
-        return True, ids[0], ids[1]
+        content_id = main.get("content_id")
+        return True, ids[0], ids[1], str(content_id) if content_id else None

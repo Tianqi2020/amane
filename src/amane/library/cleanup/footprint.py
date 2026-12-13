@@ -302,7 +302,7 @@ def _render_products(
             library,
             metadata,
             source,
-            file_info=replace(parse_file_info(item.path), definition=item.definition),
+            file_info=replace(parse_file_info(item.path, has_subtitle=item.has_subtitle), definition=item.definition),
             safe_dirs=None,
             actor_genders=(actor_genders or {}).get(metadata.id or 0),
         )

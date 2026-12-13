@@ -1,6 +1,8 @@
 import asyncio
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
+import structlog
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -9,11 +11,14 @@ from .shielded import new_session
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
     from ..config.manager import RatingConfig
     from .embeddings import EmbeddingStore
+
+logger = structlog.get_logger()
 
 
 class MediaChangeHook(Protocol):
@@ -40,6 +45,7 @@ class Repository(
     repos.OrganizeHistoryRepoMixin,
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
+    repos.PerformerFlagsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
@@ -67,6 +73,8 @@ class Repository(
         self._rating_config = rating_config
         self._group_notifier: Callable[[list[int]], None] | None = None
         self._actor_scrape_gate: Callable[[], bool] | None = None
+        self._performer_flag_gate: Callable[[], bool] | None = None  # (fork)
+        self._performer_flag_pending: Path | None = None  # (fork)
 
     @property
     def embeddings(self) -> EmbeddingStore | None:
@@ -79,6 +87,37 @@ class Repository(
     def set_actor_scrape_gate(self, gate: Callable[[], bool] | None) -> None:
         """新建演员时是否自动排 ACTOR_SCRAPE 的开关读取; 运行时挂接, 每次现读热配置, 热重载后立即生效."""
         self._actor_scrape_gate = gate
+
+    def set_performer_flag_gate(self, gate: Callable[[], bool] | None) -> None:  # (fork)
+        """演员别名变动后是否排「变性/伪娘类标记重算」的开关读取; 运行时挂接, 每次现读热配置."""
+        self._performer_flag_gate = gate
+
+    def set_performer_flag_pending(self, path: Path | None) -> None:  # (fork)
+        """「标记待重算」的标记文件位置 (运行时挂接, 在数据目录下); 没挂接 (测试) 时标记是空操作."""
+        self._performer_flag_pending = path
+
+    def mark_performer_flags_pending(self) -> None:  # (fork)
+        """刮削 / 改别名后只记一笔「待重算」; 真正的重算由 ``performer_flag.auto`` 循环按最短间隔排队 (批量刮削不会排出成百上千次全量重算).
+
+        会在写会话的提交前钩子里调用: 写文件失败 (``OSError``) 只记 warning, 不抛 (否则改别名的事务会跟着回滚); 代价是这次变动要等下次触发才重算.
+        """
+        path = self._performer_flag_pending
+        if path is None or path.exists():
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
+        except OSError:
+            logger.warning("performer flag pending mark failed", path=str(path), exc_info=True)
+
+    def performer_flags_pending(self) -> bool:  # (fork)
+        path = self._performer_flag_pending
+        return path is not None and path.exists()
+
+    def clear_performer_flags_pending(self) -> None:  # (fork)
+        path = self._performer_flag_pending
+        if path is not None:
+            path.unlink(missing_ok=True)
 
     def set_media_hook(self, hook: MediaChangeHook | None) -> None:
         """热重载替换语义服务时重设; 元数据写库路径据此重算向量."""

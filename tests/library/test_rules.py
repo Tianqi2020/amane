@@ -6,10 +6,10 @@ import pytest
 from pydantic import ValidationError
 
 from amane.db.models import Library
+from amane.library import list_companion_subtitles
 from amane.library.rules import (
     compile_skip_patterns,
     foreign_file_size_floor,
-    has_companion_subtitle,
     is_archive,
     is_download_in_progress,
     is_in_reserved_dir,
@@ -215,20 +215,22 @@ COMPANION_SUBTITLE_CASES = [
 
 
 @pytest.mark.parametrize(("names", "extensions", "video", "found"), COMPANION_SUBTITLE_CASES)
-def test_has_companion_subtitle(tmp_path: Path, names: list[str], extensions: list[str], video: str, found: bool):
+def test_companion_subtitle_association(
+    tmp_path: Path, names: list[str], extensions: list[str], video: str, found: bool
+):
     for name in names:
         (tmp_path / name).touch()
-    assert has_companion_subtitle.sync(tmp_path / video, extensions) is found
+    assert bool(list_companion_subtitles.sync(tmp_path / video, extensions)) is found
 
 
-def test_has_companion_subtitle_ignores_directories(tmp_path: Path):
+def test_companion_subtitle_ignores_directories(tmp_path: Path):
     (tmp_path / "video.mp4").touch()
     (tmp_path / "nested.srt").mkdir()
-    assert has_companion_subtitle.sync(tmp_path / "video.mp4", [".srt"]) is False
+    assert list_companion_subtitles.sync(tmp_path / "video.mp4", [".srt"]) == []
 
 
-def test_has_companion_subtitle_missing_directory_is_false(tmp_path: Path):
-    assert has_companion_subtitle.sync(tmp_path / "gone" / "video.mp4", [".srt"]) is False
+def test_companion_subtitle_missing_directory_is_empty(tmp_path: Path):
+    assert list_companion_subtitles.sync(tmp_path / "gone" / "video.mp4", [".srt"]) == []
 
 
 SUBTITLE_ASSOCIATION_CASES = [
