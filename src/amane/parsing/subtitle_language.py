@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 #: 判定规则版本: 改规则或阈值时手动加一, 库里已有的判定记录随之作废重判.
-SUBTITLE_RULE_VERSION = 1
+SUBTITLE_RULE_VERSION = 2
 #: 读字幕正文的字节上限; 文件更大时只取开头, 末尾被截断的多字节字符按未完成处理.
 SUBTITLE_READ_LIMIT_BYTES = 64 * 1024
 #: 去掉标记后的文字 (字母类字符) 少于此数无从判定, 记为「其它」.
@@ -22,9 +22,11 @@ MIN_LETTER_COUNT = 20
 #: 汉字占文字的比例达到此值判为中文 (含双语字幕里汉字比英文字母少的情形); 同时必须有中文特有字.
 HAN_RATIO_CHINESE = 0.20
 #: 只在中文里用 (简体常用字, 以及日文不用的繁体字) 的字. 日文汉字与中文共用的字不放进来.
-ZH_ONLY_CHARS = frozenset("们們这這吗嗎呢吧么麼没沒个個你她哪怎咱啥给給还還让讓说說")
+ZH_ONLY_CHARS = frozenset("们們这這吗嗎呢吧么麼沒个你她哪怎咱啥给还让讓说說")
 #: 汉字数不少于此值才看特有字信号.
 MIN_HAN_FOR_ZH_ONLY = 20
+#: 至少命中几种不同的特有字才算信号 (日文里偶尔出现的单个字重复多次不够).
+MIN_ZH_ONLY_DISTINCT = 2
 #: 特有字占汉字的比例达到此值判为中文, 优先于假名比 (中日双语字幕里假名比会很高).
 ZH_ONLY_RATIO_CHINESE = 0.02
 #: UTF-8 解码出替换字符的比例不超过此值时容错, 仍按 UTF-8 (少量坏字节不该让整份回落到别的编码).
@@ -244,7 +246,9 @@ def judge_subtitle_text(text: str) -> TextStats:
     total = len(letters)
     han_count = sum(1 for ch in letters if is_han(ch))
     kana_count = sum(1 for ch in letters if is_kana(ch))
-    zh_only_count = sum(1 for ch in letters if ch in ZH_ONLY_CHARS)
+    zh_only_chars = [ch for ch in letters if ch in ZH_ONLY_CHARS]
+    zh_only_count = len(zh_only_chars)
+    zh_only_kinds = len(set(zh_only_chars))
     han = han_count / total if total else 0.0
     kana = kana_count / total if total else 0.0
     zh_only = zh_only_count / han_count if han_count else 0.0
@@ -252,13 +256,13 @@ def judge_subtitle_text(text: str) -> TextStats:
     def stats(verdict: SubtitleVerdict) -> TextStats:
         return TextStats(verdict, han, kana, zh_only, total)
 
-    if han_count >= MIN_HAN_FOR_ZH_ONLY and zh_only_count and zh_only >= ZH_ONLY_RATIO_CHINESE:
+    if han_count >= MIN_HAN_FOR_ZH_ONLY and zh_only_kinds >= MIN_ZH_ONLY_DISTINCT and zh_only >= ZH_ONLY_RATIO_CHINESE:
         return stats(SubtitleVerdict.CHINESE)
     if total < MIN_LETTER_COUNT:
         return stats(SubtitleVerdict.OTHER)
     if kana >= KANA_RATIO_JAPANESE:
         return stats(SubtitleVerdict.JAPANESE)
-    if han >= HAN_RATIO_CHINESE and zh_only_count:
+    if han >= HAN_RATIO_CHINESE and zh_only_kinds >= MIN_ZH_ONLY_DISTINCT:
         return stats(SubtitleVerdict.CHINESE)
     return stats(SubtitleVerdict.OTHER)
 
