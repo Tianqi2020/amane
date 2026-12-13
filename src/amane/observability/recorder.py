@@ -200,6 +200,7 @@ class Recorder:
         content_type: str | None,
         body: bytes | None,
         elapsed_ms: int | None,
+        queue_ms: int | None = None,
         attempts: int | None = None,
         capture_body: bool = True,
     ) -> None:
@@ -227,6 +228,7 @@ class Recorder:
                     body_file=body_file,
                     body_size=body_size,
                     elapsed_ms=elapsed_ms,
+                    queue_ms=queue_ms,
                 ),
                 body=stored,
             )
@@ -239,6 +241,8 @@ class Recorder:
             "status": status,
             "elapsed_ms": elapsed_ms,
         }
+        if queue_ms is not None:
+            payload["queue_ms"] = queue_ms
         if error:
             payload["error"] = error
         if attempts is not None:

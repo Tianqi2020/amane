@@ -24,6 +24,7 @@ class HttpExchangeRecorder(Protocol):
         content_type: str | None,
         body: bytes | None,
         elapsed_ms: int | None,
+        queue_ms: int | None = None,
         attempts: int | None = None,
         capture_body: bool = True,
     ) -> None: ...
