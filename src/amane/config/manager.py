@@ -1451,34 +1451,48 @@ class SourcesPurgeScope(StrEnum):
     SUPERSEDED_ONLY = "superseded_only"
     """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
     ALL = "all"
-    """当前快照也可以清 (超过保留期没再观测到的); **待用户确认**: 确认前接口与自动清理遇到它一律拒绝 (409 / 跳过)."""
+    """当前快照也可以清 (超过保留期没再观测到的); 第二层在用的快照与回填来的唯一最新一份 (``superseded_by = 0``) 仍永不清."""
 
 
 class SourcesConfig(SettingsModel):
     """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
 
-    清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
     保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
     """
 
-    retention_months: int = Field(
-        default=6,
+    retention_days: int = Field(
+        default=180,
         ge=1,
-        le=120,
-        description="被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理",
+        le=3650,
+        description="保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 180 天",
     )
     purge_scope: SourcesPurgeScope = Field(
         default=SourcesPurgeScope.SUPERSEDED_ONLY,
         description=(
-            '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: '
-            "确认前手动清理与自动清理遇到它一律拒绝)"
+            '清理范围. "superseded_only" (默认, 推荐) 只清已被替换的旧版本; "all" 当前版本超过保留期没再出现过的也清, '
+            "但第二层还在引用的、以及回填来的唯一最新一份始终保留"
         ),
-        json_schema_extra={"x-hidden": True},
     )
     auto_purge: bool = Field(
         default=False,
-        description="自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭",
+        description="自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_retention_months(cls, data: Any) -> Any:
+        """旧键 ``retention_months`` (月) 换成 ``retention_days`` (天): 一个月按 30.4375 天四舍五入, 夹在 1 ~ 3650 内.
+
+        新键已存在时旧键直接丢弃 (以新键为准). 旧键只在磁盘上的旧配置里出现过, 不能被 ``load_lenient`` 当未知键悄悄丢掉.
+        """
+        if not isinstance(data, dict) or "retention_months" not in data:
+            return data
+        migrated = dict(data)
+        months = migrated.pop("retention_months")
+        if "retention_days" not in migrated and isinstance(months, int | float) and not isinstance(months, bool):
+            migrated["retention_days"] = min(3650, max(1, round(months * 30.4375)))
+        return migrated
 
 
 class SrConfig(SettingsModel):
