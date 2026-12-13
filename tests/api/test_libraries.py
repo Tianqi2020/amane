@@ -7,10 +7,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import TaskType
+from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT
 from amane.organize import VIDEO_TEMPLATE_DEFAULT
 from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
     from httpx2 import AsyncClient, Response
 
     from amane.db.repository import Repository
@@ -789,3 +791,46 @@ async def test_copy_resources_default_excludes_trailer(client: AsyncClient, repo
     assert set(created.json()["copy_resources"]) == {"thumb", "poster", "extrafanart"}
     via_repo = await repo.create_library(name="r", path=str(safe_path))
     assert set(via_repo.copy_resources) == {"thumb", "poster", "extrafanart"}
+
+
+class TestScanOnlyDuplicateAlerts:
+    """只扫描库的同番号告警随库的删除与去向配置变化而清掉."""
+
+    @staticmethod
+    async def _create(client: AsyncClient, path: Path, **extra: object) -> dict[str, object]:
+        path.mkdir(parents=True, exist_ok=True)
+        resp = await client.post("libraries", json={"path": str(path), "scan": False, **extra})
+        assert resp.status_code == 201, resp.text
+        return resp.json()
+
+    @staticmethod
+    def _raise(app: FastAPI, library_id: object) -> str:
+        key = f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}"
+        app.state.runtime.alerts.raise_alert(
+            key, SCAN_ONLY_DUPLICATES_ALERT, "warning", library="x", count="1", detail="d"
+        )
+        return key
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_delete_library_clears_alert(self, client: AsyncClient, app: FastAPI, safe_path: Path) -> None:
+        lib = await self._create(client, safe_path / "scan")
+        other = await self._create(client, safe_path / "other")
+        key, other_key = self._raise(app, lib["id"]), self._raise(app, other["id"])
+
+        assert (await client.delete(f"libraries/{lib['id']}")).status_code == 200
+
+        keys = {a.key for a in app.state.runtime.alerts.items()}
+        assert key not in keys
+        assert other_key in keys
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_library_with_target_clears_alert(
+        self, client: AsyncClient, app: FastAPI, safe_path: Path
+    ) -> None:
+        lib = await self._create(client, safe_path / "scan")
+        key = self._raise(app, lib["id"])
+
+        resp = await client.patch(f"libraries/{lib['id']}", json={"organize_target_path": str(safe_path / "dest")})
+
+        assert resp.status_code == 200, resp.text
+        assert key not in {a.key for a in app.state.runtime.alerts.items()}
