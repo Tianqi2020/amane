@@ -741,3 +741,21 @@ async def test_close_without_open_then_reuse_raises(tmp_path: Path) -> None:
     assert not (tmp_path / SOURCES_DB_NAME).exists()
     with pytest.raises(StoreClosedError):
         await store.connection()
+
+
+@pytest.mark.asyncio
+async def test_movie_actor_credits_reads_the_latest_snapshot_per_site(stores) -> None:
+    store, _ = stores
+    kinds = {"subject_kind": "movie", "subject_key": "AAA-001"}
+    first = _obs(key="javdb", actors=[{"name": "旧名", "gender": "female"}])
+    await store.record_observations(**kinds, observations=[first])
+    second = _obs(key="javdb", actors=[{"name": "新名", "gender": "female"}, {"name": "另一人"}])
+    await store.record_observations(
+        **kinds, observations=[second, _obs(key="dmm", actors=["字符串名"]), _obs(key="r18dev")]
+    )
+    await store.record_observations(
+        subject_kind="actor", subject_key="AAA-001", observations=[_obs(key="minnano", actors=[{"name": "x"}])]
+    )
+    credits = await store.movie_actor_credits(["AAA-001", "NONE-001"])
+    assert credits == {"AAA-001": {"javdb": ("新名", "另一人"), "dmm": ("字符串名",)}}
+    assert await store.movie_actor_credits([]) == {}

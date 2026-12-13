@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
 from sqlmodel import select
 
+from amane.aggregate.models import SiteObservation
 from amane.config import FacetDedupConfig, HotSettings
 from amane.db import raw_archive
 from amane.db.models import (
@@ -28,14 +30,24 @@ from amane.db.repo_types import ActorFieldChange, ActorMergeArchive
 from amane.db.repos.actor_merge_archive import restore_target_fields
 from amane.enums import ActorField
 from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload
+from amane.sources import SOURCES_DB_NAME, SourcesStore
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from amane.db.repository import Repository
     from amane.handlers.models import ActorDupMergeResult
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def sources(tmp_path: Path) -> AsyncIterator[SourcesStore]:
+    """来源库 (第一层): 强证据还要有交叉署名佐证, 取自这里的影片快照."""
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    yield store
+    await store.close()
 
 
 @pytest_asyncio.fixture
@@ -84,10 +96,42 @@ async def _actor(
     return actor.id
 
 
-async def _run(repo: Repository, *, dry_run: bool, sync_nfo: bool = False) -> ActorDupMergeResult:
+async def sign(
+    store: SourcesStore, number: str, names: list[str], site: str = "javdb", *, fetched: datetime | None = None
+) -> None:
+    """来源库里记一份站点快照: 这个站把这部片署成了 ``names``."""
+    observation = SiteObservation(
+        key=site,
+        payload={"number": number, "actors": [{"name": n, "gender": "female"} for n in names]},
+        detail_url=f"https://{site}.test/{number}",
+        fetched_at=fetched or datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    await store.record_observations(subject_kind="movie", subject_key=number, observations=[observation])
+
+
+async def _cross_sign(repo: Repository, store: SourcesStore) -> None:
+    """让每对共用某个站点 id 的实体互相有交叉署名 (各自的第一部片在 javdb 署成对方的名字): 旧测试关心合并本身, 不关心佐证."""
+    by_id: dict[tuple[str, str, str], list[Any]] = {}
+    for item in await repo.list_actor_dup_inputs():
+        for site, mapping in item.site_ids.items():
+            for key, value in mapping.items():
+                by_id.setdefault((site, key, value), []).append(item)
+    for members in by_id.values():
+        for owner in members:
+            for other in members:
+                if owner.id != other.id and owner.films:
+                    [meta] = await repo.get_metadata_by_ids([min(owner.films)])
+                    await sign(store, meta.number, [other.name])
+
+
+async def _run(
+    repo: Repository, store: SourcesStore, *, dry_run: bool, sync_nfo: bool = False, cross: bool = True
+) -> ActorDupMergeResult:
     hot = HotSettings()
     hot.facet_dedup = FacetDedupConfig(sync_nfo=sync_nfo)
-    result = await ActorDupMergeHandler(repo, hot).handle(ActorDupMergePayload(dry_run=dry_run))
+    if cross:
+        await _cross_sign(repo, store)
+    result = await ActorDupMergeHandler(repo, hot, store).handle(ActorDupMergePayload(dry_run=dry_run))
     assert result.success and result.result is not None
     return result.result
 
@@ -96,7 +140,9 @@ async def _exists(repo: Repository, actor_id: int) -> bool:
     return await repo.get_actor(actor_id) is not None
 
 
-async def test_strong_evidence_merges_keeps_aliases_moves_films_and_archives(repo: Repository, tmp_path: Path) -> None:
+async def test_strong_evidence_merges_keeps_aliases_moves_films_and_archives(
+    repo: Repository, tmp_path: Path, sources: SourcesStore
+) -> None:
     raw_archive.set_archive_dir(tmp_path / "archive")
     try:
         # 甲: 影片多 -> 主实体; 乙: 影片少 -> 被并入. 两个独立站点组 (minnano、avbase) 一致.
@@ -106,7 +152,7 @@ async def test_strong_evidence_merges_keeps_aliases_moves_films_and_archives(rep
         gone = await _actor(
             repo, "测试乙", ["B-1"], provider_ids=STRONG, aliases=["乙乙"], raw={"minnano": {"name": "测试乙"}}
         )
-        result = await _run(repo, dry_run=False)
+        result = await _run(repo, sources, dry_run=False)
     finally:
         raw_archive.set_archive_dir(None)
 
@@ -135,15 +181,15 @@ async def test_strong_evidence_merges_keeps_aliases_moves_films_and_archives(rep
     )
 
 
-async def test_tie_on_film_count_picks_smaller_id(repo: Repository) -> None:
+async def test_tie_on_film_count_picks_smaller_id(repo: Repository, sources: SourcesStore) -> None:
     first = await _actor(repo, "先到者", ["T-1"], provider_ids=STRONG)
     second = await _actor(repo, "后到者", ["T-2"], provider_ids=STRONG)
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert result.groups[0].primary.id == min(first, second)
     assert await _exists(repo, first) and not await _exists(repo, second)
 
 
-async def test_dry_run_lists_groups_but_writes_nothing(repo: Repository, tmp_path: Path) -> None:
+async def test_dry_run_lists_groups_but_writes_nothing(repo: Repository, tmp_path: Path, sources: SourcesStore) -> None:
     raw_archive.set_archive_dir(tmp_path / "archive")
     try:
         a = await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
@@ -151,7 +197,7 @@ async def test_dry_run_lists_groups_but_writes_nothing(repo: Repository, tmp_pat
         # 弱证据: 只有一个站点组一致
         c = await _actor(repo, "测试丙", ["C-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
         d = await _actor(repo, "测试丁", ["D-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
-        result = await _run(repo, dry_run=True)
+        result = await _run(repo, sources, dry_run=True)
     finally:
         raw_archive.set_archive_dir(None)
 
@@ -164,11 +210,11 @@ async def test_dry_run_lists_groups_but_writes_nothing(repo: Repository, tmp_pat
     assert (await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC], limit=5)) == []
 
 
-async def test_weak_evidence_goes_to_pending_and_is_not_merged(repo: Repository) -> None:
+async def test_weak_evidence_goes_to_pending_and_is_not_merged(repo: Repository, sources: SourcesStore) -> None:
     c = await _actor(repo, "测试丙", ["C-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
     d = await _actor(repo, "测试丁", ["D-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
 
-    first = await _run(repo, dry_run=False)
+    first = await _run(repo, sources, dry_run=False)
     assert first.groups[0].outcome == "pending_added" and first.pending_added == 1
     assert await _exists(repo, c) and await _exists(repo, d)
     reviews, _ = await repo.list_facet_dedup_reviews()
@@ -176,62 +222,64 @@ async def test_weak_evidence_goes_to_pending_and_is_not_merged(repo: Repository)
     assert review.status is FacetDedupStatus.PENDING and review.source is FacetDedupSource.SITE_ID
     assert "弱证据" in review.reason and "minnano" in review.reason
 
-    again = await _run(repo, dry_run=False)  # 重跑不重复记
+    again = await _run(repo, sources, dry_run=False)  # 重跑不重复记
     assert again.groups[0].outcome == "pending_exists" and again.pending_added == 0
     assert (await repo.list_facet_dedup_reviews())[1] == 1
 
 
-async def test_site_conflict_goes_to_pending(repo: Repository) -> None:
+async def test_site_conflict_goes_to_pending(repo: Repository, sources: SourcesStore) -> None:
     """756/760 型: minnano、avbase 一致, 但 wikidata 不同 -> 待审, 不合并."""
     ids = {"minnano": "https://www.minnano-av.com/actress5.html", "avbase": "859"}
     a = await _actor(repo, "测试甲", ["A-1"], provider_ids={**ids, "wikidata": "Q1"})
     b = await _actor(repo, "测试乙", ["B-1"], provider_ids={**ids, "wikidata": "Q2"})
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert (result.strong, result.weak, result.merged_groups) == (0, 1, 0)
     assert "wikidata 不同" in result.groups[0].reasons[0]
     assert await _exists(repo, a) and await _exists(repo, b)
 
 
-async def test_declined_pair_is_not_proposed_again(repo: Repository) -> None:
+async def test_declined_pair_is_not_proposed_again(repo: Repository, sources: SourcesStore) -> None:
     await _actor(repo, "测试丙", ["C-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
     await _actor(repo, "测试丁", ["D-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
-    await _run(repo, dry_run=False)
+    await _run(repo, sources, dry_run=False)
     [review] = (await repo.list_facet_dedup_reviews())[0]
     assert review.id is not None
     await repo.reject_facet_dedup(review.id)
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert result.declined == 1 and result.groups[0].outcome == "declined" and result.pending_added == 0
 
 
-async def test_locked_aliases_demote_strong_to_pending(repo: Repository) -> None:
+async def test_locked_aliases_demote_strong_to_pending(repo: Repository, sources: SourcesStore) -> None:
     main = await _actor(repo, "测试甲", ["A-1", "A-2"], provider_ids=STRONG)
     other = await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
     await repo.set_actor_locks(main, [ActorField.ALIASES])
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert (result.strong, result.weak, result.merged_groups) == (0, 1, 0)
     assert "被锁定的字段 (aliases)" in result.groups[0].reasons[0]
     assert await _exists(repo, other)
 
 
-async def test_merge_queues_nfo_sync_when_enabled(repo: Repository) -> None:
+async def test_merge_queues_nfo_sync_when_enabled(repo: Repository, sources: SourcesStore) -> None:
     await _actor(repo, "测试甲", ["A-1", "A-2"], provider_ids=STRONG)
     await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
-    result = await _run(repo, dry_run=False, sync_nfo=True)
+    result = await _run(repo, sources, dry_run=False, sync_nfo=True)
     assert result.nfo_sync_tasks == 1
     assert len(await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC], limit=5)) == 1
 
 
-async def test_pending_rows_survive_actor_facet_dedup(repo: Repository) -> None:
+async def test_pending_rows_survive_actor_facet_dedup(repo: Repository, sources: SourcesStore) -> None:
     """分类查重 (演员) 整体重算待审行时, 站点 id 核对的待审行不被清掉."""
     await _actor(repo, "测试丙", ["C-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
     await _actor(repo, "测试丁", ["D-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
-    await _run(repo, dry_run=False)
+    await _run(repo, sources, dry_run=False)
     assert (await repo.list_facet_dedup_reviews())[1] == 1
     await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [])
     assert (await repo.list_facet_dedup_reviews())[1] == 1
 
 
-async def test_declined_pair_inside_a_three_member_strong_group_demotes_the_whole_group(repo: Repository) -> None:
+async def test_declined_pair_inside_a_three_member_strong_group_demotes_the_whole_group(
+    repo: Repository, sources: SourcesStore
+) -> None:
     """用户驳回过 {甲, 乙}: 强证据的 {甲, 乙, 丙} 整组转待审, 不合并 (驳回的这一对不能被第三者绕回去)."""
     ab = {"minnano": "https://www.minnano-av.com/actress300.html", "avbase": "300"}
     bc = {"javdb": "J300", "theporndb": "T300"}
@@ -253,7 +301,7 @@ async def test_declined_pair_inside_a_three_member_strong_group_demotes_the_whol
             )
         )
         await session.commit()
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert (result.strong, result.weak, result.merged_groups, result.pending_added) == (0, 1, 0, 1)
     assert "驳回" in result.groups[0].reasons[0]
     assert all([await _exists(repo, i) for i in (a, b, c)])
@@ -261,14 +309,16 @@ async def test_declined_pair_inside_a_three_member_strong_group_demotes_the_whol
     assert [set(r.names) for r in reviews] == [{"测试甲", "测试乙", "测试丙"}]
 
 
-async def test_locked_field_on_either_side_or_pinned_name_demotes_to_pending(repo: Repository) -> None:
+async def test_locked_field_on_either_side_or_pinned_name_demotes_to_pending(
+    repo: Repository, sources: SourcesStore
+) -> None:
     main = await _actor(repo, "测试甲", ["A-1", "A-2"], provider_ids=STRONG)
     other = await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
     await repo.set_actor_locks(other, [ActorField.HEIGHT])  # 被并方有锁 (不是别名也算)
-    result = await _run(repo, dry_run=True)
+    result = await _run(repo, sources, dry_run=True)
     assert (result.strong, result.weak) == (0, 1) and "被锁定的字段 (height)" in result.groups[0].reasons[0]
     await repo.set_actor_locks(other, [])
-    assert (await _run(repo, dry_run=True)).strong == 1
+    assert (await _run(repo, sources, dry_run=True)).strong == 1
     # 展示名是用户亲手改的 (renamed 标记行)
     async with repo._write_session() as session:
         from amane.db.models import FacetDedupReview
@@ -286,12 +336,14 @@ async def test_locked_field_on_either_side_or_pinned_name_demotes_to_pending(rep
             )
         )
         await session.commit()
-    result = await _run(repo, dry_run=True)
+    result = await _run(repo, sources, dry_run=True)
     assert (result.strong, result.weak) == (0, 1) and "亲手定" in result.groups[0].reasons[0]
     assert await _exists(repo, main) and await _exists(repo, other)
 
 
-async def test_undo_restores_both_sides_to_the_state_before_the_merge(repo: Repository, tmp_path: Path) -> None:
+async def test_undo_restores_both_sides_to_the_state_before_the_merge(
+    repo: Repository, tmp_path: Path, sources: SourcesStore
+) -> None:
     raw_archive.set_archive_dir(tmp_path / "archive")
     try:
         main = await _actor(
@@ -335,7 +387,7 @@ async def test_undo_restores_both_sides_to_the_state_before_the_merge(repo: Repo
         before_main = dump(await repo.get_actor(main))
         before_gone = dump(await repo.get_actor(gone))
         before_aliases = (set(await repo.get_actor_aliases(main)), set(await repo.get_actor_aliases(gone)))
-        result = await _run(repo, dry_run=False)
+        result = await _run(repo, sources, dry_run=False)
         assert result.merged_groups == 1 and not await _exists(repo, gone)
         merged_main = dump(await repo.get_actor(main))
         assert merged_main["height"] == 160 and merged_main != before_main  # 被并方的字段填进了主实体
@@ -355,11 +407,11 @@ async def test_undo_restores_both_sides_to_the_state_before_the_merge(repo: Repo
             assert len(rows) == 1, model
 
 
-async def test_undo_leaves_target_fields_changed_after_the_merge(repo: Repository) -> None:
+async def test_undo_leaves_target_fields_changed_after_the_merge(repo: Repository, sources: SourcesStore) -> None:
     main = await _actor(repo, "测试甲", ["A-1", "A-2"], provider_ids=STRONG)
     gone = await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
     await repo.update_actor(gone, height=160)
-    await _run(repo, dry_run=False)
+    await _run(repo, sources, dry_run=False)
     await repo.update_actor(main, height=170)  # 合并后用户改过
     [review] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.SITE_ID]
     assert review.id is not None and await repo.undo_facet_group(review.id) is not None
@@ -369,7 +421,7 @@ async def test_undo_leaves_target_fields_changed_after_the_merge(repo: Repositor
 
 
 async def test_stale_merge_leaves_no_discarded_archive(
-    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sources: SourcesStore
 ) -> None:
     """合并因名字对不上作废 (stale) 时, 不留下「已并掉」的存档."""
     raw_archive.set_archive_dir(tmp_path / "archive")
@@ -381,7 +433,7 @@ async def test_stale_merge_leaves_no_discarded_archive(
             return None
 
         monkeypatch.setattr(repo, "merge_facet_group", stale)
-        result = await _run(repo, dry_run=False)
+        result = await _run(repo, sources, dry_run=False)
     finally:
         raw_archive.set_archive_dir(None)
     assert result.stale == 1 and result.groups[0].outcome == "stale"
@@ -389,7 +441,7 @@ async def test_stale_merge_leaves_no_discarded_archive(
 
 
 async def test_pending_outcome_is_stale_when_names_no_longer_exist(
-    repo: Repository, monkeypatch: pytest.MonkeyPatch
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, sources: SourcesStore
 ) -> None:
     await _actor(repo, "测试丙", ["C-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
     await _actor(repo, "测试丁", ["D-1"], provider_ids={"minnano": "https://www.minnano-av.com/actress9.html"})
@@ -403,12 +455,13 @@ async def test_pending_outcome_is_stale_when_names_no_longer_exist(
         return None
 
     monkeypatch.setattr(repo, "add_pending_facet_dedup", declined)
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert result.stale == 1 and result.groups[0].outcome == "stale"
 
 
 async def _merged_pair(
     repo: Repository,
+    sources: SourcesStore,
     *,
     main_fields: dict[str, Any] | None = None,
     gone_raw: dict[str, dict[str, object]] | None = None,
@@ -426,16 +479,16 @@ async def _merged_pair(
         async with repo._write_session() as session:
             session.add(ActorIdentityRecord(actor_id=gone, site=gone_record_site, evidence="none", status="accepted"))
             await session.commit()
-    result = await _run(repo, dry_run=False)
+    result = await _run(repo, sources, dry_run=False)
     assert result.merged_groups == 1 and not await _exists(repo, gone)
     [review] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.SITE_ID]
     assert review.id is not None
     return main, gone, review.id
 
 
-async def test_undo_restores_field_sources_with_the_field(repo: Repository) -> None:
+async def test_undo_restores_field_sources_with_the_field(repo: Repository, sources: SourcesStore) -> None:
     """合并带进来的字段与它的来源记录一起还原; 合并后别的字段的来源记录是新写的, 不动."""
-    main, _gone, review_id = await _merged_pair(repo, height=160, field_sources={"height": "minnano"})
+    main, _gone, review_id = await _merged_pair(repo, sources, height=160, field_sources={"height": "minnano"})
     merged = await repo.get_actor(main)
     assert merged is not None and merged.height == 160 and merged.field_sources.get("height") == "minnano"
     await repo.update_actor(main, field_sources={**merged.field_sources, "cup": "javdb"})  # 合并后只给来源记录加了 cup
@@ -469,8 +522,8 @@ async def test_restore_puts_back_the_previous_source_record_of_a_field(repo: Rep
     assert restored.field_sources == {"bust": "javdb", "cup": "y"}  # 只动 bust 的来源记录
 
 
-async def test_undo_skips_a_field_changed_after_the_merge_and_says_so(repo: Repository) -> None:
-    main, _gone, review_id = await _merged_pair(repo, height=160, field_sources={"height": "minnano"}, bust=85)
+async def test_undo_skips_a_field_changed_after_the_merge_and_says_so(repo: Repository, sources: SourcesStore) -> None:
+    main, _gone, review_id = await _merged_pair(repo, sources, height=160, field_sources={"height": "minnano"}, bust=85)
     await repo.update_actor(main, height=170)
     undone = await repo.undo_facet_group(review_id)
     assert undone is not None and undone.skipped_fields == ["height"] and undone.skipped_groups == []
@@ -479,9 +532,11 @@ async def test_undo_skips_a_field_changed_after_the_merge_and_says_so(repo: Repo
     assert restored.field_sources.get("height") == "minnano"  # 没还原的字段, 来源记录也不动
 
 
-async def test_undo_leaves_the_whole_source_group_when_one_member_changed_after_the_merge(repo: Repository) -> None:
+async def test_undo_leaves_the_whole_source_group_when_one_member_changed_after_the_merge(
+    repo: Repository, sources: SourcesStore
+) -> None:
     """provider_ids / raw / source_urls / image_urls 是一个整体: 合并后任一项被改过, 整组都不还原."""
-    main, _gone, review_id = await _merged_pair(repo, gone_raw={"gfriends": {"note": "x"}}, height=160)
+    main, _gone, review_id = await _merged_pair(repo, sources, gone_raw={"gfriends": {"note": "x"}}, height=160)
     merged = await repo.get_actor(main)
     assert merged is not None and "gfriends" in merged.raw  # 合并把被并方的快照带进了主实体 (raw 被合并改过)
     await repo.update_actor(main, source_urls={"minnano": "https://www.minnano-av.com/actress100.html"})
@@ -494,17 +549,19 @@ async def test_undo_leaves_the_whole_source_group_when_one_member_changed_after_
     assert restored.height is None  # 不在组里的字段照常还原
 
 
-async def test_undo_restores_the_whole_source_group_when_untouched(repo: Repository) -> None:
-    main, _gone, review_id = await _merged_pair(repo, gone_raw={"gfriends": {"note": "x"}})
+async def test_undo_restores_the_whole_source_group_when_untouched(repo: Repository, sources: SourcesStore) -> None:
+    main, _gone, review_id = await _merged_pair(repo, sources, gone_raw={"gfriends": {"note": "x"}})
     undone = await repo.undo_facet_group(review_id)
     assert undone is not None and undone.skipped_groups == []
     restored = await repo.get_actor(main)
     assert restored is not None and "gfriends" not in restored.raw
 
 
-async def test_undo_when_the_original_id_is_taken_rebuilds_under_a_new_id(repo: Repository) -> None:
+async def test_undo_when_the_original_id_is_taken_rebuilds_under_a_new_id(
+    repo: Repository, sources: SourcesStore
+) -> None:
     """撤销时被并方的原 id 已被别的演员占用: 建回时换新 id, 存档里的关联行跟着新 id, 占用者自己的行不被碰."""
-    _main, gone, review_id = await _merged_pair(repo, gone_record_site="javdb", height=160)
+    _main, gone, review_id = await _merged_pair(repo, sources, gone_record_site="javdb", height=160)
     async with repo._write_session() as session:
         session.add(Actor(id=gone, name="占位的人"))
         session.add(ActorIdentityRecord(actor_id=gone, site="minnano", evidence="none", status="accepted"))
@@ -522,9 +579,11 @@ async def test_undo_when_the_original_id_is_taken_rebuilds_under_a_new_id(repo: 
         assert [r.site for r in theirs] == ["minnano"]
 
 
-async def test_undo_reports_a_same_name_actor_instead_of_skipping_silently(repo: Repository) -> None:
+async def test_undo_reports_a_same_name_actor_instead_of_skipping_silently(
+    repo: Repository, sources: SourcesStore
+) -> None:
     """撤销时演员库里已有同名实体 (用户后来又建了): 不动它, 撤销结果里列出这个名字."""
-    _main, _gone, review_id = await _merged_pair(repo, height=160)
+    _main, _gone, review_id = await _merged_pair(repo, sources, height=160)
     async with repo._write_session() as session:
         session.add(Actor(name="测试乙"))
         await session.commit()
@@ -532,3 +591,60 @@ async def test_undo_reports_a_same_name_actor_instead_of_skipping_silently(repo:
     assert undone is not None and undone.name_conflicts == ["测试乙"]
     [same] = await repo.get_actors_by_names(["测试乙"])
     assert same.height is None  # 没有拿存档去覆盖用户后建的实体
+
+
+# ---- 交叉署名佐证: 强证据要有影片站把一方的片署成另一方的名字 (来源库 snapshots + 演员影片关系 metadata_actors) ----
+
+OTHER = {"minnano": "https://www.minnano-av.com/actress200.html", "avbase": "77"}
+
+
+async def test_real_run_merges_only_groups_with_cross_credit(repo: Repository, sources: SourcesStore) -> None:
+    """两组站 id 都判强: 甲乙有 javdb 的交叉署名 -> 合并; 丙丁只有旧 NFO 与 avbase 的署名 -> 不算佐证, 记待审."""
+    a = await _actor(repo, "测试甲", ["A-1", "A-2"], provider_ids=STRONG)
+    b = await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    c = await _actor(repo, "测试丙", ["C-1", "C-2"], provider_ids=OTHER)
+    d = await _actor(repo, "测试丁", ["D-1"], provider_ids=OTHER)
+    await sign(sources, "B-1", ["测试甲"])  # 乙名下的 B-1, javdb 署成了甲
+    await sign(sources, "D-1", ["测试丙"], site="local_nfo")
+    await sign(sources, "C-1", ["测试丁"], site="avbase")
+
+    dry = await _run(repo, sources, dry_run=True, cross=False)
+    assert (dry.strong, dry.weak) == (1, 1)
+    strong = next(g for g in dry.groups if g.verdict == "strong")
+    assert any("交叉署名: B-1 javdb=测试甲" in line for line in strong.evidence)
+    weak = next(g for g in dry.groups if g.verdict == "weak")
+    assert "没有交叉署名佐证" in weak.reasons
+
+    result = await _run(repo, sources, dry_run=False, cross=False)
+    assert (result.merged_groups, result.merged_actors, result.pending_added) == (1, 1, 1)
+    assert await _exists(repo, a) and not await _exists(repo, b)
+    assert await _exists(repo, c) and await _exists(repo, d)
+    [review] = (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[0]
+    assert set(review.names) == {"测试丙", "测试丁"} and "没有交叉署名佐证" in review.reason
+
+
+async def test_credit_is_read_from_the_latest_snapshot(repo: Repository, sources: SourcesStore) -> None:
+    """站点后来把署名改回自己: 看最新快照, 旧快照里的署名不再算佐证."""
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    await sign(sources, "B-1", ["测试甲"], fetched=datetime(2026, 11, 1, tzinfo=UTC))
+    assert (await _run(repo, sources, dry_run=True, cross=False)).strong == 1
+    await sign(sources, "B-1", ["测试乙"], fetched=datetime(2026, 12, 2, tzinfo=UTC))
+    result = await _run(repo, sources, dry_run=True, cross=False)
+    assert (result.strong, result.weak) == (0, 1)
+
+
+async def test_multi_actor_film_listing_both_is_not_a_credit(repo: Repository, sources: SourcesStore) -> None:
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    await sign(sources, "B-1", ["测试乙", "测试甲"])
+    result = await _run(repo, sources, dry_run=True, cross=False)
+    assert (result.strong, result.weak) == (0, 1)
+
+
+async def test_without_a_sources_store_strong_groups_are_demoted(repo: Repository) -> None:
+    """来源库没有 (或不可用): 拿不到署名, 强证据一律只降不升, 转待审."""
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    result = await ActorDupMergeHandler(repo, HotSettings()).handle(ActorDupMergePayload(dry_run=True))
+    assert result.result is not None and (result.result.strong, result.result.weak) == (0, 1)

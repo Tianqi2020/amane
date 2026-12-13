@@ -1,6 +1,7 @@
 """ACTOR_DUP_MERGE (台账 Q185): 演员库里同一个人的两条实体, 按资料站 id 核对.
 
-判定在 ``aggregate/actor_dup.py`` (强证据 = 至少两个独立站点组的 id 一致、其中有 minnano / javdb / theporndb 之一、且无矛盾; 其余是弱证据, 只记待审).
+判定在 ``aggregate/actor_dup.py`` (强证据 = 至少两个独立站点组的 id 一致、其中有 minnano / javdb / theporndb 之一、无矛盾, 并且至少有 1 条交叉署名佐证
+(影片站把一方名下的影片署成了另一方的名字, 取自来源库 ``snapshots`` 的最新快照); 其余是弱证据, 只记待审).
 记录用现有的重名查重审核行 (``facet_dedup_reviews``, ``source=site_id``): 强证据合并后记一条 ``auto_merged`` (审核页可撤销),
 弱证据记一条 ``pending`` (审核页人工确认或驳回; 驳回 / 撤销过的名字集合之后不再提). 合并走现有的演员合并路径
 (``Repository.merge_facet_group`` -> ``merge_link_facets``): 保留双方别名、影片关联改指主实体、人物字段填空、源标签与收藏并入.
@@ -16,11 +17,13 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..aggregate.actor_dup import ActorDupInput, DupGroup, Verdict, judge_actor_duplicates
+from ..aggregate.actor_dup import ActorDupInput, DupGroup, FilmCredits, Verdict, judge_actor_duplicates
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.raw_archive import REASON_MERGE_DISCARDED, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
 from ..observability.recorder import get_task_id
+from ..sources import runtime as sources_runtime
+from ..sources.safeopen import DatabaseUnavailable
 from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
@@ -30,6 +33,7 @@ if TYPE_CHECKING:
 
     from ..config import HotSettings
     from ..db.repository import Repository
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -40,15 +44,32 @@ _RESULT_GROUP_LIMIT = 500
 
 
 class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult]):
-    def __init__(self, repo: Repository, hot: HotSettings) -> None:
+    def __init__(self, repo: Repository, hot: HotSettings, sources: SourcesStore | None = None) -> None:
         super().__init__(payload_t=ActorDupMergePayload, result_t=ActorDupMergeResult)
         self._repo = repo
         self._hot = hot
+        self._sources = sources
+
+    async def _load_credits(self, inputs: Sequence[ActorDupInput]) -> FilmCredits:
+        """候选实体名下影片的各站署名 (交叉署名佐证); 来源库不可用时给空的, 强证据都会因没有佐证降为待审 (只降不升)."""
+        candidates = {m for g in judge_actor_duplicates(inputs) for m in g.members}
+        film_ids = {f for a in inputs if a.id in candidates for f in a.films}
+        numbers = await self._repo.get_metadata_numbers(film_ids)
+        store = self._sources or sources_runtime.get_store()
+        if store is None:
+            logger.warning("actor dup merge: sources store unavailable, no cross credits")
+            return FilmCredits(numbers=numbers)
+        try:
+            by_number = await store.movie_actor_credits(list(numbers.values()))
+        except DatabaseUnavailable:
+            logger.warning("actor dup merge: sources db unavailable, no cross credits")
+            return FilmCredits(numbers=numbers)
+        return FilmCredits(numbers=numbers, sites={fid: by_number[n] for fid, n in numbers.items() if n in by_number})
 
     async def handle(self, payload: ActorDupMergePayload) -> TaskResult[ActorDupMergeResult]:
         inputs = await self._repo.list_actor_dup_inputs()
         by_id = {a.id: a for a in inputs}
-        groups = judge_actor_duplicates(inputs)
+        groups = judge_actor_duplicates(inputs, await self._load_credits(inputs))
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         result = ActorDupMergeResult(dry_run=payload.dry_run, actors_checked=len(inputs))
         total = len(groups)
@@ -127,7 +148,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         primary = by_id[group.primary]
         if group.verdict is Verdict.STRONG:
             why = (
-                f"站点 id 核对 (Q185): 强证据 (独立站点组 {', '.join(group.agree_groups)} 一致, 无矛盾); "
+                f"站点 id 核对 (Q185): 强证据 (独立站点组 {', '.join(group.agree_groups)} 一致, 无矛盾, 有交叉署名佐证); "
                 f"主实体 {primary.name} (id {primary.id}, 影片数多者, 打平取 id 小者). "
             )
         else:
