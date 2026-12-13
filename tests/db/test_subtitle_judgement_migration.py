@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, inspect, text
 from amane.db import MediaFile
 from tests.helpers import alembic_config
 
-_PREVIOUS = "b3e8d2a47c15"
+_PREVIOUS = "b249b76ba0c9"
 _TARGET = "191de1bfc67b"
 _INSERT_LIBRARY = (
     "INSERT INTO libraries "

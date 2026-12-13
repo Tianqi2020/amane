@@ -9,13 +9,15 @@ from amane.parsing.subtitle_language import (
     KANA_RATIO_JAPANESE,
     MIN_HAN_FOR_ZH_ONLY,
     MIN_LETTER_COUNT,
-    MIN_LETTERS_FOR_ZH_ONLY,
     MIN_ZH_ONLY_DISTINCT,
+    SUBTITLE_RULE_VERSION,
     UTF8_BAD_RATIO_TOLERATED,
+    ZH_LINE_SHARE_CHINESE,
     ZH_ONLY_CHARS,
     ZH_ONLY_RATIO_CHINESE,
     SubtitleVerdict,
     judge_subtitle_bytes,
+    subtitle_rule_fingerprint,
 )
 
 SIMPLIFIED = [
@@ -181,12 +183,12 @@ def _text(han: int = 0, zh_only: int = 0, kana: int = 0, latin: int = 0) -> byte
 
 
 BOUNDARY: list[tuple[str, bytes, SubtitleVerdict]] = [
-    ("文字数恰为下限且全是特有字: 中文", _text(zh_only=MIN_LETTER_COUNT), C),
-    ("文字数比下限少一个: 无从判定", _text(zh_only=MIN_LETTER_COUNT - 1), OT),
+    ("文字数恰为下限且全是特有字: 中文", _text(zh_only=20), C),
+    ("文字数比下限少一个: 无从判定", _text(zh_only=19), OT),
     ("汉字比恰为阈值 (汉字不足 20): 中文", _text(zh_only=10, latin=40), C),
     ("汉字比略低于阈值: 其它", _text(zh_only=9, latin=41), OT),
-    ("汉字数恰为下限, 汉字比很低: 中文", _text(zh_only=MIN_HAN_FOR_ZH_ONLY, latin=400), C),
-    ("汉字数比下限少一个, 汉字比很低: 其它", _text(zh_only=MIN_HAN_FOR_ZH_ONLY - 1, latin=400), OT),
+    ("汉字数恰为下限, 汉字比很低: 中文", _text(zh_only=20, latin=400), C),
+    ("汉字数比下限少一个, 汉字比很低: 其它", _text(zh_only=19, latin=400), OT),
     ("特有字占比恰为阈值, 假名比很高: 仍判中文", _text(han=98, zh_only=2, kana=100), C),
     ("特有字占比低于阈值, 假名比很高: 日文", _text(han=99, zh_only=1, kana=100), J),
     ("假名比恰为阈值, 汉字没有特有字: 日文", _text(han=50, kana=10, latin=40), J),
@@ -201,11 +203,14 @@ def test_judge_subtitle_thresholds(data: bytes, verdict: SubtitleVerdict) -> Non
 
 
 def test_zh_only_ratio_boundary_constants_match_the_cases() -> None:
-    """边界用例按 2 / 100 取值: 阈值改了这里要同步."""
+    """边界用例按 2 / 100、30 / 100 取值: 阈值改了这里要同步."""
     assert ZH_ONLY_RATIO_CHINESE == 0.02
+    assert ZH_LINE_SHARE_CHINESE == 0.30
     assert MIN_HAN_FOR_ZH_ONLY == 20
     assert HAN_RATIO_CHINESE == 0.20
     assert KANA_RATIO_JAPANESE == 0.10
+    # 边界用例写死 20 / 19, 不引用常量: 引用常量时改了常量用例跟着变, 测试抓不住.
+    assert MIN_LETTER_COUNT == 20
 
 
 def test_truncated_prefix_tolerates_split_character() -> None:
@@ -267,19 +272,102 @@ def test_gb18030_is_preferred_when_both_encodings_decode_and_score_the_same() ->
     assert judge_subtitle_bytes(data).encoding == "gb18030"
 
 
-def test_zh_only_shortcut_needs_enough_text() -> None:
-    """快捷判定要求正文 >= MIN_LETTERS_FOR_ZH_ONLY 个字; 短的中日双语走完整判定 (假名比高判日文)."""
-    assert MIN_LETTERS_FOR_ZH_ONLY == 200
-    long_text = _text(han=98, zh_only=2, kana=100)  # 恰 200 个字: 快捷判定生效
-    assert judge_subtitle_bytes(long_text).verdict is C
-    short_text = _text(han=97, zh_only=2, kana=100)  # 199 个字: 走完整判定, 假名比高
-    assert judge_subtitle_bytes(short_text).verdict is J
+# --- 行层判据: 日文字幕里夹几行中文 (歌词、招牌) 不判中文 ---
+ZH_LYRICS = ["我们的爱像流星划过你的天空", "这一夜你说过不会离开我"]
 
 
-def test_short_bilingual_subtitle_goes_through_the_full_judgement() -> None:
-    """3 条的短中日双语: 不走快捷判定, 完整判定里假名比高判日文 (记录在案的取舍)."""
-    short = srt(_bilingual(ZH12[:3], JA12[:3]))
-    result = judge_subtitle_bytes(short.encode("utf-8"))
-    assert result.letters < MIN_LETTERS_FOR_ZH_ONLY
+def _japanese_body(lines: int) -> list[str]:
+    return [JAPANESE[i % 3] for i in range(lines)]
+
+
+@pytest.mark.parametrize("body_lines", [12, 23, 34], ids=["约260字", "约490字", "约710字"])
+@pytest.mark.parametrize("where", ["片头", "中间"])
+def test_japanese_with_two_chinese_lyric_lines_is_japanese(body_lines: int, where: str) -> None:
+    """复审实测的误判: 几百字日文夹两行中文歌词, 字符层够数 (特有字 >= 2 种、占比 >= 门槛), 行层远不到门槛."""
+    body = _japanese_body(body_lines)
+    lines = ZH_LYRICS + body if where == "片头" else body[: body_lines // 2] + ZH_LYRICS + body[body_lines // 2 :]
+    result = judge_subtitle_bytes(srt(lines).encode("utf-8"))
+    assert result.zh_only_ratio >= ZH_ONLY_RATIO_CHINESE  # 前提: 字符层单独看会判中文
+    assert result.zh_line_share < ZH_LINE_SHARE_CHINESE
+    assert result.verdict is J
+
+
+def _share_sample(zh: int, ja: int) -> bytes:
+    """``zh`` 行中文 (每行都是特有字) 加 ``ja`` 行纯假名日文: 中文行占比 zh / (zh + ja)."""
+    return srt(["我们这样说吧"] * zh + ["ありがとうございます"] * ja).encode("utf-8")
+
+
+def test_zh_line_share_boundary() -> None:
+    at = judge_subtitle_bytes(_share_sample(3, 7))
+    assert at.zh_line_share == pytest.approx(ZH_LINE_SHARE_CHINESE)
+    assert at.verdict is C
+    below = judge_subtitle_bytes(_share_sample(3, 8))
+    assert below.zh_line_share < ZH_LINE_SHARE_CHINESE
+    assert below.verdict is J
+
+
+def test_short_bilingual_subtitle_is_chinese() -> None:
+    """3 条的短中日双语: 行层中文占一半, 判中文 (不再要求正文够长)."""
+    result = judge_subtitle_bytes(srt(_bilingual(ZH12[:3], JA12[:3])).encode("utf-8"))
+    assert result.letters < 200
     assert result.kana_ratio >= KANA_RATIO_JAPANESE
-    assert result.verdict is J  # 已知取舍: 过短的中日双语判不成中文, 不打中字标签
+    assert result.verdict is C
+
+
+def test_japanese_line_with_a_chinese_only_char_counts_as_chinese_line_but_one_kind_is_not_enough() -> None:
+    """日文里把「个」当简写量词用: 含特有字的行算中文行, 行层与占比都够, 只靠「至少 2 种」拦住."""
+    lines = [f"{JAPANESE[i % 3]}3个注文しました。" for i in range(12)]
+    result = judge_subtitle_bytes(srt(lines).encode("utf-8"))
+    assert result.letters >= 200
+    assert result.zh_only_ratio >= ZH_ONLY_RATIO_CHINESE
+    assert result.zh_line_share >= ZH_LINE_SHARE_CHINESE
+    assert result.verdict is J
+
+
+def test_japanese_with_two_kinds_but_ratio_below_threshold_is_japanese() -> None:
+    """日文里只有汉字的长行很多 (行层够), 两种特有字各一次, 占汉字比低于门槛: 不判中文."""
+    kanji_lines = ["国際連合安全保障理事会決議採択後経過報告書提出済"] * 10 + ["国際連合安全保障理事会这个"]
+    lines = kanji_lines + [JAPANESE[1]] * 8
+    result = judge_subtitle_bytes(srt(lines).encode("utf-8"))
+    assert result.letters >= 200
+    assert result.zh_line_share >= ZH_LINE_SHARE_CHINESE
+    assert 0 < result.zh_only_ratio < ZH_ONLY_RATIO_CHINESE
+    assert result.verdict is J
+
+
+def test_ass_line_break_splits_bilingual_lines() -> None:
+    """ASS 同一条里用 \\N 分开的中日两行按两行算: 中文行不含特有字也算中文行 (只按一行算时中文行只剩一条)."""
+    plain_zh = ["我们这就走吧你说呢", *(["今天天气真不错", "公园里面人很多啊", "事情我知道了"] * 4)][:MIXED_LINES]
+    data = ass([f"{z}\\N{j}" for z, j in zip(plain_zh, JA12, strict=True)]).encode("utf-8")
+    result = judge_subtitle_bytes(data)
+    assert result.zh_line_share >= ZH_LINE_SHARE_CHINESE
+    assert result.verdict is C
+
+
+# --- Shift-JIS: GB18030 与 Big5 都解不开时按 cp932 再试 ---
+def test_shift_jis_with_half_width_katakana_is_decoded_as_cp932() -> None:
+    """半角片假名 (单字节 0xA1~0xDF) 后接换行, GB18030 / Big5 都当成不完整的双字节, 严格解码失败."""
+    data = srt([f"{line}ｱ" for line in JAPANESE]).encode("cp932")
+    for encoding in ("gb18030", "big5"):
+        with pytest.raises(UnicodeDecodeError):
+            data.decode(encoding)
+    result = judge_subtitle_bytes(data)
+    assert (result.verdict, result.encoding) == (J, "cp932")
+
+
+def test_shift_jis_with_only_half_width_katakana_is_readable() -> None:
+    """只有半角片假名 (假名比为 0, 走不到假名优先那一路) 也按 cp932 读出, 判其它而不是读不出."""
+    data = srt(["ｺﾝﾆﾁﾊ ｹﾞﾝｷﾃﾞｽｶ ｱﾘｶﾞﾄｳ"] * 3).encode("cp932")
+    result = judge_subtitle_bytes(data)
+    assert (result.verdict, result.encoding) == (OT, "cp932")
+
+
+# --- 判据与规则版本绑定 ---
+#: 每个规则版本对应的判据指纹. 改了阈值 / 字集 / 编码顺序: ``SUBTITLE_RULE_VERSION`` 加一并在这里登记新指纹.
+RULE_FINGERPRINTS = {4: "ac101071b123d2ee"}
+
+
+def test_rule_fingerprint_is_bound_to_rule_version() -> None:
+    assert subtitle_rule_fingerprint() == RULE_FINGERPRINTS[SUBTITLE_RULE_VERSION], (
+        "判据变了: SUBTITLE_RULE_VERSION 加一, 并在 RULE_FINGERPRINTS 登记新指纹"
+    )

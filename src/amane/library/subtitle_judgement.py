@@ -145,6 +145,7 @@ def _file_record(item: SubtitleFile, judgement: SubtitleJudgement) -> dict[str, 
         "han_ratio": round(judgement.han_ratio, 4),
         "kana_ratio": round(judgement.kana_ratio, 4),
         "zh_only_ratio": round(judgement.zh_only_ratio, 4),
+        "zh_line_share": round(judgement.zh_line_share, 4),
         "letters": judgement.letters,
         "reason": judgement.reason,
     }
