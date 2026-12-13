@@ -55,13 +55,20 @@ from .rules import (
     MinFileSize,
     SubtitleExtensions,
     TrailerPattern,
-    has_companion_subtitle,
     normalize_subtitle_extensions,
     validate_blacklist_pattern,
     validate_min_file_size,
     validate_trailer_pattern,
 )
 from .scan import LibraryFileKind, LibraryHit, LibraryScan, UnwantedKind
+from .subtitle_judgement import (
+    SubtitleFile,
+    SubtitleJudgementResult,
+    SubtitleOutcome,
+    judge_subtitle_file,
+    judge_subtitle_files,
+    list_companion_subtitles,
+)
 from .trash import (
     BATCH_MANIFEST_NAME,
     IMAGE_TRASH_LIST_LIMIT,
@@ -124,6 +131,9 @@ __all__ = [
     "RestoreOutcome",
     "RestoreResult",
     "SubtitleExtensions",
+    "SubtitleFile",
+    "SubtitleJudgementResult",
+    "SubtitleOutcome",
     "TrailerPattern",
     "TrashBatch",
     "TrashBatchKind",
@@ -138,8 +148,10 @@ __all__ = [
     "cloud_paths_overlap",
     "delete_target",
     "find_inventory_node",
-    "has_companion_subtitle",
     "inventory_tree",
+    "judge_subtitle_file",
+    "judge_subtitle_files",
+    "list_companion_subtitles",
     "list_image_trash",
     "move_to_trash",
     "new_inventory_id",

@@ -27,7 +27,9 @@ class TestMediaHttp:
         assert empty.json()["total"] == 0
         assert (await client.get("media?definition=not-a-def")).status_code == 422
 
-        media = await repo.create_media_file(library_id=1, path="/video/MIDV-001-C.mp4", number="XYZ-001", size=42)
+        media = await repo.create_media_file(
+            library_id=1, path="/video/MIDV-001-C.mp4", number="XYZ-001", size=42, has_external_subtitle=True
+        )
         listed = await client.get("media?search=MIDV-001")
         assert listed.status_code == 200
         item = listed.json()["items"][0]
