@@ -10,6 +10,9 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_dup import ActorDupInput
+from ...enums import ActorField
+from ..actor_person import locked_fields_of
 from ..models import (
     Actor,
     ActorAlias,
@@ -21,6 +24,7 @@ from ..models import (
     FacetRule,
     FacetRuleAction,
     Metadata,
+    MetadataActor,
     Publisher,
     Series,
     Studio,
@@ -108,6 +112,8 @@ DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.DIRECTOR,
 )
 _UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
+_CASE_BY_CASE_SOURCES = (FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID)
+"""逐条追加的待审行来源 (演员刮削 / 存量核对、演员重复核对任务): 分类查重不整体重算它们, 只清掉过时的; 并掉 / 改名后涉及已不存在的名字的行作废."""
 
 
 async def _void_sougouwiki_pending(
@@ -119,7 +125,7 @@ async def _void_sougouwiki_pending(
     stmt = select(FacetDedupReview).where(
         col(FacetDedupReview.kind) == kind,
         col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
-        col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+        col(FacetDedupReview.source).in_(_CASE_BY_CASE_SOURCES),
     )
     for row in (await session.exec(stmt)).all():
         if row.id != keep_id and not set(row.names).isdisjoint(gone):
@@ -376,6 +382,56 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             total = (await session.exec(total_stmt)).one()
             return list(rows), int(total)
 
+    async def list_actor_dup_inputs(self) -> list[ActorDupInput]:
+        """全部演员实体里「同一人重复」核对要用的材料 (Q185): 站点 id、头像来源、生日、别名、影片 id、各站页面上的名字.
+
+        页面名只取 ``Actor.raw`` 里几个资料站的 ``name`` (SQL 里取出, 不把整份快照读进内存).
+        """
+        sites = ("minnano", "javdb", "wikipedia", "avbase", "theporndb")
+        async with self._session() as session:
+            stmt = select(
+                col(Actor.id),
+                col(Actor.name),
+                col(Actor.birthday),
+                col(Actor.provider_ids),
+                col(Actor.source_urls),
+                col(Actor.locked_fields),
+                *(func.json_extract(col(Actor.raw), f"$.{site}.name") for site in sites),
+            ).order_by(col(Actor.id))
+            rows = (await session.exec(stmt)).all()
+            aliases: dict[int, list[str]] = {}
+            for actor_id, name in (
+                await session.exec(
+                    select(col(ActorAlias.actor_id), col(ActorAlias.name)).order_by(
+                        col(ActorAlias.actor_id), col(ActorAlias.position), col(ActorAlias.id)
+                    )
+                )
+            ).all():
+                aliases.setdefault(int(actor_id), []).append(str(name))
+            films: dict[int, set[int]] = {}
+            for actor_id, metadata_id in (
+                await session.exec(select(col(MetadataActor.actor_id), col(MetadataActor.metadata_id)))
+            ).all():
+                films.setdefault(int(actor_id), set()).add(int(metadata_id))
+        out: list[ActorDupInput] = []
+        for actor_id, name, birthday, provider_ids, source_urls, locked, *page in rows:
+            assert actor_id is not None
+            probe = Actor(locked_fields=list(locked or []))
+            out.append(
+                ActorDupInput(
+                    id=int(actor_id),
+                    name=str(name),
+                    aliases=tuple(aliases.get(int(actor_id), ())),
+                    provider_ids={str(k): str(v) for k, v in (provider_ids or {}).items() if v},
+                    source_urls={str(k): str(v) for k, v in (source_urls or {}).items() if v},
+                    birthday=str(birthday) if birthday else None,
+                    films=frozenset(films.get(int(actor_id), ())),
+                    page_names={site: str(v) for site, v in zip(sites, page, strict=True) if isinstance(v, str) and v},
+                    aliases_locked=ActorField.ALIASES in locked_fields_of(probe),
+                )
+            )
+        return out
+
     async def list_facet_dedup_declined(self, kind: FacetKind) -> list[frozenset[str]]:
         """用户判过不是同一个 (或合并后又撤销) 的名字集合; 查重不再提出它们."""
         async with self._session() as session:
@@ -405,16 +461,16 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 sqla_delete(FacetDedupReview).where(
                     col(FacetDedupReview.kind) == kind,
                     col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
-                    col(FacetDedupReview.source) != FacetDedupSource.SOUGOUWIKI,
+                    col(FacetDedupReview.source).not_in(_CASE_BY_CASE_SOURCES),
                 )
             )
-            # sougouwiki 的待审行由演员刮削与存量核对逐条追加, 查重不重算它们; 只清掉过时的:
+            # sougouwiki 与站点 id 核对 (Q185) 的待审行由演员刮削 / 存量核对 / 重复核对任务逐条追加, 查重不重算它们; 只清掉过时的:
             # 名字已对不上现存的展示名, 或这次查重给出了同一组名字.
             fresh = {frozenset(draft.names) for draft, _counts in drafts}
             stmt = select(FacetDedupReview).where(
                 col(FacetDedupReview.kind) == kind,
                 col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
-                col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+                col(FacetDedupReview.source).in_(_CASE_BY_CASE_SOURCES),
             )
             for row in (await session.exec(stmt)).all():
                 wanted = set(row.names)

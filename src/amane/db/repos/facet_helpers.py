@@ -15,7 +15,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...aggregate.actor_merge import costar_pieces
+from ...aggregate.actor_merge import costar_pieces, legacy_only_names
 from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
@@ -703,6 +703,38 @@ async def _adopted_link_names(
     return out
 
 
+async def _legacy_only_unlinked(
+    session: AsyncSession,
+    spec: _LinkFacetSpec,
+    rows: Sequence[tuple[int, Sequence[str]]],
+    adopted: Mapping[int, Collection[str]],
+) -> dict[int, set[str]]:
+    """影片 id -> 这部片里不该新建实体的演员名 (Q185): 库里没有同名展示名实体, 且只出现在旧 NFO 快照、网上来源的名单里没有
+    (``legacy_only_names``). 这些名字留在 ``Metadata.actors`` 里, 不挂关联行; 有实体的名字、用户采纳过的名字不受影响.
+
+    只在有名字缺实体时才读影片的 ``raw``; 所有写关联行的路径 (刮削写入、合并、撤销、改名) 都经 ``_link_ids_by_film``, 口径一致.
+    """
+    if spec.entity is not Actor or not rows:
+        return {}
+    wanted = {name for _metadata_id, names in rows for name in names if name}
+    missing = wanted - (await _named_entity_ids(session, Actor, wanted)).keys()
+    if not missing:
+        return {}
+    films = sorted({metadata_id for metadata_id, names in rows if missing.intersection(names)})
+    raws: dict[int, dict[str, Any]] = {}
+    for chunk in chunks(films):
+        for metadata_id, raw in (
+            await session.exec(select(col(Metadata.id), col(Metadata.raw)).where(col(Metadata.id).in_(chunk)))
+        ).all():
+            raws[int(metadata_id)] = dict(raw or {})
+    out: dict[int, set[str]] = {}
+    for metadata_id, names in rows:
+        pending = [n for n in names if n in missing and n not in adopted.get(metadata_id, ())]
+        if pending and (only := legacy_only_names(raws.get(metadata_id), pending)):
+            out[metadata_id] = only
+    return out
+
+
 async def _link_ids_by_film(
     session: AsyncSession,
     spec: _LinkFacetSpec,
@@ -717,8 +749,14 @@ async def _link_ids_by_film(
     那些片照旧按展示名精确找或新建. 省略 = 全部照旧.
     """
     allowed = alias_names or {}
+    unlinked = await _legacy_only_unlinked(session, spec, rows, allowed)
     adopted_in = [name for metadata_id, names in rows for name in names if name in allowed.get(metadata_id, ())]
-    plain_in = [name for metadata_id, names in rows for name in names if name not in allowed.get(metadata_id, ())]
+    plain_in = [
+        name
+        for metadata_id, names in rows
+        for name in names
+        if name not in allowed.get(metadata_id, ()) and name not in unlinked.get(metadata_id, ())
+    ]
     by_alias = (
         await _link_entity_ids(session, spec, adopted_in, alias_names=adopted_in, exclude_ids=exclude_ids)
         if adopted_in
@@ -730,6 +768,7 @@ async def _link_ids_by_film(
             dict.fromkeys(
                 (by_alias if name in allowed.get(metadata_id, ()) else plain)[name]
                 for name in normalize_names(list(names))
+                if name not in unlinked.get(metadata_id, ())
             )
         )
         for metadata_id, names in rows
@@ -1673,12 +1712,18 @@ async def clean_actor_names(
     actor_rules = rules.get(FacetKind.ACTOR, {})
     adopted_keys = await approved_costar_keys(session, meta.id)
     resolved: list[tuple[str, str, list[str], Actor]] = []
+    # 只在旧 NFO 里出现、网上来源的名单里没有的人 (Q185): 库里没有对应实体时不新建, 名字照原写法留在名单里.
+    legacy_only = legacy_only_names(meta.raw, [split_actor_aliases(raw)[0] for raw in raw_names])
+    unlinked: list[str] = []
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        actor = await resolve_actor_by_name(session, name, by_key=align_keys)
-        assert actor is not None
+        actor = await resolve_actor_by_name(session, name, by_key=align_keys, create=name not in legacy_only)
+        if actor is None:
+            if name not in unlinked:
+                unlinked.append(name)
+            continue
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:
@@ -1713,6 +1758,7 @@ async def clean_actor_names(
         actor = await session.get(Actor, actor_id)
         if actor is not None and ActorField.ALIASES not in locked_fields_of(actor):
             await add_actor_aliases(session, actor, aliases)
+    canonical.extend(name for name in unlinked if name not in canonical)
     if canonical == meta.actors:
         return
     meta.actors = canonical

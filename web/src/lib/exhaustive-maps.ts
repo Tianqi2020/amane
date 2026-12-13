@@ -58,6 +58,7 @@ export type PanelOnlyTaskType =
   | "semantic_benchmark"
   | "facet_dedup"
   | "facet_names_sync"
+  | "actor_dup_merge"
   | "performer_flag_sync"
   | "performer_flag_recompute"
   | "file_marks"
@@ -147,6 +148,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "series_refresh",
   "facet_dedup",
   "facet_names_sync",
+  "actor_dup_merge",
   "performer_flag_sync",
   "performer_flag_recompute",
   "nfo_field_sync",

@@ -249,7 +249,8 @@
       "llm": "Model judgment",
       "sougouwiki": "Source: sougouwiki",
       "manual": "Manual action",
-      "unmask": "Masked spelling matches a full one"
+      "unmask": "Masked spelling matches a full one",
+      "site_id": "Profile-site ids match"
     },
     "status": {
       "pending": "To review",
