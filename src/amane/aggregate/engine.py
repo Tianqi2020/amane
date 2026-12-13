@@ -2172,6 +2172,18 @@ async def _guarded_rescue(
     cache_only = _CACHE_ONLY_SITES.get()
     names = [name for name in dict.fromkeys(ordered) if name in crawlers and allowed[name] and name not in cache_only]
     if not names:
+        # 没有兜底来源可请求: 前两段只有单个站点组列了的共演 (主合并不再单凭一个站点组并进名单, Q178) 仍要记成待审, 不能无声无息消失.
+        try:
+            if (
+                state.costar_supplement
+                and has_non_male_actor(state.result)
+                and _costar_gap(graph, state)
+                and not state.costar_triggered
+            ):
+                state.costar_triggered = True
+                await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
+        except Exception:
+            current().exception("costar supplement failed", number=query.number)
         return
     try:
         await _collect_rescue(
@@ -2637,7 +2649,7 @@ async def _supplement_costars(
     load_actor_identity: LoadActorIdentity | None,
     check_costar_identity: CheckCostarIdentity | None,
 ) -> None:
-    """名单不空时补漏掉的共演: 只在因共演缺口触发、且第三段真的查过 (或有用户采纳的人) 时才跑, 单靠前两段不补人 (前两段归主合并管).
+    """名单不空时补漏掉的共演: 只在因共演缺口触发时才跑. 前两段有两个以上站点组都列了的人归主合并管, 这里不重判; 只有一个站点组列了的人记待审 (除非演员页作品列表证实), 兜底来源没请求到 (没配置 / 都跳过 / 都没结果) 也照样记, 不让他们无声消失.
 
     候选 = 前两段 (演员字段链上的来源) 与通过身份核对的兜底来源里「真多出来」的非男共演 (``find_extra_costars``: 改名 / 别名配对、
     繁简、括号别名、演员库实体都算同一人). 独立来源数 = 站点组数. 判定见 ``rescue.judge_costar``: 至少两个站点组都列了、至少一个是兜底来源、
@@ -2647,7 +2659,6 @@ async def _supplement_costars(
     if (
         not state.costar_supplement
         or not state.costar_triggered
-        or not (state.rescue_requested or state.approved_costars)
         or not has_non_male_actor(state.result)
         or str(MetadataField.ACTORS) in state.rescue_field_sources
     ):
