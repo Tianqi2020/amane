@@ -15006,6 +15006,7 @@
                   "identity_ambiguous",
                   "identity_suspect",
                   "identity_confirmed",
+                  "duplicate_suspect",
                   "approved"
                 ]
               },
@@ -15100,6 +15101,7 @@
                   "identity_ambiguous",
                   "identity_suspect",
                   "identity_confirmed",
+                  "duplicate_suspect",
                   "approved"
                 ]
               },

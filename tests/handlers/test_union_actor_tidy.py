@@ -38,7 +38,11 @@ F = MetadataField
 UNION = Ruling(choice=Choice.UNION, confidence=0.9, reason="合并")
 
 
-def _ctx(table: Mapping[str, Collection[int]] | None = None, males: Collection[str] = ()) -> RuleContext:
+def _ctx(
+    table: Mapping[str, Collection[int]] | None = None,
+    males: Collection[str] = (),
+    links: Mapping[tuple[str, str], str] | None = None,
+) -> RuleContext:
     """名字 -> 演员库实体 id (展示名与别名命中的 id 合并); ``males`` 是有男性证据的名字."""
     ids = {k: frozenset(v) for k, v in (table or {}).items()}
 
@@ -48,7 +52,10 @@ def _ctx(table: Mapping[str, Collection[int]] | None = None, males: Collection[s
     async def male(names: Sequence[str]) -> Collection[str]:
         return [n for n in names if n in males]
 
-    return RuleContext(actor_identity=lookup, actor_males=male)
+    async def strong(pairs: Sequence[tuple[str, str]]) -> Mapping[tuple[str, str], str]:
+        return {pair: links[pair] for pair in pairs if links and pair in links}
+
+    return RuleContext(actor_identity=lookup, actor_males=male, actor_links=strong)
 
 
 def _conflict(nfo: list[str], online: list[str]) -> FieldComparison:
@@ -72,7 +79,9 @@ async def test_union_drops_a_second_spelling_of_the_same_person() -> None:
     online = ["真白ここ", "皆瀬杏樹", "観月やよい", "月島花"]
     sites = {"javlibrary": online, "javbus": ["小川桃果", "真白ここ", "皆瀬杏樹", "観月やよい"]}
     tidy = await _tidy(nfo, online, sites, ctx)
+    # 只有别名表认作同一人 (没有 provider_ids / 身份核对 / 括号旧名的强证据): 名单里只写网上的写法, 两人都记疑似重复.
     assert tidy.removed == ["小川桃果", "斎藤ミオリ"] and tidy.ruling is None and tidy.screen is None
+    assert tidy.suspects == {"小川桃果": "月島花", "斎藤ミオリ": "皆瀬杏樹"} and not tidy.merged
 
 
 @pytest.mark.asyncio
@@ -95,6 +104,94 @@ async def test_union_keeps_a_different_person_written_by_two_site_groups() -> No
     sites = {"javbus": ["甲", "丙"], "javdb": ["丙"]}
     tidy = await _tidy(["丙"], ["甲"], sites, _ctx({"甲": {1}, "丙": {2}}))
     assert tidy.empty
+
+
+# --- UNION 去重分两级: 强证据直接去重, 只靠别名表的记待审 ---
+
+
+@pytest.mark.asyncio
+async def test_alias_table_alone_is_not_strong_evidence_the_name_goes_to_review() -> None:
+    """别名表把 A 挂在 B 名下、两人 provider_ids 不同 (没有强证据): 最终名单先只写网上的 B, 但 A 不能无声消失 -> 记成疑似重复."""
+    ctx = _ctx({"斎藤ミオリ": {756, 760}, "皆瀬杏樹": {756}})  # 没有 links = 没有 provider_ids 相同 / 身份核对的证据
+    tidy = await _tidy(["斎藤ミオリ", "真白ここ"], ["皆瀬杏樹", "真白ここ"], {"dmm": ["皆瀬杏樹", "真白ここ"]}, ctx)
+    assert tidy.removed == ["斎藤ミオリ"] and tidy.suspects == {"斎藤ミオリ": "皆瀬杏樹"} and not tidy.merged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["provider_id", "identity_record"])
+async def test_same_provider_id_or_accepted_identity_record_dedupes_directly(kind: str) -> None:
+    ctx = _ctx({"善場まみ": {633, 632}, "茉城まみ": {632, 633}}, links={("善場まみ", "茉城まみ"): kind})
+    tidy = await _tidy(["善場まみ"], ["茉城まみ"], {"dmm": ["茉城まみ"]}, ctx)
+    assert tidy.removed == ["善場まみ"] and tidy.merged == {"善場まみ": ("茉城まみ", kind)} and not tidy.suspects
+
+
+@pytest.mark.asyncio
+async def test_bracket_old_name_written_by_a_site_dedupes_directly() -> None:
+    """站点写了「B（A）」: 站点自己说的同一人, 即使别名表是空的也直接去重."""
+    ctx = _ctx({"善場まみ": {1}, "茉城まみ": {1}})  # 同一实体只是别名表; 强证据只来自括号
+    sites = {"dmm": ["善場まみ（茉城まみ）"], "javbus": ["茉城まみ"]}
+    tidy = await _tidy(["善場まみ"], ["茉城まみ"], sites, ctx)
+    assert tidy.merged == {"善場まみ": ("茉城まみ", "bracket")} and not tidy.suspects
+
+
+@pytest.mark.asyncio
+async def test_suspect_pairs_are_dropped_from_the_value_but_reach_the_costar_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """经 ScrapeHandler: 只靠别名表认作同一人的旧 NFO 演员, 名单里只有网上写法, 共演表里多一条待审 duplicate_suspect."""
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    names = ["共同演员", "旧艺名"]
+    (video.parent / "ABC-123.nfo").write_text(
+        NFO_TEMPLATE.format(actors="".join(f"<actor><name>{n}</name></actor>" for n in names)), encoding="utf-8"
+    )
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(Choice.UNION))
+    await handler.handle(_payload(media.id))
+    meta, row = await _actor_state(repo)
+    assert meta.actors == ["共同演员", "新艺名", "另一人"] and row is not None and meta.id is not None
+    suspects = [r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect"]
+    assert [(r.name, r.status.value) for r in suspects] == [("旧艺名", "pending")]
+    assert row.evidence["_legacy_actors_duplicate_suspect"] == ["旧艺名 ≈ 新艺名"]
+
+
+@pytest.mark.asyncio
+async def test_actor_strong_links_reads_provider_ids_and_accepted_records_but_not_alias_tables(
+    repo: Repository,
+) -> None:
+    from amane.db.models import ActorIdentityRecord
+
+    for name in ("甲", "乙", "丙", "丁", "戊"):
+        await repo.upsert_metadata(f"X-{ord(name) % 1000:03d}", actors=[name])
+    actors = {n: (await repo.lookup_actors_by_name(n))[0] for n in ("甲", "乙", "丙", "丁", "戊")}
+    # 甲 / 乙: provider_ids 相同的重复实体; 丙 挂在 丁 的别名里 (没有别的证据); 戊 的 javdb 结果身份核对通过, 里面有别名 己
+    actors["甲"].provider_ids = {"javdb": "k1"}
+    actors["乙"].provider_ids = {"javdb": "k1"}
+    actors["丙"].provider_ids = {"javdb": "k2"}
+    actors["丁"].provider_ids = {"javdb": "k3"}
+    for a in actors.values():
+        await repo.save_actor(a)
+    await repo.save_actor(actors["丁"], aliases=["丙"])
+    async with repo._write_session() as session:
+        session.add(
+            ActorIdentityRecord(
+                actor_id=actors["戊"].id,
+                site="javdb",
+                evidence="confirmed",
+                status="accepted",
+                detail={},
+            )
+        )
+        await session.commit()
+    actors["戊"].raw = {"javdb": {"name": "戊", "aliases": ["己"], "fetched_at": "2026-12-01T00:00:00"}}
+    await repo.save_actor(actors["戊"])
+    links = await repo.actor_strong_links([("甲", "乙"), ("丙", "丁"), ("戊", "己")])
+    assert links.get(("甲", "乙")) == "provider_id"
+    assert ("丙", "丁") not in links  # 只有别名表: 不是强证据
+    assert links.get(("戊", "己")) == "identity_record"  # 身份核对通过的 javdb 结果里记着 己
 
 
 @pytest.mark.asyncio

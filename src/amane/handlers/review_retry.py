@@ -73,6 +73,7 @@ from .conflict_rules import (
     RuleContext,
     apply_conflict_rules,
     apply_fallback_rules,
+    duplicate_costar_entry,
     genders_from_raw,
     load_actor_identity,
     male_actor_names,
@@ -598,6 +599,7 @@ class ReviewRetryService:
             actor_identity=partial(load_actor_identity, self._repo),
             actor_key_ids=self._repo.actor_ids_by_match_key,
             actor_males=self._repo.actor_male_names,
+            actor_links=self._repo.actor_strong_links,
         )
         written = written_raw(current_sources(meta.raw))
         written_lists = {
@@ -679,6 +681,10 @@ class ReviewRetryService:
             )
             if tidy.ruling is not None:
                 rulings[MetadataField.ACTORS] = tidy.ruling
+            if tidy.suspects:
+                await self._repo.add_costar_suspects(
+                    metadata_id, [duplicate_costar_entry(n, o) for n, o in tidy.suspects.items()]
+                )
             if tidy.removed and isinstance(comparison.nfo, list):
                 comparisons[i] = dataclasses.replace(
                     comparison, nfo=[n for n in comparison.nfo if n not in tidy.removed]
