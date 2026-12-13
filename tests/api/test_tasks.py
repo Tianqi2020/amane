@@ -205,6 +205,21 @@ class TestSubmitTask:
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_submit_actor_dup_merge_needs_confirmation_but_dry_run_does_not(
+        self, client: AsyncClient, stop_worker: None
+    ):
+        # 默认预演: 空请求只出预演, 不合并 (监视线程复核要求: 改数据的任务默认不真跑).
+        default = await client.post("tasks", json={"type": "actor_dup_merge"})
+        assert default.status_code == 202
+        assert default.json()["type"] == "actor_dup_merge" and default.json()["payload"] == {"dry_run": True}
+
+        refused = await client.post("tasks", json={"type": "actor_dup_merge", "dry_run": False})
+        assert refused.status_code == 422
+
+        real = await client.post("tasks", json={"type": "actor_dup_merge", "dry_run": False, "confirm_all": True})
+        assert real.status_code == 202 and real.json()["payload"] == {"dry_run": False}
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_nfo_tag_repair(self, client: AsyncClient, stop_worker: None):
         response = await client.post("tasks", json={"type": "nfo_tag_repair", "confirm_all": True})
 

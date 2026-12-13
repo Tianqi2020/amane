@@ -68,6 +68,12 @@ class FacetDedupActionResponse(BaseModel):
     """撤销时, 因为名字已被别处再改过而没有改回的影片数."""
     restored: int = 0
     """撤销时, 改回合并前名字的影片数."""
+    skipped_fields: list[str] = Field(default_factory=list)
+    """演员撤销时, 合并改过、之后又被改过因此没有还原的资料字段名."""
+    skipped_groups: list[str] = Field(default_factory=list)
+    """演员撤销时, 整组没有还原的字段组 (``source_data``: provider_ids / raw / source_urls / image_urls 合并后被改过)."""
+    name_conflicts: list[str] = Field(default_factory=list)
+    """演员撤销时, 没能建回的被并演员名 (演员库里已有同名实体)."""
 
 
 class FacetNameFilmItem(BaseModel):

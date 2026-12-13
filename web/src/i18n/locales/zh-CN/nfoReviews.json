@@ -249,7 +249,8 @@
       "llm": "大模型判断",
       "sougouwiki": "来源：sougouwiki",
       "manual": "手动操作",
-      "unmask": "打码写法对上完整写法"
+      "unmask": "打码写法对上完整写法",
+      "site_id": "资料站 id 一致"
     },
     "status": {
       "pending": "待审",
@@ -286,6 +287,9 @@
     "undone": "已撤销",
     "undoneSkipped": "已撤销, 但有 {{num}} 部影片的名字之后被改过, 没有改回",
     "undoneNothing": "没有改回任何影片: 这 {{num}} 部影片的名字之后都被改过 (或已不是合并后的名字), 只还原了别名规则",
+    "undoneFieldsSkipped": "已撤销, 但这些资料字段在合并后被改过, 没有还原: {{fields}}",
+    "undoneGroupSkipped": "已撤销, 但来源 id、原始快照、来源链接、图片链接这一组在合并后被改过, 整组都没有还原",
+    "undoneNameConflict": "没有建回「{{names}}」: 演员库里已有同名演员, 没有动它",
     "confirmUndoNoSync": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动. 确定撤销?",
     "script": {
       "ja": "日",
