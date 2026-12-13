@@ -2301,8 +2301,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translated, names_altered = await self._translate_plot(
                 translator, metadata, field_language, use_cache, terms, kept_out=kept
             )
-            if translated and kept and kept_terms_out is not None:
-                kept_terms_out.extend(kept)
             target = field_language.get(MetadataField.PLOT)
             if (
                 translated is None
@@ -2321,6 +2319,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translated = strip_promo_boilerplate(translated)
             if translated:
                 metadata.plot = translated
+                # 留痕记在落库值上: 套话清理之后仍在简介里的词才算.
+                if kept_terms_out is not None:
+                    kept_terms_out.extend(t for t in kept if t in translated)
             elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
                 failed.append(str(MetadataField.PLOT))
         return failed
