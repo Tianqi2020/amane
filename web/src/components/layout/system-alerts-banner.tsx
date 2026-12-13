@@ -13,7 +13,7 @@ import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 
 /**
- * 全局告警栏: 站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
+ * 全局告警栏: 只扫描的库里的同番号提醒、站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
  * 文案按告警的 code 本地化; 「重试」只是解除熔断, 之后的刮削重新发请求.
  */
 export function SystemAlertsBanner() {
@@ -84,6 +84,12 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "on_demand_fallback") {
     return t("systemAlerts.onDemandFallback.title", { sites: alert.params.sites ?? "" });
   }
+  if (alert.code === "scan_only_duplicates") {
+    return t("systemAlerts.scanOnlyDuplicates.title", {
+      library: alert.params.library ?? "",
+      groups: alert.params.count ?? "",
+    });
+  }
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -98,6 +104,9 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "on_demand_fallback") {
     return t("systemAlerts.onDemandFallback.body", { sites: alert.params.sites ?? "" });
+  }
+  if (alert.code === "scan_only_duplicates") {
+    return t("systemAlerts.scanOnlyDuplicates.body", { detail: alert.params.detail ?? "" });
   }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",

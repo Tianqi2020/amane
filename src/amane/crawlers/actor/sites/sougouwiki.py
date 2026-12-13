@@ -2,7 +2,7 @@
 
 页面是 EUC-JP (站点实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码), 地址里的名字按同一编码; 站点禁止站内搜索 (robots), 因此只直接取 ``/d/<名字>`` 页.
 改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
-末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行).
+末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行). FC2 作品写成「日期 FC2 PPV 商品 ID」.
 
 最新艺名: 标题里的候选艺名在最新 10 条作品的标题与出演者行里出现次数最多者, 打平取页面名. 该站只提供名字,
 不抢其它站的档案字段, 注册在演员来源的最后.
@@ -24,7 +24,7 @@ from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
-from ...parsing import fold_name, is_same_name
+from ...parsing import fc2_number, fold_name, is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
@@ -33,6 +33,8 @@ _ENCODING = "euc_jis_2004"
 _TITLE_TAIL_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
 _NAME_SPLIT_RE = re.compile(r"[／/]")
 _ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
+# FC2 作品行把番号写成「FC2 PPV <商品 ID>」(中间有空格), 按库里的写法 ``FC2-<id>`` 记, 作品比对才对得上.
+_FC2_ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+FC2[\s_-]*(?:PPV[\s_-]*)?(\d{5,})$", re.IGNORECASE)
 _CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
 # 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
 _NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
@@ -64,16 +66,23 @@ class SougouPage:
 
 
 def split_title_names(title: str) -> list[str]:
-    """标题行切成艺名: 去掉末尾读音括号, 按 ``／`` ``/`` 切开, 去空去重保序."""
-    text = title.strip()
-    while (stripped := _TITLE_TAIL_RE.sub("", text)) != text:
-        text = stripped
+    """标题行切成艺名: 去掉末尾读音括号, 按 ``／`` ``/`` 切开, 每段再去掉各自的末尾读音括号, 去空去重保序.
+
+    先整行去尾再切: 整体读音里可能也有斜杠.
+    """
     names: list[str] = []
-    for part in _NAME_SPLIT_RE.split(text):
-        name = part.strip()
+    for part in _NAME_SPLIT_RE.split(_strip_tail(title)):
+        name = _strip_tail(part)
         if name and name not in names:
             names.append(name)
     return names
+
+
+def _strip_tail(text: str) -> str:
+    text = text.strip()
+    while (stripped := _TITLE_TAIL_RE.sub("", text)) != text:
+        text = stripped
+    return text
 
 
 def _encodable(ch: str) -> bool:
@@ -126,13 +135,20 @@ def pick_current_name(names: list[str], page_name: str, works: list[SougouWork])
 
 
 def _body_lines(html: Selector) -> list[list[str]]:
-    """每个章节正文按 ``<br>`` 折成行 (文本与链接文字连起来), 一个章节一组."""
+    """每个章节正文按 ``<br>`` 折成行 (文本与链接文字连起来), 一个章节一组.
+
+    有的页面在「日期 番号」后面直接接列表 (``<ul><li>标题</li></ul>``) 而不换行: 列表也断行, 每个列表项算一行.
+    """
     sections: list[list[str]] = []
     for body in html.xpath('//div[contains(@class,"wiki-section-body")]'):
         lines: list[str] = []
         buffer: list[str] = []
-        for node in body.xpath("./text() | ./br | ./a"):
-            if node.xpath("self::br"):
+        for node in body.xpath("./text() | ./br | ./a | ./ul | ./ol"):
+            if node.xpath("self::ul | self::ol"):
+                lines.append("".join(buffer).strip())
+                buffer = []
+                lines.extend(item.xpath("normalize-space(.)").get("") for item in node.xpath("./li"))
+            elif node.xpath("self::br"):
                 lines.append("".join(buffer).strip())
                 buffer = []
             elif node.xpath("self::a"):
@@ -144,18 +160,27 @@ def _body_lines(html: Selector) -> list[list[str]]:
     return sections
 
 
+def _entry_head(line: str) -> tuple[str, str] | None:
+    """作品条目的首行 → (日期, 大写番号); 不是首行返回 ``None``."""
+    if (fc2 := _FC2_ENTRY_HEAD_RE.match(line)) is not None:
+        return fc2.group(1), fc2_number(fc2.group(2), ppv=False)
+    if (head := _ENTRY_HEAD_RE.match(line)) is not None:
+        return head.group(1), head.group(2).upper()
+    return None
+
+
 def _parse_works(html: Selector) -> list[SougouWork]:
     works: list[SougouWork] = []
     for lines in _body_lines(html):
         # 一条作品从「日期 番号」行开始, 到下一个这样的行为止.
-        groups: list[tuple[re.Match[str], list[str]]] = []
+        groups: list[tuple[tuple[str, str], list[str]]] = []
         for line in lines:
-            head = _ENTRY_HEAD_RE.match(line)
+            head = _entry_head(line)
             if head is not None:
                 groups.append((head, []))
             elif groups and line:
                 groups[-1][1].append(line)
-        for head, rest in groups:
+        for (date, number), rest in groups:
             cast = next(
                 (
                     [name.strip() for name in _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line)) if name.strip()]
@@ -165,7 +190,7 @@ def _parse_works(html: Selector) -> list[SougouWork]:
                 [],
             )
             title = next((_NAV_LINKS_RE.sub("", line).strip() for line in rest if not _CAST_HEAD_RE.match(line)), "")
-            works.append(SougouWork(date=head.group(1), number=head.group(2).upper(), title=title, cast=cast))
+            works.append(SougouWork(date=date, number=number, title=title, cast=cast))
     return works
 
 

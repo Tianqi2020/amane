@@ -24,6 +24,7 @@
 保留 NFO 只保留名单, 不会把网上的名字加进来, 所以「只收女演员」不受影响.
 """
 
+import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -31,6 +32,7 @@ from typing import Any
 
 from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, site_group
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
+from ..aggregate.rescue import CostarReason, CostarStatus
 from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
@@ -44,6 +46,10 @@ type ActorIdentity = Callable[[Collection[str]], Awaitable[Mapping[str, ActorEnt
 type ActorKeyIds = Callable[[Collection[str]], Awaitable[Mapping[str, frozenset[int]]]]
 """名字比对键 (``match_key``) -> 演员库里展示名或别名的比对键与它相同的演员 id: 名字只差繁简 / 全半角时仍认得出 (``绀野光`` 与别名 ``紺野光``)."""
 type ActorGenders = Callable[[Sequence[str]], Awaitable[Mapping[str, ActorGender]]]
+type ActorLinks = Callable[[Sequence[tuple[str, str]]], Awaitable[Mapping[tuple[str, str], str]]]
+"""(名字甲, 名字乙) -> 同一人的强证据 (``provider_id`` / ``identity_record``, ``Repository.actor_strong_links``); 没有强证据的不返回."""
+type ActorMales = Callable[[Sequence[str]], Awaitable[Collection[str]]]
+"""名字 -> 其中有男性证据的名字 (演员库性别与全库影片快照的男性标注, ``Repository.actor_male_names``): 「NFO 只收女演员」用."""
 
 
 def genders_from_raw(raw: Mapping[str, Any]) -> dict[str, ActorGender]:
@@ -75,6 +81,10 @@ class RuleContext:
     actor_key_ids: ActorKeyIds | None = None
     actor_identity: ActorIdentity | None = None
     """旧 NFO 演员筛选认人用 (``screen_legacy_actors``); None 时只按名字写法."""
+    actor_links: ActorLinks | None = None
+    """UNION 去重分级用: 只有强证据才直接去重 (``tidy_actor_decision``); None 时只认站点原写法里的括号旧名."""
+    actor_males: ActorMales | None = None
+    """最终名单的女演员过滤用 (``tidy_actor_decision``); None 时只认 ``raw_genders``."""
 
 
 def _names(value: FieldValue | None) -> list[str]:
@@ -277,6 +287,7 @@ WRITTEN_PROTECT_MIN_GROUPS = 2
 NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
 NOTE_DROPPED = "legacy_actor_dropped"
 NOTE_PENDING = "legacy_actor_pending"
+NOTE_MALE = "legacy_actor_male"
 """写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀; 后两个后面接 ``:<名字>``."""
 
 
@@ -333,27 +344,18 @@ class LegacyActorScreen:
         return f"{text}, 已去掉" if self.dropped else f"{text}, 待人工确认 (期间沿用旧 NFO)"
 
 
-async def screen_legacy_actors(
+async def _identity_matcher(
+    ctx: RuleContext | None,
     nfo_names: Sequence[str],
     online_names: Sequence[str],
     site_lists: Mapping[str, Sequence[str]],
-    ctx: RuleContext | None,
-    *,
-    policy: LegacyActorPolicy | None = None,
-) -> LegacyActorScreen:
-    """旧 NFO 名单进比对前先筛 (见模块说明). ``site_lists`` 是各站快照里的演员名单 (站键 -> 名字), 只用来写「谁单独给过他」."""
-    policy = policy or LEGACY_ONLY_ACTOR_POLICY
-    names = [n for n in nfo_names if n.strip()]
-    if not names:
-        return LegacyActorScreen(kept=[])
-    original = list(names)
-    if not online_names or not any(site_lists.values()):
-        return LegacyActorScreen(kept=names, original=original, no_site_list=True)
+):
+    """旧 NFO 演员筛选与最终名单去重共用的认人 (演员库实体 + 比对键 + 括号别名), 与聚合同一口径."""
     identity: Mapping[str, ActorEntity] = {}
     if ctx is not None and ctx.actor_identity is not None:
         pieces = {
             p
-            for n in (*names, *online_names, *(n for lst in site_lists.values() for n in lst))
+            for n in (*nfo_names, *online_names, *(n for lst in site_lists.values() for n in lst))
             for p in costar_pieces(n)
         }
         identity = dict(await ctx.actor_identity(pieces))
@@ -366,8 +368,36 @@ async def screen_legacy_actors(
                 if len(extra) == 1 and (known is None or not known.ambiguous):
                     ids = (known.ids if known is not None else frozenset()) | extra
                     identity[piece] = ActorEntity(ids=ids, gender=known.gender if known else ActorGender.UNKNOWN)
-    online_actors = [FilmActor(name=n) for n in online_names]
-    matcher = costar_matcher(identity, [[FilmActor(name=n) for n in names], online_actors])
+    return costar_matcher(identity, [[FilmActor(name=n) for n in nfo_names], [FilmActor(name=n) for n in online_names]])
+
+
+async def screen_legacy_actors(
+    nfo_names: Sequence[str],
+    online_names: Sequence[str],
+    site_lists: Mapping[str, Sequence[str]],
+    ctx: RuleContext | None,
+    *,
+    policy: LegacyActorPolicy | None = None,
+    written_lists: Mapping[str, Sequence[str]] | None = None,
+    force: bool = False,
+    adopted: Collection[str] = (),
+) -> LegacyActorScreen:
+    """旧 NFO 名单进比对前先筛 (见模块说明). ``site_lists`` 是各站快照里的演员名单 (站键 -> 名字).
+
+    「写过」只按原始写法数 (旧 NFO 与各站名单里的名字, 比对键归一, 含括号里的旧名), 不经演员库换名; ``written_lists`` 给了就用它数
+    (含兜底站没被采用的快照: 谁写过这个名字与那个站有没有被采用无关), 没给用 ``site_lists``.
+    ``force`` 关掉「旧 NFO 的人与网上名单一个都对不上就不筛」: 大模型已经把两边并起来 (``UNION``) 时, 并进来的人必须过筛.
+    ``adopted`` 是用户在共演待审里采纳过的名字: 人工已经定了要他, 不转待审、不去掉 (也不因此改变「对不上就不筛」的判断).
+    """
+    policy = policy or LEGACY_ONLY_ACTOR_POLICY
+    names = [n for n in nfo_names if n.strip()]
+    if not names:
+        return LegacyActorScreen(kept=[])
+    original = list(names)
+    written = written_lists if written_lists is not None else site_lists
+    if not online_names or not any(written.values()):
+        return LegacyActorScreen(kept=names, original=original, no_site_list=True)
+    matcher = await _identity_matcher(ctx, names, online_names, written)
 
     def same_as_any(name: str, others: Sequence[str]) -> bool:
         return any(matcher.same(name, other) for other in others)
@@ -376,7 +406,7 @@ async def screen_legacy_actors(
     # 就不是「旧 NFO 独有」. 合并名单里的人可能已被换成演员库的规范名 (dmm、javlibrary 写 善場まみ, 合并名单成了 茉城まみ),
     # 那不能当作独有的理由.
     writers: dict[str, set[str]] = {}
-    for site, lst in site_lists.items():
+    for site, lst in written.items():
         for n in lst:
             for piece in (n, *costar_pieces(n)):
                 if key := match_key(piece):
@@ -386,18 +416,19 @@ async def screen_legacy_actors(
         or any(len(writers.get(match_key(piece), ())) >= WRITTEN_PROTECT_MIN_GROUPS for piece in (n, *costar_pieces(n)))
         for n in names
     ]
-    if not any(supported):
+    if not any(supported) and not force:
         return LegacyActorScreen(kept=names, original=original)
+    approved = is_adopted(adopted)
     unsupported: dict[str, list[str]] = {}
     for name, ok in zip(names, supported, strict=True):
-        if ok:
+        if ok or approved(name):
             continue
         # 只列原始名单里写过这个名字的站 (与保护的计数同口径), 不列靠演员库别名才对上的站.
         keys = {match_key(piece) for piece in (name, *costar_pieces(name))} - {""}
         unsupported[name] = sorted(
             {
                 base_site(site)
-                for site, lst in site_lists.items()
+                for site, lst in written.items()
                 if any(match_key(piece) in keys for n in lst for piece in (n, *costar_pieces(n)))
             }
         )
@@ -405,6 +436,197 @@ async def screen_legacy_actors(
         return LegacyActorScreen(kept=names, original=original)
     kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
     return LegacyActorScreen(kept=kept, original=original, unsupported=unsupported, policy=policy)
+
+
+def _name_keys(name: str) -> set[str]:
+    return {k for piece in costar_pieces(name) if (k := match_key(piece))}
+
+
+def is_adopted(adopted: Collection[str]) -> Callable[[str], bool]:
+    """名字是不是用户采纳过的人 (比对键相同, 含括号里的写法)."""
+    adopted_keys = {k for name in adopted for k in _name_keys(name)}
+    return lambda name: bool(_name_keys(name) & adopted_keys)
+
+
+@dataclass(frozen=True)
+class ActorTidy:
+    """最终名单的收口 (``tidy_actor_decision``): 不管大模型判的是什么, 进名单的旧 NFO 演员都要过同一道关."""
+
+    removed: list[str] = field(default_factory=list)
+    """旧 NFO 里不进最终名单的人: 男演员 (只收女演员)、与网上名单里某人是同一人的另一种写法 (并集时)."""
+    ruling: Ruling | None = None
+    """要换掉的裁决 (并进来的人没过「写过」筛选 -> 转待审; 去掉后旧 NFO 名单空了 -> 取网上的); None = 裁决不变."""
+    screen: LegacyActorScreen | None = None
+    """并集时再筛一次的结果 (转待审 / 去掉的留痕用)."""
+    males: list[str] = field(default_factory=list)
+    """``removed`` 里因为是男演员去掉的."""
+    merged: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """``removed`` 里因为与网上某人是同一人 (强证据) 去掉的: 旧 NFO 的写法 -> (网上的写法, 依据 ``bracket`` / ``provider_id`` / ``identity_record``)."""
+    suspects: dict[str, str] = field(default_factory=dict)
+    """``removed`` 里疑似同一人 (只有演员库别名表或比对键撞上) 暂时去掉的: 旧 NFO 的写法 -> 网上的写法. 不能无声消失, 调用方记成待审 (``duplicate_suspect``)."""
+
+    @property
+    def empty(self) -> bool:
+        return not self.removed and self.ruling is None and self.screen is None
+
+
+def _bracket_linked(a: str, b: str, lists: Mapping[str, Sequence[str]]) -> bool:
+    """某个站点把两个名字写在同一个条目里 (``新名（旧名）``): 站点自己说的同一人, 是强证据."""
+    keys_a = {k for p in costar_pieces(a) if (k := match_key(p))}
+    keys_b = {k for p in costar_pieces(b) if (k := match_key(p))}
+    for names in lists.values():
+        for entry in names:
+            pieces = costar_pieces(entry)
+            if len(pieces) < 2:
+                continue
+            keys = {k for p in pieces if (k := match_key(p))}
+            if keys & keys_a and keys & keys_b:
+                return True
+    return False
+
+
+def duplicate_costar_entry(name: str, other: str) -> dict[str, Any]:
+    """疑似同一人的旧 NFO 演员的共演待审记录 (``aggregate.rescue.costar_entry`` 同一结构)."""
+    return {
+        "name": name,
+        "status": str(CostarStatus.PENDING),
+        "reason": str(CostarReason.DUPLICATE_SUSPECT),
+        "sources": ["local_nfo"],
+        "groups": [],
+        "written": {"local_nfo": name, "_duplicate_of": other},
+    }
+
+
+async def male_actor_names(names: Sequence[str], ctx: RuleContext | None) -> list[str]:
+    """名字里有男性证据的 (演员库性别 / 全库影片快照 / 本片各站快照标的性别): 「NFO 只收女演员」, 这些人不进旧 NFO 的比对名单."""
+    if ctx is None:
+        return []
+    males = {n for n in names if ctx.raw_genders.get(n) == ActorGender.MALE}
+    if ctx.actor_males is not None:
+        males |= set(await ctx.actor_males(list(names)))
+    return [n for n in names if n in males]
+
+
+async def tidy_actor_decision(
+    c: FieldComparison,
+    ruling: Ruling | None,
+    ctx: RuleContext | None,
+    site_lists: Mapping[str, Sequence[str]],
+    *,
+    min_confidence: float,
+    written_lists: Mapping[str, Sequence[str]] | None = None,
+    policy: LegacyActorPolicy | None = None,
+    adopted: Collection[str] = (),
+) -> ActorTidy:
+    """演员冲突定了裁决之后、取值之前, 最终名单再过一道关 (大模型、规则、兜底规则判的是什么都一样):
+
+    - **只收女演员**: 旧 NFO 里有男性证据的人不进名单 (``ctx.actor_males`` 与各站快照标的性别);
+    - **去重**: 取 ``UNION`` 时, 旧 NFO 里与网上名单某人是同一人 (演员库实体、别名、括号旧名) 的另一种写法不并进来, 只留网上的写法
+      (网上的名单已按显示名规则归一, 并集本来就把网上的排在前面);
+    - **并进来的人要过「写过」筛选**: 取 ``UNION`` 时旧 NFO 独有、写过的站点组不足的人, 按 ``LEGACY_ONLY_ACTOR_POLICY`` 转待审或去掉,
+      与兜底规则那条路一致 (不管旧 NFO 与网上名单有没有交集).
+    ``adopted`` 是用户在共演待审里采纳过的名字 (``approved_costar_names``): 采纳 = 他是另一个人、要补进名单, 所以这些人不算疑似、
+    不按强证据去重, 也不过「写过」筛选, 直接并进名单 (撤回的那一侧由共演记录挡住, 不在这里).
+    网上值 / 多数站的值不含旧 NFO 的人, 不用收口. 没有演员库回调 (``ctx`` 为空) 时只认各站快照标的性别.
+    """
+    nfo, online = _names(c.nfo), _names(c.online)
+    if c.field is not MetadataField.ACTORS or not nfo or not online:
+        return ActorTidy()
+    decided = (
+        ruling is not None
+        and ruling.choice is not Choice.UNDECIDED
+        and (ruling.rule or ruling.confidence >= min_confidence)
+    )
+    choice = ruling.choice if decided and ruling is not None else None
+    if choice in (Choice.ONLINE, Choice.MAJORITY):
+        return ActorTidy()
+    male_list = await male_actor_names(nfo, ctx)
+    rest = [n for n in nfo if n not in male_list]
+    removed = list(male_list)
+    merged: dict[str, tuple[str, str]] = {}
+    suspects: dict[str, str] = {}
+    screen: LegacyActorScreen | None = None
+    new_ruling: Ruling | None = None
+    if choice is Choice.UNION and rest:
+        matcher = await _identity_matcher(ctx, rest, online, written_lists if written_lists is not None else site_lists)
+        # 与网上名单写法完全相同的人并集本来就只留一份, 不算「去掉」; 只有另一种写法才去掉.
+        # 分两级: 强证据 (站点原写法里的括号旧名、provider_ids 相同的重复实体、身份核对通过的站点结果里有这个写法) 直接去重;
+        # 只靠别名表或比对键撞上的 (别名表有被污染的) 暂时也只写网上的写法, 但记成待审, 不让人无声消失.
+        approved = [n for n in rest if is_adopted(adopted)(n)]
+        candidates = {
+            n: [o for o in online if matcher.same(n, o)] for n in rest if n not in online and n not in approved
+        }
+        candidates = {n: os_ for n, os_ in candidates.items() if os_}
+        links: Mapping[tuple[str, str], str] = {}
+        if ctx is not None and ctx.actor_links is not None and candidates:
+            links = await ctx.actor_links([(n, o) for n, os_ in candidates.items() for o in os_])
+        lists = written_lists if written_lists is not None else site_lists
+        for n, os_ in candidates.items():
+            strong = next(
+                ((o, "bracket") for o in os_ if _bracket_linked(n, o, lists)),
+                next(((o, links[(n, o)]) for o in os_ if (n, o) in links), None),
+            )
+            if strong is not None:
+                merged[n] = strong
+            else:
+                suspects[n] = os_[0]
+        same = list(candidates)
+        removed += same
+        rest = [n for n in rest if n not in same and n not in online and n not in approved]
+        if rest:
+            forced = await screen_legacy_actors(
+                rest,
+                online,
+                site_lists,
+                ctx,
+                policy=policy,
+                written_lists=written_lists,
+                force=True,
+            )
+            if forced.unsupported:
+                screen = dataclasses.replace(forced, original=list(nfo))
+                if forced.pending:
+                    # 待审期间沿用旧 NFO 的名单: 只去掉男演员, 与网上某人同一人的写法照旧留在里面.
+                    new_ruling = pending_ruling(forced)
+                    removed = list(male_list)
+                else:
+                    removed += list(forced.unsupported)
+                    rest = [n for n in rest if n not in forced.unsupported]
+    if not removed and new_ruling is None:
+        return ActorTidy()
+    if not [n for n in nfo if n not in removed] and choice is not Choice.UNION:
+        # 旧 NFO 的人全被去掉了 (全是男演员): 没有可沿用的名单, 取网上的.
+        new_ruling = Ruling(
+            choice=Choice.ONLINE,
+            confidence=1.0,
+            rule=True,
+            reason=f"{AUTO_RULE_PREFIX} 旧 NFO 的演员都是男演员, 只收女演员",
+        )
+    if new_ruling is not None and new_ruling.choice is Choice.UNDECIDED:
+        # 转待审: 名单沿用旧 NFO (含与网上某人同一人的写法), 去重留给人工, 不另记疑似重复.
+        merged, suspects = {}, {}
+    return ActorTidy(
+        removed=removed, ruling=new_ruling, screen=screen, males=male_list, merged=merged, suspects=suspects
+    )
+
+
+def adopted_extras(
+    adopted: Collection[str], nfo_names: Sequence[str], males: Collection[str], online: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """用户采纳过的旧 NFO 演员在任何裁决下都要进名单 (人工决定优先于自动判定): 返回 (要补进名单的, 因有男性证据而不补的).
+
+    只看旧 NFO 里写着的人 (``nfo_names`` 是完整名单); 已在网上名单里 (比对键相同) 的不用补. 调用方在取值之后把前者追加到名单末尾.
+    """
+
+    approved = is_adopted(adopted)
+    online_keys = {k for name in online for k in _name_keys(name)}
+    extra: list[str] = []
+    blocked: list[str] = []
+    for name in nfo_names:
+        if not approved(name) or _name_keys(name) & online_keys:
+            continue
+        (blocked if name in males else extra).append(name)
+    return extra, blocked
 
 
 def pending_ruling(screen: LegacyActorScreen) -> Ruling:
