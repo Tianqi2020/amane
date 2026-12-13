@@ -203,6 +203,7 @@ async def _rescrape(
         use_cache={CacheKind.metadata, CacheKind.trans},
         legacy_nfo=legacy,
         variant="" if files else variant,
+        no_organize=True,
     )
     [(task, _)] = await repo.submit_scrape_tasks([payload])
     return task.id
