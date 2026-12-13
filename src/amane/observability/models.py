@@ -141,3 +141,6 @@ class HttpExchangeMeta(BaseModel):
     body_note: str | None = None
     """正文未保存的原因, 如「正文未保存（二进制）」."""
     elapsed_ms: int | None = None
+    """真正发请求到收完的时间 (毫秒); 不含等并发名额 / 限速许可的 ``queue_ms``. 旧记录里它包含排队时间."""
+    queue_ms: int | None = None
+    """等并发名额与限速许可的时间 (毫秒); 旧记录与没有排队信息的调用为空."""

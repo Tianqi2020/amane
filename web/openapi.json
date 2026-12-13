@@ -22751,7 +22751,14 @@
             ]
           },
           "verdict": {
-            "$ref": "#/components/schemas/IdentityVerdict"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdentityVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "confidence": {
             "anyOf": [
@@ -26870,6 +26877,12 @@
             "description": "旧 NFO 导入成功后清上一轮字段审核, 并解开没有用户证据的锁 (见 ScrapePayload.reimport_reset). 按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用",
             "default": false
           },
+          "no_organize": {
+            "type": "boolean",
+            "title": "No Organize",
+            "description": "这批重刮不排自动整理",
+            "default": false
+          },
           "reimport_fields": {
             "items": {
               "$ref": "#/components/schemas/MetadataField"
@@ -26879,11 +26892,13 @@
             "description": "只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "ids"
         ],
-        "title": "MetadataBatchScrapeRequest"
+        "title": "MetadataBatchScrapeRequest",
+        "description": "批量重刮; 不认识的字段 (如 ``dry_run``) 一律 422, 免得调用方以为只是预演而真提交了任务 (Q190, 同 Q170)."
       },
       "MetadataBatchScrapeResponse": {
         "properties": {
@@ -27111,6 +27126,7 @@
             "title": "Metadata Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "metadata_id"
@@ -27130,12 +27146,13 @@
             "description": "待弃置的影片; 重复 id 只取第一条"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items"
         ],
         "title": "MetadataDiscardBatchRequest",
-        "description": "批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409)."
+        "description": "批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409). 未知字段 422 (Q190)."
       },
       "MetadataDiscardBatchResponse": {
         "properties": {
@@ -27200,6 +27217,7 @@
             "default": ""
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "MetadataDiscardRequest",
         "description": "弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设."
@@ -27244,6 +27262,7 @@
             "description": "试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 (压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "ids"
@@ -27331,6 +27350,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "MetadataDiscardRestoreRequest"
       },
