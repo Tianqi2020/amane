@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from amane.config import HotSettings, RatingMode
+from amane.config import HotSettings, RatingConfig, RatingMode
 
 
 @pytest.mark.parametrize(
@@ -37,3 +37,7 @@ def test_invalid_rating_config_is_rejected(kwargs: dict[str, object]) -> None:
 def test_boundary_rating_config_is_accepted(kwargs: dict[str, object], field: str, expected: object) -> None:
     cfg = HotSettings.model_validate({"rating": kwargs}).rating
     assert cfg.model_dump()[field] == expected
+
+
+def test_prior_mean_default_is_five() -> None:
+    assert RatingConfig().prior_mean == 5.0

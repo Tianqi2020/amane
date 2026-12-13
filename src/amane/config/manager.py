@@ -1529,6 +1529,10 @@ class SrConfig(SettingsModel):
     concurrency: int = Field(default=2, ge=1, le=16)
     """同时运行的超分进程数上限 (全局, 跨任务). 热改后新值对之后的启动生效, 已在跑的不收缩."""
 
+    actor_avatar: bool = False
+    """演员头像是否也超分 (``upscale`` 任务). 关闭时头像资源一律跳过, 开启后与其它图片同一套阈值、模型与倍数;
+    成品另存, 原图保留, 参数与原图哈希记在资源的 ``meta["sr"]``. 海报超分 (``poster_upscale``) 只处理海报, 与此开关无关."""
+
 
 PROMPT_MAX_LENGTH = 2000
 """单条提示词长度上限, 避免超长文本撑大 TOML 与设置表单."""
@@ -2242,7 +2246,7 @@ class RatingConfig(SettingsModel):
         default=RatingMode.WEIGHTED,
         description="综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分",
     )
-    prior_mean: float = Field(default=8.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
+    prior_mean: float = Field(default=5.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
     min_votes: int = Field(default=10, ge=0, description="贝叶斯修正的先验权重 (等效票数); 0 表示不修正")
     assumed_votes: int = Field(default=20, ge=1, description="来源不提供评分人数时按多少人计")
     max_votes_per_site: int = Field(
