@@ -13,12 +13,20 @@
   没有打码、或打码都能还原 -> 选 ONLINE, 随后按还原后的原文重译; 还有定不下的打码 -> 留待人工, 期间沿用 NFO, 不问大模型.
   网上没有简介时两边不冲突 (只有 NFO), 不到这里. 关闭打码还原时不用这条.
 
+- **旧 NFO 独有的演员 (比对之前先筛, ``screen_legacy_actors``, 台账 Q178)**: 旧 NFO 名单里的人, 必须是网上合并名单 (聚合结果) 里的某个人
+  (名字、括号旧名、演员别名表认作同一人都算) 才进比对. 只有两种情形不筛掉:
+  - 网上没有任何站给出演员名单 (或合并名单为空): 旧 NFO 的名单照旧采用, 但在字段说明里标 ``legacy_actors_no_site_list`` (低把握);
+  - 旧 NFO 的人与网上名单一个都对不上: 多半不是同一部片, 留给身份核对, 不在这里改名单.
+  其余的 (有站给了名单、名单里却没有这个人; 哪怕某一站单独给过, 合并时没被采用) 按 ``LEGACY_ONLY_ACTOR_POLICY`` 处理:
+  ``drop`` 去掉, ``pending`` 名单不动、转人工待审 (期间沿用旧 NFO).
+
 规则裁决带 ``Ruling.rule = True``: 状态为「自动裁决」、不记把握度, 理由以 ``AUTO_RULE_PREFIX`` 开头写明依据.
 保留 NFO 只保留名单, 不会把网上的名字加进来, 所以「只收女演员」不受影响.
 """
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
@@ -238,3 +246,97 @@ async def apply_fallback_rules(
         if ruling is not None:
             out[c.field] = ruling
     return out
+
+
+class LegacyActorPolicy(StrEnum):
+    DROP = "drop"
+    """去掉旧 NFO 独有的演员, 被去掉的留记录."""
+    PENDING = "pending"
+    """名单不动, 判定行转待审 (期间沿用旧 NFO)."""
+
+
+LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.DROP
+"""网上有演员名单、旧 NFO 里却有名单上没有的人时怎么办. 推荐 ``DROP``: 网上名单已按多源投票与别名认过人, 剩下的人要么是
+站点没采用的单站误配, 要么是站点本来就不收的男优 / 素人, 留着等于让旧 NFO 绕过来源顺序; 转待审则这些值在人工处理前一直留在库里."""
+
+NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
+NOTE_DROPPED = "legacy_actor_dropped"
+NOTE_PENDING = "legacy_actor_pending"
+"""写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀; 后两个后面接 ``:<名字>``."""
+
+
+@dataclass(frozen=True)
+class LegacyActorScreen:
+    kept: list[str]
+    """进比对的旧 NFO 演员 (保序)."""
+    unsupported: dict[str, list[str]] = field(default_factory=dict)
+    """网上名单里没有的旧 NFO 演员 -> 单独给过他的站 (可空)."""
+    policy: LegacyActorPolicy | None = None
+    """有 ``unsupported`` 时生效的处理方式."""
+    no_site_list: bool = False
+    """网上没有任何站给演员名单, 旧 NFO 的名单照旧采用 (低把握)."""
+
+    @property
+    def dropped(self) -> bool:
+        return bool(self.unsupported) and self.policy is LegacyActorPolicy.DROP
+
+    @property
+    def pending(self) -> bool:
+        return bool(self.unsupported) and self.policy is LegacyActorPolicy.PENDING
+
+    @property
+    def notes(self) -> list[str]:
+        """第二层 ``steps`` 用的说明."""
+        if self.no_site_list:
+            return [NOTE_NO_SITE_LIST]
+        prefix = NOTE_DROPPED if self.dropped else NOTE_PENDING
+        return [f"{prefix}:{name}" for name in self.unsupported] if self.unsupported else []
+
+    @property
+    def reason(self) -> str:
+        """判定行 / 待审的理由 (没有可说的返回空)."""
+        if not self.unsupported:
+            return ""
+        parts = [
+            f"{name} ({'、'.join(sites)} 单独给过, 合并时没被采用)" if sites else name
+            for name, sites in self.unsupported.items()
+        ]
+        text = f"旧 NFO 独有的演员 {'; '.join(parts)} 不在网上名单里"
+        return f"{text}, 已去掉" if self.dropped else f"{text}, 待人工确认 (期间沿用旧 NFO)"
+
+
+async def screen_legacy_actors(
+    nfo_names: Sequence[str],
+    online_names: Sequence[str],
+    site_lists: Mapping[str, Sequence[str]],
+    ctx: RuleContext | None,
+    *,
+    policy: LegacyActorPolicy | None = None,
+) -> LegacyActorScreen:
+    """旧 NFO 名单进比对前先筛 (见模块说明). ``site_lists`` 是各站快照里的演员名单 (站键 -> 名字), 只用来写「谁单独给过他」."""
+    policy = policy or LEGACY_ONLY_ACTOR_POLICY
+    names = [n for n in nfo_names if n.strip()]
+    if not names:
+        return LegacyActorScreen(kept=[])
+    if not online_names or not any(site_lists.values()):
+        return LegacyActorScreen(kept=names, no_site_list=True)
+    every = {*names, *online_names, *(n for lst in site_lists.values() for n in lst)}
+    ids: Mapping[str, int] = {}
+    if ctx is not None and ctx.actor_ids is not None:
+        ids = await ctx.actor_ids({v for n in every for v in actor_name_variants(n)} | every)
+    online = _groups(list(online_names), ids)
+    supported = [_overlap([g], online) for g in _groups(names, ids)]
+    if not any(supported):
+        return LegacyActorScreen(kept=names)
+    unsupported: dict[str, list[str]] = {}
+    for name, ok in zip(names, supported, strict=True):
+        if ok:
+            continue
+        group = _groups([name], ids)
+        unsupported[name] = sorted(
+            {base_site(site) for site, lst in site_lists.items() if _overlap(group, _groups(list(lst), ids))}
+        )
+    if not unsupported:
+        return LegacyActorScreen(kept=names)
+    kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
+    return LegacyActorScreen(kept=kept, unsupported=unsupported, policy=policy)
