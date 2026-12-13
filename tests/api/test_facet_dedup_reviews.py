@@ -113,6 +113,20 @@ async def test_merge_submits_nfo_sync_and_undo_reverses_it(
     assert (await client.post(f"facet-dedup-reviews/{review_id}/undo")).status_code == 409
 
 
+async def test_undo_without_nfo_sync_only_changes_db(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+    merged = await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    assert merged.status_code == 200, merged.text
+    before = len(await _sync_tasks(repo))
+
+    undone = await client.post(f"facet-dedup-reviews/{review_id}/undo", params={"sync_nfo": "false"})
+
+    assert undone.status_code == 200, undone.text
+    body = undone.json()
+    assert (body["review"]["status"], body["sync_task_ids"], body["restored"]) == ("undone", [], 1)
+    assert len(await _sync_tasks(repo)) == before
+
+
 async def test_merge_into_a_new_name(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 2})
 
