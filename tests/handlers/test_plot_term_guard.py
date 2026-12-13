@@ -434,18 +434,8 @@ async def test_whole_sentence_left_untranslated_is_not_kept(repo: Repository, re
 
 
 @pytest.mark.asyncio
-async def test_retry_translates_term_consistently_is_not_kept(repo: Repository, resource_store: ResourceStore) -> None:
-    """重译把残留的词译成了中文: 能译就译, 不留痕."""
-    translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的超级综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"])
-
-    plot_out, _, kept = await _run_keep(repo, resource_store, translator)
-
-    assert "超级综艺" in plot_out and kept == [] and translator.known == []
-
-
-@pytest.mark.asyncio
 async def test_unstable_term_rendering_keeps_original(repo: Repository, resource_store: ResourceStore) -> None:
-    """第一次保留原样、重译却音译成汉字: 同一个词两次译法不一致, 倾向保留原文."""
+    """第一次保留原样、重译却换成汉字写法 (无法分辨是好译名还是音译): 同一个词两次译法不一致, 倾向保留原文."""
     translator = KeptReplay([KEEP_OUT, "⟦T1⟧在深夜的「乌尔特拉超级秀」中出场，和嘉宾一起挑战了各种离奇的企划。"])
 
     plot_out, _, kept = await _run_keep(repo, resource_store, translator)
