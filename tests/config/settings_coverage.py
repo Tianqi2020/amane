@@ -255,6 +255,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "facet_names.sync_after_r18_import": (
         "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
     ),
+    # --- 更新模式: 自动更新文件标记 (fork) ---
+    "file_marks.auto_update": (
+        "tests/api/test_auto_file_marks.py::test_ineligible_or_disabled_does_not_queue",
+        "tests/api/test_auto_file_marks.py::test_subtitle_added_queues_one_task",
+    ),
+    "file_marks.settle_seconds": (
+        "tests/api/test_auto_file_marks.py::test_settling_subtitle_is_deferred_then_triggers",
+    ),
     # --- 变性/伪娘类演员标记 (fork) ---
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
