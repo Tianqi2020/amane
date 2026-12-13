@@ -5279,6 +5279,10 @@ export type IdentityResolveRequest = {
      * Note
      */
     note?: string | null;
+    /**
+     * Decided By
+     */
+    decided_by?: string | null;
 };
 
 /**
@@ -5294,6 +5298,10 @@ export type IdentityResolveResponse = {
      * Organize Ready
      */
     organize_ready?: boolean;
+    /**
+     * Rescrape Task Ids
+     */
+    rescrape_task_ids?: Array<number>;
 };
 
 /**
