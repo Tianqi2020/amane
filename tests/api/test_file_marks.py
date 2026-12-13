@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 THUMB_URL = "https://s/ABC-123/thumb.jpg"
 POSTER_URL = "https://s/ABC-123/poster.jpg"
 OLD = b"old-mdcx-image"
+ZH_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\n"
 NFO = "<movie>\n  <title>T</title>\n</movie>\n"
 
 
@@ -157,7 +159,13 @@ async def make_case(
                 tags=tags or [],
             )
             metadata_id = metadata.id
-        media = await seed_library.create_media_file(library_id=lib.id, path=str(video_path), metadata_id=metadata_id)
+        # 视频名带 -C / -UC 的用例代表「同目录有中文外挂字幕」: 文件名标记本身不再产生中字.
+        zh_subtitle = re.search(r"-U?C(?![A-Za-z0-9])", video_name) is not None
+        if zh_subtitle:
+            video_path.with_suffix(".srt").write_text(ZH_SRT, encoding="utf-8")
+        media = await seed_library.create_media_file(
+            library_id=lib.id, path=str(video_path), metadata_id=metadata_id, has_external_subtitle=zh_subtitle
+        )
         assert media.id is not None
         return Case(media.id, lib.id, root, folder, video_path)
 
@@ -355,7 +363,7 @@ async def test_adding_and_removing_subtitle(
     assert plain == await _expected(runtime, THUMB_URL, tmp_path)
 
     srt = case.folder / "ABC-123.srt"
-    srt.write_text("1\n", encoding="utf-8")
+    srt.write_text(ZH_SRT, encoding="utf-8")
     added = (await _run(client, case.media_id))["results"][0]
     assert (added["has_subtitle"], added["nfo"], added["images"]) == (True, "changed", "updated")
     assert "中文字幕" in added["nfo_added"]
@@ -826,7 +834,7 @@ async def test_test_mode_adding_and_removing_subtitle_then_undo(
     case = await make_case(poster_urls=[POSTER_URL])
     before = tree_snapshot(case.library_root)
     srt = case.folder / "ABC-123.srt"
-    srt.write_text("1\n", encoding="utf-8")
+    srt.write_text(ZH_SRT, encoding="utf-8")
 
     added = (await _run(client, case.media_id))["results"][0]
     assert (added["nfo"], added["images"]) == ("changed", "updated")
@@ -838,7 +846,7 @@ async def test_test_mode_adding_and_removing_subtitle_then_undo(
     assert not list(case.folder.glob("*.tmp"))  # 库内没有临时文件残留
     assert tree_snapshot(case.library_root) != before
 
-    srt.write_text("1\n", encoding="utf-8")  # 撤回只管 amane 的改动, 字幕是用户的文件, 恢复到初始状态
+    srt.write_text(ZH_SRT, encoding="utf-8")  # 撤回只管 amane 的改动, 字幕是用户的文件, 恢复到初始状态
     srt.unlink()
     result = await TestModeUndoHandler(seed_library, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
 

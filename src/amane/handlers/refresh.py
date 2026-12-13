@@ -11,14 +11,14 @@ from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
 from ..utils.threads import path_exists, path_is_dir
-from ._common import register_media_file
+from ._common import judge_external_subtitle, register_media_file
 from .duration_review import check_durations
 from .models import RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..config import VideoInfoConfig
-    from ..db.models import MediaFile
+    from ..db.models import Library, MediaFile
     from ..db.repo_types import MediaFileUpdates
     from ..db.repository import Repository
 
@@ -112,11 +112,15 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                     if walked % _WALK_LOG_EVERY == 0:
                         logger.info("scan walking", path=payload.path, seen=walked, added=added)
                     if file_key not in existing_by_path:
-                        media = await register_media_file(self._repo, payload.library_id, file_path, scan_hit=hit)
+                        media = await register_media_file(
+                            self._repo, payload.library_id, file_path, library=library, scan_hit=hit
+                        )
                         existing_by_path[file_key] = media
                         added += 1
                     else:
-                        subtitles += await self._sync_media_file(existing_by_path[file_key], hit, duration_changed)
+                        subtitles += await self._sync_media_file(
+                            existing_by_path[file_key], hit, duration_changed, library
+                        )
                 if added:
                     logger.info("new files discovered", path=payload.path, count=added)
 
@@ -189,10 +193,20 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
 
         return TaskResult(True, result=RefreshResult(added=added, removed=removed, scrape=scrape), followups=followups)
 
-    async def _sync_media_file(self, media: MediaFile, hit: LibraryHit, duration_changed: set[int]) -> int:
+    async def _sync_media_file(
+        self, media: MediaFile, hit: LibraryHit, duration_changed: set[int], library: Library | None
+    ) -> int:
         updates: MediaFileUpdates = {}
-        if media.has_external_subtitle != hit.has_companion_subtitle:
-            updates["has_external_subtitle"] = hit.has_companion_subtitle
+        # 命中里的 has_companion_subtitle 只说明有关联字幕文件, 中字还要正文判为中文.
+        has_chinese_subtitle = (
+            hit.has_companion_subtitle
+            and library is not None
+            and await judge_external_subtitle(
+                hit.path, library.subtitle_extensions, previous=media.has_external_subtitle
+            )
+        )
+        if media.has_external_subtitle != has_chinese_subtitle:
+            updates["has_external_subtitle"] = has_chinese_subtitle
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
         if media.video_height is None or "size" in updates:
