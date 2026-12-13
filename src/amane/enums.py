@@ -233,6 +233,13 @@ class WatermarkKind(StrEnum):
     DEFINITION = "definition"
 
 
+class WatermarkTarget(StrEnum):
+    """角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标."""
+
+    POSTER = "poster"
+    THUMB = "thumb"
+
+
 class NfoTagElement(StrEnum):
     """标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份."""
 
