@@ -209,6 +209,7 @@ def summarize_translation_failures(failed: Sequence[str], events: Iterable[Failu
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
+    from ..app.alerts import SystemAlert
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
@@ -293,6 +294,8 @@ class _AlertSink(Protocol):
     def raise_alert(self, key: str, code: str, severity: Literal["warning", "error"], **params: str) -> bool: ...
 
     def clear(self, key: str) -> bool: ...
+
+    def items(self) -> Sequence[SystemAlert]: ...
 
 
 _alert_sink: _AlertSink | None = None

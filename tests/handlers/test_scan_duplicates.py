@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.app.alerts import AlertBoard
+from amane.db.models import LibrarySeriesKind
 from amane.handlers import RefreshHandler, RefreshPayload, ScanMode
-from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT
+from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT, refresh_scan_only_alerts
 from amane.handlers.scrape import set_alert_sink
+from amane.parsing import ContentType
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -42,11 +44,23 @@ def _video(root: Path, rel: str, nfo: str | None = None) -> Path:
 
 
 async def _library(
-    repo: Repository, root: Path, name: str, *, auto_organize: bool = False, organize_target_id: int | None = None
+    repo: Repository,
+    root: Path,
+    name: str,
+    *,
+    auto_organize: bool = False,
+    organize_target_id: int | None = None,
+    misfit_target_id: int | None = None,
 ) -> Library:
     root.mkdir(parents=True, exist_ok=True)
     return await repo.create_library(
-        name=name, path=str(root), write_nfo=False, auto_organize=auto_organize, organize_target_id=organize_target_id
+        name=name,
+        path=str(root),
+        write_nfo=False,
+        auto_organize=auto_organize,
+        organize_target_id=organize_target_id,
+        misfit_target_id=misfit_target_id,
+        series_kind=LibrarySeriesKind.SINGLE if misfit_target_id is not None else LibrarySeriesKind.NONE,
     )
 
 
@@ -127,14 +141,104 @@ async def test_organizing_library_is_left_to_organize_check(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_organize_target_library_is_not_scan_only(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+async def test_organize_target_library_is_scan_only(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    """去向库自己没配去向, 照样检查 (整理进来的同番号在这里才看得到)."""
     _video(tmp_path / "dest", f"a/{NUMBER}.mp4")
     _video(tmp_path / "dest", f"b/{NUMBER} 2.mp4")
     dest = await _library(repo, tmp_path / "dest", "去向库")
     await _library(repo, tmp_path / "src", "来源库", organize_target_id=dest.id)
 
-    assert (await _refresh(repo, dest)).duplicates == 0
+    assert (await _refresh(repo, dest)).duplicates == 1
+    assert len(_alerts(board)) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_source_library_with_organize_target_is_not_scan_only(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    """配了整理去向、只是没开自动整理的来源库: 整理阶段会查重, 这里不提醒."""
+    _video(tmp_path / "src", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "src", f"b/{NUMBER} 2.mp4")
+    dest = await _library(repo, tmp_path / "dest", "去向库")
+    src = await _library(repo, tmp_path / "src", "来源库", organize_target_id=dest.id)
+
+    assert (await _refresh(repo, src)).duplicates == 0
     assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_misfit_target_library_is_not_scan_only(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    _video(tmp_path / "src", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "src", f"b/{NUMBER} 2.mp4")
+    dest = await _library(repo, tmp_path / "dest", "纠错去向")
+    src = await _library(repo, tmp_path / "src", "来源库", misfit_target_id=dest.id)
+
+    assert (await _refresh(repo, src)).duplicates == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sibling_entries_are_not_duplicates(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    """同号不同片 (兄弟条目) 已各自绑定条目时不算重复."""
+    a = _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    b = _video(tmp_path / "scan", f"b/{NUMBER}.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    first = await repo.upsert_metadata(NUMBER, title="甲")
+    second = await repo.upsert_metadata(NUMBER, title="乙", variant="2")
+    assert first.id != second.id
+    await repo.create_media_file(lib.id, path=str(a), metadata_id=first.id, number=NUMBER, size=5)
+    await repo.create_media_file(lib.id, path=str(b), metadata_id=second.id, number=NUMBER, size=5)
+
+    assert await refresh_scan_only_alerts(repo, board) == 0
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reserved_dir_files_are_ignored(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    trashed = _video(tmp_path / "scan", f".amane_trash/b/{NUMBER}.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    await repo.create_media_file(lib.id, path=str(trashed), number=NUMBER, size=5)
+    await repo.create_media_file(lib.id, path=str(tmp_path / "scan" / "a" / f"{NUMBER}.mp4"), number=NUMBER, size=5)
+
+    assert await refresh_scan_only_alerts(repo, board) == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alerts_are_rebuilt_on_startup_and_cleared_with_library(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    _video(tmp_path / "scan", f"b/{NUMBER} 2.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    await _refresh(repo, lib)
+    assert len(_alerts(board)) == 1
+
+    restarted = AlertBoard()  # 重启: 告警栏是进程内的, 空的
+    assert await refresh_scan_only_alerts(repo, restarted) == 1
+    assert len(_alerts(restarted)) == 1
+
+    await repo.delete_library_report(lib.id)
+    await refresh_scan_only_alerts(repo, restarted)
+    assert _alerts(restarted) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alert_version_uses_entry_content_type(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
+    """显示的版本与判定用的一致: 条目是无码类型, 两份都是无码 (来源: 条目类型)."""
+    a = _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    b = _video(tmp_path / "scan", f"b/{NUMBER} 2.mp4")
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(NUMBER, title="标题", content_type=ContentType.UNCENSORED)
+    for path in (a, b):
+        await repo.create_media_file(lib.id, path=str(path), metadata_id=meta.id, number=NUMBER, size=5)
+
+    assert await refresh_scan_only_alerts(repo, board) == 1
+    assert "uncensored/content_type" in _alerts(board)[0].params["detail"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

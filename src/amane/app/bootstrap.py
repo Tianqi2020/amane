@@ -25,6 +25,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.scan_duplicates import refresh_scan_only_alerts
 from ..handlers.scrape import set_alert_sink
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
@@ -393,6 +394,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
+    # 告警栏在进程内, 重启后补算只扫描库的同番号提醒 (只读库里已有的路径, 不碰磁盘上没有候选的文件).
+    await refresh_scan_only_alerts(repo, alerts)
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
