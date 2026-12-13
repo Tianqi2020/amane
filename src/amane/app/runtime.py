@@ -38,6 +38,7 @@ from ..handlers import (
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
     OrganizeHandler,
+    PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
     R18ImportHandler,
     RefreshHandler,
@@ -1001,6 +1002,9 @@ def build_handlers(
         ),
         TaskType.FACET_NAMES_SYNC: FacetNamesSyncHandler(
             repo, hot, r18_db=factory.r18_db, state_dir=state_dir, hot_source=hot_source
+        ),
+        TaskType.PERFORMER_FLAG_SYNC: PerformerFlagSyncHandler(  # (fork)
+            repo, hot, web_client, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

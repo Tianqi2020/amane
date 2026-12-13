@@ -1718,3 +1718,36 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+
+
+# --- PERFORMER FLAG SYNC (fork) ---
+
+
+class PerformerFlagSyncPayload(BaseModel):
+    """同步名单来源并重算标记. 只经 `POST /performer-flag/sync` 与定时循环提交."""
+
+    recompute_only: bool = False
+    """只用已存的名单重算标记, 不请求来源."""
+    metadata_ids: list[int] = Field(default_factory=list)
+    """只重算这些影片及其演员 (刮削保存后的后继); 与 ``actor_ids`` 都空 = 全库."""
+    actor_ids: list[int] = Field(default_factory=list)
+    """只重算这些演员及其出演的影片."""
+
+
+class PerformerFlagSyncResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_SYNC] = TaskType.PERFORMER_FLAG_SYNC
+    av_somurie_posts: int = 0
+    av_somurie_actors: int = 0
+    av_somurie_works: int = 0
+    nhpedia_listed: int = 0
+    nhpedia_fetched: int = 0
+    nhpedia_pending: int = 0
+    nhpedia_missing: int = 0
+    requests: int = 0
+    stopped: str | None = None
+    """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
+    films: dict[str, int] = Field(default_factory=dict)
+    """重算后各等级的影片标记数 (``:silent`` 结尾 = 只同名且不提示)."""
+    actors: dict[str, int] = Field(default_factory=dict)
+    films_judged: int = 0
+    actors_judged: int = 0

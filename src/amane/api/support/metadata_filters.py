@@ -12,6 +12,8 @@ from fastapi import HTTPException, Query
 from ...db.repo_types import MetadataMatchGroup
 from ...enums import CompletenessItem
 from ...parsing import ContentType, Mosaic, canonical_definition
+from ...performer_flag.filters import FlagFilterLevel, PerformerFlagFilter  # (fork)
+from ...performer_flag.kinds import PerformerCategory  # (fork)
 from ...utils.collections import unique_ids
 
 
@@ -41,6 +43,7 @@ class MetadataFilters:
     missing_required: bool = False
     #: 只看「没刮到」: 排除来源本来就没有的缺项.
     missing_unscraped: bool = False
+    performer_flag: PerformerFlagFilter | None = None  # (fork)
 
     def missing_items(self, required: Sequence[CompletenessItem]) -> list[CompletenessItem]:
         """要检查「缺」的项: 显式指定的, 加上 ``missing_required`` 展开的必需项."""
@@ -73,6 +76,7 @@ class MetadataFilters:
                 self.saved_query_id is not None,
                 self.missing,
                 self.missing_required,
+                self.performer_flag is not None,
             )
         )
 
@@ -142,6 +146,16 @@ async def parse_metadata_filters(
     missing_unscraped: Annotated[
         bool, Query(description="With missing / missing_required: ignore items no source provides")
     ] = False,
+    performer_flag: Annotated[
+        FlagFilterLevel | None,
+        Query(description="Filter by performer flag level (confirmed / suspected / name_only / any prompted)"),
+    ] = None,
+    performer_category: Annotated[
+        list[PerformerCategory] | None,
+        Query(
+            description="Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR"
+        ),
+    ] = None,
 ) -> MetadataFilters:
     filters = MetadataFilters(
         actor_id=actor_id,
@@ -165,6 +179,9 @@ async def parse_metadata_filters(
         missing=missing,
         missing_required=missing_required,
         missing_unscraped=missing_unscraped,
+        performer_flag=PerformerFlagFilter(performer_flag, tuple(performer_category or ()))
+        if performer_flag is not None or performer_category
+        else None,
     )
     _enforce_id_limits(filters)
     return filters
