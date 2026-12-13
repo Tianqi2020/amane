@@ -106,6 +106,7 @@
     "performer_flag_sync": "Sync performer flag lists",
     "performer_flag_recompute": "Recompute performer flags",
     "nfo_field_sync": "Sync NFO names",
+    "file_marks": "Update file marks",
     "genre_canonicalize": "Canonicalize tags to genre table",
     "video_info_backfill": "Read video info",
     "poster_upscale": "Upscale posters",
@@ -367,6 +368,30 @@
       "nameCheckStopped": "Requests kept failing, so the name check stopped early; failed ones will be checked next time",
       "nameCheckUnavailable": "The sougouwiki source is unavailable; names were not checked"
     },
+    "fileMarksDeferred_one": "{{count}} subtitle was just modified or could not be read; scan again shortly",
+    "fileMarksDeferred_other": "{{count}} subtitles were just modified or could not be read; scan again shortly",
+    "fileMarks": {
+      "trigger": "Why: {{value}}",
+      "skipped": "Not run: {{value}}",
+      "nfo": "NFO {{value}}",
+      "poster": "Poster {{value}}",
+      "thumb": "Thumb {{value}}",
+      "added": "Tags added: {{value}}",
+      "removed": "Tags removed: {{value}}",
+      "outcome": {
+        "changed": "UPDATED",
+        "unchanged": "UNCHANGED",
+        "no_nfo": "SKIPPED (no NFO)",
+        "ambiguous": "SKIPPED (several NFO)",
+        "skipped_link": "SKIPPED (link template)",
+        "failed": "FAILED",
+        "updated": "UPDATED",
+        "skipped_no_source": "SKIPPED (no source image)",
+        "skipped_no_target": "SKIPPED (not in library)",
+        "skipped_watermark_off": "SKIPPED (watermark off)",
+        "skipped_unbound": "SKIPPED (not bound)"
+      }
+    },
     "nfoSync": {
       "patched": "Rewritten {{value}}",
       "unchanged": "Unchanged {{value}}",
@@ -616,7 +641,9 @@
         "replaced": "Replaced",
         "unreadable": "Unreadable"
       }
-    }
+    },
+    "fileMarksDeferred_one": "result.fileMarksDeferred",
+    "fileMarksDeferred_other": "result.fileMarksDeferred"
   },
   "status": {
     "queued": "Queued",
@@ -660,6 +687,7 @@
       "performer_flag_sync": "Sync performer flag lists",
       "performer_flag_recompute": "Recompute performer flags",
       "nfo_field_sync": "Sync NFO names",
+      "file_marks": "Update file marks",
       "genre_canonicalize": "Canonicalize tags to genre table",
       "video_info_backfill": "Read video info",
       "poster_upscale": "Upscale posters",

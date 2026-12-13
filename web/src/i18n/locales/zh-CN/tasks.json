@@ -88,6 +88,7 @@
     "performer_flag_sync": "同步变性/伪娘类演员名单",
     "performer_flag_recompute": "重算变性/伪娘类演员标记",
     "nfo_field_sync": "同步 NFO 名称",
+    "file_marks": "更新文件标记",
     "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
@@ -303,6 +304,29 @@
       "nameFailed": "请求失败 {{value}} 个",
       "nameCheckStopped": "连续请求失败, 已提前结束艺名核对; 失败的下次查重会再核对",
       "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
+    },
+    "fileMarksDeferred": "{{count}} 个字幕刚改过或暂时读不出，稍后再扫描一次",
+    "fileMarks": {
+      "trigger": "触发原因: {{value}}",
+      "skipped": "没有执行: {{value}}",
+      "nfo": "NFO {{value}}",
+      "poster": "海报 {{value}}",
+      "thumb": "缩略图 {{value}}",
+      "added": "新增标签: {{value}}",
+      "removed": "删除标签: {{value}}",
+      "outcome": {
+        "changed": "已更新",
+        "unchanged": "无变化",
+        "no_nfo": "跳过 (没有 NFO)",
+        "ambiguous": "跳过 (有多个 NFO)",
+        "skipped_link": "跳过 (链接模板)",
+        "failed": "失败",
+        "updated": "已更新",
+        "skipped_no_source": "跳过 (没有源图)",
+        "skipped_no_target": "跳过 (库里没有这张图)",
+        "skipped_watermark_off": "跳过 (水印已关)",
+        "skipped_unbound": "跳过 (未绑定条目)"
+      }
     },
     "nfoSync": {
       "patched": "已改写 {{value}}",
@@ -589,6 +613,7 @@
       "performer_flag_sync": "同步变性/伪娘类演员名单",
       "performer_flag_recompute": "重算变性/伪娘类演员标记",
       "nfo_field_sync": "同步 NFO 名称",
+      "file_marks": "更新文件标记",
       "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",
       "poster_upscale": "补做海报超分",
