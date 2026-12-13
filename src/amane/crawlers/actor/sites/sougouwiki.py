@@ -216,7 +216,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             return None
         page_name, url, page = looked
         redirected = page.redirect is not None
-        if redirected:
+        if page.redirect is not None:
             looked = await self._load(page.redirect)
             if looked is None:
                 return None
