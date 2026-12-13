@@ -7128,6 +7128,81 @@
         }
       }
     },
+    "/api/facets/film-rules": {
+      "get": {
+        "tags": [
+          "facets"
+        ],
+        "summary": "List Film Rules",
+        "description": "逐片结论 (影片 + 字段 + 来源名 → 显示名, 新的在前), 只读: 「同步片商 / 厂牌名」把名字按片改成各自牌子的显示名时记下, 重刮时照此写回.",
+        "operationId": "list_film_rules",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FacetKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看片商 (studio) 或发行商 (publisher)",
+              "title": "Kind"
+            },
+            "description": "只看片商 (studio) 或发行商 (publisher)"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FacetFilmRuleListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/facets/{kind}": {
       "get": {
         "tags": [
@@ -17167,6 +17242,94 @@
         ],
         "title": "FacetDedupSubmission"
       },
+      "FacetFilmRuleListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetFilmRuleResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "FacetFilmRuleListResponse"
+      },
+      "FacetFilmRuleResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number",
+            "description": "影片番号 (影片已不在时为空)"
+          },
+          "source_name": {
+            "type": "string",
+            "title": "Source Name"
+          },
+          "target_name": {
+            "type": "string",
+            "title": "Target Name"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id",
+            "description": "写入 (或最后一次改写) 它的同步任务号"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "metadata_id",
+          "number",
+          "source_name",
+          "target_name",
+          "task_id",
+          "created_at"
+        ],
+        "title": "FacetFilmRuleResponse",
+        "description": "逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回)."
+      },
       "FacetKind": {
         "type": "string",
         "enum": [
@@ -17457,6 +17620,16 @@
           "moved": {
             "type": "integer",
             "title": "Moved",
+            "default": 0
+          },
+          "suspect": {
+            "type": "boolean",
+            "title": "Suspect",
+            "default": false
+          },
+          "own_films": {
+            "type": "integer",
+            "title": "Own Films",
             "default": 0
           }
         },
@@ -17881,6 +18054,18 @@
           "film_rules": {
             "type": "integer",
             "title": "Film Rules",
+            "default": 0
+          },
+          "snapshot_mismatches": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNamesSnapshotMismatch"
+            },
+            "type": "array",
+            "title": "Snapshot Mismatches"
+          },
+          "snapshot_mismatches_total": {
+            "type": "integer",
+            "title": "Snapshot Mismatches Total",
             "default": 0
           },
           "reverted_skip": {
@@ -18343,6 +18528,11 @@
             "title": "Film Rules Restored",
             "default": 0
           },
+          "film_rules_recovered": {
+            "type": "integer",
+            "title": "Film Rules Recovered",
+            "default": 0
+          },
           "marked_names": {
             "type": "integer",
             "title": "Marked Names",
@@ -18446,6 +18636,62 @@
         ],
         "title": "FacetNamesSideEvidence",
         "description": "旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对."
+      },
+      "FacetNamesSnapshotMismatch": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "snapshot_id": {
+            "type": "integer",
+            "title": "Snapshot Id"
+          },
+          "snapshot_brand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Brand"
+          },
+          "live_id": {
+            "type": "integer",
+            "title": "Live Id"
+          },
+          "live_brand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Brand"
+          },
+          "r18_sourced": {
+            "type": "boolean",
+            "title": "R18 Sourced",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "snapshot_id",
+          "live_id"
+        ],
+        "title": "FacetNamesSnapshotMismatch",
+        "description": "快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).\n\n只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,\n也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变)."
       },
       "FacetNamesSyncResult": {
         "properties": {
