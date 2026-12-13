@@ -621,6 +621,8 @@ class MediaFileUpdates(TypedDict, total=False):
     video_frame_rate: float | None
     stereo_format: StereoFormat | None
     has_external_subtitle: bool
+    chinese_subtitle: bool | None
+    subtitle_judgement: dict[str, object] | None
     mosaic: Mosaic | None
 
 
