@@ -65,12 +65,7 @@ class TestMediaFileHasSubtitle:
         with pytest.raises(TypeError, match="SQL 判定请用 has_subtitle_predicate"):
             misuse()
 
-    @pytest.mark.parametrize(
-        ("in_name", "external", "expected"),
-        [(True, False, True), (False, True, True), (False, False, False)],
-    )
-    def test_instance_use_returns_union(self, in_name: bool, external: bool, expected: bool):
-        media = MediaFile(
-            path="/v/MIDV-001.mp4", library_id=1, has_subtitle_in_name=in_name, has_external_subtitle=external
-        )
+    @pytest.mark.parametrize(("external", "expected"), [(True, True), (False, False)])
+    def test_instance_use_follows_external_subtitle(self, external: bool, expected: bool):
+        media = MediaFile(path="/v/MIDV-001-C.mp4", library_id=1, has_external_subtitle=external)
         assert media.has_subtitle is expected
