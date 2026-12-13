@@ -24,6 +24,7 @@ from amane.handlers.conflict_rules import (
     tidy_actor_decision,
 )
 from amane.handlers.legacy_nfo import DROPPED_ACTORS_KEY, effective_nfo_value
+from amane.handlers.scrape import ScrapeHandler
 from amane.llm.adjudicator import Choice, Ruling
 from tests.handlers.test_legacy_nfo_import import FakeAdjudicator, _handler
 from tests.handlers.test_legacy_only_actors import NFO_TEMPLATE, _actor_state, _media, _payload
@@ -799,3 +800,377 @@ async def test_adopted_costar_joins_the_list_on_review_retry_with_online_choice(
     await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
     meta, _ = await _actor_state(repo)
     assert meta.actors == ["甲", "新艺名", "旧艺名"]
+
+
+# --- H1 第二轮: 旧艺名只是新艺名的别名 (演员库里没有自己的实体; 开发库 N 个别名里 6222 个是这种) ---
+
+
+async def _adopt_alias_only_suspect(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> tuple[int, int, ScrapeHandler]:
+    """库里只有 新艺名 一个实体, 旧艺名 是它的别名; 刮 (并集) -> 旧艺名 记疑似 -> 用户采纳. 返回 (media id, 新艺名实体 id, 处理器)."""
+    from amane.db.models import CostarStatus
+
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    [new] = await repo.lookup_actors_by_name("新艺名")
+    assert new.id is not None
+    assert [a.id for a in await repo.lookup_actors_by_name("旧艺名")] == [new.id]  # 没有独立实体
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "旧艺名"])))
+    assert media.id is not None
+    handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(Choice.UNION))
+    await handler.handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None and "旧艺名" not in meta.actors
+    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    assert record.id is not None
+    await repo.set_costar_decision(record.id, CostarStatus.ADOPTED)
+    return media.id, new.id, handler
+
+
+async def _linked_actor_ids(repo: Repository, metadata_id: int) -> list[int]:
+    from sqlmodel import col, select
+
+    from amane.db.models import MetadataActor
+
+    async with repo._session() as session:
+        rows = await session.exec(
+            select(MetadataActor.actor_id)
+            .where(col(MetadataActor.metadata_id) == metadata_id)
+            .order_by(col(MetadataActor.position))
+        )
+        return list(rows.all())
+
+
+async def _assert_alias_untouched(repo: Repository, new_id: int) -> None:
+    """演员库不动: 旧艺名 仍只是 新艺名 的别名, 没有为它建展示名实体; 别的片里的 旧艺名 照常归到 新艺名."""
+    assert [a.id for a in await repo.lookup_actors_by_name("旧艺名")] == [new_id]
+    assert "旧艺名" in await repo.get_actor_aliases(new_id)
+    other = await repo.upsert_metadata("OTHER-001", actors=["旧艺名"])
+    assert other.actors == ["新艺名"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [Choice.UNION, Choice.ONLINE])
+async def test_adopted_alias_only_name_reaches_the_list_on_rescrape_and_stays(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: Choice,
+) -> None:
+    """H1: 采纳后重刮 (并集 / 取网上都一样) 名单里有旧艺名, 再刮一次仍在; 共演记录「已补入」是真的; 判定行与第二层留痕;
+    这部片的关联行只挂 新艺名 一次 (旧艺名 没有自己的实体, 不新建); 别的片里这个别名的归并不变."""
+    from amane.db.models import CostarStatus
+    from amane.handlers.legacy_nfo import ADOPTED_KEY
+
+    media_id, new_id, _ = await _adopt_alias_only_suspect(repo, resource_store, tmp_path)
+    captured: list[dict[str, list[str]]] = []
+    real = ScrapeHandler._record_lineage
+
+    async def spy(self, meta, result, bound, payload):
+        captured.append({k: list(v) for k, v in result.field_notes.items()})
+        return await real(self, meta, result, bound, payload)
+
+    monkeypatch.setattr(ScrapeHandler, "_record_lineage", spy)
+    handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(choice))
+    for payload in (_payload(media_id), _plain(), _payload(media_id)):
+        await handler.handle(payload)
+        meta, row = await _actor_state(repo)
+        assert meta.id is not None
+        assert meta.actors == ["共同演员", "新艺名", "另一人", "旧艺名"]
+        records = [r for r in await repo.list_costar_records(meta.id) if r.name == "旧艺名"]
+        assert [(r.status, r.reason) for r in records] == [(CostarStatus.ADOPTED, "approved")]
+        assert row is not None and row.evidence.get(ADOPTED_KEY) == ["旧艺名: 用户采纳过 (另一个人), 收进名单"]
+        assert "adopted:旧艺名" in captured[-1].get("actors", [])
+        linked = await _linked_actor_ids(repo, meta.id)
+        assert linked.count(new_id) == 1 and len(linked) == 3
+    await _assert_alias_untouched(repo, new_id)
+
+
+@pytest.mark.asyncio
+async def test_adopted_alias_only_name_reaches_the_list_on_review_retry_and_survives_a_rescrape(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """H1 (重试那条路): 采纳后在审核页重试, settle_nfo_review 的自动写入也不把旧艺名并成新艺名; 之后再刮一次仍在."""
+    from amane.handlers.legacy_nfo import ADOPTED_KEY
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    media_id, new_id, handler = await _adopt_alias_only_suspect(repo, resource_store, tmp_path)
+    # 判定行回到待审 (重试只处理待审的行), 名单仍是第一次刮的结果.
+    meta, row = await _actor_state(repo)
+    assert row is not None and meta.id is not None
+    async with repo._write_session() as session:
+        row.status = NfoReviewStatus.PENDING
+        session.add(row)
+        await session.commit()
+    asked = FakeAdjudicator(Choice.UNION)
+    await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert meta.actors == ["共同演员", "新艺名", "另一人", "旧艺名"]
+    assert row is not None and row.evidence.get(ADOPTED_KEY) == ["旧艺名: 用户采纳过 (另一个人), 收进名单"]
+    await handler.handle(_payload(media_id))
+    meta, _ = await _actor_state(repo)
+    assert meta.actors == ["共同演员", "新艺名", "另一人", "旧艺名"]
+    await _assert_alias_untouched(repo, new_id)
+
+
+@pytest.mark.asyncio
+async def test_revoking_an_adopted_alias_only_name_leaves_nothing_behind(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """撤回采纳 = 确是同一人: 下一次刮削名单只剩 新艺名, 演员库里没有留下 旧艺名 的实体或别的痕迹."""
+    from amane.db.models import CostarStatus
+
+    media_id, new_id, handler = await _adopt_alias_only_suspect(repo, resource_store, tmp_path)
+    await handler.handle(_payload(media_id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None and "旧艺名" in meta.actors
+    record = next(r for r in await repo.list_costar_records(meta.id) if r.name == "旧艺名")
+    assert record.id is not None
+    await repo.set_costar_decision(record.id, CostarStatus.REVOKED)
+    await handler.handle(_payload(media_id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None and meta.actors == ["共同演员", "新艺名", "另一人"]
+    assert (await _linked_actor_ids(repo, meta.id)).count(new_id) == 1
+    await _assert_alias_untouched(repo, new_id)
+
+
+@pytest.mark.asyncio
+async def test_adopted_alias_only_name_survives_an_actor_refresh_and_a_merge(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """演员资料刷新 (别名整组重写) 后再刮仍保留; 新艺名 被合并进另一个实体时, 批量重建关联行也不为 旧艺名 建实体."""
+    from amane.db.models import FacetKind
+
+    media_id, new_id, handler = await _adopt_alias_only_suspect(repo, resource_store, tmp_path)
+    await handler.handle(_payload(media_id))
+    [new] = await repo.lookup_actors_by_name("新艺名")
+    await repo.save_actor(new, aliases=["旧艺名", "第三个写法"])  # 资料刷新照站点重写别名
+    await handler.handle(_payload(media_id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None and meta.actors == ["共同演员", "新艺名", "另一人", "旧艺名"]
+
+    await _make_actor(repo, "合并目标", ActorGender.FEMALE)
+    [target] = await repo.lookup_actors_by_name("合并目标")
+    assert target.id is not None
+    await repo.merge_facets(FacetKind.ACTOR, target.id, [new_id])
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None and meta.actors == ["共同演员", "合并目标", "另一人", "旧艺名"]
+    assert [a.id for a in await repo.lookup_actors_by_name("旧艺名")] == [target.id]
+    assert (await _linked_actor_ids(repo, meta.id)).count(target.id) == 1
+    await handler.handle(_payload(media_id))
+    meta, _ = await _actor_state(repo)
+    assert meta.actors == ["共同演员", "合并目标", "另一人", "旧艺名"]
+
+
+# --- L1 / L4: 采纳的人在筛选、收口、窄化重做、held 试判里都要认得 ---
+
+
+def _dropped(row) -> list[str]:
+    value = row.evidence.get(DROPPED_ACTORS_KEY)
+    return [str(n) for n in value] if isinstance(value, list) else []
+
+
+async def _adopt(repo: Repository, metadata_id: int, name: str) -> None:
+    from amane.db.models import CostarRecord, CostarStatus
+
+    async with repo._write_session() as session:
+        session.add(
+            CostarRecord(
+                metadata_id=metadata_id,
+                name=name,
+                status=CostarStatus.ADOPTED,
+                reason="approved",
+                sources=[],
+                groups=[],
+            )
+        )
+        await session.commit()
+
+
+async def _reopen(repo: Repository, row) -> None:
+    """判定行回到待审 (重试只处理待审的行)."""
+    async with repo._write_session() as session:
+        row.status = NfoReviewStatus.PENDING
+        session.add(row)
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["scrape", "retry"])
+async def test_adopted_name_nobody_wrote_is_neither_screened_nor_sent_back_to_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, path: str
+) -> None:
+    """L1 + L4「重试收口不传 adopted」: 采纳过、没有任何站写过的人, 比对前的筛选不转待审 / 不算去掉, 并集后的收口也不转待审;
+    判定按大模型的并集落下, 名单里有他, 去掉的名单里没有他."""
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "无人写"])))
+    assert media.id is not None
+    crawler = _Crawler(["共同演员", "甲"])
+    await _handler(repo, resource_store, crawler, None).handle(_payload(media.id))
+    meta, row = await _actor_state(repo)
+    assert row is not None and row.status is NfoReviewStatus.PENDING and meta.id is not None
+    await _adopt(repo, meta.id, "无人写")
+    asked = FakeAdjudicator(Choice.UNION)
+    if path == "scrape":
+        await _handler(repo, resource_store, crawler, asked).handle(_payload(media.id))
+    else:
+        await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert row is not None
+    assert (row.status, row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.UNION)
+    assert meta.actors == ["共同演员", "甲", "无人写"]
+    assert "无人写" not in _dropped(row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["scrape", "retry"])
+async def test_adopted_name_is_not_dropped_by_the_screen_under_drop_policy(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """L2: 去掉策略下, 采纳过的人不再被筛选记成「去掉」又被补回 (留痕不自相矛盾)."""
+    from amane.handlers.legacy_nfo import ADOPTED_KEY
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.DROP)
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "无人写"])))
+    assert media.id is not None
+    crawler = _Crawler(["共同演员", "甲"])
+    await _handler(repo, resource_store, crawler, FakeAdjudicator(Choice.ONLINE)).handle(_payload(media.id))
+    meta, row = await _actor_state(repo)
+    assert row is not None and meta.id is not None
+    await _adopt(repo, meta.id, "无人写")
+    asked = FakeAdjudicator(Choice.ONLINE)
+    if path == "scrape":
+        await _handler(repo, resource_store, crawler, asked).handle(_payload(media.id))
+    else:
+        await _reopen(repo, row)
+        await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert row is not None and meta.actors == ["共同演员", "甲", "无人写"]
+    assert "无人写" not in _dropped(row)
+    assert row.evidence.get(ADOPTED_KEY) == ["无人写: 用户采纳过 (另一个人), 收进名单"]
+
+
+def test_clear_tidy_evidence_removes_every_tidy_key_including_adopted() -> None:
+    from amane.handlers.actor_final import TIDY_EVIDENCE_KEYS, clear_tidy_evidence
+    from amane.handlers.legacy_nfo import ADOPTED_KEY
+
+    assert ADOPTED_KEY in TIDY_EVIDENCE_KEYS
+    evidence = {"javdb": ["甲"], **{key: ["x"] for key in TIDY_EVIDENCE_KEYS}}
+    assert clear_tidy_evidence(evidence) == {"javdb": ["甲"]}
+
+
+@pytest.mark.asyncio
+async def test_review_retry_drops_stale_adopted_evidence_after_a_revoke(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L4「clear_tidy_evidence 不清理」: 采纳时的留痕在撤回后重试时清掉, 名单也不再带他 (去掉策略: 撤回后他照常被筛掉)."""
+    from amane.db.models import CostarStatus
+    from amane.handlers.legacy_nfo import ADOPTED_KEY
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.DROP)
+
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "无人写"])))
+    assert media.id is not None
+    crawler = _Crawler(["共同演员", "甲"])
+    await _handler(repo, resource_store, crawler, None).handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None
+    await _adopt(repo, meta.id, "无人写")
+    await _handler(repo, resource_store, crawler, FakeAdjudicator(Choice.ONLINE)).handle(_payload(media.id))
+    meta, row = await _actor_state(repo)
+    assert row is not None and ADOPTED_KEY in row.evidence
+    assert await repo.revoke_costar(meta.id or 0, "无人写")
+    await _reopen(repo, row)
+    asked = FakeAdjudicator(Choice.ONLINE)
+    await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id or 0, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert row is not None and row.status is NfoReviewStatus.LLM
+    assert meta.actors == ["共同演员", "甲"]
+    assert ADOPTED_KEY not in row.evidence
+    assert CostarStatus.REVOKED in {r.status for r in await repo.list_costar_records(meta.id or 0)}
+
+
+BIG_NFO_TWO = """<?xml version="1.0" encoding="UTF-8"?>
+<movie>
+  <num>ABC-123</num>
+  <title>ABC-123 中文标题 ㊥</title>
+  <runtime>100</runtime>
+  <actor><name>演员甲</name></actor>
+  <actor><name>采纳者</name></actor>
+</movie>
+"""
+
+
+async def _prepared_film(repo: Repository, tmp_path: Path, nfo: str, adopted: str) -> int:
+    """库里已有这部片 (采纳过 ``adopted``), 视频读不到时长 (用户文件证据定不下)."""
+    meta = await repo.upsert_metadata("ABC-123", title="旧标题")
+    assert meta.id is not None
+    await _adopt(repo, meta.id, adopted)
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / "ABC-123.nfo").write_text(nfo, encoding="utf-8")
+    media = await repo.create_media_file(library_id=1, path=str(video), duration=None)
+    assert media.id is not None
+    return media.id
+
+
+@pytest.mark.asyncio
+async def test_held_release_trial_keeps_the_adopted_name(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """L4「_try_release_held 不带 adopted」: held 被试判解除、采用试判的结果时, 采纳过的人照样补进名单."""
+    from amane.llm.adjudicator import SameFilm
+    from tests.handlers.test_legacy_nfo_import import BIG_NFO, IdentityFake, OtherFilmCrawler
+
+    media_id = await _prepared_film(repo, tmp_path, BIG_NFO, "演员甲")
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), IdentityFake(SameFilm.YES))
+    result = await handler.handle(_payload(media_id))
+    assert result.result is not None and result.result.held_sources == []
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "released"
+    assert meta.actors == ["别人", "演员甲"]
+
+
+@pytest.mark.asyncio
+async def test_narrowed_redo_keeps_the_adopted_name(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L4「窄化重做不带 adopted」: 按与旧 NFO 一致的站窄化后重新比对, 采纳过的人照样补进名单 (去掉策略: 不认采纳就会被筛掉)."""
+    from amane.config import HotSettings, NfoImportConfig
+    from amane.llm.adjudicator import SameFilm
+    from tests.handlers.test_legacy_nfo_import import (
+        BundleCrawler,
+        FirstNoThenYes,
+        MultiFactory,
+        SameFilmCrawler,
+        _force_assessment,
+    )
+
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.DROP)
+    _force_assessment(monkeypatch, large=True)
+    adjudicator = FirstNoThenYes(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory(
+            {
+                "dmm": BundleCrawler(),
+                "mgstage": BundleCrawler(),
+                "javdb": SameFilmCrawler(),
+                "javbus": SameFilmCrawler(),
+            }
+        ),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        adjudicator=adjudicator,
+    )
+    media_id = await _prepared_film(repo, tmp_path, BIG_NFO_TWO, "采纳者")
+    result = await handler.handle(_payload(media_id))
+    assert result.result is not None and {"dmm", "mgstage"} <= {e.site for e in result.result.excluded_sources}
+    assert len(adjudicator.questions) == 2  # 窄化后重做了一次比对
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.actors == ["演员甲", "采纳者"]

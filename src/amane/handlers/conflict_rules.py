@@ -380,12 +380,14 @@ async def screen_legacy_actors(
     policy: LegacyActorPolicy | None = None,
     written_lists: Mapping[str, Sequence[str]] | None = None,
     force: bool = False,
+    adopted: Collection[str] = (),
 ) -> LegacyActorScreen:
     """旧 NFO 名单进比对前先筛 (见模块说明). ``site_lists`` 是各站快照里的演员名单 (站键 -> 名字).
 
     「写过」只按原始写法数 (旧 NFO 与各站名单里的名字, 比对键归一, 含括号里的旧名), 不经演员库换名; ``written_lists`` 给了就用它数
     (含兜底站没被采用的快照: 谁写过这个名字与那个站有没有被采用无关), 没给用 ``site_lists``.
     ``force`` 关掉「旧 NFO 的人与网上名单一个都对不上就不筛」: 大模型已经把两边并起来 (``UNION``) 时, 并进来的人必须过筛.
+    ``adopted`` 是用户在共演待审里采纳过的名字: 人工已经定了要他, 不转待审、不去掉 (也不因此改变「对不上就不筛」的判断).
     """
     policy = policy or LEGACY_ONLY_ACTOR_POLICY
     names = [n for n in nfo_names if n.strip()]
@@ -416,9 +418,10 @@ async def screen_legacy_actors(
     ]
     if not any(supported) and not force:
         return LegacyActorScreen(kept=names, original=original)
+    approved = is_adopted(adopted)
     unsupported: dict[str, list[str]] = {}
     for name, ok in zip(names, supported, strict=True):
-        if ok:
+        if ok or approved(name):
             continue
         # 只列原始名单里写过这个名字的站 (与保护的计数同口径), 不列靠演员库别名才对上的站.
         keys = {match_key(piece) for piece in (name, *costar_pieces(name))} - {""}
@@ -433,6 +436,16 @@ async def screen_legacy_actors(
         return LegacyActorScreen(kept=names, original=original)
     kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
     return LegacyActorScreen(kept=kept, original=original, unsupported=unsupported, policy=policy)
+
+
+def _name_keys(name: str) -> set[str]:
+    return {k for piece in costar_pieces(name) if (k := match_key(piece))}
+
+
+def is_adopted(adopted: Collection[str]) -> Callable[[str], bool]:
+    """名字是不是用户采纳过的人 (比对键相同, 含括号里的写法)."""
+    adopted_keys = {k for name in adopted for k in _name_keys(name)}
+    return lambda name: bool(_name_keys(name) & adopted_keys)
 
 
 @dataclass(frozen=True)
@@ -539,8 +552,7 @@ async def tidy_actor_decision(
         # 与网上名单写法完全相同的人并集本来就只留一份, 不算「去掉」; 只有另一种写法才去掉.
         # 分两级: 强证据 (站点原写法里的括号旧名、provider_ids 相同的重复实体、身份核对通过的站点结果里有这个写法) 直接去重;
         # 只靠别名表或比对键撞上的 (别名表有被污染的) 暂时也只写网上的写法, 但记成待审, 不让人无声消失.
-        adopted_keys = {k for name in adopted for piece in costar_pieces(name) if (k := match_key(piece))}
-        approved = [n for n in rest if {k for p in costar_pieces(n) if (k := match_key(p))} & adopted_keys]
+        approved = [n for n in rest if is_adopted(adopted)(n)]
         candidates = {
             n: [o for o in online if matcher.same(n, o)] for n in rest if n not in online and n not in approved
         }
@@ -606,15 +618,12 @@ def adopted_extras(
     只看旧 NFO 里写着的人 (``nfo_names`` 是完整名单); 已在网上名单里 (比对键相同) 的不用补. 调用方在取值之后把前者追加到名单末尾.
     """
 
-    def keys(name: str) -> set[str]:
-        return {k for piece in costar_pieces(name) if (k := match_key(piece))}
-
-    adopted_keys = {k for name in adopted for k in keys(name)}
-    online_keys = {k for name in online for k in keys(name)}
+    approved = is_adopted(adopted)
+    online_keys = {k for name in online for k in _name_keys(name)}
     extra: list[str] = []
     blocked: list[str] = []
     for name in nfo_names:
-        if not keys(name) & adopted_keys or keys(name) & online_keys:
+        if not approved(name) or _name_keys(name) & online_keys:
             continue
         (blocked if name in males else extra).append(name)
     return extra, blocked
