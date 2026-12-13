@@ -56,7 +56,7 @@ def _confirm(preview: dict[str, Any]) -> dict[str, Any]:
         "snapshots": preview["snapshots"],
         "resource_fetches": preview["resource_fetches"],
         "ids_digest": preview["ids_digest"],
-        "retention_months": preview["retention_months"],
+        "retention_days": preview["retention_days"],
     }
 
 
@@ -69,7 +69,7 @@ async def test_dry_run_is_default_and_purge_then_restore_roundtrip(client: Async
     assert preview.status_code == 200
     body = preview.json()
     assert body["dry_run"] is True and body["snapshots"] == 1 and body["purge_id"] is None and body["blocked"] is None
-    assert body["retention_months"] == 6 and body["scope"] == "superseded_only"
+    assert body["retention_days"] == 180 and body["scope"] == "superseded_only"
     assert (await client.get("sources/purges")).json()["purges"] == []
 
     done = await client.post("sources/purge", json=_confirm(body))
@@ -104,7 +104,7 @@ async def test_unreadable_lineage_is_503_and_nothing_is_deleted(client: AsyncCli
                 "snapshots": 1,
                 "resource_fetches": 0,
                 "ids_digest": "0" * 64,
-                "retention_months": 6,
+                "retention_days": 180,
             }
         ),
     ):
@@ -209,18 +209,38 @@ async def test_real_purge_needs_the_preview_numbers_and_stale_ones_are_409(clien
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_scope_all_is_refused_with_409_but_previewable(
+async def test_scope_all_is_previewed_and_purged_not_refused(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``all`` 放出来了: 预览不再标 blocked, 真清也不再 409; 被取代的旧版本照清, 当前行 (刚抓取) 不到保留期照留."""
     runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
     await _seed(runtime)
     monkeypatch.setattr(runtime.config.hot.sources, "purge_scope", SourcesPurgeScope.ALL)
     preview = (await client.post("sources/purge", json={})).json()
-    assert preview["scope"] == "all" and preview["blocked"] == "scope_all_unconfirmed"
+    assert preview["scope"] == "all" and preview["blocked"] is None and preview["retention_days"] == 180
     resp = await client.post("sources/purge", json=_confirm(preview))
-    assert resp.status_code == 409 and "all" in resp.json()["detail"]
+    assert resp.status_code == 200 and resp.json()["scope"] == "all"
     conn = await runtime.sources_store.connection()  # pyright: ignore[reportOptionalMemberAccess]
-    assert len(await ao.history_rows(conn, "snapshots")) == 2 and len(await ao.history_rows(conn, "purge_log")) == 0
+    assert len(await ao.history_rows(conn, "purge_log")) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retention_days_setting_drives_preview_and_confirm_needs_it(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
+    await _seed(runtime)
+    monkeypatch.setattr(runtime.config.hot.sources, "retention_days", 30)
+    preview = (await client.post("sources/purge", json={})).json()
+    assert preview["retention_days"] == 30
+    incomplete = _confirm(preview)
+    del incomplete["retention_days"]
+    assert (await client.post("sources/purge", json=incomplete)).status_code == 422
+    resp = await client.post("sources/purge", json=_confirm(preview))
+    assert resp.status_code == 200
+    conn = await runtime.sources_store.connection()  # pyright: ignore[reportOptionalMemberAccess]
+    (log,) = await ao.history_rows(conn, "purge_log")
+    assert log["retention_days"] == 30 and log["retention_months"] is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
