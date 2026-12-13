@@ -523,7 +523,10 @@ class TestTaskResult:
                     "outcomes": [],
                 },
             ),
-            (TaskType.REFRESH, {"type": "refresh", "added": 2, "removed": 0, "scrape": 1, "duplicates": 0}),
+            (
+                TaskType.REFRESH,
+                {"type": "refresh", "added": 2, "removed": 0, "scrape": 1, "file_marks": 0, "duplicates": 0},
+            ),
             (
                 TaskType.ACTOR_SCRAPE,
                 {
