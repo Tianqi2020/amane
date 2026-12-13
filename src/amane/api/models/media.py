@@ -39,7 +39,8 @@ class MediaFileResponse(BaseModel):
     has_external_subtitle: bool = Field(default=False, description="同目录有关联字幕文件 (第一层事实, 不看语言)")
     chinese_subtitle: bool | None = Field(default=None, description="关联字幕正文是否判为中文; 空为还没判定")
     subtitle_judgement: dict[str, Any] | None = Field(
-        default=None, description="判定记录: 规则版本、时间、每份字幕的编码与汉字 / 假名 / 特有字比例、汇总结论"
+        default=None,
+        description="判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论",
     )
     definition: str | None = None
     video_width: int | None = Field(default=None, description="实测画面宽度 (像素), 读不出为空")
