@@ -666,9 +666,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             self._note(result, f"{media.path}: 影片的海报已换成别的图, 跳过放图")
             return None
         definition = await sync_effective_definition(self._repo, fresh, is_vr=metadata.vr)
-        file_info = replace(
-            parse_file_info(fresh.path, has_external_subtitle=fresh.has_external_subtitle), definition=definition
-        )
+        file_info = replace(parse_file_info(fresh.path, has_subtitle=fresh.has_subtitle), definition=definition)
         genders = await self._repo.get_film_actor_genders(metadata)
         target = resolve_companion_paths(
             library,

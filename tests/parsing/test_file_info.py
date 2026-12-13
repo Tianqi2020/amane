@@ -430,7 +430,6 @@ def test_parse_file_info(case: _Case) -> None:
     assert info.cd == case.cd
     # 文件名里的中字标记 (-C / -UC / 中字 ...) 只影响其它解析, 不产生中字.
     assert info.has_subtitle is False
-    assert info.has_external_subtitle is False
     assert info.mosaic == case.mosaic
     assert info.definition == case.definition
     if case.number is not None:
@@ -792,6 +791,6 @@ def test_vr_spelling_predicates(tag: str, vr_tag: bool, protected: bool) -> None
 
 
 def test_has_subtitle_only_from_external_input() -> None:
-    assert parse_file_info("/media/MIDV-123-C.mp4", has_external_subtitle=True).has_subtitle is True
-    assert parse_file_info("/media/MIDV-123.mp4", has_external_subtitle=True).has_subtitle is True
+    assert parse_file_info("/media/MIDV-123-C.mp4", has_subtitle=True).has_subtitle is True
+    assert parse_file_info("/media/MIDV-123.mp4", has_subtitle=True).has_subtitle is True
     assert parse_file_info("/media/MIDV-123 中字.mp4").has_subtitle is False

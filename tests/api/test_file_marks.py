@@ -39,6 +39,8 @@ THUMB_URL = "https://s/ABC-123/thumb.jpg"
 POSTER_URL = "https://s/ABC-123/poster.jpg"
 OLD = b"old-mdcx-image"
 ZH_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\n"
+JA_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\nはい、すぐに行きますので、少し待ってください。\n"
+ZH_JA_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\nはい、すぐに行きますので、少し待ってください。\n"
 NFO = "<movie>\n  <title>T</title>\n</movie>\n"
 
 
@@ -376,6 +378,28 @@ async def test_adding_and_removing_subtitle(
     assert removed["nfo_removed"] == ["中文字幕"]
     assert case.nfo.read_text(encoding="utf-8") == NFO
     assert case.thumb.read_bytes() == plain
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_japanese_subtitle_gives_no_mark(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    """同目录只有日文外挂字幕: 文件在 (事实真) 但不是中文, NFO 与封面都不打中字; 换成中日双语后才打."""
+    case = await make_case()
+    srt = case.folder / "ABC-123.srt"
+    srt.write_text(JA_SRT, encoding="utf-8")
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["has_subtitle"] is False
+    assert "中文字幕" not in case.nfo.read_text(encoding="utf-8")
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path)
+
+    srt.write_text(ZH_JA_SRT, encoding="utf-8")
+    (item,) = (await _run(client, case.media_id))["results"]
+    assert item["has_subtitle"] is True
+    assert "<tag>中文字幕</tag>" in case.nfo.read_text(encoding="utf-8")
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path, subtitle=True)
 
 
 # ---------------------------------------------------------------- NFO
