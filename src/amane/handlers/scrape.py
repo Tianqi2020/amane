@@ -98,7 +98,7 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
-from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
+from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -129,6 +129,7 @@ from .conflict_rules import (
     apply_conflict_rules,
     apply_fallback_rules,
     genders_from_raw,
+    pending_ruling,
     screen_legacy_actors,
 )
 from .duration_review import check_durations, release_completed_copy
@@ -137,6 +138,7 @@ from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
+    DROPPED_ACTORS_KEY,
     NFO_SOURCE,
     ImportOutcome,
     JudgeMemo,
@@ -1771,9 +1773,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if actor_conflict is not None:
                 asked = [c for c in asked if c is not actor_conflict]
             if actor_conflict is not None:
-                rulings[MetadataField.ACTORS] = Ruling(
-                    choice=Choice.UNDECIDED, confidence=0.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
-                )
+                rulings[MetadataField.ACTORS] = pending_ruling(screen)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
         identity: IdentityRuling | None = None
@@ -1821,7 +1821,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             metadata, [c for c in comparisons if c.field not in skip], rulings, min_confidence=min_confidence
         )
         if screen is not None:
-            self._record_actor_screen(outcome, comparisons, screen, metadata)
+            self._record_actor_screen(outcome, comparisons, screen)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
@@ -1844,16 +1844,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         outcome: ImportOutcome,
         comparisons: Sequence[FieldComparison],
         screen: LegacyActorScreen,
-        metadata: AggregatedMetadata,
     ) -> None:
-        """旧 NFO 演员筛选的留痕: 说明写进 ``outcome.field_notes`` (第二层 ``steps``); 去掉了人而字段没有别的判定行时补一行规则判定."""
+        """旧 NFO 演员筛选的留痕 (只在演员字段没被锁时调用).
+
+        说明写进 ``outcome.field_notes`` (第二层 ``steps``). 去掉了人时, 判定行的 ``nfo_value`` 存旧 NFO 的完整名单、
+        ``evidence`` 记被去掉的人 (``DROPPED_ACTORS_KEY``), 没有别的判定行就补一行规则判定. 理由字段只在原本就有理由时追加:
+        理由为空的待审行 (没有大模型) 一旦有了理由, 重算时会被当成「模型答过无法判断」沿用, 与带文件导入分叉.
+        """
         if screen.notes:
             outcome.field_notes[str(MetadataField.ACTORS)] = screen.notes
         if not screen.dropped:
             return
+        dropped = list(screen.unsupported)
         existing = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
         if existing is not None:
-            existing.reason = f"{existing.reason} [{screen.reason}]".strip() if existing.reason else screen.reason
+            existing.nfo_value = list(screen.original)
+            existing.evidence = {**existing.evidence, DROPPED_ACTORS_KEY: dropped}
+            if existing.reason:
+                existing.reason = f"{existing.reason} [{screen.reason}]"
             return
         c = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
         if c is None or c.nfo is None or c.online is None:
@@ -1864,9 +1872,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 field=MetadataField.ACTORS,
                 status=NfoReviewStatus.LLM,
                 choice=NfoReviewChoice.ONLINE,
-                nfo_value=c.nfo,
+                nfo_value=list(screen.original),
                 online_value=c.online,
-                evidence=dict(c.evidence),
+                evidence={**c.evidence, DROPPED_ACTORS_KEY: dropped},
                 confidence=None,
                 reason=f"{RULE_REASON_PREFIX} {screen.reason}",
             )
