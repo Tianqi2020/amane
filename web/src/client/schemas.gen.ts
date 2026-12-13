@@ -9278,7 +9278,7 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         on_demand: false,
-                        rate_limit: 2,
+                        rate_limit: 0.2,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
