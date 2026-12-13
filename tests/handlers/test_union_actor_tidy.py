@@ -762,7 +762,7 @@ async def test_adopted_costar_with_male_evidence_is_not_added_and_says_why(
         await _handler(repo, resource_store, crawler, FakeAdjudicator(Choice.ONLINE)).handle(_payload(media.id))
     else:
         meta, row = await _actor_state(repo)
-        assert row is not None
+        assert row is not None and meta.id is not None
         asked = FakeAdjudicator(Choice.ONLINE)
         await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
     meta, row = await _actor_state(repo)
