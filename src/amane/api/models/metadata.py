@@ -96,7 +96,7 @@ class MetadataListItem(BaseModel):
     missing_source_none: list[CompletenessItem] = []
     """``missing`` 中所有来源快照都没给这一项的子集 (来源本来就没有, 重新刮削也补不上)."""
     performer_flag: PerformerFlagInfo | None = None  # (fork)
-    """可能含竿あり演员 (变性人 / 伪娘 / 女装男性) 的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
+    """可能含变性/伪娘类演员 (变性人 / 伪娘 / 女装男性) 的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

@@ -59,6 +59,7 @@ export type PanelOnlyTaskType =
   | "facet_dedup"
   | "facet_names_sync"
   | "performer_flag_sync"
+  | "performer_flag_recompute"
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "video_info_backfill"
@@ -145,6 +146,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "facet_dedup",
   "facet_names_sync",
   "performer_flag_sync",
+  "performer_flag_recompute",
   "nfo_field_sync",
   "nfo_tag_repair",
   "genre_canonicalize",
@@ -364,7 +366,7 @@ export const LOG_LEVELS = exhaustiveTuple<LogLevel>()(
   "CRITICAL",
 );
 
-/** 竿あり演员标记 (fork): 片库筛选的提示依据与类别. */
+/** 变性/伪娘类演员标记 (fork): 片库筛选的提示依据与类别. */
 export const PERFORMER_FLAG_LEVELS = exhaustiveTuple<FlagFilterLevel>()(
   "any",
   "confirmed",

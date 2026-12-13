@@ -25,7 +25,6 @@ from amane.handlers.actor_overview_translate import (
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
-from tests.helpers import own_followups
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -576,9 +575,8 @@ async def test_actor_scrape_queues_translation_only_then_it_pushes(repo: Reposit
 
     assert res.success
     # 有简介要翻译时推送等翻译完成后再入队: 刮削只排翻译, 不排推送
-    own = own_followups(res.followups)
-    assert [f.task_type for f in own] == [TaskType.ACTOR_OVERVIEW_TRANSLATE]
-    followup = own[0]
+    assert [f.task_type for f in res.followups] == [TaskType.ACTOR_OVERVIEW_TRANSLATE]
+    followup = res.followups[0]
     assert followup.key == f"actor-overview-translate:{actor_id}"
     assert followup.priority == OVERVIEW_TRANSLATE_PRIORITY == -2
     payload = ActorOverviewTranslatePayload.model_validate(followup.payload)
@@ -619,7 +617,6 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.ACTOR_OVERVIEW_TRANSLATE: 1,
         TaskType.FACET_NAMES_SYNC: 1,
         TaskType.GENRE_CANONICALIZE: 1,
-        TaskType.PERFORMER_FLAG_SYNC: 1,
     }
     assert HotSettings().worker.type_concurrency == {}
 

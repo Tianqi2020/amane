@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ _SAMPLE = 12
 
 def is_single_name(name: str) -> bool:
     """单名: 纯假名不超过 3 字, 或纯罗马字 (「ひな」「あおい」「AIKA」这类, 同名的人太多)."""
-    text = name.strip()
+    text = unicodedata.normalize("NFKC", name).strip()
     if _KANA_ONLY.match(text):
         return len(text) <= 3
     return bool(_ROMAJI_ONLY.match(text))
@@ -53,15 +54,20 @@ class LibraryFilm:
     key: str | None
     """``numbers.key_of_number(number)``; 认不出为 ``None``."""
     web_names: frozenset[str]
-    """网上来源给出的署名 (比对键), 不含只来自旧 NFO 的署名 (口径见 ``library.film_from_row``)."""
+    """网上来源给出的署名 (比对键), 不含只来自旧 NFO 的署名; 有官方署名时只含官方署名 (口径见 ``library.film_from_row``)."""
+    web_writings: Mapping[str, str] = field(default_factory=dict)
+    """比对键 -> 本片上的原写法 (判断单名要看本片真正写的是什么)."""
+    unofficial_names: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    """只有众包站列出、官方署名里没有的名字 (比对键 -> 站点); 不当证据, 对上名单时只记进依据."""
     dmm_names: tuple[str, ...] = ()
     """DMM 系站快照里的原始类目名 (``categories.DMM_CATEGORIES`` 命中的才有用)."""
 
 
 @dataclass(frozen=True)
 class R18Works:
-    """r18dev 里与某个名字同名的演员的署名作品."""
+    """r18dev 里一位演员 (``actress_id``) 的署名作品; 同名的不同人各是一份, 判定时按库内作品锚定到同一个人."""
 
+    actress_id: int
     film_keys: frozenset[str]
     total: int
     flagged: int
@@ -161,9 +167,9 @@ def judge(
     works: Sequence[SourceWork],
     actors: Sequence[LibraryActor],
     films: Sequence[LibraryFilm],
-    r18: Mapping[str, R18Works] | None = None,
+    r18: Mapping[str, Sequence[R18Works]] | None = None,
 ) -> Judgment:
-    """``r18``: 名字比对键 -> r18dev 里这个名字的署名作品 (没查到的名字不在里面)."""
+    """``r18``: 名字比对键 -> r18dev 里叫这个名字的各位演员的署名作品 (没查到的名字不在里面); 只有与库内署名作品有交集的那几位才当证据."""
     index = _index(entries, works)
     r18 = r18 or {}
     result = Judgment()
@@ -191,7 +197,7 @@ def judge(
 
 
 def _judge_actor(
-    actor: LibraryActor, index: _Index, keys_by_name: Mapping[str, set[str]], r18: Mapping[str, R18Works]
+    actor: LibraryActor, index: _Index, keys_by_name: Mapping[str, set[str]], r18: Mapping[str, Sequence[R18Works]]
 ) -> Flag | None:
     names: dict[str, str] = {}
     for name in actor.all_names:
@@ -205,9 +211,12 @@ def _judge_actor(
     confirmed: set[str] = set()
     used_entries: dict[tuple[str, str], SourceActor] = {}
     for mk, name in names.items():
-        remote = r18.get(mk)
-        own = set(keys_by_name.get(mk, ())) | (set(remote.film_keys) if remote else set())
-        mutual = remote is not None and remote.mutual
+        library_keys = set(keys_by_name.get(mk, ()))
+        # r18dev 同名的人很多: 只认作品与库内署名作品有交集的那几位 (锚定到同一个人), 锚定不到就不用这路证据.
+        anchored = [w for w in r18.get(mk, ()) if w.film_keys & library_keys]
+        own = library_keys.union(*(w.film_keys for w in anchored))
+        remote = max((w for w in anchored if w.mutual), key=lambda w: w.flagged, default=None)
+        mutual = remote is not None
         for entry in index.entries_by_name[mk]:
             common = sorted(_entry_numbers(index, entry) & own)
             if not common and not mutual:
@@ -218,10 +227,11 @@ def _judge_actor(
             if common:
                 item.update(common_numbers=common[:_SAMPLE], common_count=len(common))
             evidence.append(item)
-        if mutual and remote is not None:
+        if remote is not None:
             evidence.append(
                 {
                     "kind": "r18dev_stats",
+                    "actress_id": remote.actress_id,
                     "name": name,
                     "works": remote.total,
                     "flagged": remote.flagged,
@@ -307,6 +317,7 @@ def _judge_film(
     # 片里每个网上署名 -> 库里的演员; 疑似只认真有作品证据的那个写法, 只同名只认对上名单的写法.
     strong: dict[int, Flag] = {}
     weak: dict[int, Flag] = {}
+    weak_names: list[str] = []
     for mk in film.web_names:
         actor = name_to_actor.get(mk)
         flag = actor_flags.get(actor.actor_id) if actor is not None else None
@@ -316,6 +327,7 @@ def _judge_film(
             strong[actor.actor_id] = flag
         elif mk in flag.matched_names:
             weak[actor.actor_id] = flag
+            weak_names.append(mk)
     if own or hit_works:
         level = FlagLevel.CONFIRMED
         categories.append(_work_categories(hit_works))
@@ -333,6 +345,12 @@ def _judge_film(
         categories.extend(flag.categories for flag in weak.values())
     for aid, flag in {**weak, **strong}.items():
         evidence.append({"kind": "actor", "actor_id": aid, "name": actor_by_id[aid].name, "level": str(flag.level)})
-    prompted = level is not FlagLevel.NAME_ONLY or any(flag.prompted for flag in weak.values())
+    for mk, sites in film.unofficial_names.items():
+        if mk in index.entries_by_name:
+            evidence.append({"kind": "unofficial_name", "name": mk, "sites": list(sites)})
+    # 只同名要不要提示, 只看本片真正写的那个写法是不是单名 (演员记录下别的写法 / 被并进来的别名不算).
+    prompted = level is not FlagLevel.NAME_ONLY or any(
+        not is_single_name(film.web_writings.get(mk, mk)) for mk in weak_names
+    )
     final = merge(*categories) if categories else (PerformerCategory.UNKNOWN,)
     return Flag(level, prompted, final, conflict, evidence, tuple(bases))

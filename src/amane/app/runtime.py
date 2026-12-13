@@ -38,6 +38,7 @@ from ..handlers import (
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
     OrganizeHandler,
+    PerformerFlagRecomputeHandler,  # (fork)
     PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
     R18ImportHandler,
@@ -484,6 +485,7 @@ class AppRuntime:
         self.repo.set_media_hook(self.semantic)
         # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
         self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
+        self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
         self._bind_semantic_bridge()
 
     def _bind_semantic_bridge(self) -> None:
@@ -1005,6 +1007,9 @@ def build_handlers(
         ),
         TaskType.PERFORMER_FLAG_SYNC: PerformerFlagSyncHandler(  # (fork)
             repo, hot, web_client, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
+        ),
+        TaskType.PERFORMER_FLAG_RECOMPUTE: PerformerFlagRecomputeHandler(  # (fork)
+            repo, hot, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

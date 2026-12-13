@@ -13,7 +13,6 @@ from amane.db.models import TaskType
 from amane.enums import SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.parsing import ContentType
-from tests.helpers import own_followups
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -73,9 +72,6 @@ async def test_scrape_enqueues_actor_tasks_for_unscraped_actors(repo: Repository
     actors = {a.name: a for a in await repo.get_actors_by_names(["Actor A", "Actor B"])}
     payload_ids = {f.payload["actor_id"] for f in actor_scrapes}
     assert payload_ids == {a.id for a in actors.values()}
-    # 保存后另追加一条只重算本片标记的后继 (受 performer_flag.enabled 控制)
-    flag = [f for f in result.followups if f.task_type == TaskType.PERFORMER_FLAG_SYNC]
-    assert len(flag) == 1 and flag[0].payload["recompute_only"] is True and len(flag[0].payload["metadata_ids"]) == 1
     assert all(f.priority == -1 for f in actor_scrapes)
     assert {f.key for f in actor_scrapes} == {f"actor-scrape:{a.id}" for a in actors.values()}
 
@@ -187,7 +183,7 @@ async def test_scrape_no_chain_without_actors(repo: Repository, tmp_path: Path):
         ScrapePayload(number="MIDV-123", media_file_id=None, content_type=ContentType.CENSORED)
     )
     assert result.success is True
-    assert own_followups(result.followups) == []
+    assert result.followups == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -203,7 +199,7 @@ async def test_chain_failure_does_not_fail_scrape(repo: Repository, tmp_path: Pa
         ScrapePayload(number="MIDV-123", media_file_id=None, content_type=ContentType.CENSORED)
     )
     assert result.success is True
-    assert own_followups(result.followups) == []
+    assert result.followups == []
 
 
 @pytest.mark.asyncio(loop_scope="function")

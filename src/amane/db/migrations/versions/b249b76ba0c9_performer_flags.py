@@ -1,4 +1,4 @@
-"""performer flags: movie_performer_flags / actor_performer_flags (竿あり演员标记的判定结果)
+"""performer flags: movie_performer_flags / actor_performer_flags (变性/伪娘类演员标记的判定结果)
 
 Revision ID: b249b76ba0c9
 Revises: b3e8d2a47c15

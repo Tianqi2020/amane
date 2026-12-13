@@ -1,4 +1,4 @@
-"""竿あり演员标记 (fork) 的接口模型."""
+"""变性/伪娘类演员标记 (fork) 的接口模型."""
 
 from typing import Any
 
@@ -14,7 +14,7 @@ class PerformerFlagBasis(BaseModel):
 
 
 class PerformerFlagInfo(BaseModel):
-    """一部片或一位演员的标记. 只给出可能含 / 是竿あり演员的提示和依据, 不代表已核实."""
+    """一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实."""
 
     level: FlagLevel = Field(description="确认 / 疑似 (仅影片) / 只同名")
     prompted: bool = Field(description="界面是否提示 (单名演员只同名时不提示)")

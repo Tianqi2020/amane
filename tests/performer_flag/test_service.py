@@ -1,4 +1,4 @@
-"""重算与筛选 (真实 SQLite + 名单来源库): 判定落库、局部重算、片库筛选、不提示的标记不进响应."""
+"""重算与筛选 (真实 SQLite + 名单来源库): 判定落库、全量重算一致、片库筛选、不提示的标记不进响应."""
 
 from pathlib import Path
 from typing import Any
@@ -97,7 +97,8 @@ async def test_filter_by_level_and_category(repo: Repository, store: ListStore) 
     assert await numbers(PerformerFlagFilter(FlagFilterLevel.NAME_ONLY)) == {"HINA-001"}
     assert await numbers(PerformerFlagFilter(None, (C.NEWHALF,))) == {"REAL-100", "DMM-001", "OTHR-001"}
     assert await numbers(PerformerFlagFilter(None, (C.OTOKONOKO,))) == set()
-    assert await numbers(PerformerFlagFilter(None, (C.UNKNOWN,))) == {"HINA-001"}
+    # 只选类别不选等级时只要会提示的: 单名只同名 (HINA-001) 不进
+    assert await numbers(PerformerFlagFilter(None, (C.UNKNOWN,))) == set()
     assert await numbers(PerformerFlagFilter(FlagFilterLevel.CONFIRMED, (C.NEWHALF,))) == {"REAL-100", "DMM-001"}
 
 
@@ -113,17 +114,15 @@ async def test_crossdress_any_filter_includes_specific_crossdress_categories(
     assert items == []
 
 
-async def test_partial_recompute_only_touches_related_rows(repo: Repository, store: ListStore) -> None:
+async def test_recompute_is_always_full_and_stable(repo: Repository, store: ListStore) -> None:
+    """演员的判定用到她所有的出演作品, 包括只在快照里、没挂到她名下的片; 重复重算结果一致, 不来回跳."""
     await seed(repo)
-    await recompute(repo, store)
-    # 新增一部由同一演员出演的片, 只重算它: 它得到标记, 其它行不变
-    await repo.upsert_metadata("NEW-001", actors=["那々未"], raw={"javbus": snap("那々未")})
+    await repo.upsert_metadata("NEW-001", actors=["别の人"], raw={"javbus": snap("那々未")})  # 署名有她, 但没挂到她名下
+    first = await recompute(repo, store)
+    second = await recompute(repo, store)
+    assert first.films == second.films and first.actors == second.actors
     new_id = await ids_of(repo, "NEW-001")
-    stats = await recompute(repo, store, metadata_ids=[new_id])
     assert (await repo.movie_performer_flags([new_id]))[new_id].level == "suspected"
-    assert stats.films_judged >= 1
-    movies, _ = await repo.performer_flag_counts()
-    assert movies["confirmed"] == 2  # REAL-100 / DMM-001 没被动
 
 
 async def test_recompute_replaces_stale_rows(repo: Repository, store: ListStore) -> None:
@@ -143,3 +142,12 @@ async def test_flags_cascade_with_the_film(repo: Repository, store: ListStore) -
     real = await ids_of(repo, "REAL-100")
     await repo.delete_metadata(real)
     assert real not in await repo.movie_performer_flags([real])
+
+
+async def test_name_only_filter_still_finds_silent_flags(repo: Repository, store: ListStore) -> None:
+    await seed(repo)
+    await recompute(repo, store)
+    items, _ = await repo.list_metadata(performer_flag=PerformerFlagFilter(FlagFilterLevel.NAME_ONLY), limit=10)
+    flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])
+    assert [m.number for m in items] == ["HINA-001"]
+    assert all(not f.prompted for f in flags.values())

@@ -11,7 +11,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
-/** 设置页「竿あり演员标记」顶部: 名单来源状态与「立即同步」. */
+/** 设置页「变性/伪娘类演员标记」顶部: 名单来源状态与「立即同步」. */
 export function PerformerFlagCard() {
   const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();

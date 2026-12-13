@@ -1,4 +1,4 @@
-"""竿あり演员标记 (fork): 手动同步与状态. 标记本身随影片 / 演员响应与片库筛选给出."""
+"""变性/伪娘类演员标记 (fork): 手动同步与状态. 标记本身随影片 / 演员响应与片库筛选给出."""
 
 import structlog
 from fastapi import APIRouter, HTTPException
@@ -22,7 +22,7 @@ async def sync_performer_flag(
 ) -> PerformerFlagSyncResponse:
     """立即同步名单来源 (av-somurie / NHpedia) 并重算标记; ``recompute_only`` 只用已存的名单重算. 已有同类任务在排队或运行时 409."""
     if not config.hot.performer_flag.enabled:
-        raise HTTPException(status_code=409, detail="竿あり演员标记未启用")
+        raise HTTPException(status_code=409, detail="变性 / 伪娘类演员标记未启用")
     task = await repo.create_task_if_none_active(
         TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload(recompute_only=recompute_only)
     )

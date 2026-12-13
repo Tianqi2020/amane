@@ -1,6 +1,7 @@
 """名单来源的取页: 每个主机全局串行、间隔不小于 10 秒 (经 ``crawlers.host_gate.paced``), 直连, 遇到 403 / 429 / 挑战 / 其它请求错误立即停.
 
-不重试、不换出口、不用过盾服务: 停下就把原因交给调用方记 warning, 下次同步再来.
+不重试、不换出口、不用过盾服务: 停下就把原因交给调用方记 warning, 下次同步再来. 请求一律只发一次 (``max_attempts=1``):
+网络栈默认对 408 / 503 / 504 / 连接错误退避重试, 间隔达不到 10 秒, 而 Cloudflare 的挑战常是 503, 所以这里全部当失败立即停.
 """
 
 from __future__ import annotations
@@ -12,11 +13,12 @@ from ..crawlers.host_gate import paced
 from ..net.errors import FailureReason, SourceError
 
 if TYPE_CHECKING:
+    from curl_cffi.requests import Response
+
     from ..crawlers.http import HttpClient
 
 MIN_INTERVAL = 10.0
 """同一主机相邻两次请求的最小间隔 (秒)."""
-_FAIL_FAST = frozenset({403, 429})
 _CHALLENGE_MARKERS = ("Just a moment", "cf-browser-verification", "Attention Required")
 
 
@@ -64,15 +66,20 @@ class HostFetcher:
                 raise PageMissing(url) from exc
             raise SyncStopped(url, str(exc.reason), exc.http_status) from exc
 
+    async def _get(self, url: str) -> Response:
+        return await self._client.request("GET", url, max_attempts=1)
+
     async def json(self, url: str) -> Any:
         # WP 的页码越界回 400 (rest_post_invalid_page_number), 当作没有下一页.
-        return await self._call(
-            url, lambda: self._client.get_json(url, fail_fast_statuses=_FAIL_FAST), missing=frozenset({400, 404})
-        )
+        resp: Response = await self._call(url, lambda: self._get(url), missing=frozenset({400, 404}))
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise SyncStopped(url, f"JSON 解析失败: {exc}") from exc
 
     async def text(self, url: str, *, encoding: str) -> str:
-        raw: bytes = await self._call(url, lambda: self._client.get_bytes(url, fail_fast_statuses=_FAIL_FAST))
-        text = raw.decode(encoding, errors="replace")
+        resp: Response = await self._call(url, lambda: self._get(url))
+        text = resp.content.decode(encoding, errors="replace")
         if any(marker in text[:4000] for marker in _CHALLENGE_MARKERS):
             raise SyncStopped(url, str(FailureReason.CLOUDFLARE_CHALLENGE))
         return text

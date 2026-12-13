@@ -83,7 +83,7 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_overview import move_overview_records
-from .base import chunks
+from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .media import sync_definition
 
 logger = structlog.get_logger()
@@ -1410,6 +1410,7 @@ async def replace_actor_aliases(session: AsyncSession, actor: Actor, names: Sequ
     assert actor.id is not None
     await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == actor.id))
     await session.exec(sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id) == actor.id))  # (fork)
+    session.info.setdefault(PERFORMER_FLAG_PENDING_KEY, set()).add(actor.id)  # (fork) 提交前并进一条标记重算
     await session.flush()
     await add_actor_aliases(session, actor, names)
 
