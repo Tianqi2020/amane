@@ -462,12 +462,12 @@ async def test_poster_gate_uses_the_poster_tolerance_not_the_cover_one(
 
 
 class _KeepTranslator:
-    """把简介里的「ウルトラスーパーショー」原样留在译文里 (两次都保留)."""
+    """把简介里的「ヴェルフィーネクロニカ」原样留在译文里 (两次都保留)."""
 
     model_name = "test-model"
 
     async def translate(self, text: str, *_: object, **__: object) -> str:
-        return "在深夜的综艺节目「ウルトラスーパーショー」中出场，和嘉宾一起挑战了各种离奇的企划。"
+        return "在深夜的综艺节目「ヴェルフィーネクロニカ」中出场，和嘉宾一起挑战了各种离奇的企划。"
 
     def overview_prompt_digest(self, *_: object, **__: object) -> str:
         return ""
@@ -485,7 +485,7 @@ async def test_plot_kept_original_terms_are_recorded_in_steps(
     cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
     cfg.llm.translate_fields = [MetadataField.PLOT]
     meta = _extras(yonaka(runtime=147), DMM).model_copy(
-        update={"plot": "深夜番組「ウルトラスーパーショー」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"}
+        update={"plot": "深夜番組「ヴェルフィーネクロニカ」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"}
     )
     handler = ScrapeHandler(
         repo=repo,
@@ -502,6 +502,48 @@ async def test_plot_kept_original_terms_are_recorded_in_steps(
 
     [row] = [r for r in await _rows(store) if r["field"] == "plot"]
     steps = json.loads(row["steps"] or "[]")
-    assert "ウルトラスーパーショー" in row["value"]
-    assert "kept_original:ウルトラスーパーショー" in steps and "kept_model:test-model" in steps
+    assert "ヴェルフィーネクロニカ" in row["value"]
+    assert "kept_original:ヴェルフィーネクロニカ" in steps and "kept_model:test-model" in steps
     assert row["number"] == NUMBER and "task_id" in row
+
+
+class _PlainTranslator(_KeepTranslator):
+    async def translate(self, text: str, *_: object, **__: object) -> str:
+        return "在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"
+
+
+@pytest.mark.asyncio
+async def test_locked_plot_writes_no_kept_notes(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """简介锁着、库里原值不换: 这次译文里的保留词不写任何留痕."""
+    cfg = _config()
+    cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
+    cfg.llm.translate_fields = [MetadataField.PLOT]
+    meta = _extras(yonaka(runtime=147), DMM).model_copy(
+        update={"plot": "深夜番組「ヴェルフィーネクロニカ」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"}
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+
+    async def run(translator: _KeepTranslator) -> int:
+        handler = ScrapeHandler(
+            repo=repo,
+            factory=_Factory({DMM: meta}),
+            resource_store=resource_store,
+            pipeline_config=cfg,
+            translator=translator,  # type: ignore[arg-type]
+        )
+        result = await handler.handle(
+            ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+        )
+        assert result.success and result.result is not None and result.result.metadata_id is not None
+        return result.result.metadata_id
+
+    metadata_id = await run(_PlainTranslator())
+    await repo.set_metadata_locks(metadata_id, [MetadataField.PLOT])
+    await run(_KeepTranslator())
+
+    plot_rows = await store.rows("field_values", {"number": NUMBER, "field": "plot"}, current=False)
+    assert plot_rows
+    assert all("kept_original" not in (r["steps"] or "") for r in plot_rows)
+    assert all("ヴェルフィーネクロニカ" not in r["value"] for r in plot_rows)

@@ -5,12 +5,14 @@
 
 - 残留段 = 译文去掉本片人名 (含人名里的假名段) 与汉字名后的假名注音之后, 连续 4 个以上的假名 (只由长音符组成的分隔线不算).
 - 合法保留只认专有名词, 必须同时满足:
-  - 原文里这个词两侧都是边界 (句首句尾、空白、标点、括号), 不紧挨汉字、平假名 (助词、动词活用: 「全裸でおねだり」的「でおねだり」、
-    「激しくイク瞬間」的「しくイク」) 或字母;
+  - 原文里这个词恰好被「」或『』括起来 (只认这两种括号; 其余括号与标点之间的词不认), 因此不会是助词、动词活用的碎片
+    (「全裸でおねだり」的「でおねだり」、「激しくイク瞬間」的「しくイク」);
   - 含片假名 (纯平假名多是普通词或语法碎片: おっぱい、いちゃいちゃ);
   - 至少 ``MIN_KEPT_LEN`` 个字 (更短的多是常用外来语: ナース、エステ);
   - 不是叠词拟声拟态 (ドキドキ、ムチムチ、いちゃいちゃ), 也不带谓语词尾 (「…あります」是一句话);
-  - 不与类别表 (``data/javlibrary_genres.json``) 里的类别名重合或相含 (マッサージ、ナンパ).
+  - 不与类别表 (``data/javlibrary_genres.json``) 里的类别名重合或相含 (マッサージ、ナンパ);
+  - 不是常见外来语的复合词: 按常见片假名词根表 (``data/katakana_roots.json``) 拆出 2 个以上词根, 或词根合计占全词六成以上
+    (スーパーマーケット、バスケットボール、ミスコンテスト).
 - 其余残留段都按漏译处理; 残留假名占译文三成以上 (主体没译) 时全部按漏译.
 - 一个词只有「重译后仍保留原样」才算保留; 这一步由调用方 (``handlers/scrape.py``) 用两次译文判定, 本模块只判单份译文.
 
@@ -56,13 +58,13 @@ _KATAKANA = re.compile("[ァ-ヺ]")
 _READING = re.compile(r"(?<=[㐀-鿿々])[（(][ぁ-ゟー・ ]{2,16}[）)]")
 """汉字名后括号里的纯平假名读音: 名字的注音, 不是漏译."""
 
-_BOUNDARY = re.compile(r"[\s　，。、,.!?！？:：;；·・「」『』【】《》〈〉（）()\[\]\"“”'‘’~～…—-]")
-"""词两侧的边界字符 (标点、括号、空白); 句首句尾也算边界."""
-
 _PREDICATE = re.compile(
     r"ます|ました|ません|です|でした|ください|ている|ていた|たい|ない|ある|いる|する|した|して|れる|から|けど|ので|のに|って|という"
 )
 """谓语 / 助动词词尾: 带这些的假名段是一句话, 不是名号."""
+
+_ROOT_MIN_COUNT = 2
+_ROOT_COVERAGE = 0.6
 
 _BODY_RATIO = 0.3
 """残留假名占译文的比例达到这个值, 视为主体没译 (整段保留的都算漏译)."""
@@ -106,14 +108,9 @@ def kana_residue(text: str, names: Iterable[str]) -> list[str]:
     return [run for run in _RESIDUE.findall(text) if run.strip("ー")]
 
 
-def _bounded_in(run: str, source: str) -> bool:
-    """原文里至少有一处这个假名段, 两侧都是边界 (句首句尾、空白、标点、括号)."""
-    for match in re.finditer(re.escape(run), source):
-        before = source[match.start() - 1] if match.start() > 0 else ""
-        after = source[match.end()] if match.end() < len(source) else ""
-        if (not before or _BOUNDARY.match(before)) and (not after or _BOUNDARY.match(after)):
-            return True
-    return False
+def _quoted_in(run: str, source: str) -> bool:
+    """原文里这个假名段恰好被「」或『』括起来."""
+    return f"「{run}」" in source or f"『{run}』" in source
 
 
 def _is_reduplication(run: str) -> bool:
@@ -128,6 +125,24 @@ def _is_common(run: str) -> bool:
     return any(t == run or t in run or run in t for t in _genre_terms())
 
 
+@lru_cache(maxsize=1)
+def _common_roots() -> tuple[str, ...]:
+    """常见片假名词根 (长的在前), 用来认出常见外来语的复合词."""
+    roots: list[str] = json.loads(files("amane.data").joinpath("katakana_roots.json").read_bytes())
+    return tuple(sorted(roots, key=len, reverse=True))
+
+
+def _is_common_compound(run: str) -> bool:
+    """按常见词根从长到短依次扫描 (不重叠), 拆出 2 个以上词根, 或词根合计占全词 ``_ROOT_COVERAGE`` 以上."""
+    rest, found, covered = run, 0, 0
+    for root in _common_roots():
+        while root in rest:
+            rest = rest.replace(root, "\0", 1)
+            found += 1
+            covered += len(root)
+    return found >= _ROOT_MIN_COUNT or covered >= _ROOT_COVERAGE * len(run)
+
+
 def is_proper_noun(run: str, source: str) -> bool:
     """残留段是不是可保留的专有名词, 条件见模块说明."""
     return (
@@ -136,7 +151,8 @@ def is_proper_noun(run: str, source: str) -> bool:
         and not _is_reduplication(run)
         and _PREDICATE.search(run) is None
         and not _is_common(run)
-        and _bounded_in(run, source)
+        and not _is_common_compound(run)
+        and _quoted_in(run, source)
     )
 
 
