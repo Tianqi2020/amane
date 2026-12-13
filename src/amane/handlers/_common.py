@@ -271,7 +271,9 @@ async def judge_external_subtitle(
     """
     if files is None:
         files = await list_companion_subtitles(video_path, subtitle_extensions)
-    result = await judge_subtitle_files(files, enabled=bool(subtitle_extensions), previous=previous)
+    result = await judge_subtitle_files(
+        files, enabled=bool(subtitle_extensions), previous=previous, extensions=subtitle_extensions
+    )
     if not result.reused:
         for entry in result.record["files"]:
             fields = {"video": str(video_path), **entry}

@@ -566,16 +566,213 @@ async def test_task_rereads_library_after_getting_lock(
     assert "<tag>中文字幕</tag>" not in case.nfo.read_text(encoding="utf-8")
 
 
-def test_unreadable_judgement_record_is_not_reused() -> None:
-    """读不出的判定记录不沿用 (否则一次偶发读失败会被缓存成长期结论)."""
-    from amane.library.subtitle_judgement import SubtitleFile, SubtitleOutcome, can_reuse
+def test_only_read_error_records_are_not_reused() -> None:
+    """偶发读失败 (OSError) 的判定记录不沿用 (否则被缓存成长期结论); 空文件 / 二进制这类确定结论照常沿用."""
+    from amane.library.subtitle_judgement import SUBTITLE_RULE_VERSION, SubtitleFile, SubtitleOutcome, can_reuse
 
     item = SubtitleFile(path=Path("a.srt"), size=1, mtime_ns=2)
     base = {
-        "rule_version": __import__("amane.library.subtitle_judgement", fromlist=["x"]).SUBTITLE_RULE_VERSION,
+        "rule_version": SUBTITLE_RULE_VERSION,
         "outcome": SubtitleOutcome.OTHER,
+        "extensions": [".srt"],
         "files": [{"path": "a.srt", "size": 1, "mtime_ns": 2, "verdict": "other"}],
     }
-    assert can_reuse(base, [item], enabled=True) is True
-    bad = {**base, "files": [{**base["files"][0], "verdict": "unreadable"}]}
-    assert can_reuse(bad, [item], enabled=True) is False
+    assert can_reuse(base, [item], enabled=True, extensions=["srt"]) is True
+    permanent = {**base, "files": [{**base["files"][0], "verdict": "unreadable", "read_error": False}]}
+    assert can_reuse(permanent, [item], enabled=True, extensions=["srt"]) is True
+    flaky = {**base, "files": [{**base["files"][0], "verdict": "unreadable", "read_error": True}]}
+    assert can_reuse(flaky, [item], enabled=True, extensions=["srt"]) is False
+    # 扩展名集合变了 (或旧记录没有这个键) 不沿用, 记录里的扩展名才始终是当时用的那组.
+    assert can_reuse(base, [item], enabled=True, extensions=["srt", "ass"]) is False
+    assert (
+        can_reuse({k: v for k, v in base.items() if k != "extensions"}, [item], enabled=True, extensions=["srt"])
+        is False
+    )
+
+
+BINARY_SUB = bytes(range(32)) * 8 + b"\x00\x01VobSub"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_permanent_unreadable_does_not_block_chinese_added(
+    runtime: AppRuntime, make_case: Callable[..., Any], seed_library: Repository, stop_worker: None
+) -> None:
+    """M-1: 二进制 .sub 与中文 .srt 并存: 无 → 有照常排任务、库里记成有, 连扫几次结果一致."""
+    _enable(runtime)
+    case = await make_case(subtitle_extensions=["srt", "sub"])
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    (case.folder / "ABC-123.sub").write_bytes(BINARY_SUB)
+    (case.folder / "ABC-123.srt").write_text(ZH_SRT, encoding="utf-8")
+    (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
+    assert FileMarksPayload.model_validate(task.payload).current is True
+    assert await _effective(seed_library, case.media_id) is True
+    for _ in range(2):
+        result = await _scan_result(seed_library, runtime, case.library_id, case.library_root)
+        assert (result.result.file_marks, result.result.file_marks_deferred) == (0, 0)
+        assert await _effective(seed_library, case.media_id) is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_binary_sub_left_removes_marks(
+    runtime: AppRuntime, make_case: Callable[..., Any], seed_library: Repository, stop_worker: None
+) -> None:
+    """M-1: 原有中文字幕没了、只剩二进制 .sub (确定读不出): 有 → 无照常排任务, 不推迟."""
+    _enable(runtime)
+    case = await make_case("ABC-123-C.mp4", subtitle_extensions=["srt", "sub"])
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    (case.folder / "ABC-123-C.srt").unlink()
+    (case.folder / "ABC-123-C.sub").write_bytes(BINARY_SUB)
+    (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
+    payload = FileMarksPayload.model_validate(task.payload)
+    assert (payload.previous, payload.current) == (True, False)
+    assert await _effective(seed_library, case.media_id) is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_permanent_unreadable_is_reused_not_reread(
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    seed_library: Repository,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-1 / L-1: 二进制 .sub 的判定记录第二次扫描沿用, 不重读、不重写 (开关关着也一样)."""
+    case = await make_case(subtitle_extensions=["srt", "sub"])
+    (case.folder / "ABC-123.sub").write_bytes(BINARY_SUB)
+    await _scan(seed_library, runtime, case.library_id, case.library_root)  # 默认开关关
+    media = await seed_library.get_media_file(case.media_id)
+    assert media is not None and (media.subtitle_judgement or {})["outcome"] == "unreadable"
+    first = media.subtitle_judgement
+
+    opened: list[str] = []
+    real_open = Path.open
+
+    def spy(self: Path, *args: Any, **kwargs: Any) -> Any:
+        opened.append(self.name)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy)
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    assert "ABC-123.sub" not in opened
+    media = await seed_library.get_media_file(case.media_id)
+    assert media is not None and media.subtitle_judgement == first
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreadable_never_chinese_file_does_not_defer_removal(
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    seed_library: Repository,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-1: 偶发读失败的是别的文件 (上次不是中文那份) 时, 不推迟: 中文字幕文件删除照常去标记."""
+    _enable(runtime)
+    case = await make_case("ABC-123-C.mp4", subtitle_extensions=["srt", "ass"])
+    (case.folder / "ABC-123-C.ass").write_text(JA_SRT, encoding="utf-8")
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    (case.folder / "ABC-123-C.srt").unlink()
+    real_open = Path.open
+
+    def flaky(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.suffix.lower() == ".ass":
+            raise OSError("simulated read failure")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky)
+    (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
+    assert FileMarksPayload.model_validate(task.payload).current is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_skips_only_when_chinese_file_read_error_at_execution(
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    seed_library: Repository,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-1: 执行时复检同一口径: 原中文字幕偶发读不出才跳过; 换成二进制 .sub (确定结论) 照常去标记."""
+    _enable(runtime)
+    case = await make_case("ABC-123-C.mp4", subtitle_extensions=["srt", "sub"])
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    srt = case.folder / "ABC-123-C.srt"
+    payload = FileMarksPayload(media_file_id=case.media_id, previous=True, current=False, subtitle_files=[str(srt)])
+    (case.folder / "ABC-123-C.sub").write_bytes(BINARY_SUB)
+    _touch(srt)
+    with monkeypatch.context() as patch:
+        _fail_reading_subtitles(patch)
+        done = await _handler(runtime, seed_library).handle(payload)
+    assert done.result is not None and "读不出" in (done.result.skipped or "")
+    srt.unlink()
+    done = await _handler(runtime, seed_library).handle(payload)
+    assert done.result is not None and not done.result.skipped
+
+
+# ---------------------------------------------------------------- M-2: 规则变了只改库不排任务
+
+
+async def _no_task_scan(repo: Repository, runtime: AppRuntime, case: Any) -> None:
+    result = await _scan_result(repo, runtime, case.library_id, case.library_root)
+    assert [f for f in result.followups if f.task_type is TaskType.FILE_MARKS] == []
+    assert (result.result.file_marks, result.result.file_marks_deferred) == (0, 0)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reenabling_detection_updates_db_without_task(
+    runtime: AppRuntime, make_case: Callable[..., Any], seed_library: Repository, stop_worker: None
+) -> None:
+    """M-2: 先关闭字幕发现再恢复: 库里的值回到「有」, 但不排任务 (NAS 上的文件没变过)."""
+    _enable(runtime)
+    case = await make_case("ABC-123-C.mp4")
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    library = await seed_library.get_library(case.library_id)
+    assert library is not None
+    extensions = list(library.subtitle_extensions)
+    await seed_library.update_library(case.library_id, subtitle_extensions=[])
+    await _no_task_scan(seed_library, runtime, case)
+    assert await _effective(seed_library, case.media_id) is False
+    await seed_library.update_library(case.library_id, subtitle_extensions=extensions)
+    await _no_task_scan(seed_library, runtime, case)
+    assert await _effective(seed_library, case.media_id) is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_extension_change_updates_db_without_task(
+    runtime: AppRuntime, make_case: Callable[..., Any], seed_library: Repository, stop_worker: None
+) -> None:
+    """M-2: 改字幕扩展名列表 (规则变了, 不是文件变了) 只改库不排任务; 之后真正的字幕文件变化仍然排任务."""
+    _enable(runtime)
+    case = await make_case("ABC-123-C.mp4", subtitle_extensions=["srt", "ass"])
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    await seed_library.update_library(case.library_id, subtitle_extensions=["ass"])
+    await _no_task_scan(seed_library, runtime, case)
+    assert await _effective(seed_library, case.media_id) is False
+    await seed_library.update_library(case.library_id, subtitle_extensions=["srt", "ass"])
+    await _no_task_scan(seed_library, runtime, case)
+    assert await _effective(seed_library, case.media_id) is True
+    (case.folder / "ABC-123-C.srt").unlink()
+    (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
+    assert FileMarksPayload.model_validate(task.payload).current is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rule_version_change_updates_db_without_task(
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    seed_library: Repository,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-2: 判定规则版本变了导致重判: 生效值变化只改库不排任务."""
+    _enable(runtime)
+    case = await make_case("ABC-123-C.mp4")
+    (case.folder / "ABC-123-C.srt").write_text(JA_SRT, encoding="utf-8")  # 现规则判日文, 生效值假
+    await _scan(seed_library, runtime, case.library_id, case.library_root)
+    assert await _effective(seed_library, case.media_id) is False
+    import amane.library.subtitle_judgement as sj
+
+    monkeypatch.setattr(sj, "SUBTITLE_RULE_VERSION", sj.SUBTITLE_RULE_VERSION + 1)
+    (case.folder / "ABC-123-C.srt").write_text(ZH_SRT, encoding="utf-8")  # 文件也变了: 仍按规则变处理
+    await _no_task_scan(seed_library, runtime, case)
+    assert await _effective(seed_library, case.media_id) is True

@@ -8,10 +8,9 @@ import structlog
 from ..db import TaskType
 from ..library import MEDIA_EXTENSIONS, InventoryStore, LibraryHit, LibraryScan, OrphanScan, scan_inventory
 from ..library.rules import POINTER_EXTENSIONS
-from ..library.subtitle_judgement import SubtitleOutcome
+from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
-from ..parsing.subtitle_language import SubtitleVerdict
 from ..utils.path import nfc_path, path_is_under, path_key
 from ..utils.threads import path_exists, path_is_dir
 from ._common import ExternalSubtitleState, judge_external_subtitle, register_media_file
@@ -78,18 +77,35 @@ def subtitle_still_settling(
     return False
 
 
-def has_unreadable_subtitle(record: Mapping[str, Any] | None) -> bool:
-    """判定记录里有读不出的字幕文件 (读失败不等于「没有中字」, 不能据此改 NFO 与角标)."""
-    if record is None:
+def subtitle_detection_disabled(record: Mapping[str, Any] | None) -> bool:
+    """判定记录是「库关闭了字幕发现」: 生效值为假只是没去找."""
+    return record is not None and record.get("outcome") == SubtitleOutcome.DISABLED
+
+
+def chinese_file_read_failed(record: Mapping[str, Any] | None, chinese_paths: Sequence[str]) -> bool:
+    """上次判成中文的那几份字幕, 这次有没有因读文件出错 (``OSError``) 而读不出.
+
+    只有这种情况才是「没读到」, 不能据此去掉中字标记; 空文件 / 编码不支持 / 二进制是确定结论, 照常采用.
+    """
+    if record is None or not chinese_paths:
         return False
-    return record.get("outcome") == SubtitleOutcome.UNREADABLE or any(
-        item.get("verdict") == SubtitleVerdict.UNREADABLE.value for item in record.get("files", [])
-    )
+    paths = set(chinese_paths)
+    return any(is_read_error(item) and item.get("path") in paths for item in record.get("files", []))
 
 
-def subtitle_check_unreliable(record: Mapping[str, Any] | None) -> bool:
-    """判定记录是「读不出」或「库关闭了字幕发现」: 生效值为假只是没读到, 自动更新不能据此去掉标记."""
-    return has_unreadable_subtitle(record) or (record is not None and record.get("outcome") == SubtitleOutcome.DISABLED)
+def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[str, Any]) -> bool:
+    """这次判定与上次的口径不同 (库刚关闭 / 重新开启字幕发现、字幕扩展名改了、判定规则版本变了).
+
+    此时生效值的变化来自规则, 不是 NAS 上的文件变了, 只改库不排任务: 否则会给库里所有有中字的片改写从没变过的文件.
+    判断只看上次与这次的记录 (outcome 为 disabled、规则版本、扩展名集合), 不用另存状态; 旧记录没有扩展名键时不算变.
+    """
+    if previous is None:
+        return False
+    if previous.get("outcome") == SubtitleOutcome.DISABLED or current.get("outcome") == SubtitleOutcome.DISABLED:
+        return True
+    if previous.get("rule_version") != current.get("rule_version"):
+        return True
+    return "extensions" in previous and previous["extensions"] != current.get("extensions")
 
 
 class _ScanMarks:
@@ -313,7 +329,9 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
 
         只管已整理且库里有 NFO 的视频 (入库模式不在这里); 字幕还在复制时 (修改时间太新) 不记录变化,
         留到下次扫描, 否则判定结果会被记下, 之后「值没变」就再也触发不了.
-        字幕读不出 (含任一份读失败) 同样推迟; 库关闭字幕发现 (``disabled``) 不排任务.
+        规则变了 (库关闭 / 重开字幕发现、扩展名改了、判定规则版本变了) 只改库不排任务, 见 ``subtitle_rules_changed``.
+        字幕偶发读失败 (``OSError``) 只在「上次判成中文的那份这次读不出」(有→无) 时推迟;
+        无→有时已有一份读得出的中文字幕, 其余读不出的不影响; 空文件 / 编码不支持 / 二进制是确定结论, 不推迟.
         """
         config = self._file_marks
         previous, current = media.has_subtitle, state.has_subtitle
@@ -323,14 +341,19 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         if reason is not None:
             logger.debug("auto file marks not applicable", media_file_id=media.id, path=media.path, reason=reason)
             return None, False
-        if subtitle_check_unreliable(state.judgement):
-            if has_unreadable_subtitle(state.judgement):
-                # 读字幕偶发失败 (网络盘抖动等) 会让生效值从有变无: 不记录这次变化, 下次扫描再试, 不能据此去掉 NAS 上的标记.
-                logger.warning("auto file marks deferred, subtitle unreadable", media_file_id=media.id, path=media.path)
-                return None, True
-            # 库关闭了字幕发现: 生效值照常更新 (角标随之熄灭), 但不自动改 NFO 与图片.
-            logger.info("auto file marks skipped, subtitle detection disabled", media_file_id=media.id, path=media.path)
+        if subtitle_rules_changed(media.subtitle_judgement, state.judgement):
+            logger.info(
+                "auto file marks skipped, subtitle rules changed",
+                media_file_id=media.id,
+                path=media.path,
+                previous=previous,
+                current=current,
+            )
             return None, False
+        if not current and chinese_file_read_failed(state.judgement, chinese_subtitle_files(media.subtitle_judgement)):
+            # 读字幕偶发失败 (网络盘抖动等) 会让生效值从有变无: 不记录这次变化, 下次扫描再试, 不能据此去掉 NAS 上的标记.
+            logger.warning("auto file marks deferred, subtitle unreadable", media_file_id=media.id, path=media.path)
+            return None, True
         if subtitle_still_settling(state.judgement, config.settle_seconds, previous=media.subtitle_judgement):
             logger.info(
                 "auto file marks deferred, subtitle still being written",
