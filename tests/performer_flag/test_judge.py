@@ -25,7 +25,14 @@ def work(
 
 
 def film(mid: int, number: str, web: tuple[str, ...] = (), dmm: tuple[str, ...] = ()) -> LibraryFilm:
-    return LibraryFilm(mid, number, key_of_number(number), frozenset(match_key(n) for n in web), dmm)
+    return LibraryFilm(
+        mid,
+        number,
+        key_of_number(number),
+        frozenset(match_key(n) for n in web),
+        web_writings={match_key(n): n for n in web},
+        dmm_names=dmm,
+    )
 
 
 def actor(aid: int, name: str, *aliases: str) -> LibraryActor:
@@ -105,13 +112,24 @@ def test_film_listed_by_source_with_several_actors_needs_matching_credit() -> No
     assert 10 not in result.films
 
 
+def r18_works(aid: int, keys: set[str], *, total: int, flagged: int, cats: tuple[str, ...] = ()) -> R18Works:
+    return R18Works(aid, frozenset(keys), total=total, flagged=flagged, category_names=cats)
+
+
 def test_two_source_mutual_proof_confirms_actor_without_shared_work() -> None:
+    # 库内一部片署名「星野あめり」, 对上 r18dev 里那一位 (作品有交集), 她的署名作品 3/4 带类目
     r18 = {
-        match_key("星野あめり"): R18Works(
-            frozenset({"a:1", "a:2", "a:3"}), total=4, flagged=3, category_names=("ニューハーフ",)
-        )
+        match_key("星野あめり"): [
+            r18_works(7, {"zzz:9", "a:1", "a:2"}, total=4, flagged=3, cats=("ニューハーフ",)),
+        ]
     }
-    result = judge([entry("a", "星野あめり")], [], [actor(1, "星野あめり")], [], r18)
+    result = judge(
+        [entry("a", "星野あめり")],
+        [],
+        [actor(1, "星野あめり")],
+        [film(10, "ZZZ-009", web=("星野あめり",))],
+        r18,
+    )
     assert result.actors[1].level is FlagLevel.CONFIRMED
     assert {e["kind"] for e in result.actors[1].evidence} == {"source_entry", "r18dev_stats"}
     assert PerformerCategory.NEWHALF in result.actors[1].categories
@@ -119,9 +137,61 @@ def test_two_source_mutual_proof_confirms_actor_without_shared_work() -> None:
 
 @pytest.mark.parametrize(("total", "flagged"), [(2, 2), (5, 2), (10, 5)])
 def test_r18_mutual_proof_thresholds_not_met(total: int, flagged: int) -> None:
-    r18 = {match_key("星野あめり"): R18Works(frozenset(), total=total, flagged=flagged)}
-    result = judge([entry("a", "星野あめり")], [], [actor(1, "星野あめり")], [], r18)
+    r18 = {match_key("星野あめり"): [r18_works(7, {"zzz:9"}, total=total, flagged=flagged)]}
+    result = judge(
+        [entry("a", "星野あめり")],
+        [],
+        [actor(1, "星野あめり")],
+        [film(10, "ZZZ-009", web=("星野あめり",))],
+        r18,
+    )
     assert result.actors[1].level is FlagLevel.NAME_ONLY
+
+
+def test_r18_same_name_other_person_is_not_evidence_for_single_name_actor() -> None:
+    """库里普通女优「ひな」, NHpedia 与 r18dev 也各有一个「ひな」: r18dev 那位作品与库内无交集, 不锚定, 不算证据."""
+    r18 = {match_key("ひな"): [r18_works(9, {"nh:1", "nh:2", "nh:3"}, total=3, flagged=3, cats=("ニューハーフ",))]}
+    result = judge(
+        [entry("a", "ひな")],
+        [work("a", "NHX-001"), work("a", "NHX-002")],
+        [actor(1, "ひな")],
+        [film(10, "ABC-100", web=("ひな",))],
+        r18,
+    )
+    assert result.actors[1].level is FlagLevel.NAME_ONLY
+    assert not result.actors[1].prompted
+    assert result.films[10].level is FlagLevel.NAME_ONLY
+    assert not result.films[10].prompted
+
+
+def test_r18_only_the_anchored_person_counts_when_several_share_the_name() -> None:
+    r18 = {
+        match_key("星野あめり"): [
+            r18_works(1, {"zzz:9", "n:1"}, total=2, flagged=0),  # 对上库内作品, 但不带类目
+            r18_works(2, {"q:1", "q:2", "q:3"}, total=3, flagged=3, cats=("ニューハーフ",)),  # 同名别人
+        ]
+    }
+    result = judge(
+        [entry("a", "星野あめり")],
+        [],
+        [actor(1, "星野あめり")],
+        [film(10, "ZZZ-009", web=("星野あめり",))],
+        r18,
+    )
+    assert result.actors[1].level is FlagLevel.NAME_ONLY
+
+
+def test_r18_anchored_work_shared_with_list_confirms_with_common_number() -> None:
+    r18 = {match_key("星野あめり"): [r18_works(1, {"zzz:9", "real:100"}, total=2, flagged=0)]}
+    result = judge(
+        [entry("a", "星野あめり")],
+        [work("a", "REAL-100")],
+        [actor(1, "星野あめり")],
+        [film(10, "ZZZ-009", web=("星野あめり",))],
+        r18,
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    assert result.actors[1].evidence[0]["common_numbers"] == ["real:100"]
 
 
 def test_alias_pollution_does_not_flag_films_credited_by_the_stage_name() -> None:
@@ -154,3 +224,44 @@ def test_is_single_name_boundaries() -> None:
     assert not is_single_name("ひなたん")
     assert not is_single_name("那々未")
     assert not is_single_name("星野あめり")
+
+
+def test_is_single_name_normalises_half_width_kana() -> None:
+    from amane.performer_flag.judge import is_single_name
+
+    assert is_single_name("ﾋﾅ")  # 半角片假名 NFKC 后是「ヒナ」
+
+
+def test_official_credits_decide_real_923_shape() -> None:
+    """REAL-923: 官方署名只有木下ひまり, 那々未只有 javbus 列出 -> 无标记 (演员 那々未 确认也不波及此片)."""
+    from amane.performer_flag.library import film_from_row
+
+    raw = {
+        "dmm": {"actors": ["木下ひまり（花沢ひまり）"], "tags": []},
+        "javbus": {"actors": ["那々未", "花沢ひまり"], "tags": []},
+        "local_nfo": {"actors": ["那々未", "木下ひまり"], "tags": []},
+    }
+    real = film_from_row(327, "REAL-923", raw)
+    other = film(11, "REAL-100", web=("那々未",))
+    result = judge(
+        [entry("a", "那々未", cats=(C.NEWHALF,))],
+        [work("a", "REAL-100")],
+        [actor(1, "那々未"), actor(2, "木下ひまり", "花沢ひまり")],
+        [real, other],
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    assert 327 not in result.films
+    assert result.films[11].level is FlagLevel.CONFIRMED
+
+
+def test_stars_416_shape_single_name_credit_is_not_prompted_despite_polluted_alias() -> None:
+    """演员「アンナ」别名混入名单里的「桃谷りり」, 名单里还有单名「アンナ」: 片 STARS-416 署名只有アンナ -> 只同名且不提示."""
+    result = judge(
+        [entry("a", "桃谷りり"), entry("b", "アンナ")],
+        [work("a", "AAA-001"), work("b", "BBB-001")],
+        [actor(1, "アンナ", "桃谷りり")],
+        [film(10, "AAA-001", web=("桃谷りり",)), film(11, "STARS-416", web=("アンナ",))],
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    flag = result.films.get(11)
+    assert flag is None or not flag.prompted

@@ -12,9 +12,11 @@ from amane.config import HotSettings
 from amane.db.models import TaskType
 from amane.db.repository import Repository
 from amane.handlers.performer_flag_sync import (
+    PerformerFlagRecomputeHandler,
+    PerformerFlagRecomputePayload,
     PerformerFlagSyncHandler,
     PerformerFlagSyncPayload,
-    performer_flag_followups,
+    queue_performer_flag_recompute,
 )
 from amane.performer_flag import av_somurie, nhpedia
 from amane.performer_flag.auto import PerformerFlagAutoSync, is_due
@@ -126,7 +128,11 @@ async def test_handler_disabled_does_nothing(repo: Repository, tmp_path: Path) -
     hot.performer_flag.enabled = False
     handler = PerformerFlagSyncHandler(repo, hot, object(), data_dir=tmp_path)  # type: ignore[arg-type]
     outcome = await handler.handle(PerformerFlagSyncPayload())
-    assert not outcome.success
+    assert outcome.success and outcome.result is not None and outcome.result.stopped is not None  # 已跳过, 不算失败
+    assert not (tmp_path / "performer-lists.db").exists()
+    recompute = PerformerFlagRecomputeHandler(repo, hot, data_dir=tmp_path)
+    skipped = await recompute.handle(PerformerFlagRecomputePayload())
+    assert skipped.success and skipped.result is not None and skipped.result.skipped
     assert not (tmp_path / "performer-lists.db").exists()
 
 
@@ -138,15 +144,89 @@ async def test_handler_recompute_only_never_requests_sources(repo: Repository, t
     assert outcome.result.requests == 0 and outcome.result.films == {"confirmed": 1}
 
 
-async def test_followups_follow_the_setting() -> None:
+async def test_recompute_tasks_merge_into_one_queued_task_and_do_not_block_sync(repo: Repository) -> None:
     hot = HotSettings()
-    follow = performer_flag_followups(hot, metadata_id=5)
-    assert [f.task_type for f in follow] == [TaskType.PERFORMER_FLAG_SYNC]
-    assert follow[0].payload["metadata_ids"] == [5] and follow[0].payload["recompute_only"] is True
-    assert performer_flag_followups(hot, actor_id=7)[0].payload["actor_ids"] == [7]
-    assert performer_flag_followups(hot) == []
+    for metadata_id in (5, 6, 7):
+        await queue_performer_flag_recompute(repo, hot, metadata_id=metadata_id)
+    await queue_performer_flag_recompute(repo, hot, actor_id=9)
+    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=50)
+    assert len(tasks) == 1
+    assert tasks[0].payload == {"metadata_ids": [5, 6, 7], "actor_ids": [9]}
+    # 同步是另一个类型: 不被排队中的重算挡住
+    assert await repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload()) is not None
+    # 关闭功能不排; 缺 id 不排
     hot.performer_flag.enabled = False
-    assert performer_flag_followups(hot, metadata_id=5) == []
+    await queue_performer_flag_recompute(repo, hot, metadata_id=8)
+    await queue_performer_flag_recompute(repo, HotSettings())  # 没给 id
+    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=50)
+    assert len(tasks) == 1 and tasks[0].payload["metadata_ids"] == [5, 6, 7]
+
+
+async def test_alias_change_queues_a_recompute_when_enabled(repo: Repository) -> None:
+    await repo.upsert_metadata("ABC-001", actors=["某演员"])
+    actor = (await repo.get_actors_by_names(["某演员"]))[0]
+    assert actor.id is not None
+    await repo.update_actor(actor.id, aliases=["別名A"])  # 没挂开关: 不排
+    assert await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10) == []
+    repo.set_performer_flag_gate(lambda: True)
+    await repo.update_actor(actor.id, aliases=["別名B"])
+    await repo.update_actor(actor.id, aliases=["別名C"])
+    tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)
+    assert len(tasks) == 1 and tasks[0].payload["actor_ids"] == [actor.id]
+
+
+async def test_recompute_handler_runs_full(repo: Repository, tmp_path: Path) -> None:
+    await repo.upsert_metadata("DMM-001", raw={"dmm": {"actors": [], "tags": ["ニューハーフ"]}})
+    handler = PerformerFlagRecomputeHandler(repo, HotSettings(), data_dir=tmp_path)
+    outcome = await handler.handle(PerformerFlagRecomputePayload(metadata_ids=[1]))
+    assert outcome.success and outcome.result is not None
+    assert outcome.result.films == {"confirmed": 1} and outcome.result.skipped is None
+
+
+async def test_removed_actors_and_pages_leave_the_judgement_but_keep_history(store: ListStore) -> None:
+    from amane.performer_flag.kinds import SourceActor
+
+    old = SourceActor(ListSource.NHPEDIA, "p", "旧名", ("旧名", "別名"), "https://x/p")
+    new = SourceActor(ListSource.NHPEDIA, "p", "新名", ("新名",), "https://x/p")
+    await store.upsert_actors([old])
+    await store.upsert_actors([new])
+    assert [a.name for a in await store.load_actors()] == ["新名"]
+    history = await store.actor_history(ListSource.NHPEDIA, "p")
+    assert len(history) == 1 and history[0]["names"] == ["旧名", "別名"]  # 名字变化追加记录, 不覆盖
+    await store.list_pages(ListSource.NHPEDIA, [("p", "p"), ("q", "q")])
+    assert await store.retire_unlisted_pages(ListSource.NHPEDIA, ["q"]) == 1
+    assert await store.load_actors() == []  # 来源不再列出, 判定不再用
+    assert await store.pages_to_fetch(ListSource.NHPEDIA, 10, stale_before="9999") == ["q"]
+    await store.list_pages(ListSource.NHPEDIA, [("p", "p")])  # 又出现了: 重新排队
+    assert "p" in await store.pages_to_fetch(ListSource.NHPEDIA, 10, stale_before="9999")
+    await store.upsert_actors([new])
+    assert [a.name for a in await store.load_actors()] == ["新名"]
+
+
+async def test_av_somurie_sync_retires_missing_posts_on_full_reconcile(store: ListStore) -> None:
+    from amane.performer_flag.kinds import SourceWork
+
+    await sync_av_somurie(FakeFetcher(som_routes()), store, SyncReport())  # type: ignore[arg-type]
+    await store.replace_works(
+        ListSource.AV_SOMURIE, [SourceWork(ListSource.AV_SOMURIE, "1", "9999999", "gone:1", "g", "u")]
+    )
+    _, before = await store.counts(ListSource.AV_SOMURIE)
+    await store.set_state(ListSource.AV_SOMURIE, "runs_since_full", "7")  # 下一次到全量对账
+    await sync_av_somurie(FakeFetcher(som_routes()), store, SyncReport())  # type: ignore[arg-type]
+    _, after = await store.counts(ListSource.AV_SOMURIE)
+    assert after == before - 1  # 被删的那篇 (本次全量没再出现) 标了移除
+    assert await store.get_state(ListSource.AV_SOMURIE, "runs_since_full") == "0"
+
+
+async def test_unexpected_error_records_failed_run_not_success(store: ListStore) -> None:
+    class Boom(FakeFetcher):
+        async def json(self, url: str) -> Any:
+            raise ValueError("parse")
+
+    with pytest.raises(ValueError, match="parse"):
+        await sync_av_somurie(Boom({}), store, SyncReport())  # type: ignore[arg-type]
+    assert (await store.last_runs(ListSource.AV_SOMURIE, 1))[0].status == "failed"
+    assert await store.last_success_at(ListSource.AV_SOMURIE) is None
 
 
 async def test_auto_sync_due_rules(store: ListStore) -> None:

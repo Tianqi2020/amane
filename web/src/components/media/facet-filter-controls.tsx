@@ -62,7 +62,7 @@ interface FacetFilterControlsProps {
   /** 信息完整度筛选. */
   completeness: CompletenessFilter;
   onCompletenessChange: (value: CompletenessFilter) => void;
-  /** 竿あり演员标记筛选 (fork). */
+  /** 变性/伪娘类演员标记筛选 (fork). */
   performerFlag: PerformerFlagFilters;
   onPerformerFlagChange: (value: PerformerFlagFilters) => void;
 }

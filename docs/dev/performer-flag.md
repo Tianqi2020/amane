@@ -1,6 +1,6 @@
-# 竿あり演员标记
+# 变性/伪娘类演员标记
 
-标记可能含「竿あり演员」(变性人 / 伪娘 / 女装男性, 日文 ニューハーフ / 男の娘 / 女装子) 的影片与演员, 片库里提示依据并可筛选. **只标记, 不删片、不弃置、不改文件.** 代码在 `src/amane/performer_flag/`, 数据库 / 接口 / 任务各只加一处接入点 (标 `(fork)`).
+标记可能含「变性/伪娘类演员」(变性人 / 伪娘 / 女装男性, 日文 ニューハーフ / 男の娘 / 女装子) 的影片与演员, 片库里提示依据并可筛选. **只标记, 不删片、不弃置、不改文件.** 代码在 `src/amane/performer_flag/`, 数据库 / 接口 / 任务各只加一处接入点 (标 `(fork)`).
 
 ## 来源与限速
 
@@ -11,7 +11,7 @@
 | DMM 原始类目 | 影片自己的类目 (ニューハーフ / 女装・男の娘 / アナルセックス（男の娘）) | 不请求: 读 `metadata.raw` 里 DMM / r18dev / wayback_dmm 站的快照 `tags` |
 | r18dev 本机库 | 与名字同名的演员的署名作品 (共同番号、「两源互证」) | 只读查询 (`performer_flag/r18.py`), 没配置 r18dev 时只用库内作品 |
 
-取页走 `crawlers/host_gate.paced`: 同一主机串行、相邻请求间隔不小于 10 秒 (seesaawiki.jp 与 sougouwiki 共用一个门, 合计限速), 不开浏览器、不用过盾服务. 遇到 403 / 429 / 挑战页 / 请求错误立即停整个同步, 记 warning 与结果里的 `stopped`, 不重试; 已写入的保留. 404 (演员页被删) 与 WordPress 页码越界 (400) 不算停.
+取页走 `crawlers/host_gate.paced`: 同一主机串行, 本模块的请求相邻间隔不小于 10 秒. 门是按主机共用的、间隔按每次调用自己的值算: seesaawiki.jp 上 sougouwiki 的请求间隔只有 3 秒, 所以与它交错时, NHpedia 请求与相邻的别家请求之间可能只隔 3 秒 (NHpedia 自己相邻两次仍不小于 10 秒). 不开浏览器、不用过盾服务. 每个请求只发一次 (`max_attempts=1`, 网络栈对 408 / 503 / 504 / 连接错误的默认退避重试在这里关掉); 遇到 403 / 429 / 503 / 408 / 504 / 挑战页 / 请求错误立即停整个同步, 记 warning 与结果里的 `stopped`, 不重试; 已写入的保留. 404 (演员页被删) 与 WordPress 页码越界 (400) 不算停.
 
 ## 证据等级
 
@@ -20,7 +20,7 @@
 - **演员确认**: 名字 (或别名) 与名单来源某演员相等 (`match_key`), 且来源作品番号与该名字的出演番号 (库内片 + r18dev 同名署名作品) 至少一部相同; 或 r18dev 同名演员署名作品 >= 3 部且 >= 60% 带上述类目 (与名单来源同名, 两源互证).
 - **只同名**: 名字相同但没有共同作品. 单名 (纯假名不超过 3 字或纯罗马字) 只同名时不提示 (`prompted = false`), 只在「只同名」筛选里出现.
 
-「网上署名」= 非旧 NFO 的站点快照里的演员名 (Q178: 署名只来自旧 NFO 的不算). 证据按名字走, 不按演员记录整体走: 演员的别名被并错人时, 只有真正对上名单的写法算数, 别的写法不沾光 (`judge.py`).
+「网上署名」: 片有官方署名 (DMM / r18dev / MGS / 片商官网, 演员表非空) 时只认官方署名里的名字, 没有才认任一非旧 NFO 的站 (Q178: 旧 NFO 不算). 只有 javbus 这类众包站列出、官方没有的名字不当证据, 只在依据里记「未证实署名」. 带括号的署名先拆成主名与括号别名再各自比对. r18dev 同名的人很多, 按 actress id 分开, 只认作品与库内署名作品有交集的那几位 (锚定到同一个人), 锚定不到就不用这路证据. 只同名要不要提示, 影片看本片真正写的那个写法是不是单名 (判断前先做 NFKC). 证据按名字走, 不按演员记录整体走: 演员的别名被并错人时, 只有真正对上名单的写法算数, 别的写法不沾光 (`judge.py`).
 
 ## 类别
 
@@ -33,11 +33,15 @@
 
 ## 任务与重算
 
-`PERFORMER_FLAG_SYNC` (`handlers/performer_flag_sync.py`): 同步已启用的来源后重算全库. 入口: `POST /api/performer-flag/sync` (设置页「立即同步」, 已有同类任务时 409)、`performer_flag/auto.py` 的后台循环 (`auto_sync` 开着时按 `sync_interval_days` 到期入队; NHpedia 还有没取过的页就隔一天再取一批)、影片 / 演员刮削保存后的后继 (只重算涉及的影片与演员, `recompute_only`, 优先级 -2). `GET /api/performer-flag/status` 给来源与标记计数.
+`PERFORMER_FLAG_SYNC` (`handlers/performer_flag_sync.py`): 同步已启用的来源后重算全库. 入口: `POST /api/performer-flag/sync` (设置页「立即同步」, 已有同类任务时 409)、`performer_flag/auto.py` 的后台循环 (`auto_sync` 开着时按 `sync_interval_days` 到期入队; NHpedia 还有没取过的页就隔一天再取一批).
+
+`PERFORMER_FLAG_RECOMPUTE`: 只用已存的名单重算 (一律全量, 局部重算会与全量结果来回跳). 影片 / 演员刮削保存后与改演员别名后入队 (优先级 -2); 排队中已有同类任务就把 id 并进它的 payload (`Repository.queue_performer_flag_recompute`), 批量刮削只会有一两个重算任务, 也不会挡住同步 (类型不同). 功能关闭时已排队的重算标「已跳过」不算失败.
+
+名单来源库记历史: 来源不再给出的演员 / 作品标 `removed_at` (判定不再用); 演员条目内容变化时旧内容追加进 `list_actor_history`; av-somurie 增量拿不到文章被删, 每 8 次同步做一次全量对账; NHpedia 索引里消失的页面标 `gone`. `GET /api/performer-flag/status` 给来源与标记计数.
 
 ## 接口与界面
 
 - 列表 / 详情的影片与演员响应带 `performer_flag` (级别、类别、依据; 不提示的不带).
-- 片库筛选: `performer_flag=confirmed|suspected|name_only|any` (any = 有提示的确认 + 疑似 + 会提示的只同名) 与 `performer_category=` (可重复; 三类各自精确匹配, `crossdress_any` 兜底项同时命中伪娘 / 女装男性, `unknown` 命中类别未知). 过滤在 `performer_flag/filters.py`, 经 `db/repos/metadata.py::_metadata_filter_conditions` 的一个子查询接入.
+- 片库筛选: `performer_flag=confirmed|suspected|name_only|any` (any = 有提示的确认 + 疑似 + 会提示的只同名; 只选类别不选等级时同样只要会提示的; 按筛选查询时不提示的「只同名」片卡也带标记与依据) 与 `performer_category=` (可重复; 三类各自精确匹配, `crossdress_any` 兜底项同时命中伪娘 / 女装男性, `unknown` 命中类别未知). 过滤在 `performer_flag/filters.py`, 经 `db/repos/metadata.py::_metadata_filter_conditions` 的一个子查询接入.
 - 界面类别名一律中文 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知); 来源上的日文原文放在依据里. 提示组件 `web/src/components/media/performer-flag-hint.tsx`.
 - 设置 `performer_flag` (启用 / 来源开关 / 定时同步 / 同步间隔 / NHpedia 每批页数与复查间隔).

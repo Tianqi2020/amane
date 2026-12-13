@@ -127,9 +127,23 @@ def parse_actor_page(text: str, page_name: str, url: str) -> NhPage:
     return NhPage(actor=actor, works=_works(body, page_name, url))
 
 
+_WORKS_HEAD = re.compile(r"<h3\b[^>]*>\s*作品\b")
+_H3 = re.compile(r"<h3\b")
+
+
+def _works_section(body: str) -> str:
+    """「作品」小节 (下一个 h3 之前): 只算她自己的作品; 脚注、相关作品、侧栏与广告里的链接不是她的作品."""
+    head = _WORKS_HEAD.search(body)
+    if head is None:
+        return ""
+    rest = body[head.end() :]
+    end = _H3.search(rest)
+    return rest if end is None else rest[: end.start()]
+
+
 def _works(body: str, page_name: str, url: str) -> list[SourceWork]:
     found: dict[str, None] = {}
-    for href in _HREF.findall(body):
+    for href in _HREF.findall(_works_section(body)):
         href = unquote(html.unescape(href))
         cid = url_cid(href)
         key = key_of_cid(cid) if cid else None

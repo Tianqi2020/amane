@@ -2323,7 +2323,7 @@ class LibraryDefaultsConfig(SettingsModel):
 
 
 class PerformerFlagConfig(SettingsModel):
-    """(fork) 竿あり演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."""
+    """(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."""
 
     enabled: bool = Field(
         default=True,

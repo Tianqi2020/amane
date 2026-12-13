@@ -34,6 +34,7 @@ from ...handlers import (
     NfoTagRepairResult,
     OrganizePayload,
     OrganizeResult,
+    PerformerFlagRecomputeResult,  # (fork)
     PerformerFlagSyncResult,  # (fork)
     PosterUpscalePayload,
     PosterUpscaleResult,
@@ -100,6 +101,7 @@ TaskResultPayload = Annotated[
     | FacetDedupResult
     | FacetNamesSyncResult
     | PerformerFlagSyncResult  # (fork)
+    | PerformerFlagRecomputeResult  # (fork)
     | NfoFieldSyncResult
     | NfoTagRepairResult
     | GenreCanonicalizeResult

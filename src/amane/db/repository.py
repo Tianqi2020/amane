@@ -68,6 +68,7 @@ class Repository(
         self._rating_config = rating_config
         self._group_notifier: Callable[[list[int]], None] | None = None
         self._actor_scrape_gate: Callable[[], bool] | None = None
+        self._performer_flag_gate: Callable[[], bool] | None = None  # (fork)
 
     @property
     def embeddings(self) -> EmbeddingStore | None:
@@ -80,6 +81,10 @@ class Repository(
     def set_actor_scrape_gate(self, gate: Callable[[], bool] | None) -> None:
         """新建演员时是否自动排 ACTOR_SCRAPE 的开关读取; 运行时挂接, 每次现读热配置, 热重载后立即生效."""
         self._actor_scrape_gate = gate
+
+    def set_performer_flag_gate(self, gate: Callable[[], bool] | None) -> None:  # (fork)
+        """演员别名变动后是否排「变性/伪娘类标记重算」的开关读取; 运行时挂接, 每次现读热配置."""
+        self._performer_flag_gate = gate
 
     def set_media_hook(self, hook: MediaChangeHook | None) -> None:
         """热重载替换语义服务时重设; 元数据写库路径据此重算向量."""

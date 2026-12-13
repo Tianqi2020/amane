@@ -17974,7 +17974,7 @@ export const PerformerFlagConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'PerformerFlagConfig',
-    description: '(fork) 竿あり演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.'
+    description: '(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.'
 } as const;
 
 export const PerformerFlagInfoSchema = {
@@ -18029,7 +18029,55 @@ export const PerformerFlagInfoSchema = {
         'category_bases'
     ],
     title: 'PerformerFlagInfo',
-    description: '一部片或一位演员的标记. 只给出可能含 / 是竿あり演员的提示和依据, 不代表已核实.'
+    description: '一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实.'
+} as const;
+
+export const PerformerFlagRecomputeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'performer_flag_recompute',
+            title: 'Type',
+            default: 'performer_flag_recompute'
+        },
+        films: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Films'
+        },
+        actors: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Actors'
+        },
+        films_judged: {
+            type: 'integer',
+            title: 'Films Judged',
+            default: 0
+        },
+        actors_judged: {
+            type: 'integer',
+            title: 'Actors Judged',
+            default: 0
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    title: 'PerformerFlagRecomputeResult'
 } as const;
 
 export const PerformerFlagSourceStatusSchema = {
@@ -26718,6 +26766,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/PerformerFlagSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/PerformerFlagRecomputeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
@@ -26754,6 +26805,7 @@ export const TaskResponseSchema = {
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            performer_flag_recompute: '#/components/schemas/PerformerFlagRecomputeResult',
                             performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
@@ -26956,7 +27008,8 @@ export const TaskTypeSchema = {
         'discard_movie_nfo',
         'sources_backfill',
         'facet_names_sync',
-        'performer_flag_sync'
+        'performer_flag_sync',
+        'performer_flag_recompute'
     ],
     title: 'TaskType'
 } as const;
