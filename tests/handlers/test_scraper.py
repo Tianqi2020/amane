@@ -1018,7 +1018,9 @@ class TestRefreshHandler:
         video = tmp_path / "MIDV-771.mp4"
         video.write_bytes(b"\x00" * 100)
         if subtitle_name is not None:
-            (tmp_path / subtitle_name).touch()
+            (tmp_path / subtitle_name).write_text(
+                "今天的天气真不错,我们一起去公园散步吧。\n好的,我马上就来,请你稍等一下。\n", encoding="utf-8"
+            )
         lib = await repo.create_library(
             name="t", path=str(tmp_path), write_nfo=False, subtitle_extensions=subtitle_extensions
         )

@@ -4,12 +4,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+import structlog.testing
 
 from amane.db import MediaFile, MediaFileStatus
 from amane.handlers._common import (
     effective_format3d,
     ensure_oshash,
     finalize_media_file,
+    judge_external_subtitle,
     refresh_external_subtitle,
     register_media_file,
     scan_library,
@@ -154,29 +156,54 @@ class TestFinalizeMediaFile:
         assert updated.status == MediaFileStatus.SCRAPED
 
 
+CHINESE_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\n"
+JAPANESE_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\nはい、すぐに行きますので、少し待ってください。\n"
+ENGLISH_SRT = "1\n00:00:01,000 --> 00:00:03,000\nThe weather is really nice today, let us go for a walk.\n"
+
+
 class TestExternalSubtitle:
-    """登记与改 path 时的同目录字幕检查."""
+    """登记与改 path 时的同目录字幕检查: 中字只认判为中文的外挂字幕."""
 
     @pytest.mark.asyncio
     async def test_register_media_file_reads_library_extensions(self, repo: Repository, tmp_path: Path):
         (tmp_path / "MIDV-001.mp4").touch()
-        (tmp_path / "MIDV-001.chs.srt").touch()
+        (tmp_path / "MIDV-001.chs.srt").write_text(CHINESE_SRT, encoding="utf-8")
         library = await repo.create_library(name="t", path=str(tmp_path), subtitle_extensions=[".srt"])
         assert library.id is not None
 
         media = await register_media_file(repo, library.id, tmp_path / "MIDV-001.mp4", library=library)
         assert media.has_subtitle is True
         assert media.has_external_subtitle is True
-        assert media.has_subtitle_in_name is False
         assert media.id is not None
         stored = await repo.get_media_file(media.id)
         assert stored is not None
         assert stored.has_external_subtitle is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            pytest.param(JAPANESE_SRT.encode("utf-8"), False, id="japanese"),
+            pytest.param(ENGLISH_SRT.encode("utf-8"), False, id="english"),
+            pytest.param(b"\x00\xff\x81\x00" * 200, False, id="binary"),
+            pytest.param(b"", False, id="empty"),
+        ],
+    )
+    async def test_non_chinese_subtitle_gives_no_mark(
+        self, repo: Repository, tmp_path: Path, content: bytes, expected: bool
+    ):
+        (tmp_path / "MIDV-005.mp4").touch()
+        (tmp_path / "MIDV-005.srt").write_bytes(content)
+        library = await repo.create_library(name="t", path=str(tmp_path), subtitle_extensions=[".srt"])
+        assert library.id is not None
+
+        media = await register_media_file(repo, library.id, tmp_path / "MIDV-005.mp4", library=library)
+        assert media.has_subtitle is expected
+
+    @pytest.mark.asyncio
     async def test_register_media_file_without_library_leaves_flag(self, repo: Repository, tmp_path: Path):
         (tmp_path / "MIDV-002.mp4").touch()
-        (tmp_path / "MIDV-002.srt").touch()
+        (tmp_path / "MIDV-002.srt").write_text(CHINESE_SRT, encoding="utf-8")
 
         media = await register_media_file(repo, 1, tmp_path / "MIDV-002.mp4")
         assert media.has_external_subtitle is False
@@ -186,7 +213,7 @@ class TestExternalSubtitle:
         video = tmp_path / "MIDV-003.mp4"
         video.touch()
         subtitle = tmp_path / "MIDV-003.srt"
-        subtitle.touch()
+        subtitle.write_text(CHINESE_SRT, encoding="utf-8")
         library = await repo.create_library(name="t", path=str(tmp_path), subtitle_extensions=[".srt"])
         assert library.id is not None
 
@@ -194,6 +221,14 @@ class TestExternalSubtitle:
         assert media.id is not None
         assert media.has_external_subtitle is True
 
+        await refresh_external_subtitle(repo, media, library)
+        assert media.has_external_subtitle is True
+
+        subtitle.write_text(ENGLISH_SRT, encoding="utf-8")  # 换成英文字幕: 不再算中字
+        await refresh_external_subtitle(repo, media, library)
+        assert media.has_external_subtitle is False
+
+        subtitle.write_text(CHINESE_SRT, encoding="utf-8")
         await refresh_external_subtitle(repo, media, library)
         assert media.has_external_subtitle is True
 
@@ -205,16 +240,43 @@ class TestExternalSubtitle:
         assert stored.has_subtitle is False
 
     @pytest.mark.asyncio
-    async def test_refresh_without_path_change_keeps_name_marker(self, repo: Repository, tmp_path: Path):
-        video = tmp_path / "MIDV-004-C.mp4"
+    @pytest.mark.parametrize("name", ["MIDV-004-C.mp4", "MIDV-004-UC.mp4", "MIDV-004 中字.mp4", "[简中]MIDV-004.mp4"])
+    async def test_name_marker_without_subtitle_file_gives_no_mark(self, repo: Repository, tmp_path: Path, name: str):
+        video = tmp_path / name
         video.touch()
-        library = await repo.create_library(name="t", path=str(tmp_path), subtitle_extensions=[])
+        library = await repo.create_library(name="t", path=str(tmp_path), subtitle_extensions=[".srt"])
         assert library.id is not None
 
         media = await register_media_file(repo, library.id, video, library=library)
-        assert media.has_subtitle_in_name is True
         assert media.has_external_subtitle is False
-        assert media.has_subtitle is True
+        assert media.has_subtitle is False
+
+    @pytest.mark.asyncio
+    async def test_name_marker_with_non_chinese_subtitle_gives_no_mark(self, repo: Repository, tmp_path: Path):
+        video = tmp_path / "MIDV-004-C.mp4"
+        video.touch()
+        (tmp_path / "MIDV-004-C.srt").write_text(JAPANESE_SRT, encoding="utf-8")
+        library = await repo.create_library(name="t", path=str(tmp_path), subtitle_extensions=[".srt"])
+        assert library.id is not None
+
+        media = await register_media_file(repo, library.id, video, library=library)
+        assert media.has_subtitle is False
+
+    @pytest.mark.asyncio
+    async def test_unreadable_subtitle_is_logged_with_path_and_reason(self, tmp_path: Path):
+        video = tmp_path / "MIDV-006.mp4"
+        video.touch()
+        bad = tmp_path / "MIDV-006.srt"
+        bad.write_bytes(b"\x00\xff\x81\x00" * 200)
+
+        with structlog.testing.capture_logs() as logs:
+            assert await judge_external_subtitle(video, [".srt"]) is False
+        unreadable = [entry for entry in logs if entry["event"] == "external subtitle unreadable"]
+        assert len(unreadable) == 1
+        assert unreadable[0]["log_level"] == "warning"
+        assert unreadable[0]["subtitle"] == str(bad)
+        assert unreadable[0]["verdict"] == "unreadable"
+        assert unreadable[0]["reason"]
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@
 与 resolve() 后补盘符的绝对路径不相等, 也会让 safe_dirs 的跨盘判定误判.
 """
 
+import re
 from pathlib import Path
 from sys import platform
 from typing import NamedTuple
@@ -34,6 +35,11 @@ from amane.organize.template import (
 )
 from amane.parsing import ContentType, parse_file_info
 from tests.helpers import requires_symlink
+
+
+def _has_zh_subtitle(source: str | Path) -> bool:
+    """用例名里的 -C / -UC 在这里代表「库里记着有判为中文的外挂字幕」: 文件名本身不再产生中字."""
+    return re.search(r"-U?C(?![A-Za-z0-9])", Path(source).name) is not None
 
 
 @pytest.fixture
@@ -231,7 +237,11 @@ RENDER_CASES: tuple[_RenderCase, ...] = (
 def test_render_from_file(case: _RenderCase, media: Path) -> None:
     """模板引擎核心表: source → FileInfo → template → 相对库根目录的路径."""
     wp = Library(name="t", path=str(media), video_template=case.template)
-    file_info = parse_file_info(case.source) if case.source is not None else None
+    file_info = (
+        parse_file_info(case.source, has_external_subtitle=_has_zh_subtitle(case.source))
+        if case.source is not None
+        else None
+    )
     result = resolve_paths(wp, _meta(**(case.meta or {})), ext="mp4", file_info=file_info)
     assert result.video == media.joinpath(*case.expected.split("/"))
 
@@ -994,7 +1004,7 @@ class TestRenderedNamePlaceholders:
             nfo_template="{video_dir}/{video_name}.nfo",
         )
         source = media / "inbox" / "MIDV-123-CD2-C.mp4"
-        info = parse_file_info(source)
+        info = parse_file_info(source, has_external_subtitle=True)
         result = resolve_paths(wp, _meta(), ext="mp4", source_path=source, file_info=info)
         assert result.video == media / "ABC-123" / "ABC-123-CD2-C.mp4"
         assert result.nfo == media / "ABC-123" / "ABC-123-CD2-C.nfo"
