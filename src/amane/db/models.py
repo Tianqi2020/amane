@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NoReturn
 
-from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, event, exists, func, or_, text
+from sqlalchemy import Column, Index, String, Text, UniqueConstraint, event, exists, func, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
@@ -238,11 +238,12 @@ class MediaFile(SQLModel, table=True):
     status: MediaFileStatus = Field(default=MediaFileStatus.PENDING, index=True)
     # 文件相位: path 的投影, 随 path 写入/更新; 不进对外 PATCH.
     mosaic: Mosaic | None = Field(default=None, index=True)
-    #: 文件名带中字标记, 只由 path 派生.
-    has_subtitle_in_name: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, index=True))
-    #: 同目录存在库 `subtitle_extensions` 命中的字幕; 登记 / 换 path / 库扫描时重新检查. 整理落盘时
-    #: 作为 `parse_file_info` 的 `has_external_subtitle` 入参并入文件相位.
+    #: 第一层事实: 同目录存在库 `subtitle_extensions` 命中的关联字幕文件 (不看语言). 登记 / 换 path / 库扫描时重新检查.
     has_external_subtitle: bool = Field(default=False, index=True)
+    #: 第二层判定: 关联字幕正文判为中文 (`parsing/subtitle_language.py`); NULL 为还没判定, 生效值退回
+    #: `has_external_subtitle`. 判定依据与结论在 `subtitle_judgement`.
+    chinese_subtitle: bool | None = Field(default=None, index=True)
+    subtitle_judgement: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     #: 实测的视频画面宽高 (像素), 读不出为空. 登记时读取, 库扫描只对空值补读.
     video_width: int | None = None
     video_height: int | None = None
@@ -260,16 +261,16 @@ class MediaFile(SQLModel, table=True):
 
     @_HasSubtitleProperty
     def has_subtitle(self) -> bool:
-        """文件名标记与同目录字幕命中任一即真."""
-        return self.has_subtitle_in_name or self.has_external_subtitle
+        """中字的生效值: 已判定取 ``chinese_subtitle``, 没判定过取 ``has_external_subtitle``. 文件名标记不算."""
+        return self.chinese_subtitle if self.chinese_subtitle is not None else self.has_external_subtitle
 
 
 def has_subtitle_predicate() -> ColumnElement[bool]:
-    """`MediaFile.has_subtitle` 的 SQL 等价式: 文件名标记或同目录字幕命中.
+    """`MediaFile.has_subtitle` 的 SQL 等价式: ``coalesce(chinese_subtitle, has_external_subtitle)``.
 
     判定中字的查询与筛选一律走这里, 与实例属性口径必须一致.
     """
-    return or_(col(MediaFile.has_subtitle_in_name).is_(True), col(MediaFile.has_external_subtitle).is_(True))
+    return func.coalesce(col(MediaFile.chinese_subtitle), col(MediaFile.has_external_subtitle)).is_(True)
 
 
 class _VrProperty(property):
