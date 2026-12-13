@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Annotated
 
 from pydantic import AfterValidator
 
-from ..parsing.file_info import has_subtitle_in_dir
 from ..utils.path import path_forms
 from ..utils.threads import in_thread
 
@@ -232,22 +231,3 @@ def is_in_reserved_dir(path: Path) -> bool:
 def is_work_file(path: Path) -> bool:
     """整理工作文件与跨卷挪动的临时文件 (按文件名, 不看目录): 扫描、监控与清理清单一律忽略."""
     return path.name in WORK_FILENAMES or path.name.endswith(PART_SUFFIX)
-
-
-@in_thread
-def has_companion_subtitle(video_path: Path, subtitle_extensions: Sequence[str]) -> bool:
-    """视频同目录 (不递归) 是否存在与它关联的字幕文件.
-
-    口径见 `parsing.file_info.has_subtitle_in_dir`: 同目录其它影片的字幕不算命中.
-    空扩展名列表关闭发现; 目录读不到 (不存在 / 无权限) 按无字幕处理.
-    """
-    extensions = {f".{ext.lower().lstrip('.')}" for ext in subtitle_extensions}
-    if not extensions:
-        return False
-    try:
-        if video_path.suffix.lower() in extensions:
-            return True
-        names = [entry.name for entry in os.scandir(video_path.parent) if entry.is_file()]
-    except OSError:
-        return False
-    return has_subtitle_in_dir(video_path, names, extensions)

@@ -60,6 +60,47 @@ class TestFootprint:
         assert video.exists()
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("fact", "chinese", "suffix"),
+        [
+            pytest.param(True, False, "", id="有日文字幕文件但判为非中文: 不带 -C"),
+            pytest.param(True, True, "-C", id="判为中文: 带 -C"),
+            pytest.param(True, None, "-C", id="未判定: 沿用有字幕文件的事实"),
+            pytest.param(False, None, "", id="没有字幕"),
+        ],
+    )
+    async def test_products_follow_the_effective_subtitle_value(
+        self, repo: Repository, tmp_path: Path, fact: bool, chinese: bool | None, suffix: str
+    ) -> None:
+        """足迹按生效值 (has_subtitle) 渲染 {sub?}, 与整理落盘同口径, 不直接读 has_external_subtitle."""
+        from amane.db.models import MediaFileStatus
+
+        root = tmp_path / "lib"
+        root.mkdir()
+        video = root / "NSFS-039.mp4"
+        video.write_bytes(b"v")
+        lib = await repo.create_library(name="t", path=str(root), poster_template="{video_dir}/{number}[-{sub?}].jpg")
+        assert lib.id is not None
+        meta = await repo.upsert_metadata(number="NSFS-039", studio="Studio")
+        assert meta.id is not None
+        item = await repo.create_media_file(
+            lib.id,
+            path=str(video),
+            number="NSFS-039",
+            status=MediaFileStatus.SCRAPED,
+            metadata_id=meta.id,
+            has_external_subtitle=fact,
+            chinese_subtitle=chinese,
+        )
+
+        products, notice = footprint_module._render_products(lib, item, {meta.id: meta})
+
+        assert notice is None
+        assert [p.name for p in products if p.suffix == ".jpg" and p.name.startswith("NSFS-039")] == [
+            f"NSFS-039{suffix}.jpg"
+        ]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_actress_template_uses_actor_genders(self, repo: Repository, tmp_path: Path) -> None:
         """模板里的 {actress} 按传入的性别表跳过男优; 不传时第一位演员就是男优, 认的是男优名的那张图."""
         from amane.db.models import MediaFileStatus
