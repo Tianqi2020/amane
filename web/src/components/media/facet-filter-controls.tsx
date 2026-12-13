@@ -1,5 +1,5 @@
 import { Input } from "@mantine/core";
-import { IconMovie, IconTags } from "@tabler/icons-react";
+import { IconAlertTriangle, IconMovie, IconTags } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type {
   ContentType,
@@ -11,7 +11,14 @@ import type {
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
-import { CONTENT_TYPES, FACET_KINDS, FILE_DEFINITIONS, MOSAICS } from "@/lib/exhaustive-maps";
+import {
+  CONTENT_TYPES,
+  FACET_KINDS,
+  FILE_DEFINITIONS,
+  MOSAICS,
+  PERFORMER_CATEGORIES,
+  PERFORMER_FLAG_LEVELS,
+} from "@/lib/exhaustive-maps";
 import { facetIdsOf, type FacetFilters } from "@/lib/facets";
 import { isMetadataMatchKind } from "@/lib/media/browse";
 import { BrowseFacetPicker } from "./browse-facet-picker";
@@ -55,6 +62,14 @@ interface FacetFilterControlsProps {
   /** 信息完整度筛选. */
   completeness: CompletenessFilter;
   onCompletenessChange: (value: CompletenessFilter) => void;
+  /** 竿あり演员标记筛选 (fork). */
+  performerFlag: PerformerFlagFilters;
+  onPerformerFlagChange: (value: PerformerFlagFilters) => void;
+}
+
+export interface PerformerFlagFilters {
+  level: (typeof PERFORMER_FLAG_LEVELS)[number] | null;
+  category: (typeof PERFORMER_CATEGORIES)[number] | null;
 }
 
 function BooleanFilter({
@@ -128,6 +143,8 @@ export function FacetFilterControls({
   onFilePhaseChange,
   completeness,
   onCompletenessChange,
+  performerFlag,
+  onPerformerFlagChange,
 }: FacetFilterControlsProps) {
   const { t } = useTranslation("metadata");
 
@@ -212,6 +229,28 @@ export function FacetFilterControls({
             getLabel={(definition) => definition}
             value={filePhase.definition}
             onChange={(definition) => onFilePhaseChange({ ...filePhase, definition })}
+          />
+        </div>
+      </BrowseFilterSection>
+      <BrowseFilterSection label={t("search.performerFlag")} icon={<IconAlertTriangle size={16} />}>
+        <div className={classes.compactFields}>
+          <EnumFilter
+            label={t("search.performerFlagLevel")}
+            options={PERFORMER_FLAG_LEVELS}
+            getLabel={(level) =>
+              level === "any"
+                ? t("search.performerFlagAny")
+                : t(`search.performerFlagLevels.${level}`)
+            }
+            value={performerFlag.level}
+            onChange={(level) => onPerformerFlagChange({ ...performerFlag, level })}
+          />
+          <EnumFilter
+            label={t("search.performerFlagCategory")}
+            options={PERFORMER_CATEGORIES}
+            getLabel={(category) => t(`performerFlag.categories.${category}`)}
+            value={performerFlag.category}
+            onChange={(category) => onPerformerFlagChange({ ...performerFlag, category })}
           />
         </div>
       </BrowseFilterSection>

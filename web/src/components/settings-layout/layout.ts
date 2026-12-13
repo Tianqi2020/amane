@@ -218,6 +218,7 @@ export const SETTINGS_LAYOUT = [
           { section: "facet_names", advanced: ["studio_order", "publisher_order", "exclude"] },
         ],
       },
+      { id: "performer_flag", blocks: [{ section: "performer_flag" }] },
       {
         id: "library_view",
         blocks: [{ section: "completeness" }, { section: "feature_tags" }, { section: "semantic" }],

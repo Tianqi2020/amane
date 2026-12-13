@@ -102,6 +102,7 @@
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
     "facet_names_sync": "Sync studio / label names",
+    "performer_flag_sync": "Sync performer flag lists",
     "nfo_field_sync": "Sync NFO names",
     "genre_canonicalize": "Canonicalize tags to genre table",
     "video_info_backfill": "Read video info",
@@ -563,6 +564,16 @@
       },
       "foreignNfo": "{{value}} folder(s) already have a movie.nfo not written by Amane, so nothing was written: Emby reads it and cannot see Amane's metadata or the \"discarded\" tag. Once you are sure you do not need it, delete or rename it and run this again."
     },
+    "performerFlagSync": {
+      "stopped": "Stopped by the source (refusal or challenge): {{value}}",
+      "level": {
+        "confirmed": "Confirmed",
+        "suspected": "Suspected",
+        "name_only": "Name only"
+      },
+      "lists": "av-somurie posts {{posts}}, NHpedia pages fetched {{fetched}} ({{pending}} still to fetch), requests {{requests}}",
+      "judged": "Recalculated {{films}} films, {{actors}} actors"
+    },
     "sourcesBackfill": {
       "written": "{{value}} written",
       "duplicates": "{{value}} already present",
@@ -616,6 +627,7 @@
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
       "facet_names_sync": "Sync studio / label names",
+      "performer_flag_sync": "Sync performer flag lists",
       "nfo_field_sync": "Sync NFO names",
       "genre_canonicalize": "Canonicalize tags to genre table",
       "video_info_backfill": "Read video info",

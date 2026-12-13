@@ -24,6 +24,7 @@
     "discard": "弃置",
     "facet_dedup": "重名查重",
     "facet_names": "片商 / 厂牌名",
+    "performer_flag": "竿あり演员标记",
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
     "trash": "回收站",
@@ -55,6 +56,7 @@
       "cleanup": "旧文件与回收站",
       "facet_dedup": "重名查重",
       "facet_names": "片商 / 厂牌名",
+      "performer_flag": "竿あり演员标记",
       "library_view": "片库显示与检索",
       "llm": "翻译",
       "ruling": "大模型裁决与查重",
@@ -96,7 +98,8 @@
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
     "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
     "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 清理只在「数据管理」页手动触发 (打开自动清理后每天最多一次); 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围下每个对象每个站的当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
-    "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理"
+    "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
+    "performer_flag": "标记可能含「竿あり演员」(变性人、伪娘、女装男性) 的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -1368,6 +1371,7 @@
           "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
           "facet_names_sync": "同步片商 / 厂牌名",
+          "performer_flag_sync": "同步竿あり演员名单",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1401,6 +1405,7 @@
             "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
             "facet_names_sync": "同步片商 / 厂牌名",
+            "performer_flag_sync": "同步竿あり演员名单",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
@@ -1438,6 +1443,7 @@
           "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
           "facet_names_sync": "同步片商 / 厂牌名",
+          "performer_flag_sync": "同步竿あり演员名单",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1473,6 +1479,7 @@
           "sources_backfill": "补全来源库",
           "facet_dedup": "分类去重",
           "facet_names_sync": "同步片商 / 厂牌名",
+          "performer_flag_sync": "同步竿あり演员名单",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
@@ -1506,6 +1513,7 @@
             "sources_backfill": "补全来源库",
             "facet_dedup": "分类去重",
             "facet_names_sync": "同步片商 / 厂牌名",
+            "performer_flag_sync": "同步竿あり演员名单",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
@@ -2122,6 +2130,36 @@
             "director": "导演"
           }
         }
+      }
+    },
+    "performer_flag": {
+      "enabled": {
+        "label": "启用标记",
+        "description": "关闭后不再同步名单来源、不再重算标记 (已有标记保留, 片库里仍可看到)"
+      },
+      "av_somurie": {
+        "label": "使用 av-somurie",
+        "description": "取 av-somurie 的演员名单与出演作品 (WordPress 公开接口, 全量一次约 60 个请求, 之后只取改过的)"
+      },
+      "nhpedia": {
+        "label": "使用 NHpedia",
+        "description": "取 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)"
+      },
+      "auto_sync": {
+        "label": "定时同步",
+        "description": "按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
+      },
+      "sync_interval_days": {
+        "label": "同步间隔 (天)",
+        "description": "自动同步的间隔; NHpedia 还有没取过的页面时, 隔一天再取下一批"
+      },
+      "nhpedia_pages_per_run": {
+        "label": "NHpedia 每批页数",
+        "description": "每次同步最多取多少个 NHpedia 演员页 (每页间隔不小于 10 秒, 150 页约 25 分钟; 首次要分多次取完)"
+      },
+      "nhpedia_refresh_days": {
+        "label": "NHpedia 复查间隔 (天)",
+        "description": "取过的演员页隔多少天再取一次"
       }
     },
     "facet_names": {
