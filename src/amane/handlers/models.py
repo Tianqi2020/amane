@@ -1911,7 +1911,10 @@ class PerformerFlagRecomputeResult(BaseModel):
 class ActorDupMergePayload(BaseModel):
     """演员库里同一个人的两条实体: 按资料站 id 核对, 强证据合并, 弱证据 / 有矛盾的记待审. 只经手动提交 (不挂定时)."""
 
-    dry_run: bool = Field(default=False, description="只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并")
+    dry_run: bool = Field(
+        default=True,
+        description="只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并. 默认预演; 真合并须显式传 false (提交时另须 confirm_all)",
+    )
 
 
 class ActorDupMember(BaseModel):
