@@ -461,6 +461,10 @@ async def test_poster_gate_uses_the_poster_tolerance_not_the_cover_one(
     assert meta.poster_urls[0] == f"http://{first_site}/p.jpg"
 
 
+_KEEP_PLOT = "深夜番組「ヴェルフィーネクロニカ」に出演し、ヴェルフィーネクロニカのゲストと一緒に様々な奇抜な企画に挑戦した。"
+"""原文里节目名括起来并反复出现 (保留判据要的正面证据)."""
+
+
 class _KeepTranslator:
     """把简介里的「ヴェルフィーネクロニカ」原样留在译文里 (两次都保留)."""
 
@@ -485,7 +489,7 @@ async def test_plot_kept_original_terms_are_recorded_in_steps(
     cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
     cfg.llm.translate_fields = [MetadataField.PLOT]
     meta = _extras(yonaka(runtime=147), DMM).model_copy(
-        update={"plot": "深夜番組「ヴェルフィーネクロニカ」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"}
+        update={"plot": _KEEP_PLOT}
     )
     handler = ScrapeHandler(
         repo=repo,
@@ -521,7 +525,7 @@ async def test_locked_plot_writes_no_kept_notes(
     cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
     cfg.llm.translate_fields = [MetadataField.PLOT]
     meta = _extras(yonaka(runtime=147), DMM).model_copy(
-        update={"plot": "深夜番組「ヴェルフィーネクロニカ」に出演し、ゲストと一緒に様々な奇抜な企画に挑戦した。"}
+        update={"plot": _KEEP_PLOT}
     )
     media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
 
