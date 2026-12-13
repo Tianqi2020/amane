@@ -129,6 +129,12 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "actor_push":
       return <ActorPushSummary result={result} />;
     case "refresh":
+      return (
+        <>
+          <RefreshDeferred count={result.file_marks_deferred ?? 0} />
+          <EmptyHint visible={!failed && (result.file_marks_deferred ?? 0) === 0} />
+        </>
+      );
     case "cleanup":
     case "upscale":
     case "r18_import":
@@ -152,6 +158,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <FacetNamesSyncCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
+    case "file_marks":
+      return <FileMarksSummary result={result} />;
     case "nfo_tag_repair":
       return <NfoTagRepairCounts result={result} />;
     case "genre_canonicalize":
@@ -1106,6 +1114,69 @@ function VideoInfoCounts({
         </Badge>
       )}
     </Group>
+  );
+}
+
+function RefreshDeferred({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  if (count <= 0) return null;
+  return (
+    <Text size="sm" c="dimmed">
+      {t("result.fileMarksDeferred", { count })}
+    </Text>
+  );
+}
+
+function fileMarksColor(value: string) {
+  if (value === "failed") return "red";
+  return value.startsWith("skipped") || value === "no_nfo" ? "gray" : "teal";
+}
+
+function FileMarksSummary({ result }: { result: Extract<TaskResult, { type: "file_marks" }> }) {
+  const { t } = useTranslation("tasks");
+  const outcome = (value: string) =>
+    t(`result.fileMarks.outcome.${value}`, { defaultValue: value });
+  const parts: { key: "nfo" | "poster" | "thumb"; value: string }[] = [];
+  if (result.nfo) parts.push({ key: "nfo", value: result.nfo });
+  if (result.poster) parts.push({ key: "poster", value: result.poster });
+  if (result.thumb) parts.push({ key: "thumb", value: result.thumb });
+  return (
+    <Stack gap={4}>
+      {result.trigger && (
+        <Text size="sm" c="dimmed">
+          {t("result.fileMarks.trigger", { value: result.trigger })}
+        </Text>
+      )}
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.fileMarks.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      {parts.length > 0 && (
+        <Group gap="xs">
+          {parts.map((part) => (
+            <Badge key={part.key} variant="light" color={fileMarksColor(part.value)}>
+              {t(`result.fileMarks.${part.key}`, { value: outcome(part.value) })}
+            </Badge>
+          ))}
+        </Group>
+      )}
+      {(result.nfo_added ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.fileMarks.added", { value: (result.nfo_added ?? []).join(", ") })}
+        </Text>
+      )}
+      {(result.nfo_removed ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.fileMarks.removed", { value: (result.nfo_removed ?? []).join(", ") })}
+        </Text>
+      )}
+      {(result.notes ?? []).map((note) => (
+        <Text key={note} size="xs" c="dimmed">
+          {note}
+        </Text>
+      ))}
+    </Stack>
   );
 }
 

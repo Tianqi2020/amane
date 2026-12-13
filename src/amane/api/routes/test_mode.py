@@ -29,6 +29,7 @@ router = APIRouter(prefix="/test-mode", tags=["test-mode"])
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _BLOCKS_COMMIT = (
     TaskType.TEST_MODE_UNDO,
+    TaskType.FILE_MARKS,  # (fork)
     TaskType.ORGANIZE,
     TaskType.DELETE,
     TaskType.LEGACY_CLEANUP,
@@ -36,6 +37,7 @@ _BLOCKS_COMMIT = (
 )
 _BLOCKS_UNDO = (
     TaskType.ORGANIZE,
+    TaskType.FILE_MARKS,  # (fork)
     TaskType.SCRAPE,
     TaskType.RESCRAPE,
     TaskType.DELETE,
@@ -81,7 +83,8 @@ async def undo_test_mode(repo: RepoDep) -> TestModeUndoResponse:
     # 排队中的整理 / 刮削 / 删除 / 刷新会在撤回期间或之后动同一批文件 (例如撤回刚挪回的文件又被整理走), 先暂停或清空队列.
     if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_UNDO, limit=1):
         raise HTTPException(
-            status_code=409, detail="有整理 / 刮削 / 删除 / 刷新任务在排队或运行, 请先暂停或清空任务队列再撤回"
+            status_code=409,
+            detail="有整理 / 刮削 / 删除 / 刷新 / 更新文件标记任务在排队或运行, 请先暂停或清空任务队列再撤回",
         )
     if not await asyncio.to_thread(get_journal().effective_entries):
         raise HTTPException(status_code=409, detail="没有可撤回的记录")
@@ -95,7 +98,7 @@ async def undo_test_mode(repo: RepoDep) -> TestModeUndoResponse:
 async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommitResponse:
     """保留改动并清空记录: 永久删除各存放处里的原文件与账本, 不可恢复."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_COMMIT, limit=1):
-        raise HTTPException(status_code=409, detail="撤回或整理 / 删除任务在排队或运行, 暂不能清空记录")
+        raise HTTPException(status_code=409, detail="撤回或整理 / 删除 / 更新文件标记任务在排队或运行, 暂不能清空记录")
     libraries = await repo.list_libraries()
     async with AsyncExitStack() as stack:
         # 持有全部库锁: 清空期间整理与删除不会开始.
@@ -113,7 +116,7 @@ async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommit
 async def clear_test_mode_residues(repo: RepoDep, runtime: RuntimeDep) -> TestModeClearResiduesResponse:
     """永久删除 ``.amane_undo`` 里账本没记的存放目录 (清空记录时没删净的残留), 不可恢复."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_COMMIT, limit=1):
-        raise HTTPException(status_code=409, detail="撤回或整理 / 删除任务在排队或运行, 暂不能清除残留")
+        raise HTTPException(status_code=409, detail="撤回或整理 / 删除 / 更新文件标记任务在排队或运行, 暂不能清除残留")
     libraries = await repo.list_libraries()
     async with AsyncExitStack() as stack:
         for lib_id in sorted(lib.id for lib in libraries if lib.id is not None):

@@ -13,6 +13,7 @@ from .manager import (
     FacetDedupConfig,
     FacetNamesConfig,
     FacetNamesExclude,
+    FileMarksConfig,  # (fork)
     HotSettings,
     LegacyCleanupConfig,
     LLMConfig,
@@ -54,6 +55,7 @@ __all__ = [
     "FacetDedupConfig",
     "FacetNamesConfig",
     "FacetNamesExclude",
+    "FileMarksConfig",  # (fork)
     "HotSettings",
     "LLMConfig",
     "LegacyCleanupConfig",

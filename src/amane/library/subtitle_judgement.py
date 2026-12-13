@@ -99,7 +99,9 @@ def judge_subtitle_file(path: Path) -> SubtitleJudgement:
         with path.open("rb") as handle:
             data = handle.read(SUBTITLE_READ_LIMIT_BYTES + 1)
     except OSError as exc:
-        return SubtitleJudgement(SubtitleVerdict.UNREADABLE, reason=f"读取失败: {exc.__class__.__name__}: {exc}")
+        return SubtitleJudgement(
+            SubtitleVerdict.UNREADABLE, reason=f"读取失败: {exc.__class__.__name__}: {exc}", read_error=True
+        )
     truncated = len(data) > SUBTITLE_READ_LIMIT_BYTES
     return judge_subtitle_bytes(data[:SUBTITLE_READ_LIMIT_BYTES], truncated=truncated)
 
@@ -112,11 +114,32 @@ def _previous_key(previous: Mapping[str, Any]) -> list[list[Any]]:
     return [[item.get("path"), item.get("size"), item.get("mtime_ns")] for item in previous.get("files", [])]
 
 
-def can_reuse(previous: Mapping[str, Any] | None, files: Sequence[SubtitleFile], *, enabled: bool) -> bool:
-    """旧记录的规则版本、库开关与字幕文件集合 (路径 / size / mtime_ns) 都与现在一致."""
+def is_read_error(item: Mapping[str, Any]) -> bool:
+    """判定记录里的一份字幕是「读文件时偶发出错」(``OSError``), 不是空文件 / 编码不支持 / 二进制这类确定结论."""
+    return item.get("read_error") is True
+
+
+def can_reuse(
+    previous: Mapping[str, Any] | None,
+    files: Sequence[SubtitleFile],
+    *,
+    enabled: bool,
+    extensions: Collection[str] = (),
+) -> bool:
+    """旧记录的规则版本、库开关、字幕扩展名与字幕文件集合 (路径 / size / mtime_ns) 都与现在一致.
+
+    扩展名集合要写进记录并参与比较: 否则沿用的记录里扩展名是旧的, 之后「规则是否变过」就判不准.
+    旧记录没有这个键时重读一次补上.
+    """
     if previous is None or previous.get("rule_version") != SUBTITLE_RULE_VERSION:
         return False
     if (previous.get("outcome") == SubtitleOutcome.DISABLED) is enabled:
+        return False
+    if previous.get("extensions") != sorted(_extension_set(extensions)):
+        return False
+    # 偶发读失败 (网络盘抖动) 的记录不沿用, 不能缓存成长期结论, 下次扫描重读;
+    # 空文件 / 编码不支持 / 二进制是确定结论: 文件内容一变 size 或 mtime 跟着变, 缓存键自然失效, 照常沿用.
+    if any(is_read_error(item) for item in previous.get("files", [])):
         return False
     return _previous_key(previous) == _cache_key(files)
 
@@ -148,36 +171,42 @@ def _file_record(item: SubtitleFile, judgement: SubtitleJudgement) -> dict[str, 
         "zh_line_share": round(judgement.zh_line_share, 4),
         "letters": judgement.letters,
         "reason": judgement.reason,
+        "read_error": judgement.read_error,
     }
 
 
-def _record(outcome: str, files: list[dict[str, Any]]) -> dict[str, Any]:
+def _record(outcome: str, files: list[dict[str, Any]], extensions: Collection[str]) -> dict[str, Any]:
     return {
         "judged_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "code_version": code_version(),
         "rule_version": SUBTITLE_RULE_VERSION,
         "outcome": outcome,
         "chinese": outcome == SubtitleOutcome.CHINESE,
+        "extensions": sorted(_extension_set(extensions)),
         "files": files,
     }
 
 
 @in_thread
 def judge_subtitle_files(
-    files: Sequence[SubtitleFile], *, enabled: bool, previous: Mapping[str, Any] | None = None
+    files: Sequence[SubtitleFile],
+    *,
+    enabled: bool,
+    previous: Mapping[str, Any] | None = None,
+    extensions: Collection[str] = (),
 ) -> SubtitleJudgementResult:
     """逐份判定; 能沿用旧记录时不读文件. 读取在工作线程里做, 调用方 ``await``.
 
     库关闭字幕发现 (``enabled`` 为假) 记 ``disabled``, 没有字幕记 ``none``, 全部读不出记 ``unreadable``,
-    三者生效值都是 False. 任一份判为中文即中文.
+    三者生效值都是 False. 任一份判为中文即中文. ``extensions`` 是这次用的字幕扩展名, 记进判定记录.
     """
-    if previous is not None and can_reuse(previous, files, enabled=enabled):
+    if previous is not None and can_reuse(previous, files, enabled=enabled, extensions=extensions):
         return SubtitleJudgementResult(bool(previous.get("chinese")), dict(previous), reused=True)
     if not enabled:
-        return SubtitleJudgementResult(False, _record(SubtitleOutcome.DISABLED, []))
+        return SubtitleJudgementResult(False, _record(SubtitleOutcome.DISABLED, [], extensions))
     judgements = [judge_subtitle_file(item.path) for item in files]
     outcome = _outcome(judgements)
-    record = _record(outcome, [_file_record(item, j) for item, j in zip(files, judgements, strict=True)])
+    record = _record(outcome, [_file_record(item, j) for item, j in zip(files, judgements, strict=True)], extensions)
     unreadable = tuple(
         (item.path, j.reason)
         for item, j in zip(files, judgements, strict=True)

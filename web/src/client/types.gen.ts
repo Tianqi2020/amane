@@ -4755,6 +4755,26 @@ export type FileListResponse = {
 };
 
 /**
+ * FileMarksConfig
+ *
+ * (fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标.
+ */
+export type FileMarksConfig = {
+    /**
+     * Auto Update
+     *
+     * 扫描时发现已整理 (库里有 NFO、所在库不是待整理的源库) 的影片「中字」生效值变了 (无→有或有→无), 自动排一个更新文件标记任务, 就地改 NFO 的中字标签与 poster / thumb 角标 (会写文件, 旧图进可还原的回收批次); 刚入库未整理的影片不触发; 关闭时扫描与现在完全一样
+     */
+    auto_update?: boolean;
+    /**
+     * Settle Seconds
+     *
+     * 字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待; 字幕是小文本 (复制通常不到 1 秒), 10 秒足够覆盖慢盘与网络盘; 库里已有上次记录的字幕, 大小与记录一致且已过 2 秒的提前算稳定 (新放进来的字幕没有记录, 要等满设定的秒数)
+     */
+    settle_seconds?: number;
+};
+
+/**
  * FileMarksImageCounts
  *
  * 各图片结果的视频数.
@@ -4796,6 +4816,8 @@ export type FileMarksImageCounts = {
 
 /**
  * FileMarksImageOutcome
+ *
+ * 一次更新文件标记里图片的结果; 汇总桶与 poster / thumb 各自的结果共用这组取值.
  */
 export type FileMarksImageOutcome = 'updated' | 'unchanged' | 'skipped_no_source' | 'skipped_no_target' | 'skipped_watermark_off' | 'skipped_link' | 'skipped_unbound' | 'failed';
 
@@ -4850,6 +4872,14 @@ export type FileMarksItem = {
     nfo_removed?: Array<string>;
     images: FileMarksImageOutcome;
     /**
+     * 海报自己的结果 (没有处理到为空)
+     */
+    poster?: FileMarksImageOutcome | null;
+    /**
+     * 缩略图自己的结果 (没有处理到为空)
+     */
+    thumb?: FileMarksImageOutcome | null;
+    /**
      * Notes
      *
      * 失败或跳过的原因
@@ -4893,6 +4923,52 @@ export type FileMarksNfoCounts = {
  * FileMarksNfoOutcome
  */
 export type FileMarksNfoOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'skipped_link' | 'failed';
+
+/**
+ * FileMarksTaskResult
+ */
+export type FileMarksTaskResult = {
+    /**
+     * Type
+     */
+    type?: 'file_marks';
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
+    /**
+     * Trigger
+     */
+    trigger?: string;
+    /**
+     * Has Subtitle
+     */
+    has_subtitle?: boolean | null;
+    nfo?: FileMarksNfoOutcome | null;
+    /**
+     * Nfo Added
+     */
+    nfo_added?: Array<string>;
+    /**
+     * Nfo Removed
+     */
+    nfo_removed?: Array<string>;
+    images?: FileMarksImageOutcome | null;
+    poster?: FileMarksImageOutcome | null;
+    thumb?: FileMarksImageOutcome | null;
+    /**
+     * Notes
+     */
+    notes?: Array<string>;
+};
 
 /**
  * FilePhaseSummary
@@ -5351,6 +5427,7 @@ export type HotSettings = {
     trash?: TrashConfig;
     sources?: SourcesConfig;
     performer_flag?: PerformerFlagConfig;
+    file_marks?: FileMarksConfig;
     /**
      * Plugins
      */
@@ -11457,6 +11534,14 @@ export type RefreshResult = {
      */
     scrape: number;
     /**
+     * File Marks
+     */
+    file_marks?: number;
+    /**
+     * File Marks Deferred
+     */
+    file_marks_deferred?: number;
+    /**
      * Duplicates
      */
     duplicates?: number;
@@ -15420,6 +15505,8 @@ export type TaskResponse = {
     } & PerformerFlagRecomputeResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
+        type: 'file_marks';
+    } & FileMarksTaskResult) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairResult) | ({
         type: 'genre_canonicalize';
@@ -15525,7 +15612,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'file_marks';
 
 /**
  * TaskWorkerHoldRequest

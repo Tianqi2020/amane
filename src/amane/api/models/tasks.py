@@ -25,6 +25,7 @@ from ...handlers import (
     FacetDedupResult,
     FacetNamesSyncPayload,
     FacetNamesSyncResult,
+    FileMarksTaskResult,  # (fork)
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
     LegacyCleanupPayload,
@@ -105,6 +106,7 @@ TaskResultPayload = Annotated[
     | PerformerFlagSyncResult  # (fork)
     | PerformerFlagRecomputeResult  # (fork)
     | NfoFieldSyncResult
+    | FileMarksTaskResult  # (fork)
     | NfoTagRepairResult
     | GenreCanonicalizeResult
     | VideoInfoBackfillResult

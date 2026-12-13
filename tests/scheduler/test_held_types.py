@@ -71,6 +71,29 @@ async def test_held_type_not_claimed_then_released_and_hot_applied(repo: Reposit
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_file_marks_type_can_be_held_and_released(repo: Repository, tmp_path: Path) -> None:
+    """(fork) 自动更新文件标记的 FILE_MARKS 任务可被 worker.held_types 暂停, 放行后才执行."""
+    config = _config(tmp_path)
+    config.update({"worker": {"held_types": ["file_marks"]}})
+    tracker = Tracker()
+    worker = AsyncWorker(
+        repo=repo, handlers={TaskType.FILE_MARKS: _Ok(tracker)}, poll_interval=0.05, get_hot=lambda: config.hot
+    )
+    task = await repo.create_task(TaskType.FILE_MARKS, {"media_file_id": 1})
+    worker.start()
+    try:
+        await asyncio.sleep(0.4)
+        assert tracker.calls == []
+        held = await repo.get_task(task.id or 0)
+        assert held is not None and held.status is TaskStatus.QUEUED
+        config.update({"worker": {"held_types": []}})
+        await recv(worker, 1, timeout=LOAD_TOLERANT_TIMEOUT)
+        assert tracker.calls == [{"media_file_id": 1}]
+    finally:
+        await stop_worker(worker)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_held_types_survive_restart(repo: Repository, tmp_path: Path) -> None:
     config = _config(tmp_path)
     config.update({"worker": {"held_types": ["organize", "actor_scrape"]}})
