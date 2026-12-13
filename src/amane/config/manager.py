@@ -1485,7 +1485,7 @@ class SourcesConfig(SettingsModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_retention_months(cls, data: Any) -> Any:
-        """旧键 ``retention_months`` (月) 换成 ``retention_days`` (天): 一个月按 30.4375 天四舍五入, 夹在 1 ~ 3650 内.
+        """旧键 ``retention_months`` (月) 换成 ``retention_days`` (天): 一个月按 30.4375 天四舍五入, 上限夹在 3650.
 
         只有「大于等于 1 的整数 (不含 bool)」才换算; 其他值 (0、负数、小数、字符串、bool) 不夹成 1 天, 也不悄悄收成能用的值,
         一律抛校验错误, ``load_lenient`` 对这类非法值照原有办法处理 (不剔除, 照常抛出).
