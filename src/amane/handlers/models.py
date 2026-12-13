@@ -100,6 +100,9 @@ class RefreshResult(BaseModel):
     added: int
     removed: int
     scrape: int
+    duplicates: int = 0
+    """本库与它的整理 / 纠错去向库中, 只扫描库的同番号重复组数合计 (只提醒); 同一组出现在几个库就计几次.
+    这些库都不是只扫描库时为 0."""
 
 
 # --- SCRAPE ---
