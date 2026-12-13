@@ -127,7 +127,7 @@ class PurgePackageCorrupt(PurgeAborted):
 
 
 class PurgeRefused(PurgeError):
-    """按规则不让做 (测试模式开着、包已还原过 / 已到期、范围 ``all`` 还没确认)."""
+    """按规则不让做 (测试模式开着、包已还原过 / 已到期)."""
 
 
 class PurgeMismatch(PurgeRefused):
@@ -426,7 +426,7 @@ class SourcesPurger:
         params: list[Any] = [cut]
         if scope is SourcesPurgeScope.ALL:
             sql += (
-                " OR (superseded_at IS NULL AND MAX(fetched_at, COALESCE("
+                " OR (superseded_at IS NULL AND superseded_by IS NULL AND MAX(fetched_at, COALESCE("
                 f"(SELECT MAX(seen_at) FROM {SNAPSHOT_SEEN} WHERE snapshot_id = {SNAPSHOTS}.id), '')) < ?)"
             )
             params.append(cut)

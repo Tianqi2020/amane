@@ -67,7 +67,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
     mutationOptions: purgeSourcesMutation(),
     invalidates: [listSourcePurgesQueryKey(), getDataUsageQueryKey()],
     errorMessage: (err) => {
-      // 409 (预览之后数据或设置变了 / 范围未确认等) 时预览已经作废, 要重新预览
+      // 409 (预览之后数据或设置变了) 时预览已经作废, 要重新预览
       setError(extractErrorMessage(err, t("sourcesPurge.purgeError")));
       setPreview(null);
       return null;
