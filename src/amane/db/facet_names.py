@@ -961,6 +961,10 @@ class ByFilmConflict:
     """已有的规则原样保留 (来自库里的名字核对, 或只因原始快照里别家的片没法按名字并入); 为假: 没有规则可保留 (启用的争用牌子的显示名), 或规则因别的原因 (来源名两家共用、归了别的牌子等) 删掉, 只逐片改."""
     moved: int = 0
     """这条冲突里已按片改成它自己牌子的显示名的片数 (``films`` 里其余的没动)."""
+    suspect: bool = False
+    """规则牌子可能有误: 名字下指向别家的片 (``films``) 比指向规则牌子的片 (``own_films``) 还多. 只提示, 不改规则."""
+    own_films: int = 0
+    """本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 里取大的."""
 
 
 @dataclass
@@ -1289,14 +1293,23 @@ def plan_by_film(
             others = sorted(set(by_brand) - {rule_index})
             if others:
                 contesters = plan.contested_of(rule_index)
+                foreign_films = sum(len(by_brand[i]) for i in others)
+                # 本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 取大的 (两边可能是同一批片, 不相加).
+                recorded = (rule_row[1] or {}).get("by_film")
+                own_films = max(
+                    len(by_brand.get(rule_index, ())),
+                    int(recorded.get("resolved", 0)) if isinstance(recorded, Mapping) else 0,
+                )
                 out.conflicts.append(
                     ByFilmConflict(
                         name=name,
                         target=rule_row[0] or rule_shown,
                         others=tuple(brand_name(i) for i in others),
-                        films=sum(len(by_brand[i]) for i in others),
+                        films=foreign_films,
                         contested=contesters is not None and any(i in contesters[1] for i in others),
                         samples=samples([ref for i in others for ref in by_brand[i]]),
+                        suspect=foreign_films > own_films,
+                        own_films=own_films,
                     )
                 )
                 out._override[name] = UnmappedReason.BY_FILM_CONFLICT

@@ -385,7 +385,7 @@ async def test_deleting_a_film_removes_its_film_level_rules_for_all_three_entry_
     assert sgki.id is not None
     await _add_film_rule(repo, sgki.id)
     assert sgki.id in await _film_rule_ids(repo)
-    assert await repo.batch_delete_metadata([sgki.id]) == (1, 0)
+    assert await repo.batch_delete_metadata([sgki.id]) == (1, 0, 0)
     assert sgki.id not in await _film_rule_ids(repo)
 
     # 合并条目: 来源条目被删.
@@ -406,11 +406,11 @@ async def test_film_rules_revert_in_newest_first_order_leaves_nothing_behind(rep
     await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "X", "A")], task_id=101)
     await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "X", "B")], task_id=102)
 
-    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 102) == (0, 1)
+    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 102) == (0, 1, 0)
     async with repo._session() as session:
         [row] = (await session.exec(select(FacetFilmRule))).all()
     assert (row.target_name, row.task_id) == ("A", 101)
-    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 101) == (1, 0)
+    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 101) == (1, 0, 0)
     assert await _film_rule_ids(repo) == set()
 
 

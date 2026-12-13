@@ -5,7 +5,7 @@
   改回走现有的 ``set_film_scalar_name`` (被并掉的旧名字实体按需重建), 每部片一个 ``lineage_write("facet_names_revert")`` 范围, 第二层记录里查得到撤回.
 - **规则**: 那次同步新增的自动规则删掉、改过的改回、删掉的补回 (前后值在 ``facet_rule_changes``, 同步写规则时记下; 「改」只指目标变了的, 只改了依据的没有记录);
   规则现在已不是那次写下的状态的不动. 没有这份记录的旧任务 (旧版本跑的): 只改回名字, 不删也不改规则, 结果里 ``rules_recorded`` 为假, 写明「规则没有恢复」.
-  那次记下的逐片结论 (``facet_film_rules``) 一并恢复 (新建的删掉, 改写过的改回).
+  那次记下的逐片结论 (``facet_film_rules``) 一并恢复 (新建的删掉, 改写过的改回, 为了不把新值改回去而删掉的兄弟结论补回, 记录在 ``facet_film_rule_removals``).
 - **撤销过标记**: 只标真有变化的牌子: 真改回了片的名字、或规则目标变了 / 删掉的牌子 (只新增了规则、只改了依据的不标); 涉及的名字的比对键记进 ``facet_name_reverts``; 之后的同步跳过名字落在其中的牌子 (不动规则、不改名,
   结果里列为 ``reverted_skip``), 清掉标记 (``DELETE /facets/names-reverts/{id}``) 才重新处理. 撤回本身不改设置.
 """
@@ -147,7 +147,7 @@ async def revert_sync(
     # 规则: 有前后值记录就按记录恢复 (「改」只指目标变了的; 只改了依据的没有记录). 没有记录的旧任务 (旧版本跑的, 如 9896) 只改回名字:
     # 不删也不改规则 (之后的同步可能已经改过), 结果里写明「规则没有恢复」.
     changes = {kind: await repo.list_rule_changes(kind, task_id) for kind in NAME_KINDS}
-    film_rules: dict[FacetKind, tuple[int, int]] = {}
+    film_rules: dict[FacetKind, tuple[int, int, int]] = {}
     for kind in NAME_KINDS:
         outcome = getattr(result, str(kind))
         outcome.rules_recorded = any(c.change == "run" for c in changes[kind])
@@ -162,7 +162,7 @@ async def revert_sync(
             deleted, restored, recreated, untouched = await repo.revert_rules(kind, real, apply=False)
             outcome.rules_deleted, outcome.rules_restored = deleted, restored
             outcome.rules_recreated, outcome.rules_untouched = recreated, untouched
-        outcome.film_rules_removed, outcome.film_rules_restored = film_rules[kind]
+        outcome.film_rules_removed, outcome.film_rules_restored, outcome.film_rules_recovered = film_rules[kind]
 
     anything = any(
         pending[kind]
@@ -227,9 +227,11 @@ async def revert_sync(
             deleted, restored, recreated, untouched = await repo.revert_rules(kind, real, apply=True)
             outcome.rules_deleted, outcome.rules_restored = deleted, restored
             outcome.rules_recreated, outcome.rules_untouched = recreated, untouched
-        outcome.film_rules_removed, outcome.film_rules_restored = await repo.revert_film_rules(
-            kind, task_id, apply=True
-        )
+        (
+            outcome.film_rules_removed,
+            outcome.film_rules_restored,
+            outcome.film_rules_recovered,
+        ) = await repo.revert_film_rules(kind, task_id, apply=True)
         if restored_from:  # 规则先恢复: 还是规则目标的显示名实体 (别的牌子在用的) 孤儿判定会留着
             outcome.entities_removed = await repo.delete_unused_scalar_entities(kind, restored_from)
         if names[kind]:
