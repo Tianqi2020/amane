@@ -146,9 +146,23 @@ export function FacetDedupReviews() {
   const undo = useMutation({
     ...undoFacetDedupReviewMutation(),
     onSuccess: (res) => {
+      // 演员撤销: 合并后被改过没还原的字段 / 整组, 以及没能建回的同名实体, 逐条告诉用户.
+      const actorNotes: string[] = [];
+      if (res.skipped_fields?.length) {
+        actorNotes.push(t("facetDedup.undoneFieldsSkipped", { fields: res.skipped_fields.join(", ") }));
+      }
+      if (res.skipped_groups?.length) {
+        actorNotes.push(t("facetDedup.undoneGroupSkipped"));
+      }
+      if (res.name_conflicts?.length) {
+        actorNotes.push(t("facetDedup.undoneNameConflict", { names: res.name_conflicts.join("、") }));
+      }
+      for (const message of actorNotes) {
+        notifications.show({ message, color: "yellow", autoClose: false });
+      }
       const skipped = res.skipped ?? 0;
       if (skipped === 0) {
-        notifications.show({ message: t("facetDedup.undone"), color: "teal" });
+        if (actorNotes.length === 0) notifications.show({ message: t("facetDedup.undone"), color: "teal" });
         return;
       }
       // 之后又被改过的影片不动; 一部都没改回时用警告色并说明原因.

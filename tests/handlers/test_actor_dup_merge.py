@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
+import pytest_asyncio
+from sqlmodel import select
 
 from amane.config import FacetDedupConfig, HotSettings
 from amane.db import raw_archive
@@ -32,6 +34,12 @@ if TYPE_CHECKING:
     from amane.handlers.models import ActorDupMergeResult
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def repo(fk_repo: Repository) -> Repository:
+    """这个文件的合并与撤销一律在外键打开的库上跑 (与生产一致: 被并掉的演员的关联行随外键级联删除)."""
+    return fk_repo
 
 _SITE_OF = {
     "minnano": "minnano",
@@ -339,8 +347,6 @@ async def test_undo_restores_both_sides_to_the_state_before_the_merge(repo: Repo
     assert dump(restored) == before_gone  # 整行 (含原 id、raw、provider_ids) 建回
     assert (set(await repo.get_actor_aliases(main)), set(await repo.get_actor_aliases(gone))) == before_aliases
     async with repo._session() as session:
-        from sqlmodel import select
-
         for model in (ActorIdentityRecord, ActorFieldReview, ActorCorrection, ActorPerformerFlag):
             rows = (await session.exec(select(model).where(model.actor_id == gone))).all()
             assert len(rows) == 1, model
@@ -396,3 +402,124 @@ async def test_pending_outcome_is_stale_when_names_no_longer_exist(
     monkeypatch.setattr(repo, "add_pending_facet_dedup", declined)
     result = await _run(repo, dry_run=False)
     assert result.stale == 1 and result.groups[0].outcome == "stale"
+
+
+async def _merged_pair(
+    repo: Repository,
+    *,
+    main_fields: dict[str, Any] | None = None,
+    gone_raw: dict[str, dict[str, object]] | None = None,
+    gone_record_site: str | None = None,
+    **gone_fields: Any,
+) -> tuple[int, int, int]:
+    """甲 (主) 与乙 (被并掉) 按强证据合并, 返回 (主 id, 被并 id, 审核行 id)."""
+    main = await _actor(repo, "测试甲", ["A-1", "A-2"], provider_ids=STRONG)
+    gone = await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG, raw=gone_raw)
+    if main_fields:
+        await repo.update_actor(main, **main_fields)
+    if gone_fields:
+        await repo.update_actor(gone, **gone_fields)
+    if gone_record_site:
+        async with repo._write_session() as session:
+            session.add(ActorIdentityRecord(actor_id=gone, site=gone_record_site, evidence="none", status="accepted"))
+            await session.commit()
+    result = await _run(repo, dry_run=False)
+    assert result.merged_groups == 1 and not await _exists(repo, gone)
+    [review] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.SITE_ID]
+    assert review.id is not None
+    return main, gone, review.id
+
+
+async def test_undo_restores_field_sources_with_the_field(repo: Repository) -> None:
+    """合并带进来的字段与它的来源记录一起还原; 合并后别的字段的来源记录是新写的, 不动."""
+    main, _gone, review_id = await _merged_pair(repo, height=160, field_sources={"height": "minnano"})
+    merged = await repo.get_actor(main)
+    assert merged is not None and merged.height == 160 and merged.field_sources.get("height") == "minnano"
+    await repo.update_actor(main, field_sources={**merged.field_sources, "cup": "javdb"})  # 合并后只给来源记录加了 cup
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None and undone.skipped_fields == [] and undone.skipped_groups == []
+    restored = await repo.get_actor(main)
+    assert restored is not None
+    assert restored.height is None
+    assert "height" not in restored.field_sources  # 来源记录不指向空值
+    assert restored.field_sources.get("cup") == "javdb"
+
+
+async def test_undo_restores_the_previous_source_of_a_field(repo: Repository) -> None:
+    """主实体合并前就有来源记录的字段被合并改过 (主实体的来源记录是 javdb, 被并方是 minnano): 来源记录回到合并前的值."""
+    main, _gone, review_id = await _merged_pair(
+        repo, main_fields={"field_sources": {"bust": "javdb"}}, bust=88, field_sources={"bust": "minnano"}
+    )
+    merged = await repo.get_actor(main)
+    assert merged is not None
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None
+    restored = await repo.get_actor(main)
+    assert restored is not None and restored.field_sources.get("bust") == "javdb"
+    if merged.bust is not None:  # 合并时主实体的空位被填了, 还原后又是空
+        assert restored.bust is None
+
+
+async def test_undo_skips_a_field_changed_after_the_merge_and_says_so(repo: Repository) -> None:
+    main, _gone, review_id = await _merged_pair(repo, height=160, field_sources={"height": "minnano"}, bust=85)
+    await repo.update_actor(main, height=170)
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None and undone.skipped_fields == ["height"] and undone.skipped_groups == []
+    restored = await repo.get_actor(main)
+    assert restored is not None and restored.height == 170 and restored.bust is None
+    assert restored.field_sources.get("height") == "minnano"  # 没还原的字段, 来源记录也不动
+
+
+async def test_undo_leaves_the_whole_source_group_when_one_member_changed_after_the_merge(repo: Repository) -> None:
+    """provider_ids / raw / source_urls / image_urls 是一个整体: 合并后任一项被改过, 整组都不还原."""
+    main, _gone, review_id = await _merged_pair(repo, gone_raw={"gfriends": {"note": "x"}}, height=160)
+    merged = await repo.get_actor(main)
+    assert merged is not None and "gfriends" in merged.raw  # 合并把被并方的快照带进了主实体 (raw 被合并改过)
+    await repo.update_actor(main, source_urls={"minnano": "https://www.minnano-av.com/actress100.html"})
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None and undone.skipped_groups == ["source_data"] and undone.skipped_fields == []
+    restored = await repo.get_actor(main)
+    assert restored is not None
+    assert restored.raw == merged.raw and restored.provider_ids == merged.provider_ids  # 整组留在合并后的样子
+    assert restored.source_urls == {"minnano": "https://www.minnano-av.com/actress100.html"}
+    assert restored.height is None  # 不在组里的字段照常还原
+
+
+async def test_undo_restores_the_whole_source_group_when_untouched(repo: Repository) -> None:
+    main, _gone, review_id = await _merged_pair(repo, gone_raw={"gfriends": {"note": "x"}})
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None and undone.skipped_groups == []
+    restored = await repo.get_actor(main)
+    assert restored is not None and "gfriends" not in restored.raw
+
+
+async def test_undo_when_the_original_id_is_taken_rebuilds_under_a_new_id(repo: Repository) -> None:
+    """撤销时被并方的原 id 已被别的演员占用: 建回时换新 id, 存档里的关联行跟着新 id, 占用者自己的行不被碰."""
+    _main, gone, review_id = await _merged_pair(repo, gone_record_site="javdb", height=160)
+    async with repo._write_session() as session:
+        session.add(Actor(id=gone, name="占位的人"))
+        session.add(ActorIdentityRecord(actor_id=gone, site="minnano", evidence="none", status="accepted"))
+        await session.commit()
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None and undone.name_conflicts == []
+    [back] = await repo.get_actors_by_names(["测试乙"])
+    assert back.id is not None and back.id != gone and back.height == 160
+    squatter = await repo.get_actor(gone)
+    assert squatter is not None and squatter.name == "占位的人"
+    async with repo._session() as session:
+        mine = (await session.exec(select(ActorIdentityRecord).where(ActorIdentityRecord.actor_id == back.id))).all()
+        assert [r.site for r in mine] == ["javdb"]
+        theirs = (await session.exec(select(ActorIdentityRecord).where(ActorIdentityRecord.actor_id == gone))).all()
+        assert [r.site for r in theirs] == ["minnano"]
+
+
+async def test_undo_reports_a_same_name_actor_instead_of_skipping_silently(repo: Repository) -> None:
+    """撤销时演员库里已有同名实体 (用户后来又建了): 不动它, 撤销结果里列出这个名字."""
+    _main, _gone, review_id = await _merged_pair(repo, height=160)
+    async with repo._write_session() as session:
+        session.add(Actor(name="测试乙"))
+        await session.commit()
+    undone = await repo.undo_facet_group(review_id)
+    assert undone is not None and undone.name_conflicts == ["测试乙"]
+    [same] = await repo.get_actors_by_names(["测试乙"])
+    assert same.height is None  # 没有拿存档去覆盖用户后建的实体
