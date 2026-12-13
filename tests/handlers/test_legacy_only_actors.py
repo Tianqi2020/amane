@@ -596,3 +596,73 @@ async def test_review_row_evidence_records_how_each_screened_name_was_written(
 
     row = next(r for r in out.reviews if r.field is F.ACTORS)
     assert row.evidence[WRITTEN_BY_KEY] == ["乙: 只有一个站点组写过（javbus）", "丙: 没有任何站写过"]
+
+
+@pytest.mark.asyncio
+async def test_screen_notes_count_site_groups_by_raw_writers_and_name_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L: 站名按原始写法计数的站点组来列; 保护要求的组数大于 2 时文案不再写死「一个」."""
+    monkeypatch.setattr("amane.handlers.conflict_rules.WRITTEN_PROTECT_MIN_GROUPS", 3)
+    screen = await screen_legacy_actors(
+        ["甲", "乙", "丙"],
+        ["甲"],
+        # 乙: dmm 与 r18dev 同组 + javbus = 两个站点组; 丙: 只有 javbus 写过 (avbase 写的是另一个名字, 靠演员库别名才同人, 不列)
+        {"dmm": ["甲", "乙"], "r18dev": ["甲", "乙"], "javbus": ["甲", "乙", "丙"], "avbase": ["丙别名"]},
+        _ctx({"丙": 9, "丙别名": 9}),
+        policy=LegacyActorPolicy.PENDING,
+    )
+    assert screen.written_notes == {
+        "乙": "只有两个站点组写过（dmm、javbus、r18dev）",
+        "丙": "只有一个站点组写过（javbus）",
+    }
+
+
+async def _judge_with_local_nfo_snapshot(handler: ScrapeHandler):
+    nfo = MediaMetadata(number="ABC-123", actors=[FilmActor(name=n) for n in ("甲", "乙")])
+    metadata = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="甲")])
+    site_raw = {
+        "javbus": {"number": "ABC-123", "actors": [{"name": "甲"}, {"name": "乙"}]},
+        # 快照导入时 site_raw 里带着旧 NFO 自己的快照: 它不是网上的站, 不能给自己的名字凑够站点组
+        "local_nfo": {"number": "ABC-123", "actors": [{"name": "甲"}, {"name": "乙"}]},
+    }
+    return await handler._judge_against_nfo("ABC-123", nfo, metadata, site_raw, None, 0.8)
+
+
+@pytest.mark.asyncio
+async def test_scrape_path_does_not_count_the_legacy_nfo_snapshot_as_a_site_that_wrote_the_name(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M1 (刮削路径): 一个站写过 + site_raw 里的 local_nfo 快照不算两个站点组, 乙仍被筛 (转待审)."""
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
+    handler = _handler(repo, resource_store, ActorsCrawler([]), None)
+    _, _, out = await _judge_with_local_nfo_snapshot(handler)
+    assert out.field_notes == {"actors": [f"{NOTE_PENDING}:乙"]}
+
+
+@pytest.mark.asyncio
+async def test_review_retry_path_does_not_count_the_legacy_nfo_snapshot_as_a_site_that_wrote_the_name(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M1 (重试路径): meta.raw 里有一个站 (javdb) 写过 + local_nfo 快照, 重试重建时同样只算一个站点组, 仍转待审."""
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
+    media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
+    await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
+    meta, row = await _actor_state(repo)
+    assert row is not None and row.id is not None and meta.id is not None
+    raw = dict(meta.raw)
+    # 只有 javdb 一个站点组写过 那々未 (合并名单没有他); 旧 NFO 的快照 (local_nfo) 也写着他
+    raw["javdb"] = {**raw["javdb"], "actors": [{"name": "演员甲"}, {"name": "那々未"}]}
+    assert "那々未" in [a["name"] for a in raw["local_nfo"]["actors"]]
+    await repo.update_metadata(meta.id, raw=raw)
+    asked = FakeAdjudicator(Choice.NFO)
+    service = ReviewRetryService(repo, lambda: asked, lambda: 0.5)
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
+
+    await service._retry_fields(asked, meta.id, [r.review for r in rows if r.review.field is F.ACTORS], _Sink(), [])
+
+    _, after_row = await _actor_state(repo)
+    assert after_row is not None and after_row.status is NfoReviewStatus.PENDING and "那々未" in after_row.reason
+    assert F.ACTORS not in [f for call in asked.calls for f in call]  # 筛选先于模型: 没被保护, 不问模型

@@ -508,7 +508,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         suppressed_costars: list[str] = []
         approved_costars: list[str] = []
         costar_on = False
-        if rescue_sites and start_hot.scraping.costar_supplement:
+        costar_request = bool(rescue_sites) and start_hot.scraping.costar_supplement
+        if costar_request or not start_hot.scraping.costar_supplement:
             existing = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
@@ -519,7 +520,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
-                approved_costars = await self._repo.approved_costar_names(existing.id)
+                if costar_request:
+                    approved_costars = await self._repo.approved_costar_names(existing.id)
 
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
@@ -614,7 +616,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_sites=rescue_sites,
                 rescue_fields=rescue_fields,
                 load_actor_identity=self._load_actor_identity,
-                costar_supplement=costar_on,
+                costar_supplement=costar_on and costar_request,
+                costar_record=costar_on,
                 suppressed_costars=suppressed_costars,
                 approved_costars=approved_costars,
                 check_costar_identity=check_costar_identity,

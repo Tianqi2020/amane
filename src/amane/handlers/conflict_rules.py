@@ -280,6 +280,12 @@ NOTE_PENDING = "legacy_actor_pending"
 """写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀; 后两个后面接 ``:<名字>``."""
 
 
+def _group_count_text(sites: Sequence[str]) -> str:
+    """写过的站点组数 (按 ``site_group`` 数, dmm 与 r18dev 算一个): 保护要求的组数大于 2 时这里可能是「两个」「三个」."""
+    n = len({site_group(site) for site in sites})
+    return ("一个", "两个", "三个", "四个", "五个")[n - 1] if 1 <= n <= 5 else f"{n} 个"
+
+
 @dataclass(frozen=True)
 class LegacyActorScreen:
     kept: list[str]
@@ -313,7 +319,7 @@ class LegacyActorScreen:
     def written_notes(self) -> dict[str, str]:
         """进筛选的名字 -> 写过情况: 站点里有人写过 (保护要求的站点组数不够) 与完全没有站写过分开写."""
         return {
-            name: f"只有一个站点组写过（{'、'.join(sites)}）" if sites else "没有任何站写过"
+            name: f"只有{_group_count_text(sites)}站点组写过（{'、'.join(sites)}）" if sites else "没有任何站写过"
             for name, sites in self.unsupported.items()
         }
 
@@ -386,7 +392,15 @@ async def screen_legacy_actors(
     for name, ok in zip(names, supported, strict=True):
         if ok:
             continue
-        unsupported[name] = sorted({base_site(site) for site, lst in site_lists.items() if same_as_any(name, lst)})
+        # 只列原始名单里写过这个名字的站 (与保护的计数同口径), 不列靠演员库别名才对上的站.
+        keys = {match_key(piece) for piece in (name, *costar_pieces(name))} - {""}
+        unsupported[name] = sorted(
+            {
+                base_site(site)
+                for site, lst in site_lists.items()
+                if any(match_key(piece) in keys for n in lst for piece in (n, *costar_pieces(n)))
+            }
+        )
     if not unsupported:
         return LegacyActorScreen(kept=names, original=original)
     kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
