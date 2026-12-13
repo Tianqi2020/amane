@@ -21,7 +21,7 @@ from .file_marks import FileMarksItem, auto_marks_ineligible_reason, update_file
 from .hot_source import HotSource
 from .models import FileMarksImageOutcome, FileMarksPayload, FileMarksTaskResult
 from .protocol import TaskHandler, TaskResult
-from .refresh import has_unreadable_subtitle, subtitle_check_unreliable
+from .refresh import chinese_file_read_failed, chinese_subtitle_files, subtitle_detection_disabled
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -102,12 +102,19 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
             reason = await auto_marks_ineligible_reason(self._repo, media, library)
             if reason is not None:
                 return self._skipped(payload, f"不满足自动更新条件: {reason}", path=media.path)
-            # 以执行时的字幕为准: 读不出或库关了字幕发现时, 生效值为假只是没读到, 不能据此去掉 NAS 上的标记.
+            # 以执行时的字幕为准: 库关了字幕发现, 或有→无时上次判成中文的那份偶发读不出, 生效值为假只是没读到,
+            # 不能据此去掉 NAS 上的标记 (口径同扫描: 空文件 / 二进制等确定结论照常采用).
             state = await judge_external_subtitle(
                 Path(media.path), library.subtitle_extensions or [], previous=media.subtitle_judgement
             )
-            if subtitle_check_unreliable(state.judgement):
-                why = "字幕读不出" if has_unreadable_subtitle(state.judgement) else "库已关闭字幕发现"
+            disabled = subtitle_detection_disabled(state.judgement)
+            if disabled or (
+                not state.has_subtitle
+                and chinese_file_read_failed(
+                    state.judgement, payload.subtitle_files or chinese_subtitle_files(media.subtitle_judgement)
+                )
+            ):
+                why = "库已关闭字幕发现" if disabled else "原先判为中文的字幕读不出"
                 return self._skipped(payload, f"{why}, 不改 NFO 与图片", path=media.path)
             if changes := state.changes_for(media):
                 await self._repo.update_media_file(payload.media_file_id, **changes)
