@@ -64,7 +64,9 @@
     "identity": "视频身份",
     "facetDedup": "分类重名",
     "costars": "共演补充",
-    "unmask": "打码还原"
+    "unmask": "打码还原",
+    "unresolved": "落盘前确认",
+    "images": "图片"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",
@@ -417,5 +419,49 @@
     "empty": "没有记录",
     "emptyForTitle": "这部没有打码还原记录",
     "cardTitle": "打码还原依据"
+  },
+  "unresolved": {
+    "hint": "整理 (落盘) 前, 这些影片还有没处理的待审项 (字段冲突、演员 / 片商写法、打码还原、共演、封面等), 整理时会暂不落盘: 视频留在原处, 不移动、不写 NFO、不动图片. 逐项处理后下次整理自动放行; 不想挡某一类, 在 设置 → 整理前检查 里去掉它.",
+    "ready": "可以落盘 {{count}} 部",
+    "blocked": "待处理 {{count}} 部",
+    "empty": "没有需要确认的影片",
+    "expand": "展开",
+    "collapse": "收起",
+    "go": "去处理",
+    "confirmKeep": "确认保留现值",
+    "actorResolved": "已确认",
+    "kind": {
+      "nfo_field": "NFO 字段冲突",
+      "actor_field": "演员字段",
+      "facet_dedup": "写法查重",
+      "actor_dup": "演员重复",
+      "unmask": "打码还原",
+      "costar": "共演",
+      "image": "图片"
+    },
+    "itemCount": "{{count}} 项待处理"
+  },
+  "images": {
+    "hint": "刮削时发现封面可能有问题: 各站封面差别太大 (多半是别的片的图)、只有低清图、或与已有本地图片不同. 点一张作封面 (封面字段随之锁定, 重刮不再换), 或保持现状. 已有的片要重刮 (不带整理) 才会生成这里的待审.",
+    "empty": "没有封面待审",
+    "done": "已处理",
+    "choose": "用这张",
+    "keep": "保持现状",
+    "distance": "差异 {{value}}",
+    "kind": {
+      "cover_mismatch": "各站封面差别太大",
+      "low_resolution": "只有低清图",
+      "local_differs": "与已有图片不同"
+    },
+    "role": {
+      "primary": "主选封面",
+      "other": "其他站",
+      "local": "本地已有"
+    },
+    "resolution": {
+      "chosen": "已选定",
+      "kept": "保持现状",
+      "cleared": "已自动结案"
+    }
   }
 }

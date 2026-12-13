@@ -1147,6 +1147,21 @@
         "label": "检查重复影片",
         "description": "整理前检查所有媒体库里是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换、保留旧的或两个都留"
       },
+      "gate_kinds": {
+        "label": "整理前确认的待审类别",
+        "description": "整理前影片还有这些类别的待审项时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处, 到审核页「落盘前确认」处理后自动放行. 不在其中的类别不挡落盘",
+        "$": {
+          "options": {
+            "nfo_field": "NFO 字段冲突",
+            "actor_field": "演员字段待审",
+            "facet_dedup": "演员 / 片商等写法查重",
+            "actor_dup": "演员重复实体",
+            "unmask": "打码还原",
+            "costar": "共演补充",
+            "image": "封面 / 图片"
+          }
+        }
+      },
       "lockdata": {
         "label": "锁定元数据",
         "description": "写入 <lockdata>true</lockdata>, Emby 刷新时不再用在线数据覆盖 NFO 中的元数据"
