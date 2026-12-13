@@ -436,6 +436,19 @@ class FacetsRepoMixin(RepositoryMixinBase):
         """
         return (await self.get_films_actor_genders([metadata]))[metadata.id or 0]
 
+    async def actor_male_names(self, names: Sequence[str]) -> set[str]:
+        """名字里有男性证据的 (只读; 口径同 ``get_films_actor_genders``): 演员库性别为男, 或性别未定而来源明确标男且没有任何女性证据.
+
+        旧 NFO 导入的最终演员名单「只收女演员」用; 没有证据的名字不在结果里 (照留).
+        """
+        unique = list(dict.fromkeys(n for n in names if n))
+        base = await self.get_actor_genders(unique)
+        undecided = [n for n in unique if base.get(n) not in (ActorGender.MALE, ActorGender.FEMALE)]
+        evidence = await self.actor_gender_evidence(undecided)
+        return {n for n in unique if base.get(n) == ActorGender.MALE} | {
+            n for n, found in evidence.items() if found.is_male
+        }
+
     async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
         """``get_film_actor_genders`` 的批量版: metadata id → 名字 → 性别; 整批一起查证据."""
         names = list(dict.fromkeys(n for meta in metas for n in meta.actors if n))
