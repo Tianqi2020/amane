@@ -63,6 +63,8 @@ class IdentityAction(StrEnum):
     """是旧 NFO 那部: 记为用户本人的判断, 之后刮削排除与旧 NFO 对立的站 (放行整理同上)."""
     ONLINE = "online"
     """是网上那部: 扣着 / 被排除的站放行当支持方 (按站记指纹), 清掉「是旧 NFO 那部」的含义 (放行整理同上)."""
+    REJUDGE = "rejudge"
+    """按现规则重判: 把「只放行整理」放行过的旧 NFO 审核转回待确认, 下次刮削按现行规则重新判定 (判成同一部则清掉, 否则按本次内容留在待确认); 只对 ``kind=nfo`` 且 ``resolution=confirmed`` 的项有效, 不排任何任务."""
     UNDO = "undo"
     """撤销上面「是网上那部」的放行 (去掉站点上的放行记录, 待审回到待确认); 只对已选过「是网上那部」的项有效."""
 
@@ -70,7 +72,9 @@ class IdentityAction(StrEnum):
 class IdentityResolveRequest(BaseModel):
     action: IdentityAction
     note: str | None = Field(default=None, max_length=500)
-    """用户的说明 (例如确认时的原话), 和这次选择一起记进第二层 (``decided_by=user``); 空则按动作写默认说明."""
+    """用户的说明 (例如确认时的原话), 和这次选择一起记进第二层; 空则按动作写默认说明."""
+    decided_by: str | None = Field(default=None, max_length=100, pattern=r"^(ui|api|thread:\S.*)$")
+    """谁点的, 记进第二层 ``decided_by``: ``ui`` (界面) / ``api`` / ``thread:<名字>`` (线程); 不传记 ``api``."""
 
 
 class IdentityResolveResponse(BaseModel):
@@ -79,3 +83,5 @@ class IdentityResolveResponse(BaseModel):
     """只有「只放行整理」在库开了自动整理时才为该文件入队整理任务; 「是网上那部」「是旧 NFO 那部」不排整理."""
     organize_ready: bool = False
     """「是网上那部」「是旧 NFO 那部」已确认: 界面提示「已确认, 可以去整理」(整理只由用户本人发起, 且要等随后自动排的重刮写完新值)."""
+    rescrape_task_ids: list[int] = Field(default_factory=list)
+    """「是旧 NFO 那部」「是网上那部」「撤销」「按现规则重判」顺带排的缓存重刮 (只刮削, 不整理); 其余动作为空."""
