@@ -272,6 +272,77 @@ class TestRequestAttempts:
         assert len(session.calls) == expected_calls
 
 
+class _FakeRecorder:
+    """只收 ``record_http`` 的参数."""
+
+    def __init__(self) -> None:
+        self.exchanges: list[dict[str, Any]] = []
+
+    def record_http(self, **kwargs: Any) -> None:
+        self.exchanges.append(kwargs)
+
+
+class _SlowSession(_StubSession):
+    def __init__(self, delay: float, *responses: _StubResponse) -> None:
+        super().__init__(*responses)
+        self._delay = delay
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        await asyncio.sleep(self._delay)
+        return await super().request(method, url, **kwargs)
+
+
+class _SlowLimiter:
+    def __init__(self, delay: float) -> None:
+        self._delay = delay
+
+    async def acquire(self) -> None:
+        await asyncio.sleep(self._delay)
+
+
+class TestExchangeQueueTime:
+    """Q184: 日志里 http exchange 的 elapsed_ms 只计发请求到收完, 等限速许可 / 并发名额的时间另记 queue_ms."""
+
+    @staticmethod
+    def _setup(
+        monkeypatch: pytest.MonkeyPatch, session: _StubSession, limiter_delay: float
+    ) -> tuple[WebClient, _FakeRecorder]:
+        recorder = _FakeRecorder()
+        monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        stub_web_session(monkeypatch, client, session)
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(limiter_delay))
+        return client, recorder
+
+    @pytest.mark.asyncio
+    async def test_rate_limit_wait_counts_as_queue_not_elapsed(self, monkeypatch: pytest.MonkeyPatch):
+        client, recorder = self._setup(monkeypatch, _StubSession(_StubResponse()), limiter_delay=0.4)
+        await client.request("GET", "https://example.com/x")
+        [ex] = recorder.exchanges
+        assert ex["queue_ms"] >= 350
+        assert ex["elapsed_ms"] < 200
+
+    @pytest.mark.asyncio
+    async def test_slow_request_counts_as_elapsed_not_queue(self, monkeypatch: pytest.MonkeyPatch):
+        client, recorder = self._setup(monkeypatch, _SlowSession(0.4, _StubResponse()), limiter_delay=0.0)
+        await client.request("GET", "https://example.com/x")
+        [ex] = recorder.exchanges
+        assert ex["elapsed_ms"] >= 350
+        assert ex["queue_ms"] < 200
+
+    @pytest.mark.asyncio
+    async def test_failed_request_also_splits_queue(self, monkeypatch: pytest.MonkeyPatch):
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
+        recorder = _FakeRecorder()
+        monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
+        stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=404)))
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(0.4))
+        with pytest.raises(RequestError):
+            await client.request("GET", "https://example.com/x")
+        [ex] = recorder.exchanges
+        assert ex["queue_ms"] >= 350 and ex["elapsed_ms"] < 200
+
+
 async def _no_sleep(_seconds: float) -> None:
     return None
 
