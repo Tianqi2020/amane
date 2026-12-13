@@ -9,10 +9,11 @@ from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...utils.name_key import match_key
-from ..facet_names import FilmRef, RuleDiff, SitedName, diff_rules, evidence_identity
-from ..facet_rules import RuleEntry
+from ..facet_names import FilmRef, RuleDiff, SitedName, SnapshotBrandId, diff_rules, evidence_identity
+from ..facet_rules import BRAND_ID_KEYS, PRIMARY_NAME_SITES, RuleEntry
 from ..models import (
     FacetFilmRule,
+    FacetFilmRuleRemoval,
     FacetKind,
     FacetNameRevert,
     FacetRule,
@@ -230,11 +231,49 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                         if not isinstance(snap, dict) or snap.get("_stale") is not None:
                             continue  # 过期的快照可能是别的片的
                         identity = snap.get("_identity")
-                        if isinstance(identity, dict) and identity.get("state") != "released":
-                            continue  # 身份没放行
+                        if identity is not None and not (
+                            isinstance(identity, dict) and identity.get("state") == "released"
+                        ):
+                            continue  # 身份没放行 (与 SNAPSHOT_LIVE_SQL 同一口径: 有 _identity 且状态不是 released 的都不要)
                         value = snap.get(str(kind))
                         if isinstance(value, str) and value.strip():
                             out.setdefault(metadata_id, set()).add(value.strip())
+        return out
+
+    async def r18_snapshot_brand_ids(self, kind: FacetKind) -> list[SnapshotBrandId]:
+        """快照里记着 r18dev 牌子编号的片 (一次读出, 同步按需拿它和现查的比): 影片、快照里的编号、快照记的 r18dev 行 (``external_id``)、
+        这个字段是不是取自 r18dev. 只取有效快照 (不过期、身份放行), 取第一个带编号的 r18dev 快照 (与刮削核对同一口径, ``r18_ids_from_snapshots``);
+        这个字段实际取值的站是 dmm 的片不算 (刮削照常套规则、不按编号核对)."""
+        _check_kind(kind)
+        field, id_key = str(kind), BRAND_ID_KEYS[kind]
+        out: list[SnapshotBrandId] = []
+        seen: set[int] = set()
+        async with self._session() as session:
+            connection = await session.connection()
+            query = text(
+                "SELECT m.id, m.number, m.release, m.variant, json_extract(m.field_sources, :source_path), "
+                f"json_extract(je.value, '$.{id_key}'), json_extract(je.value, '$.external_id') "
+                "FROM metadata m, json_each(m.raw) je "
+                f"WHERE je.type = 'object' AND (je.key = 'r18dev' OR je.key LIKE 'r18dev:%') AND {SNAPSHOT_LIVE_SQL} "
+                f"AND json_type(je.value, '$.{id_key}') = 'integer' ORDER BY m.id, je.id"
+            )
+            for metadata_id, number, release, variant, source, brand_id, content_id in (
+                await connection.execute(query, {"source_path": f"$.{field}"})
+            ).all():
+                if metadata_id is None or int(metadata_id) in seen:
+                    continue
+                seen.add(int(metadata_id))
+                site = str(source or "").split(":", 1)[0]
+                if site in PRIMARY_NAME_SITES - {"r18dev"}:  # 取值站是 dmm 的片不查 (与刮削核对同一口径)
+                    continue
+                out.append(
+                    SnapshotBrandId(
+                        _film_ref(metadata_id, number, release, variant),
+                        int(brand_id),
+                        str(content_id) if content_id else None,
+                        site == "r18dev",
+                    )
+                )
         return out
 
     async def film_rule_states(self, kind: FacetKind) -> list[tuple[int, str, int | None, str | None, str]]:
@@ -307,6 +346,19 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 ).all()
                 for sibling in siblings:
                     if sibling.source_name == target:
+                        if task_id is not None:  # 删之前记下, 撤回这次同步时补回
+                            session.add(
+                                FacetFilmRuleRemoval(
+                                    kind=kind,
+                                    metadata_id=metadata_id,
+                                    source_name=sibling.source_name,
+                                    target_name=sibling.target_name,
+                                    task_id=sibling.task_id,
+                                    previous_target=sibling.previous_target,
+                                    previous_task_id=sibling.previous_task_id,
+                                    removed_by_task_id=task_id,
+                                )
+                            )
                         await session.delete(sibling)
                     elif sibling.target_name != target:
                         sibling.previous_target, sibling.target_name = sibling.target_name, target
@@ -315,6 +367,31 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                         done += 1
             await session.commit()
         return done
+
+    async def list_film_rules(
+        self, kind: FacetKind | None, *, offset: int = 0, limit: int = 50
+    ) -> tuple[list[tuple[FacetFilmRule, str | None]], int]:
+        """逐片结论 (只读): 新的在前 (按时间、编号倒序), 带影片番号; 返回 (这一页, 总数). ``kind`` 为空时片商与发行商都列."""
+        if kind is not None:
+            _check_kind(kind)
+        kinds = [kind] if kind is not None else list(NAME_KINDS)
+        async with self._session() as session:
+            total = (
+                await session.exec(
+                    select(func.count()).select_from(FacetFilmRule).where(col(FacetFilmRule.kind).in_(kinds))
+                )
+            ).one()
+            rows = (
+                await session.exec(
+                    select(FacetFilmRule, Metadata.number)
+                    .join(Metadata, col(Metadata.id) == col(FacetFilmRule.metadata_id), isouter=True)
+                    .where(col(FacetFilmRule.kind).in_(kinds))
+                    .order_by(col(FacetFilmRule.created_at).desc(), col(FacetFilmRule.id).desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
+        return [(row, number) for row, number in rows], int(total)
 
     async def film_rules_of_task(self, kind: FacetKind, task_id: int) -> list[FacetFilmRule]:
         _check_kind(kind)
@@ -329,10 +406,11 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 ).all()
             )
 
-    async def revert_film_rules(self, kind: FacetKind, task_id: int, *, apply: bool = True) -> tuple[int, int]:
-        """撤回一次同步的逐片结论: 那次新建的删掉, 改写过的改回原目标. 返回 (删掉的, 改回的) 条数."""
+    async def revert_film_rules(self, kind: FacetKind, task_id: int, *, apply: bool = True) -> tuple[int, int, int]:
+        """撤回一次同步的逐片结论: 那次新建的删掉, 改写过的改回原目标, 那次为不把新值改回去而删掉的兄弟结论补回
+        (这部片这个来源名现在已有结论的不补). 返回 (删掉的, 改回的, 补回的) 条数."""
         _check_kind(kind)
-        deleted = restored = 0
+        deleted = restored = recovered = 0
         async with self._write_session() if apply else self._session() as session:
             if apply:
                 await acquire_write_lock(session)
@@ -353,8 +431,43 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                         row.task_id, row.previous_task_id = row.previous_task_id, None
                         session.add(row)
             if apply:
+                await session.flush()  # 先落下面的删除, 再补回同键的结论
+            removals = (
+                await session.exec(
+                    select(FacetFilmRuleRemoval).where(
+                        col(FacetFilmRuleRemoval.kind) == kind, col(FacetFilmRuleRemoval.removed_by_task_id) == task_id
+                    )
+                )
+            ).all()
+            for removal in removals:
+                present = (
+                    await session.exec(
+                        select(FacetFilmRule).where(
+                            col(FacetFilmRule.kind) == kind,
+                            col(FacetFilmRule.metadata_id) == removal.metadata_id,
+                            col(FacetFilmRule.source_name) == removal.source_name,
+                        )
+                    )
+                ).first()
+                if present is None:
+                    recovered += 1
+                    if apply:
+                        session.add(
+                            FacetFilmRule(
+                                kind=kind,
+                                metadata_id=removal.metadata_id,
+                                source_name=removal.source_name,
+                                target_name=removal.target_name,
+                                task_id=removal.task_id,
+                                previous_target=removal.previous_target,
+                                previous_task_id=removal.previous_task_id,
+                            )
+                        )
+                if apply:
+                    await session.delete(removal)
+            if apply:
                 await session.commit()
-        return deleted, restored
+        return deleted, restored, recovered
 
     async def film_scalar_values(
         self, kind: FacetKind, keys: Collection[tuple[str, str]]
