@@ -48,6 +48,7 @@ from ..sources.resource_context import ResourceSites, resource_context
 from .actor_overview_translate import overview_translate_followups
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
+from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
@@ -314,6 +315,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             skipped_sites_by_gender=[s for s in configured if s not in queried],
             image_count=len(merged.image_urls),
         )
+        await queue_performer_flag_recompute(self._repo, self._config, actor_id=payload.actor_id)  # (fork)
         return TaskResult(
             success=True,
             result=ActorScrapeResult(

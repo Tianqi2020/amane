@@ -34,6 +34,7 @@ from ..models import (
     TaskStatus,
     TaskType,
 )
+from ..performer_flag_models import ActorPerformerFlag  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 ORPHAN_KINDS: Final[tuple[FacetKind, ...]] = (
@@ -309,6 +310,9 @@ class OrphansRepoMixin(RepositoryMixinBase):
                 for chunk in chunks(ids):
                     if scan.kind is FacetKind.ACTOR:
                         await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id).in_(chunk)))
+                        await session.exec(
+                            sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id).in_(chunk))
+                        )  # (fork)
                         await session.exec(sqla_delete(ActorUserTag).where(col(ActorUserTag.actor_id).in_(chunk)))
                     elif scan.kind is FacetKind.SERIES:
                         await session.exec(

@@ -160,6 +160,10 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <VideoInfoCounts result={result} />;
     case "sources_backfill":
       return <SourcesBackfillCounts result={result} />;
+    case "performer_flag_sync":
+      return <PerformerFlagSyncCounts result={result} />;
+    case "performer_flag_recompute":
+      return <PerformerFlagRecomputeCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -528,6 +532,30 @@ export function FacetNamesSyncCounts({
                 {t("result.facetNamesSync.filmRules", { value: part.film_rules })}
               </Text>
             )}
+            {(part.snapshot_mismatches ?? []).length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.snapshotMismatchList", {
+                    value:
+                      part.snapshot_mismatches_total ?? (part.snapshot_mismatches ?? []).length,
+                  })}
+                </Text>
+                {(part.snapshot_mismatches ?? []).map((item) => (
+                  <Text key={item.metadata_id} size="xs" c="orange">
+                    {t(
+                      item.r18_sourced
+                        ? "result.facetNamesSync.snapshotMismatchItemR18"
+                        : "result.facetNamesSync.snapshotMismatchItem",
+                      {
+                        number: item.number,
+                        snapshot: item.snapshot_brand ?? `#${item.snapshot_id}`,
+                        live: item.live_brand ?? `#${item.live_id}`,
+                      },
+                    )}
+                  </Text>
+                ))}
+              </Stack>
+            )}
             {revertedSkip.length > 0 && (
               <Stack gap={2}>
                 <Text size="xs" c="orange">
@@ -572,6 +600,11 @@ export function FacetNamesSyncCounts({
                     size="xs"
                     c="orange"
                   >
+                    {conflict.suspect &&
+                      `${t("result.facetNamesSync.byFilmConflictSuspect", {
+                        others: conflict.films,
+                        own: conflict.own_films ?? 0,
+                      })} `}
                     {t(
                       conflict.rule_removed
                         ? "result.facetNamesSync.byFilmConflictRemoved"
@@ -745,11 +778,14 @@ function FacetNamesRevertCounts({
                   untouched: (part.rules_untouched ?? []).length,
                 })}
               </Badge>
-              {((part.film_rules_removed ?? 0) > 0 || (part.film_rules_restored ?? 0) > 0) && (
+              {((part.film_rules_removed ?? 0) > 0 ||
+                (part.film_rules_restored ?? 0) > 0 ||
+                (part.film_rules_recovered ?? 0) > 0) && (
                 <Badge variant="light" color="blue">
                   {t("result.facetNamesSync.revertFilmRules", {
                     removed: part.film_rules_removed ?? 0,
                     restored: part.film_rules_restored ?? 0,
+                    recovered: part.film_rules_recovered ?? 0,
                   })}
                 </Badge>
               )}
@@ -852,6 +888,74 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
           {t("result.facetDedup.llmFailed")}
         </Text>
       )}
+    </Stack>
+  );
+}
+
+function PerformerFlagSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "performer_flag_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Stack gap={4}>
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.performerFlagSync.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      {result.stopped && (
+        <Text size="sm" c="red">
+          {t("result.performerFlagSync.stopped", { value: result.stopped })}
+        </Text>
+      )}
+      {!result.skipped && (
+        <Text size="xs" c="dimmed">
+          {t("result.performerFlagSync.lists", {
+            posts: result.av_somurie_posts ?? 0,
+            fetched: result.nhpedia_fetched ?? 0,
+            pending: result.nhpedia_pending ?? 0,
+            requests: result.requests ?? 0,
+          })}
+        </Text>
+      )}
+      {result.recompute_queued && (
+        <Text size="xs" c="dimmed">
+          {t("result.performerFlagSync.recomputeQueued")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function PerformerFlagRecomputeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "performer_flag_recompute" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const films = Object.entries(result.films ?? {}).filter(([level]) => !level.endsWith(":silent"));
+  return (
+    <Stack gap={4}>
+      {result.skipped && (
+        <Text size="sm" c="dimmed">
+          {t("result.performerFlagRecompute.skipped", { value: result.skipped })}
+        </Text>
+      )}
+      <Group gap="xs">
+        {films.map(([level, value]) => (
+          <Badge key={level} variant="light" color="teal">
+            {t(`result.performerFlagSync.level.${level}`, { defaultValue: level })} {value}
+          </Badge>
+        ))}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.performerFlagSync.judged", {
+          films: result.films_judged ?? 0,
+          actors: result.actors_judged ?? 0,
+        })}
+      </Text>
     </Stack>
   );
 }

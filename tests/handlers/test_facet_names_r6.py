@@ -162,7 +162,7 @@ async def test_film_level_rule_keeps_the_changed_name_after_rescraping_and_leave
     result = await _run(handler)
 
     assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 3, "職業女子": 1}
-    assert result.publisher.film_rules == 1
+    assert result.publisher.film_rules == 2  # 一部片两条结论 (改前的名字 + 站点原写法), 按条计
     async with repo._session() as session:
         rows = (await session.exec(select(FacetFilmRule))).all()
     assert {(r.source_name, r.target_name) for r in rows} == {
@@ -406,11 +406,11 @@ async def test_film_rules_revert_in_newest_first_order_leaves_nothing_behind(rep
     await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "X", "A")], task_id=101)
     await repo.upsert_film_rules(FacetKind.PUBLISHER, [(7, "X", "B")], task_id=102)
 
-    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 102) == (0, 1)
+    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 102) == (0, 1, 0)
     async with repo._session() as session:
         [row] = (await session.exec(select(FacetFilmRule))).all()
     assert (row.target_name, row.task_id) == ("A", 101)
-    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 101) == (1, 0)
+    assert await repo.revert_film_rules(FacetKind.PUBLISHER, 101) == (1, 0, 0)
     assert await _film_rule_ids(repo) == set()
 
 
