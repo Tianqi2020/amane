@@ -16,6 +16,7 @@ import structlog
 from ..config import HotSettings
 from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
 from ..db.repo_types import FacetRename, MetadataFacetChange
+from ..library.outputs import media_arg, owned_by
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
@@ -131,6 +132,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             logger.warning("nfo path render failed", path=media.path, error=str(exc))
             return None
 
+    @owned_by(media_arg())
     async def _patch_one(
         self, media: MediaFile, metadata: Metadata | None, library: Library | None, renames: Sequence[FacetRename]
     ) -> FileMarksNfoOutcome:
