@@ -1,0 +1,207 @@
+import { Badge, Box, Button, Group, Image, Paper, Stack, Text } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type { ParseKeys } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  listImageReviewsOptions,
+  listImageReviewsQueryKey,
+  listUnresolvedQueryKey,
+  resolveImageReviewMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type { ImageCandidate, ImageReviewItem, ImageReviewKind } from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { extractErrorMessage } from "@/lib/api-error";
+import { exhaustiveRecord } from "@/lib/exhaustive";
+import { proxyImageUrl } from "@/lib/utils";
+
+const PAGE_SIZE = 20;
+
+const KIND_I18N_KEY = exhaustiveRecord<ImageReviewKind>()({
+  cover_mismatch: "images.kind.cover_mismatch",
+  low_resolution: "images.kind.low_resolution",
+  local_differs: "images.kind.local_differs",
+} as const satisfies Record<ImageReviewKind, ParseKeys<"nfoReviews">>);
+
+/** 待审条数 (标签页徽标用). */
+export function useImageReviewPendingCount(): number {
+  const { data } = useQuery(
+    listImageReviewsOptions({ query: { status: "pending", offset: 0, limit: 1 } }),
+  );
+  return data?.total ?? 0;
+}
+
+function Candidate({
+  candidate,
+  busy,
+  onChoose,
+}: {
+  candidate: ImageCandidate;
+  busy: boolean;
+  onChoose: () => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const isLocal = candidate.role === "local";
+  return (
+    <Stack gap={4} w={220}>
+      {isLocal ? (
+        <Box
+          h={150}
+          style={{
+            border: "1px dashed var(--mantine-color-gray-5)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Text size="xs" c="dimmed" px="xs" style={{ wordBreak: "break-all" }}>
+            {candidate.url}
+          </Text>
+        </Box>
+      ) : (
+        <Image src={proxyImageUrl(candidate.url)} h={150} fit="contain" alt={candidate.site} />
+      )}
+      <Group gap={4}>
+        <Badge size="sm" variant="light" tt="none">
+          {t(`images.role.${candidate.role}`, { defaultValue: candidate.role })}
+        </Badge>
+        {candidate.site !== "" && (
+          <Badge size="sm" variant="outline" tt="none">
+            {candidate.site}
+          </Badge>
+        )}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {candidate.width != null && candidate.height != null
+          ? `${candidate.width}x${candidate.height}`
+          : "—"}
+        {candidate.distance != null && candidate.role !== "primary"
+          ? ` · ${t("images.distance", { value: candidate.distance })}`
+          : ""}
+      </Text>
+      {!isLocal && (
+        <Button size="compact-xs" variant="light" disabled={busy} onClick={onChoose}>
+          {t("images.choose")}
+        </Button>
+      )}
+    </Stack>
+  );
+}
+
+function ReviewCard({
+  item,
+  busy,
+  onResolve,
+}: {
+  item: ImageReviewItem;
+  busy: boolean;
+  onResolve: (id: number, action: "choose" | "keep", url?: string) => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  return (
+    <Paper withBorder p="sm" radius="md" id={`review-images-${item.id}`}>
+      <Group justify="space-between" wrap="nowrap" mb="xs">
+        <Box style={{ minWidth: 0 }}>
+          <Group gap="xs">
+            <Link
+              to="/meta/$metadataId"
+              params={{ metadataId: String(item.metadata_id) }}
+              style={{
+                color: "var(--mantine-color-anchor)",
+                fontWeight: 600,
+                fontSize: "var(--mantine-font-size-sm)",
+              }}
+            >
+              {item.number}
+            </Link>
+            <Badge size="sm" color="orange" variant="light" tt="none">
+              {t(KIND_I18N_KEY[item.kind])}
+            </Badge>
+          </Group>
+          <Text size="xs" c="dimmed">
+            {item.reason}
+          </Text>
+        </Box>
+        {item.status === "pending" ? (
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={busy}
+            onClick={() => onResolve(item.id, "keep")}
+          >
+            {t("images.keep")}
+          </Button>
+        ) : (
+          <Badge color="teal" variant="light">
+            {item.resolution != null ? t(`images.resolution.${item.resolution}`) : t("resolved")}
+          </Badge>
+        )}
+      </Group>
+      <Group gap="md" align="flex-start" wrap="wrap">
+        {item.candidates.map((candidate) => (
+          <Candidate
+            key={`${candidate.role}-${candidate.url}`}
+            candidate={candidate}
+            busy={busy || item.status !== "pending"}
+            onChoose={() => onResolve(item.id, "choose", candidate.url)}
+          />
+        ))}
+      </Group>
+    </Paper>
+  );
+}
+
+/** 图片待审: 缩略图并排对比, 点一张就定 (封面锁定为它); 也可保持现状. */
+export function ImageReviews() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [page, setPage] = useState(1);
+  const { data, isLoading } = useQuery(
+    listImageReviewsOptions({
+      query: { status: "pending", offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+    }),
+  );
+  const options = {
+    onSuccess: () => notifications.show({ message: t("images.done"), color: "teal" }),
+    onError: (err: unknown) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: listImageReviewsQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+    },
+  };
+  const resolve = useMutation({ ...resolveImageReviewMutation(), ...options });
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  return (
+    <Stack gap="md">
+      <Text size="sm" c="dimmed">
+        {t("images.hint")}
+      </Text>
+      {items.length === 0 && !isLoading ? (
+        <Text c="dimmed" ta="center" py="xl">
+          {t("images.empty")}
+        </Text>
+      ) : (
+        <Stack gap="sm">
+          {items.map((item) => (
+            <ReviewCard
+              key={item.id}
+              item={item}
+              busy={resolve.isPending}
+              onResolve={(id, action, url) =>
+                resolve.mutate({ path: { review_id: id }, body: { action, url: url ?? null } })
+              }
+            />
+          ))}
+        </Stack>
+      )}
+      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+    </Stack>
+  );
+}

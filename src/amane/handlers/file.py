@@ -103,6 +103,9 @@ from .models import (
 )
 from .protocol import TaskHandler, TaskResult
 from .series_folder import series_folder_gate
+from .unresolved import describe as describe_unresolved
+from .unresolved import gate_kinds as parse_gate_kinds
+from .unresolved import unresolved_gate
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -2021,6 +2024,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             else:
                 await self.report_progress(0, total, "organize")
                 baseline = start_hot
+                # 落盘前确认: 整批文件的未决项一次查完 (类别按每个文件开始时的设置再筛).
+                unresolved_by_meta = await self._repo.unresolved_items(
+                    {mf.metadata_id for mf in live if mf.metadata_id is not None}
+                )
                 for i, media_file in enumerate(live, start=1):
                     path_str = media_file.path
                     file_path = Path(path_str)
@@ -2059,6 +2066,33 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 source=path_str,
                                 note=f"视频是否为这部片待确认 ({held.verdict.value if held.verdict else '-'})"
                                 + (f": {held.reason}" if held.reason else ""),
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    if held_items := unresolved_gate(
+                        unresolved_by_meta, media_file.metadata_id, parse_gate_kinds(file_hot.nfo.gate_kinds)
+                    ):
+                        # 影片 / 演员 / 片商 / 封面等还有待审项: 不移动、不写 NFO、不动图片, 留在原处待人工处理 (落盘前确认).
+                        # 同 identity_gate 放在整理内部, 已在队列里的整理任务也被拦下; 处理完后下次整理自动放行.
+                        summary = describe_unresolved(held_items)
+                        conflicted += _record_conflicts(
+                            conflicts,
+                            [
+                                OrganizeConflict(
+                                    path=path_str,
+                                    target="",
+                                    reason=OrganizeConflictReason.unresolved_reviews,
+                                    detail=summary,
+                                )
+                            ],
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.UNRESOLVED,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"落盘前确认: 还有待审项 ({summary}), 处理后再整理",
                             )
                         await self.report_progress(i, total, file_path.name)
                         continue
