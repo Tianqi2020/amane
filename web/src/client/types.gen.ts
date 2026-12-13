@@ -629,6 +629,7 @@ export type ActorResponse = {
      * Is Favorite
      */
     is_favorite?: boolean | null;
+    performer_flag?: PerformerFlagInfo | null;
     /**
      * Updated At
      */
@@ -3091,6 +3092,66 @@ export type FacetDedupSubmission = {
 };
 
 /**
+ * FacetFilmRuleListResponse
+ */
+export type FacetFilmRuleListResponse = {
+    /**
+     * Items
+     */
+    items: Array<FacetFilmRuleResponse>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * FacetFilmRuleResponse
+ *
+ * 逐片结论: 这部片的片商 / 发行商字段写着 ``source_name`` 时改成 ``target_name`` (只管这一部片, 重刮时照此写回).
+ */
+export type FacetFilmRuleResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     *
+     * 影片番号 (影片已不在时为空)
+     */
+    number: string | null;
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * Target Name
+     */
+    target_name: string;
+    /**
+     * Task Id
+     *
+     * 写入 (或最后一次改写) 它的同步任务号
+     */
+    task_id: number | null;
+    /**
+     * Created At
+     *
+     * 写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务
+     */
+    created_at: string;
+};
+
+/**
  * FacetKind
  */
 export type FacetKind = 'actor' | 'director' | 'tag' | 'studio' | 'publisher' | 'series' | 'user_tag';
@@ -3296,6 +3357,14 @@ export type FacetNamesByFilmConflict = {
      * Moved
      */
     moved?: number;
+    /**
+     * Suspect
+     */
+    suspect?: boolean;
+    /**
+     * Own Films
+     */
+    own_films?: number;
 };
 
 /**
@@ -3614,6 +3683,14 @@ export type FacetNamesKindOutcome = {
      * Film Rules
      */
     film_rules?: number;
+    /**
+     * Snapshot Mismatches
+     */
+    snapshot_mismatches?: Array<FacetNamesSnapshotMismatch>;
+    /**
+     * Snapshot Mismatches Total
+     */
+    snapshot_mismatches_total?: number;
     /**
      * Reverted Skip
      */
@@ -3952,6 +4029,10 @@ export type FacetNamesRevertKind = {
      */
     film_rules_restored?: number;
     /**
+     * Film Rules Recovered
+     */
+    film_rules_recovered?: number;
+    /**
      * Marked Names
      */
     marked_names?: number;
@@ -4021,6 +4102,47 @@ export type FacetNamesSideEvidence = {
      * Samples
      */
     samples?: Array<string>;
+};
+
+/**
+ * FacetNamesSnapshotMismatch
+ *
+ * 快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).
+ *
+ * 只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).
+ *
+ * 刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,
+ * 也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).
+ */
+export type FacetNamesSnapshotMismatch = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Snapshot Id
+     */
+    snapshot_id: number;
+    /**
+     * Snapshot Brand
+     */
+    snapshot_brand?: string | null;
+    /**
+     * Live Id
+     */
+    live_id: number;
+    /**
+     * Live Brand
+     */
+    live_brand?: string | null;
+    /**
+     * R18 Sourced
+     */
+    r18_sourced?: boolean;
 };
 
 /**
@@ -4801,6 +4923,16 @@ export type FilePhaseSummary = {
 };
 
 /**
+ * FlagFilterLevel
+ */
+export type FlagFilterLevel = 'confirmed' | 'suspected' | 'name_only' | 'any';
+
+/**
+ * FlagLevel
+ */
+export type FlagLevel = 'confirmed' | 'suspected' | 'name_only';
+
+/**
  * FootprintNoticeKind
  *
  * 未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.
@@ -5218,6 +5350,7 @@ export type HotSettings = {
     legacy_cleanup?: LegacyCleanupConfig;
     trash?: TrashConfig;
     sources?: SourcesConfig;
+    performer_flag?: PerformerFlagConfig;
     /**
      * Plugins
      */
@@ -8103,6 +8236,7 @@ export type MetadataListItem = {
      * Missing Source None
      */
     missing_source_none?: Array<CompletenessItem>;
+    performer_flag?: PerformerFlagInfo | null;
     /**
      * Created At
      */
@@ -8426,6 +8560,7 @@ export type MetadataResponse = {
      * Missing Source None
      */
     missing_source_none?: Array<CompletenessItem>;
+    performer_flag?: PerformerFlagInfo | null;
     /**
      * Created At
      */
@@ -9564,6 +9699,293 @@ export type PathTemplateSchemaResponse = {
      * Subtitle Extensions Default
      */
     subtitle_extensions_default: Array<string>;
+};
+
+/**
+ * PerformerCategory
+ */
+export type PerformerCategory = 'newhalf' | 'otokonoko' | 'crossdresser' | 'crossdress_any' | 'unknown';
+
+/**
+ * PerformerFlagBasis
+ */
+export type PerformerFlagBasis = {
+    /**
+     * Source
+     *
+     * 依据来源: dmm / av_somurie / nhpedia
+     */
+    source: string;
+    /**
+     * Text
+     *
+     * 来源上的原文依据 (日文类目名、定义句片段、文章统计)
+     */
+    text: string;
+    /**
+     * 按映射得到的类别
+     */
+    category: PerformerCategory;
+};
+
+/**
+ * PerformerFlagConfig
+ *
+ * (fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置.
+ */
+export type PerformerFlagConfig = {
+    /**
+     * Enabled
+     *
+     * 启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留
+     */
+    enabled?: boolean;
+    /**
+     * Av Somurie
+     *
+     * 使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)
+     */
+    av_somurie?: boolean;
+    /**
+     * Nhpedia
+     *
+     * 使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)
+     */
+    nhpedia?: boolean;
+    /**
+     * Auto Sync
+     *
+     * 按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步
+     */
+    auto_sync?: boolean;
+    /**
+     * Sync Interval Days
+     *
+     * 自动同步的间隔 (天)
+     */
+    sync_interval_days?: number;
+    /**
+     * Nhpedia Pages Per Run
+     *
+     * NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)
+     */
+    nhpedia_pages_per_run?: number;
+    /**
+     * Nhpedia Refresh Days
+     *
+     * NHpedia 演员页取过之后多少天再取一次
+     */
+    nhpedia_refresh_days?: number;
+    /**
+     * Recompute Min Interval Minutes
+     *
+     * 刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算
+     */
+    recompute_min_interval_minutes?: number;
+};
+
+/**
+ * PerformerFlagInfo
+ *
+ * 一部片或一位演员的标记. 只给出可能含 / 是变性/伪娘类演员的提示和依据, 不代表已核实.
+ */
+export type PerformerFlagInfo = {
+    /**
+     * 确认 / 疑似 (仅影片) / 只同名
+     */
+    level: FlagLevel;
+    /**
+     * Prompted
+     *
+     * 界面是否提示 (单名演员只同名时不提示)
+     */
+    prompted: boolean;
+    /**
+     * Categories
+     *
+     * 类别 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知)
+     */
+    categories: Array<PerformerCategory>;
+    /**
+     * Category Conflict
+     *
+     * 几个来源给出的类别不一致
+     */
+    category_conflict: boolean;
+    /**
+     * Evidence
+     *
+     * 依据: 来源条目与共同番号 / DMM 类目 / 作品 / 演员
+     */
+    evidence: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Category Bases
+     *
+     * 类别依据的来源原文
+     */
+    category_bases: Array<PerformerFlagBasis>;
+};
+
+/**
+ * PerformerFlagRecomputeResult
+ */
+export type PerformerFlagRecomputeResult = {
+    /**
+     * Type
+     */
+    type?: 'performer_flag_recompute';
+    /**
+     * Films
+     */
+    films?: {
+        [key: string]: number;
+    };
+    /**
+     * Actors
+     */
+    actors?: {
+        [key: string]: number;
+    };
+    /**
+     * Films Judged
+     */
+    films_judged?: number;
+    /**
+     * Actors Judged
+     */
+    actors_judged?: number;
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
+};
+
+/**
+ * PerformerFlagSourceStatus
+ */
+export type PerformerFlagSourceStatus = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Actors
+     */
+    actors: number;
+    /**
+     * Works
+     */
+    works: number;
+    /**
+     * Last Success At
+     */
+    last_success_at?: string | null;
+    /**
+     * Pages
+     *
+     * NHpedia 演员页队列: 状态 -> 页数
+     */
+    pages?: {
+        [key: string]: number;
+    };
+};
+
+/**
+ * PerformerFlagStatus
+ */
+export type PerformerFlagStatus = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Sources
+     */
+    sources: Array<PerformerFlagSourceStatus>;
+    /**
+     * Movie Flags
+     *
+     * 影片标记数, 按等级
+     */
+    movie_flags: {
+        [key: string]: number;
+    };
+    /**
+     * Actor Flags
+     *
+     * 演员标记数, 按等级
+     */
+    actor_flags: {
+        [key: string]: number;
+    };
+};
+
+/**
+ * PerformerFlagSyncResponse
+ */
+export type PerformerFlagSyncResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 PERFORMER_FLAG_SYNC 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * PerformerFlagSyncResult
+ */
+export type PerformerFlagSyncResult = {
+    /**
+     * Type
+     */
+    type?: 'performer_flag_sync';
+    /**
+     * Av Somurie Posts
+     */
+    av_somurie_posts?: number;
+    /**
+     * Av Somurie Actors
+     */
+    av_somurie_actors?: number;
+    /**
+     * Av Somurie Works
+     */
+    av_somurie_works?: number;
+    /**
+     * Nhpedia Listed
+     */
+    nhpedia_listed?: number;
+    /**
+     * Nhpedia Fetched
+     */
+    nhpedia_fetched?: number;
+    /**
+     * Nhpedia Pending
+     */
+    nhpedia_pending?: number;
+    /**
+     * Nhpedia Missing
+     */
+    nhpedia_missing?: number;
+    /**
+     * Requests
+     */
+    requests?: number;
+    /**
+     * Stopped
+     */
+    stopped?: string | null;
+    /**
+     * Recompute Queued
+     */
+    recompute_queued?: boolean;
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
 };
 
 /**
@@ -14534,6 +14956,10 @@ export type TaskResponse = {
     } & FacetDedupResult) | ({
         type: 'facet_names_sync';
     } & FacetNamesSyncResult) | ({
+        type: 'performer_flag_sync';
+    } & PerformerFlagSyncResult) | ({
+        type: 'performer_flag_recompute';
+    } & PerformerFlagRecomputeResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
@@ -14641,7 +15067,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'performer_flag_sync' | 'performer_flag_recompute';
 
 /**
  * TaskWorkerHoldRequest
@@ -17359,6 +17785,18 @@ export type ListMetadataData = {
          * With missing / missing_required: ignore items no source provides
          */
         missing_unscraped?: boolean;
+        /**
+         * Performer Flag
+         *
+         * Filter by performer flag level (confirmed / suspected / name_only / any prompted)
+         */
+        performer_flag?: FlagFilterLevel | null;
+        /**
+         * Performer Category
+         *
+         * Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR
+         */
+        performer_category?: Array<PerformerCategory> | null;
     };
     url: '/api/metadata';
 };
@@ -18873,6 +19311,52 @@ export type BackfillSourcesResponses = {
 
 export type BackfillSourcesResponse = BackfillSourcesResponses[keyof BackfillSourcesResponses];
 
+export type SyncPerformerFlagData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Recompute Only
+         */
+        recompute_only?: boolean;
+    };
+    url: '/api/performer-flag/sync';
+};
+
+export type SyncPerformerFlagErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SyncPerformerFlagError = SyncPerformerFlagErrors[keyof SyncPerformerFlagErrors];
+
+export type SyncPerformerFlagResponses = {
+    /**
+     * Successful Response
+     */
+    202: PerformerFlagSyncResponse;
+};
+
+export type SyncPerformerFlagResponse = SyncPerformerFlagResponses[keyof SyncPerformerFlagResponses];
+
+export type PerformerFlagStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/performer-flag/status';
+};
+
+export type PerformerFlagStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: PerformerFlagStatus;
+};
+
+export type PerformerFlagStatusResponse = PerformerFlagStatusResponses[keyof PerformerFlagStatusResponses];
+
 export type ListUnmaskRecordsData = {
     body?: never;
     path?: never;
@@ -20071,6 +20555,46 @@ export type ClearNameRevertResponses = {
 };
 
 export type ClearNameRevertResponse = ClearNameRevertResponses[keyof ClearNameRevertResponses];
+
+export type ListFilmRulesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         *
+         * 只看片商 (studio) 或发行商 (publisher)
+         */
+        kind?: FacetKind | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/facets/film-rules';
+};
+
+export type ListFilmRulesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListFilmRulesError = ListFilmRulesErrors[keyof ListFilmRulesErrors];
+
+export type ListFilmRulesResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetFilmRuleListResponse;
+};
+
+export type ListFilmRulesResponse = ListFilmRulesResponses[keyof ListFilmRulesResponses];
 
 export type ListFacetsData = {
     body?: never;
