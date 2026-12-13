@@ -325,6 +325,43 @@ class TestMediaFileRepo:
         assert await repo.count_media_files(has_subtitle=False) == 2
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_has_subtitle_filter_uses_the_judgement_over_the_fact(self, repo: Repository):
+        """有字幕文件 (事实真) 但判为非中文的不进「中字」筛选; 判为中文的进; 未判定的按事实."""
+        japanese = await repo.create_media_file(
+            library_id=1, path="/v/J-001.mp4", has_external_subtitle=True, chinese_subtitle=False
+        )
+        chinese = await repo.create_media_file(
+            library_id=1, path="/v/C-001.mp4", has_external_subtitle=True, chinese_subtitle=True
+        )
+        unjudged = await repo.create_media_file(library_id=1, path="/v/U-001.mp4", has_external_subtitle=True)
+        none = await repo.create_media_file(library_id=1, path="/v/N-001.mp4", chinese_subtitle=False)
+        assert [m.has_subtitle for m in (japanese, chinese, unjudged, none)] == [False, True, True, False]
+
+        found = await repo.list_media_files(has_subtitle=True, limit=None)
+        assert {f.path for f in found} == {"/v/C-001.mp4", "/v/U-001.mp4"}
+        without = await repo.list_media_files(has_subtitle=False, limit=None)
+        assert {f.path for f in without} == {"/v/J-001.mp4", "/v/N-001.mp4"}
+        assert await repo.count_media_files(has_subtitle=True) == 2
+        assert await repo.count_media_files(has_subtitle=False) == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_metadata_has_subtitle_filter_uses_the_judgement(self, repo: Repository):
+        ja = await repo.upsert_metadata(number="SUB-JA")
+        zh = await repo.upsert_metadata(number="SUB-ZH")
+        assert ja.id and zh.id
+        for number, meta, verdict in (("J-1", ja, False), ("C-1", zh, True)):
+            media = await repo.create_media_file(
+                library_id=1, path=f"/v/{number}.mp4", has_external_subtitle=True, chinese_subtitle=verdict
+            )
+            assert media.id is not None
+            await repo.update_media_file(media.id, metadata_id=meta.id)
+
+        items, _ = await repo.list_metadata(has_subtitle=True, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
+        assert [m.number for m in items] == ["SUB-ZH"]
+        items, _ = await repo.list_metadata(has_subtitle=False, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
+        assert [m.number for m in items] == ["SUB-JA"]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_list_metadata_has_subtitle_filter_follows_external_subtitle_only(self, repo: Repository):
         by_name = await repo.upsert_metadata(number="SUB-NAME")
         by_file = await repo.upsert_metadata(number="SUB-FILE")
