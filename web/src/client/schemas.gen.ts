@@ -15213,6 +15213,7 @@ export const MetadataDiscardRequestSchema = {
             default: ''
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'MetadataDiscardRequest',
     description: '弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.'
@@ -15348,6 +15349,7 @@ export const MetadataDiscardRestoreRequestSchema = {
             default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'MetadataDiscardRestoreRequest'
 } as const;
