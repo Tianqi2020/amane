@@ -23,7 +23,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 **请求日志打点** (`api/middleware.py`): `LoggingMiddleware` 是最外层用户中间件 (见 [api.md](api.md)), 每个请求一条 `request completed` (info); 端点和内层中间件的**未捕获异常**在 Starlette 500 兜底前记 `request failed` (error, 含 traceback) 再重抛. 手动 `HTTPException` 在 `ExceptionMiddleware` 被转成响应, 只打 `request completed` + 状态码, 不会重复打 `request failed`. 降噪路径 (`/api/ws`, `/favicon.ico`, `/api/system/desktop` — 后者是菜单栏每 3s 轮询) 降为 debug. handler 不自行打点请求结果.
 
-**打点约定**: Worker 在 `task started` 时打印 payload 全量; scrape 等 handler 用 `current().debug/info/...`. WebClient 的 `request retry` 是 info — 重试属预期路径; 最终失败的 `request failed` 在 Recorder 活跃时降为 debug, 结构化失败以 `http exchange` + `http/index.jsonl` 为准.
+**打点约定**: Worker 在 `task started` 时打印 payload 全量; scrape 等 handler 用 `current().debug/info/...`. WebClient 的 `request retry` 是 info — 重试属预期路径; 最终失败的 `request failed` 在 Recorder 活跃时降为 debug, 结构化失败以 `http exchange` + `http/index.jsonl` 为准. `http exchange` 与 `http/index.jsonl` 的 `elapsed_ms` 只计真正发请求到收完 (含重试间隔), 等并发名额与限速许可的时间单独记 `queue_ms` (Q184; 旧记录里 `elapsed_ms` 含排队, 没有 `queue_ms`); 看「请求变慢」用 `elapsed_ms`, 看「被限速挤占」用 `queue_ms`.
 
 ## 数据库慢路径日志
 

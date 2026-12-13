@@ -1508,7 +1508,8 @@ class IdentityReview(SQLModel, table=True):
     media_file_id: int = Field(foreign_key="media_files.id", ondelete="CASCADE")
     kind: IdentityReviewKind = Field(default=IdentityReviewKind.NFO)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
-    verdict: IdentityVerdict
+    verdict: IdentityVerdict | None = None
+    """大模型的判定; 待确认的行一定有值. 结案为 ``recheck_passed`` 时清空 (旧结论搬进 ``prior_findings``), 不再冒充现状."""
     confidence: float | None = None
     """大模型给出的把握程度; 没有判断时为 None."""
     reason: str = ""
@@ -1525,6 +1526,9 @@ class IdentityReview(SQLModel, table=True):
     #: 用户点「是旧 NFO 那部 / 是网上那部」前的状态 (status / resolution / 被这次点击放行的 raw 快照键), 撤销时按它恢复.
     prev_state: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     """拦下它的任务所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
+    #: 结案为 ``recheck_passed`` 时从本行清掉的旧结论, 按结案先后追加, 只留作追溯 (处理留记录, 不覆盖原始). 每项:
+    #: ``verdict`` / ``confidence`` / ``reason`` / ``file_duration`` / ``difference_reasons`` / ``differences`` / ``settled_at``.
+    prior_findings: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

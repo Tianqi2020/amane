@@ -769,6 +769,26 @@ async def test_sync_judges_inside_the_write_transaction(repo: Repository, tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_withdraw_duration_review_archives_finding_and_clears_columns(repo: Repository, tmp_path: Path) -> None:
+    """Q183: 片长审核撤回 (放宽后相符) 同样把旧结论追加进 prior_findings, 本行判定 / 理由 / 片长清空."""
+    meta_id, (media_id,) = await _film(repo, tmp_path, "WWW-001", 100, [130 * 60.0])
+    await repo.sync_duration_review(meta_id, tolerance_percent=10, tolerance_minutes=5)
+    held = await _dur(repo, media_id)
+    assert held is not None and held.verdict is IdentityVerdict.DURATION and held.reason
+    old_reason = held.reason
+    result = await repo.sync_duration_review(meta_id, tolerance_percent=50, tolerance_minutes=5)
+    assert result.cleared_files == [media_id]
+    review = await _dur(repo, media_id)
+    assert review is not None and review.resolution is IdentityResolution.RECHECKED
+    assert review.status is IdentityReviewStatus.RESOLVED
+    assert review.verdict is None and review.reason == "" and review.file_duration is None
+    assert review.difference_reasons == [] and review.differences == []
+    assert review.prior_findings is not None and len(review.prior_findings) == 1
+    prior = review.prior_findings[0]
+    assert prior["verdict"] == "duration" and prior["reason"] == old_reason and prior["settled_at"]
+
+
+@pytest.mark.asyncio
 async def test_scan_clears_duration_on_size_change_and_rechecks(
     repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
