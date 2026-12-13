@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import {
   clearNameRevertMutation,
   getTaskOptions,
+  listFilmRulesOptions,
   listNameRevertsOptions,
   listNameRevertsQueryKey,
   listTasksOptions,
@@ -85,6 +86,7 @@ function SyncTab() {
         merged: sum((p) => p.entities_merged),
         byFilm: sum((p) => p.by_film_rules),
         filmChanges: sum((p) => p.film_changes),
+        filmRules: sum((p) => p.film_rules),
         films: sum((p) => p.films_changed),
       }),
       confirmLabel: t("facetNames.run"),
@@ -239,7 +241,10 @@ function RevertTab() {
           marked: parts.reduce((total, part) => total + (part.marked_names ?? 0), 0),
           filmRules: parts.reduce(
             (total, part) =>
-              total + (part.film_rules_removed ?? 0) + (part.film_rules_restored ?? 0),
+              total +
+              (part.film_rules_removed ?? 0) +
+              (part.film_rules_restored ?? 0) +
+              (part.film_rules_recovered ?? 0),
             0,
           ),
         }) +
@@ -337,6 +342,108 @@ function RevertTab() {
           </Group>
         ))
       )}
+    </Stack>
+  );
+}
+
+const FILM_RULES_PAGE = 50;
+
+/** 逐片结论 (只读): 类型筛选 + 分页. */
+function FilmRulesTab() {
+  const { t } = useTranslation("metadata");
+  const [kind, setKind] = useState<string>("all");
+  const [page, setPage] = useState(0);
+  const query = useQuery({
+    ...listFilmRulesOptions({
+      query: {
+        kind: kind === "all" ? undefined : (kind as NameKind),
+        offset: page * FILM_RULES_PAGE,
+        limit: FILM_RULES_PAGE,
+      },
+    }),
+    placeholderData: (previous) => previous,
+  });
+  const data = query.data;
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / FILM_RULES_PAGE));
+  return (
+    <Stack gap="xs">
+      <Text size="sm" c="dimmed">
+        {t("facetNames.filmRules.intro", { total: data?.total ?? 0 })}
+      </Text>
+      <Select
+        label={t("facetNames.filmRules.kind")}
+        data={[
+          { value: "all", label: t("facetNames.filmRules.all") },
+          { value: "studio", label: t("facetNames.filmRules.studio") },
+          { value: "publisher", label: t("facetNames.filmRules.publisher") },
+        ]}
+        value={kind}
+        onChange={(value) => {
+          setKind(value ?? "all");
+          setPage(0);
+        }}
+        allowDeselect={false}
+        w={200}
+      />
+      {query.isPending ? (
+        <Loader size="sm" />
+      ) : (data?.items ?? []).length === 0 ? (
+        <Text size="sm" c="dimmed">
+          {t("facetNames.filmRules.empty")}
+        </Text>
+      ) : (
+        <Table.ScrollContainer minWidth={520} mah={420}>
+          <Table striped withTableBorder stickyHeader>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>{t("facetNames.filmRules.kind")}</Table.Th>
+                <Table.Th>{t("facetNames.filmRules.number")}</Table.Th>
+                <Table.Th>{t("facetNames.filmRules.source")}</Table.Th>
+                <Table.Th>{t("facetNames.filmRules.target")}</Table.Th>
+                <Table.Th>{t("facetNames.filmRules.task")}</Table.Th>
+                <Table.Th>{t("facetNames.filmRules.time")}</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {(data?.items ?? []).map((item) => (
+                <Table.Tr key={item.id}>
+                  <Table.Td>
+                    {item.kind === "studio"
+                      ? t("facetNames.filmRules.studio")
+                      : t("facetNames.filmRules.publisher")}
+                  </Table.Td>
+                  <Table.Td>{item.number ?? "-"}</Table.Td>
+                  <Table.Td>{item.source_name}</Table.Td>
+                  <Table.Td>{item.target_name}</Table.Td>
+                  <Table.Td>{item.task_id ?? "-"}</Table.Td>
+                  <Table.Td>{new Date(item.created_at).toLocaleString()}</Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      )}
+      <Group gap="xs">
+        <Button
+          size="compact-xs"
+          variant="default"
+          disabled={page === 0}
+          onClick={() => setPage(page - 1)}
+        >
+          {t("facetNames.filmRules.prev")}
+        </Button>
+        <Text size="xs" c="dimmed">
+          {page + 1} / {pages}
+        </Text>
+        <Button
+          size="compact-xs"
+          variant="default"
+          disabled={page + 1 >= pages}
+          onClick={() => setPage(page + 1)}
+        >
+          {t("facetNames.filmRules.next")}
+        </Button>
+      </Group>
     </Stack>
   );
 }
@@ -442,6 +549,7 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
             <Tabs.List>
               <Tabs.Tab value="sync">{t("facetNames.tabs.sync")}</Tabs.Tab>
               <Tabs.Tab value="unmapped">{t("facetNames.tabs.unmapped")}</Tabs.Tab>
+              <Tabs.Tab value="filmRules">{t("facetNames.tabs.filmRules")}</Tabs.Tab>
               <Tabs.Tab value="revert">{t("facetNames.tabs.revert")}</Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value="sync" pt="sm">
@@ -449,6 +557,9 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
             </Tabs.Panel>
             <Tabs.Panel value="unmapped" pt="sm">
               <UnmappedTab kind={kind} />
+            </Tabs.Panel>
+            <Tabs.Panel value="filmRules" pt="sm">
+              <FilmRulesTab />
             </Tabs.Panel>
             <Tabs.Panel value="revert" pt="sm">
               <RevertTab />
