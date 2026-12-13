@@ -732,9 +732,12 @@ def test_move_into_trash_does_not_read_the_moved_file(
         return real(path, kind)
 
     monkeypatch.setattr(outputs_module, "take_print", spy)
-    fsops.remove(big, library_root=root)
+    bin_dir = root / TRASH_DIRNAME / "batch"
+    bin_dir.mkdir(parents=True)
+    fsops.move(big, bin_dir / "big.mp4", library_root=root)
     assert not any(TRASH_DIRNAME in p for p in seen)
-    assert current(store)[0]["action"] == "remove"
+    (row,) = current(store)
+    assert row["path"] == str(big) and row["action"] == "remove" and row["to_path"] == str(bin_dir / "big.mp4")
 
 
 def test_remove_tree_records_children_without_reading_trash(store: OutputsStore, root: Path) -> None:
