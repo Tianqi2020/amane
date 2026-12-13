@@ -39,15 +39,13 @@ def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> Non
     只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
     由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
 
-    ``keep_file_marks``: 新 path 里没有版本 / 中字标记时保留原值. 整理 / 还原改名按模板
-    (``{number}[-CD{cd?}].{ext}``), 文件名不再带 流出 / 破解 / 无码 / -C / -UC / 中字,
-    但版本 (查重依据) 与内嵌字幕是文件的属性, 改名不得清掉. 新 path 带标记时以路径为准.
+    ``keep_file_marks``: 新 path 里没有版本标记时保留原值. 整理 / 还原改名按模板
+    (``{number}[-CD{cd?}].{ext}``), 文件名不再带 流出 / 破解 / 无码 / -UC,
+    但版本 (查重依据) 是文件的属性, 改名不得清掉. 新 path 带标记时以路径为准.
     """
     phase = file_phase_from_path(media.path)
     if phase["mosaic"] is not None or not keep_file_marks:
         media.mosaic = phase["mosaic"]
-    if phase["has_subtitle"] or not keep_file_marks:
-        media.has_subtitle_in_name = phase["has_subtitle"]
 
 
 async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
@@ -73,7 +71,7 @@ async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
 
 
 def file_phase_of(media: MediaFile) -> FilePhase:
-    """从已落库列组装, 不再解析 path. 中字取文件名标记与同目录字幕的并集."""
+    """从已落库列组装, 不再解析 path. 中字取判为中文的同目录关联字幕."""
     return FilePhase(
         mosaic=media.mosaic,
         has_subtitle=media.has_subtitle,

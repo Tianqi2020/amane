@@ -4,12 +4,19 @@ import os
 import re
 import stat
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 from pydantic import AfterValidator
 
-from ..parsing.file_info import has_subtitle_in_dir
+from ..parsing.file_info import SubtitleIndex, has_subtitle_in_dir
+from ..parsing.subtitle_language import (
+    SUBTITLE_READ_LIMIT_BYTES,
+    SubtitleJudgement,
+    SubtitleVerdict,
+    judge_subtitle_bytes,
+)
 from ..utils.path import path_forms
 from ..utils.threads import in_thread
 
@@ -251,3 +258,49 @@ def has_companion_subtitle(video_path: Path, subtitle_extensions: Sequence[str])
     except OSError:
         return False
     return has_subtitle_in_dir(video_path, names, extensions)
+
+
+@dataclass(frozen=True, slots=True)
+class CompanionSubtitleReport:
+    """视频同目录关联字幕的逐份判定; 没有关联字幕时 ``files`` 为空."""
+
+    files: tuple[tuple[Path, SubtitleJudgement], ...] = ()
+
+    @property
+    def has_chinese(self) -> bool:
+        """任一份判为中文即真; 打中字标签只看它."""
+        return any(judgement.is_chinese for _, judgement in self.files)
+
+    @property
+    def unreadable(self) -> tuple[tuple[Path, SubtitleJudgement], ...]:
+        return tuple(item for item in self.files if item[1].verdict is SubtitleVerdict.UNREADABLE)
+
+
+def judge_subtitle_file(path: Path) -> SubtitleJudgement:
+    """只读前 ``SUBTITLE_READ_LIMIT_BYTES`` 字节判定语言; 读取失败按读不出, 不抛异常, 不改文件."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(SUBTITLE_READ_LIMIT_BYTES + 1)
+    except OSError as exc:
+        return SubtitleJudgement(SubtitleVerdict.UNREADABLE, reason=f"读取失败: {exc.__class__.__name__}: {exc}")
+    truncated = len(data) > SUBTITLE_READ_LIMIT_BYTES
+    return judge_subtitle_bytes(data[:SUBTITLE_READ_LIMIT_BYTES], truncated=truncated)
+
+
+@in_thread
+def judge_companion_subtitles(video_path: Path, subtitle_extensions: Sequence[str]) -> CompanionSubtitleReport:
+    """视频同目录 (不递归) 关联字幕逐份读取判定; 关联口径同 ``has_companion_subtitle``.
+
+    空扩展名列表关闭发现; 目录读不到按没有字幕处理.
+    """
+    extensions = {f".{ext.lower().lstrip('.')}" for ext in subtitle_extensions}
+    if not extensions:
+        return CompanionSubtitleReport()
+    try:
+        names = [entry.name for entry in os.scandir(video_path.parent) if entry.is_file()]
+    except OSError:
+        return CompanionSubtitleReport()
+    matched = sorted(SubtitleIndex(names, extensions).find(video_path), key=str.casefold)
+    return CompanionSubtitleReport(
+        tuple((video_path.parent / name, judge_subtitle_file(video_path.parent / name)) for name in matched)
+    )

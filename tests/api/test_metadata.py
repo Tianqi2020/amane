@@ -141,7 +141,9 @@ class TestMetadataHttp:
             actor_genders={"Mei": ActorGender.FEMALE},
         )
         assert meta.id is not None
-        media = await repo.create_media_file(library_id=1, path="/video/MIDV-001-C.mp4", number="ABC-001")
+        media = await repo.create_media_file(
+            library_id=1, path="/video/MIDV-001-C.mp4", number="ABC-001", has_external_subtitle=True
+        )
         assert media.id is not None
         await repo.update_media_file(media.id, status=MediaFileStatus.SCRAPED, metadata_id=meta.id)
 

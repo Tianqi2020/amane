@@ -298,7 +298,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
     ("src_name", "has_external_subtitle", "expect_tag"),
     [
         ("MIDV-123.mp4", False, False),
-        ("MIDV-123-C.mp4", False, True),
+        ("MIDV-123-C.mp4", False, False),  # 文件名里的 -C 不产生中字
         ("MIDV-123.mp4", True, True),
     ],
 )
@@ -306,7 +306,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
 async def test_nfo_has_subtitle_tag(
     resource_store: ResourceStore, tmp_path: Path, src_name: str, has_external_subtitle: bool, expect_tag: bool
 ):
-    """整理写出的 NFO: 文件名带中字标记或有外挂字幕时带中文字幕标签, 否则不带."""
+    """整理写出的 NFO: 有判为中文的外挂字幕时带中文字幕标签, 否则不带."""
     src = tmp_path / "src" / src_name
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
@@ -390,7 +390,7 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
     user_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), library_id=1, has_external_subtitle=True)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
