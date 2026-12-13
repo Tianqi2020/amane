@@ -81,9 +81,9 @@
     "en": "English"
   },
   "pagination": {
-    "totalItems": "({{count}} total)",
-    "totalItems_one": "({{count}} total)",
-    "totalItems_other": "({{count}} total)",
+    "totalItems": "({{groups}} total)",
+    "totalItems_one": "({{groups}} total)",
+    "totalItems_other": "({{groups}} total)",
     "range": "{{start}}–{{end}} of {{total}}",
     "pageSizeShort": "{{size}}/page",
     "loadedOfTotal": "Loaded {{loaded}} / {{total}}",
@@ -112,8 +112,8 @@
     "metadataUpdated": "Film updated",
     "metadataDeleted": "Film deleted",
     "configSaved": "Configuration saved",
-    "configInvalid_one": "Not saved: {{first}} ({{count}} problem, see the red text under the field)",
-    "configInvalid_other": "Not saved: {{first}} ({{count}} problems, see the red text under each field)",
+    "configInvalid_one": "Not saved: {{first}} ({{groups}} problem, see the red text under the field)",
+    "configInvalid_other": "Not saved: {{first}} ({{groups}} problems, see the red text under each field)",
     "watchPathAdded": "Watch path added",
     "watchPathRemoved": "Watch path removed",
     "watchPathUpdated": "Watch path updated",
@@ -137,8 +137,8 @@
     "userTagCreated": "User tag created",
     "userTagExists": "User tag already exists",
     "userTagAttached": "User tag attached",
-    "userTagBatchUpdated_one": "User tags updated on {{count}} title",
-    "userTagBatchUpdated_other": "User tags updated on {{count}} titles",
+    "userTagBatchUpdated_one": "User tags updated on {{groups}} title",
+    "userTagBatchUpdated_other": "User tags updated on {{groups}} titles",
     "userTagDetached": "User tag removed",
     "userTagDeleted": "User tag deleted",
     "facetDeleted": "Category deleted",
@@ -149,9 +149,9 @@
     "commentDeleted": "Comment deleted"
   },
   "batch": {
-    "selected": "{{count}} selected",
-    "selected_one": "{{count}} selected",
-    "selected_other": "{{count}} selected"
+    "selected": "{{groups}} selected",
+    "selected_one": "{{groups}} selected",
+    "selected_other": "{{groups}} selected"
   },
   "about": {
     "version": "v{{version}}",
@@ -164,8 +164,8 @@
     "openRelease": "Open GitHub Release",
     "restart": "Restart server",
     "restartConfirm": "Running tasks will be cancelled. Restart?",
-    "restartRunning_one": "{{count}} running task will be cancelled. Restart?",
-    "restartRunning_other": "{{count}} running tasks will be cancelled. Restart?",
+    "restartRunning_one": "{{groups}} running task will be cancelled. Restart?",
+    "restartRunning_other": "{{groups}} running tasks will be cancelled. Restart?",
     "restarting": "Restarting…"
   },
   "auth": {
@@ -235,6 +235,12 @@
     "onDemandFallback": {
       "title": "On-demand sources fall back to every scrape: {{sites}}",
       "body": "The main route could not be built (no other source is available), so {{sites}} is requested on every scrape instead of on demand. Check the other sources and plugins; the alert clears after a scrape with a working main route."
+    },
+    "scanOnlyDuplicates": {
+      "title": "Library \"{{library}}\" has {{groups}} group(s) of same-number files",
+      "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and version (version/source); the notice clears on the next scan once the duplicates are gone.",
+      "title_one": "systemAlerts.scanOnlyDuplicates.title",
+      "title_other": "systemAlerts.scanOnlyDuplicates.title"
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
