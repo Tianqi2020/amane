@@ -17,7 +17,15 @@ from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
 from amane.db.repos import UnmaskDecisionInput
 from amane.enums import MetadataField, SiteName, UnmaskDecisionAction
 from amane.handlers import CacheKind, RefreshHandler, RefreshPayload, ScanMode, ScrapeHandler, ScrapePayload
-from amane.library import CleanupInventory, InventorySource, InventoryStore, LibraryFileKind, LibraryHit, scan_inventory
+from amane.library import (
+    CleanupInventory,
+    InventorySource,
+    InventoryStore,
+    LibraryFileKind,
+    LibraryHit,
+    scan_inventory,
+    subtitle_judgement,
+)
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 from amane.observability import Recorder
 from amane.parsing import ContentType
@@ -31,6 +39,14 @@ if TYPE_CHECKING:
     from amane.media import ResourceStore
 
 # --- 辅助类 ---
+
+
+_ZH_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n\n2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\n"
+_JA_SRT = "1\n00:00:01,000 --> 00:00:03,000\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n2\n00:00:04,000 --> 00:00:06,000\nはい、すぐに行きますので、少し待ってください。\n"
+_ZH_JA_SRT = (
+    "1\n00:00:01,000 --> 00:00:03,000\n今天的天气真不错,我们一起去公园散步吧。\n今日は天気がいいから、公園へ散歩に行きましょう。\n\n"
+    "2\n00:00:04,000 --> 00:00:06,000\n好的,我马上就来,请你稍等一下。\nはい、すぐに行きますので、少し待ってください。\n"
+)
 
 
 class MockCrawler:
@@ -998,11 +1014,13 @@ class TestRefreshHandler:
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
-        ("subtitle_extensions", "subtitle_name", "stored", "expected"),
+        ("subtitle_extensions", "subtitle_text", "stored", "fact", "chinese", "outcome"),
         [
-            pytest.param([".srt"], "MIDV-771.srt", False, True, id="命中置真"),
-            pytest.param([".srt"], None, True, False, id="同目录无字幕置假"),
-            pytest.param([], "MIDV-771.srt", True, False, id="库关闭字幕发现置假"),
+            pytest.param([".srt"], _ZH_SRT, False, True, True, "chinese", id="中文字幕: 事实与判定都真"),
+            pytest.param([".srt"], _JA_SRT, True, True, False, "japanese", id="日文字幕: 事实真, 判定假"),
+            pytest.param([".srt"], _ZH_JA_SRT, False, True, True, "chinese", id="中日双语: 判中文"),
+            pytest.param([".srt"], None, True, False, False, "none", id="同目录无字幕"),
+            pytest.param([], _ZH_SRT, True, False, False, "disabled", id="库关闭字幕发现"),
         ],
     )
     async def test_scan_syncs_external_subtitle(
@@ -1010,23 +1028,25 @@ class TestRefreshHandler:
         repo: Repository,
         tmp_path: Path,
         subtitle_extensions: list[str],
-        subtitle_name: str | None,
+        subtitle_text: str | None,
         stored: bool,
-        expected: bool,
+        fact: bool,
+        chinese: bool,
+        outcome: str,
     ):
-        """存量行的外挂字幕标记只在库扫描时补齐: 迁移不回填, 登记与改 path 都不覆盖既有行."""
+        """存量行的字幕三列只在库扫描时补齐: 迁移不回填; 存量为真而字幕是日文的, 扫描后生效值转假, 事实仍真."""
         video = tmp_path / "MIDV-771.mp4"
         video.write_bytes(b"\x00" * 100)
-        if subtitle_name is not None:
-            (tmp_path / subtitle_name).write_text(
-                "今天的天气真不错,我们一起去公园散步吧。\n好的,我马上就来,请你稍等一下。\n", encoding="utf-8"
-            )
+        if subtitle_text is not None:
+            (tmp_path / "MIDV-771.srt").write_text(subtitle_text, encoding="utf-8")
         lib = await repo.create_library(
             name="t", path=str(tmp_path), write_nfo=False, subtitle_extensions=subtitle_extensions
         )
         assert lib.id is not None
         media = await repo.create_media_file(library_id=lib.id, path=str(video), has_external_subtitle=stored)
         assert media.id is not None
+        assert media.chinese_subtitle is None
+        assert media.has_subtitle is stored  # 没判定过: 生效值沿用旧值
 
         result = await RefreshHandler(repo=repo).handle(
             RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set())
@@ -1037,7 +1057,52 @@ class TestRefreshHandler:
         assert result.result.added == 0
         synced = await repo.get_media_file(media.id)
         assert synced is not None
-        assert synced.has_external_subtitle is expected
+        assert synced.has_external_subtitle is fact
+        assert synced.chinese_subtitle is chinese
+        assert synced.has_subtitle is chinese
+        assert synced.subtitle_judgement is not None
+        assert synced.subtitle_judgement["outcome"] == outcome
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_scan_newly_registered_video_gets_the_judgement(self, repo: Repository, tmp_path: Path):
+        """扫描登记新视频 (走命中里的字幕, 不重新列目录) 同样写判定记录."""
+        (tmp_path / "MIDV-775.mp4").write_bytes(b"\x00" * 100)
+        (tmp_path / "MIDV-775.srt").write_text(_JA_SRT, encoding="utf-8")
+        lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False, subtitle_extensions=[".srt"])
+        assert lib.id is not None
+
+        await RefreshHandler(repo=repo).handle(RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set()))
+
+        media = await repo.get_media_file_by_path(str(tmp_path / "MIDV-775.mp4"))
+        assert media is not None
+        assert (media.has_external_subtitle, media.chinese_subtitle, media.has_subtitle) == (True, False, False)
+        assert media.subtitle_judgement is not None
+        assert media.subtitle_judgement["outcome"] == "japanese"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_second_scan_does_not_read_subtitles_or_write(
+        self, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """字幕没变的第二次扫描: 不读字幕文件, 不写库 (updated_at 不动)."""
+        (tmp_path / "MIDV-776.mp4").write_bytes(b"\x00" * 100)
+        (tmp_path / "MIDV-776.srt").write_text(_ZH_SRT, encoding="utf-8")
+        lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False, subtitle_extensions=[".srt"])
+        assert lib.id is not None
+        handler = RefreshHandler(repo=repo)
+        await handler.handle(RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set()))
+        before = await repo.get_media_file_by_path(str(tmp_path / "MIDV-776.mp4"))
+        assert before is not None
+
+        reads: list[Path] = []
+        real = subtitle_judgement.judge_subtitle_file
+        monkeypatch.setattr(subtitle_judgement, "judge_subtitle_file", lambda path: (reads.append(path), real(path))[1])
+        await handler.handle(RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set()))
+
+        assert reads == []
+        after = await repo.get_media_file_by_path(str(tmp_path / "MIDV-776.mp4"))
+        assert after is not None
+        assert after.subtitle_judgement == before.subtitle_judgement
+        assert after.updated_at == before.updated_at
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_scan_syncs_only_walked_rows(self, repo: Repository, tmp_path: Path):
@@ -1047,10 +1112,10 @@ class TestRefreshHandler:
         (lib_root / "hit" / "MIDV-772.mp4").write_bytes(b"\x00" * 100)
         (lib_root / "kept").mkdir()
         (lib_root / "kept" / "MIDV-773.mp4").write_bytes(b"\x00" * 100)
-        (lib_root / "kept" / "MIDV-773.srt").touch()
+        (lib_root / "kept" / "MIDV-773.srt").write_text(_ZH_SRT, encoding="utf-8")
         (lib_root / "outside").mkdir()
         (lib_root / "outside" / "MIDV-774.mp4").write_bytes(b"\x00" * 100)
-        (lib_root / "outside" / "MIDV-774.srt").touch()
+        (lib_root / "outside" / "MIDV-774.srt").write_text(_ZH_SRT, encoding="utf-8")
         lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False, subtitle_extensions=[".srt"])
         assert lib.id is not None
         stale = await repo.create_media_file(
@@ -1063,12 +1128,12 @@ class TestRefreshHandler:
             library_id=lib.id, path=str(lib_root / "outside" / "MIDV-774.mp4"), has_external_subtitle=False
         )
         assert stale.id is not None and kept.id is not None and outside.id is not None
+        handler = RefreshHandler(repo=repo)
+        await handler.handle(RefreshPayload(library_id=lib.id, path=str(lib_root / "kept"), scrape=set()))
         kept_before = await repo.get_media_file(kept.id)
         assert kept_before is not None
 
-        result = await RefreshHandler(repo=repo).handle(
-            RefreshPayload(library_id=lib.id, path=str(lib_root / "hit"), scrape=set())
-        )
+        result = await handler.handle(RefreshPayload(library_id=lib.id, path=str(lib_root / "hit"), scrape=set()))
 
         assert result.success is True
         synced = await repo.get_media_file(stale.id)
@@ -1077,10 +1142,12 @@ class TestRefreshHandler:
         untouched_by_scope = await repo.get_media_file(outside.id)
         assert untouched_by_scope is not None
         assert untouched_by_scope.has_external_subtitle is False
+        assert untouched_by_scope.subtitle_judgement is None
         # 范围内已一致的行不写库: 写库会刷新 updated_at.
         kept_after = await repo.get_media_file(kept.id)
         assert kept_after is not None
         assert kept_after.has_external_subtitle is True
+        assert kept_after.has_subtitle is True
         assert kept_after.updated_at == kept_before.updated_at
 
     @pytest.mark.asyncio(loop_scope="function")
