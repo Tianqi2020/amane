@@ -255,6 +255,21 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "facet_names.sync_after_r18_import": (
         "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
     ),
+    # --- 竿あり演员标记 (fork) ---
+    "performer_flag.enabled": (
+        "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
+        "tests/performer_flag/test_sync_and_handler.py::test_followups_follow_the_setting",
+    ),
+    "performer_flag.av_somurie": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
+    "performer_flag.nhpedia": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
+    "performer_flag.auto_sync": (
+        "tests/performer_flag/test_sync_and_handler.py::test_auto_tick_respects_switches_and_does_not_double_queue",
+    ),
+    "performer_flag.sync_interval_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
+    "performer_flag.nhpedia_pages_per_run": (
+        "tests/performer_flag/test_sync_and_handler.py::test_nhpedia_sync_fetches_in_batches_and_marks_pages",
+    ),
+    "performer_flag.nhpedia_refresh_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
