@@ -14,7 +14,7 @@ from amane.db.repo_types import WriteMode, check_user_rating
 from amane.db.repository import Repository
 from tests.schema_template import copy_schema
 
-_WEIGHTED = RatingConfig()
+_WEIGHTED = RatingConfig(prior_mean=8.0)  # 用例按 C=8 推算, 与默认值脱钩
 _PRIORITY = RatingConfig(mode=RatingMode.PRIORITY)
 
 
