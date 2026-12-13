@@ -47,14 +47,14 @@ async def _run(route: list[str], lists: Mapping[str, list[str] | None]):
 
 @pytest.mark.asyncio
 async def test_subset_takes_superset_and_keeps_order() -> None:
-    res = await _run([OFF, R18, LIB], {OFF: ["風間ゆみ"], R18: ["風間ゆみ", "中村知恵"]})
+    res = await _run([OFF, R18, LIB], {OFF: ["風間ゆみ"], R18: ["風間ゆみ", "中村知恵"], LIB: ["風間ゆみ", "中村知恵"]})
     assert [a.name for a in res.metadata.actors] == ["風間ゆみ", "中村知恵"]
     assert res.field_sources["actors"] == R18
 
 
 @pytest.mark.asyncio
 async def test_superset_order_does_not_reorder_first_source() -> None:
-    res = await _run([OFF, R18], {OFF: ["B", "A"], R18: ["A", "C", "B"]})
+    res = await _run([OFF, R18, BUS], {OFF: ["B", "A"], R18: ["A", "C", "B"], BUS: ["A", "C", "B"]})
     assert [a.name for a in res.metadata.actors] == ["B", "A", "C"]
 
 
@@ -74,14 +74,14 @@ async def test_equal_lists_do_not_change_source() -> None:
 
 @pytest.mark.asyncio
 async def test_multi_level_superset_iterates() -> None:
-    res = await _run([OFF, DMM, BUS], {OFF: ["A"], DMM: ["A", "B"], BUS: ["A", "B", "C"]})
+    res = await _run([OFF, DMM, BUS, LIB], {OFF: ["A"], DMM: ["A", "B"], BUS: ["A", "B", "C"], LIB: ["A", "B", "C"]})
     assert [a.name for a in res.metadata.actors] == ["A", "B", "C"]
     assert res.field_sources["actors"] == BUS
 
 
 @pytest.mark.asyncio
 async def test_highest_priority_superset_first_then_extends() -> None:
-    res = await _run([OFF, DMM, BUS], {OFF: ["A"], DMM: ["A", "B"], BUS: ["A", "C"]})
+    res = await _run([OFF, DMM, BUS, LIB], {OFF: ["A"], DMM: ["A", "B"], BUS: ["A", "C"], LIB: ["A", "B"]})
     # DMM 优先于 javbus 被选中; 之后 javbus 不是 [A, B] 的超集, 不再换.
     assert [a.name for a in res.metadata.actors] == ["A", "B"]
     assert res.field_sources["actors"] == DMM
@@ -90,15 +90,17 @@ async def test_highest_priority_superset_first_then_extends() -> None:
 @pytest.mark.asyncio
 async def test_same_person_alias_and_width_variants() -> None:
     res = await _run(
-        [OFF, R18],
-        {OFF: ["相川 美羽"], R18: ["相川美羽", "中村知恵"]},
+        [OFF, R18, BUS],
+        {OFF: ["相川 美羽"], R18: ["相川美羽", "中村知恵"], BUS: ["相川美羽", "中村知恵"]},
     )
     assert [a.name for a in res.metadata.actors] == ["相川美羽", "中村知恵"]
 
 
 @pytest.mark.asyncio
 async def test_alias_in_brackets_matches_same_person() -> None:
-    res = await _run([OFF, R18], {OFF: ["Miu Aikawa"], R18: ["相川美羽(Miu Aikawa)", "乙"]})
+    res = await _run(
+        [OFF, R18, BUS], {OFF: ["Miu Aikawa"], R18: ["相川美羽(Miu Aikawa)", "乙"], BUS: ["相川美羽(Miu Aikawa)", "乙"]}
+    )
     assert [a.name for a in res.metadata.actors] == ["Miu Aikawa", "乙"]
 
 
@@ -154,8 +156,12 @@ async def test_extra_male_only_does_not_trigger_and_is_not_added() -> None:
     res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18], {}))
     assert [a.name for a in res.metadata.actors] == ["甲"]
     assert res.field_sources["actors"] == OFF
-    crawlers = {OFF: _Crawler(["甲"]), R18: _Crawler(["甲", "男优", "乙"], male=frozenset({"男优"}))}
-    res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18], {}))
+    crawlers = {
+        OFF: _Crawler(["甲"]),
+        R18: _Crawler(["甲", "男优", "乙"], male=frozenset({"男优"})),
+        BUS: _Crawler(["甲", "乙"]),
+    }
+    res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18, BUS], {}))
     assert [a.name for a in res.metadata.actors] == ["甲", "乙"]
 
 
@@ -217,11 +223,12 @@ async def test_alias_table_identity_makes_different_names_same_person() -> None:
     async def identity(names):
         return {n: ActorEntity(ids=frozenset({7})) for n in names if n in {"旧艺名", "新艺名"}}
 
-    crawlers = {OFF: _Crawler(["旧艺名"]), R18: _Crawler(["新艺名", "乙"])}
-    res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18], {}), load_actor_identity=identity)
+    crawlers = {OFF: _Crawler(["旧艺名"]), R18: _Crawler(["新艺名", "乙"]), BUS: _Crawler(["新艺名", "乙"])}
+    route = [OFF, R18, BUS]
+    res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority(route, {}), load_actor_identity=identity)
     assert [a.name for a in res.metadata.actors] == ["旧艺名", "乙"]
     # 没有别名表时两个名字不同, 不是超集.
-    res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18], {}))
+    res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority(route, {}))
     assert [a.name for a in res.metadata.actors] == ["旧艺名"]
 
 
@@ -243,11 +250,11 @@ async def test_single_site_big_compilation_containing_lead_does_not_swap() -> No
     res = await _run([OFF, BUS], {OFF: ["主演"], BUS: ["主演", *[f"合集{i}" for i in range(10)]]})
     assert [a.name for a in res.metadata.actors] == ["主演"]
     # 两个独立站点组都给出含主演的同一批人: LIB 的 8 个多出者被 BUS 佐证 -> 超集成立 (设计: 两个独立站点一致即采信);
-    # 换成 LIB 之后 BUS 只多出 2 人 (未超限), 再接着补上. 最终 11 人, 来源记最后补人的 BUS.
+    # 换成 LIB 之后 BUS 多出的 2 人只有 BUS 一个站点组给, 没有佐证, 不再补上. 最终 LIB 的 9 人.
     names = ["主演", *[f"合集{i}" for i in range(10)]]
     res = await _run([OFF, BUS, LIB], {OFF: ["主演"], BUS: names, LIB: names[:9]})
-    assert [a.name for a in res.metadata.actors] == names
-    assert res.field_sources["actors"] == BUS
+    assert [a.name for a in res.metadata.actors] == names[:9]
+    assert res.field_sources["actors"] == LIB
 
 
 @pytest.mark.asyncio
@@ -309,6 +316,7 @@ def test_known_male_in_base_does_not_block_superset() -> None:
     sources = [
         (OFF, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="男", gender=ActorGender.MALE)]),
         (BUS, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="乙", gender=ActorGender.FEMALE)]),
+        (LIB, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="乙", gender=ActorGender.FEMALE)]),
     ]
     assert [a.name for a in merge_actor_lists(sources).actors] == ["甲", "男", "乙"]
 
@@ -323,17 +331,24 @@ def test_added_people_record_supporting_sources_and_primary() -> None:
                 FilmActor(name="中村知恵", gender=ActorGender.FEMALE),
             ],
         ),
+        (
+            BUS,
+            [
+                FilmActor(name="風間ゆみ", gender=ActorGender.FEMALE),
+                FilmActor(name="中村知恵", gender=ActorGender.FEMALE),
+            ],
+        ),
     ]
     merged = merge_actor_lists(sources)
-    assert merged.added_by == {"中村知恵": ["r18dev:jp"]}
+    assert merged.added_by == {"中村知恵": [BUS, "r18dev:jp"]}
     assert [a.name for a in merged.primary_actors] == ["風間ゆみ"]
 
 
 @pytest.mark.asyncio
 async def test_aggregate_exposes_primary_actors_and_sources() -> None:
-    res = await _run([OFF, BUS], {OFF: ["甲"], BUS: ["甲", "乙"]})
+    res = await _run([OFF, BUS, LIB], {OFF: ["甲"], BUS: ["甲", "乙"], LIB: ["甲", "乙"]})
     assert res.primary_actors == ["甲"]
-    assert res.actor_sources == {"乙": [BUS]}
+    assert res.actor_sources == {"乙": [BUS, LIB]}
 
 
 def test_identity_check_uses_primary_actors_not_merged_list() -> None:
@@ -346,7 +361,7 @@ def test_identity_check_uses_primary_actors_not_merged_list() -> None:
 @pytest.mark.asyncio
 async def test_javlibrary_ten_as_final_source_also_warns() -> None:
     names = [f"演员{i}" for i in range(10)]
-    res = await _run([OFF, LIB], {OFF: names[:9], LIB: names})
+    res = await _run([OFF, LIB, BUS], {OFF: names[:9], LIB: names, BUS: names})
     assert res.field_sources["actors"] == LIB and res.warnings
 
 
@@ -354,7 +369,10 @@ async def test_javlibrary_ten_as_final_source_also_warns() -> None:
 async def test_eligibility_does_not_propagate_through_added_people() -> None:
     """M-A: 资格只看主选名单. javbus 补入 B 之后, 只含 B (与主选 A 零交集) 的 javlibrary / javdb 不能因 B 获得资格."""
     DB = "javdb"
-    res = await _run([DMM, BUS, LIB, DB], {DMM: ["A"], BUS: ["A", "B"], LIB: ["B", "C", "D"], DB: ["B", "C", "D"]})
+    res = await _run(
+        [DMM, BUS, LIB, DB, OFF],
+        {DMM: ["A"], BUS: ["A", "B"], LIB: ["B", "C", "D"], DB: ["B", "C", "D"], OFF: ["A", "B"]},
+    )
     assert [a.name for a in res.metadata.actors] == ["A", "B"]
 
 
@@ -450,3 +468,20 @@ def test_small_superset_records_other_sites_listing_the_person() -> None:
         (BUS, [FilmActor(name="甲", gender=f), FilmActor(name="乙", gender=f)]),
     ]
     assert set(merge_actor_lists(sources).added_by["乙"]) == {R18, BUS}
+
+
+def test_single_site_superset_is_not_taken_without_a_second_site_group() -> None:
+    """REAL-923 (台账 Q178): dmm 只有 木下ひまり（花沢ひまり）, javbus 多列了 那々未 (没出演): 只有 javbus 一个站点组给她, 不并进名单."""
+    f = ActorGender.FEMALE
+    sources = [
+        (DMM, [FilmActor(name="木下ひまり（花沢ひまり）", gender=f)]),
+        ("r18dev:jp", [FilmActor(name="木下ひまり（花沢ひまり）", gender=f)]),
+        (LIB, [FilmActor(name="花沢ひまり", gender=f)]),
+        (BUS, [FilmActor(name="那々未", gender=f), FilmActor(name="花沢ひまり", gender=f)]),
+    ]
+    merged = merge_actor_lists(sources)
+    assert [a.name for a in merged.actors] == ["木下ひまり（花沢ひまり）"]
+    assert merged.added_by == {}
+    # 另一个独立站点组也列了她, 才并进来.
+    sources.append(("avbase", [FilmActor(name="那々未", gender=f), FilmActor(name="花沢ひまり", gender=f)]))
+    assert "那々未" in [a.name for a in merge_actor_lists(sources).actors]

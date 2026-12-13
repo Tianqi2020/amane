@@ -4816,7 +4816,7 @@ export type FileMarksItem = {
     /**
      * Has Subtitle
      *
-     * 重新检测后的中字相位 (文件名标记或同目录外挂字幕)
+     * 重新检测后的中字相位 (同目录有关联外挂字幕且正文判为中文; 文件名里的标记不算)
      */
     has_subtitle: boolean;
     /**
@@ -7526,8 +7526,30 @@ export type MediaFileResponse = {
     uncensored?: boolean;
     /**
      * Has Subtitle
+     *
+     * 中字生效值: 已判定取 chinese_subtitle, 否则取 has_external_subtitle; 文件名里的标记不算
      */
     has_subtitle?: boolean;
+    /**
+     * Has External Subtitle
+     *
+     * 同目录有关联字幕文件 (第一层事实, 不看语言)
+     */
+    has_external_subtitle?: boolean;
+    /**
+     * Chinese Subtitle
+     *
+     * 关联字幕正文是否判为中文; 空为还没判定
+     */
+    chinese_subtitle?: boolean | null;
+    /**
+     * Subtitle Judgement
+     *
+     * 判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论
+     */
+    subtitle_judgement?: {
+        [key: string]: unknown;
+    } | null;
     /**
      * Definition
      */
@@ -12122,7 +12144,7 @@ export type ScrapingConfig = {
     /**
      * Costar Supplement
      *
-     * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审
+     * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失
      */
     costar_supplement?: boolean;
     /**
@@ -16415,6 +16437,10 @@ export type WatermarkConfig = {
     corners?: {
         [key in WatermarkKind]?: WatermarkCorner;
     };
+    /**
+     * Targets
+     */
+    targets?: Array<WatermarkTarget>;
 };
 
 /**
@@ -16430,6 +16456,13 @@ export type WatermarkCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom
  * 整理落盘封面角标类别. 分辨率共用 definition, 不论 4K/1080p.
  */
 export type WatermarkKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | 'definition';
+
+/**
+ * WatermarkTarget
+ *
+ * 角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.
+ */
+export type WatermarkTarget = 'poster' | 'thumb';
 
 /**
  * WitnessOutcome
