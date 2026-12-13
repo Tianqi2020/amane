@@ -79,9 +79,11 @@ from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
+    RULE_REASON_PREFIX,
     IdentityResolution,
     IdentityVerdict,
     Metadata,
+    NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
     TaskStatus,
@@ -95,7 +97,7 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
-from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, SameFilm
+from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -121,14 +123,24 @@ from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, n
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
-from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
+from .conflict_rules import (
+    LegacyActorScreen,
+    RuleContext,
+    apply_conflict_rules,
+    apply_fallback_rules,
+    genders_from_raw,
+    pending_ruling,
+    screen_legacy_actors,
+)
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import apply_witness_fallback, build_file_witness
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
+    DROPPED_ACTORS_KEY,
     NFO_SOURCE,
+    WRITTEN_BY_KEY,
     ImportOutcome,
     JudgeMemo,
     SnapshotImport,
@@ -488,7 +500,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         suppressed_costars: list[str] = []
         approved_costars: list[str] = []
         costar_on = False
-        if rescue_sites and start_hot.scraping.costar_supplement:
+        costar_request = bool(rescue_sites) and start_hot.scraping.costar_supplement
+        if costar_request or not start_hot.scraping.costar_supplement:
             existing = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
@@ -499,7 +512,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
-                approved_costars = await self._repo.approved_costar_names(existing.id)
+                if costar_request:
+                    approved_costars = await self._repo.approved_costar_names(existing.id)
 
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
@@ -594,7 +608,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_sites=rescue_sites,
                 rescue_fields=rescue_fields,
                 load_actor_identity=self._load_actor_identity,
-                costar_supplement=costar_on,
+                costar_supplement=costar_on and costar_request,
+                costar_record=costar_on,
                 suppressed_costars=suppressed_costars,
                 approved_costars=approved_costars,
                 check_costar_identity=check_costar_identity,
@@ -797,6 +812,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             decisions=text_decisions,
         )
         restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
+        # 旧 NFO 演员筛选的说明 (去掉了谁 / 没有站给名单) 进第二层 steps; 锁着的字段值不是这次取的, 不并入.
+        imported_outcome = (
+            legacy[1]
+            if legacy is not None
+            else snapshot_import.outcome
+            if snapshot_import is not None and snapshot_import.outcome is not None
+            else None
+        )
+        if imported_outcome is not None:
+            for note_field, notes in imported_outcome.field_notes.items():
+                if note_field not in locked_now:
+                    result.field_notes.setdefault(note_field, []).extend(notes)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
@@ -1726,16 +1753,36 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
-        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
-        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         ctx = RuleContext(
             self._repo.actor_ids_by_name,
             self._repo.get_actor_genders,
             genders_from_raw(site_raw),
             plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
+            actor_identity=self._load_actor_identity,
+            actor_key_ids=self._repo.actor_ids_by_match_key,
         )
+        # 旧 NFO 独有的演员 (网上有名单却没有这个人) 进比对前先筛 (Q178); 用户锁着的演员字段不碰.
+        screen: LegacyActorScreen | None = None
+        if MetadataField.ACTORS not in skip and nfo.actors:
+            screen = await screen_legacy_actors(
+                [a.name for a in nfo.actors],
+                [a.name for a in metadata.actors] if online_found else [],
+                {key: [a.name for a in item.actors] for key, item in site_results.items() if key != NFO_SOURCE},
+                ctx,
+            )
+            if screen.dropped:
+                nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
+        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
+        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
+        if screen is not None and screen.pending:
+            # 转待审: 演员冲突不交模型也不套规则, 留待人工 (期间沿用旧 NFO).
+            actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
+            if actor_conflict is not None:
+                asked = [c for c in asked if c is not actor_conflict]
+            if actor_conflict is not None:
+                rulings[MetadataField.ACTORS] = pending_ruling(screen)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
         identity: IdentityRuling | None = None
@@ -1782,6 +1829,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         outcome = apply_import(
             metadata, [c for c in comparisons if c.field not in skip], rulings, min_confidence=min_confidence
         )
+        if screen is not None:
+            self._record_actor_screen(outcome, comparisons, screen)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
@@ -1798,6 +1847,50 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rulings={f: (by_field[f].nfo, by_field[f].online, r) for f, r in asked_rulings.items() if f in by_field},
         )
         return comparisons, conflicts, outcome
+
+    @staticmethod
+    def _record_actor_screen(
+        outcome: ImportOutcome,
+        comparisons: Sequence[FieldComparison],
+        screen: LegacyActorScreen,
+    ) -> None:
+        """旧 NFO 演员筛选的留痕 (只在演员字段没被锁时调用).
+
+        说明写进 ``outcome.field_notes`` (第二层 ``steps``). 去掉了人时, 判定行的 ``nfo_value`` 存旧 NFO 的完整名单、
+        ``evidence`` 记被去掉的人 (``DROPPED_ACTORS_KEY``), 没有别的判定行就补一行规则判定. 理由字段只在原本就有理由时追加:
+        理由为空的待审行 (没有大模型) 一旦有了理由, 重算时会被当成「模型答过无法判断」沿用, 与带文件导入分叉.
+        """
+        if screen.notes:
+            outcome.field_notes[str(MetadataField.ACTORS)] = screen.notes
+        if not screen.unsupported:
+            return
+        dropped = list(screen.unsupported)
+        written = [f"{name}: {note}" for name, note in screen.written_notes.items()]
+        existing = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+        if existing is not None:
+            existing.evidence = {**existing.evidence, WRITTEN_BY_KEY: written}
+            if screen.dropped:
+                existing.nfo_value = list(screen.original)
+                existing.evidence[DROPPED_ACTORS_KEY] = dropped
+                if existing.reason:
+                    existing.reason = f"{existing.reason} [{screen.reason}]"
+            return
+        c = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
+        if not screen.dropped or c is None or c.nfo is None or c.online is None:
+            return
+        outcome.reviews.append(
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField.ACTORS,
+                status=NfoReviewStatus.LLM,
+                choice=NfoReviewChoice.ONLINE,
+                nfo_value=list(screen.original),
+                online_value=c.online,
+                evidence={**c.evidence, DROPPED_ACTORS_KEY: dropped, WRITTEN_BY_KEY: written},
+                confidence=None,
+                reason=f"{RULE_REASON_PREFIX} {screen.reason}",
+            )
+        )
 
     @staticmethod
     def _stale_plan(

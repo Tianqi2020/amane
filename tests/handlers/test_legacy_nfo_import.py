@@ -1186,7 +1186,7 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
         pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=Failing(),
     )
-    nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
+    nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲"]})  # 旧 NFO 里没有网上名单之外的人
     online = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "丙"]})
     meta = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="甲"), FilmActor(name="丙")])
 
