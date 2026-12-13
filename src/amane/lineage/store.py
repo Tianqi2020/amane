@@ -275,8 +275,9 @@ class LineageStore:
         released_sites: Sequence[str] = (),
         review_id: int | None = None,
         note: str | None = None,
+        decided_by: str = "user",
     ) -> int:
-        """用户在身份待审上点了「是网上那部」「是旧 NFO 那部」「撤销」: 追加一条 ``decided_by=user`` 的判定, 取代当前判定.
+        """用户在身份待审上点了「是网上那部」「是旧 NFO 那部」「撤销」「按现规则重判」: 追加一条判定 (``decided_by`` 记谁点的: ``ui`` / ``api`` / ``thread:<名字>``, 默认 ``user``), 取代当前判定.
 
         逐站结论沿用当前判定, 只把点击放行的站标成 ``released`` (撤销则把这些站还原成放行前的结论 ``excluded``); 字段取值行不动 (仍指向它当时的判定), 用户的选择以这条记录为准; ``identity_reviews.resolution`` 同一刻写入、保持一致, 由自检核对两边.
         返回新判定 id; 没有当前判定时只写一条空判定 (之后第一次刮削会取代它).
@@ -318,7 +319,7 @@ class LineageStore:
                     },
                     key={"number": number, "variant": variant},
                     source="user_resolve",
-                    decided_by="user",
+                    decided_by=decided_by,
                     note=note,
                     commit=False,
                 )
@@ -337,7 +338,7 @@ class LineageStore:
                             VERDICTS,
                             {**copy, "verdict": verdict, "judgment_id": judgment_id},
                             source="user_resolve",
-                            decided_by="user",
+                            decided_by=decided_by,
                             commit=False,
                         )
                 await conn.commit()

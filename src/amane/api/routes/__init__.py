@@ -26,6 +26,7 @@ from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
+from .performer_flag import router as performer_flag_router  # (fork)
 from .placeholders import router as placeholders_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
@@ -73,6 +74,7 @@ router.include_router(costars_router)
 router.include_router(identity_reviews_router)
 router.include_router(lineage_router)
 router.include_router(sources_router)
+router.include_router(performer_flag_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(network_router)
 router.include_router(playback_router)

@@ -9,6 +9,7 @@ from ...enums import ActorField, ActorGender, Language
 from ...handlers.models import CacheKind
 from ...utils.model import create_partial_model
 from .crop import CropBoxRequest
+from .performer_flag import PerformerFlagInfo  # (fork)
 from .user_tags import UserTagResponse
 
 _ACTOR_FIELD_VALUES = frozenset(str(field) for field in ActorField)
@@ -104,6 +105,8 @@ class ActorResponse(BaseModel):
     三态: 只有列表与详情查询会填它, 单条写接口原样回演员而不查标签, 因此留空表示「本次响应不为
     收藏态背书」, 与「明确未收藏」的 false 区分开. 客户端写后一律重取列表, 不按响应回填.
     """
+    performer_flag: PerformerFlagInfo | None = None  # (fork)
+    """是 / 可能是变性/伪娘类演员的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
     updated_at: datetime | None = None
 
     @field_validator("locked_fields", mode="before")

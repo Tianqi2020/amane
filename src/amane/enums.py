@@ -305,6 +305,8 @@ class TaskType(StrEnum):
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
     SOURCES_BACKFILL = "sources_backfill"
     FACET_NAMES_SYNC = "facet_names_sync"
+    PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)
+    PERFORMER_FLAG_RECOMPUTE = "performer_flag_recompute"  # (fork)
 
 
 class GenreMappingAction(StrEnum):
