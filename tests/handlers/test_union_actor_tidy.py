@@ -26,8 +26,8 @@ from amane.handlers.conflict_rules import (
 from amane.handlers.legacy_nfo import DROPPED_ACTORS_KEY, effective_nfo_value
 from amane.llm.adjudicator import Choice, Ruling
 from tests.handlers.test_legacy_nfo_import import FakeAdjudicator, _handler
-from tests.handlers.test_nfo_snapshot_scrape import _plain
 from tests.handlers.test_legacy_only_actors import NFO_TEMPLATE, _actor_state, _media, _payload
+from tests.handlers.test_nfo_snapshot_scrape import _plain
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -524,10 +524,12 @@ async def test_adopted_duplicate_suspect_survives_a_rescrape(
     for payload in (_payload(media.id), _plain()):
         await handler.handle(payload)
         meta, row = await _actor_state(repo)
+        assert meta.id is not None
         assert meta.actors == ["共同演员", "新艺名", "另一人", "旧艺名"]
         records = [r for r in await repo.list_costar_records(meta.id) if r.name == "旧艺名"]
         assert [(r.status, r.reason) for r in records] == [(CostarStatus.ADOPTED, "approved")]
-        assert row is not None and "旧艺名" not in (row.evidence.get("_legacy_actors_duplicate_suspect") or [])
+        assert row is not None
+        assert "_legacy_actors_duplicate_suspect" not in row.evidence
 
 
 @pytest.mark.asyncio
@@ -581,75 +583,75 @@ async def _provider_pair(repo: Repository, old_ids: dict[str, str], new_ids: dic
 STRONG = {"javdb": "1", "avbase": "2"}
 SCENARIOS = {
     # 两个独立站 id 相同、没有矛盾: 强证据, 直接去重 (MERGED), 不记疑似
-    "strong": dict(
-        nfo=["共同演员", "旧艺名"],
-        online=["共同演员", "新艺名", "另一人"],
-        ids=(STRONG, STRONG),
-        males=(),
-        expect=dict(
-            actors=["共同演员", "新艺名", "另一人"],
-            status=NfoReviewStatus.LLM,
-            choice=NfoReviewChoice.UNION,
-            dropped=["旧艺名"],
-            merged=["旧艺名 = 新艺名 (provider_id)"],
-            suspect=None,
-            costars=[],
-            reason_has="旧艺名 与网上名单是同一人 (强证据)",
-        ),
-    ),
+    "strong": {
+        "nfo": ["共同演员", "旧艺名"],
+        "online": ["共同演员", "新艺名", "另一人"],
+        "ids": (STRONG, STRONG),
+        "males": (),
+        "expect": {
+            "actors": ["共同演员", "新艺名", "另一人"],
+            "status": NfoReviewStatus.LLM,
+            "choice": NfoReviewChoice.UNION,
+            "dropped": ["旧艺名"],
+            "merged": ["旧艺名 = 新艺名 (provider_id)"],
+            "suspect": None,
+            "costars": [],
+            "reason_has": "旧艺名 与网上名单是同一人 (强证据)",
+        },
+    },
     # 一站相同、另一站矛盾: 疑似, 只写网上写法, 记共演待审
-    "weak": dict(
-        nfo=["共同演员", "旧艺名"],
-        online=["共同演员", "新艺名", "另一人"],
-        ids=(STRONG, {"javdb": "1", "avbase": "9"}),
-        males=(),
-        expect=dict(
-            actors=["共同演员", "新艺名", "另一人"],
-            status=NfoReviewStatus.LLM,
-            choice=NfoReviewChoice.UNION,
-            dropped=["旧艺名"],
-            merged=None,
-            suspect=["旧艺名 ≈ 新艺名"],
-            costars=["旧艺名"],
-            reason_has="旧艺名 疑似与网上名单是同一人",
-        ),
-    ),
+    "weak": {
+        "nfo": ["共同演员", "旧艺名"],
+        "online": ["共同演员", "新艺名", "另一人"],
+        "ids": (STRONG, {"javdb": "1", "avbase": "9"}),
+        "males": (),
+        "expect": {
+            "actors": ["共同演员", "新艺名", "另一人"],
+            "status": NfoReviewStatus.LLM,
+            "choice": NfoReviewChoice.UNION,
+            "dropped": ["旧艺名"],
+            "merged": None,
+            "suspect": ["旧艺名 ≈ 新艺名"],
+            "costars": ["旧艺名"],
+            "reason_has": "旧艺名 疑似与网上名单是同一人",
+        },
+    },
     # 并进来的人没人写过: 转待审, 名单退回旧 NFO 去掉男演员 (U15)
-    "screened": dict(
-        nfo=["男優", "共同演员", "无人写"],
-        online=["共同演员", "新艺名"],
-        ids=({}, {}),
-        males=("男優",),
-        expect=dict(
-            actors=["共同演员", "无人写"],
-            status=NfoReviewStatus.PENDING,
-            choice=None,
-            dropped=["男優"],
-            merged=None,
-            suspect=None,
-            costars=[],
-            written=["无人写: 没有任何站写过"],
-            reason_has="待人工确认",
-        ),
-    ),
+    "screened": {
+        "nfo": ["男優", "共同演员", "无人写"],
+        "online": ["共同演员", "新艺名"],
+        "ids": ({}, {}),
+        "males": ("男優",),
+        "expect": {
+            "actors": ["共同演员", "无人写"],
+            "status": NfoReviewStatus.PENDING,
+            "choice": None,
+            "dropped": ["男優"],
+            "merged": None,
+            "suspect": None,
+            "costars": [],
+            "written": ["无人写: 没有任何站写过"],
+            "reason_has": "待人工确认",
+        },
+    },
     # 旧 NFO 的人一个都对不上网上名单: 比对前的筛选不动手, 大模型判并集后收口再筛一次 -> 转待审, 名单沿用旧 NFO
-    "forced": dict(
-        nfo=["丙", "无人写"],
-        online=["甲", "乙"],
-        ids=({}, {}),
-        males=(),
-        expect=dict(
-            actors=["丙", "无人写"],
-            status=NfoReviewStatus.PENDING,
-            choice=None,
-            dropped=None,
-            merged=None,
-            suspect=None,
-            costars=[],
-            written=["丙: 没有任何站写过", "无人写: 没有任何站写过"],
-            reason_has="待人工确认",
-        ),
-    ),
+    "forced": {
+        "nfo": ["丙", "无人写"],
+        "online": ["甲", "乙"],
+        "ids": ({}, {}),
+        "males": (),
+        "expect": {
+            "actors": ["丙", "无人写"],
+            "status": NfoReviewStatus.PENDING,
+            "choice": None,
+            "dropped": None,
+            "merged": None,
+            "suspect": None,
+            "costars": [],
+            "written": ["丙: 没有任何站写过", "无人写: 没有任何站写过"],
+            "reason_has": "待人工确认",
+        },
+    },
 }
 
 
@@ -679,16 +681,16 @@ async def test_scrape_and_review_retry_reach_the_same_actor_conclusion_and_evide
         await service._retry_fields(asked, meta.id, [row], _Sink(), [])
     meta, row = await _actor_state(repo)
     assert row is not None and meta.id is not None
-    got = dict(
-        actors=meta.actors,
-        status=row.status,
-        choice=row.choice,
-        dropped=row.evidence.get(DROPPED_ACTORS_KEY),
-        merged=row.evidence.get("_legacy_actors_merged"),
-        suspect=row.evidence.get("_legacy_actors_duplicate_suspect"),
-        costars=[r.name for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect"],
-        written=row.evidence.get("_legacy_actors_written"),
-    )
+    got = {
+        "actors": meta.actors,
+        "status": row.status,
+        "choice": row.choice,
+        "dropped": row.evidence.get(DROPPED_ACTORS_KEY),
+        "merged": row.evidence.get("_legacy_actors_merged"),
+        "suspect": row.evidence.get("_legacy_actors_duplicate_suspect"),
+        "costars": [r.name for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect"],
+        "written": row.evidence.get("_legacy_actors_written"),
+    }
     expect = {"written": None, **case["expect"]}
     assert expect.pop("reason_has") in (row.reason or "")
     assert got == expect
