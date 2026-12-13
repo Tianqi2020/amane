@@ -2057,7 +2057,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 WorkResult.IDENTITY,
                                 number=metadata.number,
                                 source=path_str,
-                                note=f"视频是否为这部片待确认 ({held.verdict.value})"
+                                note=f"视频是否为这部片待确认 ({held.verdict.value if held.verdict else '-'})"
                                 + (f": {held.reason}" if held.reason else ""),
                             )
                         await self.report_progress(i, total, file_path.name)

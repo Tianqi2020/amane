@@ -82,6 +82,35 @@ class TestMetadataBatchHttp:
         assert (await client.post("metadata/batch/scrape", json={"ids": []})).status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_scrape_rejects_unknown_fields(self, client: AsyncClient, repo: Repository, stop_worker: None):
+        """Q190: dry_run 等不认识的参数 422, 不提交任务 (不能让调用方误以为只是预演)."""
+        meta = await repo.upsert_metadata(number="BD-001")
+        assert meta.id is not None
+        for extra in ({"dry_run": True}, {"dry_run": False}, {"bogus": 1}):
+            resp = await client.post("metadata/batch/scrape", json={"ids": [meta.id], **extra})
+            assert resp.status_code == 422, extra
+        assert await repo.list_tasks(task_types=(TaskType.SCRAPE,), limit=10) == []
+        assert (await client.post("metadata/batch/scrape", json={"ids": [meta.id]})).status_code == 202
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_scrape_no_organize(self, client: AsyncClient, repo: Repository, stop_worker: None):
+        meta = await repo.upsert_metadata(number="BN-001")
+        assert meta.id is not None
+        on = await client.post("metadata/batch/scrape", json={"ids": [meta.id], "no_organize": True})
+        assert on.status_code == 202
+        task = await repo.get_task(on.json()["task_ids"][0])
+        assert task is not None and task.payload["no_organize"] is True
+        assert "reimport_reset" not in task.payload  # 只要不整理, 不连带重导
+        off = await client.post("metadata/batch/scrape", json={"ids": [meta.id], "no_organize": False})
+        task = await repo.get_task(off.json()["task_ids"][0])
+        assert task is not None and "no_organize" not in task.payload
+        both = await client.post(
+            "metadata/batch/scrape", json={"ids": [meta.id], "no_organize": False, "reimport_reset": True}
+        )
+        task = await repo.get_task(both.json()["task_ids"][0])
+        assert task is not None and task.payload["no_organize"] is True  # 重导仍强制不整理
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_batch_scrape_passes_reimport(self, client: AsyncClient, repo: Repository, stop_worker: None):
         bound = await repo.upsert_metadata(number="BR-001")
         unbound = await repo.upsert_metadata(number="BR-002")
