@@ -166,6 +166,18 @@ class MediaRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [(i, path, duration, mid) for i, path, duration, mid in rows if i is not None]
 
+    async def list_media_files_by_numbers(self, numbers: Iterable[str]) -> list[MediaFile]:
+        """``number`` 与给定番号相同 (忽略大小写) 的文件, 加上还没有 ``number`` 的文件 (尚未刮削, 调用方按文件名解析), 不限媒体库, 按 id 升序."""
+        wanted = sorted({n.upper() for n in numbers if n})
+        found: dict[int, MediaFile] = {}
+        async with self._session() as session:
+            for chunk in chunks(wanted):
+                stmt = select(MediaFile).where(func.upper(col(MediaFile.number)).in_(chunk))
+                found.update({f.id: f for f in (await session.exec(stmt)).all() if f.id is not None})
+            stmt = select(MediaFile).where(col(MediaFile.number).is_(None))
+            found.update({f.id: f for f in (await session.exec(stmt)).all() if f.id is not None})
+        return [found[i] for i in sorted(found)]
+
     async def list_media_files(
         self,
         status: Iterable[MediaFileStatus] | None = None,
