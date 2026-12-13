@@ -44,6 +44,7 @@ from ..enums import (
     TaskType,
     WatermarkCorner,
     WatermarkKind,
+    WatermarkTarget,
 )
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
@@ -840,9 +841,10 @@ class ScrapingConfig(SettingsModel):
     costar_supplement: bool = Field(
         default=True,
         description="演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; "
-        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. "
+        "关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失",
     )
-    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单."""
+    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单, 不请求兜底站核实共演 (单站列的共演仍记待审)."""
 
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
@@ -1116,6 +1118,14 @@ class WatermarkConfig(SettingsModel):
         json_schema_extra={"x-frozen-keys": True},
     )
     """缺 key 补左上; 未知 key 丢弃."""
+
+    targets: list[WatermarkTarget] = Field(default_factory=lambda: [WatermarkTarget.POSTER])
+    """角标打在哪些图上; 默认只打海报, 封面 (thumb) 保持干净. 空列表等于不打任何图. 旧配置没有此项时取默认."""
+
+    @field_validator("targets")
+    @classmethod
+    def _dedupe_targets(cls, value: list[WatermarkTarget]) -> list[WatermarkTarget]:
+        return list(dict.fromkeys(value))
 
     @field_validator("corners", mode="before")
     @classmethod
