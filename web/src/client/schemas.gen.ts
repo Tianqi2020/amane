@@ -10655,7 +10655,14 @@ export const IdentityReviewItemSchema = {
             ]
         },
         verdict: {
-            $ref: '#/components/schemas/IdentityVerdict'
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/IdentityVerdict'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         confidence: {
             anyOf: [
