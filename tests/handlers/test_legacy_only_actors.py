@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.models import AggregatedMetadata
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import RULE_REASON_PREFIX, NfoReviewChoice, NfoReviewStatus
@@ -33,12 +34,13 @@ F = MetadataField
 
 
 def _ctx(table: Mapping[str, int] | None = None) -> RuleContext:
+    """名字 -> 演员库实体 id (展示名与别名命中的 id 合并, 同一个人的几个写法共用一个 id)."""
     ids = dict(table or {})
 
-    async def lookup(names: Collection[str]) -> Mapping[str, int]:
-        return {n: ids[n] for n in names if n in ids}
+    async def lookup(names: Collection[str]) -> Mapping[str, ActorEntity]:
+        return {n: ActorEntity(ids=frozenset({ids[n]})) for n in names if n in ids}
 
-    return RuleContext(lookup)
+    return RuleContext(actor_identity=lookup)
 
 
 # --- 纯函数: 三种情形 ---
@@ -190,3 +192,52 @@ async def test_pending_policy_keeps_nfo_actors_and_waits_for_review(
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     [row] = [r.review for r in rows if r.review.field is F.ACTORS]
     assert row.status is NfoReviewStatus.PENDING and "那々未" in row.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("nfo_name", "site_name"),
+    [
+        ("坂道みる", "miru"),
+        ("橋本ありな", "新ありな"),
+        ("浅田結梨", "深田結梨"),
+        ("乙アリス", "水嶋アリス"),
+        ("斎藤ミオリ", "皆瀬杏樹"),
+        ("百田くるみ", "一ノ瀬もも"),
+        ("森沢かな", "饭冈加奈子"),
+        ("紺野ひかる", "绀野光"),
+    ],
+)
+async def test_renamed_actors_known_to_the_actor_library_are_the_same_person(nfo_name: str, site_name: str) -> None:
+    # 演员库里两个写法 (展示名 / 别名) 指向同一个实体: 与聚合同一口径, 不能当成两个人.
+    screen = await screen_legacy_actors(
+        ["共同演员", nfo_name],
+        ["共同演员", site_name],
+        {"dmm": ["共同演员", site_name]},
+        _ctx({nfo_name: 1, site_name: 1}),
+    )
+    assert screen.kept == ["共同演员", nfo_name] and not screen.unsupported
+    # 库里没有这条别名记录时就是独有的.
+    assert (
+        await screen_legacy_actors(["共同演员", nfo_name], ["共同演员", site_name], {"dmm": [site_name]}, _ctx())
+    ).dropped
+
+
+@pytest.mark.asyncio
+async def test_bracket_old_name_with_several_people() -> None:
+    # 多人名单里括号旧名认同一人 (只有一个人时会被「一个都对不上不筛」挡掉, 测不出来).
+    screen = await screen_legacy_actors(
+        ["共同演员", "旧艺名", "路人甲"],
+        ["共同演员", "新艺名（旧艺名）"],
+        {"dmm": ["共同演员", "新艺名（旧艺名）"]},
+        _ctx(),
+    )
+    assert screen.unsupported == {"路人甲": []} and screen.kept == ["共同演员", "旧艺名"]
+
+
+@pytest.mark.asyncio
+async def test_no_online_names_and_no_site_lists_are_separate_no_list_branches() -> None:
+    # 合并名单为空 (站点快照里却有名单, 如全是男优): 不筛.
+    assert (await screen_legacy_actors(["甲"], [], {"dmm": ["男优"]}, _ctx())).no_site_list
+    # 有合并名单, 但各站快照都没有名单 (名单来自别处): 同样不筛.
+    assert (await screen_legacy_actors(["甲"], ["乙"], {"dmm": [], "javbus": []}, _ctx())).no_site_list
