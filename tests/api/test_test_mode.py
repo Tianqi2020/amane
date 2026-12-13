@@ -79,7 +79,8 @@ async def test_undo_submits_one_task_and_blocks_commit(
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
-    "task_type", [TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.RESCRAPE, TaskType.DELETE, TaskType.REFRESH]
+    "task_type",
+    [TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.RESCRAPE, TaskType.DELETE, TaskType.REFRESH, TaskType.FILE_MARKS],
 )
 async def test_undo_rejected_while_other_tasks_queued(
     client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None, task_type: TaskType
@@ -97,7 +98,26 @@ async def test_undo_rejected_while_other_tasks_queued(
     resp = await client.post("test-mode/undo")
     assert resp.status_code == 409
     assert "任务队列" in resp.json()["detail"]
+    assert "更新文件标记" in resp.json()["detail"]
     assert video.exists() is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_commit_rejected_while_file_marks_queued(
+    client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None
+) -> None:
+    """排队中的更新文件标记写盘会被记账: 清空记录前必须先等它做完 (409)."""
+    root = safe_path / "lib"
+    await _library_with_video(client, root)
+    for task in await repo.list_tasks(statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING)):
+        assert task.id is not None
+        await repo.delete_task(task.id)
+    await repo.create_task(task_type=TaskType.FILE_MARKS, payload={"media_file_id": 1})
+
+    for url in ("test-mode/commit", "test-mode/clear-residues"):
+        resp = await client.post(url)
+        assert resp.status_code == 409
+        assert "更新文件标记" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

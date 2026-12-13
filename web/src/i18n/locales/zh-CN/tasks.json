@@ -305,6 +305,7 @@
       "nameCheckStopped": "连续请求失败, 已提前结束艺名核对; 失败的下次查重会再核对",
       "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
     },
+    "fileMarksDeferred": "{{count}} 个字幕刚改过或暂时读不出，稍后再扫描一次",
     "fileMarks": {
       "trigger": "触发原因: {{value}}",
       "skipped": "没有执行: {{value}}",

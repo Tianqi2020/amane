@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..media.nfo_marks import FileMarksNfoOutcome
-from ._common import LibraryTaskLocks
+from ._common import LibraryTaskLocks, judge_external_subtitle
 from .file_marks import FileMarksItem, auto_marks_ineligible_reason, update_file_marks
 from .hot_source import HotSource
 from .models import FileMarksImageOutcome, FileMarksPayload, FileMarksTaskResult
 from .protocol import TaskHandler, TaskResult
+from .refresh import has_unreadable_subtitle, subtitle_check_unreliable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -91,12 +92,28 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
             assert library.id is not None
             await stack.enter_async_context(await self._locks.get(library.id))
             # 等锁期间文件可能被整理挪走或删掉: 拿到锁后重读.
+            # 库设置 (整理去向、链接模板、字幕扩展名) 也可能在等锁期间改过, 一并重读.
             media = await self._repo.get_media_file(payload.media_file_id)
             if media is None:
                 return self._skipped(payload, "视频已不在库里")
+            library = await self._repo.get_library(library.id)
+            if library is None:
+                return self._skipped(payload, "所属媒体库不存在", path=media.path)
             reason = await auto_marks_ineligible_reason(self._repo, media, library)
             if reason is not None:
                 return self._skipped(payload, f"不满足自动更新条件: {reason}", path=media.path)
+            # 以执行时的字幕为准: 读不出或库关了字幕发现时, 生效值为假只是没读到, 不能据此去掉 NAS 上的标记.
+            state = await judge_external_subtitle(
+                Path(media.path), library.subtitle_extensions or [], previous=media.subtitle_judgement
+            )
+            if subtitle_check_unreliable(state.judgement):
+                why = "字幕读不出" if has_unreadable_subtitle(state.judgement) else "库已关闭字幕发现"
+                return self._skipped(payload, f"{why}, 不改 NFO 与图片", path=media.path)
+            if changes := state.changes_for(media):
+                await self._repo.update_media_file(payload.media_file_id, **changes)
+                media = await self._repo.get_media_file(payload.media_file_id)
+                if media is None:
+                    return self._skipped(payload, "视频已不在库里")
             logger.info(
                 "auto file marks started",
                 media_file_id=media.id,

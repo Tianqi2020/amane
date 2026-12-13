@@ -7887,8 +7887,8 @@ export const FileMarksConfigSchema = {
             maximum: 3600,
             minimum: 0,
             title: 'Settle Seconds',
-            description: '字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待',
-            default: 120
+            description: '字幕文件最近一次修改距今不足这么多秒时视为还在复制, 本次扫描不记录变化 (留到下次扫描), 0 为不等待; 字幕是小文本 (复制通常不到 1 秒), 10 秒足够覆盖慢盘与网络盘; 库里上次记录的大小与现在一致且已过 2 秒的字幕提前算稳定',
+            default: 10
         }
     },
     additionalProperties: false,
@@ -20932,6 +20932,11 @@ export const RefreshResultSchema = {
         file_marks: {
             type: 'integer',
             title: 'File Marks',
+            default: 0
+        },
+        file_marks_deferred: {
+            type: 'integer',
+            title: 'File Marks Deferred',
             default: 0
         },
         duplicates: {
