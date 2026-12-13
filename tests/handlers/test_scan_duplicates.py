@@ -415,3 +415,207 @@ async def test_alert_detail_lists_at_most_three_groups(repo: Repository, tmp_pat
     assert all(f"AIAV-00{i}:" in detail for i in (1, 2, 3))
     assert "AIAV-004" not in detail and "AIAV-005" not in detail
     assert detail.endswith("; ... (+2)")
+
+
+class _SlowDisk:
+    """把 ``existing_disk_path`` 的第一次调用卡住 (模拟慢盘 / NAS 离线), 直到 ``release``; 之后的调用照常."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import asyncio
+
+        from amane.handlers import scan_duplicates
+
+        self.entered = asyncio.Event()
+        self.gate = asyncio.Event()
+        real = scan_duplicates.existing_disk_path
+
+        async def slow(path: Path, **kwargs: bool) -> Path | None:
+            if not self.entered.is_set():
+                self.entered.set()
+                await self.gate.wait()
+            return await real(path, **kwargs)
+
+        monkeypatch.setattr(scan_duplicates, "existing_disk_path", slow)
+
+
+async def _drain_background() -> None:
+    import asyncio
+
+    from amane.handlers import scan_duplicates
+
+    while scan_duplicates._background:
+        await asyncio.wait_for(asyncio.gather(*scan_duplicates._background), 30)
+
+
+async def _two_scan_only_libraries_with_same_number(repo: Repository, tmp_path: Path) -> tuple[Library, Library]:
+    a = await _library(repo, tmp_path / "a", "A库")
+    b = await _library(repo, tmp_path / "b", "B库")
+    await _register(repo, a, _video(tmp_path / "a", f"{NUMBER}.mp4"))
+    await _register(repo, b, _video(tmp_path / "b", f"{NUMBER}.mkv"))
+    return a, b
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_during_slow_startup_rebuild_is_not_overwritten(
+    repo: Repository, tmp_path: Path, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """启动补算卡在慢盘上时删掉只扫描库 B: 删库的重算不能先跑完、再被启动补算的旧结果覆盖 (把 B 的告警登记回去)."""
+    from amane.handlers.scan_duplicates import library_changed, request_scan_alert_rebuild
+
+    _, b = await _two_scan_only_libraries_with_same_number(repo, tmp_path)
+    assert b.id is not None
+    disk = _SlowDisk(monkeypatch)
+    request_scan_alert_rebuild(repo, board)  # 启动补算
+    await disk.entered.wait()  # 已读完库与文件清单, 卡在读盘
+
+    await repo.delete_library_report(b.id)
+    library_changed(repo, board, b.id, deleted=True)
+    disk.gate.set()
+    await _drain_background()
+
+    assert _alerts(board) == []  # 只剩 A 一个文件, 不再重复; B 已删
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scan_refresh_waits_for_running_rebuild(
+    repo: Repository, tmp_path: Path, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """扫描后的限定重算与卡住的全量重算串行: 先跑完的扫描结果不会被全量重算的旧结果盖掉."""
+    import asyncio
+
+    from amane.handlers.scan_duplicates import request_scan_alert_rebuild
+
+    a, b = await _two_scan_only_libraries_with_same_number(repo, tmp_path)
+    assert a.id is not None and b.id is not None
+    disk = _SlowDisk(monkeypatch)
+    request_scan_alert_rebuild(repo, board)
+    await disk.entered.wait()
+
+    await repo.delete_library_report(b.id)  # 不经 library_changed: 只有扫描 A 这一次重算
+    scan = asyncio.create_task(refresh_scan_only_alerts(repo, board, {a.id}))
+    await asyncio.sleep(0.05)
+    assert not scan.done()  # 在等全量重算
+    disk.gate.set()
+    await asyncio.wait_for(scan, 30)
+    await _drain_background()
+
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rebuild_requests_are_single_flight_and_coalesced(
+    repo: Repository, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """连续保存: 运行中的请求不并行起第二次, 合并成跑完后补跑一次."""
+    import asyncio
+
+    from amane.handlers import scan_duplicates
+
+    gate = asyncio.Event()
+    running = 0
+    peak = 0
+    calls = 0
+
+    async def slow(*_: object, **__: object) -> int:
+        nonlocal running, peak, calls
+        calls += 1
+        running += 1
+        peak = max(peak, running)
+        await gate.wait()
+        running -= 1
+        return 0
+
+    monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", slow)
+    first = scan_duplicates.request_scan_alert_rebuild(repo, board)
+    await asyncio.sleep(0)
+    for _ in range(3):
+        assert scan_duplicates.request_scan_alert_rebuild(repo, board) is first
+    gate.set()
+    await _drain_background()
+
+    assert (calls, peak) == (2, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_scan_alert_rebuilds_stops_background_task(
+    repo: Repository, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from amane.handlers import scan_duplicates
+
+    async def hang(*_: object, **__: object) -> int:
+        await asyncio.sleep(3600)
+        return 0
+
+    monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", hang)
+    task = scan_duplicates.request_scan_alert_rebuild(repo, board)
+    await asyncio.sleep(0)
+
+    # 不用 wait_for: 它超时时的取消会传进被等的任务, 又被 cancel_scan_alert_rebuilds 吞掉, 测不出「没取消」.
+    closing = asyncio.ensure_future(scan_duplicates.cancel_scan_alert_rebuilds())
+    done, _ = await asyncio.wait({closing}, timeout=5)
+    assert done, "cancel_scan_alert_rebuilds 没有取消后台重算"
+
+    assert task.cancelled()
+    assert not scan_duplicates._background
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scoped_refresh_clears_alert_of_library_no_longer_scan_only(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    """X 有旧告警, 之后配了整理去向 (不再是只扫描库) 而全量重算没跑成: 扫描别的库时顺带清掉 X 的告警."""
+    x = await _library(repo, tmp_path / "x", "X库")
+    y = await _library(repo, tmp_path / "y", "Y库")
+    target = await _library(repo, tmp_path / "t", "去向")
+    assert x.id is not None and y.id is not None
+    board.raise_alert(
+        f"{SCAN_ONLY_DUPLICATES_ALERT}:{x.id}",
+        SCAN_ONLY_DUPLICATES_ALERT,
+        "warning",
+        library="X库",
+        count="1",
+        detail="d",
+    )
+    await repo.update_library(x.id, organize_target_id=target.id)
+
+    await refresh_scan_only_alerts(repo, board, {y.id})
+
+    assert _alerts(board) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_startup_rebuild_shares_single_flight_with_library_changes(
+    repo: Repository, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """启动补算与删库 / 改库的重算是同一个单飞任务: 补算在跑时删库只补跑一次, 不并行."""
+    import asyncio
+
+    from amane.app import bootstrap
+    from amane.handlers import scan_duplicates
+
+    gate = asyncio.Event()
+    running = 0
+    peak = 0
+    calls = 0
+
+    async def slow(*_: object, **__: object) -> int:
+        nonlocal running, peak, calls
+        calls += 1
+        running += 1
+        peak = max(peak, running)
+        await gate.wait()
+        running -= 1
+        return 0
+
+    monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", slow)
+    startup = asyncio.create_task(bootstrap._rebuild_scan_alerts(repo, board))
+    while calls == 0:
+        await asyncio.sleep(0)
+    scan_duplicates.library_changed(repo, board, 999, deleted=True)
+    gate.set()
+    await asyncio.wait_for(startup, 30)
+    await _drain_background()
+
+    assert (calls, peak) == (2, 1)
