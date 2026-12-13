@@ -216,7 +216,9 @@ class FacetFilmRuleResponse(BaseModel):
     source_name: str
     target_name: str
     task_id: int | None = Field(description="写入 (或最后一次改写) 它的同步任务号")
-    created_at: datetime
+    created_at: datetime = Field(
+        description="写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务"
+    )
 
 
 class FacetFilmRuleListResponse(BaseModel):

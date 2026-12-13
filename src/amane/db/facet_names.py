@@ -825,6 +825,19 @@ class FilmRef:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotBrandId:
+    """一部片 r18dev 快照里记的牌子编号 (刮削核对牌子用的编号), 以及比对「重刮会不会变」要用的信息."""
+
+    ref: FilmRef
+    brand_id: int
+    """快照里的牌子编号 (maker_id / label_id)."""
+    content_id: str | None
+    """快照里记的 r18dev 行 (content_id, ``external_id``); 没记为 ``None``."""
+    r18_sourced: bool
+    """这个字段实际取值的站就是 r18dev: 值本身来自 r18dev, 快照过期时值也旧 (不固定编号, 单独列出); 取值站是 dmm 的不进来."""
+
+
+@dataclass(frozen=True, slots=True)
 class SitedName:
     """某部片某个站点的原始快照里这个字段写着的名字: 它是不是这部片这个字段实际取值的那个站 (``field_sources``) 要分开看."""
 
@@ -1294,11 +1307,13 @@ def plan_by_film(
             if others:
                 contesters = plan.contested_of(rule_index)
                 foreign_films = sum(len(by_brand[i]) for i in others)
-                # 本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 取大的 (两边可能是同一批片, 不相加).
+                # 本家的片数取三者里最大的 (它们可能是同一批片, 不相加): 名字下现在指向规则牌子的片; 规则写下时认到本牌子的片 (改名之后已不在这个名字下);
+                # 原始快照 (取值站的) 里写着这个来源名、在 r18dev 里属于规则牌子的片 (规则写下之后新来的本家片被规则直接改成显示名, 既不在名字下也不在上一项里).
                 recorded = (rule_row[1] or {}).get("by_film")
                 own_films = max(
                     len(by_brand.get(rule_index, ())),
                     int(recorded.get("resolved", 0)) if isinstance(recorded, Mapping) else 0,
+                    sum(1 for raw in raw_by_key.get(match_key(name), {}).values() if raw_found(raw) == rule_index),
                 )
                 out.conflicts.append(
                     ByFilmConflict(

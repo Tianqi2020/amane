@@ -5341,7 +5341,8 @@ export const FacetFilmRuleResponseSchema = {
         created_at: {
             type: 'string',
             format: 'date-time',
-            title: 'Created At'
+            title: 'Created At',
+            description: '写入时间: 这一行写进表的时间 (改写目标时不更新; 撤回补回的行按补回的时间); task_id 是最后一次写它的任务'
         }
     },
     type: 'object',
@@ -6698,6 +6699,10 @@ export const FacetNamesSideEvidenceSchema = {
 
 export const FacetNamesSnapshotMismatchSchema = {
     properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
         number: {
             type: 'string',
             title: 'Number'
@@ -6731,16 +6736,22 @@ export const FacetNamesSnapshotMismatchSchema = {
                 }
             ],
             title: 'Live Brand'
+        },
+        r18_sourced: {
+            type: 'boolean',
+            title: 'R18 Sourced',
+            default: false
         }
     },
     type: 'object',
     required: [
+        'metadata_id',
         'number',
         'snapshot_id',
         'live_id'
     ],
     title: 'FacetNamesSnapshotMismatch',
-    description: '快照里的 r18dev 牌子编号和同步现查的编号不一致 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致), 名字与规则这一轮不跟着现查的编号变, 只在这里提示.'
+    description: '快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要重刮.\n\n刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,\n也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).'
 } as const;
 
 export const FacetNamesSyncResultSchema = {
