@@ -712,7 +712,7 @@ async def _legacy_only_unlinked(
     """影片 id -> 这部片里不该新建实体的演员名 (Q185): 库里没有同名展示名实体, 且只出现在旧 NFO 快照、网上来源的名单里没有
     (``legacy_only_names``). 这些名字留在 ``Metadata.actors`` 里, 不挂关联行; 有实体的名字、用户采纳过的名字不受影响.
 
-    只在有名字缺实体时才读影片的 ``raw``; 所有写关联行的路径 (刮削写入、合并、撤销、改名) 都经 ``_link_ids_by_film``, 口径一致.
+    只在有名字缺实体时才读影片的 ``raw``; 演员名单被锁定的影片不适用 (名单是用户定的); 所有写关联行的路径 (刮削写入、合并、撤销、改名) 都经 ``_link_ids_by_film``, 口径一致.
     """
     if spec.entity is not Actor or not rows:
         return {}
@@ -723,10 +723,15 @@ async def _legacy_only_unlinked(
     films = sorted({metadata_id for metadata_id, names in rows if missing.intersection(names)})
     raws: dict[int, dict[str, Any]] = {}
     for chunk in chunks(films):
-        for metadata_id, raw in (
-            await session.exec(select(col(Metadata.id), col(Metadata.raw)).where(col(Metadata.id).in_(chunk)))
+        for metadata_id, raw, locked in (
+            await session.exec(
+                select(col(Metadata.id), col(Metadata.raw), col(Metadata.locked_fields)).where(
+                    col(Metadata.id).in_(chunk)
+                )
+            )
         ).all():
-            if metadata_id is not None:
+            # 演员名单被用户锁定 (手动写入 / 字段审核里人工选定): 名单是用户的决定, 名单里的人照常建实体.
+            if metadata_id is not None and "actors" not in (locked or []):
                 raws[int(metadata_id)] = dict(raw or {})
     out: dict[int, set[str]] = {}
     for metadata_id, names in rows:
@@ -1687,12 +1692,16 @@ async def clean_actor_names(
     rules_by_kind: RulesByKind | None = None,
     *,
     align_keys: bool = False,
+    legacy_unlink: bool = False,
 ) -> None:
     """拆 ``name(alias1, alias2)``: 展示名留真值, 别名并入 ActorAlias.
     须在 ``apply_facet_rules_to_metadata`` 之前运行. block 在解析前查原始名、解析后查展示名.
     名单不变时不改 ``Metadata.actors``. ``Actor.gender`` 为 ``unknown`` 且入参给出
     ``female`` / ``male`` 时填空; 不覆盖已有性别, 不写入 ``field_sources``; 性别已锁则跳过.
     别名并入同样跳过别名已锁的演员.
+
+    ``legacy_unlink`` (Q185): 只在自动刮削写入时打开. 打开时, 只出现在旧 NFO 名单里 (网上来源的名单里没有) 而库里没有实体的名字不新建实体,
+    照原写法留在名单里 (顺序不变). 手动写入 / 字段审核人工选定的名单 (含 Q178 里选「保留 NFO」) 不打开: 用户亲手定的人照常建实体.
 
     ``rules_by_kind`` 是调用方按本行候选名定向读取的规则, 覆盖原始名、``name(alias)`` 拆出的展示名
     省略时现读规则表. ``align_keys`` 只在刮削 (自动写入) 打开: 名字按比对键归到已有演员, 手动写入保留用户写的名字.
@@ -1712,27 +1721,30 @@ async def clean_actor_names(
     rules = rules_by_kind if rules_by_kind is not None else await load_all_rules(session)
     actor_rules = rules.get(FacetKind.ACTOR, {})
     adopted_keys = await approved_costar_keys(session, meta.id)
-    resolved: list[tuple[str, str, list[str], Actor]] = []
     # 只在旧 NFO 里出现、网上来源的名单里没有的人 (Q185): 库里没有对应实体时不新建, 名字照原写法留在名单里.
-    legacy_only = legacy_only_names(meta.raw, [split_actor_aliases(raw)[0] for raw in raw_names])
-    unlinked: list[str] = []
+    legacy_only = (
+        legacy_only_names(meta.raw, [split_actor_aliases(raw)[0] for raw in raw_names]) if legacy_unlink else set()
+    )
+    resolved: list[tuple[str, str, list[str], Actor | None]] = []
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
         actor = await resolve_actor_by_name(session, name, by_key=align_keys, create=name not in legacy_only)
-        if actor is None:
-            if name not in unlinked:
-                unlinked.append(name)
-            continue
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:
-        claims[actor.id] = claims.get(actor.id, 0) + 1
+        if actor is not None:
+            claims[actor.id] = claims.get(actor.id, 0) + 1
     seen: set[str] = set()
     canonical: list[str] = []
     alias_targets: dict[int, list[str]] = {}
     for raw, name, aliases, actor in resolved:
+        if actor is None:  # 不建实体的名字: 照原写法留在原来的位置
+            if name not in seen:
+                seen.add(name)
+                canonical.append(name)
+            continue
         if _is_blocked(actor_rules, actor.name):
             continue  # 先于采纳: 归到被屏蔽实体上的名字 (含采纳过的别名写法) 不保留原写法
         if actor.name != name and claims[actor.id] > 1 and _costar_keys(raw) & adopted_keys:
@@ -1759,7 +1771,6 @@ async def clean_actor_names(
         actor = await session.get(Actor, actor_id)
         if actor is not None and ActorField.ALIASES not in locked_fields_of(actor):
             await add_actor_aliases(session, actor, aliases)
-    canonical.extend(name for name in unlinked if name not in canonical)
     if canonical == meta.actors:
         return
     meta.actors = canonical
