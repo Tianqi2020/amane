@@ -7,7 +7,10 @@ import pytest
 from amane.parsing.subtitle_language import (
     HAN_RATIO_CHINESE,
     KANA_RATIO_JAPANESE,
+    MIN_HAN_FOR_ZH_ONLY,
     MIN_LETTER_COUNT,
+    UTF8_BAD_RATIO_TOLERATED,
+    ZH_ONLY_RATIO_CHINESE,
     SubtitleVerdict,
     judge_subtitle_bytes,
 )
@@ -40,9 +43,10 @@ def srt(lines: list[str]) -> str:
     )
 
 
-def ass(lines: list[str], font: str = "Arial") -> str:
+def ass(lines: list[str], font: str = "Arial", title: str = "Test") -> str:
     head = (
-        "[Script Info]\nTitle: Test\nScriptType: v4.00+\nPlayResX: 1920\n\n[V4+ Styles]\n"
+        f"[Script Info]\nTitle: {title}\nScriptType: v4.00+\nPlayResX: 1920\n"
+        f"Comment: {title}\n\n[V4+ Styles]\n"
         f"Format: Name, Fontname, Fontsize\nStyle: Default,{font},48\n\n[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -73,7 +77,12 @@ CASES: list[tuple[str, bytes, SubtitleVerdict, str | None]] = [
     ("日文 vtt UTF-16", b"\xff\xfe" + vtt(JAPANESE).encode("utf-16-le"), J, "utf-16-le"),
     ("英文 srt", srt(ENGLISH).encode("utf-8"), OT, "utf-8"),
     ("只有标记没有对白", srt(["", "", ""]).encode("utf-8"), OT, "utf-8"),
-    ("样式名里的汉字不算对白", ass(ENGLISH, font="微软雅黑微软雅黑微软雅黑").encode("utf-8"), OT, "utf-8"),
+    (
+        "样式 / 标题 / 注释行里的汉字不算对白",
+        ass(ENGLISH, font="微软雅黑们这吗" * 10, title="我们这个节目的字幕们" * 10).encode("utf-8"),
+        OT,
+        "utf-8",
+    ),
     ("二进制 (含 NUL)", bytes(range(256)) * 8, U, None),
     ("乱码字节", b"\x81\x00\xfe\xfe\xff\xff\x80\x80" * 64, U, None),
     ("空文件", b"", U, None),
@@ -93,18 +102,91 @@ def test_judge_subtitle_bytes(data: bytes, verdict: SubtitleVerdict, encoding: s
         assert result.kana_ratio < KANA_RATIO_JAPANESE
 
 
-def _body(han: int = 0, kana: int = 0, latin: int = 0) -> bytes:
-    """按文字个数拼一份 srt (每个字符一行以外不含其它文字), 用于卡阈值边界."""
-    return srt(["汉" * han + "あ" * kana + "a" * latin]).encode("utf-8")
+# --- 中日双语、夹杂与长中英 ---
+MIXED_LINES = 12
+ZH12 = [SIMPLIFIED[i % 3] for i in range(MIXED_LINES)]
+TC12 = [TRADITIONAL[i % 3] for i in range(MIXED_LINES)]
+JA12 = [JAPANESE[i % 3] for i in range(MIXED_LINES)]
+
+
+def _bilingual(zh: list[str], ja: list[str], every: int = 1) -> list[str]:
+    """每 ``every`` 条在中文下面加一行日文."""
+    return [f"{z}\n{j}" if i % every == 0 else z for i, (z, j) in enumerate(zip(zh, ja, strict=True))]
+
+
+def _ass_bilingual(zh: list[str], ja: list[str]) -> str:
+    return ass([f"{z}\\N{j}" for z, j in zip(zh, ja, strict=True)])
+
+
+BIG5_JA = [
+    "はい、すぐに行きますので、少し待ってください。",
+    "そのことはもう何度も言ったはずですよ。",
+    "ありがとう、また明日からも頑張りましょうね。",
+]
+LYRICS = ["夜明けの空に響く歌声が、あなたの心に届きますように。"] * 8
+GIGO = "あああ…ええっ?うわあ、ううん。"
+
+MIXED: list[tuple[str, bytes, SubtitleVerdict, str]] = [
+    ("中日双语: 同一条两行", srt(_bilingual(ZH12, JA12)).encode("utf-8"), C, "utf-8"),
+    ("中日双语: ASS 用 \\N 换行", _ass_bilingual(ZH12, JA12).encode("utf-8"), C, "utf-8"),
+    ("中日双语: 每 3 条一条带日文", srt(_bilingual(ZH12, JA12, 3)).encode("utf-8"), C, "utf-8"),
+    ("中日双语: 每 6 条一条带日文", srt(_bilingual(ZH12, JA12, 6)).encode("utf-8"), C, "utf-8"),
+    ("中文里夹假名拟声词", srt([f"{z}{GIGO}" for z in ZH12]).encode("utf-8"), C, "utf-8"),
+    ("片头放日文歌词", srt(LYRICS + ZH12).encode("utf-8"), C, "utf-8"),
+    ("繁体中日双语 UTF-8", srt(_bilingual(TC12, JA12)).encode("utf-8"), C, "utf-8"),
+    (
+        "繁体中日双语 Big5",
+        srt(_bilingual(TC12, [BIG5_JA[i % 3] for i in range(MIXED_LINES)])).encode("big5"),
+        C,
+        "big5",
+    ),
+    (
+        "中英双语: 英文很长, 汉字比低于阈值",
+        srt([f"我们走吧。\n{ENGLISH[0]} {ENGLISH[1]} {ENGLISH[2]}" for _ in range(6)]).encode("utf-8"),
+        C,
+        "utf-8",
+    ),
+    ("纯日文", srt(JA12).encode("utf-8"), J, "utf-8"),
+    (
+        "汉字很多的日文 (没有中文特有字)",
+        srt(["国際連合安全保障理事会決議採択後経過報告書提出済。" for _ in range(10)]).encode("utf-8"),
+        OT,
+        "utf-8",
+    ),
+    ("只有音符", srt(["♪", "♪♪", "♪ ♪ ♪"]).encode("utf-8"), OT, "utf-8"),
+    ("很短的字幕", srt(["好的"]).encode("utf-8"), OT, "utf-8"),
+]
+
+
+@pytest.mark.parametrize(("data", "verdict", "encoding"), [c[1:] for c in MIXED], ids=[c[0] for c in MIXED])
+def test_judge_mixed_language_subtitles(data: bytes, verdict: SubtitleVerdict, encoding: str) -> None:
+    result = judge_subtitle_bytes(data)
+    assert (result.verdict, result.encoding) == (verdict, encoding)
+
+
+def test_chinese_judgement_records_zh_only_ratio() -> None:
+    result = judge_subtitle_bytes(srt(SIMPLIFIED).encode("utf-8"))
+    assert result.zh_only_ratio >= ZH_ONLY_RATIO_CHINESE
+    assert judge_subtitle_bytes(srt(JAPANESE).encode("utf-8")).zh_only_ratio == 0
+
+
+def _text(han: int = 0, zh_only: int = 0, kana: int = 0, latin: int = 0) -> bytes:
+    """按字符个数拼一份 srt, 用于卡阈值边界. ``han`` 是不含特有字的普通汉字, ``zh_only`` 是特有字."""
+    return srt(["漢" * han + "们" * zh_only + "あ" * kana + "a" * latin]).encode("utf-8")
 
 
 BOUNDARY: list[tuple[str, bytes, SubtitleVerdict]] = [
-    ("文字数恰为下限且全是汉字: 中文", _body(han=MIN_LETTER_COUNT), C),
-    ("文字数比下限少一个: 无从判定", _body(han=MIN_LETTER_COUNT - 1), OT),
-    ("汉字比恰为阈值: 中文", _body(han=20, latin=80), C),
-    ("汉字比略低于阈值: 其它", _body(han=19, latin=81), OT),
-    ("假名比恰为阈值: 日文 (压过汉字比)", _body(han=50, kana=10, latin=40), J),
-    ("假名比略低于阈值: 仍按汉字判中文", _body(han=50, kana=9, latin=41), C),
+    ("文字数恰为下限且全是特有字: 中文", _text(zh_only=MIN_LETTER_COUNT), C),
+    ("文字数比下限少一个: 无从判定", _text(zh_only=MIN_LETTER_COUNT - 1), OT),
+    ("汉字比恰为阈值 (汉字不足 20): 中文", _text(zh_only=10, latin=40), C),
+    ("汉字比略低于阈值: 其它", _text(zh_only=9, latin=41), OT),
+    ("汉字数恰为下限, 汉字比很低: 中文", _text(zh_only=MIN_HAN_FOR_ZH_ONLY, latin=400), C),
+    ("汉字数比下限少一个, 汉字比很低: 其它", _text(zh_only=MIN_HAN_FOR_ZH_ONLY - 1, latin=400), OT),
+    ("特有字占比恰为阈值, 假名比很高: 仍判中文", _text(han=98, zh_only=2, kana=100), C),
+    ("特有字占比低于阈值, 假名比很高: 日文", _text(han=99, zh_only=1, kana=100), J),
+    ("假名比恰为阈值, 汉字没有特有字: 日文", _text(han=50, kana=10, latin=40), J),
+    ("假名比略低于阈值, 汉字没有特有字: 其它 (保护)", _text(han=50, kana=9, latin=41), OT),
+    ("汉字很多但一个特有字都没有: 其它 (保护)", _text(han=200, latin=20), OT),
 ]
 
 
@@ -113,8 +195,31 @@ def test_judge_subtitle_thresholds(data: bytes, verdict: SubtitleVerdict) -> Non
     assert judge_subtitle_bytes(data).verdict is verdict
 
 
+def test_zh_only_ratio_boundary_constants_match_the_cases() -> None:
+    """边界用例按 2 / 100 取值: 阈值改了这里要同步."""
+    assert ZH_ONLY_RATIO_CHINESE == 0.02
+    assert MIN_HAN_FOR_ZH_ONLY == 20
+    assert HAN_RATIO_CHINESE == 0.20
+    assert KANA_RATIO_JAPANESE == 0.10
+
+
 def test_truncated_prefix_tolerates_split_character() -> None:
     data = srt(SIMPLIFIED * 20).encode("utf-8")
     cut = data.rstrip()[:-1]  # 末字符只剩半个
-    assert judge_subtitle_bytes(cut, truncated=True).verdict is C
-    assert judge_subtitle_bytes(cut, truncated=False).verdict is U
+    truncated = judge_subtitle_bytes(cut, truncated=True)
+    assert (truncated.verdict, truncated.encoding) == (C, "utf-8")
+    # 不是截断前缀的文件末尾有半个字符 = 一个坏字节, 比例极小, 仍按 UTF-8.
+    assert judge_subtitle_bytes(cut, truncated=False).encoding == "utf-8"
+
+
+def test_few_bad_utf8_bytes_do_not_fall_back_to_other_encodings() -> None:
+    clean = srt(SIMPLIFIED * 40).encode("utf-8")
+    assert len(clean) * UTF8_BAD_RATIO_TOLERATED > 1  # 样例够长, 一个坏字节在容忍范围内
+    damaged = clean[:200] + b"\xff" + clean[201:]
+    result = judge_subtitle_bytes(damaged)
+    assert (result.verdict, result.encoding) == (C, "utf-8")
+
+    many = bytearray(clean)
+    for index in range(200, len(many), 20):  # 坏字节远多于 0.1%
+        many[index] = 0xFF
+    assert judge_subtitle_bytes(bytes(many)).encoding != "utf-8"

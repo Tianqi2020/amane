@@ -1,7 +1,8 @@
 """外挂字幕的语言判定: 只读字幕正文的前若干 KB, 判成中文、日文、其它或读不出.
 
 中字标签的唯一依据 (文件名里的「中字」「-C」不算): 存在关联的外挂字幕, 且正文判为中文.
-本模块只做字节 / 文本层的纯计算, 磁盘读取与关联字幕的发现在 `library/rules.py`.
+本模块只做字节 / 文本层的纯计算, 磁盘读取与关联字幕的发现在 `library/subtitle_judgement.py`.
+改任何规则或阈值时 ``SUBTITLE_RULE_VERSION`` 手动加一: 判定记录按它决定是否沿用.
 """
 
 from __future__ import annotations
@@ -12,12 +13,22 @@ import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
+#: 判定规则版本: 改规则或阈值时手动加一, 库里已有的判定记录随之作废重判.
+SUBTITLE_RULE_VERSION = 1
 #: 读字幕正文的字节上限; 文件更大时只取开头, 末尾被截断的多字节字符按未完成处理.
 SUBTITLE_READ_LIMIT_BYTES = 64 * 1024
 #: 去掉标记后的文字 (字母类字符) 少于此数无从判定, 记为「其它」.
 MIN_LETTER_COUNT = 20
-#: 汉字占文字的比例达到此值判为中文 (含双语字幕里汉字比英文字母少的情形).
+#: 汉字占文字的比例达到此值判为中文 (含双语字幕里汉字比英文字母少的情形); 同时必须有中文特有字.
 HAN_RATIO_CHINESE = 0.20
+#: 只在中文里用 (简体常用字, 以及日文不用的繁体字) 的字. 日文汉字与中文共用的字不放进来.
+ZH_ONLY_CHARS = frozenset("们們这這吗嗎呢吧么麼没沒个個你她哪怎咱啥给給还還让讓说說")
+#: 汉字数不少于此值才看特有字信号.
+MIN_HAN_FOR_ZH_ONLY = 20
+#: 特有字占汉字的比例达到此值判为中文, 优先于假名比 (中日双语字幕里假名比会很高).
+ZH_ONLY_RATIO_CHINESE = 0.02
+#: UTF-8 解码出替换字符的比例不超过此值时容错, 仍按 UTF-8 (少量坏字节不该让整份回落到别的编码).
+UTF8_BAD_RATIO_TOLERATED = 0.001
 #: 假名占文字的比例达到此值判为日文, 优先于汉字比例 (日文也有大量汉字).
 KANA_RATIO_JAPANESE = 0.10
 #: 控制字符 (不含换行与制表) 占全部字符的比例超过此值视为二进制或乱码.
@@ -32,7 +43,12 @@ _BOMS: tuple[tuple[bytes, str], ...] = (
 )
 #: 无 BOM、非 UTF-8 时的候选编码, 按拟合分取优 (见 ``_plausibility``).
 _DOUBLE_BYTE_ENCODINGS = ("gb18030", "big5")
-_COMMON_LEAD = {"gb18030": (0xB0, 0xD7), "big5": (0xA4, 0xC5)}
+_COMMON_HAN = frozenset(
+    "的一是不了人我在有他这這中大来來上国國个個到说說们們为為子和你地出道也时時年得就那要下以生会會自着著去之过過"
+    "家学學对對可她里裡后後小么麼心多天而能好都然没沒日于於起还還发發成事只作当當想看文无無开開手十用主行方又如前所"
+    "本见見经經头頭面公同三已老从從动動两兩长長知民样樣现現分将將外但身些与與高意进進把法此实實回二理美点點月明其种種"
+    "声聲全工己话話儿兒者向情部正名定女问問力机機给給等几幾很业業最间間新什被第"
+)
 #: 两种编码的拟合分差不超过此值视为分不出高下.
 _ENCODING_SCORE_MARGIN = 0.05
 _SJIS = "cp932"
@@ -68,6 +84,8 @@ class SubtitleJudgement:
     encoding: str | None = None
     han_ratio: float = 0.0
     kana_ratio: float = 0.0
+    #: 中文特有字占汉字的比例 (``ZH_ONLY_CHARS``).
+    zh_only_ratio: float = 0.0
     letters: int = 0
     #: 读不出或文字不足时的原因, 其余为空.
     reason: str = ""
@@ -149,12 +167,15 @@ def decode_subtitle_bytes(data: bytes, *, truncated: bool = False) -> tuple[str,
     text = _decode_prefix(data, "utf-8", truncated=truncated)
     if text is not None:
         return text, "utf-8"
+    tolerant = _decode_utf8_tolerant(data, truncated=truncated)
+    if tolerant is not None:
+        return tolerant, "utf-8"
     best: tuple[float, str, str] | None = None
     for encoding in _DOUBLE_BYTE_ENCODINGS:
         candidate = _decode_prefix(data, encoding, truncated=truncated)
         if candidate is None:
             continue
-        score = _plausibility(candidate, encoding)
+        score = _plausibility(candidate)
         # 严格大于才换: 分不出高下时保持优先级靠前的 GB18030.
         if best is None or score > best[0] + _ENCODING_SCORE_MARGIN:
             best = (score, candidate, encoding)
@@ -166,26 +187,24 @@ def decode_subtitle_bytes(data: bytes, *, truncated: bool = False) -> tuple[str,
     return best[1], best[2]
 
 
-def _plausibility(text: str, encoding: str) -> float:
-    """按该编码解出的文字有多像正常文本: 汉字落在该编码的常用字区、其它字符是 ASCII / 常见标点的比例.
+def _decode_utf8_tolerant(data: bytes, *, truncated: bool) -> str | None:
+    """UTF-8 有极少坏字节 (替换字符占比不超过 ``UTF8_BAD_RATIO_TOLERATED``) 时仍当 UTF-8 读."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    text = decoder.decode(data, final=not truncated)
+    if not text or text.count("\ufffd") / len(text) > UTF8_BAD_RATIO_TOLERATED:
+        return None
+    return text
 
-    GB18030 与 Big5 的字节区间大半重叠, 两者常都能严格解出同一份字节; 错的那个会解出假名、希腊字母、
-    生僻字. 常用字区: GB2312 一级 (首字节 B0-D7) 与 Big5 常用字 (首字节 A4-C5).
+
+def _plausibility(text: str) -> float:
+    """解出的汉字里有多少是最常用字 (简繁并列): 对的编码常用字占四成上下, 错的编码接近零.
+
+    GB18030 与 Big5 的字节区间大半重叠, 两者常都能严格解出同一份字节, 只能靠内容分辨; 假名与别的字符不参与.
     """
-    if not text:
+    han = [ch for ch in text if is_han(ch)]
+    if not han:
         return 0.0
-    low, high = _COMMON_LEAD[encoding]
-    good = 0
-    for ch in text:
-        if ch.isascii() or ch in "\u3000\u3001\u3002\uff0c\uff1a\uff1b\uff01\uff1f\u2026\u300c\u300d":
-            good += 1
-        elif is_han(ch):
-            try:
-                lead = ch.encode(encoding)[0]
-            except UnicodeEncodeError:
-                continue
-            good += low <= lead <= high
-    return good / len(text)
+    return sum(1 for ch in han if ch in _COMMON_HAN) / len(han)
 
 
 def _strip_markup(text: str) -> str:
@@ -205,19 +224,43 @@ def _strip_markup(text: str) -> str:
     return "\n".join(lines)
 
 
-def judge_subtitle_text(text: str) -> tuple[SubtitleVerdict, float, float, int]:
-    """文本层判定, 返回 (结论, 汉字比, 假名比, 文字数); 比例以文字 (字母类字符) 总数为分母."""
+@dataclass(frozen=True, slots=True)
+class TextStats:
+    verdict: SubtitleVerdict
+    han_ratio: float
+    kana_ratio: float
+    zh_only_ratio: float
+    letters: int
+
+
+def judge_subtitle_text(text: str) -> TextStats:
+    """文本层判定; 汉字比与假名比以文字 (字母类字符) 总数为分母, 特有字比以汉字数为分母.
+
+    顺序: 汉字够多且有特有字 → 中文 (中日双语字幕的假名比高, 不能先看假名);
+    文字太少 → 其它; 假名比高 → 日文; 汉字比够且有特有字 → 中文 (已被第一条覆盖, 只在汉字少于下限时到达);
+    其余 (含汉字很多但没有一个特有字的日文) → 其它.
+    """
     letters = [ch for ch in _strip_markup(text) if unicodedata.category(ch).startswith("L")]
     total = len(letters)
+    han_count = sum(1 for ch in letters if is_han(ch))
+    kana_count = sum(1 for ch in letters if is_kana(ch))
+    zh_only_count = sum(1 for ch in letters if ch in ZH_ONLY_CHARS)
+    han = han_count / total if total else 0.0
+    kana = kana_count / total if total else 0.0
+    zh_only = zh_only_count / han_count if han_count else 0.0
+
+    def stats(verdict: SubtitleVerdict) -> TextStats:
+        return TextStats(verdict, han, kana, zh_only, total)
+
+    if han_count >= MIN_HAN_FOR_ZH_ONLY and zh_only_count and zh_only >= ZH_ONLY_RATIO_CHINESE:
+        return stats(SubtitleVerdict.CHINESE)
     if total < MIN_LETTER_COUNT:
-        return SubtitleVerdict.OTHER, 0.0, 0.0, total
-    han = sum(1 for ch in letters if is_han(ch)) / total
-    kana = sum(1 for ch in letters if is_kana(ch)) / total
+        return stats(SubtitleVerdict.OTHER)
     if kana >= KANA_RATIO_JAPANESE:
-        return SubtitleVerdict.JAPANESE, han, kana, total
-    if han >= HAN_RATIO_CHINESE:
-        return SubtitleVerdict.CHINESE, han, kana, total
-    return SubtitleVerdict.OTHER, han, kana, total
+        return stats(SubtitleVerdict.JAPANESE)
+    if han >= HAN_RATIO_CHINESE and zh_only_count:
+        return stats(SubtitleVerdict.CHINESE)
+    return stats(SubtitleVerdict.OTHER)
 
 
 def judge_subtitle_bytes(data: bytes, *, truncated: bool = False) -> SubtitleJudgement:
@@ -232,6 +275,18 @@ def judge_subtitle_bytes(data: bytes, *, truncated: bool = False) -> SubtitleJud
         return SubtitleJudgement(
             SubtitleVerdict.UNREADABLE, encoding=encoding, reason="含大量控制字符, 疑为二进制或乱码"
         )
-    verdict, han, kana, letters = judge_subtitle_text(text)
-    reason = f"文字只有 {letters} 个, 不足 {MIN_LETTER_COUNT}" if letters < MIN_LETTER_COUNT else ""
-    return SubtitleJudgement(verdict, encoding=encoding, han_ratio=han, kana_ratio=kana, letters=letters, reason=reason)
+    stats = judge_subtitle_text(text)
+    reason = (
+        f"文字只有 {stats.letters} 个, 不足 {MIN_LETTER_COUNT}"
+        if stats.letters < MIN_LETTER_COUNT and stats.verdict is not SubtitleVerdict.CHINESE
+        else ""
+    )
+    return SubtitleJudgement(
+        stats.verdict,
+        encoding=encoding,
+        han_ratio=stats.han_ratio,
+        kana_ratio=stats.kana_ratio,
+        zh_only_ratio=stats.zh_only_ratio,
+        letters=stats.letters,
+        reason=reason,
+    )
