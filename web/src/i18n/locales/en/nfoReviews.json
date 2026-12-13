@@ -291,6 +291,9 @@
     "count_other": "facetDedup.count",
     "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
     "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
+    "undoneFieldsSkipped": "Undone, but these profile fields were changed after the merge and were not restored: {{fields}}",
+    "undoneGroupSkipped": "Undone, but the source group (provider IDs, raw snapshots, source links, image links) was changed after the merge, so the whole group was not restored",
+    "undoneNameConflict": "Not recreated: \"{{names}}\" - an actor with the same name already exists and was left untouched",
     "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?",
     "script": {
       "ja": "JA",
