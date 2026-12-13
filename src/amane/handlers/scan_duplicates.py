@@ -169,6 +169,11 @@ def _describe(group: DuplicateGroup) -> str:
     return f"{group.number}: {items}"
 
 
+def related_library_ids(library: Library) -> set[int]:
+    """``library`` 自己与它的整理 / 纠错去向库: 来源库变动后这些库的提醒都要重算."""
+    return {i for i in (library.id, library.organize_target_id, library.misfit_target_id) if i is not None}
+
+
 def _alert_key(library_id: int) -> str:
     return f"{SCAN_ONLY_DUPLICATES_ALERT}:{library_id}"
 
