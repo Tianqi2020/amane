@@ -1,5 +1,6 @@
 """分类重名查重: 实体清单、审核行、合并一组重名、撤销."""
 
+import json
 import re
 from collections import Counter
 from collections.abc import Collection, Sequence
@@ -10,11 +11,11 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_dup import ActorDupInput
-from ...enums import ActorField
+from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput
 from ..models import (
     Actor,
     ActorAlias,
+    ActorIdentityRecord,
     Director,
     FacetDedupReview,
     FacetDedupSource,
@@ -43,6 +44,12 @@ from ..repo_types import (
     TagTranslationSnapshot,
     _utcnow,
 )
+from .actor_merge_archive import (
+    capture_actor_archive,
+    record_target_changes,
+    restore_actor_source,
+    restore_target_fields,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     _FACET_COLUMNS,
@@ -58,6 +65,26 @@ from .facet_helpers import (
     revert_rule_changes,
     swap_actor_display_name,
 )
+
+
+def _json_list(value: object) -> list[object] | None:
+    """SQLite ``json_extract`` 取出的数组 (文本形式的 JSON) -> 列表; 不是数组给 ``None``."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, list) else None
+
+
+def _json_dict(value: object) -> dict[str, object] | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
 
 _SOURCE_FIELD: dict[FacetKind, str] = {kind: column for kind, column, _ in _FACET_COLUMNS}
 SITE_SCAN_FILMS = 200
@@ -179,8 +206,14 @@ async def _merge(session: AsyncSession, kind: FacetKind, target_id: int, source_
 
 
 async def _restore_source_actors(session: AsyncSession, record: MergeRecord) -> None:
-    """被并掉的演员建回 (没有影片挂着的也建), 原来的别名挂回去."""
+    """被并掉的演员建回 (没有影片挂着的也建), 原来的别名挂回去. 有存档 (``record.actor_archive``) 的按存档的整行与关联行建回, 没有的按名字建空壳."""
+    archived = {
+        str(entry.row.get("name")): entry for entry in (record.actor_archive.sources if record.actor_archive else [])
+    }
     for name, aliases in record.source_aliases.items():
+        entry = archived.get(name)
+        if entry is not None:
+            await restore_actor_source(session, entry)
         actor = (await _entities_by_name(session, FacetKind.ACTOR, [name])).get(name)
         if actor is None:
             actor = Actor(name=name)
@@ -382,11 +415,12 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             return list(rows), int(total)
 
     async def list_actor_dup_inputs(self) -> list[ActorDupInput]:
-        """全部演员实体里「同一人重复」核对要用的材料 (Q185): 站点 id、头像来源、生日、别名、影片 id、各站页面上的名字.
+        """全部演员实体里「同一人重复」核对要用的材料 (Q185): 各站给的站点 id、页面名与别名、头像来源、生日、别名、影片 id、锁定字段.
 
-        页面名只取 ``Actor.raw`` 里几个资料站的 ``name`` (SQL 里取出, 不把整份快照读进内存).
+        站点 id 取自 ``Actor.raw`` 里各资料站快照自己的 ``provider_ids`` (票按爬虫站分组, 见 ``aggregate/actor_dup.py``), 页面名与别名取同一份快照
+        (SQL 里只取这几个字段, 不把整份快照读进内存). 身份核对没通过的站 (``actor_identity_records.status`` 不是 ``accepted``) 单独标出.
         """
-        sites = ("minnano", "javdb", "wikipedia", "avbase", "theporndb")
+        sites = SITE_KEYS.keys()
         async with self._session() as session:
             people = (
                 await session.exec(
@@ -403,12 +437,48 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 if actor_id is not None
             }
             page: dict[int, dict[str, str]] = {}
+            page_aliases: dict[int, dict[str, tuple[str, ...]]] = {}
+            site_ids: dict[int, dict[str, dict[str, str]]] = {}
             for site in sites:
-                for actor_id, value in (
-                    await session.exec(select(col(Actor.id), func.json_extract(col(Actor.raw), f"$.{site}.name")))
+                for actor_id, name, listed, given in (
+                    await session.exec(
+                        select(
+                            col(Actor.id),
+                            func.json_extract(col(Actor.raw), f"$.{site}.name"),
+                            func.json_extract(col(Actor.raw), f"$.{site}.aliases"),
+                            func.json_extract(col(Actor.raw), f"$.{site}.provider_ids"),
+                        )
+                    )
                 ).all():
-                    if actor_id is not None and isinstance(value, str) and value:
-                        page.setdefault(int(actor_id), {})[site] = value
+                    if actor_id is None:
+                        continue
+                    if isinstance(name, str) and name:
+                        page.setdefault(int(actor_id), {})[site] = name
+                    if (names := _json_list(listed)) is not None:
+                        page_aliases.setdefault(int(actor_id), {})[site] = tuple(str(n) for n in names if n)
+                    if (mapping := _json_dict(given)) is not None:
+                        site_ids.setdefault(int(actor_id), {})[site] = {
+                            str(k): str(v) for k, v in mapping.items() if isinstance(v, str) and v
+                        }
+            failed: dict[int, set[str]] = {}
+            for actor_id, site in (
+                await session.exec(
+                    select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                        col(ActorIdentityRecord.status) != "accepted"
+                    )
+                )
+            ).all():
+                failed.setdefault(int(actor_id), set()).add(str(site))
+            pinned = set(
+                (
+                    await session.exec(
+                        select(col(FacetDedupReview.decided_canonical)).where(
+                            col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                            col(FacetDedupReview.status) == FacetDedupStatus.RENAMED,
+                        )
+                    )
+                ).all()
+            )
             aliases: dict[int, list[str]] = {}
             for actor_id, name in (
                 await session.exec(
@@ -433,11 +503,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     name=str(name),
                     aliases=tuple(aliases.get(int(actor_id), ())),
                     provider_ids={str(k): str(v) for k, v in (provider_ids or {}).items() if v},
+                    site_ids=site_ids.get(int(actor_id), {}),
                     source_urls={str(k): str(v) for k, v in source_urls.items() if v},
                     birthday=str(birthday) if birthday else None,
                     films=frozenset(films.get(int(actor_id), ())),
                     page_names=page.get(int(actor_id), {}),
-                    aliases_locked=str(ActorField.ALIASES) in locked,
+                    page_aliases=page_aliases.get(int(actor_id), {}),
+                    identity_failed_sites=frozenset(failed.get(int(actor_id), ())),
+                    locked_fields=frozenset(str(f) for f in locked),
+                    name_pinned=str(name) in pinned,
                 )
             )
         return out
@@ -618,6 +692,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         canonical: str,
         *,
         review: int | tuple[FacetGroupDraft, FacetDedupStatus],
+        archive_actors: bool = False,
     ) -> FacetGroupMerge | None:
         """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
 
@@ -658,7 +733,14 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     return None
             assert target.id is not None
             source_ids = {e.id for e in sources if e.id is not None}
+            actor_archive = (
+                await capture_actor_archive(session, target.id, source_ids)
+                if archive_actors and kind == FacetKind.ACTOR
+                else None
+            )
             merged = await _merge(session, kind, target.id, source_ids)
+            if actor_archive is not None:
+                await record_target_changes(session, actor_archive, target.id)
             combined = FacetChange(
                 item=merged.item,
                 renames=[*change.renames, *merged.renames],
@@ -678,6 +760,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 rule_changes=combined.rule_changes,
                 added_aliases=combined.added_aliases,
                 source_aliases=combined.source_aliases,
+                actor_archive=actor_archive,
             )
             now = _utcnow()
             if existing is not None:
@@ -725,7 +808,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
         不是已合并抛 ``ValueError``; 合并后相关规则又被改过抛 ``UndoConflictError`` (什么都不改).
-        实体的收藏、演员的人物资料没有记录, 不还原: 并掉的实体按名字重新建出来 (演员连同原来的别名).
+        实体的收藏没有记录, 不还原; 演员: 并掉的实体按名字重新建出来 (连同原来的别名), 有存档的合并 (``archive_actors``) 另按存档还原主实体被改的字段、
+        并掉的演员的整行与级联删除的关联行.
         自填新名时, 爬取侧分类不把标准名实体改回旧名 (它可能已被别的影片用上), 旧名实体新建, 标准名实体在没人用时才删.
         """
         async with self._write_session() as session:
@@ -771,6 +855,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             if kind == FacetKind.ACTOR:
                 # 先把源演员连同别名建回, 重建关联行时这部片采纳的写法才能按别名挂回源演员, 不新建展示名实体.
                 await _restore_source_actors(session, record)
+                if record.actor_archive is not None and isinstance(canonical_entity, Actor):
+                    await restore_target_fields(session, record.actor_archive, canonical_entity)
             restored = await restore_facet_values(session, kind, record.changes, adopt_aliases=kind == FacetKind.ACTOR)
             if kind == FacetKind.TAG:
                 await _restore_translation_rows(session, record)
