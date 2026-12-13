@@ -33,7 +33,6 @@ from amane.lineage.store import VALUES, VERDICTS, LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import purge as purge_module
 from amane.sources.purge import (
-    BLOCKED_SCOPE_ALL,
     PurgeAborted,
     PurgeExpectation,
     PurgeMismatch,
@@ -45,7 +44,6 @@ from amane.sources.purge import (
     PurgeRefused,
     SourcesPurger,
     cutoff_for,
-    scope_blocked,
 )
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
@@ -181,7 +179,7 @@ async def count(env: Env, table: str) -> int:
 
 
 async def purge(env: Env, **kw: Any):
-    return await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, **kw)
+    return await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY, **kw)
 
 
 # ---------------------------------------------------------------- 规则
@@ -225,7 +223,7 @@ async def test_all_scope_can_purge_current_rows_but_layer_two_still_protects(env
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
     await env.reference(hashes["j"])
-    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
+    report = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
     assert report.snapshots == 2  # v1 与 dmm 的当前 v2; javbus 的当前行被第二层引用, 保留
     assert report.kept_in_use == 1
     rows = await ao.history_rows(conn, "snapshots")
@@ -239,7 +237,7 @@ async def test_all_scope_counts_seen_rows_as_recent_observation(env: Env) -> Non
     conn = await env.store.connection()
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
-    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
+    report = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
     assert report.snapshots == 0
 
 
@@ -298,16 +296,16 @@ async def test_log_and_purged_snapshots_are_written(env: Env) -> None:
     logs = await ao.history_rows(conn, "purge_log")
     assert len(logs) == 1
     log = logs[0]
-    assert (log["action"], log["decided_by"], log["scope"], log["retention_months"]) == (
+    assert (log["action"], log["decided_by"], log["scope"], log["retention_days"]) == (
         "purge",
         "auto",
         "superseded_only",
-        6,
+        183,
     )
     assert (log["snapshots"], log["seen"], log["page_fetches"], log["pages"]) == (1, 1, 3, 1)
     assert log["bytes"] == report.bytes > 0
     assert log["archive_path"] == report.archive_path and log["archive_path"].startswith("purged-")
-    assert log["archive_sha256"] and log["cutoff"] == cutoff_for(NOW, 6).isoformat(timespec="seconds")
+    assert log["archive_sha256"] and log["cutoff"] == cutoff_for(NOW, 183).isoformat(timespec="seconds")
     purged = await ao.history_rows(conn, "purged_snapshots")
     assert [
         (p["payload_sha256"], p["site_key"], p["subject_kind"], p["subject_key"], p["purge_id"]) for p in purged
@@ -439,7 +437,7 @@ async def test_test_mode_blocks_purge(env: Env) -> None:
     env.test_mode = False
     report = await purge(env)
     env.test_mode = True
-    env.clock = NOW + timedelta(days=400)
+    env.clock = datetime.now(UTC) + timedelta(days=400)
     assert (await env.purger.expire(trash_retention_days=30)).expired == 0
     assert (env.archive / str(report.archive_path)).is_file()
 
@@ -544,7 +542,7 @@ async def test_missing_package_is_listed_as_missing(env: Env) -> None:
 @pytest.mark.asyncio
 async def test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled(env: Env) -> None:
     await seed(env)
-    kw = {"retention_months": 6, "scope": SourcesPurgeScope.SUPERSEDED_ONLY}
+    kw = {"retention_days": 183, "scope": SourcesPurgeScope.SUPERSEDED_ONLY}
     assert await env.purger.run_auto(enabled=False, **kw) is None
     first = await env.purger.run_auto(enabled=True, **kw)
     assert first is not None and first.snapshots == 1
@@ -568,7 +566,7 @@ async def test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled(env: Env
 async def test_auto_purge_swallows_refusals(env: Env) -> None:
     await seed(env)
     env.test_mode = True
-    assert await env.purger.run_auto(enabled=True, retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY) is None
+    assert await env.purger.run_auto(enabled=True, retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY) is None
     assert await count(env, "snapshots") == 3
 
 
@@ -588,14 +586,106 @@ async def test_concurrent_observation_is_not_lost(env: Env) -> None:
 
 
 @pytest.mark.asyncio
-async def test_retention_months_setting_moves_the_cutoff(env: Env) -> None:
+async def test_retention_days_setting_moves_the_cutoff(env: Env) -> None:
     await seed(env)
     eight_months_ago = (NOW - timedelta(days=245)).isoformat(timespec="seconds")
     await env.age_superseded(eight_months_ago)
-    longer = await env.purger.purge(retention_months=12, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
-    shorter = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+    longer = await env.purger.purge(retention_days=365, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+    shorter = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
     assert (longer.snapshots, shorter.snapshots) == (0, 1)
-    assert cutoff_for(NOW, 12) < cutoff_for(NOW, 6)
+    assert cutoff_for(NOW, 365) < cutoff_for(NOW, 183)
+
+
+@pytest.mark.asyncio
+async def test_retention_days_cutoff_is_plain_days() -> None:
+    assert cutoff_for(NOW, 1) == NOW - timedelta(days=1)
+    assert cutoff_for(NOW, 183) == NOW - timedelta(days=183)
+    assert cutoff_for(NOW, 3650) == NOW - timedelta(days=3650)
+
+
+@pytest.mark.asyncio
+async def test_preview_and_purge_use_the_day_cutoff(env: Env) -> None:
+    await seed(env)
+    await env.age_superseded((NOW - timedelta(days=50)).isoformat(timespec="seconds"))
+    kept = await env.purger.purge(retention_days=60, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+    due = await env.purger.purge(retention_days=40, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+    assert (kept.snapshots, due.snapshots) == (0, 1)
+    assert due.retention_days == 40 and due.cutoff == cutoff_for(NOW, 40).isoformat(timespec="seconds")
+    done = await env.purger.purge(retention_days=40, scope=SourcesPurgeScope.SUPERSEDED_ONLY)
+    assert done.snapshots == 1
+    (log,) = await ao.history_rows(await env.store.connection(), "purge_log")
+    assert log["retention_days"] == 40 and log["retention_months"] is None
+
+
+@pytest.mark.asyncio
+async def test_scope_all_keeps_the_backfilled_tail_row_of_each_site(env: Env) -> None:
+    """``all`` 不再被拦, 但 ``superseded_by = 0`` (回填来的、该站仅有的最新一份) 照旧不清."""
+    await seed(env)
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.execute("UPDATE snapshots SET superseded_by = 0, superseded_at = ? WHERE site_key = 'javbus'", [OLD])
+    await conn.commit()
+    report = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
+    assert report.purge_id is not None
+    async with conn.execute("SELECT site_key FROM snapshots WHERE superseded_by = 0") as cur:
+        assert [r[0] for r in await cur.fetchall()] == ["javbus"]
+
+
+@pytest.mark.asyncio
+async def test_old_purge_log_with_retention_months_still_restores_and_expires(env: Env) -> None:
+    """旧记录 (只有 ``retention_months``, ``retention_days`` 为空) 与旧回收包照常能还原、到期; 还原 / 到期行把两列都抄过去."""
+    await seed(env)
+    before = await env.dump()
+    report = await purge(env)
+    assert report.purge_id is not None
+    conn = await env.store.connection()
+    await conn.execute(
+        "UPDATE purge_log SET retention_months = 6, retention_days = NULL WHERE id = ?", [report.purge_id]
+    )
+    await conn.commit()
+    restored = await env.purger.restore(report.purge_id)
+    assert restored.snapshots == 1 and await env.dump() == before
+    rows = await ao.history_rows(conn, "purge_log")
+    restore_row = next(r for r in rows if r["action"] == "restore")
+    assert (restore_row["retention_months"], restore_row["retention_days"]) == (6, None)
+    env.clock = datetime.now(UTC) + timedelta(days=31)
+    assert (await env.purger.expire(trash_retention_days=30)).expired == 1
+    expire_row = next(r for r in await ao.history_rows(conn, "purge_log") if r["action"] == "expire")
+    assert expire_row["ref_id"] == report.purge_id
+    assert (expire_row["retention_months"], expire_row["retention_days"]) == (6, None)
+
+
+@pytest.mark.asyncio
+async def test_v6_database_gets_the_retention_days_column(tmp_path: Path) -> None:
+    path = tmp_path / SOURCES_DB_NAME
+    first = SourcesStore(path)
+    await first.connection()
+    await first.close()
+    with sqlite3.connect(path) as raw:
+        raw.execute("ALTER TABLE purge_log DROP COLUMN retention_days")
+        raw.execute(
+            "INSERT INTO purge_log (action, retention_months, created_at, code_version, source) VALUES ('purge', 6, 't', 't', 'x')"
+        )
+        raw.execute("PRAGMA user_version = 6")
+    store = SourcesStore(path)
+    conn = await store.connection()
+    (row,) = await ao.history_rows(conn, "purge_log")
+    assert row["retention_months"] == 6 and row["retention_days"] is None
+    async with conn.execute("PRAGMA user_version") as cur:
+        assert (await cur.fetchone() or (0,))[0] >= 7
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_janitor_does_not_auto_purge_when_switched_off(env: Env) -> None:
+    await seed(env)
+    hot = SimpleNamespace(
+        trash=SimpleNamespace(retention_days=30),
+        sources=SimpleNamespace(auto_purge=False, retention_days=183, purge_scope=SourcesPurgeScope.ALL),
+    )
+    janitor = TrashJanitor(None, SimpleNamespace(hot=hot), None, sources_purger=env.purger)  # pyright: ignore[reportArgumentType]
+    await janitor.run_sources_once()
+    assert await count(env, "purge_log") == 0 and await count(env, "snapshots") == 3
 
 
 @pytest.mark.asyncio
@@ -603,7 +693,7 @@ async def test_janitor_expires_packages_and_runs_auto_purge_from_settings(env: E
     await seed(env)
     hot = SimpleNamespace(
         trash=SimpleNamespace(retention_days=30),
-        sources=SimpleNamespace(auto_purge=False, retention_months=6, purge_scope=SourcesPurgeScope.SUPERSEDED_ONLY),
+        sources=SimpleNamespace(auto_purge=False, retention_days=183, purge_scope=SourcesPurgeScope.SUPERSEDED_ONLY),
     )
     janitor = TrashJanitor(None, SimpleNamespace(hot=hot), None, sources_purger=env.purger)  # pyright: ignore[reportArgumentType]
     await janitor.run_sources_once()
@@ -840,7 +930,7 @@ async def test_r2_restoring_a_purged_current_row_never_makes_two_current_rows_fo
     conn = await env.store.connection()
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
-    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
+    purged = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
     assert purged.snapshots == 1 and await count(env, "snapshots") == 0
     await env.record(_obs("dmm", "新当前", b"p-new"))  # 同键 (同站、同详情页) 又观测到了
 
@@ -863,25 +953,24 @@ async def test_restoring_a_purged_current_row_without_conflict_keeps_it_current(
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
     before = await env.dump()
-    purged = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
+    purged = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
     restored = await env.purger.restore(purged.purge_id or 0)
     assert restored.superseded_on_restore == [] and await env.dump() == before
 
 
 @pytest.mark.asyncio
-async def test_scope_all_is_hidden_and_refused_for_automatic_purges(env: Env) -> None:
-    """``all`` 在用户答复前: 设置藏起来; 自动清理遇到它什么都不做; 接口的拒绝见 tests/api/test_sources_purge.py."""
-    schema = SourcesConfig.model_json_schema()["properties"]["purge_scope"]
-    assert schema.get("x-hidden") is True and "待用户确认" in schema["description"]
-    assert scope_blocked(SourcesPurgeScope.ALL) == BLOCKED_SCOPE_ALL
-    assert scope_blocked(SourcesPurgeScope.SUPERSEDED_ONLY) is None
+async def test_scope_all_is_selectable_and_runs_in_automatic_purges(env: Env) -> None:
+    """``all`` 放出来了: 设置里不再隐藏, 自动清理也照设置跑 (当前行超期未再出现的会清)."""
+    props = SourcesConfig.model_json_schema()["properties"]
+    assert "x-hidden" not in props["purge_scope"] and "x-hidden" not in props["retention_days"]
+    assert "x-hidden" not in props["auto_purge"]
     await seed(env)
     conn = await env.store.connection()
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
-    before = await env.dump()
-    assert await env.purger.run_auto(enabled=True, retention_months=6, scope=SourcesPurgeScope.ALL) is None
-    assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env)
+    report = await env.purger.run_auto(enabled=True, retention_days=183, scope=SourcesPurgeScope.ALL)
+    assert report is not None and report.scope is SourcesPurgeScope.ALL and report.snapshots > 0
+    assert await count(env, "purge_log") == 1 and _packages(env)
 
 
 # ---------------------------------------------------------------- 审核第 1 轮: 建议
@@ -895,7 +984,7 @@ def _expect(preview, **override: Any) -> PurgeExpectation:
         "snapshots": preview.snapshots,
         "resource_fetches": preview.resource_fetches,
         "ids_digest": preview.ids_digest,
-        "retention_months": preview.retention_months,
+        "retention_days": preview.retention_days,
     }
     return PurgeExpectation(**{**fields, **override})
 
@@ -961,19 +1050,19 @@ async def test_confirm_with_same_counts_but_different_rows_is_a_mismatch(env: En
 
 
 @pytest.mark.asyncio
-async def test_purge_log_records_the_previewed_retention_months(env: Env) -> None:
+async def test_purge_log_records_the_previewed_retention_days(env: Env) -> None:
     """小问题 5: 清理记录里的保留期是预览时的值 (分界时刻就是按它算的), 不是确认时设置里的当前值."""
     await seed(env)
-    preview = await purge(env, dry_run=True)  # 预览时 6 个月
-    assert preview.retention_months == 6
+    preview = await purge(env, dry_run=True)
+    assert preview.retention_days == 183
     report = await env.purger.purge(
-        retention_months=3,  # 预览之后设置改成 3 个月 (分界更晚, 预览的分界仍不晚于它, 可以确认)
+        retention_days=90,  # 预览之后设置改成 90 天 (分界更晚, 预览的分界仍不晚于它, 可以确认)
         scope=SourcesPurgeScope.SUPERSEDED_ONLY,
         expect=_expect(preview),
     )
-    assert report.retention_months == 6 and report.cutoff == preview.cutoff
+    assert report.retention_days == 183 and report.cutoff == preview.cutoff
     (log,) = await ao.history_rows(await env.store.connection(), "purge_log")
-    assert log["retention_months"] == 6 and log["cutoff"] == preview.cutoff
+    assert log["retention_days"] == 183 and log["cutoff"] == preview.cutoff
 
 
 def _rewrite_package(source: Path, target: Path, replace: dict[str, bytes]) -> None:
@@ -1090,12 +1179,12 @@ async def test_orphan_raw_pages_are_packed_with_the_next_purge_not_deleted_on_th
 async def test_preview_never_creates_the_databases(tmp_path: Path) -> None:
     e = Env(tmp_path)
     try:
-        report = await e.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+        report = await e.purger.purge(retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
         assert report.dry_run and (report.snapshots, report.pages, report.bytes) == (0, 0, 0)
         assert not (tmp_path / SOURCES_DB_NAME).exists() and not (tmp_path / RAW_PAGES_DB_NAME).exists()
         e.test_mode = True
         assert (
-            await e.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+            await e.purger.purge(retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
         ).blocked == "test_mode"
         assert not (tmp_path / SOURCES_DB_NAME).exists() and not (tmp_path / RAW_PAGES_DB_NAME).exists()
     finally:
@@ -1139,7 +1228,7 @@ async def test_janitor_removes_stale_parts_too(env: Env) -> None:
     _age(stale, NOW - timedelta(days=2))
     hot = SimpleNamespace(
         trash=SimpleNamespace(retention_days=30),
-        sources=SimpleNamespace(auto_purge=False, retention_months=6, purge_scope=SourcesPurgeScope.SUPERSEDED_ONLY),
+        sources=SimpleNamespace(auto_purge=False, retention_days=183, purge_scope=SourcesPurgeScope.SUPERSEDED_ONLY),
     )
     janitor = TrashJanitor(None, SimpleNamespace(hot=hot), None, sources_purger=env.purger)  # pyright: ignore[reportArgumentType]
     await janitor.run_sources_once()
@@ -1164,7 +1253,7 @@ async def test_preview_counts_snapshots_when_the_raw_page_database_was_never_cre
         await e.age_superseded()
         await e.lineage.connection()
         assert not (tmp_path / RAW_PAGES_DB_NAME).exists()
-        report = await e.purger.purge(retention_months=6, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
+        report = await e.purger.purge(retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True)
         assert (report.snapshots, report.pages) == (1, 0)
         assert not (tmp_path / RAW_PAGES_DB_NAME).exists()  # 预览不建它
     finally:
@@ -1230,7 +1319,7 @@ async def test_scope_all_still_never_purges_current_resource_rows(env: Env) -> N
     conn = await env.store.connection()
     await conn.execute("UPDATE resource_fetches SET fetched_at = ?", [OLD])
     await conn.commit()
-    report = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, allow_unconfirmed_all=True)
+    report = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
     assert report.resource_fetches == 2
     assert await count(env, "resource_fetches") == 2  # 每个网址最新一条留着
 
@@ -1346,9 +1435,9 @@ async def test_chain_tail_rows_with_superseded_by_zero_are_never_purged(env: Env
     )
     await conn.commit()
 
-    report = await env.purger.purge(retention_months=6, scope=scope, dry_run=True, allow_unconfirmed_all=True)
+    report = await env.purger.purge(retention_days=183, scope=scope, dry_run=True)
     assert (report.snapshots, report.resource_fetches) == (1, 1)  # 只有 javbus 与 old.jpg 的旧行
-    await env.purger.purge(retention_months=6, scope=scope, allow_unconfirmed_all=True)
+    await env.purger.purge(retention_days=183, scope=scope)
     async with conn.execute("SELECT site_key FROM snapshots WHERE superseded_by = 0") as cur:
         assert [r[0] for r in await cur.fetchall()] == ["dmm"]
     async with conn.execute("SELECT url FROM resource_fetches WHERE superseded_by = 0") as cur:
@@ -1356,18 +1445,16 @@ async def test_chain_tail_rows_with_superseded_by_zero_are_never_purged(env: Env
 
 
 @pytest.mark.asyncio
-async def test_purge_itself_refuses_scope_all_unless_explicitly_allowed(env: Env) -> None:
-    """建议 3: ``SourcesPurger.purge`` 自己拦 all (不只靠接口), 什么也不删; 显式参数只给测试用."""
+async def test_purge_itself_runs_scope_all_and_still_keeps_backfilled_tail_rows(env: Env) -> None:
+    """``all`` 不再被拦: 直接真清也行; 预览与真清数一致."""
     await seed(env)
     conn = await env.store.connection()
     await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
     await conn.commit()
-    before = await env.dump()
-    with pytest.raises(PurgeRefused, match="all"):
-        await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL)
-    assert await env.dump() == before and await count(env, "purge_log") == 0 and not _packages(env)
-    preview = await env.purger.purge(retention_months=6, scope=SourcesPurgeScope.ALL, dry_run=True)
-    assert preview.snapshots > 0  # 预览不受影响
+    preview = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL, dry_run=True)
+    assert preview.snapshots > 0
+    report = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
+    assert report.snapshots == preview.snapshots and report.purge_id is not None
 
 
 # ---------------------------------------------------------------- 第 2 轮: 建议与小问题
@@ -1389,7 +1476,7 @@ async def test_restored_rows_are_exempt_from_the_next_purge_within_retention(env
     again = await purge(env, dry_run=True)
     assert (again.snapshots, again.resource_fetches) == (0, 0)  # 立即重清: 豁免
     assert (await purge(env)).purge_id is None
-    env.clock = NOW + timedelta(days=200)  # 过了保留期 (6 个月)
+    env.clock = NOW + timedelta(days=200)  # 过了保留期
     later = await purge(env, dry_run=True)
     assert (later.snapshots, later.resource_fetches) == (1, 2)
 
@@ -1476,3 +1563,82 @@ async def test_os_error_while_reading_the_package_during_restore_is_package_corr
     with pytest.raises(PurgePackageCorrupt):
         await env.purger.restore(report.purge_id or 0)
     assert await env.dump() == after_purge
+
+
+# ---------------------------------------------------------------- 审核第 1 轮补测
+
+
+@pytest.mark.asyncio
+async def test_scope_all_never_purges_a_superseded_by_zero_row_even_without_superseded_at(env: Env) -> None:
+    """兜底: ``superseded_by = 0`` 的行 (回填来的唯一最新一份) 即使 ``superseded_at`` 为空, 范围 ``all`` 也不清."""
+    await seed(env)
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.execute("UPDATE snapshots SET superseded_by = 0, superseded_at = NULL WHERE site_key = 'javbus'")
+    await conn.commit()
+    report = await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
+    assert report.purge_id is not None  # dmm 的当前行 (超期未再出现) 与旧行照清, 说明 all 确实在工作
+    async with conn.execute("SELECT site_key FROM snapshots WHERE superseded_by = 0") as cur:
+        assert [r[0] for r in await cur.fetchall()] == ["javbus"]
+
+
+@pytest.mark.asyncio
+async def test_test_mode_refuses_scope_all_and_changes_nothing(env: Env) -> None:
+    """测试模式开着: 范围 ``all`` 的真清抛 PurgeRefused 且什么都没动; 自动清理返回 None."""
+    await seed(env)
+    conn = await env.store.connection()
+    await conn.execute("UPDATE snapshots SET fetched_at = ?", [OLD])
+    await conn.commit()
+    before = await env.dump()
+    logs_before = await count(env, "purge_log")
+    env.test_mode = True
+    with pytest.raises(PurgeRefused):
+        await env.purger.purge(retention_days=183, scope=SourcesPurgeScope.ALL)
+    assert await env.purger.run_auto(enabled=True, retention_days=183, scope=SourcesPurgeScope.ALL) is None
+    assert await env.dump() == before and await count(env, "purge_log") == logs_before and not env.archive.exists()
+
+
+@pytest.mark.asyncio
+async def test_v6_database_with_the_column_already_added_upgrades_idempotently(tmp_path: Path) -> None:
+    """ALTER 之后、改版本号之前中断: 版本号还是 6 但 ``retention_days`` 列已在; 重新打开不报错, 版本号升到 7."""
+    path = tmp_path / SOURCES_DB_NAME
+    first = SourcesStore(path)
+    await first.connection()
+    await first.close()
+    with sqlite3.connect(path) as raw:
+        raw.execute("PRAGMA user_version = 6")
+        names = [r[1] for r in raw.execute("PRAGMA table_info(purge_log)")]
+    assert "retention_days" in names
+    store = SourcesStore(path)
+    conn = await store.connection()
+    async with conn.execute("PRAGMA user_version") as cur:
+        assert (await cur.fetchone() or (0,))[0] == 7
+    await store.close()
+    with sqlite3.connect(path) as raw:
+        names = [r[1] for r in raw.execute("PRAGMA table_info(purge_log)")]
+    assert names.count("retention_days") == 1
+
+
+@pytest.mark.asyncio
+async def test_restore_row_copies_retention_days_from_a_new_row(env: Env) -> None:
+    """新行 (带 ``retention_days``) 的还原记录把 ``retention_days`` 抄过去 (``retention_months`` 仍为空)."""
+    await seed(env)
+    report = await env.purger.purge(retention_days=77, scope=SourcesPurgeScope.SUPERSEDED_ONLY)
+    assert report.purge_id is not None
+    await env.purger.restore(report.purge_id)
+    conn = await env.store.connection()
+    restore_row = next(r for r in await ao.history_rows(conn, "purge_log") if r["action"] == "restore")
+    assert (restore_row["retention_days"], restore_row["retention_months"]) == (77, None)
+
+
+@pytest.mark.asyncio
+async def test_expire_row_copies_retention_days_from_a_new_row(env: Env) -> None:
+    """新行 (带 ``retention_days``) 的到期记录把 ``retention_days`` 抄过去 (``retention_months`` 仍为空)."""
+    await seed(env)
+    report = await env.purger.purge(retention_days=77, scope=SourcesPurgeScope.SUPERSEDED_ONLY)
+    assert report.purge_id is not None
+    env.clock = datetime.now(UTC) + timedelta(days=31)
+    assert (await env.purger.expire(trash_retention_days=30)).expired == 1
+    conn = await env.store.connection()
+    expire_row = next(r for r in await ao.history_rows(conn, "purge_log") if r["action"] == "expire")
+    assert (expire_row["retention_days"], expire_row["retention_months"]) == (77, None)
