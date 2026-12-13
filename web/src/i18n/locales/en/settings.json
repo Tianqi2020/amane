@@ -1836,6 +1836,16 @@
         "label": "Enable watermark",
         "description": "Stamp covers and posters with badges for movie attributes (subtitles, uncensored, cracked, leaked, resolution) when organizing; originals are kept, re-organize to remove"
       },
+      "targets": {
+        "label": "Watermark on",
+        "description": "Which images get the badges. Default is the poster only; the thumb (cover) stays clean. Fanart and extra fanart never get badges. Applies when organizing and when updating file marks",
+        "$": {
+          "options": {
+            "poster": "Poster",
+            "thumb": "Thumb (cover)"
+          }
+        }
+      },
       "scale": {
         "label": "Watermark size",
         "description": "Fraction of the image height"
