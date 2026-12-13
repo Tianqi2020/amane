@@ -120,3 +120,25 @@ async def test_revert_markers_can_be_listed_and_cleared(client: AsyncClient, rep
     assert (await client.delete(f"facets/names-reverts/{marker.id}")).status_code == 204
     assert (await client.get("facets/names-reverts")).json()["items"] == []
     assert (await client.delete(f"facets/names-reverts/{marker.id}")).status_code == 404
+
+
+async def test_film_rules_api_lists_with_kind_filter_and_paging(client: AsyncClient, repo: Repository) -> None:
+    metas = [await repo.upsert_metadata(f"API-00{i}", publisher="x", release="2020-06-01") for i in range(1, 4)]
+    ids = [m.id for m in metas if m.id is not None]
+    assert len(ids) == 3
+    await repo.upsert_film_rules(FacetKind.PUBLISHER, [(ids[0], "A", "B"), (ids[1], "C", "D")], task_id=11)
+    await repo.upsert_film_rules(FacetKind.STUDIO, [(ids[2], "E", "F")], task_id=12)
+
+    everything = (await client.get("facets/film-rules")).json()
+    assert everything["total"] == 3
+    only = (await client.get("facets/film-rules", params={"kind": "publisher"})).json()
+    assert only["total"] == 2
+    assert {(i["number"], i["kind"], i["source_name"], i["target_name"], i["task_id"]) for i in only["items"]} == {
+        ("API-001", "publisher", "A", "B", 11),
+        ("API-002", "publisher", "C", "D", 11),
+    }
+    assert all(i["created_at"] for i in only["items"])
+    page = (await client.get("facets/film-rules", params={"kind": "publisher", "limit": 1, "offset": 1})).json()
+    assert page["total"] == 2 and len(page["items"]) == 1 and page["items"][0]["id"] != only["items"][0]["id"]
+    assert (await client.get("facets/film-rules", params={"kind": "series"})).status_code == 400
+    assert (await client.get("facets/film-rules", params={"limit": 0})).status_code == 422
