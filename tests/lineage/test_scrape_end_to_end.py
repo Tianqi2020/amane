@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Iterable
 from io import BytesIO
 from pathlib import Path
@@ -13,7 +14,7 @@ from PIL import Image
 
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
-from amane.enums import MetadataField
+from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.lineage import runtime
 from amane.lineage.store import LineageStore
@@ -458,3 +459,93 @@ async def test_poster_gate_uses_the_poster_tolerance_not_the_cover_one(
     meta = await repo.get_metadata(result.result.metadata_id)
     assert meta is not None
     assert meta.poster_urls[0] == f"http://{first_site}/p.jpg"
+
+
+_KEEP_PLOT = (
+    "深夜番組「ヴェルフィーネクロニカ」に出演し、ヴェルフィーネクロニカのゲストと一緒に様々な奇抜な企画に挑戦した。"
+)
+"""原文里节目名括起来并反复出现 (保留判据要的正面证据)."""
+
+
+class _KeepTranslator:
+    """把简介里的「ヴェルフィーネクロニカ」原样留在译文里 (两次都保留)."""
+
+    model_name = "test-model"
+
+    async def translate(self, text: str, *_: object, **__: object) -> str:
+        return "在深夜的综艺节目「ヴェルフィーネクロニカ」中出场，和嘉宾一起挑战了各种离奇的企划。"
+
+    def overview_prompt_digest(self, *_: object, **__: object) -> str:
+        return ""
+
+    async def translate_overview(self, *_: object, **__: object) -> str | None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_plot_kept_original_terms_are_recorded_in_steps(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """简介里保留原样的专有名词写进简介来源记录的留痕: 词与模型 (片、任务由记录自带)."""
+    cfg = _config()
+    cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
+    cfg.llm.translate_fields = [MetadataField.PLOT]
+    meta = _extras(yonaka(runtime=147), DMM).model_copy(update={"plot": _KEEP_PLOT})
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory({DMM: meta}),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        translator=_KeepTranslator(),  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert result.success
+
+    [row] = [r for r in await _rows(store) if r["field"] == "plot"]
+    steps = json.loads(row["steps"] or "[]")
+    assert "ヴェルフィーネクロニカ" in row["value"]
+    assert "kept_original:ヴェルフィーネクロニカ" in steps and "kept_model:test-model" in steps
+    assert row["number"] == NUMBER and "task_id" in row
+
+
+class _PlainTranslator(_KeepTranslator):
+    async def translate(self, text: str, *_: object, **__: object) -> str:
+        return "在深夜的综艺节目中出场，和嘉宾一起挑战了各种离奇的企划。"
+
+
+@pytest.mark.asyncio
+async def test_locked_plot_writes_no_kept_notes(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """简介锁着、库里原值不换: 这次译文里的保留词不写任何留痕."""
+    cfg = _config()
+    cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
+    cfg.llm.translate_fields = [MetadataField.PLOT]
+    meta = _extras(yonaka(runtime=147), DMM).model_copy(update={"plot": _KEEP_PLOT})
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+
+    async def run(translator: _KeepTranslator) -> int:
+        handler = ScrapeHandler(
+            repo=repo,
+            factory=_Factory({DMM: meta}),
+            resource_store=resource_store,
+            pipeline_config=cfg,
+            translator=translator,  # type: ignore[arg-type]
+        )
+        result = await handler.handle(
+            ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+        )
+        assert result.success and result.result is not None and result.result.metadata_id is not None
+        return result.result.metadata_id
+
+    metadata_id = await run(_PlainTranslator())
+    await repo.set_metadata_locks(metadata_id, [MetadataField.PLOT])
+    await run(_KeepTranslator())
+
+    plot_rows = await store.rows("field_values", {"number": NUMBER, "field": "plot"}, current=False)
+    assert plot_rows
+    assert all("kept_original" not in (r["steps"] or "") for r in plot_rows)
+    assert all("ヴェルフィーネクロニカ" not in r["value"] for r in plot_rows)
