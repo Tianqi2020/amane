@@ -305,3 +305,100 @@ async def test_upscale_unloads_ollama_first_and_stops_when_translation_queued(
     stopped = await busy.handle(UpscalePayload())
     assert stopped.result is not None and stopped.result.stop_reason == "gpu_busy" and stopped.result.upscaled == 0
     assert busy_llm.unloaded == []  # 翻译在排队: 不卸载它
+
+
+# --- 演员头像超分开关 (Q150) ---
+
+_AVATAR_URL = "https://s/avatar.jpg"
+
+
+async def _seed_avatar(store: ResourceStore, repo, url: str = _AVATAR_URL) -> str:
+    """造一张低清头像资源并挂到演员的 ``image_urls`` (内部 URL 形式, 与线上一致). 返回资源 locator."""
+    from amane.db.models import FacetKind
+    from amane.db.repo_types import WriteMode
+    from amane.media.resource_store import RESOURCE_URL_PREFIX
+
+    await _seed_image(store, url, _LOW_QUALITY_SIZE)
+    locator = derived_locator(url, "crop", "0.7")
+    await repo.upsert_metadata(number="AV-1", actors=["Avatar Actor"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == "Avatar Actor")
+    internal = f"{RESOURCE_URL_PREFIX}/{store.url_hash(locator)}"
+    assert await repo.update_actor(actor_id, mode=WriteMode.MANUAL, image_urls=[internal]) is not None
+    return locator
+
+
+@pytest.fixture
+def _count_sr(monkeypatch: pytest.MonkeyPatch, _fake_sr) -> dict[str, int]:
+    calls = {"n": 0}
+    fake = upscale_mod.run_SR
+
+    async def counting(*args, **kwargs):
+        calls["n"] += 1
+        return await fake(*args, **kwargs)
+
+    monkeypatch.setattr(upscale_mod, "run_SR", counting)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("avatar_on", "expect_upscaled"), [(False, 0), (True, 1)], ids=["default-off", "on"])
+async def test_actor_avatar_follows_toggle(
+    resource_store: ResourceStore, repo, _count_sr: dict[str, int], avatar_on: bool, expect_upscaled: int
+):
+    """``sr.actor_avatar`` 默认关: 头像不调用超分; 打开才超分. 非头像的图不受开关影响."""
+    locator = await _seed_avatar(resource_store, repo)
+    await _seed_image(resource_store, "https://s/other.jpg", _LOW_QUALITY_SIZE)
+    cfg = _hot()
+    assert cfg.sr.actor_avatar is False  # 默认值
+    cfg.sr.actor_avatar = avatar_on
+
+    result = await UpscaleHandler(resource_store, cfg, repo=repo).handle(UpscalePayload())
+
+    assert result.result is not None
+    assert result.result.upscaled == 1 + expect_upscaled  # 另一张普通图总会做
+    assert _count_sr["n"] == 1 + expect_upscaled
+    record = await resource_store.get_by_url(locator)
+    assert record is not None
+    assert (resource_store.sr_path(record) is not None) is bool(expect_upscaled)
+    assert resource_store.full_path(record).read_bytes() == _jpeg_bytes(_LOW_QUALITY_SIZE, "blue")  # 原图不动
+
+
+@pytest.mark.asyncio
+async def test_actor_avatar_product_records_provenance(resource_store: ResourceStore, repo, _fake_sr):
+    """头像成品与封面同一做法: 原图保留, 参数与原图哈希记在 ``meta["sr"]``."""
+    locator = await _seed_avatar(resource_store, repo)
+    cfg = _hot()
+    cfg.sr.actor_avatar = True
+
+    await UpscaleHandler(resource_store, cfg, repo=repo).handle(UpscalePayload())
+
+    record = await resource_store.get_by_url(locator)
+    assert record is not None and record.meta is not None
+    assert record.meta["sr"]["src_sha256"] == record.content_hash
+    assert record.meta["sr"]["file"]["path"]
+
+
+@pytest.mark.asyncio
+async def test_actor_avatar_failure_keeps_original_and_counts(
+    resource_store: ResourceStore, repo, monkeypatch: pytest.MonkeyPatch
+):
+    from amane.sr.run import SrResult
+
+    async def failing(inp, out, cfg, data_dir, **kwargs):
+        return SrResult(success=False, output=None)
+
+    monkeypatch.setattr(upscale_mod, "run_SR", failing)
+    locator = await _seed_avatar(resource_store, repo)
+    cfg = _hot()
+    cfg.sr.actor_avatar = True
+
+    result = await UpscaleHandler(resource_store, cfg, repo=repo).handle(UpscalePayload())
+
+    assert not result.success
+    assert result.result is not None and result.result.failed == 1 and result.result.upscaled == 0
+    record = await resource_store.get_by_url(locator)
+    assert record is not None
+    assert resource_store.full_path(record).read_bytes() == _jpeg_bytes(_LOW_QUALITY_SIZE, "blue")
+    assert resource_store.sr_path(record) is None
+    assert "sr" not in (record.meta or {})

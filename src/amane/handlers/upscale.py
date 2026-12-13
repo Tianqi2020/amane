@@ -10,6 +10,7 @@ import structlog
 from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
 from ..media.pipeline import sr_args_dict
+from ..media.resource_store import internal_url_hash
 from ..sr import run_SR
 from ..sr.gpu_guard import GpuGate, OllamaApi
 from .models import UpscalePayload, UpscaleResult
@@ -33,6 +34,29 @@ def _is_image(mime: str | None, path: Path) -> bool:
     return detected is not None and detected.startswith(IMAGE_MIME_PREFIX)
 
 
+_ACTOR_PAGE = 500
+
+
+async def actor_avatar_locators(repo: Repository, store: ResourceStore) -> set[str]:
+    """全部演员头像对应的资源 locator (``Resource.url``). ``image_urls`` 里的内部 URL 按 hash 解回."""
+    out: set[str] = set()
+    offset = 0
+    while True:
+        actors = await repo.list_actors(offset=offset, limit=_ACTOR_PAGE)
+        for actor in actors:
+            for url in actor.image_urls or []:
+                token = internal_url_hash(url)
+                if token is None:
+                    out.add(url)
+                    continue
+                found = await store.get_by_url_hash(token)
+                if found is not None:
+                    out.add(found[0].url)
+        offset += len(actors)
+        if len(actors) < _ACTOR_PAGE:
+            return out
+
+
 class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
     def __init__(
         self,
@@ -45,6 +69,7 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         super().__init__(payload_t=UpscalePayload, result_t=UpscaleResult)
         self._store = resource_store
         self._config = config
+        self._repo = repo
         # 与 POSTER_UPSCALE 同一个显存守卫; 没给 repo (查不到排队的翻译任务) 时不检查.
         self._gate = None
         if repo is not None:
@@ -68,6 +93,10 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         max_bytes = payload.max_bytes_threshold or self._config.sr.max_bytes_threshold
 
         resources = await self._store.list_all()
+        # 头像默认不超分 (``sr.actor_avatar``): 先收齐头像资源, 循环里跳过. 没给 repo 就无从分辨头像, 不过滤.
+        avatars: set[str] = set()
+        if not self._config.sr.actor_avatar and self._repo is not None:
+            avatars = await actor_avatar_locators(self._repo, self._store)
         scanned = upscaled = skipped = failed = 0
         stop_reason: str | None = None
         unloaded: list[str] = []
@@ -76,6 +105,10 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
             if upscaled >= payload.limit:
                 break
             scanned += 1
+
+            if res.url in avatars:
+                skipped += 1
+                continue
 
             full = self._store.full_path(res)
             if not _is_image(res.mime_type, full):
@@ -105,7 +138,8 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
             if outcome is UpscaleOutcome.UPSCALED:
                 upscaled += 1
             elif outcome is UpscaleOutcome.FAILED:
-                failed += 1
+                failed += 1  # 原图与旧成品都没动, 下次运行会重试
+                logger.warning("upscale failed, original kept", url=res.url)
             else:
                 skipped += 1
 
