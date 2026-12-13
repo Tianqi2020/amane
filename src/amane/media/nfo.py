@@ -1,6 +1,7 @@
 """Kodi ``<movie>`` NFO, 供 Emby / Jellyfin / Kodi 读取."""
 
 import asyncio
+import os
 import re
 from collections.abc import Iterable, Mapping
 from io import StringIO
@@ -12,7 +13,7 @@ import structlog
 
 from ..config import NfoConfig
 from ..enums import ActorGender, NfoTagCategory, NfoTagElement
-from ..library import fsops
+from ..library import fsops, outputs
 from ..library.journal import get_journal
 from ..organize.template import actress_names
 from ..utils.text import strip_illegal_xml_chars
@@ -322,8 +323,18 @@ async def write_nfo(
                 library_root=library_root,
             )
         else:
+            existed = os.path.lexists(nfo_path)
             async with aiofiles.open(nfo_path, "w", encoding="UTF-8") as f:
                 await f.write(code.getvalue())
+            # 不经 fsops 的原地覆盖写: 成功之后补记成果清单.
+            if outputs.tracking():
+                await asyncio.to_thread(
+                    outputs.record_write,
+                    nfo_path,
+                    kind=outputs.OutputKind.NFO,
+                    library_root=library_root,
+                    existed=existed,
+                )
 
         logger.debug("nfo written", path=str(nfo_path))
         await asyncio.to_thread(sync_after_write, nfo_path, library_root=library_root)

@@ -34,6 +34,7 @@ from ...handlers import (
     NfoTagRepairResult,
     OrganizePayload,
     OrganizeResult,
+    OutputsCheckResult,
     PosterUpscalePayload,
     PosterUpscaleResult,
     R18ImportPayload,
@@ -96,6 +97,7 @@ TaskResultPayload = Annotated[
     | DiscardRestoreResult
     | DiscardMovieNfoResult
     | SourcesBackfillResult
+    | OutputsCheckResult
     | FacetDedupResult
     | FacetNamesSyncResult
     | NfoFieldSyncResult

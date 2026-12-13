@@ -298,6 +298,7 @@ class TaskType(StrEnum):
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
     SOURCES_BACKFILL = "sources_backfill"
     FACET_NAMES_SYNC = "facet_names_sync"
+    OUTPUTS_CHECK = "outputs_check"
 
 
 class GenreMappingAction(StrEnum):

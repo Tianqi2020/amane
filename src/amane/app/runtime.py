@@ -38,6 +38,7 @@ from ..handlers import (
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
     OrganizeHandler,
+    OutputsCheckHandler,
     PosterUpscaleHandler,
     R18ImportHandler,
     RefreshHandler,
@@ -974,6 +975,7 @@ def build_handlers(
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
         TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(repo, data_dir=state_dir),
+        TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
         ),
