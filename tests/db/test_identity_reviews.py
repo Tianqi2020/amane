@@ -99,6 +99,74 @@ async def test_clear_pending_only_when_pending(repo: Repository) -> None:
     assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is False
 
 
+_OLD_FINDING = {
+    "verdict": "no",
+    "confidence": 0.9,
+    "reason": "理由",
+    "file_duration": 6000,
+    "difference_reasons": ["actors_disjoint"],
+    "differences": [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}],
+}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recheck_passed_clears_old_finding_and_keeps_it_traceable(repo: Repository) -> None:
+    """Q183: 结案为重新核对通过时, 旧结论 (verdict=no 等) 从本行清掉, 原值记进 prior_findings."""
+    media_id, meta_id = await _seed(repo)
+    await _hold(repo, media_id, meta_id)
+    assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is True
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)
+    assert review.verdict is None and review.confidence is None and review.reason == ""
+    assert review.file_duration is None and review.difference_reasons == [] and review.differences == []
+    assert review.prior_findings is not None and len(review.prior_findings) == 1
+    prior = {k: v for k, v in review.prior_findings[0].items() if k != "settled_at"}
+    assert prior == _OLD_FINDING
+    assert review.prior_findings[0]["settled_at"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recheck_passed_history_accumulates_across_rounds(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    await _hold(repo, media_id, meta_id)
+    await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED)
+    held = await _hold(repo, media_id, meta_id, IdentityVerdict.LOW_CONFIDENCE)  # 再次被拦下: 回到待确认, 带新结论
+    assert held.status is IdentityReviewStatus.PENDING and held.verdict is IdentityVerdict.LOW_CONFIDENCE
+    assert held.prior_findings is not None and len(held.prior_findings) == 1  # 历史不因再次拦下而丢
+    await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED)
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.verdict is None
+    assert [f["verdict"] for f in review.prior_findings or []] == ["no", "low_confidence"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_settle_with_no_finding_also_archives_old_finding(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    held = await _hold(repo, media_id, meta_id)
+    assert held.id is not None
+    settled = await repo.settle_identity_review(
+        held.id, snapshot_updated_at=held.updated_at, snapshot_metadata_id=meta_id, finding=None
+    )
+    assert settled is not None and settled.resolution is IdentityResolution.RECHECKED
+    assert settled.verdict is None and settled.reason == "" and settled.differences == []
+    assert settled.prior_findings is not None and settled.prior_findings[0]["verdict"] == "no"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("resolution", [IdentityResolution.CONFIRMED, IdentityResolution.NFO, IdentityResolution.ONLINE])
+async def test_other_resolutions_keep_finding(repo: Repository, resolution: IdentityResolution) -> None:
+    """人工结案 (放行 / 选旧 NFO / 选网上) 的行为不变: 判定、理由、差别都留着."""
+    media_id, meta_id = await _seed(repo)
+    held = await _hold(repo, media_id, meta_id)
+    assert held.id is not None
+    resolved = await repo.resolve_identity(held.id, resolution)
+    assert resolved is not None and resolved.resolution is resolution
+    assert resolved.verdict is IdentityVerdict.NO and resolved.reason == "理由" and resolved.confidence == 0.9
+    assert resolved.differences == [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}]
+    assert resolved.prior_findings is None
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_list_filters_by_status(repo: Repository) -> None:
     media_id, meta_id = await _seed(repo)

@@ -37,7 +37,8 @@ class IdentityReviewItem(BaseModel):
     path: str
     status: IdentityReviewStatus
     resolution: IdentityResolution | None
-    verdict: IdentityVerdict
+    verdict: IdentityVerdict | None
+    """大模型的判定; 结案为 ``recheck_passed`` 的项为空 (旧结论不再冒充现状, 留在库里 ``prior_findings``)."""
     confidence: float | None
     """大模型给出的把握程度; 没有判断时为空."""
     reason: str

@@ -40,6 +40,34 @@ def _identity_state(snapshot: Any) -> str | None:
     return str(mark["state"]) if isinstance(mark, dict) and mark.get("state") else None
 
 
+def _recheck_passed(review: IdentityReview, *, at: datetime) -> None:
+    """待审结案为「重新核对通过」: 旧结论 (判定、把握、理由、差别) 追加进 ``prior_findings`` 留痕, 再从本行清掉.
+
+    不清的话列表与按列分类的脚本会把上一次的结论 (例如 verdict=no) 当成现状; 没有旧结论 (verdict 为空) 的行不再追加.
+    """
+    if review.verdict is not None:
+        review.prior_findings = [
+            *(review.prior_findings or []),
+            {
+                "verdict": str(review.verdict),
+                "confidence": review.confidence,
+                "reason": review.reason,
+                "file_duration": review.file_duration,
+                "difference_reasons": list(review.difference_reasons),
+                "differences": list(review.differences),
+                "settled_at": at.isoformat(),
+            },
+        ]
+    review.verdict = None
+    review.confidence = None
+    review.reason = ""
+    review.file_duration = None
+    review.difference_reasons = []
+    review.differences = []
+    review.status = IdentityReviewStatus.RESOLVED
+    review.resolution = IdentityResolution.RECHECKED
+
+
 def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """差别的比较键: 标题只看字段名 (在线标题常有细微波动), 其余字段连网上的值一起看."""
     keys: set[tuple[str, str]] = set()
@@ -187,8 +215,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             ):
                 return None
             if finding is None:
-                review.status = IdentityReviewStatus.RESOLVED
-                review.resolution = IdentityResolution.RECHECKED
+                _recheck_passed(review, at=_utcnow())
             else:
                 review.verdict = finding.verdict
                 review.confidence = finding.confidence
@@ -214,6 +241,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
 
         ``only_pending`` 为真时只处理待确认的项 (写锁内核对: 两个人同时点, 后到的不会覆盖先到的), 已处理的抛 ``IdentityAlreadyResolved``.
         ``prev_state`` 记下点击前的状态与这次点击放行的站, 撤销时按它恢复.
+        结案为 ``RECHECKED`` 时旧结论 (判定、理由、差别) 搬进 ``prior_findings`` 并清空本行对应列.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -222,10 +250,13 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 return None
             if only_pending and review.status is not IdentityReviewStatus.PENDING:
                 raise IdentityAlreadyResolved(review_id)
+            now = _utcnow()
             review.prev_state = prev_state
             review.status = IdentityReviewStatus.RESOLVED
             review.resolution = resolution
-            review.updated_at = _utcnow()
+            if resolution is IdentityResolution.RECHECKED:
+                _recheck_passed(review, at=now)  # 旧结论留进 prior_findings, 本行不再带着它
+            review.updated_at = now
             session.add(review)
             await session.commit()
             await session.refresh(review)
@@ -497,8 +528,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
 
             def withdraw(review: IdentityReview) -> None:
                 review.metadata_id = metadata_id
-                review.status = IdentityReviewStatus.RESOLVED
-                review.resolution = IdentityResolution.RECHECKED
+                _recheck_passed(review, at=now)
                 review.updated_at = now
                 session.add(review)
 
