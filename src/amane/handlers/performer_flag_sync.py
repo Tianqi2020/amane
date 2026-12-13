@@ -1,9 +1,9 @@
 """PERFORMER_FLAG_SYNC / PERFORMER_FLAG_RECOMPUTE (fork): 变性 / 伪娘类演员标记.
 
-- SYNC: 同步演员名单来源 (av-somurie / NHpedia) 到 ``performer-lists.db``, 然后重算标记; 只经 ``POST /api/performer-flag/sync`` (手动)
-  与定时循环 (``performer_flag.auto``) 提交.
-- RECOMPUTE: 只用已存的名单重算; 刮削 / 演员刮削保存后与改别名后入队. 单独一个类型, 同步任务因此不会被它们挡住;
-  排队中的重算任务把后来的 id 合并进同一条 (``Repository.queue_performer_flag_recompute``), 批量刮削不会排出成百上千个重算.
+- SYNC: 同步演员名单来源 (av-somurie / NHpedia) 到 ``performer-lists.db``, 完成后另排一条 RECOMPUTE (本任务不算标记);
+  只经 ``POST /api/performer-flag/sync`` (手动) 与定时循环 (``performer_flag.auto``) 提交.
+- RECOMPUTE: 只用已存的名单重算 (一律全量). 刮削 / 演员刮削保存后与改别名后只记「待重算」, 由 ``performer_flag.auto`` 循环按
+  「最短间隔」设置排队; 全进程内同时只有一个重算在算 (``service.recompute`` 的锁, 开跑后才读名单), 同步与重算不会互相覆盖.
 
 不改文件、不弃置, 只写名单来源库与主库里的标记表.
 """
@@ -48,6 +48,8 @@ __all__ = [
 ]
 
 STORE_FILENAME = "performer-lists.db"
+PENDING_FILENAME = "performer-flag-pending"
+"""「标记待重算」的标记文件 (数据目录下), 见 ``Repository.mark_performer_flags_pending``."""
 SOMURIE_HOST = "main.av-somurie.xyz"
 NHPEDIA_HOST = "seesaawiki.jp"
 
@@ -76,7 +78,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             return TaskResult(False, error="没有数据目录, 无法保存名单来源库")
         cfg = (self._hot_source.hot() if self._hot_source is not None else self._hot).performer_flag
         if not cfg.enabled:
-            return TaskResult(True, result=PerformerFlagSyncResult(stopped="已跳过: 变性 / 伪娘类演员标记未启用"))
+            return TaskResult(True, result=PerformerFlagSyncResult(skipped="变性 / 伪娘类演员标记未启用"))
         store = ListStore(self._data_dir / STORE_FILENAME)
         report = SyncReport()
         try:
@@ -84,9 +86,15 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
                 await self._sync(
                     cfg.av_somurie, cfg.nhpedia, cfg.nhpedia_pages_per_run, cfg.nhpedia_refresh_days, store, report
                 )
-            stats = await recompute(self._repo, store, r18=self._r18_db)
         finally:
             await store.close()
+        # 同步写了名单, 标记要重算; 另排一条任务做 (不在本任务里算, 与别的重算互不覆盖).
+        queued = False
+        try:
+            await self._repo.queue_performer_flag_recompute()
+            queued = True
+        except Exception:
+            logger.warning("performer flag recompute enqueue failed", exc_info=True)
         result = PerformerFlagSyncResult(
             av_somurie_posts=report.av_somurie_posts,
             av_somurie_actors=report.av_somurie_actors,
@@ -97,10 +105,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             nhpedia_missing=report.nhpedia_missing,
             requests=report.requests,
             stopped=report.stopped,
-            films=dict(stats.films),
-            actors=dict(stats.actors),
-            films_judged=stats.films_judged,
-            actors_judged=stats.actors_judged,
+            recompute_queued=queued,
         )
         return TaskResult(True, result=result)
 
@@ -188,12 +193,11 @@ class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, P
 async def queue_performer_flag_recompute(
     repo: Repository, hot: HotSettings, *, metadata_id: int | None = None, actor_id: int | None = None
 ) -> None:
-    """影片 / 演员刮削保存后排标记重算 (并进排队中的同类任务); 未启用时不排. 失败只记 warning, 不影响刮削结果."""
+    """影片 / 演员刮削保存后记一笔「待重算」 (只写一个标记文件; 重算按最短间隔另排, 见 ``performer_flag.auto``); 未启用时不记.
+    失败只记 warning, 不影响刮削结果."""
     if not hot.performer_flag.enabled or (metadata_id is None and actor_id is None):
         return
     try:
-        await repo.queue_performer_flag_recompute(
-            metadata_ids=[] if metadata_id is None else [metadata_id], actor_ids=[] if actor_id is None else [actor_id]
-        )
+        repo.mark_performer_flags_pending()
     except Exception:
-        logger.warning("performer flag recompute enqueue failed", exc_info=True)
+        logger.warning("performer flag pending mark failed", exc_info=True)

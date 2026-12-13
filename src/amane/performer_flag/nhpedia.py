@@ -11,12 +11,16 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
 
+import structlog
+
 from ..crawlers.editions import url_cid
 from ..utils.name_key import match_key
 from .categories import nhpedia_categories
 from .fetch import Fetcher
 from .kinds import CategoryBasis, ListSource, SourceActor, SourceWork
 from .numbers import key_of_cid, key_of_number
+
+logger = structlog.get_logger()
 
 HOST = "seesaawiki.jp"
 BASE = f"https://{HOST}"
@@ -127,7 +131,10 @@ def parse_actor_page(text: str, page_name: str, url: str) -> NhPage:
     return NhPage(actor=actor, works=_works(body, page_name, url))
 
 
-_WORKS_HEAD = re.compile(r"<h3\b[^>]*>\s*作品\b")
+_WORKS_HEAD = re.compile(
+    r"<h3\b[^>]*>\s*(?:<[^>]+>\s*)*(?:出演|主な|主要)?作品(?:一覧|リスト|集)?\s*(?:</|<|[（(]|$)", re.MULTILINE
+)
+"""「作品」「出演作品」「作品一覧」等标题的 h3 (「関連作品」「作品について」之类不算)."""
 _H3 = re.compile(r"<h3\b")
 
 
@@ -135,6 +142,7 @@ def _works_section(body: str) -> str:
     """「作品」小节 (下一个 h3 之前): 只算她自己的作品; 脚注、相关作品、侧栏与广告里的链接不是她的作品."""
     head = _WORKS_HEAD.search(body)
     if head is None:
+        logger.debug("nhpedia page has no works section")
         return ""
     rest = body[head.end() :]
     end = _H3.search(rest)

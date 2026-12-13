@@ -9647,6 +9647,12 @@ export type PerformerFlagConfig = {
      * NHpedia 演员页取过之后多少天再取一次
      */
     nhpedia_refresh_days?: number;
+    /**
+     * Recompute Min Interval Minutes
+     *
+     * 刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算
+     */
+    recompute_min_interval_minutes?: number;
 };
 
 /**
@@ -9844,25 +9850,13 @@ export type PerformerFlagSyncResult = {
      */
     stopped?: string | null;
     /**
-     * Films
+     * Recompute Queued
      */
-    films?: {
-        [key: string]: number;
-    };
+    recompute_queued?: boolean;
     /**
-     * Actors
+     * Skipped
      */
-    actors?: {
-        [key: string]: number;
-    };
-    /**
-     * Films Judged
-     */
-    films_judged?: number;
-    /**
-     * Actors Judged
-     */
-    actors_judged?: number;
+    skipped?: string | null;
 };
 
 /**

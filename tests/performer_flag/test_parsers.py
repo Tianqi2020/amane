@@ -90,7 +90,7 @@ def test_nhpedia_actor_page_definition_sentence(nanami_page: str) -> None:
     assert page.actor.bases[0].source == "nhpedia"
     assert {"那々未", "松嶋 ナナミ", "レイ"} <= set(page.actor.names)
     assert page.actor.profile["竿・玉"].startswith("あり")
-    assert len(page.works) >= 20
+    assert len(page.works) == 34
     assert all(w.number_key and w.actor_key == page.actor.key for w in page.works)
 
 

@@ -533,8 +533,6 @@ class TestEndToEndPipeline:
 
         # 7. 处理链式演员任务 (生产中由 build_handlers 注册; 此处消费即过)
         runner.register_handler(TaskType.ACTOR_SCRAPE, PassActorHandler())
-        runner.register_handler(TaskType.PERFORMER_FLAG_RECOMPUTE, PassActorHandler())  # 刮削后排的标记重算 (一条)
-        assert await runner.process_one() is True
         assert await runner.process_one() is True
         assert await runner.process_one() is True
 

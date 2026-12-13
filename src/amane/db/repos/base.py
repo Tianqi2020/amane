@@ -83,5 +83,8 @@ class RepositoryMixinBase:
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         raise NotImplementedError
 
+    def mark_performer_flags_pending(self) -> None:  # (fork)
+        raise NotImplementedError
+
     async def notify_media_changed(self, metadata_id: int) -> None:
         raise NotImplementedError

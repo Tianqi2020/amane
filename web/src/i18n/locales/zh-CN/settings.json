@@ -2169,6 +2169,10 @@
       "nhpedia_refresh_days": {
         "label": "NHpedia 复查间隔 (天)",
         "description": "取过的演员页隔多少天再取一次"
+      },
+      "recompute_min_interval_minutes": {
+        "label": "重算最短间隔 (分钟)",
+        "description": "刮削或改别名之后重算标记的最短间隔: 期间的变动只记「待重算」, 到点合成一次全量重算 (片库很大时调大)"
       }
     },
     "facet_names": {

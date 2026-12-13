@@ -1,6 +1,6 @@
 """变性/伪娘类演员标记 (fork): 读取判定输入、整批替换判定结果、按对象取标记. 判定算法在 ``amane.performer_flag.judge``."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -55,31 +55,22 @@ def _stored(row: MoviePerformerFlag | ActorPerformerFlag, subject_id: int) -> St
 
 
 class PerformerFlagsRepoMixin(RepositoryMixinBase):
-    async def performer_flag_films(self, metadata_ids: Sequence[int] | None = None) -> list[FilmRow]:
-        """判定输入里的影片 (全库或指定的); 分页读, 不一次读入全部 ``raw``."""
-        out: list[FilmRow] = []
-        async with self._session() as session:
-            if metadata_ids is not None:
-                id_list = sorted({int(i) for i in metadata_ids})
-                for chunk in chunks(id_list):
-                    stmt = select(col(Metadata.id), col(Metadata.number), col(Metadata.raw)).where(
-                        col(Metadata.id).in_(chunk)
-                    )
-                    out.extend(FilmRow(i, n, r) for i, n, r in (await session.exec(stmt)).all() if i is not None)
-                return out
-            after = 0
-            while True:
+    async def performer_flag_film_pages(self, page_size: int = _PAGE) -> AsyncIterator[list[FilmRow]]:
+        """判定输入里的全部影片, 一页一页给 (每页自己一个短会话), 调用方转成判定输入后丢掉 ``raw``, 内存不随片库线性涨."""
+        after = 0
+        while True:
+            async with self._session() as session:
                 stmt = (
                     select(col(Metadata.id), col(Metadata.number), col(Metadata.raw))
                     .where(col(Metadata.id) > after)
                     .order_by(col(Metadata.id))
-                    .limit(_PAGE)
+                    .limit(page_size)
                 )
                 rows = (await session.exec(stmt)).all()
-                if not rows:
-                    return out
-                out.extend(FilmRow(i, n, r) for i, n, r in rows if i is not None)
-                after = rows[-1][0]
+            if not rows:
+                return
+            after = rows[-1][0]
+            yield [FilmRow(i, n, r) for i, n, r in rows if i is not None]
 
     async def performer_flag_actors(self) -> list[LibraryActor]:
         async with self._session() as session:
