@@ -439,6 +439,7 @@ async def test_review_retry_applies_the_same_screen(
     await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
     assert row is not None and row.id is not None and row.status is NfoReviewStatus.PENDING
+    assert meta.id is not None
     monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", policy)
     asked = FakeAdjudicator(Choice.NFO)  # 若被问到会选 NFO (保留那々未)
     service = ReviewRetryService(repo, lambda: asked, lambda: 0.5)
