@@ -69,7 +69,10 @@ from ..llm.protocol import Translator
 from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
+from .actor_final import clear_tidy_evidence, merge_tidy, record_screen_evidence, record_tidy_evidence
 from .conflict_rules import (
+    ActorTidy,
+    LegacyActorScreen,
     RuleContext,
     apply_conflict_rules,
     apply_fallback_rules,
@@ -608,6 +611,8 @@ class ReviewRetryService:
         }
         # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
         screened: dict[MetadataField, Ruling] = {}
+        screens: dict[MetadataField, LegacyActorScreen] = {}
+        male_removed: dict[MetadataField, list[str]] = {}
         for i, (r, comparison) in enumerate(zip(usable, comparisons, strict=True)):
             if r.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
                 continue
@@ -621,6 +626,7 @@ class ReviewRetryService:
             # 只收女演员: 有男性证据的先去掉 (判定行存的仍是完整名单).
             males = await male_actor_names(r.nfo_value, ctx)
             nfo_names = [n for n in r.nfo_value if n not in males]
+            male_removed[r.field] = males
             if males:
                 comparison = dataclasses.replace(comparison, nfo=nfo_names)
                 comparisons[i] = comparison
@@ -633,6 +639,9 @@ class ReviewRetryService:
                     )
                     continue
             screen = await screen_legacy_actors(nfo_names, r.online_value, site_lists, ctx, written_lists=written_lists)
+            if males:
+                screen = dataclasses.replace(screen, original=list(r.nfo_value))
+            screens[r.field] = screen
             if screen.pending:
                 screened[r.field] = pending_ruling(screen)
             elif screen.dropped:
@@ -663,7 +672,9 @@ class ReviewRetryService:
             **rule_rulings,
             **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence),
         }
-        # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选.
+        # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选; 用户采纳过的共演直接并进名单.
+        adopted = await self._repo.approved_costar_names(metadata_id)
+        tidies: dict[MetadataField, ActorTidy] = {}
         for i, comparison in enumerate(comparisons):
             if comparison.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
                 continue
@@ -678,6 +689,7 @@ class ReviewRetryService:
                 },
                 min_confidence=min_confidence,
                 written_lists=written_lists,
+                adopted=adopted,
             )
             if tidy.ruling is not None:
                 rulings[MetadataField.ACTORS] = tidy.ruling
@@ -685,6 +697,9 @@ class ReviewRetryService:
                 await self._repo.add_costar_suspects(
                     metadata_id, [duplicate_costar_entry(n, o) for n, o in tidy.suspects.items()]
                 )
+            if tidy.screen is not None and not (screens.get(comparison.field) or LegacyActorScreen([])).unsupported:
+                screens[comparison.field] = tidy.screen
+            tidies[comparison.field] = tidy
             if tidy.removed and isinstance(comparison.nfo, list):
                 comparisons[i] = dataclasses.replace(
                     comparison, nfo=[n for n in comparison.nfo if n not in tidy.removed]
@@ -726,6 +741,17 @@ class ReviewRetryService:
                 else:
                     site = _online_source(review, raw, order)
                 source = (str(review.field), site)
+            evidence = None
+            if review.field is MetadataField.ACTORS and review.field in screens | tidies:
+                # 与刮削写同一套留痕 (同一个函数): 筛选 / 收口去掉或疑似的人、写过情况与理由.
+                new.evidence = clear_tidy_evidence(dict(review.evidence))
+                new.nfo_value = list(review.nfo_value) if isinstance(review.nfo_value, list) else new.nfo_value
+                if (screen := screens.get(review.field)) is not None:
+                    record_screen_evidence(new, screen)
+                tidy_ = merge_tidy(tidies.get(review.field, ActorTidy()), male_removed.get(review.field, []))
+                if tidy_.removed and isinstance(review.nfo_value, list):
+                    record_tidy_evidence(new, tidy_, review.nfo_value)
+                evidence = new.evidence
             settled = await self._repo.settle_nfo_review(
                 review.id,
                 metadata_id=metadata_id,
@@ -737,6 +763,7 @@ class ReviewRetryService:
                 source=source,
                 actor_genders=genders,
                 unlock=review.field in ruled_fields,
+                evidence=evidence,
             )
             if settled is None:
                 results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.SKIPPED))
