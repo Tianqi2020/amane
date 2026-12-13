@@ -33,6 +33,8 @@ from amane.handlers.models import (
     NfoTagRepairResult,
     OrganizeResult,
     OutputsCheckResult,
+    PerformerFlagRecomputeResult,
+    PerformerFlagSyncResult,
     PosterUpscaleResult,
     R18ImportResult,
     RefreshResult,
@@ -184,6 +186,14 @@ RESULT_CASES = [
             )
         ),
         id="facet_names_sync",
+    ),
+    pytest.param(
+        PerformerFlagSyncResult(av_somurie_posts=4, recompute_queued=True),
+        id="performer_flag_sync",
+    ),
+    pytest.param(
+        PerformerFlagRecomputeResult(films={"suspected": 1}, films_judged=5, actors_judged=3),
+        id="performer_flag_recompute",
     ),
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
