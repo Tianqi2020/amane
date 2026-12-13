@@ -286,6 +286,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
     ),
     "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
+    "watermark.targets": (
+        f"{_FILE_OPS}::test_placer_stamps_only_selected_targets",
+        "tests/api/test_file_marks.py::test_targets_remove_thumb_watermark",
+    ),
     # --- 大模型翻译 ---
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),
