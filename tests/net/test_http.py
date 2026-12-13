@@ -1250,6 +1250,18 @@ class TestCloudflareChallenge:
         assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} == {"warning"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [403, 406])
+    async def test_rotate_on_block_false_sends_a_single_request(self, monkeypatch: pytest.MonkeyPatch, status: int):
+        """(fork) 名单来源取页: 403 / 406 不换指纹重发, 只发 1 次."""
+        session = _StubSession(_StubResponse(status=status, content=b"forbidden"))
+        client = _blocked_client(monkeypatch, session)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", "https://blocked.example/x", max_attempts=1, rotate_on_block=False)
+
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [429, 503])
     async def test_plain_retryable_status_still_retries_with_fast_fail(
         self, monkeypatch: pytest.MonkeyPatch, status: int

@@ -32,6 +32,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import {
   batchActorsMutation,
   batchFacetsMutation,
@@ -647,6 +648,8 @@ function ActorHero({
           </Badge>
           <LockToggle {...lockProps("gender")} />
         </Group>
+
+        <PerformerFlagNotice flag={actor.performer_flag} subject="actor" />
 
         {(actor.gender ?? "unknown") === "unknown" && (
           <Text size="xs" c="dimmed">
