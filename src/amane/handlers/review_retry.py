@@ -43,7 +43,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
     values_agree,
 )
-from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.stale import current_sources, vote_sources
 from ..db.models import (
     LOCKED_FIELD_NOTE,
@@ -75,8 +75,10 @@ from .conflict_rules import (
     apply_fallback_rules,
     genders_from_raw,
     load_actor_identity,
+    male_actor_names,
     pending_ruling,
     screen_legacy_actors,
+    tidy_actor_decision,
 )
 from .genre_canon import DEFAULT_TAG_TARGET
 from .identity import merge_identity_findings, site_part_of
@@ -595,7 +597,13 @@ class ReviewRetryService:
             genders_from_raw(raw),
             actor_identity=partial(load_actor_identity, self._repo),
             actor_key_ids=self._repo.actor_ids_by_match_key,
+            actor_males=self._repo.actor_male_names,
         )
+        written = written_raw(current_sources(meta.raw))
+        written_lists = {
+            key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
+            for key, snap in written.items()
+        }
         # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
         screened: dict[MetadataField, Ruling] = {}
         for i, (r, comparison) in enumerate(zip(usable, comparisons, strict=True)):
@@ -608,7 +616,21 @@ class ReviewRetryService:
                 for key, snap in raw.items()
                 if key != NFO_SOURCE and isinstance(snap, dict)
             }
-            screen = await screen_legacy_actors(r.nfo_value, r.online_value, site_lists, ctx)
+            # 只收女演员: 有男性证据的先去掉 (判定行存的仍是完整名单).
+            males = await male_actor_names(r.nfo_value, ctx)
+            nfo_names = [n for n in r.nfo_value if n not in males]
+            if males:
+                comparison = dataclasses.replace(comparison, nfo=nfo_names)
+                comparisons[i] = comparison
+                if values_agree(MetadataField.ACTORS, nfo_names, r.online_value):
+                    screened[r.field] = Ruling(
+                        choice=Choice.ONLINE,
+                        confidence=1.0,
+                        rule=True,
+                        reason=f"{AUTO_RULE_PREFIX} 旧 NFO 的男演员 {'、'.join(males)} 不收",
+                    )
+                    continue
+            screen = await screen_legacy_actors(nfo_names, r.online_value, site_lists, ctx, written_lists=written_lists)
             if screen.pending:
                 screened[r.field] = pending_ruling(screen)
             elif screen.dropped:
@@ -639,6 +661,28 @@ class ReviewRetryService:
             **rule_rulings,
             **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence),
         }
+        # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选.
+        for i, comparison in enumerate(comparisons):
+            if comparison.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
+                continue
+            tidy = await tidy_actor_decision(
+                comparison,
+                rulings.get(MetadataField.ACTORS),
+                ctx,
+                {
+                    key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
+                    for key, snap in raw.items()
+                    if key != NFO_SOURCE and isinstance(snap, dict)
+                },
+                min_confidence=min_confidence,
+                written_lists=written_lists,
+            )
+            if tidy.ruling is not None:
+                rulings[MetadataField.ACTORS] = tidy.ruling
+            if tidy.removed and isinstance(comparison.nfo, list):
+                comparisons[i] = dataclasses.replace(
+                    comparison, nfo=[n for n in comparison.nfo if n not in tidy.removed]
+                )
         # 失败组 (请求失败 / 答复无法解析) 的字段不动记录, 计入失败.
         failed_fields = {f for f, r in rulings.items() if r.failed}
         results.extend(items([r for r in usable if r.field in failed_fields], NfoRetryOutcome.FAILED))
