@@ -28,6 +28,32 @@ def _set_library_path(db_path: Path, library_id: int, path: str) -> None:
 
 class TestLibraries:
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_create_update_delete_refresh_outputs_library_registry(
+        self, client: AsyncClient, tmp_path: Path, safe_path: Path
+    ):
+        """增 / 改路径 / 删库后, 成果清单的库登记同步刷新 (按库根补库 id 要用新库)."""
+        from amane.library.outputs import OutputsStore, output_key, set_outputs
+
+        store = OutputsStore(tmp_path / "_data" / "outputs.db")
+        previous = set_outputs(store)
+        try:
+            first, second = safe_path / "lib-a", safe_path / "lib-b"
+            first.mkdir()
+            second.mkdir()
+            created = await client.post("libraries", json={"path": str(first), "scan": False})
+            assert created.status_code == 201
+            library_id = created.json()["id"]
+            assert store.libraries == {output_key(first): library_id}
+            patched = await client.patch(f"libraries/{library_id}", json={"path": str(second)})
+            assert patched.status_code == 200
+            assert store.libraries == {output_key(second): library_id}
+            assert (await client.delete(f"libraries/{library_id}")).status_code == 200
+            assert store.libraries == {}
+        finally:
+            set_outputs(previous)
+            store.close()
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_crud_and_defaults(self, client: AsyncClient, repo: Repository, safe_path: Path):
         empty = await client.get("libraries")
         assert empty.status_code == 200

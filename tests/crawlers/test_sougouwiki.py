@@ -92,6 +92,12 @@ _TITLE_CASES: list[tuple[str, str, list[str]]] = [
     ("读音里有斜杠", "つぼみ／のぞみ（つぼみ／のぞみ）", ["つぼみ", "のぞみ"]),
     ("多个尾部括号", "A／B（旧名）（よみ）", ["A", "B"]),
     ("括号在中间不动", "A（元）B", ["A（元）B"]),
+    (
+        "每个名字各带读音",
+        "神楽あまね（かぐらあまね）／音あずさ（おとあずさ）／なつみ",
+        ["神楽あまね", "音あずさ", "なつみ"],
+    ),
+    ("只剩括号的分段", "A／（よみ）", ["A"]),
     ("重复名字去重", "A／A／B", ["A", "B"]),
     ("空分段", "A／／B／", ["A", "B"]),
     ("空标题", "  ", []),
@@ -180,12 +186,71 @@ class TestRealPages:
     def test_actor_page_with_slash_title(self) -> None:
         page = parse_page(_page("tsubomi"))
         assert page.names == ["つぼみ", "のぞみ"]
-        assert len(page.works) == 718
+        # 有一段的条目是「日期 番号」后直接接列表 (没有 <br>), 列表也要断行, 否则两条会粘成一行而丢掉.
+        assert len(page.works) == 719
+        assert {work.number for work in page.works} >= {"PB-162", "TRP-040"}
         assert {work.number for work in page.works} >= {"MIDV-201", "T28-305", "20ID-033"}
+
+    def test_fc2_entries_in_br_layout(self) -> None:
+        page = parse_page(_page("fc2_br_layout"))
+        fc2 = [work for work in page.works if work.number.startswith("FC2-")]
+        # FC2 作品行写「FC2 PPV 商品 ID」, 按库里的写法 FC2-<id> 记.
+        assert [(work.date, work.number) for work in fc2] == [
+            ("2021/09/17", "FC2-2209959"),
+            ("2021/06/24", "FC2-1886004"),
+            ("2020/05/31", "FC2-1389730"),
+            ("2020/06/27", "FC2-1417790"),
+        ]
+        assert all(work.title.startswith("FC2 ") for work in fc2)
+        # 备注里提到的 FC2 番号 (「※FC2-1389730＋FC2-2209959」) 不是条目.
+        assert len(page.works) == 26
+
+    def test_fc2_entries_in_list_layout(self) -> None:
+        page = parse_page(_page("fc2_list_layout"))
+        fc2 = [work for work in page.works if work.number.startswith("FC2-")]
+        assert [work.number for work in fc2] == [
+            "FC2-1625020",
+            "FC2-1314418",
+            "FC2-1135604",
+            "FC2-1110408",
+            "FC2-1100033",
+            "FC2-1083921",
+            "FC2-1066192",
+            "FC2-1062588",
+        ]
+        assert fc2[0].date == "2020/12/30"
+        assert "個撮171" in fc2[0].title
+        # 只有日期、没有番号的条目 (Hey動画) 不算作品.
+        assert all(work.number for work in page.works)
 
     def test_missing_page_has_no_title(self) -> None:
         page = parse_page(_page("missing_404"))
         assert (page.names, page.redirect, page.works) == ([], None, [])
+
+
+def _synthetic_page(line: str) -> str:
+    return (
+        f'<div class="user-area"><h3>テスト</h3></div><div class="wiki-section-body-2">{line}<br />タイトル<br /></div>'
+    )
+
+
+# (id, 条目首行, 期望番号; None = 不是条目)
+_ENTRY_CASES: list[tuple[str, str, str | None]] = [
+    ("FC2 PPV 空格分隔", "2020/01/01 FC2 PPV 1234567", "FC2-1234567"),
+    ("FC2-PPV 连写", "2020/01/01 FC2-PPV-1234567", "FC2-1234567"),
+    ("小写无分隔", "2020/01/01 fc2ppv1234567", "FC2-1234567"),
+    ("不带 PPV", "2020/01/01 FC2 1234567", "FC2-1234567"),
+    ("商品 ID 太短不算 FC2", "2020/01/01 FC2 PPV 1234", None),
+    ("行尾多了别的字", "2020/01/01 FC2 PPV 1234567 特典", None),
+    ("普通番号照旧", "2020/01/01 ssis-001", "SSIS-001"),
+    ("只有日期", "2020/01/01", None),
+]
+
+
+@pytest.mark.parametrize(("line", "number"), [c[1:] for c in _ENTRY_CASES], ids=[c[0] for c in _ENTRY_CASES])
+def test_entry_heads(line: str, number: str | None) -> None:
+    works = parse_page(_synthetic_page(line)).works
+    assert [work.number for work in works] == ([number] if number else [])
 
 
 class TestFetch:
@@ -224,6 +289,13 @@ class TestFetch:
         assert meta.film_numbers[:2] == ["IBW-991", "AKO-514"]
         assert meta.aliases == ["つぼみ", "のぞみ"]
         assert meta.current_name == "つぼみ"
+
+    @pytest.mark.asyncio
+    async def test_fc2_numbers_in_film_numbers(self) -> None:
+        crawler, _ = _crawler({_url("音あずさ"): _page("fc2_list_layout")})
+        meta = await crawler.fetch("音あずさ")
+        assert meta is not None
+        assert {"FC2-1625020", "FC2-1062588"} <= set(meta.film_numbers)
 
     @pytest.mark.asyncio
     async def test_name_matched_after_width_folding(self) -> None:

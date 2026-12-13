@@ -95,6 +95,7 @@
     "discard_restore": "Undo discard",
     "discard_movie_nfo": "Backfill movie.nfo",
     "sources_backfill": "Backfill source store",
+    "outputs_check": "Verify output manifest",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
@@ -620,6 +621,24 @@
         "observed": "observed live"
       },
       "backup": "Backup before backfill: {{path}}"
+    },
+    "outputsCheck": {
+      "scanned": "{{value}} files checked",
+      "ok": "{{value}} match",
+      "missing": "{{value}} missing",
+      "modified": "{{value}} modified",
+      "replaced": "{{value}} replaced",
+      "unreadable": "{{value}} unreadable",
+      "unrecorded": "{{value}} writes were not recorded in the manifest",
+      "unreachableRoots": "Library roots unreachable: {{roots}}",
+      "truncated": "Only the first problems are listed; see the problem details on the Output manifest card in Data Management for the rest",
+      "duration": "took {{value}} s",
+      "status": {
+        "missing": "Missing",
+        "modified": "Modified",
+        "replaced": "Replaced",
+        "unreadable": "Unreadable"
+      }
     }
   },
   "status": {
@@ -653,6 +672,7 @@
       "discard_restore": "Undo discard",
       "discard_movie_nfo": "Backfill movie.nfo",
       "sources_backfill": "Backfill source store",
+      "outputs_check": "Verify output manifest",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",
