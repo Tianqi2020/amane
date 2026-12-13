@@ -41,7 +41,7 @@ async def test_startup_recomputes_ratings_of_existing_rows(app: FastAPI, tmp_pat
     async with app.router.lifespan_context(app):
         meta = await app.state.runtime.repo.get_metadata_by_number("AAA-001")
     assert meta is not None
-    assert meta.rating == 8.09
+    assert meta.rating == 7.82  # (100 × 8.1 + 10 × 5) / 110, 先验均分取默认 5
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -79,4 +79,5 @@ async def test_rating_section_change_triggers_one_recompute(app: FastAPI, monkey
             assert (await client.patch("config", json={"rating": {"mode": "weighted"}})).status_code == 200
             await runtime.wait_rating_recompute()
             assert spy.await_count == 2
-            assert (await repo.get_metadata_by_number("AAA-001")).rating == 8.09  # type: ignore[union-attr]
+            # (100 × 8.1 + 10 × 5) / 110, 先验均分取默认 5.
+            assert (await repo.get_metadata_by_number("AAA-001")).rating == 7.82  # type: ignore[union-attr]
