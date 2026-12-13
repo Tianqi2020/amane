@@ -57,6 +57,7 @@ import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
 import { type MetaTableColumnKey, useUIStore } from "@/stores/ui";
 import { CompletenessBadge } from "./completeness-badge";
+import { PerformerFlagBadge } from "./performer-flag-hint";
 import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
 
@@ -163,6 +164,7 @@ const MetaTableRow = memo(function MetaTableRow({
                   </Text>
                 </Link>
                 {item.vr && <VrBadge />}
+                <PerformerFlagBadge flag={item.performer_flag} />
                 <CompletenessBadge marks={item} />
               </Group>
             ) : (
