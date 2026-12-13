@@ -95,7 +95,7 @@
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
-    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). Cleanup is only triggered by hand on the Data page (at most once a day when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope the current snapshot of each subject and site is not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand on the Data page (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing"
   },
   "config": {
@@ -2301,21 +2301,21 @@
       }
     },
     "sources": {
-      "retention_months": {
-        "label": "Retention (months)",
-        "description": "How long superseded old snapshots are kept; only snapshots superseded earlier than this are cleaned"
+      "retention_days": {
+        "label": "Source history retention (days)",
+        "description": "Source history is only cleaned once it was superseded (or last seen) more than this many days ago. Default 183 days (about 6 months)"
       },
       "purge_scope": {
         "label": "Cleanup scope",
-        "description": "\"superseded_only\" (default): current snapshots are not removed. \"all\": current snapshots not seen again within the retention period may also be removed (awaiting user confirmation: manual and automatic cleanup both refuse it until then)",
+        "description": "Superseded old versions only (recommended): only old versions that were replaced by a newer one and are past the retention period. All: current versions not seen again within the retention period are removed too; snapshots the second layer still references, and backfilled sole-latest rows, are always kept. Everything removed goes into a recovery package first and can be restored. Note: with this set to All and Automatic cleanup on, current versions past the retention period are removed automatically every day, without a preview or confirmation",
         "options": {
-          "superseded_only": "Superseded snapshots only",
-          "all": "Including current snapshots"
+          "superseded_only": "Superseded old versions only (recommended)",
+          "all": "All (including current versions not seen again)"
         }
       },
       "auto_purge": {
         "label": "Automatic cleanup",
-        "description": "Off by default. When on, runs the same cleanup as the Data page at most once a day (a recovery package is written first)"
+        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand on the Data management page. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
       }
     }
   },
