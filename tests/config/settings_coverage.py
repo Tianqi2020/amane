@@ -258,7 +258,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     # --- 变性/伪娘类演员标记 (fork) ---
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
-        "tests/performer_flag/test_sync_and_handler.py::test_followups_follow_the_setting",
+        "tests/performer_flag/test_sync_and_handler.py::test_recompute_tasks_merge_into_one_queued_task_and_do_not_block_sync",
     ),
     "performer_flag.av_somurie": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
     "performer_flag.nhpedia": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
