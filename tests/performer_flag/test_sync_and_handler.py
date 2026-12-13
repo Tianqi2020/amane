@@ -1,5 +1,6 @@
 """同步流程 (假取页器) 与任务处理器: 增量游标、分批、遇 403 即停、关闭开关不请求、后继、定时到期."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -176,7 +177,7 @@ async def test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by
     assert not await auto.tick_recompute(now=0.0)
     repo.mark_performer_flags_pending()
     assert await auto.tick_recompute(now=0.0)
-    assert not repo.performer_flags_pending()
+    assert repo.performer_flags_pending()  # 排队时不清: 任务开跑 (拿到锁) 才认领
     tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=50)
     assert len(tasks) == 1 and tasks[0].payload == {}
     assert await repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload()) is not None
@@ -195,8 +196,8 @@ async def test_recompute_min_interval_merges_pending_marks(repo: Repository, tmp
     assert repo.performer_flags_pending()
     tasks = await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)
     assert len(tasks) == 1
-    assert not await auto.tick_recompute(now=1000.0 + 601)  # 到点: 清标记, 已有排队中的任务就不另建
-    assert not repo.performer_flags_pending()
+    assert not await auto.tick_recompute(now=1000.0 + 601)  # 到点: 已有排队中的任务就不另建, 标记留给它开跑时认领
+    assert repo.performer_flags_pending()
     assert len(await repo.list_tasks(task_types=[TaskType.PERFORMER_FLAG_RECOMPUTE], limit=10)) == 1
     # 功能关闭: 不排, 标记也不动
     hot.performer_flag.enabled = False
@@ -220,10 +221,68 @@ async def test_alias_change_marks_pending_when_enabled(repo: Repository, tmp_pat
 
 async def test_recompute_handler_runs_full(repo: Repository, tmp_path: Path) -> None:
     await repo.upsert_metadata("DMM-001", raw={"dmm": {"actors": [], "tags": ["ニューハーフ"]}})
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    repo.mark_performer_flags_pending()
     handler = PerformerFlagRecomputeHandler(repo, HotSettings(), data_dir=tmp_path)
     outcome = await handler.handle(PerformerFlagRecomputePayload())
     assert outcome.success and outcome.result is not None
     assert outcome.result.films == {"confirmed": 1} and outcome.result.skipped is None
+    assert not repo.performer_flags_pending()  # 开跑时认领了标记
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), asyncio.CancelledError()])
+async def test_recompute_handler_restores_pending_mark_on_failure_or_cancel(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    repo.mark_performer_flags_pending()
+
+    async def broken_actors() -> list[Any]:
+        assert not repo.performer_flags_pending()  # 拿到锁、读数据前已认领
+        raise error
+
+    monkeypatch.setattr(repo, "performer_flag_actors", broken_actors)
+    handler = PerformerFlagRecomputeHandler(repo, HotSettings(), data_dir=tmp_path)
+    with pytest.raises(type(error)):
+        await handler.handle(PerformerFlagRecomputePayload())
+    assert repo.performer_flags_pending()  # 写回, 下一轮再排
+
+
+async def test_skipped_recompute_keeps_pending_mark(repo: Repository, tmp_path: Path) -> None:
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    repo.mark_performer_flags_pending()
+    hot = HotSettings()
+    hot.performer_flag.enabled = False
+    outcome = await PerformerFlagRecomputeHandler(repo, hot, data_dir=tmp_path).handle(PerformerFlagRecomputePayload())
+    assert outcome.success and outcome.result is not None and outcome.result.skipped
+    assert repo.performer_flags_pending()
+
+
+async def test_enabling_the_feature_marks_pending_once(repo: Repository, tmp_path: Path) -> None:
+    hot = HotSettings()
+    hot.performer_flag.enabled = False
+    repo.set_performer_flag_pending(tmp_path / "pending")
+    auto = PerformerFlagAutoSync(repo, _Cfg(hot), tmp_path)  # type: ignore[arg-type]
+    assert not await auto.tick_recompute(now=0.0)
+    assert not repo.performer_flags_pending()
+    hot.performer_flag.enabled = True
+    assert await auto.tick_recompute(now=0.0)  # 关 -> 开: 记一次标记并排重算
+    repo.clear_performer_flags_pending()
+    assert not await auto.tick_recompute(now=99999.0)  # 一直开着: 不再自己记
+    assert not repo.performer_flags_pending()
+
+
+async def test_pending_mark_write_failure_does_not_roll_back_alias_change(repo: Repository, tmp_path: Path) -> None:
+    await repo.upsert_metadata("ABC-001", actors=["某演员"])
+    actor = (await repo.get_actors_by_names(["某演员"]))[0]
+    assert actor.id is not None
+    blocker = tmp_path / "file"
+    blocker.write_text("x", encoding="utf-8")
+    repo.set_performer_flag_pending(blocker / "sub" / "pending")  # 父目录是个文件: mkdir 抛 OSError
+    repo.set_performer_flag_gate(lambda: True)
+    await repo.update_actor(actor.id, aliases=["別名C"])
+    assert not repo.performer_flags_pending()
+    assert "別名C" in await repo.get_actor_aliases(actor.id)  # 别名照样提交
 
 
 async def test_removed_actors_and_pages_leave_the_judgement_but_keep_history(store: ListStore) -> None:

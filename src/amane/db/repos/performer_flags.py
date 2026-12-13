@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func
+from sqlalchemy import Text, delete, func, type_coerce
 from sqlmodel import col, select
 
 from ...build_info import code_version
@@ -21,7 +21,8 @@ _PAGE = 300
 class FilmRow:
     metadata_id: int
     number: str
-    raw: dict[str, Any] | None
+    raw: str | None
+    """``Metadata.raw`` 的 JSON 原文 (不在这里解析: 解析占 CPU, 由调用方放线程里做)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,12 +57,15 @@ def _stored(row: MoviePerformerFlag | ActorPerformerFlag, subject_id: int) -> St
 
 class PerformerFlagsRepoMixin(RepositoryMixinBase):
     async def performer_flag_film_pages(self, page_size: int = _PAGE) -> AsyncIterator[list[FilmRow]]:
-        """判定输入里的全部影片, 一页一页给 (每页自己一个短会话), 调用方转成判定输入后丢掉 ``raw``, 内存不随片库线性涨."""
+        """判定输入里的全部影片, 一页一页给 (每页自己一个短会话), 调用方转成判定输入后丢掉 ``raw``, 内存不随片库线性涨.
+
+        ``raw`` 按文本取 (``type_coerce(..., Text)``), 不让 JSON 列在事件循环线程里反序列化.
+        """
         after = 0
         while True:
             async with self._session() as session:
                 stmt = (
-                    select(col(Metadata.id), col(Metadata.number), col(Metadata.raw))
+                    select(col(Metadata.id), col(Metadata.number), type_coerce(col(Metadata.raw), Text))
                     .where(col(Metadata.id) > after)
                     .order_by(col(Metadata.id))
                     .limit(page_size)
@@ -70,7 +74,7 @@ class PerformerFlagsRepoMixin(RepositoryMixinBase):
             if not rows:
                 return
             after = rows[-1][0]
-            yield [FilmRow(i, n, r) for i, n, r in rows if i is not None]
+            yield [FilmRow(i, n, r if isinstance(r, str) else None) for i, n, r in rows if i is not None]
 
     async def performer_flag_actors(self) -> list[LibraryActor]:
         async with self._session() as session:

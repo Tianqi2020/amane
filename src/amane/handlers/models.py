@@ -1743,7 +1743,8 @@ class PerformerFlagSyncResult(BaseModel):
     stopped: str | None = None
     """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
     recompute_queued: bool = False
-    """同步完另排了一条标记重算 (本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做)."""
+    """同步完之后会有一条标记重算读到这次的名单: 新排的, 或已在排队中的那条 (还没开跑, 开跑时读最新名单).
+    本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做; 排队失败时为 ``False``."""
     skipped: str | None = None
     """没有同步的原因 (如标记功能未启用); 同步了为空."""
 

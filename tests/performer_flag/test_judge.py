@@ -306,3 +306,118 @@ def test_unofficial_name_evidence_shows_original_writing() -> None:
     result = judge([entry("a", "那々未", cats=(C.NEWHALF,))], [], [], [f])
     item = next(e for e in result.films[1].evidence if e["kind"] == "unofficial_name")
     assert item["name"] == "那々未"
+
+
+def _r18(aid: int, numbers: tuple[str, ...], flagged: int = 0, cats: tuple[str, ...] = ()) -> R18Works:
+    return R18Works(aid, frozenset(key_of_number(n) or "" for n in numbers), len(numbers), flagged, cats)
+
+
+_HINA_FILMS = (
+    film(1, "NHX-001", web=("ひな",)),
+    film(2, "ABC-001", web=("ひな",)),
+    film(3, "ABC-002", web=("ひな",)),
+)
+
+
+def _assert_other_person(result: object, *mids: int) -> None:
+    from amane.performer_flag.judge import Judgment
+
+    assert isinstance(result, Judgment)
+    for mid in mids:
+        assert result.films[mid].level is FlagLevel.NAME_ONLY, mid
+        assert not result.films[mid].prompted, mid
+
+
+def test_same_name_other_person_split_applies_when_confirmed_by_listed_number_in_library() -> None:
+    """F1: 演员靠「名单作品 ∩ 库内作品」判确认 (不靠互证): id 200 只有 2 部 (不够互证) 但有名单列出的 NHX-001,
+    所以 id 200 是名单里那位; id 100 的片是同名别人的, 不当疑似."""
+    result = judge(
+        [entry("hina", "ひな", cats=(C.NEWHALF,))],
+        [work("hina", "NHX-001")],
+        [actor(1, "ひな")],
+        list(_HINA_FILMS),
+        {match_key("ひな"): [_r18(100, ("ABC-001", "ABC-002")), _r18(200, ("NHX-001", "NHX-002"))]},
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    assert result.films[1].level is FlagLevel.CONFIRMED
+    _assert_other_person(result, 2, 3)
+
+
+def test_same_name_other_person_split_applies_when_confirmed_by_anchored_r18_work() -> None:
+    """演员靠「名单作品 ∩ r18dev 锚定作品」判确认 (库里没有名单列出的片): 同样按 r18dev id 分人."""
+    result = judge(
+        [entry("hina", "ひな", cats=(C.NEWHALF,))],
+        [work("hina", "NHX-009")],
+        [actor(1, "ひな")],
+        list(_HINA_FILMS),
+        {match_key("ひな"): [_r18(100, ("ABC-001", "ABC-002")), _r18(200, ("NHX-001", "NHX-009"))]},
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    assert result.films[1].level is FlagLevel.SUSPECTED
+    _assert_other_person(result, 2, 3)
+
+
+def test_same_name_other_person_split_applies_to_list_alias() -> None:
+    """名单条目的别名 (「那々未」条目别名「ひな」) 对上库里的 ひな, 也按同一规则分人."""
+    result = judge(
+        [entry("nanami", "那々未", "ひな", cats=(C.NEWHALF,))],
+        [work("nanami", "NHX-001")],
+        [actor(1, "ひな")],
+        list(_HINA_FILMS),
+        {match_key("ひな"): [_r18(100, ("ABC-001", "ABC-002")), _r18(200, ("NHX-001",))]},
+    )
+    assert result.actors[1].level is FlagLevel.CONFIRMED
+    _assert_other_person(result, 2, 3)
+
+
+def test_film_also_in_proven_works_stays_suspected() -> None:
+    """本片番号同时在名单那位 (id 200) 的作品里 (同名两人共演等): 不降级."""
+    result = judge(
+        [entry("hina", "ひな", cats=(C.NEWHALF,))],
+        [work("hina", "NHX-001")],
+        [actor(1, "ひな")],
+        list(_HINA_FILMS),
+        {match_key("ひな"): [_r18(100, ("ABC-001", "ABC-002")), _r18(200, ("NHX-001", "ABC-002"))]},
+    )
+    _assert_other_person(result, 2)
+    assert result.films[3].level is FlagLevel.SUSPECTED
+
+
+def test_small_flagged_split_account_is_not_treated_as_other_person() -> None:
+    """同一个人在 DMM 被拆成两个 id: 小号只有 2 部但都带类目 -> 不当别人, 它的片仍是疑似."""
+    result = judge(
+        [entry("hina", "ひな", cats=(C.NEWHALF,))],
+        [work("hina", "NHX-001")],
+        [actor(1, "ひな")],
+        list(_HINA_FILMS),
+        {
+            match_key("ひな"): [
+                _r18(200, ("NHX-001", "NHX-002")),
+                _r18(201, ("ABC-001", "ABC-002"), flagged=2, cats=("ニューハーフ",)),
+            ]
+        },
+    )
+    assert result.films[2].level is FlagLevel.SUSPECTED
+    assert result.films[3].level is FlagLevel.SUSPECTED
+
+
+def test_unproven_list_person_downgrades_only_clearly_other_person() -> None:
+    """名单那位不在 r18dev 里 (认不出是哪个 id): 作品 >= 3 部却一部不带类目的 id 100 是别人 -> 降级;
+    只有 2 部的拿不准 -> 不降级 (仍是疑似)."""
+    entries = [entry("hina", "ひな", cats=(C.NEWHALF,))]
+    works = [work("hina", "NHX-001")]
+    films = [*_HINA_FILMS, film(4, "ABC-003", web=("ひな",))]
+    clear = judge(
+        entries, works, [actor(1, "ひな")], films, {match_key("ひな"): [_r18(100, ("ABC-001", "ABC-002", "ABC-003"))]}
+    )
+    assert clear.actors[1].level is FlagLevel.CONFIRMED
+    _assert_other_person(clear, 2, 3, 4)
+    unsure = judge(entries, works, [actor(1, "ひな")], films, {match_key("ひな"): [_r18(100, ("ABC-001", "ABC-002"))]})
+    assert all(unsure.films[mid].level is FlagLevel.SUSPECTED for mid in (2, 3, 4))
+
+
+def test_without_r18_every_film_of_confirmed_name_is_suspected() -> None:
+    """没有 r18dev 数据时分不出人: 照规格, 确认演员的其它片都是疑似."""
+    result = judge([entry("hina", "ひな")], [work("hina", "NHX-001")], [actor(1, "ひな")], list(_HINA_FILMS))
+    assert result.films[1].level is FlagLevel.CONFIRMED
+    assert result.films[2].level is FlagLevel.SUSPECTED

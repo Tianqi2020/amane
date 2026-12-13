@@ -57,6 +57,8 @@ class PerformerFlagAutoSync:
         self._path = data_dir / STORE_FILENAME
         self._last_recompute: float | None = None
         """上次排标记重算的 ``time.monotonic()`` (进程内; 重启后第一次不受限)."""
+        self._was_enabled: bool | None = None
+        """上一轮看到的「启用」开关 (进程内); 从关变开时记一次「待重算」."""
 
     async def tick(self) -> int | None:
         """到期就入队, 返回任务 id; 没到期 / 未启用 / 已有任务返回 ``None``."""
@@ -82,20 +84,22 @@ class PerformerFlagAutoSync:
         """有「待重算」标记、且距上次排重算已过最短间隔就排一条 RECOMPUTE (已有排队中的不重复排); 返回是否新建了任务.
 
         刮削与改别名只记标记, 不各自排任务: 批量刮削时若干分钟内的变动合成一次全量重算.
+        这里不清标记: 重算任务拿到锁、开读数据前才认领 (清) 标记, 失败或被取消时写回 (``PerformerFlagRecomputeHandler``);
+        排队中的任务被取消 / 跳过时标记还在, 下一轮照样排.
+        功能从关变开 (热配置) 时记一次标记: 关着期间的刮削与改别名都没记.
         """
         cfg = self._config.hot.performer_flag
-        if not cfg.enabled or not self._repo.performer_flags_pending():
+        was_enabled, self._was_enabled = self._was_enabled, cfg.enabled
+        if not cfg.enabled:
+            return False
+        if was_enabled is False:
+            self._repo.mark_performer_flags_pending()
+        if not self._repo.performer_flags_pending():
             return False
         now = time.monotonic() if now is None else now
         if self._last_recompute is not None and now - self._last_recompute < cfg.recompute_min_interval_minutes * 60:
             return False
-        # 先清标记再排: 排队之后到开跑之前的变动会被这次重算读到, 开跑之后的变动重新记标记, 下一轮再排.
-        self._repo.clear_performer_flags_pending()
-        try:
-            group = await self._repo.queue_performer_flag_recompute()
-        except Exception:
-            self._repo.mark_performer_flags_pending()
-            raise
+        group = await self._repo.queue_performer_flag_recompute()
         self._last_recompute = now
         return group is not None
 
