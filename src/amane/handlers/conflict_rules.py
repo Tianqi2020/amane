@@ -13,22 +13,36 @@
   没有打码、或打码都能还原 -> 选 ONLINE, 随后按还原后的原文重译; 还有定不下的打码 -> 留待人工, 期间沿用 NFO, 不问大模型.
   网上没有简介时两边不冲突 (只有 NFO), 不到这里. 关闭打码还原时不用这条.
 
+- **旧 NFO 独有的演员 (比对之前先筛, ``screen_legacy_actors``, 台账 Q178)**: 旧 NFO 名单里的人, 必须是网上合并名单 (聚合结果) 里的某个人
+  (名字、括号旧名、演员别名表认作同一人都算) 才进比对. 只有两种情形不筛掉:
+  - 网上没有任何站给出演员名单 (或合并名单为空): 旧 NFO 的名单照旧采用, 但在字段说明里标 ``legacy_actors_no_site_list`` (低把握);
+  - 旧 NFO 的人与网上名单一个都对不上: 多半不是同一部片, 留给身份核对, 不在这里改名单.
+  其余的 (有站给了名单、名单里却没有这个人; 哪怕某一站单独给过, 合并时没被采用) 按 ``LEGACY_ONLY_ACTOR_POLICY`` 处理:
+  ``drop`` 去掉, ``pending`` 名单不动、转人工待审 (期间沿用旧 NFO).
+
 规则裁决带 ``Ruling.rule = True``: 状态为「自动裁决」、不记把握度, 理由以 ``AUTO_RULE_PREFIX`` 开头写明依据.
 保留 NFO 只保留名单, 不会把网上的名字加进来, 所以「只收女演员」不受影响.
 """
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
+from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, site_group
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
 from ..aggregate.unmask import has_word_mask
+from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..utils.name_key import match_key
 
 type ActorIds = Callable[[Collection[str]], Awaitable[Mapping[str, int]]]
 """名字 → 演员 id (展示名或唯一别名命中; 无命中或歧义的名字不返回)."""
+type ActorIdentity = Callable[[Collection[str]], Awaitable[Mapping[str, ActorEntity]]]
+"""名字 → 演员库实体 (展示名与别名命中的 id 合并, 与聚合同一口径: ``ScrapeHandler._load_actor_identity``)."""
+type ActorKeyIds = Callable[[Collection[str]], Awaitable[Mapping[str, frozenset[int]]]]
+"""名字比对键 (``match_key``) -> 演员库里展示名或别名的比对键与它相同的演员 id: 名字只差繁简 / 全半角时仍认得出 (``绀野光`` 与别名 ``紺野光``)."""
 type ActorGenders = Callable[[Sequence[str]], Awaitable[Mapping[str, ActorGender]]]
 
 
@@ -58,6 +72,9 @@ class RuleContext:
     """本片各站快照里的演员性别."""
     plot_unresolved: int | None = None
     """网上日文简介还原后仍定不下的打码处数 (``unmask.unresolved_masks``); None = 没开还原或网上简介不是日文, 不套简介规则."""
+    actor_key_ids: ActorKeyIds | None = None
+    actor_identity: ActorIdentity | None = None
+    """旧 NFO 演员筛选认人用 (``screen_legacy_actors``); None 时只按名字写法."""
 
 
 def _names(value: FieldValue | None) -> list[str]:
@@ -238,3 +255,167 @@ async def apply_fallback_rules(
         if ruling is not None:
             out[c.field] = ruling
     return out
+
+
+class LegacyActorPolicy(StrEnum):
+    DROP = "drop"
+    """去掉旧 NFO 独有的演员, 被去掉的留记录."""
+    PENDING = "pending"
+    """名单不动, 判定行转待审 (期间沿用旧 NFO)."""
+
+
+LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.PENDING
+"""网上有演员名单、旧 NFO 里却有名单上没有的人时怎么办. 默认 ``PENDING``: 名单不动、转人工待审, 不会误删; ``DROP`` 把这些人从名单里去掉.
+开发库实测 (N 部有旧 NFO 名单的片) ``DROP`` 会去掉 8 部片的 8 个名字, 其中只有部分确认是错的 (其余可能是站点漏列或演员库缺别名),
+所以默认不自动删; 要不要改成 ``DROP`` 由用户定. 已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时, 这里只对「有交集」的名单起作用."""
+
+WRITTEN_PROTECT_MIN_GROUPS = 2
+"""旧 NFO 的名字被多少个站点组的原始名单写过就不进筛选 (原始写法保护). 默认 2: 旧 NFO 多半是 MDCx 从 javbus、javdb 刮来的,
+只有一个站点组写过的人, 加上旧 NFO 也算不上两个独立来源, 仍进筛选 (默认转待审, 不会丢人); dmm 与 r18dev 算一组.
+改成 1 则任何一个站写过都不筛."""
+
+NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
+NOTE_DROPPED = "legacy_actor_dropped"
+NOTE_PENDING = "legacy_actor_pending"
+"""写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀; 后两个后面接 ``:<名字>``."""
+
+
+def _group_count_text(sites: Sequence[str]) -> str:
+    """写过的站点组数 (按 ``site_group`` 数, dmm 与 r18dev 算一个): 保护要求的组数大于 2 时这里可能是「两个」「三个」."""
+    n = len({site_group(site) for site in sites})
+    return ("一个", "两个", "三个", "四个", "五个")[n - 1] if 1 <= n <= 5 else f"{n} 个"
+
+
+@dataclass(frozen=True)
+class LegacyActorScreen:
+    kept: list[str]
+    """进比对的旧 NFO 演员 (保序)."""
+    original: list[str] = field(default_factory=list)
+    """旧 NFO 的完整名单 (保序); 去掉了人时判定行靠它保留原样, 用户选「保留 NFO」能恢复."""
+    unsupported: dict[str, list[str]] = field(default_factory=dict)
+    """网上名单里没有的旧 NFO 演员 -> 单独给过他的站 (可空)."""
+    policy: LegacyActorPolicy | None = None
+    """有 ``unsupported`` 时生效的处理方式."""
+    no_site_list: bool = False
+    """网上没有任何站给演员名单, 旧 NFO 的名单照旧采用 (低把握)."""
+
+    @property
+    def dropped(self) -> bool:
+        return bool(self.unsupported) and self.policy is LegacyActorPolicy.DROP
+
+    @property
+    def pending(self) -> bool:
+        return bool(self.unsupported) and self.policy is LegacyActorPolicy.PENDING
+
+    @property
+    def notes(self) -> list[str]:
+        """第二层 ``steps`` 用的说明."""
+        if self.no_site_list:
+            return [NOTE_NO_SITE_LIST]
+        prefix = NOTE_DROPPED if self.dropped else NOTE_PENDING
+        return [f"{prefix}:{name}" for name in self.unsupported] if self.unsupported else []
+
+    @property
+    def written_notes(self) -> dict[str, str]:
+        """进筛选的名字 -> 写过情况: 站点里有人写过 (保护要求的站点组数不够) 与完全没有站写过分开写."""
+        return {
+            name: f"只有{_group_count_text(sites)}站点组写过（{'、'.join(sites)}）" if sites else "没有任何站写过"
+            for name, sites in self.unsupported.items()
+        }
+
+    @property
+    def reason(self) -> str:
+        """判定行 / 待审的理由 (没有可说的返回空)."""
+        if not self.unsupported:
+            return ""
+        parts = [f"{name} ({note})" for name, note in self.written_notes.items()]
+        text = f"旧 NFO 独有的演员 {'; '.join(parts)} 不在网上名单里"
+        return f"{text}, 已去掉" if self.dropped else f"{text}, 待人工确认 (期间沿用旧 NFO)"
+
+
+async def screen_legacy_actors(
+    nfo_names: Sequence[str],
+    online_names: Sequence[str],
+    site_lists: Mapping[str, Sequence[str]],
+    ctx: RuleContext | None,
+    *,
+    policy: LegacyActorPolicy | None = None,
+) -> LegacyActorScreen:
+    """旧 NFO 名单进比对前先筛 (见模块说明). ``site_lists`` 是各站快照里的演员名单 (站键 -> 名字), 只用来写「谁单独给过他」."""
+    policy = policy or LEGACY_ONLY_ACTOR_POLICY
+    names = [n for n in nfo_names if n.strip()]
+    if not names:
+        return LegacyActorScreen(kept=[])
+    original = list(names)
+    if not online_names or not any(site_lists.values()):
+        return LegacyActorScreen(kept=names, original=original, no_site_list=True)
+    identity: Mapping[str, ActorEntity] = {}
+    if ctx is not None and ctx.actor_identity is not None:
+        pieces = {
+            p
+            for n in (*names, *online_names, *(n for lst in site_lists.values() for n in lst))
+            for p in costar_pieces(n)
+        }
+        identity = dict(await ctx.actor_identity(pieces))
+        if ctx.actor_key_ids is not None:
+            by_key = await ctx.actor_key_ids({match_key(p) for p in pieces})
+            for piece in pieces:
+                extra = by_key.get(match_key(piece), frozenset())
+                known = identity.get(piece)
+                # 比对键命中多个实体 (同名异人) 不猜; 精确命中的实体已有 id 时并上 (繁简写法对上别名).
+                if len(extra) == 1 and (known is None or not known.ambiguous):
+                    ids = (known.ids if known is not None else frozenset()) | extra
+                    identity[piece] = ActorEntity(ids=ids, gender=known.gender if known else ActorGender.UNKNOWN)
+    online_actors = [FilmActor(name=n) for n in online_names]
+    matcher = costar_matcher(identity, [[FilmActor(name=n) for n in names], online_actors])
+
+    def same_as_any(name: str, others: Sequence[str]) -> bool:
+        return any(matcher.same(name, other) for other in others)
+
+    # 原始写法保护: 旧 NFO 的名字 (比对键归一后, 含括号里的旧名) 被至少 ``WRITTEN_PROTECT_MIN_GROUPS`` 个站点组的原始名单写过,
+    # 就不是「旧 NFO 独有」. 合并名单里的人可能已被换成演员库的规范名 (dmm、javlibrary 写 善場まみ, 合并名单成了 茉城まみ),
+    # 那不能当作独有的理由.
+    writers: dict[str, set[str]] = {}
+    for site, lst in site_lists.items():
+        for n in lst:
+            for piece in (n, *costar_pieces(n)):
+                if key := match_key(piece):
+                    writers.setdefault(key, set()).add(site_group(site))
+    supported = [
+        same_as_any(n, online_names)
+        or any(len(writers.get(match_key(piece), ())) >= WRITTEN_PROTECT_MIN_GROUPS for piece in (n, *costar_pieces(n)))
+        for n in names
+    ]
+    if not any(supported):
+        return LegacyActorScreen(kept=names, original=original)
+    unsupported: dict[str, list[str]] = {}
+    for name, ok in zip(names, supported, strict=True):
+        if ok:
+            continue
+        # 只列原始名单里写过这个名字的站 (与保护的计数同口径), 不列靠演员库别名才对上的站.
+        keys = {match_key(piece) for piece in (name, *costar_pieces(name))} - {""}
+        unsupported[name] = sorted(
+            {
+                base_site(site)
+                for site, lst in site_lists.items()
+                if any(match_key(piece) in keys for n in lst for piece in (n, *costar_pieces(n)))
+            }
+        )
+    if not unsupported:
+        return LegacyActorScreen(kept=names, original=original)
+    kept = names if policy is LegacyActorPolicy.PENDING else [n for n in names if n not in unsupported]
+    return LegacyActorScreen(kept=kept, original=original, unsupported=unsupported, policy=policy)
+
+
+def pending_ruling(screen: LegacyActorScreen) -> Ruling:
+    """转待审的演员判定: 不问模型、不套兜底规则, 留待人工 (期间沿用旧 NFO). 刮削与审核页重试共用."""
+    return Ruling(choice=Choice.UNDECIDED, confidence=0.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}")
+
+
+async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, ActorEntity]:
+    """名字 -> 演员库实体 (``Repository.actor_entities_with_ambiguity``), 与聚合同一口径; 审核页重试用."""
+    found = await repo.actor_entities_with_ambiguity(names)
+    return {
+        name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+        for name, (ids, gender, ambiguous) in found.items()
+    }
