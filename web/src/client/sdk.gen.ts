@@ -957,8 +957,8 @@ export const lineageChooseSource = <ThrowOnError extends boolean = false>(option
  * 按 ``sources`` 设置清理第一层历史. ``dry_run`` (默认) 只预览; 真清先打回收包、校验无误才删, 之后可还原.
  *
  * 测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.
- * 清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.
- * 真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches`` / ``ids_digest`` / ``retention_months``: 后端按同一个分界时刻重算,
+ * 清理范围由设置 ``sources.purge_scope`` 决定 (``superseded_only`` 只清被替换的旧版本, ``all`` 连超期没再出现的当前版本也清; 第二层还在引用的快照与回填来的唯一最新一份始终保留).
+ * 真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches`` / ``ids_digest`` / ``retention_days``: 后端按同一个分界时刻重算,
  * 条数或待删行的 id 集合摘要对不上 409, 什么都没删.
  */
 export const purgeSources = <ThrowOnError extends boolean = false>(options: Options<PurgeSourcesData, ThrowOnError>): RequestResult<PurgeSourcesResponses, PurgeSourcesErrors, ThrowOnError> => (options.client ?? client).post<PurgeSourcesResponses, PurgeSourcesErrors, ThrowOnError>({

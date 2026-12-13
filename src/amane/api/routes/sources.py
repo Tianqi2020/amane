@@ -6,7 +6,6 @@ from fastapi import APIRouter, HTTPException
 from ...db.models import TaskType
 from ...handlers import SourcesBackfillPayload
 from ...sources.purge import (
-    BLOCKED_SCOPE_ALL,
     PurgeAborted,
     PurgeError,
     PurgeExpectation,
@@ -16,7 +15,6 @@ from ...sources.purge import (
     PurgePathInvalid,
     PurgeRefused,
     SourcesPurger,
-    scope_blocked,
 )
 from ...sources.safeopen import DatabaseUnavailable
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -66,32 +64,25 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
     """按 ``sources`` 设置清理第一层历史. ``dry_run`` (默认) 只预览; 真清先打回收包、校验无误才删, 之后可还原.
 
     测试模式开着时拒绝 (409; 预览仍可看, ``blocked`` 给出原因); 第二层读不到时整次中止 (503), 什么都没删.
-    清理范围是 ``all`` (还没等到用户确认) 时真清一律 409, 预览的 ``blocked`` 标 ``scope_all_unconfirmed``.
-    真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches`` / ``ids_digest`` / ``retention_months``: 后端按同一个分界时刻重算,
+    清理范围由设置 ``sources.purge_scope`` 决定 (``superseded_only`` 只清被替换的旧版本, ``all`` 连超期没再出现的当前版本也清; 第二层还在引用的快照与回填来的唯一最新一份始终保留).
+    真清必须带预览得到的 ``cutoff`` / ``scope`` / ``snapshots`` / ``resource_fetches`` / ``ids_digest`` / ``retention_days``: 后端按同一个分界时刻重算,
     条数或待删行的 id 集合摘要对不上 409, 什么都没删.
     """
     settings = config.hot.sources
     purger = _purger(runtime)
     try:
         if body.dry_run:
-            report = await purger.purge(
-                retention_months=settings.retention_months, scope=settings.purge_scope, dry_run=True
-            )
-            if report.blocked is None and (blocked := scope_blocked(settings.purge_scope)) is not None:
-                report.blocked = blocked
-            return report
-        if scope_blocked(settings.purge_scope) == BLOCKED_SCOPE_ALL:
-            raise PurgeRefused("清理范围 all 还没等到用户确认, 不执行真清 (请改回 superseded_only)")
+            return await purger.purge(retention_days=settings.retention_days, scope=settings.purge_scope, dry_run=True)
         assert (
             body.cutoff is not None
             and body.scope is not None
             and body.snapshots is not None
             and body.resource_fetches is not None
             and body.ids_digest is not None
-            and body.retention_months is not None
+            and body.retention_days is not None
         )
         return await purger.purge(
-            retention_months=settings.retention_months,
+            retention_days=settings.retention_days,
             scope=settings.purge_scope,
             expect=PurgeExpectation(
                 cutoff=body.cutoff,
@@ -99,7 +90,7 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
                 snapshots=body.snapshots,
                 resource_fetches=body.resource_fetches,
                 ids_digest=body.ids_digest,
-                retention_months=body.retention_months,
+                retention_days=body.retention_days,
             ),
         )
     except PurgeError as exc:
