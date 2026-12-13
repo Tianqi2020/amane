@@ -230,7 +230,7 @@ class TestMediaFileRepo:
     async def test_create_media_file_parses_phase_from_path(self, repo: Repository):
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123-UC-4K.mp4")
         assert media.mosaic is Mosaic.CRACKED
-        assert media.has_subtitle is True
+        assert media.has_subtitle is False  # -UC 里的 C 不产生中字
         assert media.definition == "4K"
 
         plain = await repo.create_media_file(library_id=1, path="/media/HEYZO-1234.mp4")
@@ -248,13 +248,15 @@ class TestMediaFileRepo:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_media_files_phase_filters(self, repo: Repository):
-        await repo.create_media_file(library_id=1, path="/v/MIDV-001-C.mp4")
+        subtitled = await repo.create_media_file(library_id=1, path="/v/MIDV-001.mp4")
+        assert subtitled.id is not None
+        await repo.update_media_file(subtitled.id, has_external_subtitle=True)
         await repo.create_media_file(library_id=1, path="/v/MIDV-002-无码.mp4")
-        await repo.create_media_file(library_id=1, path="/v/HEYZO-1234.mp4")
+        await repo.create_media_file(library_id=1, path="/v/HEYZO-1234-C.mp4")
         await repo.create_media_file(library_id=1, path="/v/MIDV-003-U.mp4")
 
         subs = await repo.list_media_files(has_subtitle=True, limit=None)
-        assert {f.path for f in subs} == {"/v/MIDV-001-C.mp4"}
+        assert {f.path for f in subs} == {"/v/MIDV-001.mp4"}
         uncensored = await repo.list_media_files(uncensored=True, limit=None)
         assert {f.path for f in uncensored} == {"/v/MIDV-002-无码.mp4"}
         cracked = await repo.list_media_files(mosaic=Mosaic.CRACKED, limit=None)
@@ -303,7 +305,7 @@ class TestMediaFileRepo:
         assert await repo.content_types_by_metadata_ids([]) == {}
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_has_subtitle_filter_unions_both_sources(self, repo: Repository):
+    async def test_has_subtitle_filter_follows_external_subtitle_only(self, repo: Repository):
         by_name = await repo.create_media_file(library_id=1, path="/v/MIDV-001-C.mp4")
         by_file = await repo.create_media_file(library_id=1, path="/v/MIDV-002.mp4")
         plain = await repo.create_media_file(library_id=1, path="/v/MIDV-003.mp4")
@@ -311,19 +313,56 @@ class TestMediaFileRepo:
         updated = await repo.update_media_file(by_file.id, has_external_subtitle=True)
         assert updated is not None
 
-        assert by_name.has_subtitle is True
+        assert by_name.has_subtitle is False  # 文件名里的 -C 不算
         assert updated.has_subtitle is True
         assert plain.has_subtitle is False
 
         found = await repo.list_media_files(has_subtitle=True, limit=None)
-        assert {f.path for f in found} == {"/v/MIDV-001-C.mp4", "/v/MIDV-002.mp4"}
+        assert {f.path for f in found} == {"/v/MIDV-002.mp4"}
         without = await repo.list_media_files(has_subtitle=False, limit=None)
-        assert {f.path for f in without} == {"/v/MIDV-003.mp4"}
-        assert await repo.count_media_files(has_subtitle=True) == 2
-        assert await repo.count_media_files(has_subtitle=False) == 1
+        assert {f.path for f in without} == {"/v/MIDV-001-C.mp4", "/v/MIDV-003.mp4"}
+        assert await repo.count_media_files(has_subtitle=True) == 1
+        assert await repo.count_media_files(has_subtitle=False) == 2
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_list_metadata_has_subtitle_filter_unions_both_sources(self, repo: Repository):
+    async def test_has_subtitle_filter_uses_the_judgement_over_the_fact(self, repo: Repository):
+        """有字幕文件 (事实真) 但判为非中文的不进「中字」筛选; 判为中文的进; 未判定的按事实."""
+        japanese = await repo.create_media_file(
+            library_id=1, path="/v/J-001.mp4", has_external_subtitle=True, chinese_subtitle=False
+        )
+        chinese = await repo.create_media_file(
+            library_id=1, path="/v/C-001.mp4", has_external_subtitle=True, chinese_subtitle=True
+        )
+        unjudged = await repo.create_media_file(library_id=1, path="/v/U-001.mp4", has_external_subtitle=True)
+        none = await repo.create_media_file(library_id=1, path="/v/N-001.mp4", chinese_subtitle=False)
+        assert [m.has_subtitle for m in (japanese, chinese, unjudged, none)] == [False, True, True, False]
+
+        found = await repo.list_media_files(has_subtitle=True, limit=None)
+        assert {f.path for f in found} == {"/v/C-001.mp4", "/v/U-001.mp4"}
+        without = await repo.list_media_files(has_subtitle=False, limit=None)
+        assert {f.path for f in without} == {"/v/J-001.mp4", "/v/N-001.mp4"}
+        assert await repo.count_media_files(has_subtitle=True) == 2
+        assert await repo.count_media_files(has_subtitle=False) == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_metadata_has_subtitle_filter_uses_the_judgement(self, repo: Repository):
+        ja = await repo.upsert_metadata(number="SUB-JA")
+        zh = await repo.upsert_metadata(number="SUB-ZH")
+        assert ja.id and zh.id
+        for number, meta, verdict in (("J-1", ja, False), ("C-1", zh, True)):
+            media = await repo.create_media_file(
+                library_id=1, path=f"/v/{number}.mp4", has_external_subtitle=True, chinese_subtitle=verdict
+            )
+            assert media.id is not None
+            await repo.update_media_file(media.id, metadata_id=meta.id)
+
+        items, _ = await repo.list_metadata(has_subtitle=True, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
+        assert [m.number for m in items] == ["SUB-ZH"]
+        items, _ = await repo.list_metadata(has_subtitle=False, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
+        assert [m.number for m in items] == ["SUB-JA"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_metadata_has_subtitle_filter_follows_external_subtitle_only(self, repo: Repository):
         by_name = await repo.upsert_metadata(number="SUB-NAME")
         by_file = await repo.upsert_metadata(number="SUB-FILE")
         plain = await repo.upsert_metadata(number="SUB-PLAIN")
@@ -339,11 +378,13 @@ class TestMediaFileRepo:
         items, total = await repo.list_metadata(
             has_subtitle=True, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC
         )
-        assert total == 2
-        assert [m.number for m in items] == ["SUB-FILE", "SUB-NAME"]
-        items, total = await repo.list_metadata(has_subtitle=False)
         assert total == 1
-        assert items[0].number == "SUB-PLAIN"
+        assert [m.number for m in items] == ["SUB-FILE"]
+        items, total = await repo.list_metadata(
+            has_subtitle=False, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC
+        )
+        assert total == 2
+        assert [m.number for m in items] == ["SUB-NAME", "SUB-PLAIN"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_vr_property_and_sql_filter_agree_on_fullwidth_spellings(self, repo: Repository):
@@ -492,29 +533,17 @@ class TestMediaFileRepo:
         assert write.updated is not None and write.updated.mosaic is Mosaic.UNCENSORED
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_update_path_keeps_subtitle_flag_when_new_name_has_no_marker(self, repo: Repository):
-        """内嵌字幕的片整理成不带 -C 的新名: 文件名中字标记是文件属性, 不被清掉."""
+    async def test_name_marker_never_sets_subtitle_flag(self, repo: Repository):
+        """文件名里的 -C / -UC 不产生中字; 改路径也不改外挂字幕列."""
         media = await repo.create_media_file(library_id=1, path="/video/AIAV-001-C.mp4", number="AIAV-001")
-        assert media.id is not None and media.has_subtitle_in_name is True
+        assert media.id is not None and media.has_subtitle is False
 
-        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001.mp4")
-        assert write.updated is not None and write.updated.has_subtitle_in_name is True
-
-        # 监控 / CloudDrive 改路径同样保留.
-        moved = await repo.update_media_file(media.id, path="/lib/AIAV-001/AIAV-001-CD1.mp4")
-        assert moved is not None and moved.has_subtitle_in_name is True
-
-        # 新名本身带标记时为 True.
         write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001-UC.mp4")
-        assert write.updated is not None and write.updated.has_subtitle_in_name is True
+        assert write.updated is not None and write.updated.has_subtitle is False
 
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_create_media_file_subtitle_flag_follows_path(self, repo: Repository):
-        """新建行 (非 keep) 按路径算: 无标记为 False, 有标记为 True."""
-        plain = await repo.create_media_file(library_id=1, path="/video/AIAV-002.mp4", number="AIAV-002")
-        marked = await repo.create_media_file(library_id=1, path="/video/AIAV-003-C.mp4", number="AIAV-003")
-        assert plain.has_subtitle_in_name is False
-        assert marked.has_subtitle_in_name is True
+        await repo.update_media_file(media.id, has_external_subtitle=True)
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001.mp4")
+        assert write.updated is not None and write.updated.has_subtitle is True
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_update_media_file_path_and_mosaic(self, repo: Repository):
@@ -1125,7 +1154,7 @@ class TestMetadataRepo:
         m_marked = await repo.create_media_file(library_id=1, path="/v/MIDV-002-无码.mp4")
         m_plain = await repo.create_media_file(library_id=1, path="/v/MIDV-003.mp4")
         assert m_sub.id and m_marked.id and m_plain.id
-        await repo.update_media_file(m_sub.id, metadata_id=sub.id)
+        await repo.update_media_file(m_sub.id, metadata_id=sub.id, has_external_subtitle=True)
         await repo.update_media_file(m_marked.id, metadata_id=marked.id)
         await repo.update_media_file(m_plain.id, metadata_id=plain.id)
 
