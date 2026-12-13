@@ -50,6 +50,7 @@ from ..models import (
 )
 from ..models.actors import normalize_actor_locks
 from ..support.feature_tags import favorited_ids
+from ..support.performer_flag import flag_info  # (fork)
 from .saved_queries import resolve_saved_query_id_subquery
 
 logger = structlog.get_logger()
@@ -187,6 +188,10 @@ async def list_actors(
         )
         for item in items
     ]
+    flags = await repo.actor_performer_flags([item.id for item in items])  # (fork)
+    responses = [
+        r.model_copy(update={"performer_flag": flag_info(flags[r.id]) if r.id in flags else None}) for r in responses
+    ]
     return ActorListResponse(items=responses, total=total)
 
 
@@ -269,7 +274,10 @@ async def get_actor(actor_id: int, repo: RepoDep, config: ConfigDep) -> ActorRes
         raise HTTPException(status_code=404, detail="演员不存在")
     response = await _detail_response(repo, actor)
     favorites = await favorited_ids(repo, config.hot, [actor_id], scope="actor")
-    return response.model_copy(update={"is_favorite": actor_id in favorites})
+    flag = (await repo.actor_performer_flags([actor_id])).get(actor_id)  # (fork)
+    return response.model_copy(
+        update={"is_favorite": actor_id in favorites, "performer_flag": flag_info(flag) if flag is not None else None}
+    )
 
 
 @router.get("/{actor_id}/identity")
