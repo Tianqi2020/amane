@@ -1409,8 +1409,9 @@ async def replace_actor_aliases(session: AsyncSession, actor: Actor, names: Sequ
     """整表替换别名行 (保序写入 position); 不动 person 字段."""
     assert actor.id is not None
     await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == actor.id))
-    await session.exec(sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id) == actor.id))  # (fork)
-    session.info.setdefault(PERFORMER_FLAG_PENDING_KEY, set()).add(actor.id)  # (fork) 提交前并进一条标记重算
+    session.info.setdefault(PERFORMER_FLAG_PENDING_KEY, set()).add(
+        actor.id
+    )  # (fork) 提交前记「待重算」 (旧标记留着, 重算覆盖)
     await session.flush()
     await add_actor_aliases(session, actor, names)
 

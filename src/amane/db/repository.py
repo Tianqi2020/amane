@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
 from sqlmodel import SQLModel
@@ -9,6 +10,7 @@ from .shielded import new_session
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -69,6 +71,7 @@ class Repository(
         self._group_notifier: Callable[[list[int]], None] | None = None
         self._actor_scrape_gate: Callable[[], bool] | None = None
         self._performer_flag_gate: Callable[[], bool] | None = None  # (fork)
+        self._performer_flag_pending: Path | None = None  # (fork)
 
     @property
     def embeddings(self) -> EmbeddingStore | None:
@@ -85,6 +88,26 @@ class Repository(
     def set_performer_flag_gate(self, gate: Callable[[], bool] | None) -> None:  # (fork)
         """演员别名变动后是否排「变性/伪娘类标记重算」的开关读取; 运行时挂接, 每次现读热配置."""
         self._performer_flag_gate = gate
+
+    def set_performer_flag_pending(self, path: Path | None) -> None:  # (fork)
+        """「标记待重算」的标记文件位置 (运行时挂接, 在数据目录下); 没挂接 (测试) 时标记是空操作."""
+        self._performer_flag_pending = path
+
+    def mark_performer_flags_pending(self) -> None:  # (fork)
+        """刮削 / 改别名后只记一笔「待重算」; 真正的重算由 ``performer_flag.auto`` 循环按最短间隔排队 (批量刮削不会排出成百上千次全量重算)."""
+        path = self._performer_flag_pending
+        if path is not None and not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
+
+    def performer_flags_pending(self) -> bool:  # (fork)
+        path = self._performer_flag_pending
+        return path is not None and path.exists()
+
+    def clear_performer_flags_pending(self) -> None:  # (fork)
+        path = self._performer_flag_pending
+        if path is not None:
+            path.unlink(missing_ok=True)
 
     def set_media_hook(self, hook: MediaChangeHook | None) -> None:
         """热重载替换语义服务时重设; 元数据写库路径据此重算向量."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from .r18 import lookup_by_names
 
 if TYPE_CHECKING:
     from ..crawlers.r18dev import R18Database
+    from ..db.repos.performer_flags import FilmRow
     from ..db.repository import Repository
     from .store import ListStore
 
@@ -57,16 +59,33 @@ async def _r18_for(r18: R18Database | None, names: Sequence[str]) -> dict[str, l
     return out
 
 
+_RECOMPUTE_LOCK = asyncio.Lock()
+"""全进程同一时刻只算一个重算 (同步后的重算与刮削后的重算不会交错, 晚完成的不会用旧名单覆盖新结果)."""
+
+
+async def _load_films(repo: Repository) -> list[LibraryFilm]:
+    """分页读影片并逐页转成判定输入: 转换 (JSON 快照里挑署名与类目, 占用 CPU) 放线程跑, 原始快照转完即丢."""
+    films: list[LibraryFilm] = []
+    async for page in repo.performer_flag_film_pages():
+        films.extend(await asyncio.to_thread(_convert_page, page))
+    return films
+
+
+def _convert_page(page: Sequence[FilmRow]) -> list[LibraryFilm]:
+    return [film_from_row(r.metadata_id, r.number, r.raw) for r in page]
+
+
 async def recompute(repo: Repository, store: ListStore, *, r18: R18Database | None = None) -> RecomputeStats:
     """重算全部影片与演员的标记. 一律全量: 演员的判定要用到她所有的出演作品 (含只在快照里、没挂到她名下的片),
-    局部重算会与全量结果来回跳, 所以不分范围 (成本是读一遍影片快照, 刮削后的重算任务已合并成一个)."""
-    entries = await store.load_actors()
-    works = await store.load_works()
-    films = [film_from_row(r.metadata_id, r.number, r.raw) for r in await repo.performer_flag_films()]
-    actors = await repo.performer_flag_actors()
-    r18_map = await _r18_for(r18, candidate_names(entries, actors))
-    result = judge(entries, works, actors, films, r18_map)
-    return await _store(repo, result, films, actors, len(r18_map))
+    局部重算会与全量结果来回跳, 所以不分范围 (成本由「最短间隔」限制, 见 ``auto``). 拿到锁之后才读名单与影片."""
+    async with _RECOMPUTE_LOCK:
+        entries = await store.load_actors()
+        works = await store.load_works()
+        films = await _load_films(repo)
+        actors = await repo.performer_flag_actors()
+        r18_map = await _r18_for(r18, candidate_names(entries, actors))
+        result = await asyncio.to_thread(judge, entries, works, actors, films, r18_map)
+        return await _store(repo, result, films, actors, len(r18_map))
 
 
 async def _store(

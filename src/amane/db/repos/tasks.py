@@ -439,12 +439,10 @@ PERFORMER_FLAG_RECOMPUTE_PRIORITY = -2  # (fork)
 """刮削后的标记重算: 低于刮削与一般任务."""
 
 
-async def _queue_performer_flag_recompute(
-    session: AsyncSession, metadata_ids: Iterable[int], actor_ids: Iterable[int]
-) -> int | None:  # (fork)
-    """排一条「变性/伪娘类标记重算」: 已有排队中 (还没开始跑) 的同类任务就把 id 并进它的 payload, 没有才新建. 返回所属分组.
+async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, int | None]:  # (fork)
+    """排一条「变性/伪娘类标记重算」: 已有排队中 (还没开始跑) 的同类任务就不再排 (它开跑时读的是最新数据). 返回 (新建了吗, 所属分组).
 
-    调用方须已持有写锁 (写会话内), 合并与新建同事务; 正在运行的重算看不到之后的变动, 所以只并排队中的.
+    调用方须已持有写锁 (写会话内). 一律放「零散任务」组, 不挂在触发它的刮削请求组下; 正在运行的重算看不到之后的变动, 所以只认排队中的.
     """
     task_type = TaskType.PERFORMER_FLAG_RECOMPUTE
     queued = (
@@ -455,31 +453,10 @@ async def _queue_performer_flag_recompute(
         )
     ).first()
     if queued is not None:
-        payload = dict(queued.payload or {})
-        for field, ids in (("metadata_ids", metadata_ids), ("actor_ids", actor_ids)):
-            old = payload.get(field)
-            have = {i for i in old if isinstance(i, int)} if isinstance(old, list) else set()
-            payload[field] = sorted(have | {int(i) for i in ids})
-        queued.payload = payload
-        session.add(queued)
-        return queued.group_id
-    group = await _resolve_group_id(session, None)
-    await _insert_tasks(
-        session,
-        [
-            _PendingTask(
-                task_type,
-                {
-                    "metadata_ids": sorted({int(i) for i in metadata_ids}),
-                    "actor_ids": sorted({int(i) for i in actor_ids}),
-                },
-                PERFORMER_FLAG_RECOMPUTE_PRIORITY,
-                None,
-                group,
-            )
-        ],
-    )
-    return group
+        return False, queued.group_id
+    group = await _loose_group_id(session)
+    await _insert_tasks(session, [_PendingTask(task_type, {}, PERFORMER_FLAG_RECOMPUTE_PRIORITY, None, group)])
+    return True, group
 
 
 class TasksRepoMixin(RepositoryMixinBase):
@@ -489,12 +466,11 @@ class TasksRepoMixin(RepositoryMixinBase):
         开关关着 (或没挂接) 不排; 同一演员已有 queued / running 的 ACTOR_SCRAPE 时 ``_insert_tasks`` 复用、不另建 (L7).
         刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
         """
+        # (fork) 改了别名的演员: 记「待重算」 (重算按最短间隔另排, 见 ``performer_flag.auto``).
         pending_flags = session.info.pop(PERFORMER_FLAG_PENDING_KEY, None)  # (fork)
-        flag_gate = self._performer_flag_gate
-        if pending_flags and flag_gate is not None and flag_gate():
-            flag_group = await _queue_performer_flag_recompute(session, [], pending_flags)
-            if flag_group is not None:
-                session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(flag_group)
+        flag_gate = self._performer_flag_gate  # (fork)
+        if pending_flags and flag_gate is not None and flag_gate():  # (fork)
+            self.mark_performer_flags_pending()  # (fork)
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
         if not created or gate is None or not gate():
@@ -527,16 +503,17 @@ class TasksRepoMixin(RepositoryMixinBase):
         tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id)
         return tasks[0]
 
-    async def queue_performer_flag_recompute(
-        self, *, metadata_ids: Iterable[int] = (), actor_ids: Iterable[int] = ()
-    ) -> None:  # (fork)
-        """刮削 / 演员刮削保存后排标记重算; 排队中已有同类任务就并进去 (见 ``_queue_performer_flag_recompute``)."""
+    async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
+        """排一条标记重算 (已有排队中的就不再排); 返回新建任务所在分组, 没新建返回 ``None``. 刮削 / 改别名不走这里, 只记「待重算」."""
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
-            group = await _queue_performer_flag_recompute(session, metadata_ids, actor_ids)
+            created, group = await _queue_performer_flag_recompute(session)
             await session.commit()
-        self._notify_groups([group])
+        if created:
+            self._notify_groups([group])
+            return group
+        return None
 
     async def create_task_if_none_active(
         self, task_type: TaskType, payload: dict[str, object] | BaseModel, priority: int = 0
