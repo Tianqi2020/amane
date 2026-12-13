@@ -45,6 +45,25 @@ def narrowed_note(kept: Iterable[str], dropped: Iterable[str]) -> str:
     return f"{NARROWED_NOTE_PREFIX}{'、'.join(sorted(kept))} 的数据, 丢弃 {'、'.join(sorted(dropped))}"
 
 
+DROPPED_ACTORS_KEY = "_legacy_actors_dropped"
+"""判定行 ``evidence`` 里记旧 NFO 独有、已被筛掉的演员 (Q178). ``nfo_value`` 存旧 NFO 的完整名单, 用户选「保留 NFO」时整份恢复;
+下划线开头的键不是站点, 不算站点证据 (``site_evidence``)."""
+
+
+def site_evidence(evidence: Mapping[str, FieldValue]) -> dict[str, FieldValue]:
+    """判定行的站点证据 (去掉下划线开头的内部记录)."""
+    return {key: value for key, value in evidence.items() if not key.startswith("_")}
+
+
+def effective_nfo_value(review: NfoFieldReview) -> FieldValue | None:
+    """判定行里旧 NFO 一侧**实际进入比对**的值: 完整名单去掉被筛掉的演员. 与重算时的比对值一致, 沿用判定 / 认「没被手改」都按它."""
+    value = review.nfo_value
+    dropped = review.evidence.get(DROPPED_ACTORS_KEY)
+    if review.field is MetadataField.ACTORS and isinstance(value, list) and isinstance(dropped, list):
+        return [name for name in value if name not in dropped]
+    return value
+
+
 @dataclass
 class JudgeMemo:
     """一次旧 NFO 比对里大模型给过的答复, 供同一次刮削里的第二次比对复用 (不再问身份, 字段裁决能复用的不再问)."""
@@ -102,8 +121,9 @@ def memo_from_reviews(reviews: Iterable[NfoFieldReview]) -> JudgeMemo:
     memo = JudgeMemo()
     for review in reviews:
         ruling = ruling_from_review(review)
-        if ruling is not None and review.nfo_value is not None and review.online_value is not None:
-            memo.rulings[review.field] = (review.nfo_value, review.online_value, ruling)
+        nfo_value = effective_nfo_value(review)
+        if ruling is not None and nfo_value is not None and review.online_value is not None:
+            memo.rulings[review.field] = (nfo_value, review.online_value, ruling)
     return memo
 
 
@@ -278,13 +298,14 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
         return True
     current = getattr(meta, FIELD_COLUMN.get(field, field), None)
     from_nfo = sources.get(field) == NFO_SOURCE
-    if from_nfo and _same_value(review.field, current, review.nfo_value, ctx):
+    nfo_value = effective_nfo_value(review)
+    if from_nfo and _same_value(review.field, current, nfo_value, ctx):
         return True
     match review.choice:
         case NfoReviewChoice.ONLINE:
             return _same_value(review.field, current, review.online_value, ctx)
         case NfoReviewChoice.UNION:
-            nfo, online = review.nfo_value, review.online_value
+            nfo, online = nfo_value, review.online_value
             if not (isinstance(nfo, list) and isinstance(online, list)):
                 return False
             return from_nfo and _same_value(
