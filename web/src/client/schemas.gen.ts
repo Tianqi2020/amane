@@ -106,6 +106,193 @@ export const ActorBatchResponseSchema = {
     description: '批量动作的结果计数, 字段按 action 解释; 未定义的结果恒为空.'
 } as const;
 
+export const ActorDupGroupItemSchema = {
+    properties: {
+        verdict: {
+            type: 'string',
+            enum: [
+                'strong',
+                'weak'
+            ],
+            title: 'Verdict'
+        },
+        action: {
+            type: 'string',
+            enum: [
+                'merge',
+                'pending',
+                'none'
+            ],
+            title: 'Action'
+        },
+        primary: {
+            $ref: '#/components/schemas/ActorDupMember'
+        },
+        sources: {
+            items: {
+                $ref: '#/components/schemas/ActorDupMember'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        evidence: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Evidence'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        outcome: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Outcome'
+        }
+    },
+    type: 'object',
+    required: [
+        'verdict',
+        'action',
+        'primary',
+        'sources'
+    ],
+    title: 'ActorDupGroupItem'
+} as const;
+
+export const ActorDupMemberSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'name'
+    ],
+    title: 'ActorDupMember'
+} as const;
+
+export const ActorDupMergeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'actor_dup_merge',
+            title: 'Type',
+            default: 'actor_dup_merge'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        actors_checked: {
+            type: 'integer',
+            title: 'Actors Checked',
+            default: 0
+        },
+        strong: {
+            type: 'integer',
+            title: 'Strong',
+            default: 0
+        },
+        weak: {
+            type: 'integer',
+            title: 'Weak',
+            default: 0
+        },
+        merged_groups: {
+            type: 'integer',
+            title: 'Merged Groups',
+            default: 0
+        },
+        merged_actors: {
+            type: 'integer',
+            title: 'Merged Actors',
+            default: 0
+        },
+        pending_added: {
+            type: 'integer',
+            title: 'Pending Added',
+            default: 0
+        },
+        declined: {
+            type: 'integer',
+            title: 'Declined',
+            default: 0
+        },
+        stale: {
+            type: 'integer',
+            title: 'Stale',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        groups: {
+            items: {
+                $ref: '#/components/schemas/ActorDupGroupItem'
+            },
+            type: 'array',
+            title: 'Groups'
+        }
+    },
+    type: 'object',
+    title: 'ActorDupMergeResult'
+} as const;
+
+export const ActorDupMergeSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并',
+            default: false
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '范围为空 (等于全库) 的真跑必须为真; 有 dry_run 的任务预演时不需要, 没有 dry_run 的任务一律需要',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'actor_dup_merge',
+            title: 'Type'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorDupMergeSubmission'
+} as const;
+
 export const ActorFieldSchema = {
     type: 'string',
     enum: [
@@ -5226,7 +5413,8 @@ export const FacetDedupSourceSchema = {
         'llm',
         'sougouwiki',
         'manual',
-        'unmask'
+        'unmask',
+        'site_id'
     ],
     title: 'FacetDedupSource'
 } as const;
@@ -26823,6 +27011,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetNamesSyncSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/ActorDupMergeSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/NfoTagRepairSubmission'
                     },
                     {
@@ -26841,6 +27032,7 @@ export const TaskBatchSubmitRequestSchema = {
                 discriminator: {
                     propertyName: 'type',
                     mapping: {
+                        actor_dup_merge: '#/components/schemas/ActorDupMergeSubmission',
                         actor_overview_translate: '#/components/schemas/ActorOverviewTranslateSubmission',
                         actor_push: '#/components/schemas/ActorPushSubmission',
                         actor_scrape: '#/components/schemas/ActorScrapeSubmission',
@@ -27923,6 +28115,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/FacetNamesSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/ActorDupMergeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/PerformerFlagSyncResult'
                         },
                         {
@@ -27953,6 +28148,7 @@ export const TaskResponseSchema = {
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_dup_merge: '#/components/schemas/ActorDupMergeResult',
                             actor_overview_translate: '#/components/schemas/ActorOverviewTranslateResult',
                             actor_push: '#/components/schemas/ActorPushResult',
                             actor_scrape: '#/components/schemas/ActorScrapeResult',
@@ -28176,7 +28372,8 @@ export const TaskTypeSchema = {
         'outputs_check',
         'performer_flag_sync',
         'performer_flag_recompute',
-        'file_marks'
+        'file_marks',
+        'actor_dup_merge'
     ],
     title: 'TaskType'
 } as const;

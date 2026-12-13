@@ -55,16 +55,16 @@ async def test_nima_020_males_excluded_by_positive_evidence(repo: Repository) ->
     """ニック: 别的影片里 javdb 标男; 松本ケン: 演员资料 (avbase「男優」) 标男. 两人都判男, 演员库性别不改."""
     meta = await _nima_020(repo)
     await _film(repo, "JUR-247", ["木村玲衣"], _raw(javdb=[("木村玲衣", F), ("ニック", M)]))
+    # 只在旧 NFO 里出现的名字不再自动建实体 (Q185): 实体要等有网上来源写了他; 这里另一部片的来源名单写了他 (性别未知, 不算证据).
+    await _film(repo, "KEN-1", ["松本ケン"], _raw(javdb=[("松本ケン", U)]))
     await repo.update_actor(await _actor_id(repo, "松本ケン"), raw={"avbase": {"name": "松本ケン", "gender": M}})
 
     genders = await repo.get_film_actor_genders(meta)
     assert genders["松本ケン"] is ActorGender.MALE
     assert genders["ニック"] is ActorGender.MALE
     assert genders.get("弥生みづき") is not ActorGender.MALE
-    assert (await repo.get_actor_genders(["松本ケン", "ニック"])) == {
-        "松本ケン": ActorGender.UNKNOWN,
-        "ニック": ActorGender.UNKNOWN,
-    }
+    # ニック 只在旧 NFO 名单里, 没有实体 (Q185), 所以库里查不到他的性别.
+    assert (await repo.get_actor_genders(["松本ケン", "ニック"])) == {"松本ケン": ActorGender.UNKNOWN}
     evidence = await repo.actor_gender_evidence(["ニック", "松本ケン"])
     assert evidence["ニック"].male == {"javdb@JUR-247"}
     assert evidence["松本ケン"].male == {f"actor#{await _actor_id(repo, '松本ケン')}:avbase"}
@@ -81,6 +81,7 @@ async def test_scraped_empty_actress_with_done_task_is_kept(repo: Repository) ->
     meta = await _film(
         repo, "HJ-1", ["北條麻妃", "Other"], _raw(javlibrary=[("Other", F)], local_nfo=[("北條麻妃", U), ("Other", U)])
     )
+    await _film(repo, "HJ-0", ["北條麻妃"], _raw(javdb=[("北條麻妃", U)]))  # 实体由另一部片的网上名单建出 (Q185)
     task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": await _actor_id(repo, "北條麻妃")})
     assert task.id is not None
     await finish_task(repo, task.id)

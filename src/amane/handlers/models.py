@@ -1903,3 +1903,49 @@ class PerformerFlagRecomputeResult(BaseModel):
     actors_judged: int = 0
     skipped: str | None = None
     """没有重算的原因 (如标记功能未启用); 重算了为空."""
+
+
+# --- ACTOR DUP MERGE (Q185) ---
+
+
+class ActorDupMergePayload(BaseModel):
+    """演员库里同一个人的两条实体: 按资料站 id 核对, 强证据合并, 弱证据 / 有矛盾的记待审. 只经手动提交 (不挂定时)."""
+
+    dry_run: bool = Field(default=False, description="只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并")
+
+
+class ActorDupMember(BaseModel):
+    id: int
+    name: str
+    films: int = 0
+    """核对时挂着的影片数."""
+
+
+class ActorDupGroupItem(BaseModel):
+    verdict: Literal["strong", "weak"]
+    action: Literal["merge", "pending", "none"]
+    """预演时是计划动作; 真跑时是实际动作的意图, 结果见 ``outcome``. ``none``: 用户判过不是同一个 (或合并后撤销过), 不再提."""
+    primary: ActorDupMember
+    sources: list[ActorDupMember]
+    """被并入主实体的一方 (弱证据只是候选, 并不会并)."""
+    evidence: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    """降为待审的原因 (强证据为空)."""
+    outcome: str | None = None
+    """真跑的结果: ``merged`` / ``pending_added`` / ``pending_exists`` / ``declined`` / ``stale`` (名字对不上现状); 预演为空."""
+
+
+class ActorDupMergeResult(BaseModel):
+    type: Literal[TaskType.ACTOR_DUP_MERGE] = TaskType.ACTOR_DUP_MERGE
+    dry_run: bool = False
+    actors_checked: int = 0
+    strong: int = 0
+    weak: int = 0
+    merged_groups: int = 0
+    merged_actors: int = 0
+    """被并掉的实体数."""
+    pending_added: int = 0
+    declined: int = 0
+    stale: int = 0
+    nfo_sync_tasks: int = 0
+    groups: list[ActorDupGroupItem] = Field(default_factory=list)

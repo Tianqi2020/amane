@@ -597,3 +597,53 @@ class GenderEvidence:
     def is_male(self) -> bool:
         """有男性证据且没有任何女性证据: 女性证据一票否决."""
         return bool(self.male) and not self.female
+
+
+LEGACY_NFO_KEY = "local_nfo"
+"""``Metadata.raw`` 里旧 NFO 导入留下的快照键 (``SiteName.LOCAL_NFO``)."""
+
+
+def _live_web_actor_names(raw: Mapping[str, object]) -> list[str] | None:
+    """各网上来源快照 (不含旧 NFO、过期的、身份未放行的) 里的演员名; 没有任何来源给出名单时返回 ``None``."""
+    names: list[str] | None = None
+    for key, snapshot in raw.items():
+        if key.split(":", 1)[0] == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
+            continue
+        if "_stale" in snapshot:
+            continue
+        identity = snapshot.get("_identity")
+        if isinstance(identity, Mapping) and identity.get("state") != "released":
+            continue
+        actors = snapshot.get("actors")
+        if not isinstance(actors, list) or not actors:
+            continue
+        names = [*(names or []), *_snapshot_actor_names(actors)]
+    return names
+
+
+def _snapshot_actor_names(actors: Iterable[object]) -> list[str]:
+    return [
+        name
+        for item in actors
+        if (name := item.get("name") if isinstance(item, Mapping) else item) and isinstance(name, str)
+    ]
+
+
+def legacy_only_names(raw: Mapping[str, object] | None, names: Iterable[str]) -> set[str]:
+    """``names`` (影片的出演名单) 里只出现在旧 NFO 快照、网上来源的名单里一个都没有的名字 (Q185).
+
+    只在至少有一个网上来源给出了名单时才算: 所有来源都没有名单 (旧 NFO 是唯一依据) 时返回空, 这些人照常建实体.
+    比对用名字写法 (规范名与括号别名) 的比对键, 全半角与空格差异不算不同. 这样的名字不新建演员实体 (见
+    ``db/repos/facet_helpers.py``): 它们留在影片的演员名单 (``Metadata.actors``, NFO 照写), 不丢信息; 之后有网上来源写了这个人,
+    或用户手动建了实体, 下一次写入就按展示名正常挂上.
+    """
+    if not raw:
+        return set()
+    web = _live_web_actor_names(raw)
+    nfo = raw.get(LEGACY_NFO_KEY)
+    if web is None or not isinstance(nfo, Mapping) or not isinstance(nfo.get("actors"), list):
+        return set()
+    matcher = _Matcher({})
+    web_keys = {key for name in web for key in matcher.keys(name)}
+    nfo_keys = {key for name in _snapshot_actor_names(nfo["actors"]) for key in matcher.keys(name)}
+    return {name for name in names if (keys := matcher.keys(name)) and keys & nfo_keys and not keys & web_keys}
