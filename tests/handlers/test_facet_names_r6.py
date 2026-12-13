@@ -162,7 +162,7 @@ async def test_film_level_rule_keeps_the_changed_name_after_rescraping_and_leave
     result = await _run(handler)
 
     assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 3, "職業女子": 1}
-    assert result.publisher.film_rules == 1
+    assert result.publisher.film_rules == 2  # 一部片两条结论 (改前的名字 + 站点原写法), 按条计
     async with repo._session() as session:
         rows = (await session.exec(select(FacetFilmRule))).all()
     assert {(r.source_name, r.target_name) for r in rows} == {
