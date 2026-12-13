@@ -1126,10 +1126,6 @@ class WatermarkConfig(SettingsModel):
     def _dedupe_targets(cls, value: list[WatermarkTarget]) -> list[WatermarkTarget]:
         return list(dict.fromkeys(value))
 
-    def stamps(self, target: WatermarkTarget) -> bool:
-        """总开关开着, 且 ``target`` 在 ``targets`` 里."""
-        return self.enabled and target in self.targets
-
     @field_validator("corners", mode="before")
     @classmethod
     def _complete_corners(cls, v: Any) -> Any:
