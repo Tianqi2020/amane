@@ -13,7 +13,6 @@
 
 import asyncio
 import hashlib
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,15 +34,6 @@ CREATE TABLE IF NOT EXISTS translations (
 )
 """
 
-_KEPT_SCHEMA = """
-CREATE TABLE IF NOT EXISTS kept_terms (
-    term       TEXT PRIMARY KEY,
-    first_seen TEXT NOT NULL,
-    hits       INTEGER NOT NULL DEFAULT 1
-)
-"""
-"""确认保留原样的专有名词 (译不好就保留, 见 ``term_keep``): 之后的翻译直接按占位符保留, 不再重译. 与译文表同文件, 清空译文不动它."""
-
 _PURGE_GARBLED = "DELETE FROM translations WHERE instr(translation, char(65533)) > 0"
 
 _COLUMNS: frozenset[str] = frozenset({"text_hash", "target", "field", "prompt_hash", "translation"})
@@ -64,7 +54,6 @@ class TranslationCache:
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await self._drop_foreign_schema(conn)
                     await conn.execute(_SCHEMA)
-                    await conn.execute(_KEPT_SCHEMA)
                     # 含 U+FFFD 的译文是被截断的字节, 打开时清掉, 不等读到.
                     await conn.execute(_PURGE_GARBLED)
                     await conn.commit()
@@ -120,24 +109,6 @@ class TranslationCache:
             "SELECT 1 FROM translations WHERE field=? AND translation=? LIMIT 1", (field, text)
         ) as cur:
             return await cur.fetchone() is not None
-
-    async def kept_terms(self) -> list[str]:
-        """已确认保留原样的专有名词 (长名在前)."""
-        conn = await self._ensure()
-        async with conn.execute("SELECT term FROM kept_terms ORDER BY length(term) DESC, term") as cur:
-            return [str(row[0]) async for row in cur]
-
-    async def remember_kept_terms(self, terms: Sequence[str]) -> None:
-        """记下确认保留原样的专有名词; 已有的只累加次数."""
-        if not terms:
-            return
-        conn = await self._ensure()
-        stamp = datetime.now(UTC).isoformat(timespec="seconds")
-        await conn.executemany(
-            "INSERT INTO kept_terms (term, first_seen) VALUES (?, ?) ON CONFLICT(term) DO UPDATE SET hits = hits + 1",
-            [(t, stamp) for t in dict.fromkeys(terms)],
-        )
-        await conn.commit()
 
     async def clear(self) -> int:
         """清空全部译文并回收文件空间, 返回删除的条数. 沿用已打开的连接, 不删文件; 文件不存在时不创建."""
