@@ -695,3 +695,107 @@ async def test_scrape_and_review_retry_reach_the_same_actor_conclusion_and_evide
     assert expect.pop("reason_has") in (row.reason or "")
     assert got == expect
     assert row.nfo_value == case["nfo"]
+
+
+# --- 用户采纳的人在任何裁决下都进名单 ---
+
+
+def test_adopted_extras_pick_nfo_names_missing_from_the_final_list_and_skip_males() -> None:
+    from amane.handlers.conflict_rules import adopted_extras
+
+    nfo = ["共同演员", "旧艺名", "男優", "没采纳"]
+    extra, blocked = adopted_extras(["旧艺名", "男優"], nfo, ["男優"], ["共同演员", "新艺名"])
+    assert (extra, blocked) == (["旧艺名"], ["男優"])
+    # 已在最终名单里 (比对键相同) 的不重复补
+    assert adopted_extras(["旧艺名"], nfo, [], ["旧艺名"]) == ([], [])
+
+
+@pytest.mark.asyncio
+# MAJORITY 不适用于演员字段 (``MAJORITY_FIELDS`` 不含它, apply_import 会报「没有候选」), 补进名单的逻辑与裁决无关, 只看取值之后的名单.
+@pytest.mark.parametrize("choice", [Choice.ONLINE, Choice.NFO, Choice.UNION])
+async def test_adopted_costar_is_in_the_list_whatever_the_ruling(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, choice: Choice
+) -> None:
+    """刮 (并集, 旧艺名被去重记疑似) -> 采纳 -> 换成别的裁决重刮: 名单里照样有旧艺名."""
+    from amane.db.models import CostarStatus
+
+    await _make_actor(repo, "旧艺名", ActorGender.FEMALE)
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "旧艺名"])))
+    assert media.id is not None
+    crawler = _Crawler(["共同演员", "新艺名", "另一人"])
+    await _handler(repo, resource_store, crawler, FakeAdjudicator(Choice.UNION)).handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None
+    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    assert record.id is not None
+    await repo.set_costar_decision(record.id, CostarStatus.ADOPTED)
+    await _handler(repo, resource_store, crawler, FakeAdjudicator(choice)).handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert "旧艺名" in meta.actors and ("新艺名" in meta.actors or choice is Choice.NFO)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["scrape", "retry"])
+async def test_adopted_costar_with_male_evidence_is_not_added_and_says_why(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, path: str
+) -> None:
+    from amane.db.models import CostarRecord, CostarStatus
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    await _make_actor(repo, "男優", ActorGender.MALE)
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "男優"])))
+    assert media.id is not None
+    crawler = _Crawler(["共同演员", "另一人"])
+    first = FakeAdjudicator(Choice.ONLINE) if path == "scrape" else None
+    await _handler(repo, resource_store, crawler, first).handle(_payload(media.id))
+    meta, _ = await _actor_state(repo)
+    assert meta.id is not None
+    async with repo._write_session() as session:
+        session.add(
+            CostarRecord(
+                metadata_id=meta.id, name="男優", status=CostarStatus.ADOPTED, reason="approved", sources=[], groups=[]
+            )
+        )
+        await session.commit()
+    if path == "scrape":
+        await _handler(repo, resource_store, crawler, FakeAdjudicator(Choice.ONLINE)).handle(_payload(media.id))
+    else:
+        meta, row = await _actor_state(repo)
+        assert row is not None
+        asked = FakeAdjudicator(Choice.ONLINE)
+        await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert "男優" not in meta.actors and "共同演员" in meta.actors
+    assert row is not None
+    assert row.evidence.get("_legacy_actors_adopted_male") == ["男優: 采纳过, 但有男性证据, 不补入"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_costar_joins_the_list_on_review_retry_with_online_choice(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    from amane.db.models import CostarRecord, CostarStatus
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "旧艺名"])))
+    assert media.id is not None
+    await _handler(repo, resource_store, _Crawler(["甲", "新艺名"]), None).handle(_payload(media.id))
+    meta, row = await _actor_state(repo)
+    assert row is not None and row.status is NfoReviewStatus.PENDING and meta.id is not None
+    async with repo._write_session() as session:
+        session.add(
+            CostarRecord(
+                metadata_id=meta.id,
+                name="旧艺名",
+                status=CostarStatus.ADOPTED,
+                reason="approved",
+                sources=[],
+                groups=[],
+            )
+        )
+        await session.commit()
+    asked = FakeAdjudicator(Choice.ONLINE)
+    await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
+    meta, _ = await _actor_state(repo)
+    assert meta.actors == ["甲", "新艺名", "旧艺名"]

@@ -598,6 +598,28 @@ async def tidy_actor_decision(
     )
 
 
+def adopted_extras(
+    adopted: Collection[str], nfo_names: Sequence[str], males: Collection[str], online: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """用户采纳过的旧 NFO 演员在任何裁决下都要进名单 (人工决定优先于自动判定): 返回 (要补进名单的, 因有男性证据而不补的).
+
+    只看旧 NFO 里写着的人 (``nfo_names`` 是完整名单); 已在网上名单里 (比对键相同) 的不用补. 调用方在取值之后把前者追加到名单末尾.
+    """
+
+    def keys(name: str) -> set[str]:
+        return {k for piece in costar_pieces(name) if (k := match_key(piece))}
+
+    adopted_keys = {k for name in adopted for k in keys(name)}
+    online_keys = {k for name in online for k in keys(name)}
+    extra: list[str] = []
+    blocked: list[str] = []
+    for name in nfo_names:
+        if not keys(name) & adopted_keys or keys(name) & online_keys:
+            continue
+        (blocked if name in males else extra).append(name)
+    return extra, blocked
+
+
 def pending_ruling(screen: LegacyActorScreen) -> Ruling:
     """转待审的演员判定: 不问模型、不套兜底规则, 留待人工 (期间沿用旧 NFO). 刮削与审核页重试共用."""
     return Ruling(choice=Choice.UNDECIDED, confidence=0.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}")
