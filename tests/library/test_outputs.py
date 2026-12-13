@@ -310,7 +310,7 @@ def test_organize_one_film_is_fully_recorded(store: OutputsStore, root: Path, tm
         fsops.create(nfo, lambda: nfo.write_text("<movie>v2</movie>"), library_root=root, kind=OutputKind.NFO)
         paths = [r["path"] for r in current(store)]
         assert len(paths) == len({output_key(p) for p in paths})
-        assert [r for r in current(store) if r["path"] == str(nfo)][0]["action"] == "replace"
+        assert next(r for r in current(store) if r["path"] == str(nfo))["action"] == "replace"
         all_rows, _ = store.list_rows(OutputQuery(include_history=True), limit=500)
         assert sum(1 for r in all_rows if r["path"] == str(nfo)) == 2
     finally:
@@ -377,15 +377,6 @@ def test_unrecorded_count_shows_in_summary_after_recovering(store: OutputsStore,
 
 
 # --- 核对四种情形 ---
-
-
-def _row_for(store: OutputsStore, path: Path) -> dict:
-    (row,) = (
-        store.checkable(OutputQuery(), after_id=0, limit=500)[:1]
-        if False
-        else [r for r in store.checkable(OutputQuery(), after_id=0, limit=500) if r["path"] == str(path)]
-    )
-    return row
 
 
 def test_check_reports_ok_missing_modified_replaced(store: OutputsStore, root: Path) -> None:

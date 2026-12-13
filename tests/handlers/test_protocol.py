@@ -32,6 +32,7 @@ from amane.handlers.models import (
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
+    OutputsCheckResult,
     PosterUpscaleResult,
     R18ImportResult,
     RefreshResult,
@@ -194,6 +195,7 @@ RESULT_CASES = [
         VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
         id="video_info_backfill",
     ),
+    pytest.param(OutputsCheckResult(scanned=4, ok=1, missing=1, modified=1, replaced=1), id="outputs_check"),
     pytest.param(
         SourcesBackfillResult(metadata_scanned=3, written=5, written_by_basis={"task": 5}), id="sources_backfill"
     ),
