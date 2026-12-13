@@ -638,7 +638,8 @@
     "title": "Unify studio / label names",
     "tabs": {
       "sync": "Sync",
-      "unmapped": "Unmapped"
+      "unmapped": "Unmapped",
+      "revert": "Revert"
     },
     "syncIntro": "One brand (by r18dev maker_id / label_id, not by spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, a manually added Chinese name wins. When the wanted spelling is taken by another brand the next free spelling is used; two brands that are one company's digital / retail id sets (enough dvd_id overlap) are merged into one. Names that do not match are looked up film by film by number in r18dev: a name-level rule is written only when at least 2 films (and at least half) resolve to the same brand; otherwise each film takes its own brand's name, and films that cannot be resolved keep their name. Only the database is changed; no NFO is written and nothing is organized. Preview first; the database is backed up before a run.",
     "preview": "Preview",
@@ -665,14 +666,37 @@
       "contested_in_library": "Every spelling of the brand's display name is shared with another r18dev brand that is also in the library; cannot tell them apart",
       "split": "The resolved films are changed per film (they point to several brands, or too few resolved to write a name-level rule); some are left",
       "by_film_conflict": "An existing per-film rule met films that point to another brand; the rule is kept, those films were left alone, please look",
-      "owner_mismatch": "The films point to a brand that does not own this name in r18dev; not guessed"
+      "owner_mismatch": "The films point to a brand that does not own this name in r18dev; not guessed",
+      "reverted_skip": "The brand's sync was reverted; its rules and names are left alone until the revert marker is cleared"
     },
     "byFilm": "By film: {{films}} total, {{resolved}} resolved to a brand, {{notInR18}} not in r18dev, {{noBrand}} without a brand id",
     "byFilmBrand": "{{name}} {{films}}{{skipped}}",
     "byFilmSkipped": " (brand left alone)",
     "nameBrands": "This name belongs to {{brands}} brands in r18dev",
     "nameBrands_one": "This name belongs to {{brands}} brand in r18dev",
-    "nameBrands_other": "This name belongs to {{brands}} brands in r18dev"
+    "nameBrands_other": "This name belongs to {{brands}} brands in r18dev",
+    "revert": {
+      "intro": "Revert one sync: each film goes back to the value the second-layer record kept from before (only films that still hold what that sync wrote; films changed since are left alone), the rules go back as they were, and the brands involved get a revert marker. Later syncs skip those brands (no rules touched, nothing renamed) until the marker is cleared. Only the database changes; no NFO is written. Preview first; the database is backed up before a run.",
+      "pick": "Pick a sync",
+      "taskLabel": "Task {{id}} · {{time}}",
+      "none": "No sync to revert yet",
+      "preview": "Preview revert",
+      "run": "Revert",
+      "runTitle": "Revert sync",
+      "runBodyNoRules": "Note: this sync was run by an older version and has no rule before/after records. Reverting only puts the film names back; the rules are not restored (none deleted or changed), so rescraping those films applies them again.",
+      "runBody": "This reverts the sync of task {{id}}: {{films}} films go back, rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}}, per-film conclusions removed / restored {{filmRules}}, and {{marked}} name(s) involved (spellings of one brand counted separately) get a revert marker (later syncs skip them). The database is backed up first. Continue?",
+      "previewFirst": "Click Preview revert first; Revert is enabled once you have seen the preview",
+      "markers": "Revert markers",
+      "markersNone": "No revert markers",
+      "markerItem": "Revert of task {{id}} · {{kind}} · {{names}} names",
+      "clear": "Clear marker",
+      "clearTitle": "Clear the revert marker",
+      "clearBody": "After this, later syncs handle these brands by the rules again (which may redo the renames that were reverted). Continue?",
+      "cleared": "Marker cleared",
+      "submitted": "Task submitted",
+      "markerItem_one": "facetNames.revert.markerItem",
+      "markerItem_other": "facetNames.revert.markerItem"
+    }
   },
   "tagTranslation": {
     "open": "Tag translations",

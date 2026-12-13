@@ -167,7 +167,10 @@ def test_by_film_counts_take_part_in_the_rule_diff() -> None:
     b = {"table": "derived_maker", "ids": [1], "imported_at": "t2", "by_film": {"films": 1}}
     c = {"table": "derived_maker", "ids": [1], "imported_at": "t2", "by_film": {"films": 2}}
     assert diff_rules({"x": ("T", a)}, {"x": ("T", b)}).total == 0
-    assert diff_rules({"x": ("T", a)}, {"x": ("T", c)}).changed == ("x",)
+    # 只有依据变了 (目标没变) 不算规则「改」, 只更新依据 (stamped).
+    diff = diff_rules({"x": ("T", a)}, {"x": ("T", c)})
+    assert diff.changed == () and diff.stamped == ("x",) and diff.total == 0
+    assert diff_rules({"x": ("T", a)}, {"x": ("U", b)}).changed == ("x",)
 
 
 CONTEST_ROWS = [
@@ -376,10 +379,10 @@ def test_activated_display_name_with_films_of_the_contester_is_a_conflict() -> N
 
 def test_evidence_identity_includes_twins_and_display_fallback() -> None:
     a = {"table": "derived_maker", "ids": [1]}
-    assert diff_rules({"x": ("T", a)}, {"x": ("T", {**a, "twins": [1, 2]})}).changed == ("x",)
+    assert diff_rules({"x": ("T", a)}, {"x": ("T", {**a, "twins": [1, 2]})}).stamped == ("x",)
     assert diff_rules(
         {"x": ("T", a)}, {"x": ("T", {**a, "display_fallback": {"wanted": "en", "used": "ja"}})}
-    ).changed == ("x",)
+    ).stamped == ("x",)
     same = {**a, "display_fallback": {"wanted": "en", "used": "ja", "contested_with": [3]}, "imported_at": "t"}
     assert diff_rules({"x": ("T", same)}, {"x": ("T", {**same, "imported_at": "u"})}).total == 0
 
@@ -458,3 +461,45 @@ def test_small_2_excluded_source_does_not_keep_the_contested_brand_activated() -
 def test_small_3_stats_keep_how_many_brands_own_the_name() -> None:
     out, _ = _run({"ダブり": [(_film(1), NOT_IN)]})
     assert out.stats["ダブり"].name_brands == 2
+
+
+# --- 第 4 轮审核小问题: 原样保留的规则 (raw_kept) 不形成多跳、显示名换了目标重算; 守卫挡下的名字只认同一个牌子的旧规则 ---
+
+# 别家 (2 号) 的片被规则改成了 Alpha: 原始快照是唯一拦截原因
+_RAW_AGAINST = {"旧エー": [RawFilm(_film(9), "Alpha", _id(2))]}
+
+
+def test_raw_kept_rule_whose_source_is_a_manual_target_is_not_kept() -> None:
+    existing = {"旧エー": ("Alpha", {"table": "derived_maker", "ids": [1], "by_film": {"films": 2}})}
+    kept, _ = _run({}, {}, existing=existing, raw_films=_RAW_AGAINST)
+    assert kept.raw_kept == {"旧エー"}  # 对照: 原样保留
+    manual = {"foo": RuleEntry(FacetRuleAction.ALIAS, "旧エー")}
+    out, _ = _run({}, {}, existing=existing, manual=manual, raw_films=_RAW_AGAINST)
+    assert out.raw_kept == set() and out.rules == {} and out.retained_rules == {}  # foo → 旧エー → Alpha 会成两跳
+
+
+def test_raw_kept_rule_target_follows_the_brands_current_display_name() -> None:
+    existing = {"旧エー": ("Old Display", {"table": "derived_maker", "ids": [1], "by_film": {"films": 2}})}
+    raw = {"旧エー": [RawFilm(_film(9), "Old Display", _id(2))]}
+    out, _ = _run({}, {}, existing=existing, raw_films=raw)
+    assert out.raw_kept == {"旧エー"} and out.rules == {}  # 仍只逐片处理, 不整体改名
+    rule = out.retained_rules["旧エー"]
+    assert (rule.target, rule.ids, rule.retained, rule.by_film()) == ("Alpha", (1,), True, {"films": 2})
+    assert out.film_changes == [FilmChange(9, "F-9", "Old Display", "Beta", (2,))]
+    same, _ = _run({}, {}, existing={"旧エー": ("Alpha", existing["旧エー"][1])}, raw_films=_RAW_AGAINST)
+    assert same.raw_kept == {"旧エー"} and same.retained_rules == {}  # 显示名没换: 原样保留, 不重写
+
+
+def test_guarded_name_whose_old_row_points_to_another_brand_is_not_raw_kept() -> None:
+    plan = plan_names(FacetKind.STUDIO, ROWS, ORDER, {})
+    assert plan.rules["エー社"].target == "Alpha"
+    owner = plan.brand_index(1)
+    assert owner is not None
+    del plan.rules["エー社"]  # 守卫挡下 (guard_rules_by_raw 同样从 plan.rules 删掉)
+    raw = {"エー社": [RawFilm(_film(9), "Alpha", _id(2))]}
+    same = {"エー社": ("Alpha", {"table": "derived_maker", "ids": [1]})}
+    other = {"エー社": ("Beta", {"table": "derived_maker", "ids": [2], "by_film": {"films": 2}})}
+    kept = plan_by_film(plan, {}, {}, existing=same, present={}, raw_films=raw, guarded={"エー社": owner})
+    assert kept.raw_kept == {"エー社"}
+    out = plan_by_film(plan, {}, {}, existing=other, present={}, raw_films=raw, guarded={"エー社": owner})
+    assert out.raw_kept == set()  # 指向别的牌子的旧按片规则因别的原因作废, 不算只被原始快照挡下

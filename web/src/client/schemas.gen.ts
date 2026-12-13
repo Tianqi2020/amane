@@ -5409,10 +5409,82 @@ export const FacetNameFilmItemSchema = {
     title: 'FacetNameFilmItem'
 } as const;
 
+export const FacetNameRevertListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetNameRevertResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'FacetNameRevertListResponse'
+} as const;
+
+export const FacetNameRevertResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '被撤回的同步任务号'
+        },
+        names_sample: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names Sample',
+            description: '涉及的名字样例'
+        },
+        name_count: {
+            type: 'integer',
+            title: 'Name Count',
+            description: '涉及的名字数 (比对键)'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'task_id',
+        'names_sample',
+        'name_count',
+        'created_at'
+    ],
+    title: 'FacetNameRevertResponse',
+    description: '撤回过某次「同步片商 / 厂牌名」的标记: 之后的同步跳过名字落在 ``names_sample`` 里 (按比对键) 的牌子.'
+} as const;
+
 export const FacetNameSourceNameSchema = {
     type: 'string',
     enum: [
         'manual',
+        'dmm',
         'en',
         'ja'
     ]
@@ -5623,7 +5695,7 @@ export const FacetNamesConfigSchema = {
             },
             type: 'array',
             title: 'Studio Order',
-            description: '片商显示名的取值顺序: manual 手动加的名字 (中文), en r18dev 英文名, ja 日文名; 取第一个有值的'
+            description: '片商显示名的取值顺序: manual 手动加的名字 (中文), dmm 库里 DMM 快照里最常见的写法, en r18dev 英文名, ja 日文名; 取第一个有值的'
         },
         publisher_order: {
             items: {
@@ -5631,7 +5703,7 @@ export const FacetNamesConfigSchema = {
             },
             type: 'array',
             title: 'Publisher Order',
-            description: '厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 日文名本来就是英文字母的 (如 MOODYZ DIVA) 照原样用'
+            description: '厂牌 (发行商) 显示名的取值顺序, 写法同 studio_order; 默认取 DMM 的写法 (SODSTAR、MONROE 这类 DMM 原样的写法), 库里没有 DMM 快照的牌子用 r18dev 日文名'
         },
         sync_after_r18_import: {
             type: 'boolean',
@@ -5648,6 +5720,56 @@ export const FacetNamesConfigSchema = {
     type: 'object',
     title: 'FacetNamesConfig',
     description: '片商 / 厂牌显示名映射: 同一个牌子 (按 r18dev 的 maker_id / label_id) 在库里只用一个名字.\n\n口径 (用户 12-12 定): 片商用 r18dev 英文名, 厂牌用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先;\n认不出来或对应不唯一的保持原名. 需要配置 r18dev 本地库, 没配置时不做事.'
+} as const;
+
+export const FacetNamesDisplayChangeSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        old: {
+            type: 'string',
+            title: 'Old'
+        },
+        new: {
+            type: 'string',
+            title: 'New'
+        },
+        leader: {
+            type: 'string',
+            title: 'Leader'
+        },
+        basis: {
+            type: 'string',
+            title: 'Basis',
+            default: ''
+        },
+        votes: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Votes'
+        },
+        held: {
+            type: 'boolean',
+            title: 'Held',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'names',
+        'old',
+        'new',
+        'leader'
+    ],
+    title: 'FacetNamesDisplayChange',
+    description: '牌子的显示名和上次同步 (规则依据里) 的不一样, 或这次票数最多的写法想换却没明显占多数、保持了原显示名 (``held``).'
 } as const;
 
 export const FacetNamesDisplayFallbackSchema = {
@@ -5835,6 +5957,69 @@ export const FacetNamesKindOutcomeSchema = {
         rules_removed: {
             type: 'integer',
             title: 'Rules Removed',
+            default: 0
+        },
+        rules_stamped: {
+            type: 'integer',
+            title: 'Rules Stamped',
+            default: 0
+        },
+        display_changes: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesDisplayChange'
+            },
+            type: 'array',
+            title: 'Display Changes'
+        },
+        display_changes_total: {
+            type: 'integer',
+            title: 'Display Changes Total',
+            default: 0
+        },
+        raw_guarded: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesRawGuarded'
+            },
+            type: 'array',
+            title: 'Raw Guarded'
+        },
+        raw_guarded_total: {
+            type: 'integer',
+            title: 'Raw Guarded Total',
+            default: 0
+        },
+        side_evidence: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesSideEvidence'
+            },
+            type: 'array',
+            title: 'Side Evidence'
+        },
+        side_evidence_total: {
+            type: 'integer',
+            title: 'Side Evidence Total',
+            default: 0
+        },
+        film_rules: {
+            type: 'integer',
+            title: 'Film Rules',
+            default: 0
+        },
+        reverted_skip: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesRevertedSkip'
+            },
+            type: 'array',
+            title: 'Reverted Skip'
+        },
+        reverted_skip_total: {
+            type: 'integer',
+            title: 'Reverted Skip Total',
+            default: 0
+        },
+        unmapped_reverted_skip: {
+            type: 'integer',
+            title: 'Unmapped Reverted Skip',
             default: 0
         },
         entities_renamed: {
@@ -6081,6 +6266,51 @@ export const FacetNamesMultipleSchema = {
     description: '同步结束后自检: 同一个显示名在库里仍有多个名字.'
 } as const;
 
+export const FacetNamesRawGuardedSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        others: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Others'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        samples: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Samples'
+        },
+        moved: {
+            type: 'integer',
+            title: 'Moved',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'others',
+        'films'
+    ],
+    title: 'FacetNamesRawGuarded',
+    description: '名字比对按名字直接写出的规则被原始快照否掉: 库里有片的某个站点快照 (含旧 NFO) 里这个字段写着这个来源名、可它在 r18dev 里属于别的牌子.\n规则没写 (已有的删掉), 改成逐片处理.'
+} as const;
+
 export const FacetNamesRejectedSchema = {
     properties: {
         old: {
@@ -6131,6 +6361,225 @@ export const FacetNamesRemovedTargetSchema = {
     description: '被删的自动规则的目标在库里仍有实体: 删规则不会把已改的名字改回去, 新刮的片会带着旧名回来.'
 } as const;
 
+export const FacetNamesRevertFilmSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        current: {
+            type: 'string',
+            title: 'Current'
+        },
+        restored_to: {
+            type: 'string',
+            title: 'Restored To'
+        },
+        written: {
+            type: 'string',
+            title: 'Written'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'current',
+        'restored_to',
+        'written'
+    ],
+    title: 'FacetNamesRevertFilm',
+    description: '撤回时一部片的名字: 改回 (``restored_to``) 或因为当前值已不是那次同步写入的而保持原样.'
+} as const;
+
+export const FacetNamesRevertKindSchema = {
+    properties: {
+        films_restored: {
+            type: 'integer',
+            title: 'Films Restored',
+            default: 0
+        },
+        films_already: {
+            type: 'integer',
+            title: 'Films Already',
+            default: 0
+        },
+        films_changed_since: {
+            type: 'integer',
+            title: 'Films Changed Since',
+            default: 0
+        },
+        restored_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesRevertFilm'
+            },
+            type: 'array',
+            title: 'Restored Items'
+        },
+        changed_since_items: {
+            items: {
+                $ref: '#/components/schemas/FacetNamesRevertFilm'
+            },
+            type: 'array',
+            title: 'Changed Since Items'
+        },
+        entities_removed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Entities Removed'
+        },
+        rules_deleted: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rules Deleted'
+        },
+        rules_restored: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rules Restored'
+        },
+        rules_recreated: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rules Recreated'
+        },
+        rules_untouched: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rules Untouched'
+        },
+        rules_recorded: {
+            type: 'boolean',
+            title: 'Rules Recorded',
+            default: true
+        },
+        film_rules_removed: {
+            type: 'integer',
+            title: 'Film Rules Removed',
+            default: 0
+        },
+        film_rules_restored: {
+            type: 'integer',
+            title: 'Film Rules Restored',
+            default: 0
+        },
+        marked_names: {
+            type: 'integer',
+            title: 'Marked Names',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'FacetNamesRevertKind',
+    description: '撤回一次同步: 片商或厂牌一类的结果.'
+} as const;
+
+export const FacetNamesRevertOutcomeSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        studio: {
+            $ref: '#/components/schemas/FacetNamesRevertKind'
+        },
+        publisher: {
+            $ref: '#/components/schemas/FacetNamesRevertKind'
+        },
+        revert_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Revert Ids'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'FacetNamesRevertOutcome',
+    description: '撤回一次同步的结果 (预演与真跑同一份计算).'
+} as const;
+
+export const FacetNamesRevertedSkipSchema = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'names'
+    ],
+    title: 'FacetNamesRevertedSkip',
+    description: '同步被撤回过的牌子: 不动规则、不改名, 清掉「撤销过」标记后才重新处理.'
+} as const;
+
+export const FacetNamesSideEvidenceSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        target: {
+            type: 'string',
+            title: 'Target'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        samples: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Samples'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'target',
+        'site',
+        'films'
+    ],
+    title: 'FacetNamesSideEvidence',
+    description: '旁证不一致: 不是这些片取值的站 (母公司、发行方、没被采用的旧 NFO) 在快照里把规则的来源名写成了别的牌子的片. 不挡规则, 只列出来供人核对.'
+} as const;
+
 export const FacetNamesSyncResultSchema = {
     properties: {
         type: {
@@ -6171,6 +6620,16 @@ export const FacetNamesSyncResultSchema = {
         },
         publisher: {
             $ref: '#/components/schemas/FacetNamesKindOutcome'
+        },
+        revert: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FacetNamesRevertOutcome'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -6184,6 +6643,19 @@ export const FacetNamesSyncSubmissionSchema = {
             title: 'Dry Run',
             description: '只预览: 算出会新增 / 改 / 删的规则与会改名 / 合并的库内实体, 不写库',
             default: false
+        },
+        revert_task_id: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Revert Task Id',
+            description: '撤回这个任务号的同步 (而不是做同步): 逐片按第二层记录的前值改回、规则恢复原状, 并给涉及的牌子记「撤销过」标记 (之后的同步跳过它们). 先预演 (dry_run) 再执行'
         },
         confirm_all: {
             type: 'boolean',
@@ -27066,10 +27538,11 @@ export const UnmappedFacetNameSchema = {
                 'contested_in_library',
                 'split',
                 'by_film_conflict',
-                'owner_mismatch'
+                'owner_mismatch',
+                'reverted_skip'
             ],
             title: 'Reason',
-            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改'
+            description: 'none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; manual_conflict: 所属牌子的显示名来自手动规则、却属于别的牌子 (或显示名自己有手动规则), 不新写规则也不并入, 交人定; not_in_r18: 按片反查, 这些片 r18dev 都没有; no_brand_in_r18: 按片反查, r18dev 有片但没有牌子编号 (或同一个番号对应几个牌子、年份又对不上, 分不清); contested_in_library: 片指向的牌子的所有显示名写法都被别的 r18dev 牌子占着, 而争用的牌子在库里也有, 不猜; split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改; reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理'
         },
         by_film: {
             anyOf: [

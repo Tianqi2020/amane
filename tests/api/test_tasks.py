@@ -270,6 +270,7 @@ class TestSubmitTask:
             {"type": "facet_names_sync", "dry_run": True},
             {"type": "tag_translate_leftover", "dry_run": True},
             {"type": "genre_canonicalize", "tags": ["羞辱"], "use_llm": False},
+            {"type": "facet_names_sync", "revert_task_id": 9896},
         ],
     )
     async def test_dry_run_or_scoped_run_needs_no_confirm(
