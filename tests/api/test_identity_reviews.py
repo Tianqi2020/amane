@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict, TaskType
+from amane.handlers.identity import record_identity
+from amane.handlers.legacy_nfo import IdentityFinding
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -380,3 +382,162 @@ async def test_bad_duration_gap_detail_does_not_break_the_list(client: AsyncClie
     resp = await client.get("identity-reviews")
     assert resp.status_code == 200
     assert resp.json()["items"][0]["duration_gap"] is None
+
+
+async def _confirmed_review(repo: Repository, resolution: IdentityResolution = IdentityResolution.CONFIRMED):
+    """一条已处理的旧 NFO 待审 (差别: actors). 返回 (metadata_id, media_file_id, review_id)."""
+    review_id, media_id = await _seed(repo, auto_organize=False)
+    assert await repo.resolve_identity(review_id, resolution) is not None
+    review = await repo.get_identity_review(review_id)
+    assert review is not None
+    return review.metadata_id, media_id, review_id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rejudge_reopens_confirmed_review_and_records_it(
+    client: AsyncClient, repo: Repository, app, stop_worker: None
+) -> None:
+    from amane.lineage.store import JUDGMENTS
+
+    meta_id, _media_id, review_id = await _confirmed_review(repo)
+    store = app.state.runtime.lineage_store
+    await store.record_user_decision(NUMBER, "", metadata_id=meta_id, decision="seed")
+
+    resp = await client.post(
+        f"identity-reviews/{review_id}/resolve", json={"action": "rejudge", "note": "按现规则重判"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["review"]["status"], body["review"]["resolution"]) == ("pending", None)
+    assert body["organize_task_ids"] == []
+    assert not await repo.list_tasks(task_types=[TaskType.ORGANIZE])
+    current = await store.rows(JUDGMENTS, {"number": NUMBER})
+    assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
+        "user",
+        "user_rejudge",
+        review_id,
+    )
+    assert current[0]["note"] == "按现规则重判"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rejudge_then_rescrape_without_finding_is_rechecked(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    meta_id, media_id, review_id = await _confirmed_review(repo)
+    assert (await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "rejudge"})).status_code == 200
+
+    await record_identity(repo, media_id, meta_id, None)
+
+    review = await repo.get_identity_review(review_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("verdict", [IdentityVerdict.NO, IdentityVerdict.UNDECIDED])
+async def test_rejudge_then_rescrape_with_finding_stays_pending_and_refreshes(
+    client: AsyncClient, repo: Repository, stop_worker: None, verdict: IdentityVerdict
+) -> None:
+    """没重判时 UNDECIDED 且差别在快照内会被已确认盖住; 重判之后不论判成什么都按本次内容留在待确认."""
+    meta_id, media_id, review_id = await _confirmed_review(repo)
+    assert (await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "rejudge"})).status_code == 200
+    finding = IdentityFinding(
+        verdict=verdict,
+        confidence=0.4,
+        reason="现规则的理由",
+        file_duration=6000,
+        difference_reasons=["actors_disjoint"],
+        differences=[{"field": "actors", "nfo": ["甲"], "online": ["乙"]}],
+    )
+
+    await record_identity(repo, media_id, meta_id, finding)
+
+    review = await repo.get_identity_review(review_id)
+    assert review is not None
+    assert (review.status, review.resolution, review.verdict, review.reason) == (
+        IdentityReviewStatus.PENDING,
+        None,
+        verdict,
+        "现规则的理由",
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_without_rejudge_confirmed_review_hides_undecided_finding(repo: Repository) -> None:
+    """对照: 不重判时, 同样的 UNDECIDED 结论被人工确认盖住 (这就是要加重判的原因)."""
+    meta_id, media_id, review_id = await _confirmed_review(repo)
+    finding = IdentityFinding(
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="x",
+        file_duration=None,
+        difference_reasons=[],
+        differences=[{"field": "actors", "nfo": ["甲"], "online": ["乙"]}],
+    )
+    await record_identity(repo, media_id, meta_id, finding)
+    review = await repo.get_identity_review(review_id)
+    assert review is not None and review.resolution is IdentityResolution.CONFIRMED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rejudge_conflicts_when_not_a_confirmed_nfo_review(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    pending_id, _ = await _seed(repo, auto_organize=False)
+    _m, _f, rechecked_id = await _confirmed_review_on_other_number(repo, IdentityResolution.RECHECKED)
+    _m, _f, nfo_id = await _confirmed_review_on_other_number(repo, IdentityResolution.NFO, number="BBBB-002")
+    for review_id in (pending_id, rechecked_id, nfo_id):
+        resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "rejudge"})
+        assert resp.status_code == 409, resp.text
+    assert (await client.post("identity-reviews/9999/resolve", json={"action": "rejudge"})).status_code == 404
+    # 状态没被动过
+    review = await repo.get_identity_review(rechecked_id)
+    assert review is not None and review.resolution is IdentityResolution.RECHECKED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rejudge_conflicts_for_duration_review(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from amane.db.models import IdentityReview, IdentityReviewKind
+
+    meta_id, media_id, _ = await _confirmed_review(repo)
+    async with repo._write_session() as session:
+        row = IdentityReview(
+            media_file_id=media_id,
+            kind=IdentityReviewKind.DURATION,
+            metadata_id=meta_id,
+            verdict=IdentityVerdict.DURATION,
+            status=IdentityReviewStatus.RESOLVED,
+            resolution=IdentityResolution.CONFIRMED,
+        )
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+
+    assert (await client.post(f"identity-reviews/{row.id}/resolve", json={"action": "rejudge"})).status_code == 409
+
+
+async def _confirmed_review_on_other_number(
+    repo: Repository, resolution: IdentityResolution, *, number: str = "AAAA-001"
+):
+    meta = await repo.upsert_metadata(number, title="标题")
+    library = await repo.create_library(name=f"lib-{number}", path=f"/lib-{number}")
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(
+        library.id, path=f"/lib-{number}/{number}.mp4", metadata_id=meta.id, number=number
+    )
+    assert media.id is not None
+    review = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="r",
+        file_duration=None,
+        difference_reasons=[],
+        differences=[],
+    )
+    assert review.id is not None
+    assert await repo.resolve_identity(review.id, resolution) is not None
+    return meta.id, media.id, review.id

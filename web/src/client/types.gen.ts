@@ -5229,7 +5229,7 @@ export type HotSettings = {
 /**
  * IdentityAction
  */
-export type IdentityAction = 'same' | 'nfo' | 'online' | 'undo';
+export type IdentityAction = 'same' | 'nfo' | 'online' | 'rejudge' | 'undo';
 
 /**
  * IdentityDifference
