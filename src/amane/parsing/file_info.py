@@ -62,15 +62,10 @@ class FileInfo:
     content_type: ContentType
     prefix: str
     cd: int | None = None
-    has_subtitle_in_name: bool = False
-    has_external_subtitle: bool = False
+    #: 中字: 路径之外的输入 (库里的生效值 ``MediaFile.has_subtitle``), 不由文件名推出. 文件名里的「中字」「-C」不算.
+    has_subtitle: bool = False
     mosaic: Mosaic | None = None
     definition: str | None = None
-
-    @property
-    def has_subtitle(self) -> bool:
-        """文件名标记与同目录外挂字幕命中任一即真; 后者由调用方经 ``parse_file_info`` 传入."""
-        return self.has_subtitle_in_name or self.has_external_subtitle
 
 
 class FilePhase(TypedDict):
@@ -457,7 +452,7 @@ def parse_file_info(
     path: str | Path | None = None,
     *,
     text: str | None = None,
-    has_external_subtitle: bool = False,
+    has_subtitle: bool = False,
     escape_strings: list[str] | None = None,
 ) -> FileInfo:
     """有路径则解析路径, 否则解析 ``text``. 两者至少要有一个.
@@ -467,8 +462,8 @@ def parse_file_info(
     文本: 只执行番号规则, 未命中 ``number is None`` (不能把原文当番号). 文件相位只依据该字符串
     (``Path(text).stem``, 与中字分集检测一致), 不依据目录.
 
-    ``has_external_subtitle`` 是路径之外的输入 (库里记录的同目录字幕命中), 只并进 ``has_subtitle``,
-    不参与其它相位.
+    ``has_subtitle`` 是路径之外的输入: 传库里的生效值 ``MediaFile.has_subtitle`` (不要传原始的
+    ``has_external_subtitle``: 那是「有字幕文件」, 不看语言), 不参与其它相位; 文件名里的中字标记 (「中字」「-C」等) 仍参与番号与版本解析, 但不产生中字.
     """
     if path is None and text is None:
         raise ValueError("path or text required")
@@ -498,8 +493,7 @@ def parse_file_info(
         content_type=content_type,
         prefix=_prefix(number) if number else "",
         cd=cd,
-        has_subtitle_in_name=_detect_subtitle(basename),
-        has_external_subtitle=has_external_subtitle,
+        has_subtitle=has_subtitle,
         mosaic=mosaic,
         definition=_detect_definition(basename),
     )
@@ -705,11 +699,11 @@ def is_vr(tags: Iterable[str]) -> bool:
 
 
 def file_phase_from_path(path: str | Path) -> FilePhase:
-    """入库相位只取路径能给出的部分: 外挂字幕命中不在路径里, 由 MediaFile 各自的列承载."""
+    """入库相位只取路径能给出的部分: 中字不在路径里 (文件名标记不算), 恒为假, 由 MediaFile 的外挂字幕列承载."""
     info = parse_file_info(path)
     return FilePhase(
         mosaic=info.mosaic,
-        has_subtitle=info.has_subtitle_in_name,
+        has_subtitle=False,
         definition=info.definition,
     )
 
@@ -1031,16 +1025,6 @@ def _detect_cd_from_parent(parent: str) -> int | None:
         return None
     n = int(m[1])
     return n if n >= 1 else None
-
-
-# 只认成词的字幕标记: 单字「中」「文」「字」常见于演员名与片名 (中城、中出し、文字), 不能当中字.
-_SUBTITLE_WORD = re.compile(r"字幕|中字|中文|[简繁簡]中")
-
-
-def _detect_subtitle(basename: str) -> bool:
-    if re.search(r"-U?C(?![A-Z0-9])", basename):
-        return True
-    return bool(_SUBTITLE_WORD.search(basename))
 
 
 def _detect_mosaic(basename: str) -> Mosaic | None:

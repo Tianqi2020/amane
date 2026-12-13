@@ -5,6 +5,7 @@ import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetadataListItem } from "@/client/types.gen";
 import { CompletenessOverlayChip } from "@/components/media/completeness-badge";
+import { PerformerFlagOverlayChip } from "@/components/media/performer-flag-hint";
 import { FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 import { ProxyImage } from "@/components/media/proxy-image";
@@ -122,8 +123,10 @@ export const PosterCard = memo(function PosterCard({
               item.vr ||
               item.score != null ||
               item.discarded_at ||
+              item.performer_flag != null ||
               (item.missing?.length ?? 0) > 0 ? (
                 <>
+                  <PerformerFlagOverlayChip flag={item.performer_flag} />
                   <CompletenessOverlayChip marks={item} />
                   {item.discarded_at && (
                     <OverlayChip>

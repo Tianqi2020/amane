@@ -329,7 +329,6 @@ _DISCIPLINE = [
             "created_at",
             "updated_at",
             "mosaic",
-            "has_subtitle_in_name",
             "has_external_subtitle",
             "definition",
         },

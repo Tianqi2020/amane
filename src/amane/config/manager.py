@@ -44,6 +44,7 @@ from ..enums import (
     TaskType,
     WatermarkCorner,
     WatermarkKind,
+    WatermarkTarget,
 )
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
@@ -842,9 +843,10 @@ class ScrapingConfig(SettingsModel):
     costar_supplement: bool = Field(
         default=True,
         description="演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; "
-        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审",
+        "至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. "
+        "关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失",
     )
-    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单."""
+    """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单, 不请求兜底站核实共演 (单站列的共演仍记待审)."""
 
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
@@ -1118,6 +1120,14 @@ class WatermarkConfig(SettingsModel):
         json_schema_extra={"x-frozen-keys": True},
     )
     """缺 key 补左上; 未知 key 丢弃."""
+
+    targets: list[WatermarkTarget] = Field(default_factory=lambda: [WatermarkTarget.POSTER])
+    """角标打在哪些图上; 默认只打海报, 封面 (thumb) 保持干净. 空列表等于不打任何图. 旧配置没有此项时取默认."""
+
+    @field_validator("targets")
+    @classmethod
+    def _dedupe_targets(cls, value: list[WatermarkTarget]) -> list[WatermarkTarget]:
+        return list(dict.fromkeys(value))
 
     @field_validator("corners", mode="before")
     @classmethod
@@ -2324,6 +2334,34 @@ class LibraryDefaultsConfig(SettingsModel):
         return data
 
 
+class PerformerFlagConfig(SettingsModel):
+    """(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."""
+
+    enabled: bool = Field(
+        default=True,
+        description="启用标记: 同步名单来源、刮削保存后重算标记; 关闭后不再请求名单来源也不再重算, 已有标记保留",
+    )
+    av_somurie: bool = Field(default=True, description="使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)")
+    nhpedia: bool = Field(default=True, description="使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)")
+    auto_sync: bool = Field(
+        default=True, description="按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
+    )
+    sync_interval_days: int = Field(default=7, ge=1, le=365, description="自动同步的间隔 (天)")
+    nhpedia_pages_per_run: int = Field(
+        default=150,
+        ge=1,
+        le=2000,
+        description="NHpedia 每次同步最多取多少个演员页 (每页间隔不小于 10 秒; 首次要分多次取完)",
+    )
+    nhpedia_refresh_days: int = Field(default=30, ge=1, le=365, description="NHpedia 演员页取过之后多少天再取一次")
+    recompute_min_interval_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=1440,
+        description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+    )
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -2397,6 +2435,7 @@ class HotSettings(SettingsModel):
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
+    performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

@@ -255,6 +255,24 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "facet_names.sync_after_r18_import": (
         "tests/handlers/test_facet_names_sync.py::test_r18_import_followup_follows_setting",
     ),
+    # --- 变性/伪娘类演员标记 (fork) ---
+    "performer_flag.enabled": (
+        "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
+        "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",
+    ),
+    "performer_flag.av_somurie": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
+    "performer_flag.nhpedia": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
+    "performer_flag.auto_sync": (
+        "tests/performer_flag/test_sync_and_handler.py::test_auto_tick_respects_switches_and_does_not_double_queue",
+    ),
+    "performer_flag.sync_interval_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
+    "performer_flag.nhpedia_pages_per_run": (
+        "tests/performer_flag/test_sync_and_handler.py::test_nhpedia_sync_fetches_in_batches_and_marks_pages",
+    ),
+    "performer_flag.recompute_min_interval_minutes": (
+        "tests/performer_flag/test_sync_and_handler.py::test_recompute_min_interval_merges_pending_marks",
+    ),
+    "performer_flag.nhpedia_refresh_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
@@ -286,6 +304,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
     ),
     "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
+    "watermark.targets": (
+        f"{_FILE_OPS}::test_placer_stamps_only_selected_targets",
+        "tests/api/test_file_marks.py::test_targets_remove_thumb_watermark",
+    ),
     # --- 大模型翻译 ---
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
     "llm.api_key": (f"{_TRANSLATOR}::test_build_translator_gating",),

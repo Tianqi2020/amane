@@ -196,6 +196,8 @@ class TestSubmitTask:
                 TaskType.DISCARD_MOVIE_NFO,
                 TaskType.SOURCES_BACKFILL,
                 TaskType.NFO_FIELD_SYNC,
+                TaskType.PERFORMER_FLAG_SYNC,
+                TaskType.PERFORMER_FLAG_RECOMPUTE,
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
@@ -519,7 +521,7 @@ class TestTaskResult:
                     "outcomes": [],
                 },
             ),
-            (TaskType.REFRESH, {"type": "refresh", "added": 2, "removed": 0, "scrape": 1}),
+            (TaskType.REFRESH, {"type": "refresh", "added": 2, "removed": 0, "scrape": 1, "duplicates": 0}),
             (
                 TaskType.ACTOR_SCRAPE,
                 {
