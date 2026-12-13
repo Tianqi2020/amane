@@ -9,7 +9,9 @@ from amane.parsing.subtitle_language import (
     KANA_RATIO_JAPANESE,
     MIN_HAN_FOR_ZH_ONLY,
     MIN_LETTER_COUNT,
+    MIN_ZH_ONLY_DISTINCT,
     UTF8_BAD_RATIO_TOLERATED,
+    ZH_ONLY_CHARS,
     ZH_ONLY_RATIO_CHINESE,
     SubtitleVerdict,
     judge_subtitle_bytes,
@@ -172,7 +174,9 @@ def test_chinese_judgement_records_zh_only_ratio() -> None:
 
 def _text(han: int = 0, zh_only: int = 0, kana: int = 0, latin: int = 0) -> bytes:
     """按字符个数拼一份 srt, 用于卡阈值边界. ``han`` 是不含特有字的普通汉字, ``zh_only`` 是特有字."""
-    return srt(["漢" * han + "们" * zh_only + "あ" * kana + "a" * latin]).encode("utf-8")
+    return srt(["漢" * han + "".join("们这"[i % 2] for i in range(zh_only)) + "あ" * kana + "a" * latin]).encode(
+        "utf-8"
+    )
 
 
 BOUNDARY: list[tuple[str, bytes, SubtitleVerdict]] = [
@@ -223,3 +227,40 @@ def test_few_bad_utf8_bytes_do_not_fall_back_to_other_encodings() -> None:
     for index in range(200, len(many), 20):  # 坏字节远多于 0.1%
         many[index] = 0xFF
     assert judge_subtitle_bytes(bytes(many)).encoding != "utf-8"
+
+
+JA_DIALOGUE = [
+    "個室に入ると没落した貴族の個人撮影会が始まった。",
+    "お給料の日に還暦祝いの個室を予約した、と彼は言った。",
+    "没落貴族の個人撮影会、給料は還元される予定です。",
+    "個人の撮影を許可する個室で、没落の理由を語る。",
+]
+SHORT_JA_BODY = [JA_DIALOGUE[i % 4] for i in range(6)]
+
+
+@pytest.mark.parametrize("char", list("個給没還"))
+def test_common_japanese_kanji_are_not_chinese_only_chars(char: str) -> None:
+    assert char not in ZH_ONLY_CHARS
+
+
+def test_short_kanji_heavy_japanese_dialogue_is_japanese_or_other() -> None:
+    """汉字多、含「個室・お給料・没落・個人撮影」的日文对话不能被特有字快捷判成中文."""
+    result = judge_subtitle_bytes(srt(SHORT_JA_BODY).encode("utf-8"))
+    assert result.verdict in (J, OT)
+    assert result.verdict is not C
+
+
+def test_kanji_heavy_japanese_with_a_single_kind_of_special_char_is_not_chinese() -> None:
+    """只命中一种特有字 (少于 MIN_ZH_ONLY_DISTINCT 种) 不够: 同一个字重复多次也不判中文."""
+    assert MIN_ZH_ONLY_DISTINCT == 2
+    lines = ["国際連合安全保障理事会决議採択後経過報告書提出済这这这。"] * 6
+    assert judge_subtitle_bytes(srt(lines).encode("utf-8")).verdict is not C
+    two = ["国際連合安全保障理事会决議採択後経過報告书提出済这们这。"] * 6
+    assert judge_subtitle_bytes(srt(two).encode("utf-8")).verdict is C
+
+
+def test_gb18030_is_preferred_when_both_encodings_decode_and_score_the_same() -> None:
+    """同一段字节 GB18030 与 Big5 都能严格解出、常用字占比同为 0 (分不出高下) 时选 GB18030."""
+    data = ("1\r\n00:00:01,000 --> 00:00:02,500\r\n" + "鼹鼠鳐鳗鲲鳕鳜鲟鲢鳝鳟" * 3 + "\r\n\r\n").encode("gb18030")
+    assert data.decode("big5") is not None  # 前提: Big5 也解得出
+    assert judge_subtitle_bytes(data).encoding == "gb18030"
