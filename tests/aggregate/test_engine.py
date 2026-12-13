@@ -2,6 +2,7 @@
 
 import copy
 from collections import defaultdict
+from typing import ClassVar
 
 import pytest
 
@@ -1131,6 +1132,52 @@ def _rule_loader(rules: dict[FacetKind, dict[str, RuleEntry]]):
         return rules
 
     return load
+
+
+class TestBrandCheckBeforeNameRules:
+    """名字级自动规则 (同步片商 / 厂牌名写的) 套用前按 r18dev 的牌子编号核对 (引擎取值阶段, 值取自哪个站就按哪个站的口径)."""
+
+    RULES: ClassVar[dict[tuple[str, str], RuleEntry]] = {
+        ("publisher", "SHIGEKI"): RuleEntry(FacetRuleAction.ALIAS, target_name="縛激", brand_ids=(20,))
+    }
+
+    async def _publisher(self, first: str, r18_label: int | None) -> tuple[str | None, str | None]:
+        crawlers: dict[str, MockCrawler] = {
+            str(SiteName.JAVBUS): MockCrawler(MediaMetadata(number="SGKI-099", title="t", publisher="SHIGEKI")),
+            str(SiteName.DMM): MockCrawler(MediaMetadata(number="SGKI-099", title="t", publisher="SHIGEKI")),
+        }
+        if r18_label is not None:
+            crawlers[str(SiteName.R18DEV)] = MockCrawler(
+                MediaMetadata(number="SGKI-099", title="t", label_id=r18_label)
+            )
+        routes = defaultdict(lambda: [SiteName(first), SiteName.R18DEV, SiteName.DMM])
+        result = await aggregate(SearchQuery("SGKI-099"), crawlers, routes, load_rules=_rule_loader(_rules(self.RULES)))
+        return result.metadata.publisher, result.field_sources.get("publisher")
+
+    @pytest.mark.asyncio
+    async def test_foreign_brand_id_keeps_the_original_name_for_a_non_primary_value_source(self) -> None:
+        assert await self._publisher("javbus", 21) == ("SHIGEKI", str(SiteName.JAVBUS))
+
+    @pytest.mark.asyncio
+    async def test_same_brand_id_or_no_r18dev_applies_the_rule(self) -> None:
+        assert (await self._publisher("javbus", 20))[0] == "縛激"
+        assert (await self._publisher("javbus", None))[0] == "縛激"
+
+    @pytest.mark.asyncio
+    async def test_dmm_as_value_source_applies_the_rule_even_when_r18dev_disagrees(self) -> None:
+        publisher, source = await self._publisher("dmm", 21)
+        assert (publisher, source) == ("縛激", str(SiteName.DMM))
+
+    def test_snapshots_that_are_stale_or_not_released_give_no_brand_id(self) -> None:
+        from amane.db.facet_rules import r18_ids_from_snapshots
+
+        fresh = {"r18dev:jp": {"label_id": 21}}
+        assert r18_ids_from_snapshots(fresh)[FacetKind.PUBLISHER] == 21
+        assert (
+            r18_ids_from_snapshots({"r18dev:jp": {"label_id": 21, "_stale": {"at": "t"}}})[FacetKind.PUBLISHER] is None
+        )
+        held = {"r18dev:jp": {"label_id": 21, "_identity": {"state": "held"}}}
+        assert r18_ids_from_snapshots(held)[FacetKind.PUBLISHER] is None
 
 
 class TestFacetRuleFallback:
