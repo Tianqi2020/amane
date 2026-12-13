@@ -1451,34 +1451,57 @@ class SourcesPurgeScope(StrEnum):
     SUPERSEDED_ONLY = "superseded_only"
     """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
     ALL = "all"
-    """当前快照也可以清 (超过保留期没再观测到的); **待用户确认**: 确认前接口与自动清理遇到它一律拒绝 (409 / 跳过)."""
+    """当前快照也可以清 (超过保留期没再观测到的); 第二层在用的快照与回填来的唯一最新一份 (``superseded_by = 0``) 仍永不清."""
 
 
 class SourcesConfig(SettingsModel):
     """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
 
-    清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
     保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
     """
 
-    retention_months: int = Field(
-        default=6,
+    retention_days: int = Field(
+        default=183,
         ge=1,
-        le=120,
-        description="被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理",
+        le=3650,
+        description="保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 183 天 (约 6 个月)",
     )
     purge_scope: SourcesPurgeScope = Field(
         default=SourcesPurgeScope.SUPERSEDED_ONLY,
         description=(
-            '清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: '
-            "确认前手动清理与自动清理遇到它一律拒绝)"
+            '清理范围. "superseded_only" (默认, 推荐) 只清已被替换的旧版本; "all" 当前版本超过保留期没再出现过的也清, '
+            "但第二层还在引用的、以及回填来的唯一最新一份始终保留. 与自动清理同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认"
         ),
-        json_schema_extra={"x-hidden": True},
     )
     auto_purge: bool = Field(
         default=False,
-        description="自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭",
+        description=(
+            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. "
+            '范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认'
+        ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_retention_months(cls, data: Any) -> Any:
+        """旧键 ``retention_months`` (月) 换成 ``retention_days`` (天): 一个月按 30.4375 天四舍五入, 上限夹在 3650.
+
+        只有「大于等于 1 的整数 (不含 bool)」才换算; 其他值 (0、负数、小数、字符串、bool) 不夹成 1 天, 也不悄悄收成能用的值,
+        一律抛校验错误, ``load_lenient`` 对这类非法值照原有办法处理 (不剔除, 照常抛出).
+        新键已存在时旧键直接丢弃 (以新键为准). 旧键只在磁盘上的旧配置里出现过, 不能被 ``load_lenient`` 当未知键悄悄丢掉.
+        """
+        if not isinstance(data, dict) or "retention_months" not in data:
+            return data
+        migrated = dict(data)
+        months = migrated.pop("retention_months")
+        if "retention_days" not in migrated:
+            if isinstance(months, int) and not isinstance(months, bool) and months >= 1:
+                migrated["retention_days"] = min(3650, round(months * 30.4375))
+            else:
+                # 不能原样塞给 retention_days: pydantic 宽松模式会把 "6" / 6.0 / True 悄悄收成 6 / 6 / 1 天
+                raise ValueError(f"旧键 retention_months 必须是大于等于 1 的整数 (月), 收到 {months!r}")
+        return migrated
 
 
 class SrConfig(SettingsModel):
@@ -1505,6 +1528,10 @@ class SrConfig(SettingsModel):
 
     concurrency: int = Field(default=2, ge=1, le=16)
     """同时运行的超分进程数上限 (全局, 跨任务). 热改后新值对之后的启动生效, 已在跑的不收缩."""
+
+    actor_avatar: bool = False
+    """演员头像是否也超分 (``upscale`` 任务). 关闭时头像资源一律跳过, 开启后与其它图片同一套阈值、模型与倍数;
+    成品另存, 原图保留, 参数与原图哈希记在资源的 ``meta["sr"]``. 海报超分 (``poster_upscale``) 只处理海报, 与此开关无关."""
 
 
 PROMPT_MAX_LENGTH = 2000
