@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import structlog
@@ -51,9 +52,7 @@ class OutputsCheckHandler(TaskHandler[OutputsCheckPayload, OutputsCheckResult]):
         started = time.monotonic()
         query = await self._query(store, payload)
         result = OutputsCheckResult()
-        _, present_total = await asyncio.to_thread(
-            store.list_rows, OutputQuery(**{**vars(query), "present_only": True}), limit=1
-        )
+        _, present_total = await asyncio.to_thread(store.list_rows, replace(query, present_only=True), limit=1)
         _, all_total = await asyncio.to_thread(store.list_rows, query, limit=1)
         result.not_expected = max(0, all_total - present_total)
         await self.report_progress(0, present_total, "outputs")
