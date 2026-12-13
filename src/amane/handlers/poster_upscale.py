@@ -35,6 +35,7 @@ import structlog
 
 from ..config import HotSettings
 from ..db.models import MediaFile, Metadata
+from ..enums import WatermarkTarget
 from ..library import TrashBatch, TrashBatchKind
 from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
@@ -227,7 +228,7 @@ def _place_poster(
         trash_batch=batch,
         keep=keep,
     ) as placer:
-        return placer.place(source, target, cover=True)
+        return placer.place(source, target, cover=WatermarkTarget.POSTER)
 
 
 def _hhmm(text: str) -> time:
