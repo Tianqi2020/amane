@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from amane.aggregate.actor_dup import (
@@ -10,14 +12,52 @@ from amane.aggregate.actor_dup import (
     Verdict,
     is_group_name,
     judge_actor_duplicates,
+    normalize_id,
     normalize_provider_ids,
 )
 
 MINNANO = {"minnano": "https://www.minnano-av.com/actress100.html"}
 
+_SITE_OF = {
+    "minnano": "minnano",
+    "javdb": "javdb",
+    "theporndb": "theporndb",
+    "avbase": "avbase",
+    "wikidata": "wikipedia",
+    "imdb": "wikipedia",
+    "tmdb": "wikipedia",
+    "twitter": "wikipedia",
+    "instagram": "wikipedia",
+    "fanza": "wikipedia",
+}
 
-def _a(i: int, name: str = "", *, films: int = 1, **kw: object) -> ActorDupInput:
-    return ActorDupInput(id=i, name=name or f"名{i}", films=frozenset(range(i * 100, i * 100 + films)), **kw)  # type: ignore[arg-type]
+
+def _a(
+    i: int,
+    name: str = "",
+    *,
+    films: int = 1,
+    ids: dict[str, str] | None = None,
+    site_ids: dict[str, dict[str, str]] | None = None,
+    named: bool = True,
+    **kw: object,
+) -> ActorDupInput:
+    """``ids``: 扁平的 provider_ids, 按键归到给出它的站; ``site_ids`` 直接指定站点 -> ids. 默认各站页面主名就是实体展示名 (``named=False`` 则页面上没有)."""
+    name = name or f"测试演员{i}"
+    sites: dict[str, dict[str, str]] = {}
+    for key, value in (ids or {}).items():
+        sites.setdefault(_SITE_OF[key], {})[key] = value
+    for site, mapping in (site_ids or {}).items():
+        sites.setdefault(site, {}).update(mapping)
+    page = dict.fromkeys(sites, name) if named else {}
+    kw.setdefault("page_names", page)
+    return ActorDupInput(
+        id=i,
+        name=name,
+        films=frozenset(range(i * 100, i * 100 + films)),
+        site_ids=sites,
+        **kw,  # type: ignore[arg-type]
+    )
 
 
 def _only(groups: list[DupGroup]) -> DupGroup:
@@ -26,11 +66,11 @@ def _only(groups: list[DupGroup]) -> DupGroup:
 
 
 def test_two_independent_groups_without_conflict_is_strong() -> None:
-    a = _a(1, provider_ids={**MINNANO, "avbase": "9"})
-    b = _a(2, provider_ids={**MINNANO, "avbase": "9", "wikidata": "Q1"})
+    a = _a(1, ids={**MINNANO, "avbase": "9"})
+    b = _a(2, ids={**MINNANO, "avbase": "9", "wikidata": "Q1"})
     group = _only(judge_actor_duplicates([a, b]))
     assert group.verdict is Verdict.STRONG
-    assert group.agree_groups == ["minnano", "wikipedia"]
+    assert group.agree_groups == ["avbase", "minnano"]  # avbase 单独成一组
 
 
 def test_minnano_url_and_id_forms_compare_equal() -> None:
@@ -38,10 +78,122 @@ def test_minnano_url_and_id_forms_compare_equal() -> None:
     assert normalize_provider_ids({"minnano": "768066", "twitter": "@Foo"}) == {"minnano": "768066", "twitter": "foo"}
 
 
+def test_urls_and_bare_ids_are_normalized_before_comparing() -> None:
+    assert normalize_id("twitter", "https://twitter.com/Foo?lang=en") == normalize_id("twitter", "foo") == "foo"
+    assert normalize_id("twitter", "x.com/@Foo/") == "foo"
+    assert normalize_id("instagram", "https://www.instagram.com/foo/") == "foo"
+    assert normalize_id("wikidata", "https://www.wikidata.org/wiki/Q123") == normalize_id("wikidata", "q123") == "q123"
+    assert normalize_id("imdb", "https://www.imdb.com/name/nm0001/") == normalize_id("imdb", "NM0001") == "nm0001"
+    assert normalize_id("tmdb", "https://www.themoviedb.org/person/55-foo") == normalize_id("tmdb", "55") == "55"
+    assert normalize_id("javdb", "https://javdb.com/actors/AbC") == "AbC"
+    assert normalize_id("minnano", "https://www.minnano-av.com/actress9.html") == "9"
+    assert normalize_id("gfriends", "x") is None and normalize_id("javdb", "  ") is None
+    # 归一后一致: 一边写网址、一边写裸 id
+    a = _a(1, ids={**MINNANO, "twitter": "https://twitter.com/Foo"})
+    b = _a(2, ids={**MINNANO, "twitter": "foo"})
+    assert _only(judge_actor_duplicates([a, b])).verdict is Verdict.STRONG
+
+
+def test_javdb_id_is_case_sensitive() -> None:
+    """javdb 的 id 区分大小写: AbC 与 abc 是两个人, 算矛盾, 不能 casefold 成一致."""
+    differ = _only(
+        judge_actor_duplicates([_a(1, ids={**MINNANO, "javdb": "AbC"}), _a(2, ids={**MINNANO, "javdb": "abc"})])
+    )
+    assert differ.verdict is Verdict.WEAK and any("javdb 不同" in r for r in differ.weak_reasons)
+    same = _only(
+        judge_actor_duplicates([_a(1, ids={**MINNANO, "javdb": "AbC"}), _a(2, ids={**MINNANO, "javdb": "AbC"})])
+    )
+    assert same.verdict is Verdict.STRONG
+
+
+def test_theporndb_alone_cannot_make_strong_evidence() -> None:
+    """theporndb 把 iafd / twitter / wikidata / imdb 等链接写进 provider_ids, 这些是它一个站给的, 只算 theporndb 一票."""
+    page = {
+        "theporndb": "u1",
+        "iafd": "https://www.iafd.com/person.rme/perfid=x",
+        "freeones": "https://www.freeones.com/x",
+        "twitter": "https://twitter.com/foo",
+        "instagram": "https://www.instagram.com/foo",
+        "imdb": "https://www.imdb.com/name/nm0001",
+        "wikidata": "https://www.wikidata.org/wiki/Q1",
+        "fanza": "https://x/1",
+        "homepage": "https://foo.example",
+    }
+    group = _only(
+        judge_actor_duplicates([_a(1, site_ids={"theporndb": page}), _a(2, site_ids={"theporndb": dict(page)})])
+    )
+    assert group.verdict is Verdict.WEAK and group.agree_groups == ["theporndb"]
+    assert "只有 1 个独立站点组一致" in group.weak_reasons[0]
+    # 站点分组按爬虫站, 不按键名: 同样的键由 wikipedia 站给出才算 wikipedia 的票
+    wiki = {"wikidata": "Q1", "twitter": "foo"}
+    both = _only(
+        judge_actor_duplicates(
+            [
+                _a(1, site_ids={"theporndb": page, "wikipedia": wiki}),
+                _a(2, site_ids={"theporndb": dict(page), "wikipedia": dict(wiki)}),
+            ]
+        )
+    )
+    assert both.verdict is Verdict.STRONG and both.agree_groups == ["theporndb", "wikipedia"]
+
+
+def test_avbase_plus_wikipedia_is_not_enough_without_an_anchor() -> None:
+    ids = {"avbase": "9", "wikidata": "Q1"}
+    group = _only(judge_actor_duplicates([_a(1, ids=ids), _a(2, ids=dict(ids))]))
+    assert group.verdict is Verdict.WEAK and group.agree_groups == ["avbase", "wikipedia"]
+    assert any("minnano" in r and "javdb" in r for r in group.weak_reasons)
+    # 加上任一锚点 (这里是 javdb) 才够
+    anchored = {**ids, "javdb": "j"}
+    assert _only(judge_actor_duplicates([_a(1, ids=anchored), _a(2, ids=dict(anchored))])).verdict is Verdict.STRONG
+
+
+def test_unknown_keys_do_not_vote_and_do_not_conflict() -> None:
+    a = _a(1, site_ids={"minnano": {"minnano": "9", "homepage": "a"}, "avbase": {"avbase": "1", "iafd": "x"}})
+    b = _a(2, site_ids={"minnano": {"minnano": "9", "homepage": "b"}, "avbase": {"avbase": "1", "iafd": "y"}})
+    assert _only(judge_actor_duplicates([a, b])).verdict is Verdict.STRONG
+
+
+def test_vote_needs_the_entity_own_name_on_the_site_page() -> None:
+    """id 是按名字或别名搜出来的: 页面主名和别名里都没有这个实体的展示名, 这一票不算."""
+    ids = {**MINNANO, "avbase": "9"}
+    a = _a(1, ids=ids)
+    b = _a(2, ids=ids, page_names={"minnano": "别人", "avbase": "测试演员2"})
+    group = _only(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.WEAK and group.agree_groups == ["avbase"]
+    assert any("minnano 页面上没有这个展示名" in e for e in group.evidence)
+    # 页面别名里有就算 (比对键比较: 全半角、空格不算差异)
+    c = _a(
+        2, ids=ids, page_names={"minnano": "别人", "avbase": "测试演员2"}, page_aliases={"minnano": ("测试 演员２",)}
+    )
+    assert _only(judge_actor_duplicates([a, c])).verdict is Verdict.STRONG
+    # 完全没有页面信息 (没有快照): 没有一票, 连候选都不出
+    d = _a(2, ids=ids, named=False)
+    assert judge_actor_duplicates([a, d]) == []
+
+
+def test_failed_identity_check_site_does_not_vote() -> None:
+    ids = {**MINNANO, "avbase": "9"}
+    a = _a(1, ids=ids, identity_failed_sites=frozenset({"minnano"}))
+    group = _only(judge_actor_duplicates([a, _a(2, ids=ids)]))
+    assert group.verdict is Verdict.WEAK and group.agree_groups == ["avbase"]
+
+
+@pytest.mark.parametrize("name", ["miru", "Nia", "AB", "あい"])
+def test_short_or_latin_names_need_common_films(name: str) -> None:
+    """展示名比对键少于 3 个字符、或不含汉字假名的: 同名的人多, 必须有共同作品佐证."""
+    ids = {**MINNANO, "avbase": "9"}
+    a, b = _a(1, name, ids=ids), _a(2, name + "x", ids=ids, page_names={"minnano": name + "x", "avbase": name + "x"})
+    # 名字不同的另一个: 也含短名
+    alone = _only(judge_actor_duplicates([a, b]))
+    assert alone.verdict is Verdict.WEAK and any("同名的人多" in r for r in alone.weak_reasons)
+    shared = replace(b, films=a.films | b.films)
+    assert _only(judge_actor_duplicates([a, shared])).verdict is Verdict.STRONG
+
+
 def test_same_site_group_counts_as_one_vote() -> None:
-    """avbase 与 wikidata / fanza / imdb 同属 wikipedia 组: 多个键一致也只算一票."""
-    ids = {"avbase": "9", "wikidata": "Q1", "fanza": "5", "imdb": "nm1", "tmdb": "7"}
-    group = _only(judge_actor_duplicates([_a(1, provider_ids=ids), _a(2, provider_ids=dict(ids))]))
+    """wikipedia 站给的 wikidata / fanza / imdb / tmdb: 多个键一致也只算一票."""
+    ids = {"wikidata": "Q1", "fanza": "5", "imdb": "nm1", "tmdb": "7"}
+    group = _only(judge_actor_duplicates([_a(1, ids=ids), _a(2, ids=dict(ids))]))
     assert group.verdict is Verdict.WEAK
     assert "只有 1 个独立站点组一致" in group.weak_reasons[0]
 
@@ -50,9 +202,7 @@ def test_same_site_id_conflict_downgrades_to_weak() -> None:
     """756/760 型: 两个组一致, 但同一个站 (wikidata) 的 id 不同."""
     base = {**MINNANO, "avbase": "859"}
     group = _only(
-        judge_actor_duplicates(
-            [_a(1, provider_ids={**base, "wikidata": "Q1"}), _a(2, provider_ids={**base, "wikidata": "Q2"})]
-        )
+        judge_actor_duplicates([_a(1, ids={**base, "wikidata": "Q1"}), _a(2, ids={**base, "wikidata": "Q2"})])
     )
     assert group.verdict is Verdict.WEAK
     assert any("wikidata 不同" in r for r in group.weak_reasons)
@@ -66,9 +216,7 @@ def test_gfriends_image_match_is_not_evidence() -> None:
     assert normalize_provider_ids({"gfriends": "名"}) == {}
     # gfriends + 一个独立组一致 仍然不够
     one = _only(
-        judge_actor_duplicates(
-            [_a(1, provider_ids=MINNANO, source_urls=url), _a(2, provider_ids=MINNANO, source_urls=dict(url))]
-        )
+        judge_actor_duplicates([_a(1, ids=MINNANO, source_urls=url), _a(2, ids=MINNANO, source_urls=dict(url))])
     )
     assert one.verdict is Verdict.WEAK
 
@@ -76,17 +224,11 @@ def test_gfriends_image_match_is_not_evidence() -> None:
 def test_birthday_conflict_downgrades_but_missing_or_prefix_does_not() -> None:
     ids = {**MINNANO, "avbase": "9"}
     differ = _only(
-        judge_actor_duplicates(
-            [_a(1, provider_ids=ids, birthday="1990-01-01"), _a(2, provider_ids=ids, birthday="1991-01-01")]
-        )
+        judge_actor_duplicates([_a(1, ids=ids, birthday="1990-01-01"), _a(2, ids=ids, birthday="1991-01-01")])
     )
     assert differ.verdict is Verdict.WEAK and any("生日不同" in r for r in differ.weak_reasons)
     for other in (None, "1990", "1990-01-01"):
-        ok = _only(
-            judge_actor_duplicates(
-                [_a(1, provider_ids=ids, birthday="1990-01-01"), _a(2, provider_ids=ids, birthday=other)]
-            )
-        )
+        ok = _only(judge_actor_duplicates([_a(1, ids=ids, birthday="1990-01-01"), _a(2, ids=ids, birthday=other)]))
         assert ok.verdict is Verdict.STRONG
 
 
@@ -94,15 +236,15 @@ def test_id_shared_by_three_entities_is_collective_and_not_counted() -> None:
     shared = {"minnano": "https://www.minnano-av.com/actress7.html"}
     groups = judge_actor_duplicates(
         [
-            _a(1, provider_ids={**shared, "avbase": "1"}),
-            _a(2, provider_ids={**shared, "avbase": "1"}),
-            _a(3, provider_ids=dict(shared)),
+            _a(1, ids={**shared, "avbase": "1"}),
+            _a(2, ids={**shared, "avbase": "1"}),
+            _a(3, ids=dict(shared)),
         ]
     )
     assert all(g.verdict is Verdict.WEAK for g in groups)
     # 1/2 的 avbase 一致但 minnano 是合集 -> 只剩一个组
     pair = next(g for g in groups if set(g.members) == {1, 2})
-    assert any("共用" in e for e in pair.evidence) and "共用 id 疑似合集页" in pair.weak_reasons
+    assert any("共用" in e for e in pair.evidence) and any("共用 id" in r for r in pair.weak_reasons)
 
 
 def test_group_page_name_marks_id_collective() -> None:
@@ -111,8 +253,18 @@ def test_group_page_name_marks_id_collective() -> None:
     ids = {**MINNANO, "avbase": "9"}
     groups = judge_actor_duplicates(
         [
-            _a(1, provider_ids=ids, page_names={"minnano": "甲 & 乙"}),
-            _a(2, provider_ids=ids, page_names={"minnano": "甲 & 乙"}),
+            _a(
+                1,
+                ids=ids,
+                page_names={"minnano": "甲 & 乙", "avbase": "测试演员1"},
+                page_aliases={"minnano": ("测试演员1",)},
+            ),
+            _a(
+                2,
+                ids=ids,
+                page_names={"minnano": "甲 & 乙", "avbase": "测试演员2"},
+                page_aliases={"minnano": ("测试演员2",)},
+            ),
         ]
     )
     assert _only(groups).verdict is Verdict.WEAK
@@ -120,17 +272,17 @@ def test_group_page_name_marks_id_collective() -> None:
 
 def test_primary_is_most_films_then_smallest_id() -> None:
     ids = {**MINNANO, "avbase": "9"}
-    big = _only(judge_actor_duplicates([_a(5, provider_ids=ids, films=1), _a(9, provider_ids=ids, films=3)]))
+    big = _only(judge_actor_duplicates([_a(5, ids=ids, films=1), _a(9, ids=ids, films=3)]))
     assert big.primary == 9 and big.members == [9, 5] and big.sources == [5]
-    tie = _only(judge_actor_duplicates([_a(5, provider_ids=ids, films=2), _a(9, provider_ids=ids, films=2)]))
+    tie = _only(judge_actor_duplicates([_a(5, ids=ids, films=2), _a(9, ids=ids, films=2)]))
     assert tie.primary == 5
 
 
 def test_transitive_strong_pairs_form_one_group() -> None:
     """1-2 靠 minnano + avbase, 2-3 靠 javdb + wikidata; 1 与 3 之间没有证据也没有矛盾: 合成一组, 主实体取影片最多的."""
-    a = _a(1, provider_ids={**MINNANO, "avbase": "9"}, films=1)
-    b = _a(2, provider_ids={**MINNANO, "avbase": "9", "javdb": "j", "wikidata": "Q1"}, films=3)
-    c = _a(3, provider_ids={"javdb": "j", "wikidata": "Q1"}, films=2)
+    a = _a(1, ids={**MINNANO, "avbase": "9"}, films=1)
+    b = _a(2, ids={**MINNANO, "avbase": "9", "javdb": "j", "wikidata": "Q1"}, films=3)
+    c = _a(3, ids={"javdb": "j", "wikidata": "Q1"}, films=2)
     group = _only(judge_actor_duplicates([a, b, c]))
     assert group.verdict is Verdict.STRONG
     assert group.members == [2, 1, 3] and group.primary == 2
@@ -138,31 +290,31 @@ def test_transitive_strong_pairs_form_one_group() -> None:
 
 def test_cluster_with_inner_conflict_is_not_merged() -> None:
     """1-2 强 (minnano + avbase)、2-3 强 (javdb + wikidata), 但 1 与 3 的 twitter 不同: 整组不合并, 都转待审."""
-    a = _a(1, provider_ids={**MINNANO, "avbase": "9", "twitter": "t1"})
-    b = _a(2, provider_ids={**MINNANO, "avbase": "9", "javdb": "j", "wikidata": "Q1"})
-    c = _a(3, provider_ids={"javdb": "j", "wikidata": "Q1", "twitter": "t3"})
+    a = _a(1, ids={**MINNANO, "avbase": "9", "twitter": "t1"})
+    b = _a(2, ids={**MINNANO, "avbase": "9", "javdb": "j", "wikidata": "Q1"})
+    c = _a(3, ids={"javdb": "j", "wikidata": "Q1", "twitter": "t3"})
     groups = judge_actor_duplicates([a, b, c])
     assert groups and all(g.verdict is Verdict.WEAK for g in groups)
     assert any("组内另有成员矛盾" in r for g in groups for r in g.weak_reasons)
 
 
 def test_alias_cross_reference_alone_is_weak() -> None:
-    a = _a(1, "角名つむぎ", provider_ids={"avbase": "1"})
-    b = _a(2, "乙葉つむぎ", aliases=("角名つむぎ",), provider_ids={"avbase": "2"})
+    a = _a(1, "角名つむぎ", ids={"avbase": "1"})
+    b = _a(2, "乙葉つむぎ", aliases=("角名つむぎ",), ids={"avbase": "2"})
     group = _only(judge_actor_duplicates([a, b]))
     assert group.verdict is Verdict.WEAK
     assert any("avbase 不同" in r for r in group.weak_reasons)
 
 
 def test_no_candidates_no_groups() -> None:
-    assert judge_actor_duplicates([_a(1, provider_ids={"avbase": "1"}), _a(2, provider_ids={"avbase": "2"})]) == []
+    assert judge_actor_duplicates([_a(1, ids={"avbase": "1"}), _a(2, ids={"avbase": "2"})]) == []
 
 
 @pytest.mark.parametrize("films", [0, 2])
 def test_shared_films_are_noted_not_blocking(films: int) -> None:
     ids = {**MINNANO, "avbase": "9"}
-    a = ActorDupInput(id=1, name="甲", provider_ids=ids, films=frozenset(range(films)))
-    b = ActorDupInput(id=2, name="乙", provider_ids=ids, films=frozenset(range(films)))
+    a = replace(_a(1, ids=ids), films=frozenset(range(films)))
+    b = replace(_a(2, ids=ids), films=frozenset(range(films)))
     group = _only(judge_actor_duplicates([a, b]))
     assert group.verdict is Verdict.STRONG
     assert any("同时挂着两边" in e for e in group.evidence) == bool(films)

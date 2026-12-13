@@ -373,6 +373,34 @@ class TagTranslationSnapshot(BaseModel):
     manual: bool
 
 
+class ActorSourceArchive(BaseModel):
+    """被并掉的演员合并前的整行与会随它级联删除的关联行 (JSON 形式, 撤销时按它建回)."""
+
+    row: dict[str, Any]
+    aliases: list[str] = Field(default_factory=list)
+    identity_records: list[dict[str, Any]] = Field(default_factory=list)
+    field_reviews: list[dict[str, Any]] = Field(default_factory=list)
+    corrections: list[dict[str, Any]] = Field(default_factory=list)
+    performer_flags: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ActorFieldChange(BaseModel):
+    """合并改了主实体的某个字段: 合并前与合并后的值 (JSON 形式)."""
+
+    before: Any = None
+    after: Any = None
+
+
+class ActorMergeArchive(BaseModel):
+    """演员合并的存档 (Q185 ``ACTOR_DUP_MERGE``): 撤销时据此把双方还原到合并前."""
+
+    target_row: dict[str, Any] = Field(default_factory=dict)
+    """主实体合并前的整行."""
+    target_changes: dict[str, ActorFieldChange] = Field(default_factory=dict)
+    """合并改动了的主实体字段; 撤销时只还原现值仍等于合并后值的字段 (之后又被改过的不动)."""
+    sources: list[ActorSourceArchive] = Field(default_factory=list)
+
+
 class MergeRecord(BaseModel):
     """一次重名合并留下的撤销依据 (存进 ``FacetDedupReview.affected``)."""
 
@@ -387,6 +415,8 @@ class MergeRecord(BaseModel):
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
     translation_rows: list[TagTranslationSnapshot] = Field(default_factory=list)
     """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
+    actor_archive: ActorMergeArchive | None = None
+    """演员: 合并前双方的存档 (只有要求存档的合并才有, 见 ``merge_facet_group(archive_actors=True)``); 撤销按它还原."""
 
 
 class UndoConflictError(ValueError):
