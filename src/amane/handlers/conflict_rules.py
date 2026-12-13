@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces
+from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, site_group
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
 from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
@@ -269,6 +269,10 @@ LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.PENDING
 开发库实测 (N 部有旧 NFO 名单的片) ``DROP`` 会去掉 8 部片的 8 个名字, 其中只有部分确认是错的 (其余可能是站点漏列或演员库缺别名),
 所以默认不自动删; 要不要改成 ``DROP`` 由用户定. 已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时, 这里只对「有交集」的名单起作用."""
 
+WRITTEN_PROTECT_MIN_GROUPS = 1
+"""旧 NFO 的名字被多少个站点组的原始名单写过就不进筛选 (原始写法保护). 默认 1: 任何一个站写过都不筛;
+改成 2 则只有一个站点组写的人 (如 REAL-923 的 那々未 只有 javbus 写) 仍进筛选."""
+
 NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
 NOTE_DROPPED = "legacy_actor_dropped"
 NOTE_PENDING = "legacy_actor_pending"
@@ -356,7 +360,20 @@ async def screen_legacy_actors(
     def same_as_any(name: str, others: Sequence[str]) -> bool:
         return any(matcher.same(name, other) for other in others)
 
-    supported = [same_as_any(n, online_names) for n in names]
+    # 原始写法保护: 旧 NFO 的名字 (比对键归一后, 含括号里的旧名) 被至少 ``WRITTEN_PROTECT_MIN_GROUPS`` 个站点组的原始名单写过,
+    # 就不是「旧 NFO 独有」. 合并名单里的人可能已被换成演员库的规范名 (dmm、javlibrary 写 善場まみ, 合并名单成了 茉城まみ),
+    # 那不能当作独有的理由.
+    writers: dict[str, set[str]] = {}
+    for site, lst in site_lists.items():
+        for n in lst:
+            for piece in (n, *costar_pieces(n)):
+                if key := match_key(piece):
+                    writers.setdefault(key, set()).add(site_group(site))
+    supported = [
+        same_as_any(n, online_names)
+        or any(len(writers.get(match_key(piece), ())) >= WRITTEN_PROTECT_MIN_GROUPS for piece in (n, *costar_pieces(n)))
+        for n in names
+    ]
     if not any(supported):
         return LegacyActorScreen(kept=names, original=original)
     unsupported: dict[str, list[str]] = {}
