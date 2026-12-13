@@ -10,7 +10,7 @@ from sqlmodel import col, select
 
 from ...utils.name_key import match_key
 from ..facet_names import FilmRef, RuleDiff, SitedName, SnapshotBrandId, diff_rules, evidence_identity
-from ..facet_rules import BRAND_ID_KEYS, RuleEntry
+from ..facet_rules import BRAND_ID_KEYS, PRIMARY_NAME_SITES, RuleEntry
 from ..models import (
     FacetFilmRule,
     FacetFilmRuleRemoval,
@@ -264,7 +264,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     continue
                 seen.add(int(metadata_id))
                 site = str(source or "").split(":", 1)[0]
-                if site == "dmm":
+                if site in PRIMARY_NAME_SITES - {"r18dev"}:  # 取值站是 dmm 的片不查 (与刮削核对同一口径)
                     continue
                 out.append(
                     SnapshotBrandId(
