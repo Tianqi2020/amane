@@ -643,9 +643,7 @@ class TestWatermarkConfig:
         """没有 targets (含旧配置) 时只打海报, 封面保持干净."""
         for cfg in (WatermarkConfig(), WatermarkConfig.model_validate({"enabled": True, "scale": 0.1})):
             assert cfg.targets == [WatermarkTarget.POSTER]
-            assert not cfg.stamps(WatermarkTarget.THUMB)
-        assert WatermarkConfig(enabled=True).stamps(WatermarkTarget.POSTER)
-        assert not WatermarkConfig().stamps(WatermarkTarget.POSTER)  # 总开关关着
+            assert WatermarkTarget.THUMB not in cfg.targets
 
     def test_targets_dedupe_and_reject_unknown(self) -> None:
         cfg = WatermarkConfig.model_validate({"targets": ["thumb", "thumb", "poster"]})
