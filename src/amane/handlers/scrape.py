@@ -153,6 +153,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
+from .performer_flag_sync import performer_flag_followups  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -1162,7 +1163,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 else None,
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
-            followups=[*actor_followups, *organize_followups],
+            followups=[
+                *actor_followups,
+                *organize_followups,
+                *performer_flag_followups(self._hot(), metadata_id=meta.id),
+            ],  # (fork)
         )
 
     def _swap_masked_sources(

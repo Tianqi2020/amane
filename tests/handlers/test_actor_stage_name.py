@@ -21,6 +21,7 @@ from amane.handlers.actor_stage_name import common_film_count
 from amane.handlers.models import ActorScrapePayload, ActorScrapeResult, FacetDedupResult
 from amane.handlers.protocol import TaskResult
 from amane.net.errors import SourceError
+from tests.helpers import own_followups
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -474,7 +475,7 @@ async def test_latest_name_held_by_other_actor_merges_into_it(repo: Repository) 
 
     assert await repo.get_actor(actor_id) is None
     assert await _name(repo, holder_id) == "河北彩花"
-    assert result.followups == []
+    assert own_followups(result.followups) == []
     film = await repo.get_metadata_by_number("SNOS-1")
     assert film is not None and film.actors == ["河北彩花"]
 

@@ -48,6 +48,7 @@ from ..sources.resource_context import ResourceSites, resource_context
 from .actor_overview_translate import overview_translate_followups
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
+from .performer_flag_sync import performer_flag_followups  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
@@ -325,7 +326,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
             ),
-            followups=self._followups(pushed_actor_id, saved.overview),
+            followups=[
+                *self._followups(pushed_actor_id, saved.overview),
+                *performer_flag_followups(self._config, actor_id=payload.actor_id),  # (fork)
+            ],
         )
 
     @staticmethod
