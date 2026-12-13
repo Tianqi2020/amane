@@ -13,12 +13,15 @@ from amane.db.models import (
     ActorAlias,
     CostarRecord,
     CostarStatus,
+    FacetDedupSource,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     FacetRuleAction,
     Metadata,
     MetadataActor,
 )
+from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos.facet_helpers import sync_metadata_facets
 
 if TYPE_CHECKING:
@@ -231,3 +234,49 @@ async def test_deleting_an_actor_does_not_count_its_aliases_for_adopted_names(re
     assert meta is not None and meta.actors == ["新名", "旧名"]
     assert await _linked_names(repo, metadata_id) == ["新名"]
     assert "旧名" not in await _actor_names(repo)
+
+
+# --- 撤销合并 / 改名重建: 采纳的写法不新建展示名实体 ---
+
+
+async def test_undo_merge_keeps_adopted_spelling_on_the_restored_source_actor(repo: Repository) -> None:
+    """M: 撤销合并时先建回源演员 (带别名), 再重建关联行; 采纳的 旧名 挂回源演员, 不新建展示名实体."""
+    source_id = await _actor(repo, "源名", aliases=["OLDNAME"])
+    await _actor(repo, "目标")
+    metadata_id = await _raw_film(repo, ["源名", "OLDNAME"], links=[source_id])
+    await _adopt(repo, metadata_id, "OLDNAME")
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["源名", "目标"],
+        suggested_canonical="目标",
+        confidence=0.9,
+        reason="r",
+        source=FacetDedupSource.KEY,
+    )
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, draft.names, "目标", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    assert "源名" not in await _actor_names(repo)
+
+    undone = await repo.undo_facet_group(merged.review.id)
+
+    assert undone is not None and len(undone.restored) == 1
+    assert "OLDNAME" not in await _actor_names(repo)
+    assert await _linked_names(repo, metadata_id) == ["源名"]
+    async with repo._session() as session:
+        alias_owners = (await session.exec(select(Actor.name).join(ActorAlias).where(ActorAlias.name == "OLDNAME"))).all()
+    assert list(alias_owners) == ["源名"]
+
+
+async def test_rename_rebuild_keeps_adopted_spelling_on_the_alias_owner(repo: Repository) -> None:
+    """L-a: 演员改名后重建关联行时, 这部片采纳的写法仍挂在别名主人上, 不新建实体."""
+    owner_id = await _actor(repo, "旧主", aliases=["OLDNAME"])
+    # 名单里本就有新名: 改名不是原位改名, 关联行要按名单整体重建.
+    metadata_id = await _raw_film(repo, ["旧主", "OLDNAME", "新主"], links=[owner_id])
+    await _adopt(repo, metadata_id, "OLDNAME")
+
+    assert await repo.rename_facet(FacetKind.ACTOR, owner_id, "新主") is not None
+
+    assert "OLDNAME" not in await _actor_names(repo)
+    assert await _linked_names(repo, metadata_id) == ["新主"]
