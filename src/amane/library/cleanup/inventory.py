@@ -26,6 +26,7 @@ from ...utils.threads import in_thread
 from ..recycle import IGNORE_FILE_NAME
 from ..rules import RESERVED_DIRNAMES, WORK_FILENAMES, media_file_size
 from ..scan import LibraryFileKind, LibraryHit, LibraryScan, UnwantedKind
+from ..subtitle_judgement import SubtitleFile
 from .orphan import (
     ORPHAN_COOLDOWN_SECONDS,
     BlockedDirs,
@@ -399,6 +400,7 @@ def _walk(
     level_media = False
     level_veto = False
     level_siblings: list[str] = []
+    level_subtitle_stats: dict[str, SubtitleFile] = {}
     level_newest_mtime = 0.0
     subtree_media = False
     explainable = True
@@ -439,6 +441,7 @@ def _walk(
         is_dir = stat.S_ISDIR(child_stat.st_mode)
         if not is_dir and path.suffix.lower() in scan.subtitle_extensions:
             level_siblings.append(path.name)
+            level_subtitle_stats[path.name] = SubtitleFile(path, child_stat.st_size, child_stat.st_mtime_ns)
         # 判定顺序是契约的一部分: 系统产物先于媒体判据 (._x.mp4 是伴生文件, 不是视频),
         # 媒体先于白名单 (用户可以把 .mp4 写进 subtitle_extensions).
         junk = classify_junk(path, is_dir=is_dir)
@@ -491,11 +494,14 @@ def _walk(
         explainable = False
     # 字幕文件命中在枚举顺序上可能晚于媒体, 因此遍历结束后统一判定关联. 本层只建一次索引:
     # 逐视频各扫一遍子项是 O(视频数 × 子项数) 次解析, 平铺目录下退化为二次.
-    if level_siblings and state.media[media_start:]:
-        index = SubtitleIndex(level_siblings, scan.subtitle_extensions)
-        state.media[media_start:] = [
-            replace(hit, has_companion_subtitle=bool(index.find(hit.path))) for hit in state.media[media_start:]
-        ]
+    if scan.subtitle_extensions and state.media[media_start:]:
+        index = SubtitleIndex(level_siblings, scan.subtitle_extensions) if level_siblings else None
+        hits: list[LibraryHit] = []
+        for hit in state.media[media_start:]:
+            names = index.find(hit.path) if index is not None else []
+            found = tuple(level_subtitle_stats[name] for name in sorted(names, key=str.casefold))
+            hits.append(replace(hit, subtitles=found))
+        state.media[media_start:] = hits
 
     level = _LevelFacts(
         has_media=level_media,

@@ -298,7 +298,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
     ("src_name", "has_external_subtitle", "expect_tag"),
     [
         ("MIDV-123.mp4", False, False),
-        ("MIDV-123-C.mp4", False, True),
+        ("MIDV-123-C.mp4", False, False),  # 文件名里的 -C 不产生中字
         ("MIDV-123.mp4", True, True),
     ],
 )
@@ -306,7 +306,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
 async def test_nfo_has_subtitle_tag(
     resource_store: ResourceStore, tmp_path: Path, src_name: str, has_external_subtitle: bool, expect_tag: bool
 ):
-    """整理写出的 NFO: 文件名带中字标记或有外挂字幕时带中文字幕标签, 否则不带."""
+    """整理写出的 NFO: 有判为中文的外挂字幕时带中文字幕标签, 否则不带."""
     src = tmp_path / "src" / src_name
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
@@ -318,7 +318,7 @@ async def test_nfo_has_subtitle_tag(
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=has_external_subtitle),
         download_images=False,
         config=HotSettings(nfo=NfoConfig()),
     )
@@ -390,7 +390,7 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
     user_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), library_id=1, has_external_subtitle=True)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -399,7 +399,7 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=mf.has_subtitle),
         web_client=client,
         config=HotSettings(watermark=WatermarkConfig(enabled=enabled, scale=0.2, targets=list(WatermarkTarget))),
         watermark_dir=user_dir,
@@ -423,7 +423,7 @@ def _stamp_placer(tmp_path: Path, targets: list[WatermarkTarget] | None) -> Libr
         watermark = WatermarkConfig(enabled=True, scale=0.2, targets=targets)
     return LibraryImagePlacer(
         config=HotSettings(scraping=ScrapingConfig(verify_cover=False), watermark=watermark),
-        file_info=parse_file_info(Path("MIDV-123-C.mp4")),
+        file_info=parse_file_info(Path("MIDV-123-C.mp4"), has_subtitle=True),  # 中字只认外挂字幕判定 (Q163)
         content_type=ContentType.CENSORED,
         watermark_dir=user_dir,
         library_root=tmp_path / "lib",
@@ -499,7 +499,7 @@ async def test_organize_targets_stamp_selected_only(
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=True),  # 中字只认外挂字幕判定 (Q163)
         web_client=client,
         config=HotSettings(watermark=watermark),
         watermark_dir=user_dir,
@@ -536,7 +536,7 @@ async def test_watermark_from_external_subtitle(resource_store: ResourceStore, t
         paths=paths,
         move_mode=MoveMode.COPY,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=mf.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=mf.has_subtitle),
         web_client=client,
         config=HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget))),
         watermark_dir=user_dir,
@@ -880,7 +880,7 @@ async def _organize_images(
         paths=paths,
         move_mode=MoveMode.MOVE,
         resource_store=resource_store,
-        file_info=parse_file_info(src, has_external_subtitle=media.has_external_subtitle),
+        file_info=parse_file_info(src, has_subtitle=media.has_subtitle),
         web_client=cast("WebClient", FakeClient()),
         config=HotSettings(
             scraping=scraping.model_copy(update={"keep_existing_images": keep}),
