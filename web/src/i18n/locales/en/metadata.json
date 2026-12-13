@@ -14,7 +14,75 @@
     "disabled": "Semantic search is not enabled on this instance.",
     "noEmbeddings": "Image embeddings have not been created yet. Submit a semantic index task; depending on this machine and the number of images it may take from minutes to tens of minutes."
   },
+  "performerFlag": {
+    "sync": {
+      "now": "Sync now",
+      "running": "Syncing…",
+      "submitted": "Sync task submitted (requests are at least 10 s apart; it may take tens of minutes)",
+      "source": "{{source}}: {{actors}} actors, {{works}} works, last success {{last}}",
+      "never": "never"
+    },
+    "categories": {
+      "newhalf": "Newhalf",
+      "otokonoko": "Otokonoko",
+      "crossdresser": "Crossdresser",
+      "crossdress_any": "Otokonoko or crossdresser",
+      "unknown": "Category unknown"
+    },
+    "levels": {
+      "confirmed": "Confirmed",
+      "suspected": "Suspected",
+      "name_only": "Name only"
+    },
+    "movie": {
+      "confirmed": "Includes a trans, otokonoko or crossdressing male performer",
+      "suspected": "May include a trans or crossdressing-type performer",
+      "name_only": "May include such an actor (same name only)"
+    },
+    "actor": {
+      "confirmed": "A trans, otokonoko or crossdressing male performer",
+      "suspected": "May be a trans or crossdressing-type performer",
+      "name_only": "May be such an actor (same name only)"
+    },
+    "sources": {
+      "av_somurie": "av-somurie",
+      "nhpedia": "NHpedia",
+      "dmm": "DMM category",
+      "r18dev": "r18dev"
+    },
+    "showEvidence": "Show evidence",
+    "hideEvidence": "Hide evidence",
+    "conflict": "sources disagree",
+    "bases": "Category basis",
+    "basesConflict": "Category basis (sources disagree)",
+    "evidence": {
+      "dmmCategory": "DMM original category: {{name}}",
+      "sourceWork": "{{source}} lists {{actor}} in {{number}} ({{by}})",
+      "by": {
+        "name": "credit matches",
+        "sole_actor": "the entry has a single actor"
+      },
+      "sourceEntry": "{{source}} actor \"{{name}}\" matches the library credit \"{{matched}}\"",
+      "common": "{{total}} shared work(s): {{list}}",
+      "nameOnly": "no shared works, same name only",
+      "r18dev": "r18dev actor \"{{name}}\" has {{works}} works, {{flagged}} with related categories",
+      "actor": "Actor \"{{name}}\" ({{level}})",
+      "unofficial": "Only {{sites}} credits \"{{name}}\"; the official credits (DMM etc.) do not (not used as evidence)",
+      "open": "open source page",
+      "common_one": "performerFlag.evidence.common",
+      "common_other": "performerFlag.evidence.common"
+    }
+  },
   "search": {
+    "performerFlag": "Trans / crossdressing-type performer",
+    "performerFlagLevel": "Evidence",
+    "performerFlagCategory": "Category",
+    "performerFlagAny": "All with a hint",
+    "performerFlagLevels": {
+      "confirmed": "Confirmed",
+      "suspected": "Suspected",
+      "name_only": "Name only"
+    },
     "placeholder": "Search number, title…",
     "advanced": "Advanced search",
     "appliedFilters": "Applied filters",
@@ -639,13 +707,29 @@
     "tabs": {
       "sync": "Sync",
       "unmapped": "Unmapped",
+      "filmRules": "Per-film conclusions",
       "revert": "Revert"
+    },
+    "filmRules": {
+      "intro": "Per-film conclusions (film + field + source name → display name) are recorded when a sync renames names film by film; they are re-applied on rescrape. Read-only here, {{total}} rows in all (one film can have several). 'Written at' is when the row was written to the table: it is not updated when the target is rewritten, and rows brought back by a revert carry the time they were brought back; 'Sync task' is the last task that wrote it.",
+      "empty": "No per-film conclusions yet.",
+      "kind": "Kind",
+      "all": "All",
+      "studio": "Studio",
+      "publisher": "Label",
+      "number": "Number",
+      "source": "Source name",
+      "target": "Display name",
+      "task": "Sync task",
+      "time": "Written at",
+      "prev": "Previous",
+      "next": "Next"
     },
     "syncIntro": "One brand (by r18dev maker_id / label_id, not by spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, a manually added Chinese name wins. When the wanted spelling is taken by another brand the next free spelling is used; two brands that are one company's digital / retail id sets (enough dvd_id overlap) are merged into one. Names that do not match are looked up film by film by number in r18dev: a name-level rule is written only when at least 2 films (and at least half) resolve to the same brand; otherwise each film takes its own brand's name, and films that cannot be resolved keep their name. Only the database is changed; no NFO is written and nothing is organized. Preview first; the database is backed up before a run.",
     "preview": "Preview",
     "run": "Run",
     "runTitle": "Sync studio / label names",
-    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}} ({{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an estimate from the same set, a real run can write more; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
     "previewFirst": "Click Preview first; Run is enabled once you have seen the preview (preview again after a run)",
     "submitted": "Task submitted",
     "running": "Running…",
@@ -684,7 +768,7 @@
       "run": "Revert",
       "runTitle": "Revert sync",
       "runBodyNoRules": "Note: this sync was run by an older version and has no rule before/after records. Reverting only puts the film names back; the rules are not restored (none deleted or changed), so rescraping those films applies them again.",
-      "runBody": "This reverts the sync of task {{id}}: {{films}} films go back, rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}}, per-film conclusions removed / restored {{filmRules}}, and {{marked}} name(s) involved (spellings of one brand counted separately) get a revert marker (later syncs skip them). The database is backed up first. Continue?",
+      "runBody": "This reverts the sync of task {{id}}: {{films}} films go back, rules deleted {{deleted}} / restored {{restored}} / recreated {{recreated}}, per-film conclusions removed / restored / recovered {{filmRules}} rows in all, and {{marked}} name(s) involved (spellings of one brand counted separately) get a revert marker (later syncs skip them). The database is backed up first. Continue?",
       "previewFirst": "Click Preview revert first; Revert is enabled once you have seen the preview",
       "markers": "Revert markers",
       "markersNone": "No revert markers",
