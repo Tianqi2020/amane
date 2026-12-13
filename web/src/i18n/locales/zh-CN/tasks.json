@@ -84,6 +84,7 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "facet_names_sync": "同步片商 / 厂牌名",
+    "performer_flag_sync": "同步竿あり演员名单",
     "nfo_field_sync": "同步 NFO 名称",
     "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
@@ -497,6 +498,16 @@
       },
       "foreignNfo": "{{value}} 个文件夹里已有别人写的 movie.nfo, 没有补写: Emby 会读它, 看不到 Amane 的元数据和「弃置」标签. 确认不需要后删掉或改名它, 再点补写."
     },
+    "performerFlagSync": {
+      "stopped": "来源拒绝或要求验证, 已停止: {{value}}",
+      "level": {
+        "confirmed": "确认",
+        "suspected": "疑似",
+        "name_only": "只同名"
+      },
+      "lists": "av-somurie 文章 {{posts}} 篇, NHpedia 取页 {{fetched}} 个 (还有 {{pending}} 个没取), 请求 {{requests}} 次",
+      "judged": "重算影片 {{films}} 部, 演员 {{actors}} 位"
+    },
     "sourcesBackfill": {
       "written": "新写入 {{value}}",
       "duplicates": "已有 {{value}}",
@@ -545,6 +556,7 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "facet_names_sync": "同步片商 / 厂牌名",
+      "performer_flag_sync": "同步竿あり演员名单",
       "nfo_field_sync": "同步 NFO 名称",
       "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",

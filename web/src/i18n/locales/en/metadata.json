@@ -14,7 +14,74 @@
     "disabled": "Semantic search is not enabled on this instance.",
     "noEmbeddings": "Image embeddings have not been created yet. Submit a semantic index task; depending on this machine and the number of images it may take from minutes to tens of minutes."
   },
+  "performerFlag": {
+    "sync": {
+      "now": "Sync now",
+      "running": "Syncing…",
+      "submitted": "Sync task submitted (requests are at least 10 s apart; it may take tens of minutes)",
+      "source": "{{source}}: {{actors}} actors, {{works}} works, last success {{last}}",
+      "never": "never"
+    },
+    "categories": {
+      "newhalf": "Newhalf",
+      "otokonoko": "Otokonoko",
+      "crossdresser": "Crossdresser",
+      "crossdress_any": "Otokonoko or crossdresser",
+      "unknown": "Category unknown"
+    },
+    "levels": {
+      "confirmed": "Confirmed",
+      "suspected": "Suspected",
+      "name_only": "Name only"
+    },
+    "movie": {
+      "confirmed": "Includes an actor with male genitalia",
+      "suspected": "May include an actor with male genitalia",
+      "name_only": "May include such an actor (same name only)"
+    },
+    "actor": {
+      "confirmed": "Actor with male genitalia",
+      "suspected": "May be an actor with male genitalia",
+      "name_only": "May be such an actor (same name only)"
+    },
+    "sources": {
+      "av_somurie": "av-somurie",
+      "nhpedia": "NHpedia",
+      "dmm": "DMM category",
+      "r18dev": "r18dev"
+    },
+    "showEvidence": "Show evidence",
+    "hideEvidence": "Hide evidence",
+    "conflict": "sources disagree",
+    "bases": "Category basis",
+    "basesConflict": "Category basis (sources disagree)",
+    "evidence": {
+      "dmmCategory": "DMM original category: {{name}}",
+      "sourceWork": "{{source}} lists {{actor}} in {{number}} ({{by}})",
+      "by": {
+        "name": "credit matches",
+        "sole_actor": "the entry has a single actor"
+      },
+      "sourceEntry": "{{source}} actor \"{{name}}\" matches the library credit \"{{matched}}\"",
+      "common": "{{total}} shared work(s): {{list}}",
+      "nameOnly": "no shared works, same name only",
+      "r18dev": "r18dev actor \"{{name}}\" has {{works}} works, {{flagged}} with related categories",
+      "actor": "Actor \"{{name}}\" ({{level}})",
+      "open": "open source page",
+      "common_one": "performerFlag.evidence.common",
+      "common_other": "performerFlag.evidence.common"
+    }
+  },
   "search": {
+    "performerFlag": "Performer flag",
+    "performerFlagLevel": "Evidence",
+    "performerFlagCategory": "Category",
+    "performerFlagAny": "Confirmed + suspected",
+    "performerFlagLevels": {
+      "confirmed": "Confirmed",
+      "suspected": "Suspected",
+      "name_only": "Name only"
+    },
     "placeholder": "Search number, title…",
     "advanced": "Advanced search",
     "appliedFilters": "Applied filters",
