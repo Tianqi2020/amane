@@ -617,6 +617,8 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.ACTOR_OVERVIEW_TRANSLATE: 1,
         TaskType.FACET_NAMES_SYNC: 1,
         TaskType.GENRE_CANONICALIZE: 1,
+        TaskType.PERFORMER_FLAG_SYNC: 1,
+        TaskType.PERFORMER_FLAG_RECOMPUTE: 1,
     }
     assert HotSettings().worker.type_concurrency == {}
 

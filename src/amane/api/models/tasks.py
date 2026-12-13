@@ -35,6 +35,8 @@ from ...handlers import (
     OrganizePayload,
     OrganizeResult,
     OutputsCheckResult,
+    PerformerFlagRecomputeResult,  # (fork)
+    PerformerFlagSyncResult,  # (fork)
     PosterUpscalePayload,
     PosterUpscaleResult,
     R18ImportPayload,
@@ -100,6 +102,8 @@ TaskResultPayload = Annotated[
     | OutputsCheckResult
     | FacetDedupResult
     | FacetNamesSyncResult
+    | PerformerFlagSyncResult  # (fork)
+    | PerformerFlagRecomputeResult  # (fork)
     | NfoFieldSyncResult
     | NfoTagRepairResult
     | GenreCanonicalizeResult
