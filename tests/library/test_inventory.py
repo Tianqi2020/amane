@@ -485,3 +485,37 @@ class TestScanTrash:
         inventory = scan_trash.sync(trash, library_id=1, library_root=lib)
 
         assert {entry.path.name for entry in inventory.entries} == {"old-2.mp4"}
+
+
+class TestMediaHitSubtitles:
+    """遍历命中自带关联字幕 (含 size 与 mtime_ns), 判定与扫描共用同一份索引, 不再对每个视频列目录."""
+
+    def test_hits_carry_their_own_subtitles(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        (lib / "a").mkdir(parents=True)
+        (lib / "a" / "MIDV-001.mp4").write_bytes(b"x" * 10)
+        (lib / "a" / "MIDV-001.chs.srt").write_bytes(b"abc")
+        (lib / "a" / "MIDV-001.eng.srt").write_bytes(b"abcde")
+        (lib / "a" / "MIDV-002.mp4").write_bytes(b"x" * 10)  # 没有字幕
+        (lib / "a" / "SSIS-001.srt").write_bytes(b"zz")  # 别部片的字幕不算
+        (lib / "a" / "MIDV-001.txt").write_bytes(b"zz")  # 扩展名不在列表里
+
+        scan = LibraryScan(subtitle_extensions=[".srt"])
+        inventory = _inventory(lib, scan=scan, collect_media=True)
+
+        hits = {hit.path.name: hit for hit in inventory.media_hits}
+        first = hits["MIDV-001.mp4"].subtitles
+        assert first is not None
+        assert [(item.path.name, item.size) for item in first] == [("MIDV-001.chs.srt", 3), ("MIDV-001.eng.srt", 5)]
+        assert all(item.mtime_ns == item.path.stat().st_mtime_ns for item in first)
+        assert hits["MIDV-002.mp4"].subtitles == ()
+
+    def test_subtitles_are_unknown_when_discovery_is_off(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        (lib / "MIDV-001.mp4").write_bytes(b"x" * 10)
+        (lib / "MIDV-001.srt").write_bytes(b"abc")
+
+        inventory = _inventory(lib, scan=_scan(), collect_media=True)
+
+        assert [hit.subtitles for hit in inventory.media_hits] == [None]
