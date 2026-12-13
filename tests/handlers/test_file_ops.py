@@ -981,7 +981,7 @@ async def test_write_failure_restores_replaced_file(
     Image.new("RGB", (800, 538), "red").save(paths.thumb)
     old = paths.thumb.read_bytes()
 
-    def broken(source: Path, target: Path, library_root: Path | None = None) -> None:
+    def broken(source: Path, target: Path, library_root: Path | None = None, kind: object = None) -> None:
         target.unlink(missing_ok=True)
         target.write_bytes(b"partial")
         raise OSError("disk full")
@@ -1224,7 +1224,7 @@ async def test_trailer_cache_kept_when_library_file_differs(
 ) -> None:
     """库内文件与缓存大小或哈希不一致时不清缓存."""
 
-    def corrupt(source: Path, target: Path, library_root: Path | None = None) -> None:
+    def corrupt(source: Path, target: Path, library_root: Path | None = None, kind: object = None) -> None:
         target.write_bytes(written if target.name == "trailer.mp4" else source.read_bytes())
 
     monkeypatch.setattr("amane.handlers.file._write_into_library", corrupt)
@@ -1264,7 +1264,9 @@ async def test_trailer_vanished_cache_only_skips_trailer(
     """放置时缓存文件已被并发任务清掉: 只跳过预告片, 封面照常, 任务不失败."""
     original = LibraryImagePlacer.place
 
-    def place(self: LibraryImagePlacer, source: Path, target: Path, *, cover: bool = False) -> PlaceResult:
+    def place(
+        self: LibraryImagePlacer, source: Path, target: Path, *, cover: bool = False, kind: object = None
+    ) -> PlaceResult:
         if target.name == "trailer.mp4":
             source.unlink()
         return original(self, source, target, cover=cover)
