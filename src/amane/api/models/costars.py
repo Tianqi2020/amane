@@ -16,7 +16,15 @@ class CostarItem(BaseModel):
     status: Literal["adopted", "source_gone", "pending", "revoked"]
     """``adopted`` 已补进名单 (或用户采纳, 下次重刮补入) / ``pending`` 没补, 等人看 / ``revoked`` 用户撤回, 重刮不再补."""
     reason: (
-        Literal["single_source", "identity_ambiguous", "identity_suspect", "identity_confirmed", "approved"] | None
+        Literal[
+            "single_source",
+            "identity_ambiguous",
+            "identity_suspect",
+            "identity_confirmed",
+            "duplicate_suspect",
+            "approved",
+        ]
+        | None
     ) = None
     sources: list[str] = []
     groups: list[str] = []
