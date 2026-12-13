@@ -31,7 +31,7 @@ import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from compression import zstd
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -184,7 +184,7 @@ def output_owner(
     media_file_id: int | None = None,
     number: str | None = None,
     library_id: int | None = None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """进入时声明「接下来的写盘属于哪部片」; 没给的字段沿用外层的值. 异步代码里在 ``with`` 内 ``await`` / ``to_thread`` 照常带过去."""
     outer = _owner.get()
     merged = OutputOwner(
