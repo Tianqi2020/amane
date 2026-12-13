@@ -154,7 +154,9 @@ async def test_settle_with_no_finding_also_archives_old_finding(repo: Repository
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("resolution", [IdentityResolution.CONFIRMED, IdentityResolution.NFO, IdentityResolution.ONLINE])
+@pytest.mark.parametrize(
+    "resolution", [IdentityResolution.CONFIRMED, IdentityResolution.NFO, IdentityResolution.ONLINE]
+)
 async def test_other_resolutions_keep_finding(repo: Repository, resolution: IdentityResolution) -> None:
     """人工结案 (放行 / 选旧 NFO / 选网上) 的行为不变: 判定、理由、差别都留着."""
     media_id, meta_id = await _seed(repo)
