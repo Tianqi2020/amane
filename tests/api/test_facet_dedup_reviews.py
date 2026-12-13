@@ -7,6 +7,7 @@ from sqlmodel import select
 
 from amane.db.models import (
     Actor,
+    ActorIdentityRecord,
     FacetDedupSource,
     FacetDedupStatus,
     FacetKind,
@@ -666,6 +667,52 @@ async def test_unverified_merge_needs_confirm_unverified(
 
     done = await client.post(url, json={"canonical": "つぼみ", "confirm_unverified": True})
     assert done.status_code == 200, done.text
+
+
+async def test_weak_actor_merge_confirmed_on_the_review_page_is_archived_and_undoes_fully(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """审核页确认弱证据的演员待审组: 合并一律存档, 撤销后双方整行还原 (生产连接外键打开, 被并方的关联行随级联删除)."""
+    async with repo._write_session() as session:
+        session.add_all(
+            [Actor(name="つぼみ", bust=80), Actor(name="石原希望", height=160, field_sources={"height": "x"})]
+        )
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["つぼみ", "石原希望"],
+        suggested_canonical="つぼみ",
+        confidence=None,
+        reason="sougouwiki 标题里的另一个艺名",
+        source=FacetDedupSource.SOUGOUWIKI,
+    )
+    added = await repo.add_pending_facet_dedup(draft)
+    assert added is not None and added.id is not None
+    [gone] = await repo.get_actors_by_names(["石原希望"])
+    async with repo._write_session() as session:
+        session.add(ActorIdentityRecord(actor_id=gone.id or 0, site="minnano", evidence="none", status="accepted"))
+        await session.commit()
+
+    url = f"facet-dedup-reviews/{added.id}"
+    done = await client.post(f"{url}/merge", json={"canonical": "つぼみ", "confirm_unverified": True})
+    assert done.status_code == 200, done.text
+    review = await repo.get_facet_dedup_review(added.id)
+    assert review is not None and review.affected["actor_archive"]["sources"][0]["row"]["name"] == "石原希望"
+    assert await repo.get_actors_by_names(["石原希望"]) == []
+    [main] = await repo.get_actors_by_names(["つぼみ"])
+    assert main.height == 160
+
+    undone = await client.post(f"{url}/undo")
+    assert undone.status_code == 200, undone.text
+    body = undone.json()
+    assert body["skipped_fields"] == [] and body["skipped_groups"] == [] and body["name_conflicts"] == []
+    [back] = await repo.get_actors_by_names(["石原希望"])
+    assert back.id == gone.id and back.height == 160 and back.field_sources == {"height": "x"}
+    [main] = await repo.get_actors_by_names(["つぼみ"])
+    assert main.height is None and main.bust == 80 and "height" not in main.field_sources
+    async with repo._session() as session:
+        rows = (await session.exec(select(ActorIdentityRecord).where(ActorIdentityRecord.actor_id == gone.id))).all()
+        assert [r.site for r in rows] == ["minnano"]
 
 
 async def test_list_with_sources_limit_is_capped(client: AsyncClient) -> None:

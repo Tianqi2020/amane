@@ -170,6 +170,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <SourcesBackfillCounts result={result} />;
     case "outputs_check":
       return <OutputsCheckCounts result={result} />;
+    case "actor_dup_merge":
+      return <ActorDupMergeCounts result={result} />;
     case "performer_flag_sync":
       return <PerformerFlagSyncCounts result={result} />;
     case "performer_flag_recompute":
@@ -935,6 +937,49 @@ function PerformerFlagSyncCounts({
           {t("result.performerFlagSync.recomputeQueued")}
         </Text>
       )}
+    </Stack>
+  );
+}
+
+function ActorDupMergeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "actor_dup_merge" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const groups = result.groups ?? [];
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.actorDupMerge.strong", { value: result.strong ?? 0 })}
+        </Badge>
+        <Badge variant="light" color="yellow">
+          {t("result.actorDupMerge.weak", { value: result.weak ?? 0 })}
+        </Badge>
+        {!result.dry_run && (
+          <Badge variant="light" color="blue">
+            {t("result.actorDupMerge.merged", { value: result.merged_actors ?? 0 })}
+          </Badge>
+        )}
+        {!result.dry_run && (result.pending_added ?? 0) > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.actorDupMerge.pendingAdded", { value: result.pending_added })}
+          </Badge>
+        )}
+      </Group>
+      {result.dry_run && (
+        <Text size="xs" c="dimmed">
+          {t("result.actorDupMerge.dryRun")}
+        </Text>
+      )}
+      {groups.slice(0, 50).map((group) => (
+        <Text key={`${group.primary.id}-${group.sources.map((s) => s.id).join("-")}`} size="xs">
+          {t(`result.actorDupMerge.verdict.${group.verdict}`)} {group.primary.name} (#
+          {group.primary.id}) ← {group.sources.map((s) => `${s.name} (#${s.id})`).join("、")}
+          {(group.reasons ?? []).length > 0 ? `: ${(group.reasons ?? []).join("; ")}` : ""}
+        </Text>
+      ))}
     </Stack>
   );
 }

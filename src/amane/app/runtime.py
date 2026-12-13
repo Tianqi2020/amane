@@ -21,6 +21,7 @@ from ..crawlers.r18dev.readings import R18ReadingSource
 from ..db.models import TaskType
 from ..enums import MetadataField, SiteName
 from ..handlers import (
+    ActorDupMergeHandler,
     ActorOverviewTranslateHandler,
     ActorPushHandler,
     ActorScrapeHandler,
@@ -1011,6 +1012,7 @@ def build_handlers(
             actor_factory=factory,
             reading_source=R18ReadingSource(factory.r18_db),
         ),
+        TaskType.ACTOR_DUP_MERGE: ActorDupMergeHandler(repo, hot),
         TaskType.FACET_NAMES_SYNC: FacetNamesSyncHandler(
             repo, hot, r18_db=factory.r18_db, state_dir=state_dir, hot_source=hot_source
         ),

@@ -169,6 +169,7 @@ from .task_groups import (
     TaskOverviewResponse,
 )
 from .tasks import (
+    ActorDupMergeSubmission,
     ActorOverviewTranslateSubmission,
     ActorPushSubmission,
     ActorScrapeSubmission,
@@ -226,6 +227,7 @@ __all__ = [
     "ActorBatchAction",
     "ActorBatchRequest",
     "ActorBatchResponse",
+    "ActorDupMergeSubmission",
     "ActorFieldReviewResponse",
     "ActorGenderBatchRequest",
     "ActorGenderBatchResponse",
