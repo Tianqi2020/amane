@@ -46,3 +46,12 @@ class OverviewTranslator(Protocol):
     ) -> str | None:
         """失败返回 ``None`` (调用方保留原文); 调用方先判过原文确实需要翻译. ``glossary`` 同 ``Translator.translate``."""
         ...
+
+
+@runtime_checkable
+class KeptTermStore(Protocol):
+    """记得「确认保留原样的专有名词」的翻译器 (带缓存的实现): 简介翻译把这些词按占位符保留, 不再重译."""
+
+    async def kept_terms(self) -> list[str]: ...
+
+    async def remember_kept_terms(self, terms: Sequence[str]) -> None: ...
