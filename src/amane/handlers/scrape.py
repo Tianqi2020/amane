@@ -1,7 +1,6 @@
 import asyncio
 import copy
 import dataclasses
-import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,7 +44,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -80,9 +79,11 @@ from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
+    RULE_REASON_PREFIX,
     IdentityResolution,
     IdentityVerdict,
     Metadata,
+    NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
     TaskStatus,
@@ -96,7 +97,7 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
-from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, SameFilm
+from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -104,9 +105,10 @@ from ..llm.failures import (
     collect_failures,
     record_failure,
 )
-from ..llm.protocol import TranslationOutputs
+from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
+from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..media import RatioGate, materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
@@ -121,14 +123,38 @@ from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, n
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
-from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
+from .actor_final import (
+    adopted_in_list,
+    merge_tidy,
+    record_adopted,
+    record_adopted_male,
+    record_screen_evidence,
+    record_tidy_evidence,
+)
+from .conflict_rules import (
+    NOTE_MALE,
+    ActorTidy,
+    LegacyActorScreen,
+    RuleContext,
+    adopted_extras,
+    apply_conflict_rules,
+    apply_fallback_rules,
+    duplicate_costar_entry,
+    genders_from_raw,
+    male_actor_names,
+    pending_ruling,
+    screen_legacy_actors,
+    tidy_actor_decision,
+)
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import apply_witness_fallback, build_file_witness
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
 from .legacy_nfo import (
+    DROPPED_ACTORS_KEY,
     NFO_SOURCE,
+    WRITTEN_BY_KEY,
     ImportOutcome,
     JudgeMemo,
     SnapshotImport,
@@ -153,29 +179,22 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
+from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
 
-_KANA_RESIDUE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc]{4,}")
-"""译文里残留的连续假名 (4 个起; 中点「・」不算, 名字按它拆开后多半不到 4 个): 去掉片内人名后还有, 说明有一段没译 (Q129)."""
 
-
-_KANA_READING = re.compile(r"(?<=[\u3400-\u9fff々])[（(][\u3041-\u309f\u30fc・ ]{2,16}[）)]")
-"""汉字名后括号里的纯平假名读音 (「堀田真央（ほったまお）」): 名字的注音, 不是漏译的句子."""
+def _residue_names(terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> tuple[str, ...]:
+    """残留假名核对时要先去掉的人名: 必需与别名."""
+    return (*terms[0], *terms[1])
 
 
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
-    """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段.
-
-    只由长音符「ー」组成的不算 (分隔线「ーーーー」, SONE-544).
-    """
-    for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
-        text = compiled_term(name).sub("", text)
-    text = _KANA_READING.sub("", text)
-    return [run for run in _KANA_RESIDUE.findall(text) if run.strip("ー")]
+    """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段 (口径见 ``llm/term_keep.py``)."""
+    return kana_residue(text, _residue_names(terms))
 
 
 UNAVAILABLE_STREAK_LOG_EVERY = 50
@@ -209,6 +228,7 @@ def summarize_translation_failures(failed: Sequence[str], events: Iterable[Failu
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
+    from ..app.alerts import SystemAlert
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
@@ -294,6 +314,8 @@ class _AlertSink(Protocol):
 
     def clear(self, key: str) -> bool: ...
 
+    def items(self) -> Sequence[SystemAlert]: ...
+
 
 _alert_sink: _AlertSink | None = None
 
@@ -302,6 +324,11 @@ def set_alert_sink(sink: _AlertSink | None) -> None:
     """装配时把系统告警栏 (``app.alerts.AlertBoard``) 交给刮削处理器; 不设置时只写日志."""
     global _alert_sink
     _alert_sink = sink
+
+
+def alert_sink() -> _AlertSink | None:
+    """当前的系统告警栏; 没装配 (测试) 时为 None."""
+    return _alert_sink
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -495,7 +522,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         suppressed_costars: list[str] = []
         approved_costars: list[str] = []
         costar_on = False
-        if rescue_sites and start_hot.scraping.costar_supplement:
+        costar_request = bool(rescue_sites) and start_hot.scraping.costar_supplement
+        if costar_request or not start_hot.scraping.costar_supplement:
             existing = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
@@ -506,7 +534,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
-                approved_costars = await self._repo.approved_costar_names(existing.id)
+                if costar_request:
+                    approved_costars = await self._repo.approved_costar_names(existing.id)
 
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
@@ -601,7 +630,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_sites=rescue_sites,
                 rescue_fields=rescue_fields,
                 load_actor_identity=self._load_actor_identity,
-                costar_supplement=costar_on,
+                costar_supplement=costar_on and costar_request,
+                costar_record=costar_on,
                 suppressed_costars=suppressed_costars,
                 approved_costars=approved_costars,
                 check_costar_identity=check_costar_identity,
@@ -611,12 +641,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)
+        adopted_costars = await self._adopted_costars(payload.number, variant, db_data)
+        result.adopted_costars = list(adopted_costars)
 
         snapshot_import: SnapshotImport | None = None
         try:
             if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
                 result = await self._fallback_local_nfo(q, result, field_language, collector)
+                result.adopted_costars = list(adopted_costars)
 
             # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
             rec.update_summary(sites_queried=list(result.sites_queried))
@@ -804,6 +837,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             decisions=text_decisions,
         )
         restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
+        # 旧 NFO 演员筛选的说明 (去掉了谁 / 没有站给名单) 进第二层 steps; 锁着的字段值不是这次取的, 不并入.
+        imported_outcome = (
+            legacy[1]
+            if legacy is not None
+            else snapshot_import.outcome
+            if snapshot_import is not None and snapshot_import.outcome is not None
+            else None
+        )
+        if imported_outcome is not None:
+            for note_field, notes in imported_outcome.field_notes.items():
+                if note_field not in locked_now:
+                    result.field_notes.setdefault(note_field, []).extend(notes)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
@@ -822,6 +867,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
+        plot_kept_terms: list[str] = []
         with collect_failures() as recorder:
             if translator is not None:
                 translation_failed = await self._translate_metadata(
@@ -835,6 +881,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         variant,
                         barred={str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)},
                     ),
+                    kept_terms_out=plot_kept_terms,
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if result.metadata.tags and await self._canonicalize_tags(
@@ -844,6 +891,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if translator is not None:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
+
+        # 简介里合法保留的原文词 (译不好就保留) 记进取值留痕, 核对工具据此不把它们当漏译; 简介锁着时库里原值不换, 不记.
+        plot_name = str(MetadataField.PLOT)
+        if plot_kept_terms and plot_name not in (locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}):
+            notes = result.field_notes.setdefault(plot_name, [])
+            notes.extend(f"{KEPT_NOTE_PREFIX}{t}" for t in plot_kept_terms)
+            if isinstance(translator, OverviewTranslator):
+                notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         await self._release_stale_locks(
@@ -1125,6 +1180,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             organize_followups=len(organize_followups),
         )
 
+        await queue_performer_flag_recompute(self._repo, self._hot(), metadata_id=meta.id)  # (fork)
         return TaskResult(
             success=True,
             result=ScrapeResult(
@@ -1665,6 +1721,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 memo=memo_from_reviews(old_rows),
                 unmask=unmask,
                 skip=frozen,
+                written=written_raw(result.raw),
+                adopted=await self._repo.approved_costar_names(prior.id),
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
@@ -1679,6 +1737,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             setattr(result.metadata, column.name, getattr(working, column.name))
         result.raw[NFO_SOURCE] = nfo.model_dump()
         result.field_sources.update(result.metadata.field_sources)
+        self._add_duplicate_costars(result, outcome)
         current().info(
             "legacy nfo snapshot applied",
             filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
@@ -1711,6 +1770,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         reuse_identity: bool = True,
         unmask: UnmaskOptions | None = None,
         skip: Collection[MetadataField] = (),
+        written: Mapping[str, Mapping[str, Any]] | None = None,
+        adopted: Collection[str] = (),
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
@@ -1719,19 +1780,64 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ``reuse_identity=False`` (窄化后站点集合变了, 比的是另一批站) 时差别大就重新问身份.
         ``unmask`` 为 None (没开打码还原) 时不套「带打码的旧 NFO 简介」规则.
         ``skip`` 里的字段 (用户锁着, 值写不进去) 照常参与差别评估, 但不裁决、不改 ``metadata``、不产生判定行.
+        ``adopted`` 是用户在共演待审里采纳过的名字: 旧 NFO 里的这些人直接并进名单 (不算疑似、不按强证据去重).
+        ``written`` 是各站快照的原始写法 (``written_raw``, 含兜底站没被采用的), 旧 NFO 演员筛选数「谁写过」用; 缺省退回 ``site_raw``.
         """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
-        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
-        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         ctx = RuleContext(
             self._repo.actor_ids_by_name,
             self._repo.get_actor_genders,
             genders_from_raw(site_raw),
             plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
+            actor_identity=self._load_actor_identity,
+            actor_key_ids=self._repo.actor_ids_by_match_key,
+            actor_males=self._repo.actor_male_names,
+            actor_links=self._repo.actor_strong_links,
         )
+        site_lists = {key: [a.name for a in item.actors] for key, item in site_results.items() if key != NFO_SOURCE}
+        written_lists = (
+            {
+                key: [a.get("name", "") if isinstance(a, Mapping) else str(a) for a in snap.get("actors") or []]
+                for key, snap in written.items()
+                if key != NFO_SOURCE
+            }
+            if written is not None
+            else None
+        )
+        # 旧 NFO 独有的演员 (网上有名单却没有这个人) 进比对前先筛 (Q178); 用户锁着的演员字段不碰.
+        screen: LegacyActorScreen | None = None
+        # 只收女演员: 旧 NFO 里有男性证据的人先去掉, 不进筛选也不进比对 (去掉的留痕在判定行证据里).
+        full_nfo_names = [a.name for a in nfo.actors]
+        male_removed: list[str] = []
+        if MetadataField.ACTORS not in skip and nfo.actors and online_found:
+            male_removed = await male_actor_names(full_nfo_names, ctx)
+            if male_removed:
+                nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name not in male_removed]})
+        if MetadataField.ACTORS not in skip and nfo.actors:
+            screen = await screen_legacy_actors(
+                [a.name for a in nfo.actors],
+                [a.name for a in metadata.actors] if online_found else [],
+                site_lists,
+                ctx,
+                written_lists=written_lists,
+                adopted=adopted,
+            )
+            if male_removed:
+                screen = dataclasses.replace(screen, original=full_nfo_names)
+            if screen.dropped:
+                nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
+        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
+        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
+        if screen is not None and screen.pending:
+            # 转待审: 演员冲突不交模型也不套规则, 留待人工 (期间沿用旧 NFO).
+            actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
+            if actor_conflict is not None:
+                asked = [c for c in asked if c is not actor_conflict]
+            if actor_conflict is not None:
+                rulings[MetadataField.ACTORS] = pending_ruling(screen)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
         identity: IdentityRuling | None = None
@@ -1775,9 +1881,61 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         else:
             asked_rulings = {}
         rulings = {**rulings, **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence)}
+        # 最终名单收口: 不管谁判的 (大模型 / 规则 / 兜底规则), 并进来的旧 NFO 演员都要过女演员、同一人去重与「写过」筛选.
+        tidy = ActorTidy()
+        actor_conflict = next((c for c in conflicts if c.field is MetadataField.ACTORS), None)
+        if actor_conflict is not None:
+            tidy = await tidy_actor_decision(
+                actor_conflict,
+                rulings.get(MetadataField.ACTORS),
+                ctx,
+                site_lists,
+                min_confidence=min_confidence,
+                written_lists=written_lists,
+                adopted=adopted,
+            )
+            if tidy.ruling is not None:
+                rulings[MetadataField.ACTORS] = tidy.ruling
+        applied = comparisons
+        if tidy.removed and actor_conflict is not None:
+            nfo_now = actor_conflict.nfo if isinstance(actor_conflict.nfo, list) else []
+            trimmed = dataclasses.replace(actor_conflict, nfo=[n for n in nfo_now if n not in tidy.removed])
+            applied = [trimmed if c is actor_conflict else c for c in comparisons]
         outcome = apply_import(
-            metadata, [c for c in comparisons if c.field not in skip], rulings, min_confidence=min_confidence
+            metadata, [c for c in applied if c.field not in skip], rulings, min_confidence=min_confidence
         )
+        if tidy.screen is not None:
+            screen = tidy.screen if screen is None or not screen.unsupported else screen
+        if screen is not None:
+            self._record_actor_screen(outcome, comparisons, screen)
+        outcome.duplicate_suspects = dict(tidy.suspects)
+        if male_removed or tidy.removed:
+            tidy = merge_tidy(tidy, male_removed)
+            self._record_actor_tidy(outcome, tidy, full_nfo_names)
+        if MetadataField.ACTORS not in skip and online_found and adopted:
+            # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
+            before = [a.name for a in metadata.actors]
+            extra, blocked = adopted_extras(adopted, full_nfo_names, male_removed, before)
+            metadata.actors = [*metadata.actors, *(FilmActor(name=n) for n in extra)]
+            online_names = actor_conflict.online if actor_conflict is not None else None
+            kept = adopted_in_list(
+                adopted,
+                full_nfo_names,
+                male_removed,
+                online_names if isinstance(online_names, list) else before,
+                [*before, *extra],
+            )
+            record_adopted(
+                next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None),
+                outcome.field_notes.setdefault(str(MetadataField.ACTORS), []) if kept else None,
+                kept,
+            )
+            if blocked:
+                outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(
+                    f"adopted_male:{n}" for n in blocked
+                )
+                if review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None):
+                    record_adopted_male(review, blocked)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
@@ -1794,6 +1952,73 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rulings={f: (by_field[f].nfo, by_field[f].online, r) for f, r in asked_rulings.items() if f in by_field},
         )
         return comparisons, conflicts, outcome
+
+    async def _adopted_costars(self, number: str, variant: str, db_data: Any) -> list[str]:
+        """用户在共演待审里采纳过的名字 (这部片还没入库时没有)."""
+        existing = db_data if db_data is not None else await self._repo.get_metadata_by_number(number, variant)
+        if existing is None or existing.id is None:
+            return []
+        return await self._repo.approved_costar_names(existing.id)
+
+    @staticmethod
+    def _add_duplicate_costars(result: AggregateResult, outcome: ImportOutcome | None) -> None:
+        """疑似同一人而没并进名单的旧 NFO 演员记成共演待审 (``duplicate_suspect``): 审核页看得到, 采纳 = 另一个人补进名单."""
+        if outcome is None:
+            return
+        for name, other in outcome.duplicate_suspects.items():
+            if any(c.get("name") == name for c in result.costars):
+                continue
+            result.costars.append(duplicate_costar_entry(name, other))
+
+    @staticmethod
+    def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:
+        """最终名单收口去掉的旧 NFO 演员 (男演员 / 同一人的另一种写法 / 没过筛选被去掉的) 留痕: 判定行存旧 NFO 的完整名单,
+        被去掉的人记在证据里 (与旧 NFO 独有演员被去掉同一套, 重算时按它还原比对值, 审核选「保留 NFO」整份恢复)."""
+        if tidy.males:
+            notes_ = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
+            notes_.extend(f"{NOTE_MALE}:{n}" for n in tidy.males)
+        review = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+        if review is not None:
+            record_tidy_evidence(review, tidy, original)
+
+    @staticmethod
+    def _record_actor_screen(
+        outcome: ImportOutcome,
+        comparisons: Sequence[FieldComparison],
+        screen: LegacyActorScreen,
+    ) -> None:
+        """旧 NFO 演员筛选的留痕 (只在演员字段没被锁时调用).
+
+        说明写进 ``outcome.field_notes`` (第二层 ``steps``). 去掉了人时, 判定行的 ``nfo_value`` 存旧 NFO 的完整名单、
+        ``evidence`` 记被去掉的人 (``DROPPED_ACTORS_KEY``), 没有别的判定行就补一行规则判定. 理由字段只在原本就有理由时追加:
+        理由为空的待审行 (没有大模型) 一旦有了理由, 重算时会被当成「模型答过无法判断」沿用, 与带文件导入分叉.
+        """
+        if screen.notes:
+            outcome.field_notes[str(MetadataField.ACTORS)] = screen.notes
+        if not screen.unsupported:
+            return
+        dropped = list(screen.unsupported)
+        written = [f"{name}: {note}" for name, note in screen.written_notes.items()]
+        existing = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+        if existing is not None:
+            record_screen_evidence(existing, screen)
+            return
+        c = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
+        if not screen.dropped or c is None or c.nfo is None or c.online is None:
+            return
+        outcome.reviews.append(
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField.ACTORS,
+                status=NfoReviewStatus.LLM,
+                choice=NfoReviewChoice.ONLINE,
+                nfo_value=list(screen.original),
+                online_value=c.online,
+                evidence={**c.evidence, DROPPED_ACTORS_KEY: dropped, WRITTEN_BY_KEY: written},
+                confidence=None,
+                reason=f"{RULE_REASON_PREFIX} {screen.reason}",
+            )
+        )
 
     @staticmethod
     def _stale_plan(
@@ -1877,7 +2102,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             order=order,
             memo=memo,
             unmask=unmask,
+            written=written_raw(result.raw),
+            adopted=result.adopted_costars,
         )
+        self._add_duplicate_costars(result, outcome)
         if memo is not None:
             # 第一次比对的结论原样保留: 第二次比的是扣掉 held 站后的结果, 不能用它推翻 / 抹掉前一次的结论.
             outcome.identity = memo.finding
@@ -1971,7 +2199,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         memo=memo,
                         reuse_identity=False,
                         unmask=unmask,
+                        written=written_raw(result.raw),
+                        adopted=result.adopted_costars,
                     )
+                    self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
                         if review.reason:
@@ -2087,6 +2318,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         sites = {base_site(key) for key in cached}
         try:
             trial = await narrow(sites, cached)
+            trial.adopted_costars = list(result.adopted_costars)
         except Exception:
             current().warning("held release re-aggregation failed, staying held", number=number)
             return False, None
@@ -2272,10 +2504,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translator: Translator,
         hot: HotSettings,
         existing_plot: str | None = None,
+        kept_terms_out: list[str] | None = None,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
-        返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名.
+        返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名. ``kept_terms_out`` 非空时收集简介里合法保留的原文词.
         """
         failed: list[str] = []
         fields = hot.llm.translate_fields
@@ -2294,8 +2527,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot:
             terms = await self._plot_terms(metadata)
+            kept: list[str] = []
             translated, names_altered = await self._translate_plot(
-                translator, metadata, field_language, use_cache, terms
+                translator, metadata, field_language, use_cache, terms, kept_out=kept
             )
             target = field_language.get(MetadataField.PLOT)
             if (
@@ -2315,6 +2549,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translated = strip_promo_boilerplate(translated)
             if translated:
                 metadata.plot = translated
+                # 留痕记在落库值上: 套话清理之后仍在简介里的词才算.
+                if kept_terms_out is not None:
+                    kept_terms_out.extend(t for t in kept if t in translated)
             elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
                 failed.append(str(MetadataField.PLOT))
         return failed
@@ -2418,6 +2655,47 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             metadata.plot or "",
         )
 
+    @staticmethod
+    def _retry_worse(
+        plot: str, first: str, retry: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]
+    ) -> bool:
+        """有残留假名而跳过缓存重译后, 重译是否比首译更差: 漏译残留段的假名总数更多 (按长度, 不按段数: 一段长句漏译
+        比两个短词更差). 只看能客观判定的指标, 不因两次译法不同就回退: 重译把词译成了中文就是译好了."""
+        names = _residue_names(terms)
+        before, after = judge_residue(first, plot, names), judge_residue(retry, plot, names)
+        return sum(map(len, after.failed)) > sum(map(len, before.failed))
+
+    @staticmethod
+    async def _recache_first(
+        translator: Translator, text: str, translation: str, field_language: FieldLanguage, glossary: Sequence[str]
+    ) -> None:
+        """回退用首译时把首译写回缓存: 重译 (跳过缓存读取) 已回写了它那份, 不盖掉的话下次刮削会命中更差的重译."""
+        target = field_language.get(MetadataField.PLOT)
+        if target is None or not isinstance(translator, TranslationCacheWriter):
+            return
+        try:
+            await translator.remember(text, target, MetadataField.PLOT, translation, glossary=glossary)
+        except Exception as e:
+            current().warning("restoring first plot translation to cache failed", error=str(e))
+
+    @staticmethod
+    def _settle_residue(
+        text: str,
+        plot: str,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        *,
+        number: str,
+        also_in: Sequence[str],
+        kept_out: list[str] | None,
+    ) -> None:
+        """定稿译文里残留的假名: 漏译的记 warning; 专有名词只有「两次译文都保留原样」才收进 ``kept_out``
+        (``also_in`` 是两次译文, 词要在每一份里都原样出现; 没有第二次译文时为空, 此时不算保留)."""
+        judgement = judge_residue(text, plot, _residue_names(terms))
+        if judgement.failed:
+            current().warning("plot translation still has Japanese", number=number, residue=list(judgement.failed[:3]))
+        if kept_out is not None and also_in:
+            kept_out.extend(t for t in judgement.kept if all(t in text_ for text_ in also_in))
+
     async def _translate_plot(
         self,
         translator: Translator,
@@ -2425,10 +2703,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         field_language: FieldLanguage,
         use_cache: bool,
         terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        *,
+        kept_out: list[str] | None = None,
     ) -> tuple[str | None, bool]:
         """翻译影片简介并保护人名: 演员名等换成占位符送翻译, 译后还原并核对 (见 ``llm/term_guard.py``);
         片商 / 系列名只进提示词参考表. 占位符丢失或必需名字没有原样出现在译文里时跳过缓存重试一次, 仍不合格记
-        ``names_altered``. 返回 ``(译文, 是否因改名失败)``, 译文为 ``None`` 时调用方保留原文."""
+        ``names_altered``. 返回 ``(译文, 是否因改名失败)``, 译文为 ``None`` 时调用方保留原文.
+
+        译文里残留假名时跳过缓存重译一次, 再按 ``llm/term_keep.py`` 的口径判定: 合法保留的专有名词收进 ``kept_out``
+        (两次译文都保留原样的专有名词才算), 整句漏译只记 warning. 译文本身照常返回.
+        """
         plot = metadata.plot or ""
         required, aliases, glossary = terms
         guarded = protect(plot, required, aliases)
@@ -2442,17 +2726,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw = await self._translate_field(
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
             )
+            both: tuple[str, ...] = ()
             if raw is not None and _kana_residue(raw, terms):
-                # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 仍有就用重译的并记 warning.
+                # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 再按口径判定.
                 current().info("plot translation left Japanese, retrying", number=metadata.number)
                 retry = await self._translate_field(
                     translator, plot, field_language, MetadataField.PLOT, False, glossary=glossary
                 )
-                raw = retry or raw
-                if left := _kana_residue(raw, terms):
-                    current().warning("plot translation still has Japanese", number=metadata.number, residue=left[:3])
+                if retry:
+                    both = (raw, retry)
+                    if self._retry_worse(plot, raw, retry, terms):
+                        await self._recache_first(translator, plot, raw, field_language, glossary)
+                    else:
+                        raw = retry
+            if raw is not None:
+                self._settle_residue(raw, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
             return raw, False
-        fallback: str | None = None
+        fallback: str | None = None  # 首译 (已还原人名), 重译不可用时回退到它
+        fallback_raw = ""  # 首译的模型原样输出 (含占位符), 回退时写回缓存
         for attempt in (1, 2):
             raw = await self._translate_field(
                 translator,
@@ -2463,16 +2754,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 glossary=glossary,
             )
             if raw is None:
-                return None, False
+                if fallback is None:
+                    return None, False
+                # 重译请求失败: 不丢掉好的首译 (只残留一段日文). 没有第二份译文, 不算保留.
+                self._settle_residue(fallback, plot, terms, number=metadata.number, also_in=(), kept_out=kept_out)
+                return fallback, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
-                if left := _kana_residue(restored, terms):
-                    if attempt == 1:
-                        # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的.
-                        current().info("plot translation left Japanese, retrying", number=metadata.number)
-                        fallback = restored
-                        continue
-                    current().warning("plot translation still has Japanese", number=metadata.number, residue=left[:3])
+                if attempt == 1 and _kana_residue(restored, terms):
+                    # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的.
+                    current().info("plot translation left Japanese, retrying", number=metadata.number)
+                    fallback, fallback_raw = restored, raw
+                    continue
+                both = ()
+                if fallback is not None:
+                    both = (fallback, restored)
+                    if self._retry_worse(plot, fallback, restored, terms):
+                        await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
+                        restored = fallback
+                self._settle_residue(restored, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
                 if unromanized := unromanized_glossary(restored, glossary):
                     current().warning(
                         "plot translation may have transliterated studio / series names",
@@ -2482,6 +2782,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return restored, False
             current().info("plot translation altered names", number=metadata.number, attempt=attempt)
         if fallback is not None:
+            # 重译改坏了人名: 用首译, 并把首译写回缓存 (盖掉重译回写的那份). 没有合格的第二份译文, 不算保留.
+            await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
+            self._settle_residue(fallback, plot, terms, number=metadata.number, also_in=(), kept_out=kept_out)
             return fallback, False
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
         return None, True

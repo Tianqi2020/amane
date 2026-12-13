@@ -15,6 +15,7 @@ from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource, MetadataField
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
+from ..media.nfo_marks import FileMarksNfoOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
@@ -100,6 +101,13 @@ class RefreshResult(BaseModel):
     added: int
     removed: int
     scrape: int
+    file_marks: int = 0
+    """(fork) 已整理影片的中字生效值变了、因此排了「更新文件标记」的个数 (``file_marks.auto_update`` 关闭时恒为 0)."""
+    file_marks_deferred: int = 0
+    """(fork) 字幕刚改过 (可能还在复制) 或暂时读不出, 这次扫描先不记录中字变化、留到下次扫描的影片数."""
+    duplicates: int = 0
+    """本库与它的整理 / 纠错去向库中, 只扫描库的同番号重复组数合计 (只提醒); 同一组出现在几个库就计几次.
+    这些库都不是只扫描库时为 0."""
 
 
 # --- SCRAPE ---
@@ -223,7 +231,15 @@ class CostarEntry(BaseModel):
     status: Literal["adopted", "source_gone", "pending"]
     """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
     reason: (
-        Literal["single_source", "identity_ambiguous", "identity_suspect", "identity_confirmed", "approved"] | None
+        Literal[
+            "single_source",
+            "identity_ambiguous",
+            "identity_suspect",
+            "identity_confirmed",
+            "duplicate_suspect",
+            "approved",
+        ]
+        | None
     ) = None
     """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
     sources: list[str] = Field(default_factory=list)
@@ -698,6 +714,56 @@ class SourcesBackfillResult(BaseModel):
     """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
 
 
+# --- OUTPUTS CHECK ---
+
+
+class OutputsCheckPayload(BaseModel):
+    """核对成果清单 (``outputs.db``) 里 amane 写到媒体库的东西现在还在不在、有没有被改: 只读, 不改 NAS, 不修复. 只经 `POST /outputs/check` 提交."""
+
+    library_id: int | None = Field(default=None, description="只核对这个库 (留空: 全部库)")
+    metadata_id: int | None = Field(default=None, description="只核对这部片 (留空: 全部)")
+    kind: str | None = Field(default=None, description="只核对这种成果 (nfo / poster / fanart / ...; 留空: 全部)")
+    max_per_second: int = Field(
+        default=20, ge=1, le=200, description="读 NAS 的限速: 同一时刻只读一个文件, 每秒最多这么多个"
+    )
+
+
+class OutputsCheckProblem(BaseModel):
+    id: int = Field(description="清单行 id")
+    path: str
+    kind: str
+    library_id: int | None = None
+    metadata_id: int | None = None
+    number: str | None = None
+    status: str = Field(description="missing / modified / replaced / unreadable")
+    detail: str | None = Field(default=None, description="说明; NFO 被改时是和清单原文的差异摘要")
+
+
+class OutputsCheckResult(BaseModel):
+    type: Literal[TaskType.OUTPUTS_CHECK] = TaskType.OUTPUTS_CHECK
+    scanned: int = 0
+    """核对的当前行数 (只含清单认为路径上应有东西的行)."""
+    ok: int = 0
+    missing: int = 0
+    modified: int = 0
+    replaced: int = 0
+    unreadable: int = 0
+    not_expected: int = 0
+    """当前行记的是删除 / 挪走 / 撤回 (路径上不该有 amane 的产物), 没核对的行数 (按筛选条件算)."""
+    by_library: dict[str, dict[str, int]] = Field(default_factory=dict)
+    """库 id (没记库的是 ``unknown``) → 状态 → 条数."""
+    by_kind: dict[str, dict[str, int]] = Field(default_factory=dict)
+    """成果种类 → 状态 → 条数."""
+    problems: list[OutputsCheckProblem] = Field(default_factory=list)
+    """不是一致的行 (最多 200 条; 完整明细按 `GET /outputs?check_status=problem` 分页看)."""
+    truncated: bool = False
+    unrecorded: int = 0
+    """核对时清单里「有 N 次写盘没记进清单」的累计次数."""
+    unreachable_roots: list[str] = Field(default_factory=list)
+    """核对时读不到的库根 (其下的行记为 unreadable, 不当作丢了)."""
+    duration_s: float = 0.0
+
+
 # --- CLEANUP ---
 
 
@@ -1022,6 +1088,32 @@ class FacetNamesByFilmConflict(BaseModel):
     """这次同步已把这个名字的规则删掉 (原始快照证明来源名两家共用), 或根本没有规则可保留 (启用的争用牌子的显示名)."""
     moved: int = 0
     """``films`` 里已按片改成它自己牌子的显示名的部数 (其余没动)."""
+    suspect: bool = False
+    """规则牌子可能有误: 这个名字下指向别家的片 (``films``) 比指向规则牌子的片 (``own_films``) 还多. 只提示, 不改规则; 列在冲突清单最前面."""
+    own_films: int = 0
+    """本家的片数: 名字下现在指向规则牌子的片, 和规则写下时认到本牌子的片 (改名之后已不在这个名字下) 里取大的 (只在 ``suspect`` 时有意义)."""
+
+
+class FacetNamesSnapshotMismatch(BaseModel):
+    """快照里的 r18dev 牌子编号和同步现查的编号不一致、而且重刮会变 (r18dev 数据包更新之后、这部片重刮以前): 这部片要用强制刷新 (不用元数据缓存) 重刮 (普通刮削复用库里的 r18dev 快照, 牌子编号不会更新).
+
+    只有「强制刷新」才会更新快照里的牌子编号; 取值站是 r18dev 的片 (``r18_sourced``) 只列出同步真正查到的 (按需比较的取舍, 不为没用到的片多查).
+
+    刮削核对用快照里的编号, 同步用现查的; 重刮之前同步按快照里的编号判断这部片 (和刮削一致): 只列出来, 不给它写片级改动、不记逐片结论,
+    也不因它整体改名或改规则. 同一牌子的两个编号、刮削与同步选了不同行 (content_id 不同) 的片不列 (重刮也不会变).
+    """
+
+    metadata_id: int
+    number: str
+    snapshot_id: int
+    """快照里记的牌子编号."""
+    snapshot_brand: str | None = None
+    """快照里的编号对应的牌子 (显示名, 没有显示名用它的名字; 现在的数据包里认不出来为空)."""
+    live_id: int
+    """同步现查 r18dev 得到的牌子编号."""
+    live_brand: str | None = None
+    r18_sourced: bool = False
+    """这个字段取自 r18dev (值本身可能就是旧的, 最需要用强制刷新 (不用元数据缓存) 重刮); 只列出同步真正查到的片: 不固定快照编号, 同步照现查的牌子改, 单独标出."""
 
 
 class FacetNamesDisplayChange(BaseModel):
@@ -1110,7 +1202,10 @@ class FacetNamesKindOutcome(BaseModel):
     """旁证不一致 (只列前若干个): 非取值站的快照把规则的来源名写成了别的牌子, 不挡规则."""
     side_evidence_total: int = 0
     film_rules: int = 0
-    """这次新记 (或改写) 的逐片结论数: 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    """这次实际新记 (或改写) 的逐片结论条数 (一部片可有几条: 改前的名字加各站快照里的写法; 预演是按同一集合预算的预计条数, 不看库里已有的, 真跑可能比预演多): 逐片改名的片重刮时仍套用 (``facet_film_rules``)."""
+    snapshot_mismatches: list[FacetNamesSnapshotMismatch] = Field(default_factory=list)
+    """快照里的牌子编号和现查的不一致、要用强制刷新 (不用元数据缓存) 重刮的片 (只列前若干个)."""
+    snapshot_mismatches_total: int = 0
     reverted_skip: list[FacetNamesRevertedSkip] = Field(default_factory=list)
     """同步被撤回过、这次跳过的牌子 (只列前若干个)."""
     reverted_skip_total: int = 0
@@ -1210,6 +1305,8 @@ class FacetNamesRevertKind(BaseModel):
     """那次同步记下的逐片结论: 删掉的条数."""
     film_rules_restored: int = 0
     """那次同步改写过的逐片结论: 改回原目标的条数."""
+    film_rules_recovered: int = 0
+    """那次同步为了不把新值改回去而删掉的兄弟结论: 补回的条数."""
     marked_names: int = 0
     """记进「撤销过」标记的名字数 (比对键)."""
 
@@ -1423,6 +1520,51 @@ class VideoInfoBackfillResult(BaseModel):
     """补读后做了片长核对的影片数."""
     duration_flagged: int = 0
     """核对后新进身份审核的「片长不符」数."""
+
+
+# --- FILE MARKS (自动更新模式) ---
+
+
+class FileMarksImageOutcome(StrEnum):
+    """一次更新文件标记里图片的结果; 汇总桶与 poster / thumb 各自的结果共用这组取值."""
+
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"
+    SKIPPED_NO_SOURCE = "skipped_no_source"
+    SKIPPED_NO_TARGET = "skipped_no_target"
+    SKIPPED_WATERMARK_OFF = "skipped_watermark_off"
+    SKIPPED_LINK = "skipped_link"
+    SKIPPED_UNBOUND = "skipped_unbound"
+    FAILED = "failed"
+
+
+class FileMarksPayload(BaseModel):
+    """扫描发现一个已整理视频的中字生效值变了, 排来就地校正 NFO 与 poster / thumb 角标; 执行时重新检测, 以当时的字幕为准."""
+
+    media_file_id: int = Field(description="视频的 MediaFile ID; 同一个视频排队中的同类任务只留一个")
+    previous: bool | None = Field(default=None, description="触发时记下的旧中字生效值")
+    current: bool | None = Field(default=None, description="触发时扫描得到的新中字生效值")
+    subtitle_files: list[str] = Field(default_factory=list, description="触发依据: 判为中文 (或刚消失) 的字幕文件")
+    reason: str = Field(default="", description="触发原因的一句话说明 (进任务详情与日志)")
+
+
+class FileMarksTaskResult(BaseModel):
+    type: Literal[TaskType.FILE_MARKS] = TaskType.FILE_MARKS
+    media_file_id: int
+    path: str | None = None
+    skipped: str | None = None
+    """没有执行的原因 (视频已不在库里、设置已关闭、没有 NFO 等); 执行了为空."""
+    trigger: str = ""
+    """触发原因: 旧值 → 新值与字幕文件."""
+    has_subtitle: bool | None = None
+    """执行时重新检测得到的中字生效值."""
+    nfo: FileMarksNfoOutcome | None = None
+    nfo_added: list[str] = Field(default_factory=list)
+    nfo_removed: list[str] = Field(default_factory=list)
+    images: FileMarksImageOutcome | None = None
+    poster: FileMarksImageOutcome | None = None
+    thumb: FileMarksImageOutcome | None = None
+    notes: list[str] = Field(default_factory=list)
 
 
 # --- FACET DEDUP ---
@@ -1718,3 +1860,95 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+
+
+# --- PERFORMER FLAG SYNC (fork) ---
+
+
+class PerformerFlagSyncPayload(BaseModel):
+    """同步名单来源并重算标记. 只经 `POST /performer-flag/sync` 与定时循环提交."""
+
+    recompute_only: bool = False
+    """只用已存的名单重算标记, 不请求来源."""
+
+
+class PerformerFlagSyncResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_SYNC] = TaskType.PERFORMER_FLAG_SYNC
+    av_somurie_posts: int = 0
+    av_somurie_actors: int = 0
+    av_somurie_works: int = 0
+    nhpedia_listed: int = 0
+    nhpedia_fetched: int = 0
+    nhpedia_pending: int = 0
+    nhpedia_missing: int = 0
+    requests: int = 0
+    stopped: str | None = None
+    """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
+    recompute_queued: bool = False
+    """同步完之后会有一条标记重算读到这次的名单: 新排的, 或已在排队中的那条 (还没开跑, 开跑时读最新名单).
+    本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做; 排队失败时为 ``False``."""
+    skipped: str | None = None
+    """没有同步的原因 (如标记功能未启用); 同步了为空."""
+
+
+class PerformerFlagRecomputePayload(BaseModel):
+    """只用已存的名单重算标记 (一律全量, 没有参数). 同步完成后、与刮削 / 改别名之后按最短间隔由 ``performer_flag.auto`` 排队."""
+
+
+class PerformerFlagRecomputeResult(BaseModel):
+    type: Literal[TaskType.PERFORMER_FLAG_RECOMPUTE] = TaskType.PERFORMER_FLAG_RECOMPUTE
+    films: dict[str, int] = Field(default_factory=dict)
+    actors: dict[str, int] = Field(default_factory=dict)
+    films_judged: int = 0
+    actors_judged: int = 0
+    skipped: str | None = None
+    """没有重算的原因 (如标记功能未启用); 重算了为空."""
+
+
+# --- ACTOR DUP MERGE (Q185) ---
+
+
+class ActorDupMergePayload(BaseModel):
+    """演员库里同一个人的两条实体: 按资料站 id 核对, 强证据合并, 弱证据 / 有矛盾的记待审. 只经手动提交 (不挂定时)."""
+
+    dry_run: bool = Field(
+        default=True,
+        description="只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并. 默认预演; 真合并须显式传 false (提交时另须 confirm_all)",
+    )
+
+
+class ActorDupMember(BaseModel):
+    id: int
+    name: str
+    films: int = 0
+    """核对时挂着的影片数."""
+
+
+class ActorDupGroupItem(BaseModel):
+    verdict: Literal["strong", "weak"]
+    action: Literal["merge", "pending", "none"]
+    """预演时是计划动作; 真跑时是实际动作的意图, 结果见 ``outcome``. ``none``: 用户判过不是同一个 (或合并后撤销过), 不再提."""
+    primary: ActorDupMember
+    sources: list[ActorDupMember]
+    """被并入主实体的一方 (弱证据只是候选, 并不会并)."""
+    evidence: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    """降为待审的原因 (强证据为空)."""
+    outcome: str | None = None
+    """真跑的结果: ``merged`` / ``pending_added`` / ``pending_exists`` / ``declined`` / ``stale`` (名字对不上现状); 预演为空."""
+
+
+class ActorDupMergeResult(BaseModel):
+    type: Literal[TaskType.ACTOR_DUP_MERGE] = TaskType.ACTOR_DUP_MERGE
+    dry_run: bool = False
+    actors_checked: int = 0
+    strong: int = 0
+    weak: int = 0
+    merged_groups: int = 0
+    merged_actors: int = 0
+    """被并掉的实体数."""
+    pending_added: int = 0
+    declined: int = 0
+    stale: int = 0
+    nfo_sync_tasks: int = 0
+    groups: list[ActorDupGroupItem] = Field(default_factory=list)

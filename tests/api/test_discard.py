@@ -72,6 +72,9 @@ async def test_discard_rejected_before_queueing(
     meta, _ = await _movie(repo, tmp_path)
     empty = await repo.upsert_metadata(number="NONE-001")
 
+    # 未知字段 422, 且先于 404 / 409 判定 (写错字段名不被悄悄忽略).
+    assert (await client.post(f"metadata/{meta.id}/discard", json={"reason": ["x"]})).status_code == 422
+    assert (await client.post(f"metadata/{meta.id}/discard/restore", json={"clearonly": True})).status_code == 422
     assert (await client.post("metadata/999/discard", json={})).status_code == 404
     assert (await client.post(f"metadata/{empty.id}/discard", json={})).status_code == 409
     unset = await client.post(f"metadata/{meta.id}/discard", json={})
@@ -703,3 +706,20 @@ async def test_backfill_refused_while_test_mode_undo_is_active(
     response = await client.post("metadata/discard/movie-nfo/backfill")
 
     assert response.status_code == 409 and "撤回" in response.json()["detail"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_endpoints_reject_unknown_fields(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    """Q190: 批量弃置 / 撤销多带不认识的字段 (如 dry_run) 返回 422, 不入队."""
+    meta, _ = await _movie(repo, tmp_path)
+    await _configure(client, fake_rar, tmp_path / "upload")
+    bad_top = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": meta.id}], "dry_run": True})
+    assert bad_top.status_code == 422
+    bad_item = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": meta.id, "dry_run": True}]})
+    assert bad_item.status_code == 422
+    assert (await client.post("metadata/discard/restore/batch", json={"ids": [meta.id], "bogus": 1})).status_code == 422
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=10) == []
+    ok = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": meta.id}]})
+    assert ok.status_code == 202

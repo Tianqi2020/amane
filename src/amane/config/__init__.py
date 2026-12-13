@@ -13,6 +13,7 @@ from .manager import (
     FacetDedupConfig,
     FacetNamesConfig,
     FacetNamesExclude,
+    FileMarksConfig,  # (fork)
     HotSettings,
     LegacyCleanupConfig,
     LLMConfig,
@@ -23,6 +24,7 @@ from .manager import (
     NfoImportConfig,
     NfoLlmProvider,
     NfoTagRule,
+    PerformerFlagConfig,  # (fork)
     PluginConfig,
     R18Config,
     RatingConfig,
@@ -53,6 +55,7 @@ __all__ = [
     "FacetDedupConfig",
     "FacetNamesConfig",
     "FacetNamesExclude",
+    "FileMarksConfig",  # (fork)
     "HotSettings",
     "LLMConfig",
     "LegacyCleanupConfig",
@@ -63,6 +66,7 @@ __all__ = [
     "NfoImportConfig",
     "NfoLlmProvider",
     "NfoTagRule",
+    "PerformerFlagConfig",  # (fork)
     "PluginConfig",
     "R18Config",
     "RatingConfig",

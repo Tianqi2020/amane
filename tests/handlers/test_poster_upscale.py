@@ -14,6 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from amane.config import HotSettings
 from amane.db.models import Resource, TaskType
+from amane.enums import WatermarkTarget
 from amane.handlers import PosterUpscaleHandler, PosterUpscalePayload, ScrapePayload, find_pending_posters
 from amane.handlers import poster_upscale as mod
 from amane.media import ResourceStore, derived_locator
@@ -364,6 +365,32 @@ async def test_organized_library_poster_updated_unorganized_untouched(
     with Image.open(root / "S" / "A-001" / "poster.jpg") as img:
         assert img.size == _SR_SIZE
     assert not (root / "S" / "A-002" / "poster.jpg").exists()  # 未整理: 只更新资源
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_poster_update_is_recorded_in_outputs_manifest_with_owner(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    """库内海报被替换时, 成果清单记一行 poster, 归属是这部片 (番号、元数据、媒体文件)."""
+    from amane.library.outputs import OutputQuery, OutputsStore, set_outputs
+
+    store = OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = set_outputs(store)
+    try:
+        lib_id, root = await _setup(repo, tmp_path)
+        await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p1", _SMALL), organized=True)
+        await _film(repo, lib_id, root, "A-002", await _poster(resource_store, "p2", _SMALL), organized=False)
+        result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+        assert result.result is not None and result.result.placed == 1
+        rows, _ = store.list_rows(OutputQuery(), limit=20)
+        (row,) = [r for r in rows if r["kind"] == "poster"]
+        assert row["path"] == str(root / "S" / "A-001" / "poster.jpg") and row["action"] in {"create", "replace"}
+        assert row["number"] == "A-001" and row["metadata_id"] is not None and row["media_file_id"] is not None
+        assert row["library_id"] == lib_id
+    finally:
+        set_outputs(previous)
+        store.close()
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -883,6 +910,37 @@ async def test_watermark_uses_effective_definition(
     media = await repo.get_media_file(media_id)
     assert media is not None and media.definition is not None
     assert seen == [media.definition]  # 取实测宽高换算的有效分辨率, 不是文件名里的
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("targets", "stamped"),
+    [(None, True), ([WatermarkTarget.POSTER], True), ([WatermarkTarget.THUMB], False), ([], False)],
+    ids=["default", "poster", "thumb_only", "none"],
+)
+async def test_upscaled_poster_stamped_as_poster_target(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    targets: list[WatermarkTarget] | None,
+    stamped: bool,
+) -> None:
+    """海报超分写出的海报按 POSTER 打角标: 默认与含 poster 时打, 只选 thumb 或空时不打."""
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    cfg = _cfg()
+    cfg.watermark.enabled = True
+    if targets is not None:
+        cfg.watermark.targets = targets
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        "amane.handlers.file.LibraryImagePlacer._apply_watermark", lambda self, path: calls.append(path)
+    )
+    result = await PosterUpscaleHandler(repo, resource_store, cfg).handle(PosterUpscalePayload())
+    assert result.result is not None and result.result.placed == 1
+    assert bool(calls) is stamped
 
 
 @pytest.mark.asyncio(loop_scope="function")
