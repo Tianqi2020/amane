@@ -10310,9 +10310,9 @@ export type PurgeReport = {
      */
     cutoff: string;
     /**
-     * Retention Months
+     * Retention Days
      */
-    retention_months: number;
+    retention_days: number;
     scope: SourcesPurgeScope;
     /**
      * Blocked
@@ -13151,24 +13151,24 @@ export type SourcesBackfillResult = {
  *
  * 第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
  *
- * 清理只在数据管理页手动触发 (或开了自动清理时每天最多一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+ * 清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
  * 保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
  */
 export type SourcesConfig = {
     /**
-     * Retention Months
+     * Retention Days
      *
-     * 被新版本取代的旧快照保留的月数; 取代时间早于它才会被清理
+     * 保留天数: 取代 (或最后一次观测) 时间早于它才会被清理. 默认 183 天 (约 6 个月)
      */
-    retention_months?: number;
+    retention_days?: number;
     /**
-     * 清理范围. "superseded_only" (默认) 只清已被取代的旧快照, 当前快照不清; "all" 当前快照也可清 (待用户确认: 确认前手动清理与自动清理遇到它一律拒绝)
+     * 清理范围. "superseded_only" (默认, 推荐) 只清已被替换的旧版本; "all" 当前版本超过保留期没再出现过的也清, 但第二层还在引用的、以及回填来的唯一最新一份始终保留. 与自动清理同时开着时, 每天会自动清掉超期的当前版本, 不经预览和确认
      */
     purge_scope?: SourcesPurgeScope;
     /**
      * Auto Purge
      *
-     * 自动清理: 开启后每天最多执行一次与手动相同的清理. 默认关闭
+     * 自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. 范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认
      */
     auto_purge?: boolean;
 };
@@ -13236,11 +13236,11 @@ export type SourcesPurgeRequest = {
      */
     ids_digest?: string | null;
     /**
-     * Retention Months
+     * Retention Days
      *
-     * 真清必填: 预览返回的 ``retention_months``; 清理记录里记这个值
+     * 真清必填: 预览返回的 ``retention_days``; 清理记录里记这个值
      */
-    retention_months?: number | null;
+    retention_days?: number | null;
 };
 
 /**
