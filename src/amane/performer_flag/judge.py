@@ -5,6 +5,7 @@
 >= 3 部且 >= 60% 带 DMM 的 ニューハーフ / 男の娘 类目 (与名单来源同名, 两源互证). 单名 (纯假名不超过 3 字或纯罗马字) 只同名时不提示.
 库内署名只来自旧 NFO 的演员不当证据 (Q178): 影片的「网上署名」由调用方按各站快照算好传进来 (``LibraryFilm.web_names``, 口径见 ``library``).
 证据按「名字」走, 不按演员记录整个走: 演员的别名被并错人时 (Q178 的别名污染), 只有真正对上名单的那个写法算数, 同一演员记录下的其它写法不沾光.
+同名的不同人只能靠 r18dev 的 actress id 分开: 「哪些片是同名别人的」按名字算一次 (``person_split``), 不管名字靠哪条路判的确认, 影片的「疑似」都先扣掉这些片.
 """
 
 from __future__ import annotations
@@ -89,13 +90,6 @@ class Flag:
     category_conflict: bool
     evidence: list[dict[str, Any]] = field(default_factory=list)
     category_bases: tuple[CategoryBasis, ...] = ()
-    matched_names: frozenset[str] = frozenset()
-    """对上名单的名字 (比对键); 影片的「只同名」只认这些."""
-    confirmed_names: frozenset[str] = frozenset()
-    """其中有作品证据的名字; 影片的「疑似」只认这些."""
-    foreign_keys: Mapping[str, frozenset[str]] = field(default_factory=dict)
-    """名字 (比对键) -> 只出现在 r18dev 里 *别的* 同名演员 (没锚定的 id) 作品里的番号;
-    这些番号的片即使名字对上也不当疑似 (同名另一个人的片, 不沾锚定那一位的光)."""
 
 
 @dataclass
@@ -174,7 +168,12 @@ def judge(
     films: Sequence[LibraryFilm],
     r18: Mapping[str, Sequence[R18Works]] | None = None,
 ) -> Judgment:
-    """``r18``: 名字比对键 -> r18dev 里叫这个名字的各位演员的署名作品 (没查到的名字不在里面); 只有与库内署名作品有交集的那几位才当证据."""
+    """``r18``: 名字比对键 -> r18dev 里叫这个名字的各位演员的署名作品 (没查到的名字不在里面); 只有与库内署名作品有交集的那几位才当证据.
+
+    先按「名字」判 (``_judge_name``: 这个名字对不对得上名单里的人、有没有作品证据、r18dev 里同名的别人是谁), 再汇总到演员、传到影片.
+    同名的不同人只能靠 r18dev 的 actress id 分开, 所以「哪些片属于同名的别人」是名字自己的属性 (``person_split``),
+    与这个名字是靠哪条路判的确认无关.
+    """
     index = _index(entries, works)
     r18 = r18 or {}
     result = Judgment()
@@ -188,58 +187,111 @@ def judge(
         if film.key is not None:
             for mk in film.web_names:
                 keys_by_name[mk].add(film.key)
+    verdicts = {
+        mk: _judge_name(mk, index, keys_by_name.get(mk, set()), r18.get(mk, ()))
+        for mk in name_to_actor
+        if mk in index.entries_by_name
+    }
 
     for actor in actors:
-        flag = _judge_actor(actor, index, keys_by_name, r18)
+        flag = _judge_actor(actor, index, verdicts)
         if flag is not None:
             result.actors[actor.actor_id] = flag
     actor_by_id = {actor.actor_id: actor for actor in name_to_actor.values()}
     for film in films:
-        flag = _judge_film(film, index, name_to_actor, actor_by_id, result.actors)
+        flag = _judge_film(film, index, name_to_actor, actor_by_id, result.actors, verdicts)
         if flag is not None:
             result.films[film.metadata_id] = flag
     return result
 
 
-def _judge_actor(
-    actor: LibraryActor, index: _Index, keys_by_name: Mapping[str, set[str]], r18: Mapping[str, Sequence[R18Works]]
-) -> Flag | None:
+@dataclass(frozen=True)
+class _NameVerdict:
+    """一个名字 (比对键) 的判定; 与库里哪位演员挂着这个名字无关."""
+
+    entries: tuple[SourceActor, ...]
+    """名单里叫这个名字的条目."""
+    hits: tuple[tuple[SourceActor, tuple[str, ...]], ...]
+    """判确认用到的条目及其与这个名字出演作品的共同番号 (两源互证确认时可以没有共同番号)."""
+    remote: R18Works | None
+    """锚定到库内作品、且带类目比例达标的 r18dev 演员 (两源互证); 没有为 ``None``."""
+    foreign: frozenset[str]
+    """r18dev 里同名的 *别的人* 的署名番号: 库里这些番号的片即使署名是这个名字也不当疑似 (见 ``person_split``)."""
+
+    @property
+    def confirmed(self) -> bool:
+        return bool(self.hits)
+
+
+def _union(works: Iterable[R18Works]) -> frozenset[str]:
+    return frozenset().union(*(w.film_keys for w in works))
+
+
+def _looks_flagged(works: R18Works) -> bool:
+    """作品太少不够互证、但带类目的比例达标 (同一个人在 DMM 被拆成几个 id 时的小号): 不当「别人」."""
+    return works.total > 0 and works.flagged / works.total >= R18_MIN_RATIO
+
+
+def _clearly_other(works: R18Works) -> bool:
+    """署名作品够多 (>= ``R18_MIN_WORKS``) 却一部都不带类目: 即使认不出名单里的那位是哪个 id, 也能断定这位是别人."""
+    return works.total >= R18_MIN_WORKS and works.flagged == 0
+
+
+def person_split(same_name: Sequence[R18Works], listed: frozenset[str]) -> frozenset[str]:
+    """r18dev 里同名的各位演员中「不是名单里那位」的人的作品番号 (减去名单那位的作品与名单列出的番号).
+
+    - 认定是名单里那位 (proven): 署名作品与名单列出的番号有交集, 或带类目比例互证达标.
+    - 有 proven 时, 其余各位除了「作品少但比例达标」的小号, 都算别人.
+    - 没有 proven (名单那位不在 r18dev 里, 或番号对不上) 时, 只把「作品够多却一部不带类目」的算别人, 其余拿不准的不降级.
+
+    不管名字是靠「名单作品 ∩ 库内作品」「名单作品 ∩ r18dev 锚定作品」还是「两源互证」判的确认, 一律按这里分人.
+    """
+    proven = [w for w in same_name if w.mutual or w.film_keys & listed]
+    proven_ids = {w.actress_id for w in proven}
+    others = [
+        w
+        for w in same_name
+        if w.actress_id not in proven_ids and not _looks_flagged(w) and (proven or _clearly_other(w))
+    ]
+    return _union(others) - _union(proven) - listed
+
+
+def _judge_name(mk: str, index: _Index, library_keys: set[str], same_name: Sequence[R18Works]) -> _NameVerdict:
+    entries = tuple(index.entries_by_name[mk])
+    listed = frozenset().union(*(_entry_numbers(index, e) for e in entries))
+    # r18dev 同名的人很多: 只认作品与库内署名作品有交集的那几位 (锚定到同一个人), 锚定不到就不用这路证据.
+    anchored = [w for w in same_name if w.film_keys & library_keys]
+    own = set(library_keys).union(*(w.film_keys for w in anchored))
+    remote = max((w for w in anchored if w.mutual), key=lambda w: w.flagged, default=None)
+    hits: list[tuple[SourceActor, tuple[str, ...]]] = []
+    for entry in entries:
+        common = tuple(sorted(_entry_numbers(index, entry) & own))
+        if common or remote is not None:
+            hits.append((entry, common))
+    return _NameVerdict(entries, tuple(hits), remote, person_split(same_name, listed))
+
+
+def _judge_actor(actor: LibraryActor, index: _Index, verdicts: Mapping[str, _NameVerdict]) -> Flag | None:
     names: dict[str, str] = {}
     for name in actor.all_names:
         mk = match_key(name)
-        if mk and mk in index.entries_by_name:
+        if mk and mk in verdicts:
             names.setdefault(mk, name)
     if not names:
         return None
     evidence: list[dict[str, Any]] = []
     bases: list[CategoryBasis] = []
-    confirmed: set[str] = set()
-    foreign: dict[str, frozenset[str]] = {}
     used_entries: dict[tuple[str, str], SourceActor] = {}
+    confirmed = any(verdicts[mk].confirmed for mk in names)
     for mk, name in names.items():
-        library_keys = set(keys_by_name.get(mk, ()))
-        # r18dev 同名的人很多: 只认作品与库内署名作品有交集的那几位 (锚定到同一个人), 锚定不到就不用这路证据.
-        anchored = [w for w in r18.get(mk, ()) if w.film_keys & library_keys]
-        own = library_keys.union(*(w.film_keys for w in anchored))
-        remote = max((w for w in anchored if w.mutual), key=lambda w: w.flagged, default=None)
-        mutual = remote is not None
-        if remote is not None:
-            good = [w for w in anchored if w.mutual]
-            proven = frozenset().union(*(w.film_keys for w in good))
-            other = frozenset().union(*(w.film_keys for w in r18.get(mk, ()) if w not in good))
-            listed = frozenset().union(*(_entry_numbers(index, e) for e in index.entries_by_name[mk]))
-            if other - proven - listed:
-                foreign[mk] = other - proven - listed
-        for entry in index.entries_by_name[mk]:
-            common = sorted(_entry_numbers(index, entry) & own)
-            if not common and not mutual:
-                continue
-            confirmed.add(mk)
+        verdict = verdicts[mk]
+        for entry, common in verdict.hits:
             used_entries[(entry.source, entry.key)] = entry
             item: dict[str, Any] = {"kind": "source_entry", **_entry_ref(entry), "matched_name": name}
             if common:
-                item.update(common_numbers=common[:_SAMPLE], common_count=len(common))
+                item.update(common_numbers=list(common[:_SAMPLE]), common_count=len(common))
             evidence.append(item)
+        remote = verdict.remote
         if remote is not None:
             evidence.append(
                 {
@@ -252,31 +304,18 @@ def _judge_actor(
                 }
             )
             bases.extend(dmm_categories(remote.category_names))
-    if confirmed:
-        level = FlagLevel.CONFIRMED
-    else:
-        level = FlagLevel.NAME_ONLY
-        for mk, name in names.items():
-            for entry in index.entries_by_name[mk]:
+        if not confirmed:
+            for entry in verdict.entries:
                 used_entries[(entry.source, entry.key)] = entry
                 evidence.append(
                     {"kind": "source_entry", **_entry_ref(entry), "matched_name": name, "common_numbers": []}
                 )
+    level = FlagLevel.CONFIRMED if confirmed else FlagLevel.NAME_ONLY
     for entry in used_entries.values():
         bases.extend(entry_bases(entry, index.works_by_entry.get((entry.source, entry.key), ())))
     resolved = resolve(bases)
-    prompted = level is FlagLevel.CONFIRMED or not all(is_single_name(n) for n in names.values())
-    return Flag(
-        level,
-        prompted,
-        resolved.categories,
-        resolved.conflict,
-        evidence,
-        resolved.bases,
-        matched_names=frozenset(names),
-        confirmed_names=frozenset(confirmed),
-        foreign_keys=foreign,
-    )
+    prompted = confirmed or not all(is_single_name(n) for n in names.values())
+    return Flag(level, prompted, resolved.categories, resolved.conflict, evidence, resolved.bases)
 
 
 def _work_categories(works: Iterable[SourceWork]) -> list[PerformerCategory]:
@@ -299,6 +338,7 @@ def _judge_film(
     name_to_actor: Mapping[str, LibraryActor],
     actor_by_id: Mapping[int, LibraryActor],
     actor_flags: Mapping[int, Flag],
+    verdicts: Mapping[str, _NameVerdict],
 ) -> Flag | None:
     evidence: list[dict[str, Any]] = []
     categories: list[Iterable[PerformerCategory]] = []
@@ -328,18 +368,19 @@ def _judge_film(
                         "by": "name" if names_match else "sole_actor",
                     }
                 )
-    # 片里每个网上署名 -> 库里的演员; 疑似只认真有作品证据的那个写法, 只同名只认对上名单的写法.
+    # 片里每个网上署名 -> 库里的演员; 疑似只认有作品证据的名字 (且本片不是 r18dev 里同名别人的作品), 其余对上名单的名字只算只同名.
     strong: dict[int, Flag] = {}
     weak: dict[int, Flag] = {}
     weak_names: list[str] = []
     for mk in film.web_names:
+        verdict = verdicts.get(mk)
         actor = name_to_actor.get(mk)
         flag = actor_flags.get(actor.actor_id) if actor is not None else None
-        if actor is None or flag is None:
+        if verdict is None or actor is None or flag is None:
             continue
-        if mk in flag.confirmed_names and not (film.key is not None and film.key in flag.foreign_keys.get(mk, ())):
+        if verdict.confirmed and not (film.key is not None and film.key in verdict.foreign):
             strong[actor.actor_id] = flag
-        elif mk in flag.matched_names:
+        else:
             weak[actor.actor_id] = flag
             weak_names.append(mk)
     if own or hit_works:
