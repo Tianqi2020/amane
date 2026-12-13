@@ -559,3 +559,43 @@ async def test_decided_by_only_accepts_known_forms(client: AsyncClient, repo: Re
     review_id, _ = await _seed(repo, auto_organize=False)
     resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same", "decided_by": bad})
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("action", "queued"), [("same", 0), ("nfo", 1), ("online", 1), ("undo", 1)])
+async def test_response_lists_the_rescrape_tasks_it_queued(
+    client: AsyncClient, repo: Repository, stop_worker: None, action: str, queued: int
+) -> None:
+    _meta, review = await _witness_conflict(repo)
+    if action == "undo":
+        assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "nfo"})).status_code == 200
+    before = {t.id for t in await repo.list_tasks(task_types=[TaskType.SCRAPE])}
+
+    resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": action})
+
+    assert resp.status_code == 200, resp.text
+    ids = resp.json()["rescrape_task_ids"]
+    assert len(ids) == queued
+    after = {t.id for t in await repo.list_tasks(task_types=[TaskType.SCRAPE])}
+    assert set(ids) == after - before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("action", ["same", "nfo", "undo"])
+async def test_every_action_records_who_clicked(
+    client: AsyncClient, repo: Repository, app, stop_worker: None, action: str
+) -> None:
+    from amane.lineage.store import JUDGMENTS
+
+    meta, review = await _witness_conflict(repo)
+    store = app.state.runtime.lineage_store
+    if action == "undo":
+        assert (await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "nfo"})).status_code == 200
+
+    resp = await client.post(
+        f"identity-reviews/{review.id}/resolve", json={"action": action, "decided_by": "thread:修复刮削"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    [current] = await store.rows(JUDGMENTS, {"number": meta.number})
+    assert (current["decided_by"], current["witness_decision"]) == ("thread:修复刮削", f"user_{action}")
