@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 #: 判定规则版本: 改规则或阈值时手动加一, 库里已有的判定记录随之作废重判.
-SUBTITLE_RULE_VERSION = 2
+SUBTITLE_RULE_VERSION = 3
 #: 读字幕正文的字节上限; 文件更大时只取开头, 末尾被截断的多字节字符按未完成处理.
 SUBTITLE_READ_LIMIT_BYTES = 64 * 1024
 #: 去掉标记后的文字 (字母类字符) 少于此数无从判定, 记为「其它」.
@@ -25,6 +25,8 @@ HAN_RATIO_CHINESE = 0.20
 ZH_ONLY_CHARS = frozenset("们們这這吗嗎呢吧么麼沒个你她哪怎咱啥给还让讓说說")
 #: 汉字数不少于此值才看特有字信号.
 MIN_HAN_FOR_ZH_ONLY = 20
+#: 正文文字 (去掉样式行与时间轴后) 不少于此数才用特有字快捷判定; 短文本一律走完整的假名比 / 汉字比判定.
+MIN_LETTERS_FOR_ZH_ONLY = 200
 #: 至少命中几种不同的特有字才算信号 (日文里偶尔出现的单个字重复多次不够).
 MIN_ZH_ONLY_DISTINCT = 2
 #: 特有字占汉字的比例达到此值判为中文, 优先于假名比 (中日双语字幕里假名比会很高).
@@ -256,7 +258,12 @@ def judge_subtitle_text(text: str) -> TextStats:
     def stats(verdict: SubtitleVerdict) -> TextStats:
         return TextStats(verdict, han, kana, zh_only, total)
 
-    if han_count >= MIN_HAN_FOR_ZH_ONLY and zh_only_kinds >= MIN_ZH_ONLY_DISTINCT and zh_only >= ZH_ONLY_RATIO_CHINESE:
+    if (
+        total >= MIN_LETTERS_FOR_ZH_ONLY
+        and han_count >= MIN_HAN_FOR_ZH_ONLY
+        and zh_only_kinds >= MIN_ZH_ONLY_DISTINCT
+        and zh_only >= ZH_ONLY_RATIO_CHINESE
+    ):
         return stats(SubtitleVerdict.CHINESE)
     if total < MIN_LETTER_COUNT:
         return stats(SubtitleVerdict.OTHER)
