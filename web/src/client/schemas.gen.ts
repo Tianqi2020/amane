@@ -14292,7 +14292,7 @@ export const MediaFileResponseSchema = {
                 }
             ],
             title: 'Subtitle Judgement',
-            description: '判定记录: 规则版本、时间、每份字幕的编码与汉字 / 假名 / 特有字比例、汇总结论'
+            description: '判定记录: 规则版本、时间、每份字幕的编码、汉字 / 假名 / 特有字比例与中文行占比、汇总结论'
         },
         definition: {
             anyOf: [
