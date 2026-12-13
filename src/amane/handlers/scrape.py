@@ -116,6 +116,7 @@ from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -1840,6 +1841,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rulings[MetadataField.ACTORS] = pending_ruling(screen)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
+        if DifferenceReason.ACTORS_DISJOINT in assessment.reasons:
+            # 名字写法没有交集时再查演员库: 旧 NFO 写旧艺名、网上写新艺名, 库里是同一个实体 (正名与别名) 就不算无交集.
+            assessment = assess_difference(
+                comparisons,
+                file_duration,
+                primary_actors=primary_actors,
+                actor_identity=await self._actor_identity_for_difference(comparisons, primary_actors),
+            )
         identity: IdentityRuling | None = None
         asked_rulings: dict[MetadataField, Ruling]
         adjudicator = self._adjudicator
@@ -2368,6 +2377,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
             for name, (ids, gender, ambiguous) in found.items()
         }
+
+    async def _actor_identity_for_difference(
+        self, comparisons: Sequence[FieldComparison], primary_actors: Sequence[str] | None
+    ) -> dict[str, ActorEntity]:
+        """身份核对判「演员无交集」前, 查旧 NFO 与网上两边演员名 (含括号里的别名) 在演员库里的实体. 查不到只记日志, 退回按名字比."""
+        names: set[str] = set()
+        for c in comparisons:
+            if c.field is MetadataField.ACTORS:
+                for side in (c.nfo, primary_actors or c.online):
+                    for item in side if isinstance(side, list) else []:
+                        canonical, aliases = split_actor_aliases(normalize_actor_name(item))
+                        names.update(piece for piece in (item, canonical, *aliases) if piece)
+        if not names:
+            return {}
+        try:
+            return await self._load_actor_identity(names)
+        except Exception as error:
+            current().warning("actor identity lookup failed, comparing by name only", error=str(error))
+            return {}
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.
