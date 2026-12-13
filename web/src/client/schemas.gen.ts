@@ -9758,7 +9758,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/RatingConfig',
             default: {
                 mode: 'weighted',
-                prior_mean: 8,
+                prior_mean: 5,
                 min_votes: 10,
                 assumed_votes: 20,
                 max_votes_per_site: 100
@@ -10084,6 +10084,7 @@ export const IdentityActionSchema = {
         'same',
         'nfo',
         'online',
+        'rejudge',
         'undo'
     ],
     title: 'IdentityAction'
@@ -10202,6 +10203,19 @@ export const IdentityResolveRequestSchema = {
                 }
             ],
             title: 'Note'
+        },
+        decided_by: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 100,
+                    pattern: '^(ui|api|thread:\\S.*)$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided By'
         }
     },
     type: 'object',
@@ -10227,6 +10241,13 @@ export const IdentityResolveResponseSchema = {
             type: 'boolean',
             title: 'Organize Ready',
             default: false
+        },
+        rescrape_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Rescrape Task Ids'
         }
     },
     type: 'object',
@@ -19705,7 +19726,7 @@ export const RatingConfigSchema = {
             minimum: 0,
             title: 'Prior Mean',
             description: '先验均分 (0-10), 评分人数不足时综合分向它靠拢',
-            default: 8
+            default: 5
         },
         min_votes: {
             type: 'integer',

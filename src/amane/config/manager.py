@@ -2246,7 +2246,7 @@ class RatingConfig(SettingsModel):
         default=RatingMode.WEIGHTED,
         description="综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分",
     )
-    prior_mean: float = Field(default=8.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
+    prior_mean: float = Field(default=5.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
     min_votes: int = Field(default=10, ge=0, description="贝叶斯修正的先验权重 (等效票数); 0 表示不修正")
     assumed_votes: int = Field(default=20, ge=1, description="来源不提供评分人数时按多少人计")
     max_votes_per_site: int = Field(
