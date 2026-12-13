@@ -19,6 +19,8 @@ import {
   METADATA_MATCH_KINDS,
   METADATA_SORT_FIELDS,
   MOSAICS,
+  PERFORMER_CATEGORIES,
+  PERFORMER_FLAG_LEVELS,
   SORT_ORDERS,
 } from "@/lib/exhaustive-maps";
 import { facetIdListSchema, facetIdsOf, type FacetFilters } from "@/lib/facets";
@@ -156,6 +158,10 @@ export const metaSearchSchema = z.object({
   missing_required: z.enum(["true"]).optional().catch(undefined),
   /** 只看没刮到的: 排除来源本来就没有的缺项. */
   missing_unscraped: z.enum(["true"]).optional().catch(undefined),
+  /** 变性/伪娘类演员标记: 提示依据 (any = 确认 + 疑似). */
+  performer_flag: z.enum(PERFORMER_FLAG_LEVELS).optional().catch(undefined),
+  /** 变性/伪娘类演员标记: 类别. */
+  performer_category: z.enum(PERFORMER_CATEGORIES).optional().catch(undefined),
 });
 
 export type MetaSearch = z.infer<typeof metaSearchSchema>;

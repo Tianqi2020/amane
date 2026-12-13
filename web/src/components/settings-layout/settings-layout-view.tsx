@@ -6,6 +6,7 @@
 import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -17,6 +18,7 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   test_mode: () => <TestModeCard />,
   llm: () => <LlmServiceCard />,
   discard: () => <DiscardMovieNfoCard />,
+  performer_flag: () => <PerformerFlagCard />,
 };
 
 function useLabels() {
