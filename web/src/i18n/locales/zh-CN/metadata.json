@@ -14,7 +14,72 @@
     "disabled": "语义检索未在此实例启用。",
     "noEmbeddings": "尚未为图片创建嵌入向量。可提交一次「语义索引」任务，视本机算力及图片数量情况，可能需要几分钟到几十分钟。"
   },
+  "performerFlag": {
+    "sync": {
+      "now": "立即同步",
+      "running": "同步中…",
+      "submitted": "已提交同步任务 (请求间隔不小于 10 秒, 可能要几十分钟)",
+      "source": "{{source}}: 演员 {{actors}} 位, 作品 {{works}} 条, 上次成功 {{last}}",
+      "never": "从未"
+    },
+    "categories": {
+      "newhalf": "变性人",
+      "otokonoko": "伪娘",
+      "crossdresser": "女装男性",
+      "crossdress_any": "伪娘或女装男性",
+      "unknown": "类别未知"
+    },
+    "levels": {
+      "confirmed": "确认",
+      "suspected": "疑似",
+      "name_only": "只同名"
+    },
+    "movie": {
+      "confirmed": "片中含竿あり演员",
+      "suspected": "可能含竿あり演员",
+      "name_only": "可能含竿あり演员 (只是名字相同)"
+    },
+    "actor": {
+      "confirmed": "竿あり演员",
+      "suspected": "可能是竿あり演员",
+      "name_only": "可能是竿あり演员 (只是名字相同)"
+    },
+    "sources": {
+      "av_somurie": "av-somurie",
+      "nhpedia": "NHpedia",
+      "dmm": "DMM 类目",
+      "r18dev": "r18dev"
+    },
+    "showEvidence": "查看依据",
+    "hideEvidence": "收起依据",
+    "conflict": "来源不一致",
+    "bases": "类别依据",
+    "basesConflict": "类别依据 (几个来源不一致)",
+    "evidence": {
+      "dmmCategory": "DMM 原始类目: {{name}}",
+      "sourceWork": "{{source}} 登记了 {{actor}} 出演 {{number}} ({{by}})",
+      "by": {
+        "name": "署名对得上",
+        "sole_actor": "该条目只有一位演员"
+      },
+      "sourceEntry": "{{source}} 的演员「{{name}}」, 与库内署名「{{matched}}」对上",
+      "common": "共同作品 {{total}} 部: {{list}}",
+      "nameOnly": "没有共同作品, 只是名字相同",
+      "r18dev": "r18dev 同名演员「{{name}}」署名 {{works}} 部, 其中 {{flagged}} 部带相关类目",
+      "actor": "演员「{{name}}」({{level}})",
+      "open": "打开来源页"
+    }
+  },
   "search": {
+    "performerFlag": "竿あり演员",
+    "performerFlagLevel": "提示依据",
+    "performerFlagCategory": "类别",
+    "performerFlagAny": "确认 + 疑似",
+    "performerFlagLevels": {
+      "confirmed": "确认",
+      "suspected": "疑似",
+      "name_only": "只同名"
+    },
     "placeholder": "搜索番号、标题…",
     "advanced": "高级搜索",
     "appliedFilters": "已选条件",
