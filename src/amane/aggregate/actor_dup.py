@@ -33,7 +33,7 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
 - **同源的站不算**: 每一对按它自己的站 id 一致的站点组 (``pair.agree``) 动态排除 (javdb / theporndb / minnano 的影片署名和它们自己的站 id 是同一个判断, 不能各算一票);
   wikipedia 靠 ``fanza`` 一致时再排除 dmm 组 (fanza 女优 id 就是 DMM 自己的记录); 旧 NFO (``local_nfo``) 恒排除 (``CROSS_CREDIT_EXCLUDED_GROUPS``).
 - **多人片可以算, 合演不算**: 该站 (已去掉男优的) 名单里没有这一方、有对方的名字就记一条, 名单几人不限; 但只要这部片有任何一个来源 (含旧 NFO 与被同源排除的站)
-  同时列出这一方独有的名字和对方的名字, 就可能是两个人合演、站点漏列了一方, 这部片整部不产生交叉署名. javlibrary 名单被截断的 (``is_capped_javlibrary``) 由调用方在取数时整站去掉.
+  同时列出这一方独有的名字和 (对方独有的名字或两边共有的名字), 就可能是两个人合演、站点漏列了一方, 这部片整部不产生交叉署名. javlibrary 名单被截断的 (``is_capped_javlibrary``, 记在 ``FilmCredits.capped``) 本身不产生交叉署名, 但照样参与合演排除与锚.
 - **要有锚**: 这部片至少有一个来源 (含旧 NFO, 它只证明挂接, 不算佐证) 署着这一方独有的名字, 才算这部片确实是这一方的; 否则可能是别名污染 (Q181 型: 别名表里混进了别人的名字).
 - 两边别名表互相收着对方的正式名时, 判「署名里有没有自己」要把对方的正式名从自己的名字集合里去掉; 只单向收录时不去.
 
@@ -172,12 +172,14 @@ class ActorDupInput:
 class FilmCredits:
     """影片站对影片的署名 (取自来源库 ``snapshots`` 的最新快照): 影片 id -> 站点 -> 该站这部片署名里的演员名.
 
-    名单由调用方整理过: 已去掉男优, 名单被截断的 javlibrary 已整站去掉.
+    名单由调用方整理过: 已去掉男优; 名单被截断的站记在 ``capped``.
     """
 
     numbers: Mapping[int, str] = field(default_factory=dict)
     """影片 id -> 番号 (只用来写依据)."""
     sites: Mapping[int, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    capped: Mapping[int, frozenset[str]] = field(default_factory=dict)
+    """影片 id -> 名单被截断的站 (javlibrary 名单恰为展示上限): 名单可能漏了人, 本身不产生交叉署名, 但照样参与合演排除与锚的判断."""
 
 
 def normalize_id(key: str, raw: object) -> str | None:
@@ -445,11 +447,11 @@ def _cross_credits(
             if not any(_credit_key(n) in unique[owner.id] for names in by_site.values() for n in names):
                 continue  # 没有任何来源署着这一方独有的名字: 挂接本身存疑, 不当佐证
             listed = [{_credit_key(n) for n in names} for names in by_site.values()]
-            if any(k & unique[owner.id] and k & unique[other.id] for k in listed):
-                continue  # 有来源同时列了两人 (各自独有的名字; 一方别名表里收着另一方的名字不算「列了另一方」): 可能是合演, 整部不产生交叉署名
+            if any(k & unique[owner.id] and k & (unique[other.id] | shared) for k in listed):
+                continue  # 有来源同时列了这一方独有的名字和 (对方独有的名字或两边共有的名字): 可能是合演, 整部不产生交叉署名 (一方别名表里收着另一方的正式名不算「列了另一方」)
             number = credits.numbers.get(film, str(film))
             for site, names in sorted(by_site.items()):
-                if site_group(site) in excluded:
+                if site_group(site) in excluded or site in credits.capped.get(film, ()):
                     continue
                 signed = {_credit_key(n) for n in names}
                 if signed & keys[owner.id]:
