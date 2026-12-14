@@ -104,17 +104,20 @@ async def test_login_test_reports_state_marker_and_sent_cookie_names(
     )
     assert patched.status_code == 200
 
-    seen = _stub(app, monkeypatch, '<a href="logout.php">x</a><a href="login.php">y</a>')
+    # 真实页面的写法: 脚本里两种链接都有, 只有「我的帐号」页标题能说明已登录.
+    seen = _stub(
+        app, monkeypatch, '<title>我的帐号 - JAVLibrary</title><a href="logout.php">x</a><a href="login.php">y</a>'
+    )
     resp = await client.post("config/sites/javlibrary/cookies/test")
     assert resp.status_code == 200
     body = resp.json()
-    assert (body["state"], body["marker"], body["sent_cookies"]) == ("logged_in", "logout.php", ["dm"])
-    assert body["url"].endswith("/cn/") and SECRET not in resp.text
+    assert (body["state"], body["marker"], body["sent_cookies"]) == ("logged_in", "我的帐号 - JAVLibrary", ["dm"])
+    assert body["url"].endswith("/cn/myaccount.php") and SECRET not in resp.text
     assert seen == [{"dm": SECRET}]  # 过期项没有发出
 
-    _stub(app, monkeypatch, '<a href="login.php">y</a>')
+    _stub(app, monkeypatch, '<title>登入 - JAVLibrary</title><a href="logout.php">x</a><input type="password">')
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
-    assert (body["state"], body["marker"]) == ("logged_out", "login.php")
+    assert (body["state"], body["marker"]) == ("logged_out", "登入 - JAVLibrary")
 
     _stub(app, monkeypatch, "<html>nothing</html>")
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
