@@ -84,7 +84,9 @@ async def test_keep_local_survives_moving_the_local_image(repo: Repository) -> N
     kind = ImageReviewKind.LOCAL_DIFFERS
     await repo.replace_image_reviews(meta_id, [_local_finding("/old/folder/fanart.jpg")], checked=[kind])
     rows, _ = await repo.page_image_reviews()
-    await repo.settle_image_review(rows[0].review.id, ImageReviewResolution.KEEP_LOCAL)
+    review_id = rows[0].review.id
+    assert review_id is not None
+    await repo.settle_image_review(review_id, ImageReviewResolution.KEEP_LOCAL)
     assert await repo.replace_image_reviews(meta_id, [_local_finding("/new/folder/fanart.jpg")], checked=[kind]) == 0
     assert await _states(repo) == {kind: (ImageReviewStatus.RESOLVED, ImageReviewResolution.KEEP_LOCAL)}
     assert await repo.keeps_local_image(meta_id)
