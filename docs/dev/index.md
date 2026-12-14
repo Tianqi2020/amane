@@ -16,6 +16,7 @@
 | 爬虫 / 采集 fixture | [crawlers.md](crawlers.md) (含番号入参) · [crawler-testing.md](crawler-testing.md) |
 | 特典版 / 同号多商品 (按文件片长选版) | [fork-special-edition.md](fork-special-edition.md) |
 | 变性/伪娘类演员标记 (变性人 / 伪娘 / 女装男性: 来源、证据等级、存储) | [performer-flag.md](performer-flag.md) |
+| JavLibrary 状态同步 (已拥有 / 看过了 / 想要清单、过盾 POST、账本) | [javlibrary-sync.md](javlibrary-sync.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |

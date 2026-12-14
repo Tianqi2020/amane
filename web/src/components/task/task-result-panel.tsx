@@ -176,6 +176,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <PerformerFlagSyncCounts result={result} />;
     case "performer_flag_recompute":
       return <PerformerFlagRecomputeCounts result={result} />;
+    case "javlibrary_sync":
+      return <JavlibrarySyncCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -935,6 +937,71 @@ function PerformerFlagSyncCounts({
       {result.recompute_queued && (
         <Text size="xs" c="dimmed">
           {t("result.performerFlagSync.recomputeQueued")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function JavlibrarySyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "javlibrary_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  if (result.skipped) {
+    return (
+      <Text size="sm" c="dimmed">
+        {t("result.javlibrarySync.skipped", { value: result.skipped })}
+      </Text>
+    );
+  }
+  const failures = Object.entries(result.failures ?? {})
+    .map(([category, count]) => `${category} ${count}`)
+    .join(", ");
+  return (
+    <Stack gap={4}>
+      {result.stopped && (
+        <Text size="sm" c={result.stopped === "budget_exhausted" ? "dimmed" : "red"}>
+          {t(`result.javlibrarySync.stopped.${result.stopped}` as never, {
+            defaultValue: result.stopped,
+          })}
+        </Text>
+      )}
+      {(result.deleted_pending ?? 0) > 0 && (
+        <Text size="sm" c="orange">
+          {t("result.javlibrarySync.deletedPending", { count: result.deleted_pending })}
+        </Text>
+      )}
+      <Text size="xs" c="dimmed">
+        {t("result.javlibrarySync.listed", {
+          owned: result.owned_listed ?? 0,
+          watched: result.watched_listed ?? 0,
+          wanted: result.wanted_listed ?? 0,
+        })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("result.javlibrarySync.planned", {
+          add: result.planned_add ?? 0,
+          remove: result.planned_remove ?? 0,
+        })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("result.javlibrarySync.done", {
+          added: result.added ?? 0,
+          removed: result.removed ?? 0,
+          failed: result.failed ?? 0,
+        })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("result.javlibrarySync.wanted", {
+          added: result.wanted_added ?? 0,
+          removed: result.wanted_removed ?? 0,
+        })}
+      </Text>
+      {failures && (
+        <Text size="xs" c="red">
+          {t("result.javlibrarySync.failures", { value: failures })}
         </Text>
       )}
     </Stack>

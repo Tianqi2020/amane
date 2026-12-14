@@ -6,6 +6,7 @@
 import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { JavlibrarySyncCard } from "@/components/javlibrary-sync/javlibrary-sync-card";
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
@@ -19,6 +20,7 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   llm: () => <LlmServiceCard />,
   discard: () => <DiscardMovieNfoCard />,
   performer_flag: () => <PerformerFlagCard />,
+  javlibrary_sync: () => <JavlibrarySyncCard />,
 };
 
 function useLabels() {

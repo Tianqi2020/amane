@@ -11,6 +11,7 @@ from .facet_names_sync import *
 from .file import *
 from .file_marks_auto import *  # (fork)
 from .genre_canon import *
+from .javlibrary_sync import *  # (fork)
 from .legacy_cleanup import *
 from .models import *
 from .nfo_field_sync import *

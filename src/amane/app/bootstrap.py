@@ -27,6 +27,7 @@ from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
+from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
@@ -116,6 +117,7 @@ class AppSession:
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -129,6 +131,10 @@ class AppSession:
             self._performer_flag_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._performer_flag_task
+        if self._javlibrary_sync_task is not None:  # (fork)
+            self._javlibrary_sync_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._javlibrary_sync_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -356,6 +362,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         semantic=semantic_service,
         hot_source=hot_source,
         ruling_store=ruling_store,
+        sources_store=sources_store,
+        raw_page_store=raw_page_store,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -446,6 +454,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         PerformerFlagAutoSync(repo, config, cold.data_dir).run_forever()
     )
 
+    javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
+
     watcher_service = None
     try:
         watcher_service = WatcherService(
@@ -532,4 +542,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
         _performer_flag_task=performer_flag_task,  # (fork)
+        _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
     )

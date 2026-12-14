@@ -1,0 +1,370 @@
+"""站点「登录窗口」: 用户点按钮后弹出程序自己的浏览器窗口 (camoufox, 有界面, 该站专属的持久配置), 自动填好账号密码并点一次登录;
+登录前的人机验证由用户在窗口里完成. 登录成功后取该站 cookie 交给回调存进设置, 然后关窗.
+
+只在用户点按钮时运行, 不自动触发; 每站最多一个窗口. 凭据只存在于任务的局部变量里:
+状态、日志与异常信息都不含用户名、密码、cookie 值与页面文本, ``reason`` 只是固定类别字符串或异常类名.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlparse
+
+import structlog
+
+from ..crawlers.login_probe import LoginState, detect_login_state
+from ..secret_scrub import scrub_text
+from .browser import playwright_proxy
+from .cookie_import import domain_matches
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
+
+    from ..crawlers.login_form import LoginForm
+    from ..crawlers.login_probe import LoginProbe
+
+logger = structlog.get_logger()
+
+DEFAULT_TIMEOUT_S = 600.0
+"""整个登录流程 (含用户在窗口里做人机验证) 的上限."""
+POLL_INTERVAL_S = 2.0
+FORM_WAIT_S = 60.0
+"""等登录表单出现的上限 (页面可能先停在人机验证, 用户做完才出现表单)."""
+
+#: 失败原因的固定类别 (异常另用异常类名).
+REASON_NO_DISPLAY = "no_display"
+REASON_NO_FORM = "form_not_found"
+REASON_WINDOW_CLOSED = "window_closed"
+_TARGET_CLOSED = "TargetClosedError"
+"""Playwright 在用户关掉窗口后再操作页面 / 关闭上下文时抛的异常类名 (按类名比对, 不导入 playwright)."""
+
+#: 不进设置的 Cloudflare 自家 cookie (过盾用, 与登录态无关; 存进设置只会过期后误导).
+_CLOUDFLARE_COOKIE_PREFIXES = ("cf_", "__cf", "_cf")
+
+#: camoufox 的 Firefox 偏好: 关掉保存密码与表单自动填充, 免得账号密码留在持久配置目录里.
+BROWSER_PREFS: dict[str, bool] = {
+    "signon.rememberSignons": False,
+    "signon.autofillForms": False,
+    "signon.generation.enabled": False,
+    "extensions.formautofill.addresses.enabled": False,
+    "extensions.formautofill.creditCards.enabled": False,
+}
+
+
+class LoginWindowState(StrEnum):
+    IDLE = "idle"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True, slots=True)
+class LoginWindowStatus:
+    site: str
+    state: LoginWindowState = LoginWindowState.IDLE
+    started_at: float | None = None
+    finished_at: float | None = None
+    reason: str | None = None
+    """失败类别: 固定字符串 (``no_display`` / ``form_not_found`` / ``window_closed``) 或异常类名; 不含页面文本与凭据."""
+    cookie_names: tuple[str, ...] = ()
+    """成功时存下的 cookie 名 (不含值)."""
+
+
+#: 回调拿到的 cookie: (名, 值, 过期时间 unix 秒; 会话 cookie 为 ``None``).
+LoginCookie = tuple[str, str, float | None]
+OnSuccess = Callable[[list[LoginCookie]], Awaitable[None]]
+
+
+LoginLauncher = Callable[["Path", str | None], "AbstractAsyncContextManager[Any]"]
+"""``(profile_dir, proxy)`` -> 异步上下文管理器, 进入得到浏览器 context, 退出关闭浏览器. 测试注入假实现."""
+
+
+def default_launcher(profile_dir: Path, proxy: str | None) -> AbstractAsyncContextManager[Any]:
+    """有界面的 camoufox, 用该站专属的持久配置目录 (cookie / localStorage 跨次保留, 减少重复验证).
+
+    注意: 持久配置目录里存着该站的登录会话 (cookie 等), 等同登录凭据, 不要拷贝或分享; 保存密码与表单自动填充已关掉.
+    """
+    from camoufox.async_api import AsyncCamoufox
+
+    options: dict[str, Any] = {
+        "headless": False,
+        "persistent_context": True,
+        "user_data_dir": str(profile_dir),
+        "humanize": True,
+        "locale": "ja-JP",
+        "firefox_user_prefs": dict(BROWSER_PREFS),
+    }
+    if proxy:
+        options["proxy"] = playwright_proxy(proxy)
+    return cast("AbstractAsyncContextManager[Any]", AsyncCamoufox(**options))
+
+
+def has_desktop_display() -> bool:
+    """能不能弹出有界面的窗口: Linux 上要有 X11 / Wayland 显示, 其它系统 (Windows / macOS) 视为有."""
+    if sys.platform.startswith("linux"):
+        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return True
+
+
+def filter_cookies(raw: Iterable[Any], hosts: Iterable[str]) -> list[LoginCookie]:
+    """按站点主机过滤浏览器 cookie (域名匹配含子域, 规则同导入 cookie), 转成 (名, 值, 过期时间|None); 同名后出现的覆盖前面的."""
+    hosts = tuple(hosts)
+    out: dict[str, LoginCookie] = {}
+    for item in raw:
+        name, value = item.get("name"), item.get("value")
+        if not isinstance(name, str) or not name or not isinstance(value, str):
+            continue
+        if not domain_matches(item.get("domain"), hosts) or name.lower().startswith(_CLOUDFLARE_COOKIE_PREFIXES):
+            continue
+        expires = item.get("expires")
+        stamp = float(expires) if isinstance(expires, int | float) and expires > 0 else None  # -1 = 会话 cookie
+        out[name] = (name, value, stamp)
+    return list(out.values())
+
+
+class LoginWindowManager:
+    """每站最多一个运行中的登录窗口任务; 状态只在内存里 (重启即忘)."""
+
+    def __init__(
+        self,
+        *,
+        launcher: LoginLauncher = default_launcher,
+        timeout: float = DEFAULT_TIMEOUT_S,
+        poll_interval: float = POLL_INTERVAL_S,
+        form_wait: float = FORM_WAIT_S,
+        display_check: Callable[[], bool] = has_desktop_display,
+    ) -> None:
+        self._launcher = launcher
+        self._timeout = timeout
+        self._poll_interval = poll_interval
+        self._form_wait = form_wait
+        self._display_check = display_check
+        self._status: dict[str, LoginWindowStatus] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    def status(self, site: str) -> LoginWindowStatus:
+        return self._status.get(site) or LoginWindowStatus(site=site)
+
+    def start(
+        self,
+        site: str,
+        *,
+        login_url: str,
+        form: LoginForm,
+        probe: LoginProbe,
+        username: str,
+        password: str,
+        hosts: Iterable[str],
+        profile_dir: Path,
+        proxy: str | None,
+        on_success: OnSuccess,
+    ) -> LoginWindowStatus:
+        """开窗登录; 该站已有运行中的任务时原样返回它的状态. 必须在事件循环里调用."""
+        task = self._tasks.get(site)
+        if task is not None and not task.done():
+            return self.status(site)
+        now = time.time()
+        if not self._display_check():
+            failed = LoginWindowStatus(
+                site, LoginWindowState.FAILED, started_at=now, finished_at=now, reason=REASON_NO_DISPLAY
+            )
+            self._status[site] = failed
+            logger.warning("login window unavailable", site=site, reason=REASON_NO_DISPLAY)
+            return failed
+        running = LoginWindowStatus(site, LoginWindowState.RUNNING, started_at=now)
+        self._status[site] = running
+        self._tasks[site] = asyncio.create_task(
+            self._run(
+                site,
+                login_url=login_url,
+                form=form,
+                probe=probe,
+                username=username,
+                password=password,
+                hosts=tuple(hosts),
+                profile_dir=profile_dir,
+                proxy=proxy,
+                on_success=on_success,
+            ),
+            name=f"login-window-{site}",
+        )
+        logger.info("login window started", site=site)
+        return running
+
+    async def cancel(self, site: str) -> LoginWindowStatus:
+        """关掉该站的窗口 (没有运行中的任务时什么也不做), 返回最新状态."""
+        task = self._tasks.get(site)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            if self.status(site).state is LoginWindowState.RUNNING:  # 任务还没开始跑就被取消, _run 没机会收尾
+                self._finish(site, LoginWindowState.CANCELLED)
+        return self.status(site)
+
+    async def close(self) -> None:
+        """停掉全部窗口 (进程退出时调用)."""
+        for site in list(self._tasks):
+            await self.cancel(site)
+
+    def _finish(
+        self, site: str, state: LoginWindowState, *, reason: str | None = None, cookie_names: tuple[str, ...] = ()
+    ) -> None:
+        previous = self._status.get(site)
+        started = previous.started_at if previous is not None else None
+        self._status[site] = LoginWindowStatus(
+            site, state, started_at=started, finished_at=time.time(), reason=reason, cookie_names=cookie_names
+        )
+        logger.info("login window finished", site=site, state=str(state), reason=reason, cookies=len(cookie_names))
+
+    async def _run(
+        self,
+        site: str,
+        *,
+        login_url: str,
+        form: LoginForm,
+        probe: LoginProbe,
+        username: str,
+        password: str,
+        hosts: tuple[str, ...],
+        profile_dir: Path,
+        proxy: str | None,
+        on_success: OnSuccess,
+    ) -> None:
+        failure: _LoginFailure | None = None
+        names: tuple[str, ...] | None = None
+        try:
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            async with asyncio.timeout(self._timeout), self._launcher(profile_dir, proxy) as context:
+                try:
+                    names = await self._login(
+                        context,
+                        login_url=login_url,
+                        form=form,
+                        probe=probe,
+                        username=username,
+                        password=password,
+                        hosts=hosts,
+                        on_success=on_success,
+                    )
+                except _LoginFailure as exc:
+                    failure = exc  # 先记下, 让上下文正常退出: 用户已关窗时退出会抛 TargetClosedError, 不能盖掉它
+            if failure is not None:
+                raise failure
+            self._finish(site, LoginWindowState.SUCCEEDED, cookie_names=names or ())
+        except asyncio.CancelledError:
+            self._finish(site, LoginWindowState.CANCELLED)
+            raise
+        except TimeoutError:
+            self._finish(site, LoginWindowState.TIMEOUT)
+        except _LoginFailure as exc:
+            self._finish(site, LoginWindowState.FAILED, reason=exc.reason)
+        except Exception as exc:
+            name = type(exc).__name__
+            # debug 级别只记 Playwright 错误的首行 (过一遍密钥脱敏), 方便排查; 状态里仍只有类名.
+            logger.debug("login window error", site=site, error_class=name, first_line=_first_line(exc))
+            if names is not None:
+                # 登录已成功并交出 cookie, 只是退出上下文时窗口已被关掉: 仍算成功.
+                self._finish(site, LoginWindowState.SUCCEEDED, cookie_names=names)
+            elif failure is not None:
+                self._finish(site, LoginWindowState.FAILED, reason=failure.reason)
+            elif name == _TARGET_CLOSED:
+                self._finish(site, LoginWindowState.FAILED, reason=REASON_WINDOW_CLOSED)
+            else:
+                self._finish(site, LoginWindowState.FAILED, reason=name)
+
+    async def _login(
+        self,
+        context: Any,
+        *,
+        login_url: str,
+        form: LoginForm,
+        probe: LoginProbe,
+        username: str,
+        password: str,
+        hosts: tuple[str, ...],
+        on_success: OnSuccess,
+    ) -> tuple[str, ...]:
+        page = context.pages[0] if context.pages else await context.new_page()
+        await page.goto(login_url, wait_until="domcontentloaded", timeout=self._form_wait * 1000)
+
+        submitted = False
+        form_deadline = time.monotonic() + self._form_wait
+        while True:
+            if page.is_closed():
+                raise _LoginFailure(REASON_WINDOW_CLOSED)
+            if await self._logged_in(page, context, form, probe):
+                break  # 持久配置里还有登录态 (或用户已自己登录完): 不必再填
+            if not submitted:
+                if await self._form_visible(page, form):
+                    await self._submit(page, form, username, password)
+                    submitted = True
+                elif time.monotonic() > form_deadline:
+                    # 页面停在人机验证时表单迟迟不出现: 继续等用户做完, 超过上限才放弃.
+                    raise _LoginFailure(REASON_NO_FORM)
+            await asyncio.sleep(self._poll_interval)
+
+        cookies = filter_cookies(await context.cookies(), hosts)
+        await on_success(cookies)
+        return tuple(name for name, _, _ in cookies)
+
+    async def _form_visible(self, page: Any, form: LoginForm) -> bool:
+        try:
+            await page.wait_for_selector(form.username_selector, state="visible", timeout=self._poll_interval * 1000)
+        except Exception:  # 超时 / 页面正在跳转: 下一轮再看
+            return False
+        return True
+
+    @staticmethod
+    async def _submit(page: Any, form: LoginForm, username: str, password: str) -> None:
+        await page.fill(form.username_selector, username)
+        await page.fill(form.password_selector, password)
+        if form.remember_selector:
+            await page.check(form.remember_selector)
+        if form.submit_selector:
+            await page.click(form.submit_selector)  # 只点一次; 遇到人机验证由用户自己点
+
+    @staticmethod
+    async def _logged_in(page: Any, context: Any, form: LoginForm, probe: LoginProbe) -> bool:
+        """已登录的判定.
+
+        1. 页面内容命中 ``probe`` 的已登录标记 (与「测试登录」同一套判定, 所有声明了探测的站都适用).
+        2. 站点声明了 ``login_cookie_names`` 时, 页面已离开登录页且这些 cookie 都出现也算: 有的站登录后跳转页不含已登录标记.
+           没声明的站 (如 javlibrary) 不走这条, 只看标记, 以免把别的 cookie 当成登录凭据.
+        取页时页面可能正在跳转, 出错就当还没登录, 下一轮再看.
+        """
+        try:
+            html = await page.content()
+            if detect_login_state(html, probe)[0] is LoginState.LOGGED_IN:
+                return True
+            if probe.login_cookie_names and urlparse(page.url).path != urlparse(form.path).path:
+                present = {item.get("name") for item in await context.cookies()}
+                return all(name in present for name in probe.login_cookie_names)
+        except Exception:
+            return False
+        return False
+
+
+def _first_line(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return scrub_text(text.splitlines()[0][:300]) if text else ""
+
+
+class _LoginFailure(Exception):
+    """流程内的已知失败, ``reason`` 是固定类别."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
