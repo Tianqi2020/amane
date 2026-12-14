@@ -11,6 +11,7 @@ import pytest
 from amane.crawlers.login_form import LoginForm
 from amane.crawlers.login_probe import LoginProbe
 from amane.net.login_window import (
+    BROWSER_PREFS,
     REASON_NO_DISPLAY,
     LoginCookie,
     LoginWindowManager,
@@ -347,3 +348,72 @@ async def test_login_cookie_names_path_when_probe_declares_them(tmp_path: Path) 
     page.url = "https://www.javlibrary.com/cn/"
     status = await _wait_done(manager)
     assert status.state is LoginWindowState.SUCCEEDED and saved
+
+
+class TargetClosedError(Exception):
+    """Playwright 同名异常的替身 (按类名识别)."""
+
+
+class ExitFailsLauncher(FakeLauncher):
+    """用户已关窗: 退出上下文时抛 ``TargetClosedError``."""
+
+    def __call__(self, profile_dir: Path, proxy: str | None) -> Any:
+        @asynccontextmanager
+        async def cm() -> AsyncIterator[FakeContext]:
+            self.launched.append((profile_dir, proxy))
+            try:
+                yield FakeContext(self.page)
+            finally:
+                self.closed += 1
+            raise TargetClosedError("Target page, context or browser has been closed\nCall log: FAKE")
+
+        return cm()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_target_closed_on_exit_does_not_hide_window_closed(tmp_path: Path) -> None:
+    page = FakePage(login_after_submit=False)
+    page.closed = True
+    manager = _manager(ExitFailsLauncher(page))
+    _start(manager, tmp_path)
+
+    status = await _wait_done(manager)
+
+    assert status.state is LoginWindowState.FAILED and status.reason == "window_closed"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_target_closed_on_exit_after_success_is_still_success(tmp_path: Path) -> None:
+    manager = _manager(ExitFailsLauncher(FakePage()))
+    saved: list[list[LoginCookie]] = []
+    _start(manager, tmp_path, saved)
+
+    status = await _wait_done(manager)
+
+    assert status.state is LoginWindowState.SUCCEEDED and len(saved) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_target_closed_during_login_maps_to_window_closed(tmp_path: Path) -> None:
+    manager = _manager(FakeLauncher(fail_with=TargetClosedError("closed")))
+    _start(manager, tmp_path)
+
+    assert (await _wait_done(manager)).reason == "window_closed"
+
+
+def test_filter_cookies_skips_cloudflare_cookies() -> None:
+    out = filter_cookies(
+        [
+            {"name": name, "value": "v", "domain": ".javlibrary.com"}
+            for name in ("cf_clearance", "__cf_bm", "_cfuvid", "__cflb", "CF_Authorization", "userid")
+        ],
+        HOSTS,
+    )
+
+    assert [name for name, _, _ in out] == ["userid"]
+
+
+def test_browser_prefs_disable_saved_passwords_and_form_autofill() -> None:
+    assert BROWSER_PREFS["signon.rememberSignons"] is False
+    assert BROWSER_PREFS["signon.autofillForms"] is False
+    assert all(value is False for value in BROWSER_PREFS.values())

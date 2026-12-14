@@ -23,13 +23,19 @@ class JavlibrarySyncStatus(BaseModel):
     include_deleted: bool | None = Field(description="删掉的片是否一并从账号撤标记; 空 = 未决定")
     cron: str = Field(description="定时同步的 cron (本机时间)")
     running: bool = Field(description="有同步任务在排队或运行")
-    login_circuit_open: bool = Field(description="JavLibrary 登录失效熔断中 (同步不会发请求, 请用「登录」按钮重新登录)")
+    write_locked: bool = Field(
+        description="写接口参数还没实测核对 (硬闸 FAVORITE_TYPE_VERIFIED 为假): 同步只读不写, 界面开关禁用"
+    )
+    test_mode: bool = Field(description="测试模式开着: 写外部账号不进测试模式记账, 无法一键还原 (只提示, 不拒绝运行)")
+    delete_spike: int = Field(
+        description="删除刹车: 本次要撤标记的「删掉的片」超过 max(20, 账本行数的 5%) 且没确认过时的部数; 没有为 0"
+    )
     ledger_total: int = Field(description="账本里的片数 (同步碰过的片)")
     pending_add: int = Field(
         description="估计还要加的标记数 (按账本里我们最后写入的状态与片库现状比, 不联网; 实际以下次同步读到的账号现状为准)"
     )
     pending_remove: int = Field(description="估计还要撤的标记数 (同上)")
-    deleted_total: int = Field(description="账本里有、片库里已没有的片数")
+    deleted_total: int = Field(description="已删 (有删除归档)、账本里还记着标记的片数")
     deleted_pending: int = Field(description="删掉的片里待用户决定的片数: 仅当「删掉的片」未决定时有值, 否则为 0")
     wanted_count: int = Field(description="想要清单的条数")
     last_run: JavlibrarySyncLastRun | None = Field(default=None, description="最近一次同步任务")

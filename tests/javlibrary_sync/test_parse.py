@@ -81,7 +81,9 @@ def test_list_rows_without_number_or_code_are_dropped() -> None:
 def test_detail_fixture_state_and_ids() -> None:
     state = parse_detail_state(load_fixture("detail.html"))
 
-    assert state == DetailState(video_code="javmembxy4", ajax_id="585446", subscribed=False, watched=False, owned=False)
+    assert state == DetailState(
+        video_code="javmembxy4", ajax_id="585446", number="SSIS-961", subscribed=False, watched=False, owned=False
+    )
 
 
 @pytest.mark.parametrize(

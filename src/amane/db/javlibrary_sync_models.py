@@ -8,6 +8,7 @@
 
 from datetime import UTC, datetime
 
+import sqlalchemy as sa
 from sqlmodel import Field, SQLModel
 
 
@@ -24,6 +25,8 @@ class JavlibrarySyncEntry(SQLModel, table=True):
     """JavLibrary 站内编号 (详情页 ``/cn/?v=<编号>``)."""
     ajax_id: str | None = None
     """写接口用的影片 id (详情页脚本的 ``$ajaxid``)."""
+    page_number: str | None = None
+    """取到 ``ajax_id`` 的那个详情页上显示的番号; 用前要与账本的番号核对 (``is_same_number``), 对不上就丢弃重取."""
     owned: bool | None = None
     """我们最后写入的「已拥有」状态; ``None`` = 没写过."""
     watched: bool | None = None
@@ -32,6 +35,8 @@ class JavlibrarySyncEntry(SQLModel, table=True):
     """最后一次成功写入的时间."""
     last_error: str | None = None
     """最后一次失败的类别名 (``javlibrary_sync.errors``; 不含站点应答原文); 成功后清空."""
+    delete_confirmed: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    """用户已确认过「这一批删掉的片可以撤标记」 (删除刹车放行; 见 ``javlibrary_sync.executor``)."""
     updated_at: datetime = Field(default_factory=_utcnow)
 
 

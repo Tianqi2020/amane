@@ -659,9 +659,14 @@ class HttpClient:
             )
         async with self._render_slot(url):
             await self._web.acquire(url)
-            return await self._browser.post_form(
+            result = await self._browser.post_form(
                 url, data=data, cookies=self._merge_cookies(url, cookies), timeout=timeout, proxy=self._browser_proxy
             )
+        # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
+        reason = classify_block(result.body) if result.body else None
+        if reason is not None:
+            raise SourceError(reason, detail=url)
+        return result
 
     async def get_json(
         self,

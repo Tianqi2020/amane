@@ -49,7 +49,8 @@ async def test_reads_ajax_id_from_stored_detail_page_of_the_film(stores: tuple[S
     )
     reader = StoredPageReader(sources, pages)
 
-    assert await reader.ajax_id(1) == "585446"
+    assert await reader.ajax_id(1, "SSIS-961") == ("585446", "SSIS-961")
+    assert await reader.ajax_id(1, "ssis961") == ("585446", "SSIS-961")  # 番号按折叠键比对
 
 
 async def test_other_films_other_sites_and_pages_without_script_do_not_match(
@@ -67,9 +68,9 @@ async def test_other_films_other_sites_and_pages_without_script_do_not_match(
     )
     reader = StoredPageReader(sources, pages)
 
-    assert await reader.ajax_id(1) is None  # 没有这部片
-    assert await reader.ajax_id(3) is None  # 别的站的页面
-    assert await reader.ajax_id(4) is None  # 页面里没有脚本 (检索页)
+    assert await reader.ajax_id(1, "SSIS-961") is None  # 没有这部片
+    assert await reader.ajax_id(3, "SSIS-961") is None  # 别的站的页面
+    assert await reader.ajax_id(4, "SSIS-961") is None  # 页面里没有脚本 (检索页)
 
 
 async def test_newest_page_with_the_script_wins(stores: tuple[SourcesStore, RawPageStore]) -> None:
@@ -85,12 +86,33 @@ async def test_newest_page_with_the_script_wins(stores: tuple[SourcesStore, RawP
         fetched_at="2026-02-01",
     )
 
-    assert await StoredPageReader(sources, pages).ajax_id(5) == "999999"
+    assert await StoredPageReader(sources, pages).ajax_id(5, "SSIS-961") == ("999999", "SSIS-961")
 
 
 async def test_missing_stores_or_broken_store_fall_back_to_none(stores: tuple[SourcesStore, RawPageStore]) -> None:
     sources, pages = stores
-    assert await StoredPageReader(None, None).ajax_id(1) is None
-    assert await StoredPageReader(sources, None).ajax_id(1) is None
+    assert await StoredPageReader(None, None).ajax_id(1, "X-1") is None
+    assert await StoredPageReader(sources, None).ajax_id(1, "X-1") is None
     await sources.close()  # 库已关闭: 只记 warning, 由调用方走网络兜底
-    assert await StoredPageReader(sources, pages).ajax_id(1) is None
+    assert await StoredPageReader(sources, pages).ajax_id(1, "X-1") is None
+
+
+async def test_page_of_another_number_is_not_trusted(stores: tuple[SourcesStore, RawPageStore]) -> None:
+    sources, pages = stores
+    await _observe(
+        sources, pages, metadata_id=6, site="javlibrary", body=load_fixture("detail.html"), fetched_at="2026-01-01"
+    )
+
+    assert await StoredPageReader(sources, pages).ajax_id(6, "OTHER-777") is None
+
+
+async def test_superseded_snapshots_are_ignored(stores: tuple[SourcesStore, RawPageStore]) -> None:
+    sources, pages = stores
+    await _observe(
+        sources, pages, metadata_id=7, site="javlibrary", body=load_fixture("detail.html"), fetched_at="2026-01-01"
+    )
+    conn = await sources.connection()
+    await conn.execute("UPDATE snapshots SET superseded_by = 99 WHERE metadata_id = 7")
+    await conn.commit()
+
+    assert await StoredPageReader(sources, pages).ajax_id(7, "SSIS-961") is None

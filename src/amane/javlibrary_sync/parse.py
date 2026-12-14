@@ -63,6 +63,8 @@ class DetailState:
     video_code: str | None
     ajax_id: str | None
     """写接口用的影片 id; 页面没有 (被拦截页、改版) 为 ``None``."""
+    number: str | None
+    """页面上显示的番号 (``#video_id``); 写接口 id 只在番号与片库这部片对得上时才能用."""
     subscribed: bool
     watched: bool
     owned: bool
@@ -114,9 +116,11 @@ def parse_detail_state(html: str) -> DetailState | None:
     if not sel.xpath('//div[@id="video_favorite_edit"]'):
         return None
     code = _VIDEO_ID.search(html)
+    shown = (sel.xpath('//div[@id="video_id"]//td[@class="text"]/text()').get() or "").strip()
     return DetailState(
         video_code=code.group(1) if code else None,
         ajax_id=parse_ajax_id(html),
+        number=shown or None,
         subscribed=_state_on(sel, "subscribed"),
         watched=_state_on(sel, "watched"),
         owned=_state_on(sel, "owned"),
@@ -135,9 +139,7 @@ def parse_search_result(html: str, number: str) -> SearchHit:
     """``vl_searchbyid.php`` 的结果. 详情页要核对番号 (相近番号也会被重定向); 列表按标题里的番号精确匹配, 没有精确的不取."""
     state = parse_detail_state(html)
     if state is not None:
-        sel = Selector(text=html)
-        shown = (sel.xpath('//div[@id="video_id"]//td[@class="text"]/text()').get() or "").strip()
-        return SearchHit(detail=state) if shown and is_same_number(shown, number) else SearchHit()
+        return SearchHit(detail=state) if state.number and is_same_number(state.number, number) else SearchHit()
     sel = Selector(text=html)
     for item in sel.xpath('//div[@class="video"]'):
         link = item.xpath(".//a[@href]")

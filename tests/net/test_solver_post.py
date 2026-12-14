@@ -227,3 +227,30 @@ async def test_http_client_without_browser_channel_fails_clearly() -> None:
         await client.post_form_via_solver(URL, data={})
 
     assert raised.value.reason is FailureReason.CRAWLER_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("<html><title>Just a moment...</title>Cloudflare</html>", FailureReason.CLOUDFLARE_CHALLENGE),
+        ("<script>window._cf_chl_opt={}</script>", FailureReason.CLOUDFLARE_CHALLENGE),
+        ("you have been banned your access", FailureReason.IP_BANNED),
+    ],
+    ids=["moment", "chl-opt", "banned"],
+)
+async def test_http_client_post_rejects_block_pages_even_with_status_200(body: str, reason: FailureReason) -> None:
+    web = _Web([{"status": "ok", "solution": {"response": body, "status": 200}}])
+    client = HttpClient(web, _pool("http://solver.test:8191", web), source="javlibrary")  # type: ignore[arg-type]
+
+    with pytest.raises(SourceError) as raised:
+        await client.post_form_via_solver(URL, data={})
+
+    assert raised.value.reason is reason
+
+
+@pytest.mark.parametrize("body", ["", "OK", '{"ok":true}'])
+async def test_http_client_post_passes_empty_and_ordinary_bodies(body: str) -> None:
+    web = _Web([{"status": "ok", "solution": {"response": body, "status": 200}}])
+    client = HttpClient(web, _pool("http://solver.test:8191", web), source="javlibrary")  # type: ignore[arg-type]
+
+    assert (await client.post_form_via_solver(URL, data={})).body == body

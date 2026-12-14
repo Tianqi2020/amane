@@ -1,5 +1,6 @@
 """JavLibrary 同步接口: 状态、手动触发 (开关 / 去重)、「删掉的片」设置、想要清单分页."""
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -8,6 +9,8 @@ from amane.db.models import TaskType
 from amane.db.repos import LedgerEntry
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -29,11 +32,16 @@ async def test_status_defaults_to_disabled_and_undecided(client: AsyncClient) ->
 
 
 async def test_status_counts_pending_work_and_deleted_films_awaiting_decision(
-    client: AsyncClient, repo: Repository
+    client: AsyncClient, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("amane.javlibrary_sync.evidence.get_archive_dir", lambda: tmp_path)
     await repo.upsert_metadata("NEW-001")
-    await repo.javlibrary_ledger_save(LedgerEntry(number="GONE-001", ajax_id="1", owned=True, watched=True))
-
+    await repo.javlibrary_ledger_save(
+        LedgerEntry(number="GONE-001", ajax_id="1", page_number="GONE-001", owned=True, watched=True)
+    )
+    (tmp_path / "raw-snapshots-202612.jsonl").write_text(
+        json.dumps({"reason": "film_deleted", "subject": "GONE-001"}) + "\n", encoding="utf-8"
+    )
     body = (await client.get("javlibrary-sync/status")).json()
 
     assert body["pending_add"] == 2  # NEW-001: 已拥有 + 看过了
@@ -88,3 +96,30 @@ async def test_wanted_list_pages_and_validates_parameters(client: AsyncClient, r
     assert (await client.get("javlibrary-sync/wanted", params={"limit": 0})).status_code == 422
     assert (await client.get("javlibrary-sync/wanted", params={"offset": -1})).status_code == 422
     assert (await client.get("javlibrary-sync/wanted", params={"offset": 99})).json()["items"] == []
+
+
+async def test_status_reports_write_lock_test_mode_and_delete_spike(
+    client: AsyncClient, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("amane.javlibrary_sync.evidence.get_archive_dir", lambda: tmp_path)
+    body = (await client.get("javlibrary-sync/status")).json()
+    assert body["write_locked"] is True and body["test_mode"] is False and body["delete_spike"] == 0
+
+    lines = []
+    for index in range(25):
+        number = f"GONE-{index:03d}"
+        await repo.javlibrary_ledger_save(
+            LedgerEntry(number=number, ajax_id=str(index), page_number=number, owned=True, watched=True)
+        )
+        lines.append(json.dumps({"reason": "film_deleted", "subject": number}))
+    (tmp_path / "raw-snapshots-202612.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    await client.put("javlibrary-sync/include-deleted", json={"value": True})
+
+    assert (await client.get("javlibrary-sync/status")).json()["delete_spike"] == 25
+    confirmed = await client.post("javlibrary-sync/confirm-deletes")
+    assert confirmed.status_code == 200 and confirmed.json()["delete_spike"] == 0
+    assert all(row.delete_confirmed for row in (await repo.javlibrary_ledger()).values())
+
+
+async def test_confirm_deletes_requires_include_deleted(client: AsyncClient) -> None:
+    assert (await client.post("javlibrary-sync/confirm-deletes")).status_code == 409

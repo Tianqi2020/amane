@@ -26,14 +26,26 @@ def test_upgrade_creates_both_tables_and_has_single_head(tmp_path: Path) -> None
     assert inspector.get_pk_constraint("javlibrary_sync_entries")["constrained_columns"] == ["number"]
     assert inspector.get_pk_constraint("javlibrary_wanted")["constrained_columns"] == ["number"]
     ledger_columns = {c["name"] for c in inspector.get_columns("javlibrary_sync_entries")}
-    assert {"number", "video_code", "ajax_id", "owned", "watched", "synced_at", "last_error"} <= ledger_columns
+    assert {
+        "number",
+        "video_code",
+        "ajax_id",
+        "page_number",
+        "owned",
+        "watched",
+        "synced_at",
+        "last_error",
+        "delete_confirmed",
+    } <= ledger_columns
     assert ScriptDirectory.from_config(cfg).get_heads() == [_TARGET]
     with engine.begin() as conn:
         conn.execute(
             text("INSERT INTO javlibrary_sync_entries (number, updated_at) VALUES ('ABC-001', '2026-01-01 00:00:00')")
         )
-        row = conn.execute(text("SELECT owned, watched, ajax_id FROM javlibrary_sync_entries")).one()
-    assert tuple(row) == (None, None, None)
+        row = conn.execute(
+            text("SELECT owned, watched, ajax_id, page_number, delete_confirmed FROM javlibrary_sync_entries")
+        ).one()
+    assert tuple(row) == (None, None, None, None, 0)
 
 
 def test_downgrade_drops_both_tables(tmp_path: Path) -> None:
