@@ -5575,7 +5575,7 @@
           "reviews"
         ],
         "summary": "Requeue Organize",
-        "description": "重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.\n\n不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. ``dry_run=true`` 只数不排 (前端点之前先问用户确认).",
+        "description": "重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.\n\n不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. 默认 ``dry_run=true`` 只数不排; 真排须 ``dry_run=false&confirm=true`` (前端确认框之后才传).\n排整理只由用户本人发起: 任何线程、脚本都不得调用真排, 预演可以调.",
         "operationId": "requeue_organize",
         "parameters": [
           {
@@ -5584,11 +5584,23 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "只数会排多少, 不排队",
-              "default": false,
+              "description": "默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true",
+              "default": true,
               "title": "Dry Run"
             },
-            "description": "只数会排多少, 不排队"
+            "description": "默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true"
+          },
+          {
+            "name": "confirm",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传",
+              "default": false,
+              "title": "Confirm"
+            },
+            "description": "真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传"
           }
         ],
         "responses": {

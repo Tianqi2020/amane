@@ -444,16 +444,18 @@ async def test_requeue_after_settings_change_and_manual_release(
     _, fb = await _blocked_film(repo, "REQ-002")
     assert fa is not None and fb is not None
     await _record_blocked_organize(repo, "/l/REQ-001.mp4", "/l/REQ-002.mp4")
-    r = await client.post("reviews/unresolved/requeue-organize")
+    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
     assert r.json()["queued_files"] == 0 and await _queued_files(repo) == []  # 都还挡着
     # 人工放行 a
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
-    r = await client.post("reviews/unresolved/requeue-organize")
+    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == [fa]
-    assert (await client.post("reviews/unresolved/requeue-organize")).json()["queued_files"] == 0  # 去重
+    assert (
+        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    ).json()["queued_files"] == 0  # 去重
     # 改设置关掉「NFO 字段冲突」: b 也放行
     assert (await client.patch("config", json={"nfo": {"gate_disabled_kinds": ["nfo_field"]}})).status_code == 200
-    r = await client.post("reviews/unresolved/requeue-organize")
+    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == sorted([fa, fb])
 
 
@@ -464,11 +466,15 @@ async def test_requeue_reports_held_organize(client: AsyncClient, repo: Reposito
     await _record_blocked_organize(repo, "/l/REQ-001.mp4")
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
     await client.post("tasks/worker/hold", json={"types": ["organize"]})
-    body = (await client.post("reviews/unresolved/requeue-organize")).json()
+    body = (
+        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    ).json()
     assert body["queued_files"] == 1 and body["organize_held"] is True
     assert await _queued_files(repo) == [fa]
     await client.post("tasks/worker/release", json={"types": ["organize"]})
-    assert (await client.post("reviews/unresolved/requeue-organize")).json()["organize_held"] is False
+    assert (
+        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    ).json()["organize_held"] is False
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -539,4 +545,22 @@ async def test_requeue_dry_run_only_counts(client: AsyncClient, repo: Repository
     body = (await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "true"})).json()
     assert (body["queued_files"], body["films"], body["dry_run"], body["organize_held"]) == (1, 1, True, True)
     assert await _queued_files(repo) == []  # 只数, 没排
-    assert (await client.post("reviews/unresolved/requeue-organize")).json()["queued_files"] == 1
+    assert (
+        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    ).json()["queued_files"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requeue_defaults_to_preview_and_real_run_needs_confirm(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """排整理只由用户发起: 空请求只预演不排; 只传 dry_run=false 不带 confirm 返回 422, 也不排."""
+    a, _ = await _blocked_film(repo, "CNF-001")
+    await _record_blocked_organize(repo, "/l/CNF-001.mp4")
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    body = (await client.post("reviews/unresolved/requeue-organize")).json()
+    assert (body["queued_files"], body["dry_run"]) == (1, True)
+    assert await _queued_files(repo) == []
+    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false"})
+    assert r.status_code == 422
+    assert await _queued_files(repo) == []
