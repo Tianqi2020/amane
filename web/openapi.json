@@ -4201,6 +4201,22 @@
             }
           },
           {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -5456,7 +5472,7 @@
           "reviews"
         ],
         "summary": "Resolve Actor Field Review",
-        "description": "确认演员字段待审「保留库里现值」: 结案, 之后的演员刮削不再重开这一行.",
+        "description": "确认演员字段待审「保留库里现值」: 结案并记下时间; 之后的演员刮削候选没变就不重开这一行.",
         "operationId": "resolve_actor_field_review",
         "parameters": [
           {
@@ -5519,6 +5535,22 @@
             }
           },
           {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -5572,7 +5604,7 @@
           "reviews"
         ],
         "summary": "Resolve Image Review",
-        "description": "选定一张封面 (写进影片并锁定封面字段), 或保持现状; 两者都结案.",
+        "description": "选定一张封面 (写进影片并锁定封面字段, 清掉从旧封面裁出的海报), 或保持现状 / 保留本地图; 都结案.",
         "operationId": "resolve_image_review",
         "parameters": [
           {
@@ -22717,15 +22749,7 @@
               "male_actors": false,
               "series_folder_check": false,
               "duplicate_check": true,
-              "gate_kinds": [
-                "nfo_field",
-                "actor_field",
-                "facet_dedup",
-                "actor_dup",
-                "unmask",
-                "costar",
-                "image"
-              ],
+              "gate_disabled_kinds": [],
               "lockdata": false,
               "mpaa": "JP-18+",
               "backup_existing": true
@@ -23421,7 +23445,8 @@
         "type": "string",
         "enum": [
           "choose",
-          "keep"
+          "keep",
+          "keep_local"
         ],
         "title": "ImageReviewAction"
       },
@@ -23488,6 +23513,10 @@
             ],
             "title": "Chosen Url"
           },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -23506,6 +23535,7 @@
           "reason",
           "candidates",
           "chosen_url",
+          "note",
           "updated_at"
         ],
         "title": "ImageReviewItem"
@@ -23545,6 +23575,8 @@
         "enum": [
           "chosen",
           "kept",
+          "keep_local",
+          "superseded",
           "cleared"
         ],
         "title": "ImageReviewResolution"
@@ -29455,13 +29487,13 @@
             "description": "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留",
             "default": true
           },
-          "gate_kinds": {
+          "gate_disabled_kinds": {
             "items": {
               "$ref": "#/components/schemas/UnresolvedGateKind"
             },
             "type": "array",
-            "title": "Gate Kinds",
-            "description": "整理前有这些类别的待审项 (字段冲突、演员 / 片商写法查重、打码还原、共演、封面等) 的影片暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理; 处理完下次整理自动放行. 不在其中的类别不挡落盘"
+            "title": "Gate Disabled Kinds",
+            "description": "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行"
           },
           "lockdata": {
             "type": "boolean",
@@ -42235,7 +42267,10 @@
         "enum": [
           "nfo_field",
           "actor_field",
+          "actor_unverified",
+          "actor_unscraped",
           "facet_dedup",
+          "tag_dedup",
           "actor_dup",
           "unmask",
           "costar",
@@ -42291,7 +42326,10 @@
         "enum": [
           "nfo_field",
           "actor_field",
+          "actor_unverified",
+          "actor_unscraped",
           "facet_dedup",
+          "tag_dedup",
           "actor_dup",
           "unmask",
           "costar",

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.config import HotSettings, LegacyCleanupConfig
+from amane.config import HotSettings, LegacyCleanupConfig, NfoConfig
 from amane.db.models import MediaFileStatus
 from amane.enums import MoveMode
 from amane.handlers import (
@@ -60,9 +60,10 @@ LEGACY_NAMES = (
 
 def _hot(*, enabled: bool = True, after_organize: bool = False, remove_empty_dirs: bool = True) -> HotSettings:
     return HotSettings(
+        nfo=NfoConfig(gate_disabled_kinds=["actor_unscraped"]),
         legacy_cleanup=LegacyCleanupConfig(
             enabled=enabled, after_organize=after_organize, remove_empty_dirs=remove_empty_dirs
-        )
+        ),
     )
 
 

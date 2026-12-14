@@ -16,10 +16,11 @@ router = APIRouter(prefix="/costars", tags=["costars"])
 async def list_costar_records(
     repo: RepoDep,
     status: CostarStatus | None = None,
+    metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> CostarListResponse:
-    rows, total = await repo.list_costar_rows(status=status, offset=offset, limit=limit)
+    rows, total = await repo.list_costar_rows(status=status, offset=offset, limit=limit, metadata_id=metadata_id)
     return CostarListResponse(
         items=[costar_item(row.record, number=row.number, title=row.title) for row in rows], total=total
     )

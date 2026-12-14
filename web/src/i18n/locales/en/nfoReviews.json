@@ -441,7 +441,10 @@
       "actor_dup": "Duplicate actor",
       "unmask": "Unmasking",
       "costar": "Co-star",
-      "image": "Image"
+      "image": "Image",
+      "actor_unverified": "Actor not verified",
+      "actor_unscraped": "Actor profile not scraped",
+      "tag_dedup": "Tag spelling dedup"
     },
     "ready_one": "{{count}} film ready to organize",
     "ready_other": "{{count}} films ready to organize",
@@ -468,7 +471,13 @@
     "resolution": {
       "chosen": "Chosen",
       "kept": "Kept",
-      "cleared": "Auto-closed"
-    }
-  }
+      "cleared": "Auto-closed",
+      "keep_local": "Kept local image",
+      "superseded": "Closed with the film's cover choice"
+    },
+    "useNew": "Use new image",
+    "keepLocal": "Keep local image"
+  },
+  "filmFilter": "Only entries of film #{{id}}",
+  "filmFilterClear": "Show all"
 }

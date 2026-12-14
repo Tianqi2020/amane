@@ -10377,15 +10377,7 @@ export const HotSettingsSchema = {
                 male_actors: false,
                 series_folder_check: false,
                 duplicate_check: true,
-                gate_kinds: [
-                    'nfo_field',
-                    'actor_field',
-                    'facet_dedup',
-                    'actor_dup',
-                    'unmask',
-                    'costar',
-                    'image'
-                ],
+                gate_disabled_kinds: [],
                 lockdata: false,
                 mpaa: 'JP-18+',
                 backup_existing: true
@@ -11094,7 +11086,8 @@ export const ImageReviewActionSchema = {
     type: 'string',
     enum: [
         'choose',
-        'keep'
+        'keep',
+        'keep_local'
     ],
     title: 'ImageReviewAction'
 } as const;
@@ -11162,6 +11155,10 @@ export const ImageReviewItemSchema = {
             ],
             title: 'Chosen Url'
         },
+        note: {
+            type: 'string',
+            title: 'Note'
+        },
         updated_at: {
             type: 'string',
             format: 'date-time',
@@ -11180,6 +11177,7 @@ export const ImageReviewItemSchema = {
         'reason',
         'candidates',
         'chosen_url',
+        'note',
         'updated_at'
     ],
     title: 'ImageReviewItem'
@@ -11222,6 +11220,8 @@ export const ImageReviewResolutionSchema = {
     enum: [
         'chosen',
         'kept',
+        'keep_local',
+        'superseded',
         'cleared'
     ],
     title: 'ImageReviewResolution'
@@ -17244,13 +17244,13 @@ export const NfoConfigSchema = {
             description: '整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留',
             default: true
         },
-        gate_kinds: {
+        gate_disabled_kinds: {
             items: {
                 $ref: '#/components/schemas/UnresolvedGateKind'
             },
             type: 'array',
-            title: 'Gate Kinds',
-            description: '整理前有这些类别的待审项 (字段冲突、演员 / 片商写法查重、打码还原、共演、封面等) 的影片暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理; 处理完下次整理自动放行. 不在其中的类别不挡落盘'
+            title: 'Gate Disabled Kinds',
+            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行'
         },
         lockdata: {
             type: 'boolean',
@@ -30317,7 +30317,10 @@ export const UnresolvedGateKindSchema = {
     enum: [
         'nfo_field',
         'actor_field',
+        'actor_unverified',
+        'actor_unscraped',
         'facet_dedup',
+        'tag_dedup',
         'actor_dup',
         'unmask',
         'costar',
@@ -30375,7 +30378,10 @@ export const UnresolvedKindSchema = {
     enum: [
         'nfo_field',
         'actor_field',
+        'actor_unverified',
+        'actor_unscraped',
         'facet_dedup',
+        'tag_dedup',
         'actor_dup',
         'unmask',
         'costar',

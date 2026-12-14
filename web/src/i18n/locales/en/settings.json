@@ -1147,21 +1147,6 @@
         "label": "Check duplicates",
         "description": "Before organizing, check whether any library already holds a video with the same number and version (censored / uncensored / cracked / leaked; split parts are compatible). If so, hold the file and send it to conflict review to replace, keep the old one, or keep both"
       },
-      "gate_kinds": {
-        "label": "Review categories checked before organizing",
-        "description": "A film with unresolved reviews in these categories is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Categories not listed do not block",
-        "$": {
-          "options": {
-            "nfo_field": "NFO field conflicts",
-            "actor_field": "Actor field reviews",
-            "facet_dedup": "Actor / studio spelling dedup",
-            "actor_dup": "Duplicate actor entities",
-            "unmask": "Unmasking",
-            "costar": "Co-stars",
-            "image": "Cover / images"
-          }
-        }
-      },
       "lockdata": {
         "label": "Lock metadata",
         "description": "Write <lockdata>true</lockdata> so Emby does not overwrite the NFO metadata with online data on refresh"
@@ -1173,6 +1158,24 @@
       "backup_existing": {
         "label": "Back up existing NFO",
         "description": "Rename an existing NFO to .nfo.bak before overwriting it (once per file); restore checked items from the media file list"
+      },
+      "gate_disabled_kinds": {
+        "label": "Categories that no longer block organizing",
+        "description": "Empty by default: pending items of every category block organizing (categories added later block too). A film with pending items in a category that is not switched off is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Selected categories no longer block (their items are still recorded). The transgender / crossdresser actor flag is only a flag and never blocks",
+        "$": {
+          "options": {
+            "nfo_field": "NFO field conflicts",
+            "actor_field": "Actor field reviews (conflicts, suspected wrong person)",
+            "actor_unverified": "Actor not verified (site result adopted)",
+            "actor_unscraped": "Actor profile not scraped",
+            "facet_dedup": "Actor / studio / publisher / series / director spelling dedup",
+            "tag_dedup": "Tag spelling dedup",
+            "actor_dup": "Duplicate actor entities",
+            "unmask": "Unmasking",
+            "costar": "Co-stars",
+            "image": "Cover / images (when selected, covers are not checked during scraping either)"
+          }
+        }
       }
     },
     "nfo_import": {

@@ -1798,12 +1798,19 @@ def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
     }
 
 
-type UnresolvedGateKind = Literal["nfo_field", "actor_field", "facet_dedup", "actor_dup", "unmask", "costar", "image"]
-"""落盘前确认挡片的未决项类别, 取值同 ``UnresolvedKind``; 配置层不依赖数据库模型, 故用字面量 (测试核对两边一致)."""
-
-
-def _default_gate_kinds() -> list[UnresolvedGateKind]:
-    return ["nfo_field", "actor_field", "facet_dedup", "actor_dup", "unmask", "costar", "image"]
+type UnresolvedGateKind = Literal[
+    "nfo_field",
+    "actor_field",
+    "actor_unverified",
+    "actor_unscraped",
+    "facet_dedup",
+    "tag_dedup",
+    "actor_dup",
+    "unmask",
+    "costar",
+    "image",
+]
+"""落盘前确认可以单独关掉的未决项类别, 取值同 ``UnresolvedKind``; 配置层不依赖数据库模型, 故用字面量 (测试核对两边一致)."""
 
 
 class NfoConfig(SettingsModel):
@@ -1845,11 +1852,12 @@ class NfoConfig(SettingsModel):
             "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )
-    gate_kinds: list[UnresolvedGateKind] = Field(
-        default_factory=_default_gate_kinds,
+    gate_disabled_kinds: list[UnresolvedGateKind] = Field(
+        default_factory=list,
         description=(
-            "整理前有这些类别的待审项 (字段冲突、演员 / 片商写法查重、打码还原、共演、封面等) 的影片暂不整理: 不移动视频、不写 NFO、不动图片, "
-            "留在原处等人工处理; 处理完下次整理自动放行. 不在其中的类别不挡落盘"
+            "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 "
+            "(字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、"
+            "不动图片, 留在原处等人工处理, 处理完下次整理自动放行"
         ),
     )
     lockdata: bool = Field(

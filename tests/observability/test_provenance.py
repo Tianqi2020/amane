@@ -84,7 +84,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("NFO 合集", {("nfo", "write_set"): False}, {S.NFO_WRITE}),
     ("NFO 备份不进指纹", {("nfo", "backup_existing"): False}, set()),
     ("整理查重不进指纹", {("nfo", "duplicate_check"): False}, set()),
-    ("落盘前确认不进指纹", {("nfo", "gate_kinds"): ["image"]}, set()),
+    ("落盘前确认不进指纹", {("nfo", "gate_disabled_kinds"): ["image"]}, set()),
     ("插件启用", {("plugins",): {"demo": {"enabled": False, "config": {}}}}, {S.AGGREGATE}),
     ("r18 数据库名", {("r18", "db_name"): "other"}, {S.AGGREGATE}),
     ("打码还原", {("unmask", "maker_masks"): False}, {S.AGGREGATE}),
