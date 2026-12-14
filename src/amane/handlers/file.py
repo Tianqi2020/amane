@@ -104,8 +104,7 @@ from .models import (
 from .protocol import TaskHandler, TaskResult
 from .series_folder import series_folder_gate
 from .unresolved import describe as describe_unresolved
-from .unresolved import gate_kinds as parse_gate_kinds
-from .unresolved import unresolved_gate
+from .unresolved import enabled_kinds, unresolved_gate
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -2024,10 +2023,6 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             else:
                 await self.report_progress(0, total, "organize")
                 baseline = start_hot
-                # 落盘前确认: 整批文件的未决项一次查完 (类别按每个文件开始时的设置再筛).
-                unresolved_by_meta = await self._repo.unresolved_items(
-                    {mf.metadata_id for mf in live if mf.metadata_id is not None}
-                )
                 for i, media_file in enumerate(live, start=1):
                     path_str = media_file.path
                     file_path = Path(path_str)
@@ -2070,9 +2065,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if held_items := unresolved_gate(
-                        unresolved_by_meta, media_file.metadata_id, parse_gate_kinds(file_hot.nfo.gate_kinds)
-                    ):
+                    if held_items := await unresolved_gate(self._repo, media_file.metadata_id, enabled_kinds(file_hot)):
                         # 影片 / 演员 / 片商 / 封面等还有待审项: 不移动、不写 NFO、不动图片, 留在原处待人工处理 (落盘前确认).
                         # 同 identity_gate 放在整理内部, 已在队列里的整理任务也被拦下; 处理完后下次整理自动放行.
                         summary = describe_unresolved(held_items)
@@ -2096,6 +2089,16 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             )
                         await self.report_progress(i, total, file_path.name)
                         continue
+
+                    if (
+                        not file_hot.scraping.keep_existing_images
+                        and metadata.id is not None
+                        and await self._repo.keeps_local_image(metadata.id)
+                    ):
+                        # 用户在封面待审里选了「保留本地图」: 这部片按「保留已有图片」处理, 整理不替换本地图.
+                        file_hot = file_hot.model_copy(
+                            update={"scraping": file_hot.scraping.model_copy(update={"keep_existing_images": True})}
+                        )
 
                     if (
                         payload.skip_organized

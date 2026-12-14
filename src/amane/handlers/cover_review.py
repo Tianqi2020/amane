@@ -38,15 +38,8 @@ class CoverCheck:
     """这次实际检查过的类别: 其中没发现问题的, 旧待审行会自动结案."""
 
 
-def _candidate(url: str, site: str, role: str, facts: CoverFacts | None, dist: int | None = None) -> dict[str, Any]:
-    return {
-        "url": url,
-        "site": site,
-        "role": role,
-        "width": facts.width if facts else None,
-        "height": facts.height if facts else None,
-        "distance": dist,
-    }
+def _candidate(url: str, site: str, role: str, size: tuple[int, int], dist: int | None = None) -> dict[str, Any]:
+    return {"url": url, "site": site, "role": role, "width": size[0], "height": size[1], "distance": dist}
 
 
 async def check_covers(
@@ -54,29 +47,26 @@ async def check_covers(
     sources: Mapping[str, str],
     fetch: Callable[[str], Awaitable[Path | None]],
     *,
+    fetch_other: Callable[[str], Awaitable[Path | None]] | None = None,
+    unscaled: Callable[[str, Path, CoverFacts], Awaitable[tuple[int, int]]] | None = None,
     local_cover: Path | None = None,
     keep_existing: bool = True,
 ) -> CoverCheck:
-    """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审)."""
+    """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审).
+
+    ``fetch_other`` 取别的站的封面 (默认同 ``fetch``): 调用方应给不进占位图待审清单的取法, 这些图只用来比对, 不是要用的封面.
+    ``unscaled`` 给出超分之前的尺寸 (超分就地放大盘上文件, 低清要按原图判); 默认取盘上尺寸."""
     out = CoverCheck()
     if not thumb_urls:
         return out
+    fetch_other = fetch_other or fetch
     primary_url = thumb_urls[0]
     primary_site = sources.get(primary_url, "")
     primary_path = await fetch(primary_url)
     primary = await asyncio.to_thread(read_cover, primary_path) if primary_path is not None else None
-    if primary is None:
+    if primary is None or primary_path is None:
         return out
-
-    out.checked.add(ImageReviewKind.LOW_RESOLUTION)
-    if primary.short_side < LOW_RESOLUTION_SHORT_SIDE:
-        out.findings.append(
-            ImageFinding(
-                ImageReviewKind.LOW_RESOLUTION,
-                f"主选封面只有 {primary.width}x{primary.height}, 低于 {LOW_RESOLUTION_SHORT_SIDE} 像素",
-                [_candidate(primary_url, primary_site, "primary", primary)],
-            )
-        )
+    primary_size = await unscaled(primary_url, primary_path, primary) if unscaled else (primary.width, primary.height)
 
     # 别的站的封面: 每站第一张, 不与主选同站、同网址.
     seen_sites = {primary_site}
@@ -89,30 +79,44 @@ async def check_covers(
         others.append((url, site))
         if len(others) >= MAX_OTHER_SITES:
             break
-    if others:
-        measured: list[tuple[str, str, CoverFacts, int]] = []
-        for url, site in others:
-            path = await fetch(url)
-            facts = await asyncio.to_thread(read_cover, path) if path is not None else None
-            if facts is not None:
-                measured.append((url, site, facts, distance(primary, facts)))
-        if measured:
-            out.checked.add(ImageReviewKind.COVER_MISMATCH)
-            if all(dist >= MISMATCH_DISTANCE for _, _, _, dist in measured):
-                candidates = [_candidate(primary_url, primary_site, "primary", primary, 0)]
-                candidates += [_candidate(u, s, "other", f, d) for u, s, f, d in measured]
-                out.findings.append(
-                    ImageFinding(
-                        ImageReviewKind.COVER_MISMATCH,
-                        "主选封面与其他站的封面差别都很大, 可能是别的片的图",
-                        candidates,
-                    )
-                )
+    measured: list[tuple[str, str, CoverFacts, tuple[int, int], int]] = []
+    for url, site in others:
+        path = await fetch_other(url)
+        facts = await asyncio.to_thread(read_cover, path) if path is not None else None
+        if facts is not None and path is not None:
+            size = await unscaled(url, path, facts) if unscaled else (facts.width, facts.height)
+            measured.append((url, site, facts, size, distance(primary, facts)))
 
-    if not keep_existing:
-        out.checked.add(ImageReviewKind.LOCAL_DIFFERS)
-        local = await asyncio.to_thread(read_cover, local_cover) if local_cover is not None else None
-        if local is not None and local_cover is not None:
+    def candidates() -> list[dict[str, Any]]:
+        found = [_candidate(primary_url, primary_site, "primary", primary_size, 0)]
+        found += [_candidate(u, s, "other", size, d) for u, s, _, size, d in measured]
+        return found
+
+    out.checked.add(ImageReviewKind.LOW_RESOLUTION)
+    if min(primary_size) < LOW_RESOLUTION_SHORT_SIDE:
+        out.findings.append(
+            ImageFinding(
+                ImageReviewKind.LOW_RESOLUTION,
+                f"主选封面只有 {primary_size[0]}x{primary_size[1]}, 低于 {LOW_RESOLUTION_SHORT_SIDE} 像素"
+                + ("; 下面列出别的站的封面供换用" if measured else ""),
+                candidates(),
+            )
+        )
+
+    # 比对: 没有别的站给封面时无从比 (旧待审结案); 有但都没取到时不动旧待审.
+    if not others or measured:
+        out.checked.add(ImageReviewKind.COVER_MISMATCH)
+    if measured and all(dist >= MISMATCH_DISTANCE for *_, dist in measured):
+        out.findings.append(
+            ImageFinding(
+                ImageReviewKind.COVER_MISMATCH, "主选封面与其他站的封面差别都很大, 可能是别的片的图", candidates()
+            )
+        )
+
+    out.checked.add(ImageReviewKind.LOCAL_DIFFERS)  # 「保留已有图片」开着时没有这个问题, 旧待审随之结案
+    if not keep_existing and local_cover is not None:
+        local = await asyncio.to_thread(read_cover, local_cover)
+        if local is not None:
             dist = distance(primary, local)
             if dist >= MISMATCH_DISTANCE:
                 out.findings.append(
@@ -120,8 +124,8 @@ async def check_covers(
                         ImageReviewKind.LOCAL_DIFFERS,
                         "已有本地封面与新图差别很大, 而「保留已有图片」已关闭: 整理会换掉它",
                         [
-                            _candidate(primary_url, primary_site, "primary", primary, dist),
-                            _candidate(str(local_cover), "", "local", local, dist),
+                            _candidate(primary_url, primary_site, "primary", primary_size, dist),
+                            _candidate(str(local_cover), "", "local", (local.width, local.height), dist),
                         ],
                     )
                 )

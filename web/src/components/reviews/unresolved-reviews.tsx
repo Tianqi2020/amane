@@ -20,7 +20,10 @@ const PAGE_SIZE = 20;
 const KIND_I18N_KEY = exhaustiveRecord<UnresolvedKind>()({
   nfo_field: "unresolved.kind.nfo_field",
   actor_field: "unresolved.kind.actor_field",
+  actor_unverified: "unresolved.kind.actor_unverified",
+  actor_unscraped: "unresolved.kind.actor_unscraped",
   facet_dedup: "unresolved.kind.facet_dedup",
+  tag_dedup: "unresolved.kind.tag_dedup",
   actor_dup: "unresolved.kind.actor_dup",
   unmask: "unresolved.kind.unmask",
   costar: "unresolved.kind.costar",
@@ -41,7 +44,7 @@ export function useUnresolvedBlockedCount(): number {
   return data?.summary.blocked_films ?? 0;
 }
 
-function ItemRow({ item }: { item: UnresolvedItemResponse }) {
+function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -73,13 +76,16 @@ function ItemRow({ item }: { item: UnresolvedItemResponse }) {
           onClick={() =>
             void navigate({
               to: "/nfo-reviews",
-              search: item.ref_id != null ? { tab: target, focus: item.ref_id } : { tab: target },
+              search:
+                item.ref_id != null
+                  ? { tab: target, focus: item.ref_id, film }
+                  : { tab: target, film },
             })
           }
         >
           {t("unresolved.go")}
         </Button>
-      ) : item.ref_id != null ? (
+      ) : item.ref_id != null && item.kind !== "actor_unscraped" ? (
         <Button
           size="compact-xs"
           variant="light"
@@ -138,7 +144,11 @@ function FilmCard({
       <Collapse expanded={open}>
         <Stack gap="xs" pt="sm">
           {film.items.map((item, index) => (
-            <ItemRow key={`${item.kind}-${item.ref_id ?? "x"}-${index}`} item={item} />
+            <ItemRow
+              key={`${item.kind}-${item.ref_id ?? "x"}-${index}`}
+              item={item}
+              film={film.metadata_id}
+            />
           ))}
         </Stack>
       </Collapse>

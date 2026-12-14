@@ -809,6 +809,11 @@ class ActorFieldReview(SQLModel, table=True):
     kept_value: str | int | None = Field(default=None, sa_column=Column(JSON))
     """刮削之后库里留着的值."""
     reason: str = ""
+    fingerprint: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """候选取值集合的摘要; 已处理的行在重刮得到同一集合时不重开, 集合变了就重开 (空串: 旧行, 不重开)."""
+    resolution: str | None = None
+    """人工结论: ``kept`` 保留库里现值."""
+    resolved_at: datetime | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -1669,9 +1674,15 @@ class UnresolvedKind(StrEnum):
     NFO_FIELD = "nfo_field"
     """旧 NFO 导入的字段冲突待审 (``nfo_field_reviews``)."""
     ACTOR_FIELD = "actor_field"
-    """这部片的演员有字段取值待审 (``actor_field_reviews``)."""
+    """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``)."""
+    ACTOR_UNVERIFIED = "actor_unverified"
+    """演员的站点结果已采用、但页面主名不是这个演员、身份未核实 (``actor_field_reviews`` 里 ``kind=unverified``); 只是提示."""
+    ACTOR_UNSCRAPED = "actor_unscraped"
+    """这部片挂的演员还没刮削过演员资料 (没有站点快照, 也没有完成的演员刮削任务)."""
     FACET_DEDUP = "facet_dedup"
     """演员 / 片商 / 发行商 / 系列 / 导演的写法查重待审 (``facet_dedup_reviews``)."""
+    TAG_DEDUP = "tag_dedup"
+    """标签的写法查重待审 (``facet_dedup_reviews`` 里 ``kind=tag``)."""
     ACTOR_DUP = "actor_dup"
     """演员库里两条实体疑似同一人 (``facet_dedup_reviews`` 里 ``source=site_id`` 的待审)."""
     UNMASK = "unmask"
@@ -1701,6 +1712,10 @@ class ImageReviewResolution(StrEnum):
     """用户选了一张作封面 (封面字段随之锁定)."""
     KEPT = "kept"
     """用户选「保持现状」."""
+    KEEP_LOCAL = "keep_local"
+    """「与已有图片不同」: 用户选保留本地图; 整理这部片时按「保留已有图片」处理 (不替换本地图)."""
+    SUPERSEDED = "superseded"
+    """同一部片在别的待审上选定了封面, 这条随之结案 (原因见 ``note``)."""
     CLEARED = "cleared"
     """重刮后不再有这个问题, 自动结案."""
 
@@ -1722,6 +1737,8 @@ class ImageReview(SQLModel, table=True):
     """候选网址集合的摘要; 重刮得到同一集合且用户已处理时不重开."""
     reason: str = ""
     chosen_url: str | None = None
+    note: str = ""
+    """结案原因 (自动结案、随别的待审结案时写明)."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
     resolved_at: datetime | None = None

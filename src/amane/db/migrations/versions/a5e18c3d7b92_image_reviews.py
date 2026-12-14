@@ -1,4 +1,5 @@
-"""image reviews: 封面待审 (各站封面差别太大、只有低清图、与已有本地图片不同), 每部每种问题一行 (落盘前确认, Q194).
+"""image reviews: 封面待审 (各站封面差别太大、只有低清图、与已有本地图片不同), 每部每种问题一行 (落盘前确认, Q194);
+演员字段待审加候选指纹与结案记录.
 
 Revision ID: a5e18c3d7b92
 Revises: c7a3e5b19d40
@@ -29,11 +30,16 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("status", sa.Enum("PENDING", "RESOLVED", name="imagereviewstatus"), nullable=False),
-        sa.Column("resolution", sa.Enum("CHOSEN", "KEPT", "CLEARED", name="imagereviewresolution"), nullable=True),
+        sa.Column(
+            "resolution",
+            sa.Enum("CHOSEN", "KEPT", "KEEP_LOCAL", "SUPERSEDED", "CLEARED", name="imagereviewresolution"),
+            nullable=True,
+        ),
         sa.Column("candidates", sa.JSON(), nullable=False),
         sa.Column("fingerprint", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("reason", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("chosen_url", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+        sa.Column("note", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("updated_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("resolved_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),
@@ -41,11 +47,21 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("metadata_id", "kind", name="uq_image_reviews_metadata_kind"),
     )
+    with op.batch_alter_table("actor_field_reviews") as batch_op:
+        batch_op.add_column(
+            sa.Column("fingerprint", sqlmodel.sql.sqltypes.AutoString(), server_default="", nullable=False)
+        )
+        batch_op.add_column(sa.Column("resolution", sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+        batch_op.add_column(sa.Column("resolved_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True))
     op.create_index(op.f("ix_image_reviews_metadata_id"), "image_reviews", ["metadata_id"], unique=False)
     op.create_index(op.f("ix_image_reviews_status"), "image_reviews", ["status"], unique=False)
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("actor_field_reviews") as batch_op:
+        batch_op.drop_column("resolved_at")
+        batch_op.drop_column("resolution")
+        batch_op.drop_column("fingerprint")
     op.drop_index(op.f("ix_image_reviews_status"), table_name="image_reviews")
     op.drop_index(op.f("ix_image_reviews_metadata_id"), table_name="image_reviews")
     op.drop_table("image_reviews")

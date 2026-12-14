@@ -18,6 +18,10 @@ from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
+class ImageAlreadyResolved(Exception):
+    """封面待审已经被处理过."""
+
+
 @dataclass(frozen=True)
 class ImageFinding:
     """一次封面检查发现的问题."""
@@ -61,6 +65,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                     continue
                 row.status = ImageReviewStatus.RESOLVED
                 row.resolution = ImageReviewResolution.CLEARED
+                row.note = "重刮后不再有这个问题 (或已无法比较), 自动结案"
                 row.resolved_at = now
                 row.updated_at = now
                 session.add(row)
@@ -80,6 +85,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 row.resolution = None
                 row.resolved_at = None
                 row.chosen_url = None
+                row.note = ""
                 row.candidates = finding.candidates
                 row.fingerprint = fingerprint
                 row.reason = finding.reason
@@ -94,9 +100,16 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             return await session.get(ImageReview, review_id)
 
     async def page_image_reviews(
-        self, *, status: ImageReviewStatus | None = None, offset: int = 0, limit: int = 50
+        self,
+        *,
+        status: ImageReviewStatus | None = None,
+        metadata_id: int | None = None,
+        offset: int = 0,
+        limit: int = 50,
     ) -> tuple[list[ImageReviewRow], int]:
         conditions = [] if status is None else [col(ImageReview.status) == status]
+        if metadata_id is not None:
+            conditions.append(col(ImageReview.metadata_id) == metadata_id)
         async with self._session() as session:
             stmt = (
                 select(ImageReview, Metadata.number, Metadata.title)
@@ -111,14 +124,23 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
         return [ImageReviewRow(review, number, title) for review, number, title in rows], total
 
     async def settle_image_review(
-        self, review_id: int, resolution: ImageReviewResolution, *, chosen_url: str | None = None
+        self,
+        review_id: int,
+        resolution: ImageReviewResolution,
+        *,
+        chosen_url: str | None = None,
+        supersede_others: bool = False,
     ) -> ImageReview | None:
-        """人工结案 (选定封面已由调用方写进影片并锁定)."""
+        """人工结案 (选定封面已由调用方写进影片并锁定). 不存在返回 ``None``; 已经不是待审抛 ``ImageAlreadyResolved``.
+
+        ``supersede_others``: 同一部片其余待审的封面问题一并结案 (``SUPERSEDED``, 原因记在 ``note``): 封面已选定, 别的比对依据作废."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
             if row is None:
                 return None
+            if row.status is not ImageReviewStatus.PENDING:
+                raise ImageAlreadyResolved(review_id)
             now = _utcnow()
             row.status = ImageReviewStatus.RESOLVED
             row.resolution = resolution
@@ -126,6 +148,33 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
+            if supersede_others:
+                others = (
+                    await session.exec(
+                        select(ImageReview).where(
+                            col(ImageReview.metadata_id) == row.metadata_id,
+                            col(ImageReview.id) != review_id,
+                            col(ImageReview.status) == ImageReviewStatus.PENDING,
+                        )
+                    )
+                ).all()
+                for other in others:
+                    other.status = ImageReviewStatus.RESOLVED
+                    other.resolution = ImageReviewResolution.SUPERSEDED
+                    other.note = f"同一部片已在「{row.kind.value}」上选定封面, 这条随之结案"
+                    other.resolved_at = now
+                    other.updated_at = now
+                    session.add(other)
             await session.commit()
             await session.refresh(row)
             return row
+
+    async def keeps_local_image(self, metadata_id: int) -> bool:
+        """用户对这部片的「与已有图片不同」选了保留本地图 (整理时按「保留已有图片」处理)."""
+        async with self._session() as session:
+            stmt = select(ImageReview.id).where(
+                col(ImageReview.metadata_id) == metadata_id,
+                col(ImageReview.kind) == ImageReviewKind.LOCAL_DIFFERS,
+                col(ImageReview.resolution) == ImageReviewResolution.KEEP_LOCAL,
+            )
+            return (await session.exec(stmt)).first() is not None

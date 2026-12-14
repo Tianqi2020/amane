@@ -36,10 +36,12 @@ export function useImageReviewPendingCount(): number {
 function Candidate({
   candidate,
   busy,
+  chooseLabel,
   onChoose,
 }: {
   candidate: ImageCandidate;
   busy: boolean;
+  chooseLabel: string;
   onChoose: () => void;
 }) {
   const { t } = useTranslation("nfoReviews");
@@ -83,7 +85,7 @@ function Candidate({
       </Text>
       {!isLocal && (
         <Button size="compact-xs" variant="light" disabled={busy} onClick={onChoose}>
-          {t("images.choose")}
+          {chooseLabel}
         </Button>
       )}
     </Stack>
@@ -97,7 +99,7 @@ function ReviewCard({
 }: {
   item: ImageReviewItem;
   busy: boolean;
-  onResolve: (id: number, action: "choose" | "keep", url?: string) => void;
+  onResolve: (id: number, action: "choose" | "keep" | "keep_local", url?: string) => void;
 }) {
   const { t } = useTranslation("nfoReviews");
   return (
@@ -123,16 +125,32 @@ function ReviewCard({
           <Text size="xs" c="dimmed">
             {item.reason}
           </Text>
+          {item.note !== "" && (
+            <Text size="xs" c="dimmed">
+              {item.note}
+            </Text>
+          )}
         </Box>
         {item.status === "pending" ? (
-          <Button
-            size="compact-xs"
-            variant="default"
-            disabled={busy}
-            onClick={() => onResolve(item.id, "keep")}
-          >
-            {t("images.keep")}
-          </Button>
+          item.kind === "local_differs" ? (
+            <Button
+              size="compact-xs"
+              variant="default"
+              disabled={busy}
+              onClick={() => onResolve(item.id, "keep_local")}
+            >
+              {t("images.keepLocal")}
+            </Button>
+          ) : (
+            <Button
+              size="compact-xs"
+              variant="default"
+              disabled={busy}
+              onClick={() => onResolve(item.id, "keep")}
+            >
+              {t("images.keep")}
+            </Button>
+          )
         ) : (
           <Badge color="teal" variant="light">
             {item.resolution != null ? t(`images.resolution.${item.resolution}`) : t("resolved")}
@@ -145,6 +163,7 @@ function ReviewCard({
             key={`${candidate.role}-${candidate.url}`}
             candidate={candidate}
             busy={busy || item.status !== "pending"}
+            chooseLabel={item.kind === "local_differs" ? t("images.useNew") : t("images.choose")}
             onChoose={() => onResolve(item.id, "choose", candidate.url)}
           />
         ))}
@@ -153,14 +172,19 @@ function ReviewCard({
   );
 }
 
-/** 图片待审: 缩略图并排对比, 点一张就定 (封面锁定为它); 也可保持现状. */
-export function ImageReviews() {
+/** 图片待审: 缩略图并排对比, 点一张就定 (封面锁定为它); 也可保持现状. ``film`` 只看这部片 (从落盘前确认跳来). */
+export function ImageReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const { data, isLoading } = useQuery(
     listImageReviewsOptions({
-      query: { status: "pending", offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+      query: {
+        status: "pending",
+        offset: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+        ...(film != null ? { metadata_id: film } : {}),
+      },
     }),
   );
   const options = {

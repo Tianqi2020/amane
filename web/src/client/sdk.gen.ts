@@ -1079,7 +1079,7 @@ export const listUnresolved = <ThrowOnError extends boolean = false>(options?: O
 /**
  * Resolve Actor Field Review
  *
- * 确认演员字段待审「保留库里现值」: 结案, 之后的演员刮削不再重开这一行.
+ * 确认演员字段待审「保留库里现值」: 结案并记下时间; 之后的演员刮削候选没变就不重开这一行.
  */
 export const resolveActorFieldReview = <ThrowOnError extends boolean = false>(options: Options<ResolveActorFieldReviewData, ThrowOnError>): RequestResult<ResolveActorFieldReviewResponses, ResolveActorFieldReviewErrors, ThrowOnError> => (options.client ?? client).post<ResolveActorFieldReviewResponses, ResolveActorFieldReviewErrors, ThrowOnError>({ url: '/api/reviews/actor-field/{review_id}/resolve', ...options });
 
@@ -1091,7 +1091,7 @@ export const listImageReviews = <ThrowOnError extends boolean = false>(options?:
 /**
  * Resolve Image Review
  *
- * 选定一张封面 (写进影片并锁定封面字段), 或保持现状; 两者都结案.
+ * 选定一张封面 (写进影片并锁定封面字段, 清掉从旧封面裁出的海报), 或保持现状 / 保留本地图; 都结案.
  */
 export const resolveImageReview = <ThrowOnError extends boolean = false>(options: Options<ResolveImageReviewData, ThrowOnError>): RequestResult<ResolveImageReviewResponses, ResolveImageReviewErrors, ThrowOnError> => (options.client ?? client).post<ResolveImageReviewResponses, ResolveImageReviewErrors, ThrowOnError>({
     url: '/api/reviews/images/{review_id}/resolve',
