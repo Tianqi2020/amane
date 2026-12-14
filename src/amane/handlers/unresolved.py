@@ -1,32 +1,61 @@
-"""落盘前确认: 影片还有待审项 (字段冲突、演员 / 片商写法、打码还原、共演、封面) 时整理前搁置, 待人工处理后放行.
+"""落盘前确认: 影片还有待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削) 时整理前搁置, 待人工处理后放行.
 
 未决项的来源与归拢见 ``db/repos/unresolved.py``; 本模块只做整理用的筛选与说明. 门槛在整理内部判 (同 ``identity_gate``),
-已经在队列里的整理任务同样被拦下; 搁置的文件不移动、不写 NFO、不动图片.
+已经在队列里的整理任务同样被拦下; 搁置的文件不移动、不写 NFO、不动图片. 每个文件开始整理前现查一次这部片的未决项
+(不用任务开始时的快照: 整理很久, 其间刮削可能新记了待审).
+
+时序: 影片刮削完成后才排演员刮削, 刮完这部片的演员资料前, 这部片会因 ``actor_unscraped`` 被搁置 (自动整理会在演员刮完后再次
+排整理, 手动整理要等); ``actor_scraping.auto_scrape`` 关着时没有人会去刮演员, 这一类不挡.
+变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
 """
 
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from ..db.models import UnresolvedKind
 from ..db.repos.unresolved import UnresolvedItem
 
+if TYPE_CHECKING:
+    from ..config import HotSettings
+    from ..db.repository import Repository
 
-def gate_kinds(names: Iterable[str]) -> frozenset[UnresolvedKind]:
-    """设置里的类别名 (``nfo.gate_kinds``) -> 枚举; 不认识的忽略."""
-    known = {kind.value: kind for kind in UnresolvedKind}
-    return frozenset(known[name] for name in names if name in known)
+KIND_LABEL: dict[UnresolvedKind, str] = {
+    UnresolvedKind.NFO_FIELD: "NFO 字段冲突",
+    UnresolvedKind.ACTOR_FIELD: "演员字段待审",
+    UnresolvedKind.ACTOR_UNVERIFIED: "演员身份未核实",
+    UnresolvedKind.ACTOR_UNSCRAPED: "演员资料未刮削",
+    UnresolvedKind.FACET_DEDUP: "写法查重",
+    UnresolvedKind.TAG_DEDUP: "标签写法查重",
+    UnresolvedKind.ACTOR_DUP: "演员重复",
+    UnresolvedKind.UNMASK: "打码还原",
+    UnresolvedKind.COSTAR: "共演待审",
+    UnresolvedKind.IMAGE: "封面待审",
+}
 
 
-def unresolved_gate(
-    items: Mapping[int, list[UnresolvedItem]], metadata_id: int | None, kinds: Collection[UnresolvedKind]
+def enabled_kinds(hot: HotSettings) -> frozenset[UnresolvedKind]:
+    """现在会挡落盘的类别: 全部减去 ``nfo.gate_disabled_kinds``; 演员刮削没开自动时演员资料未刮削不挡."""
+    disabled = set(hot.nfo.gate_disabled_kinds)
+    kinds = {kind for kind in UnresolvedKind if kind.value not in disabled}
+    if not hot.actor_scraping.auto_scrape:
+        kinds.discard(UnresolvedKind.ACTOR_UNSCRAPED)
+    return frozenset(kinds)
+
+
+async def unresolved_gate(
+    repo: Repository, metadata_id: int | None, kinds: frozenset[UnresolvedKind]
 ) -> list[UnresolvedItem]:
     """这部片挡落盘的未决项 (只算 ``kinds`` 里的类别); 空表示可以整理."""
-    if metadata_id is None:
+    if metadata_id is None or not kinds:
         return []
-    return [item for item in items.get(metadata_id, ()) if item.kind in kinds]
+    return (await repo.unresolved_items([metadata_id], kinds)).get(metadata_id, [])
 
 
 def describe(held: Iterable[UnresolvedItem]) -> str:
-    """类别与条数的一行说明, 例 ``nfo_field×2, image×1``."""
-    counts = Counter(item.kind.value for item in held)
-    return ", ".join(f"{kind}×{n}" for kind, n in sorted(counts.items()))
+    """类别与条数的一行中文说明, 例 ``NFO 字段冲突×2, 封面待审×1``."""
+    counts = Counter(item.kind for item in held)
+    return ", ".join(
+        f"{KIND_LABEL[kind]}×{n}"
+        for kind, n in sorted(counts.items(), key=lambda kv: list(UnresolvedKind).index(kv[0]))
+    )

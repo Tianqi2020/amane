@@ -2491,7 +2491,7 @@ export const listUnresolvedInfiniteOptions = (options?: Options<ListUnresolvedDa
 /**
  * Resolve Actor Field Review
  *
- * 确认演员字段待审「保留库里现值」: 结案, 之后的演员刮削不再重开这一行.
+ * 确认演员字段待审「保留库里现值」: 结案并记下时间; 之后的演员刮削候选没变就不重开这一行.
  */
 export const resolveActorFieldReviewMutation = (options?: Partial<Options<ResolveActorFieldReviewData>>): UseMutationOptions<ResolveActorFieldReviewResponse, ResolveActorFieldReviewError, Options<ResolveActorFieldReviewData>> => {
     const mutationOptions: UseMutationOptions<ResolveActorFieldReviewResponse, ResolveActorFieldReviewError, Options<ResolveActorFieldReviewData>> = {
@@ -2558,7 +2558,7 @@ export const listImageReviewsInfiniteOptions = (options?: Options<ListImageRevie
 /**
  * Resolve Image Review
  *
- * 选定一张封面 (写进影片并锁定封面字段), 或保持现状; 两者都结案.
+ * 选定一张封面 (写进影片并锁定封面字段, 清掉从旧封面裁出的海报), 或保持现状 / 保留本地图; 都结案.
  */
 export const resolveImageReviewMutation = (options?: Partial<Options<ResolveImageReviewData>>): UseMutationOptions<ResolveImageReviewResponse, ResolveImageReviewError, Options<ResolveImageReviewData>> => {
     const mutationOptions: UseMutationOptions<ResolveImageReviewResponse, ResolveImageReviewError, Options<ResolveImageReviewData>> = {

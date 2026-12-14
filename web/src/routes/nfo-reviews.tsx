@@ -23,6 +23,7 @@ import { z } from "zod";
 import {
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
+  listUnresolvedQueryKey,
   resolveNfoReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
@@ -67,6 +68,8 @@ const nfoReviewsSearchSchema = z.object({
   tab: z.enum(TABS).catch("nfo").default("nfo"),
   /** 从「落盘前确认」跳来时要定位的审核条目 id (所在标签页的行 ``review-<标签>-<id>``). */
   focus: z.coerce.number().int().optional().catch(undefined),
+  /** 只看这部片的审核条目 (影片 id): 待审多、目标条目不在第一页时用它定位; 审核页上可点掉. */
+  film: z.coerce.number().int().optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/nfo-reviews")({
@@ -278,9 +281,20 @@ function useFocusRow(tab: string, focus: number | undefined) {
 
 function NfoReviewsPage() {
   const { t } = useTranslation("nfoReviews");
-  const { tab, focus } = Route.useSearch();
+  const { tab, focus, film } = Route.useSearch();
   const navigate = Route.useNavigate();
+  const queryClient = useQueryClient();
   useFocusRow(tab, focus);
+  // 别的标签页里处理完一条, 「落盘前确认」的汇总、列表与徽标要跟着刷新.
+  useEffect(
+    () =>
+      queryClient.getMutationCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "success") {
+          void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+        }
+      }),
+    [queryClient],
+  );
   const dedupPending = useFacetDedupPendingCount();
   const costarPending = useCostarPendingCount();
   const unmaskPending = useUnmaskPendingCount();
@@ -289,6 +303,20 @@ function NfoReviewsPage() {
   return (
     <Stack gap="md">
       <Title order={2}>{t("title")}</Title>
+      {film != null && tab !== "unresolved" && (
+        <Group gap="xs">
+          <Badge variant="light" color="blue" tt="none">
+            {t("filmFilter", { id: film })}
+          </Badge>
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            onClick={() => void navigate({ search: { tab } })}
+          >
+            {t("filmFilterClear")}
+          </Button>
+        </Group>
+      )}
       <Tabs
         value={tab}
         onChange={(v) => {
@@ -364,7 +392,7 @@ function NfoReviewsPage() {
           </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="nfo" pt="md">
-          <NfoConflicts />
+          <NfoConflicts film={film} />
         </Tabs.Panel>
         <Tabs.Panel value="series" pt="md">
           <SeriesFolderReviews />
@@ -379,23 +407,23 @@ function NfoReviewsPage() {
           <FacetDedupReviews />
         </Tabs.Panel>
         <Tabs.Panel value="costars" pt="md">
-          <CostarReviews />
+          <CostarReviews film={film} />
         </Tabs.Panel>
         <Tabs.Panel value="unmask" pt="md">
-          <UnmaskReviews />
+          <UnmaskReviews metadataId={film} />
         </Tabs.Panel>
         <Tabs.Panel value="unresolved" pt="md">
           <UnresolvedReviews />
         </Tabs.Panel>
         <Tabs.Panel value="images" pt="md">
-          <ImageReviews />
+          <ImageReviews film={film} />
         </Tabs.Panel>
       </Tabs>
     </Stack>
   );
 }
 
-function NfoConflicts() {
+function NfoConflicts({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<NfoReviewStatus>("pending");
@@ -405,7 +433,14 @@ function NfoConflicts() {
   const retry = useReviewRetry();
 
   const { data, isLoading } = useQuery(
-    listNfoReviewsOptions({ query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE } }),
+    listNfoReviewsOptions({
+      query: {
+        status,
+        offset: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+        ...(film != null ? { metadata_id: film } : {}),
+      },
+    }),
   );
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));

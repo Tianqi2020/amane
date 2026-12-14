@@ -13,7 +13,7 @@
 - 其它功能: ``agent.*``、``media_server.*``、``discard.*``、``semantic.*``、``facet_dedup.*``、``actor_scraping.*``、
   ``feature_tags.*``、``library_defaults.*``、``test_mode.*``、站点的 ``languages`` (仅演员资料的维基取词条用).
 - ``rating.*``: 综合评分由仓库经 ``rating_config`` 读取进程内当前值, 不属于处理器持有的那份设置.
-- ``scraping.keep_existing_images`` 与 ``nfo.series_folder_check|duplicate_check|gate_kinds|backup_existing``: 只决定整理是否执行,
+- ``scraping.keep_existing_images`` 与 ``nfo.series_folder_check|duplicate_check|gate_disabled_kinds|backup_existing``: 只决定整理是否执行,
   不决定写出什么.
 - ``nfo_import.auto_on_scrape``: 决定本次是否进入旧 NFO 导入, 步骤一旦记录, 它必然已生效.
 """

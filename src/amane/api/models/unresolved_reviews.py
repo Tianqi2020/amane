@@ -31,7 +31,7 @@ class UnresolvedSummaryResponse(BaseModel):
     by_kind: dict[UnresolvedKind, int]
     """各类未决项影响的影片数."""
     gate_kinds: list[UnresolvedKind]
-    """当前设置里会挡落盘的类别 (``nfo.gate_kinds``); 汇总与列表只算这些."""
+    """当前会挡落盘的类别 (全部减去 ``nfo.gate_disabled_kinds``); 汇总与列表只算这些."""
 
 
 class UnresolvedListResponse(BaseModel):
@@ -62,6 +62,7 @@ class ImageReviewItem(BaseModel):
     reason: str
     candidates: list[ImageCandidate]
     chosen_url: str | None
+    note: str
     updated_at: datetime
 
 
@@ -72,9 +73,11 @@ class ImageReviewListResponse(BaseModel):
 
 class ImageReviewAction(StrEnum):
     CHOOSE = "choose"
-    """用选中的一张作封面 (封面字段随之锁定)."""
+    """用选中的一张作封面 (封面字段随之锁定, 从旧封面裁出的海报一并清掉, 整理时从新封面重裁); 「与已有图片不同」里就是「用新图」."""
     KEEP = "keep"
-    """保持现状, 结案."""
+    """保持现状 (封面和海报都不动), 结案; 「与已有图片不同」不适用, 要选「用新图」或「保留本地图」."""
+    KEEP_LOCAL = "keep_local"
+    """只用于「与已有图片不同」: 保留本地图, 整理这部片时按「保留已有图片」处理 (不替换本地图), 结案."""
 
 
 class ImageReviewResolveRequest(BaseModel):

@@ -24,7 +24,7 @@ from amane.db.models import (
     UnmaskRecord,
     UnresolvedKind,
 )
-from amane.db.repos import ActorFieldReviewDraft, ImageFinding
+from amane.db.repos import ActorFieldAlreadyResolved, ActorFieldReviewDraft, ImageFinding
 from amane.enums import MetadataField
 
 if TYPE_CHECKING:
@@ -37,6 +37,15 @@ async def _film(repo: Repository, number: str, **fields) -> int:
     meta = await repo.upsert_metadata(number=number, **fields)
     assert meta.id is not None
     return meta.id
+
+
+async def _scraped(repo: Repository) -> None:
+    """所有演员都当作刮削过 (有 sougouwiki 以外的站点快照), 免得 ``actor_unscraped`` 干扰别的类别的断言."""
+    async with repo._write_session() as session:
+        for actor in (await session.exec(select(Actor))).all():
+            actor.raw = {"javdb": {}}
+            session.add(actor)
+        await session.commit()
 
 
 async def _kinds(repo: Repository, *ids: int) -> dict[int, set[UnresolvedKind]]:
@@ -62,6 +71,7 @@ async def _facet_review(repo: Repository, kind: FacetKind, names: list[str], **k
 
 async def test_clean_film_has_no_items(repo: Repository) -> None:
     a = await _film(repo, "AAA-001", actors=["甲"], studio="S1")
+    await _scraped(repo)
     assert await repo.unresolved_items([a]) == {}
     summary = await repo.unresolved_summary()
     assert (summary.blocked_films, summary.by_kind) == (0, {})
@@ -111,6 +121,7 @@ async def test_actor_level_items_block_every_film_of_the_actor(repo: Repository)
     a = await _film(repo, "AAA-001", actors=["甲"])
     b = await _film(repo, "AAA-002", actors=["甲", "乙"])
     c = await _film(repo, "AAA-003", actors=["乙"])
+    await _scraped(repo)
     async with repo._session() as session:
         actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
     assert actor_id is not None
@@ -129,12 +140,12 @@ async def test_facet_dedup_actor_and_studio_and_site_id(repo: Repository) -> Non
     a = await _film(repo, "AAA-001", actors=["甲"], studio="片商一")
     b = await _film(repo, "AAA-002", actors=["甲甲"], studio="片商 一")
     c = await _film(repo, "AAA-003", actors=["丙"], studio="其他")
+    await _scraped(repo)
     await _facet_review(repo, FacetKind.ACTOR, ["甲", "甲甲"])
     await _facet_review(repo, FacetKind.STUDIO, ["片商一", "片商 一"])
     await _facet_review(repo, FacetKind.ACTOR, ["丙", "丁"], source=FacetDedupSource.SITE_ID)
-    # 不挡: 已驳回、标签
+    # 不挡: 已驳回
     await _facet_review(repo, FacetKind.ACTOR, ["其他人", "另一人"], status=FacetDedupStatus.REJECTED)
-    await _facet_review(repo, FacetKind.TAG, ["x", "y"])
     assert await _kinds(repo, a, b, c) == {
         a: {UnresolvedKind.FACET_DEDUP},
         b: {UnresolvedKind.FACET_DEDUP},
@@ -148,6 +159,7 @@ async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
     a = await _film(repo, "AAA-001", actors=["甲"])
     b = await _film(repo, "AAA-002")
     c = await _film(repo, "AAA-003")
+    await _scraped(repo)
     for number, meta_id in (("AAA-001", a), ("AAA-002", b), ("AAA-003", c)):
         await repo.create_media_file(
             await _lib(repo, number),
@@ -174,7 +186,7 @@ async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
     }
     assert await repo.unresolved_items([a], set()) == {}
     summary = await repo.unresolved_summary()
-    assert summary.blocked_films == 1 and summary.ready_films == 2
+    assert summary.blocked_films == 1 and summary.ready_films == 2  # 有文件且还没整理过、没有未决项的: b、c
     assert summary.by_kind == {UnresolvedKind.NFO_FIELD: 1, UnresolvedKind.FACET_DEDUP: 1}
     assert (await repo.unresolved_summary({UnresolvedKind.COSTAR})).blocked_films == 0
     page, total = await repo.page_unresolved_metadata(None, offset=0, limit=10)
@@ -194,4 +206,98 @@ def test_config_literal_matches_enum_and_default_gates_everything() -> None:
     from amane.config.manager import UnresolvedGateKind
 
     assert set(typing.get_args(UnresolvedGateKind.__value__)) == {k.value for k in UnresolvedKind}
-    assert set(NfoConfig().gate_kinds) == {k.value for k in UnresolvedKind}
+    assert NfoConfig().gate_disabled_kinds == []  # 默认一类都不关: 以后新增的类别默认就挡
+
+
+async def test_tag_dedup_blocks_by_default(repo: Repository) -> None:
+    a = await _film(repo, "AAA-001", tags=["剧情", "劇情"])
+    b = await _film(repo, "AAA-002", tags=["其他"])
+    await _facet_review(repo, FacetKind.TAG, ["剧情", "劇情"])
+    assert await _kinds(repo, a, b) == {a: {UnresolvedKind.TAG_DEDUP}}
+    assert (await repo.blocked_metadata_by_kind({UnresolvedKind.TAG_DEDUP}))[UnresolvedKind.TAG_DEDUP] == {a}
+
+
+async def test_other_facets_resolve_to_films(repo: Repository) -> None:
+    a = await _film(repo, "AAA-001", publisher="发行一", series="系列一", directors=["导演甲"])
+    b = await _film(repo, "AAA-002", publisher="发行二")
+    await _facet_review(repo, FacetKind.PUBLISHER, ["发行一", "发行 一"])
+    await _facet_review(repo, FacetKind.SERIES, ["系列一", "系列 一"])
+    await _facet_review(repo, FacetKind.DIRECTOR, ["导演甲", "导演乙"])
+    found = await repo.unresolved_items([a, b])
+    assert {i.kind for i in found[a]} == {UnresolvedKind.FACET_DEDUP} and len(found[a]) == 3
+    assert b not in found
+    assert {"发行商写法查重待审: 发行一 / 发行 一"} <= {i.detail for i in found[a]}
+
+
+async def test_actor_unscraped_and_unverified_are_separate_kinds(repo: Repository) -> None:
+    a = await _film(repo, "AAA-001", actors=["甲"])
+    b = await _film(repo, "AAA-002", actors=["乙"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(col(Actor.name) == "乙"))).one()
+        actor.raw = {"javdb": {}}
+        session.add(actor)
+        await session.commit()
+        actor_id = actor.id
+    assert await _kinds(repo, a, b) == {a: {UnresolvedKind.ACTOR_UNSCRAPED}}
+    # 只有艺名核对留下的 sougouwiki 快照不算刮削过
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(col(Actor.name) == "甲"))).one()
+        actor.raw = {"sougouwiki": {}}
+        session.add(actor)
+        await session.commit()
+    assert await _kinds(repo, a) == {a: {UnresolvedKind.ACTOR_UNSCRAPED}}
+    assert actor_id is not None
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.UNVERIFIED, {"1990-01-01": ["a"]}, None, "")]
+    )
+    assert await _kinds(repo, b) == {b: {UnresolvedKind.ACTOR_UNVERIFIED}}
+    blocked = await repo.blocked_metadata_by_kind()
+    assert blocked[UnresolvedKind.ACTOR_UNVERIFIED] == {b} and blocked[UnresolvedKind.ACTOR_UNSCRAPED] == {a}
+    assert UnresolvedKind.ACTOR_FIELD not in blocked
+
+
+async def test_actor_field_fingerprint_reopens_only_when_candidates_change(repo: Repository) -> None:
+    a = await _film(repo, "AAA-001", actors=["甲"])
+    await _scraped(repo)
+    async with repo._session() as session:
+        actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
+    assert actor_id is not None
+
+    def draft(values: dict[str, list[str]]) -> list[ActorFieldReviewDraft]:
+        return [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, values, "1990-01-01", "分歧")]
+
+    await repo.replace_actor_field_reviews(actor_id, draft({"1990-01-01": ["a"], "1991-01-01": ["b"]}))
+    review = (await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING))[0]
+    assert review.id is not None
+    items = (await repo.unresolved_items([a]))[a]
+    assert "1991-01-01" in items[0].detail and "库里现值: 1990-01-01" in items[0].detail
+    done = await repo.resolve_actor_field_review(review.id)
+    assert done is not None and done.resolution == "kept" and done.resolved_at is not None
+    with pytest.raises(ActorFieldAlreadyResolved):
+        await repo.resolve_actor_field_review(review.id)
+    # 候选没变: 重刮不重开
+    await repo.replace_actor_field_reviews(actor_id, draft({"1991-01-01": ["b"], "1990-01-01": ["a"]}))
+    assert await _kinds(repo, a) == {}
+    # 候选变了: 重开
+    await repo.replace_actor_field_reviews(actor_id, draft({"1990-01-01": ["a"], "1992-02-02": ["c"]}))
+    assert await _kinds(repo, a) == {a: {UnresolvedKind.ACTOR_FIELD}}
+
+
+async def test_superseded_unmask_does_not_block(repo: Repository) -> None:
+    from datetime import UTC, datetime
+
+    a = await _film(repo, "AAA-001")
+    async with repo._write_session() as session:
+        session.add(
+            UnmaskRecord(
+                metadata_id=a,
+                field=MetadataField.TITLE,
+                original="痴●",
+                restored="痴●",
+                pending=1,
+                superseded_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+    assert await repo.unresolved_items([a]) == {}
+    assert UnresolvedKind.UNMASK not in await repo.blocked_metadata_by_kind()
