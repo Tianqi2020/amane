@@ -221,6 +221,20 @@ export const SETTINGS_LAYOUT = [
       },
       { id: "performer_flag", blocks: [{ section: "performer_flag" }] },
       {
+        id: "javlibrary_sync",
+        blocks: [
+          {
+            section: "javlibrary_sync",
+            advanced: [
+              "interval_min_s",
+              "interval_max_s",
+              "list_interval_min_s",
+              "list_interval_max_s",
+            ],
+          },
+        ],
+      },
+      {
         id: "library_view",
         blocks: [{ section: "completeness" }, { section: "feature_tags" }, { section: "semantic" }],
       },

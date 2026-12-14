@@ -15,6 +15,7 @@ from .manager import (
     FacetNamesExclude,
     FileMarksConfig,  # (fork)
     HotSettings,
+    JavlibrarySyncConfig,  # (fork)
     LegacyCleanupConfig,
     LLMConfig,
     LoggingConfig,
@@ -57,6 +58,7 @@ __all__ = [
     "FacetNamesExclude",
     "FileMarksConfig",  # (fork)
     "HotSettings",
+    "JavlibrarySyncConfig",  # (fork)
     "LLMConfig",
     "LegacyCleanupConfig",
     "LoggingConfig",
