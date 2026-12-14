@@ -32,7 +32,8 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
 
 - **同源的站不算**: 每一对按它自己的站 id 一致的站点组 (``pair.agree``) 动态排除 (javdb / theporndb / minnano 的影片署名和它们自己的站 id 是同一个判断, 不能各算一票);
   wikipedia 靠 ``fanza`` 一致时再排除 dmm 组 (fanza 女优 id 就是 DMM 自己的记录); 旧 NFO (``local_nfo``) 恒排除 (``CROSS_CREDIT_EXCLUDED_GROUPS``).
-- **只认单人署名**: 去掉男优后该站署名只剩 1 个名字 (就是对方的名字) 才记一条; 多人片、javlibrary 名单被截断的 (``is_capped_javlibrary``, 由调用方在取数时去掉) 都不算.
+- **多人片可以算, 合演不算**: 该站 (已去掉男优的) 名单里没有这一方、有对方的名字就记一条, 名单几人不限; 但只要这部片有任何一个来源 (含旧 NFO 与被同源排除的站)
+  同时列出这一方独有的名字和对方的名字, 就可能是两个人合演、站点漏列了一方, 这部片整部不产生交叉署名. javlibrary 名单被截断的 (``is_capped_javlibrary``) 由调用方在取数时整站去掉.
 - **要有锚**: 这部片至少有一个来源 (含旧 NFO, 它只证明挂接, 不算佐证) 署着这一方独有的名字, 才算这部片确实是这一方的; 否则可能是别名污染 (Q181 型: 别名表里混进了别人的名字).
 - 两边别名表互相收着对方的正式名时, 判「署名里有没有自己」要把对方的正式名从自己的名字集合里去掉; 只单向收录时不去.
 
@@ -423,8 +424,8 @@ def _excluded_groups(pair: _Pair) -> frozenset[str]:
 def _cross_credits(
     x: ActorDupInput, y: ActorDupInput, credits: FilmCredits, excluded: frozenset[str]
 ) -> list[tuple[str, str, str]]:
-    """两个实体之间的交叉署名 (规则见模块说明): 一方名下的影片, 在某影片站里单人署成了对方的名字、且没署自己的名字, 并且这部片有来源署着这一方独有的名字.
-    两个方向都查, 同片同站同名只记一条."""
+    """两个实体之间的交叉署名 (规则见模块说明): 一方名下的影片, 在某影片站的名单 (已去掉男优) 里有对方的名字、没有自己的名字 (名单几人不限),
+    并且这部片有来源署着这一方独有的名字、且没有任何来源同时列出两人. 两个方向都查, 同片同站同名只记一条."""
     found: dict[tuple[str, str, str], None] = {}
     kx, ky = _credit_key(x.name), _credit_key(y.name)
     own = {x.id: _own_keys(x), y.id: _own_keys(y)}
@@ -443,15 +444,18 @@ def _cross_credits(
             by_site = credits.sites.get(film, {})
             if not any(_credit_key(n) in unique[owner.id] for names in by_site.values() for n in names):
                 continue  # 没有任何来源署着这一方独有的名字: 挂接本身存疑, 不当佐证
+            listed = [{_credit_key(n) for n in names} for names in by_site.values()]
+            if any(k & unique[owner.id] and k & unique[other.id] for k in listed):
+                continue  # 有来源同时列了两人 (各自独有的名字; 一方别名表里收着另一方的名字不算「列了另一方」): 可能是合演, 整部不产生交叉署名
             number = credits.numbers.get(film, str(film))
             for site, names in sorted(by_site.items()):
-                if site_group(site) in excluded or len(names) != 1:
+                if site_group(site) in excluded:
                     continue
-                key = _credit_key(names[0])
-                if key in keys[owner.id]:
-                    continue  # 署的是自己
-                if key in keys[other.id]:
-                    found.setdefault((number, site.split(":", 1)[0], names[0]), None)
+                signed = {_credit_key(n) for n in names}
+                if signed & keys[owner.id]:
+                    continue  # 名单里有自己
+                if hits := [n for n in names if _credit_key(n) in keys[other.id]]:
+                    found.setdefault((number, site.split(":", 1)[0], hits[0]), None)
     return list(found)
 
 
