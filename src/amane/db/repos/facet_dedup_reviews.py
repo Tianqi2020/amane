@@ -379,6 +379,30 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             )
         return entities
 
+    async def list_series_site_ids(self) -> list[tuple[str, str, str]]:
+        """每部有系列的影片: ``(库里的系列名, 来源站给的系列名, DMM 系列编号)``.
+
+        编号取 DMM 快照的 ``series_id``, 没有时取 r18dev 日文快照的 (r18dev 数据来自 DMM, 编号同一套).
+        只取快照里的值, 不另外联网; 调用方按系列名核对快照里的名字是不是库里这个系列, 对不上的不算.
+        """
+        sites = ("dmm", "r18dev:jp")
+        columns = []
+        for site in sites:
+            columns.append(func.json_extract(col(Metadata.raw), f'$."{site}".series'))
+            columns.append(func.json_extract(col(Metadata.raw), f'$."{site}".series_id'))
+        async with self._session() as session:
+            rows = (
+                await session.exec(select(col(Metadata.series), *columns).where(col(Metadata.series).is_not(None)))
+            ).all()
+        found: list[tuple[str, str, str]] = []
+        for series, *values in rows:
+            for index in range(0, len(values), 2):
+                site_name, site_id = values[index], values[index + 1]
+                if series and site_name and site_id is not None and str(site_id).strip():
+                    found.append((str(series), str(site_name), str(site_id).strip()))
+                    break
+        return found
+
     async def _name_origins(self, session: AsyncSession, kind: FacetKind, name: str) -> list[str]:
         """会被规则 (别名) 或标签译名改写成 ``name`` 的原文写法, 含 ``name`` 自己; 供到快照里逐字反查."""
         origins = {name}
