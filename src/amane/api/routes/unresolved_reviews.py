@@ -17,9 +17,9 @@ from ...db.models import (
 )
 from ...db.repo_types import WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewRow
-from ...db.repos.unresolved import ReleaseFilter
+from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
-from ...handlers.actor_organize_followup import requeue_organize_released
+from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
 from ...handlers.unresolved import enabled_kinds
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import internal_url_hash
@@ -46,6 +46,11 @@ from ..models.unresolved_reviews import (
 
 logger = structlog.get_logger()
 
+
+def item_key_of(item: UnresolvedItem) -> tuple[str, str]:
+    return (item.kind.value, item.key)
+
+
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
 
@@ -67,7 +72,7 @@ async def list_unresolved(
     for metadata_id, number, title in page:
         state = states.get(metadata_id)
         items = state.items if state else []
-        new = {(i.kind, i.ref_id, i.subject) for i in state.new_items} if state else set()
+        new = {item_key_of(i) for i in state.new_items} if state else set()
         override = state.override if state else None
         films.append(
             UnresolvedFilm(
@@ -81,7 +86,7 @@ async def list_unresolved(
                         tab=item.tab,
                         ref_id=item.ref_id,
                         subject=item.subject,
-                        after_release=(item.kind, item.ref_id, item.subject) in new,
+                        after_release=item_key_of(item) in new,
                     )
                     for item in items
                 ],
@@ -127,12 +132,20 @@ async def unrelease_unresolved(metadata_id: int, repo: RepoDep) -> UnresolvedUnr
 
 
 @router.post("/unresolved/requeue-organize")
-async def requeue_organize(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> UnresolvedRequeueResponse:
+async def requeue_organize(
+    repo: RepoDep,
+    config: ConfigDep,
+    runtime: RuntimeDep,
+    dry_run: Annotated[bool, Query(description="只数会排多少, 不排队")] = False,
+) -> UnresolvedRequeueResponse:
     """重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
 
-    不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排."""
-    queued = await requeue_organize_released(repo, config.hot)
+    不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. ``dry_run=true`` 只数不排 (前端点之前先问用户确认)."""
     held = runtime.worker.is_paused or TaskType.ORGANIZE in config.hot.worker.held_types
+    if dry_run:
+        files, films = await count_organize_released(repo, config.hot)
+        return UnresolvedRequeueResponse(queued_files=files, films=films, organize_held=held, dry_run=True)
+    queued = await requeue_organize_released(repo, config.hot)
     return UnresolvedRequeueResponse(queued_files=queued, organize_held=held)
 
 

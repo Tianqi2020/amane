@@ -78,7 +78,10 @@ class UnresolvedUnreleaseResponse(BaseModel):
 
 class UnresolvedRequeueResponse(BaseModel):
     queued_files: int
-    """新排进整理队列的文件数 (已被排队中的整理覆盖的不算)."""
+    """新排进整理队列的文件数 (已被排队中的整理覆盖的不算); ``dry_run`` 时是会排的文件数 (没扣除已在排队的)."""
+    films: int = 0
+    """涉及的影片数 (只在 ``dry_run`` 时给)."""
+    dry_run: bool = False
     organize_held: bool
     """整理现在搁置着 (worker 暂停或 held_types 含 organize): 排进去的任务要到任务页放行才会跑."""
 
