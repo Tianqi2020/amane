@@ -208,5 +208,6 @@ async def resolve_image_review(
                 row = None
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
-    assert row is not None
+    if row is None:  # 认领 / 结案时这条已不在 (影片被删、级联删除)
+        raise HTTPException(status_code=404, detail="封面待审不存在")
     return ImageReviewResolveResponse(id=review_id, status=row.status, resolution=row.resolution)
