@@ -20718,9 +20718,15 @@ export type RequeueOrganizeData = {
         /**
          * Dry Run
          *
-         * 只数会排多少, 不排队
+         * 默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true
          */
         dry_run?: boolean;
+        /**
+         * Confirm
+         *
+         * 真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传
+         */
+        confirm?: boolean;
     };
     url: '/api/reviews/unresolved/requeue-organize';
 };
