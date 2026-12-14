@@ -123,6 +123,29 @@ async def test_claimed_review_still_blocks_until_finished(repo: Repository) -> N
 
 
 @pytest.mark.asyncio
+async def test_startup_recovery_reopens_reviews_left_processing(repo: Repository) -> None:
+    """认领后进程退出 (处理中永远挡片、再点 409): 启动对账退回待审, 可以再次选图; 别的状态不动."""
+    meta_id = await _film(repo)
+    await repo.replace_image_reviews(
+        meta_id, [_finding(MISMATCH, "a", "b"), _finding(LOW, "a", "b")], checked=[MISMATCH, LOW]
+    )
+    rows, _ = await repo.page_image_reviews()
+    by_kind = {r.review.kind: r.review for r in rows}
+    stuck, other = by_kind[MISMATCH], by_kind[LOW]
+    assert stuck.id is not None and other.id is not None
+    await repo.claim_image_review(stuck.id, "b")
+    assert await repo.recover_processing_image_reviews() == 1
+    row = await repo.get_image_review(stuck.id)
+    assert row is not None and row.status is ImageReviewStatus.PENDING and row.chosen_url is None
+    untouched = await repo.get_image_review(other.id)
+    assert untouched is not None and untouched.status is ImageReviewStatus.PENDING
+    again = await repo.claim_image_review(stuck.id, "b")
+    assert again is not None and again.status is ImageReviewStatus.PROCESSING
+    await repo.finish_image_review(stuck.id)
+    assert await repo.recover_processing_image_reviews() == 0
+
+
+@pytest.mark.asyncio
 async def test_reopen_only_restores_the_batch_closed_with_it(repo: Repository) -> None:
     """退回只动这次一起结案的行, 历史上别的 SUPERSEDED 行不动."""
     a = await _film(repo)

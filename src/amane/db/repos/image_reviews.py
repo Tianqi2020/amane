@@ -222,6 +222,22 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 session.add(item)
             await session.commit()
 
+    async def recover_processing_image_reviews(self) -> int:
+        """启动对账: 上次在「处理中」(已认领、影片数据未写完) 时进程退出, 这些行永远挡落盘且点不了 (409).
+        退回待审 (连同随它结案的同片行), 用户再选一次会以 MANUAL 重写封面与海报, 覆盖半写的状态. 返回退回的条数."""
+        async with self._session() as session:
+            ids = list(
+                (
+                    await session.exec(
+                        select(ImageReview.id).where(col(ImageReview.status) == ImageReviewStatus.PROCESSING)
+                    )
+                ).all()
+            )
+        for review_id in ids:
+            if review_id is not None:
+                await self.reopen_image_review(review_id)
+        return len(ids)
+
     async def keeps_local_image(self, metadata_id: int) -> bool:
         """用户对这部片的「与已有图片不同」选了保留本地图 (整理时按「保留已有图片」处理)."""
         async with self._session() as session:
