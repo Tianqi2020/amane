@@ -768,3 +768,15 @@ async def test_movie_actor_credits_falls_back_to_the_number_when_metadata_id_was
     )
     credits = await store.movie_actor_credits({9: "AAA-002"})
     assert credits == {9: {"javdb": (("某人", None),)}}
+
+
+@pytest.mark.asyncio
+async def test_movie_actor_credits_merges_sites_with_and_without_metadata_id(stores) -> None:
+    """同一部片: 有的站快照记了 metadata_id, 有的站是 NULL, 两边都取到; 记着别的影片 id 的行不取."""
+    store, _ = stores
+    kinds = {"subject_kind": "movie", "subject_key": "AAA-003"}
+    await store.record_observations(**kinds, metadata_id=5, observations=[_obs(key="javdb", actors=[{"name": "甲"}])])
+    await store.record_observations(**kinds, observations=[_obs(key="javbus", actors=[{"name": "乙"}])])
+    await store.record_observations(**kinds, metadata_id=99, observations=[_obs(key="dmm", actors=[{"name": "别片"}])])
+    credits = await store.movie_actor_credits({5: "AAA-003"})
+    assert credits == {5: {"javdb": (("甲", None),), "javbus": (("乙", None),)}}

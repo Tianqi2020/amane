@@ -491,42 +491,50 @@ class SourcesStore:
             return None
         return (rows[0]["kind"] or None) if rows else None
 
-    async def _latest_movie_rows(self, column: str, values: Sequence[Any]) -> dict[tuple[Any, str], bytes]:
-        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``{(值, 站点键): 正文}``, 同站有多份取抓取时间最晚的 (再按 id)."""
-        latest: dict[tuple[Any, str], tuple[tuple[str, int], bytes]] = {}
+    async def _movie_rows(
+        self, column: str, values: Sequence[Any]
+    ) -> list[tuple[Any, Any, str, tuple[str, int], bytes]]:
+        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文)``."""
+        out: list[tuple[Any, Any, str, tuple[str, int], bytes]] = []
         conn = await self.connection()
         for start in range(0, len(values), 500):
             chunk = list(values[start : start + 500])
             marks = ",".join("?" * len(chunk))
             async with conn.execute(
-                f"SELECT id, {column}, site_key, fetched_at, payload FROM {SNAPSHOTS} "
+                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload FROM {SNAPSHOTS} "
                 f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND {column} IN ({marks})",
                 chunk,
             ) as cur:
                 rows = await cur.fetchall()
-            for row_id, value, site, fetched_at, blob in rows:
-                order = (str(fetched_at), int(row_id))
-                key = (value, str(site))
-                if key not in latest or order > latest[key][0]:
-                    latest[key] = (order, blob)
-        return {key: blob for key, (_, blob) in latest.items()}
+            out.extend((v, mid, str(site), (str(at), int(rid)), blob) for rid, v, mid, site, at, blob in rows)
+        return out
 
     async def movie_actor_credits(
         self, films: Mapping[int, str]
     ) -> dict[int, dict[str, tuple[tuple[str, str | None], ...]]]:
         """这些影片 (``{metadata_id: 番号}``), 各站最新快照署名里的演员: ``{metadata_id: {站点键: ((名字, 性别), ...)}}`` (只读, 不写).
 
-        先按 ``metadata_id`` 查, 查不到任何快照的影片再按番号补 (早期写入没有记 ``metadata_id``). 只取当前行 (``superseded_by`` 为空);
-        没有 ``actors`` 的快照不出现. 库不可用时抛 ``DatabaseUnavailable`` (调用方决定怎么办).
+        每部片按站合并两类行: 按 ``metadata_id`` 查到的, 加上按番号 (``subject_key``) 查到、且 ``metadata_id`` 为空或就是这部片的
+        (早期写入没有记 ``metadata_id``; 有的站带、有的站不带也都取到); 同一个站有多行时取抓取时间最晚的 (再按 id). 只取当前行
+        (``superseded_by`` 为空); 没有 ``actors`` 的快照不出现. 库不可用时抛 ``DatabaseUnavailable`` (调用方决定怎么办).
         """
-        found = await self._latest_movie_rows("metadata_id", sorted(films))
-        have = {film for film, _ in found}
-        missing = {n: f for f, n in films.items() if f not in have}
-        by_number = await self._latest_movie_rows("subject_key", sorted(missing)) if missing else {}
-        rows = dict(found)
-        rows.update({(missing[number], site): blob for (number, site), blob in by_number.items()})
+        latest: dict[tuple[int, str], tuple[tuple[str, int], bytes]] = {}
+
+        def offer(film: int, site: str, order: tuple[str, int], blob: bytes) -> None:
+            if (film, site) not in latest or order > latest[film, site][0]:
+                latest[film, site] = (order, blob)
+
+        for film, _, site, order, blob in await self._movie_rows("metadata_id", sorted(films)):
+            offer(int(film), site, order, blob)
+        by_number: dict[str, list[int]] = {}
+        for film, number in films.items():
+            by_number.setdefault(number, []).append(film)
+        for number, mid, site, order, blob in await self._movie_rows("subject_key", sorted(by_number)):
+            for film in by_number[number]:
+                if mid is None or int(mid) == film:
+                    offer(film, site, order, blob)
         out: dict[int, dict[str, tuple[tuple[str, str | None], ...]]] = {}
-        for (film, site), blob in rows.items():
+        for (film, site), (_, blob) in latest.items():
             actors = decode_payload(blob).get("actors")
             if not isinstance(actors, list):
                 continue
@@ -537,7 +545,7 @@ class SourcesStore:
                     gender = actor.get("gender") if isinstance(actor, Mapping) else None
                     credited.append((str(name), str(gender) if gender else None))
             if credited:
-                out.setdefault(int(film), {})[site] = tuple(credited)
+                out.setdefault(film, {})[site] = tuple(credited)
         return out
 
     @staticmethod
