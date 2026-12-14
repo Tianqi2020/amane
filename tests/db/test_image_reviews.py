@@ -198,10 +198,13 @@ def test_migration_creates_table_and_downgrades(alembic_cfg) -> None:
         uniques = inspect(conn).get_unique_constraints("image_reviews")
         assert [u["name"] for u in uniques] == ["uq_image_reviews_metadata_kind"]
         assert {"note", "superseded_by"} <= set(columns)
+        gate = {c["name"] for c in inspect(conn).get_columns("organize_gate_overrides")}
+        assert {"metadata_id", "snapshot", "note", "created_at"} <= gate
         assert {"fingerprint", "resolution", "resolved_at"} <= {
             c["name"] for c in inspect(conn).get_columns("actor_field_reviews")
         }
     command.downgrade(alembic_cfg, "c7a3e5b19d40")
     with engine.connect() as conn:
         assert "image_reviews" not in inspect(conn).get_table_names()
+        assert "organize_gate_overrides" not in inspect(conn).get_table_names()
         assert "resolution" not in {c["name"] for c in inspect(conn).get_columns("actor_field_reviews")}

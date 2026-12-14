@@ -122,6 +122,25 @@ async def test_resolved_review_releases_file(repo: Repository, resource_store: R
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_manual_release_lets_file_through_until_new_item(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """人工放行后整理放行; 放行后又出现新的未决项就照样搁置."""
+    lib_id, meta_id, media_id, video = await _setup(repo, tmp_path)
+    await _pending_nfo_review(repo, meta_id)
+    assert (await repo.release_organize_gate([meta_id], None, "ok"))[0] == [meta_id]
+    await repo.replace_image_reviews(
+        meta_id,
+        [ImageFinding(ImageReviewKind.LOW_RESOLUTION, "低清", [{"url": "u", "site": "d", "role": "primary"}])],
+        checked=[ImageReviewKind.LOW_RESOLUTION],
+    )
+    blocked = await _run(repo, resource_store, lib_id, media_id)
+    assert blocked.conflicted == 1 and video.exists()
+    await repo.release_organize_gate([meta_id], None)
+    assert (await _run(repo, resource_store, lib_id, media_id)).organized == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_actor_review_blocks_the_actors_film(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:

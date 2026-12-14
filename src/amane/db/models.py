@@ -1751,6 +1751,21 @@ class ImageReview(SQLModel, table=True):
     resolved_at: datetime | None = None
 
 
+class OrganizeGateOverride(SQLModel, table=True):
+    """落盘前确认: 人工放行一部片 (不管它当时有哪些未决项, 先整理). 每部片至多一行.
+
+    ``snapshot`` 是放行那一刻的未决项 (``[kind, ref_id, subject]`` 列表); 之后当前未决项全都在快照里才继续放行,
+    出现快照里没有的新未决项就照样挡下 (再放行一次会换成新的快照)."""
+
+    __tablename__ = "organize_gate_overrides"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", unique=True, ondelete="CASCADE")
+    snapshot: list[list[Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    note: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"
