@@ -30535,6 +30535,16 @@ export const UnresolvedRequeueResponseSchema = {
             type: 'integer',
             title: 'Queued Files'
         },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
         organize_held: {
             type: 'boolean',
             title: 'Organize Held'

@@ -469,3 +469,74 @@ async def test_requeue_reports_held_organize(client: AsyncClient, repo: Reposito
     assert await _queued_files(repo) == [fa]
     await client.post("tasks/worker/release", json={"types": ["organize"]})
     assert (await client.post("reviews/unresolved/requeue-organize")).json()["organize_held"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_release_survives_rescan_but_not_content_change(client: AsyncClient, repo: Repository) -> None:
+    """放行的身份按内容定: 重刮 / 重新扫描换了审核行 id, 同样的问题仍然放行; 取值变了就是新问题, 重新挡住."""
+    from amane.handlers.unresolved import unresolved_gate
+
+    a, _ = await _blocked_film(repo, "KEY-001")
+    kinds = frozenset(UnresolvedKind)
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    assert await unresolved_gate(repo, a, kinds) == []
+
+    def review(online: str) -> NfoFieldReview:
+        return NfoFieldReview(
+            metadata_id=0, field=MetadataField.TITLE, status=NfoReviewStatus.PENDING, nfo_value="x", online_value=online
+        )
+
+    for _ in range(2):  # 重刮: 旧行删掉重建, 行 id 变了
+        await repo.replace_nfo_reviews(a, [review("y")])
+        assert await unresolved_gate(repo, a, kinds) == []
+    await repo.replace_nfo_reviews(a, [review("z")])  # 网上取值变了
+    assert [i.kind for i in await unresolved_gate(repo, a, kinds)] == [UnresolvedKind.NFO_FIELD]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_release_reblocks_when_in_place_review_changes(client: AsyncClient, repo: Repository) -> None:
+    """封面待审 / 演员字段待审是原地更新同一行: 放行后候选变了 (指纹变了) 要重新挡住."""
+    from amane.handlers.unresolved import unresolved_gate
+
+    film = await _film(repo, "KEY-002", actors=["甲"])
+    await _scraped(repo)
+    kinds = frozenset(UnresolvedKind)
+    async with repo._session() as session:
+        actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
+    assert actor_id is not None
+    kind = ImageReviewKind.LOW_RESOLUTION
+    await repo.replace_image_reviews(film, [_finding(kind, "a", "b")], checked=[kind])
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1990-01-01": ["a"]}, None, "分歧")],
+    )
+    assert len(await unresolved_gate(repo, film, kinds)) == 2
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [film]})
+    assert await unresolved_gate(repo, film, kinds) == []
+    # 同一行候选变了
+    await repo.replace_image_reviews(film, [_finding(kind, "a", "c")], checked=[kind])
+    assert {i.kind for i in await unresolved_gate(repo, film, kinds)} == {
+        UnresolvedKind.IMAGE,
+        UnresolvedKind.ACTOR_FIELD,
+    }
+    state = (await repo.organize_gate_states([film], kinds))[film]
+    assert [i.kind for i in state.new_items] == [UnresolvedKind.IMAGE]
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [film]})
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1991-02-02": ["a"]}, None, "分歧")],
+    )
+    state = (await repo.organize_gate_states([film], kinds))[film]
+    assert [i.kind for i in state.new_items] == [UnresolvedKind.ACTOR_FIELD]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requeue_dry_run_only_counts(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    await client.post("tasks/worker/hold", json={"types": ["organize"]})
+    a, _ = await _blocked_film(repo, "DRY-001")
+    await _record_blocked_organize(repo, "/l/DRY-001.mp4")
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    body = (await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "true"})).json()
+    assert (body["queued_files"], body["films"], body["dry_run"], body["organize_held"]) == (1, 1, True, True)
+    assert await _queued_files(repo) == []  # 只数, 没排
+    assert (await client.post("reviews/unresolved/requeue-organize")).json()["queued_files"] == 1

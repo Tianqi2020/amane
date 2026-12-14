@@ -5,10 +5,12 @@ import {
   Checkbox,
   Collapse,
   Group,
+  Modal,
   Paper,
   SegmentedControl,
   Stack,
   Text,
+  TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -127,10 +129,12 @@ function FilmCard({
   film,
   selected,
   onSelect,
+  note,
 }: {
   film: UnresolvedFilm;
   selected: boolean;
   onSelect: (checked: boolean) => void;
+  note: string;
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
@@ -170,6 +174,11 @@ function FilmCard({
                 {film.title}
               </Text>
             )}
+            {film.release !== "none" && film.release_note !== "" && (
+              <Text size="xs" c="teal" lineClamp={1}>
+                {t("unresolved.releaseNote", { note: film.release_note })}
+              </Text>
+            )}
           </Box>
         </Group>
         <Group gap="xs" wrap="nowrap">
@@ -191,7 +200,7 @@ function FilmCard({
               size="compact-xs"
               variant="light"
               loading={release.isPending}
-              onClick={() => release.mutate({ body: { metadata_ids: [film.metadata_id] } })}
+              onClick={() => release.mutate({ body: { metadata_ids: [film.metadata_id], note } })}
             >
               {t("unresolved.release")}
             </Button>
@@ -213,11 +222,6 @@ function FilmCard({
       </Group>
       <Collapse expanded={open}>
         <Stack gap="xs" pt="sm">
-          {film.release_note !== "" && (
-            <Text size="xs" c="dimmed">
-              {t("unresolved.releaseNote", { note: film.release_note })}
-            </Text>
-          )}
           {film.items.map((item, index) => (
             <ItemRow
               key={`${item.kind}-${item.ref_id ?? "x"}-${index}`}
@@ -240,6 +244,10 @@ export function UnresolvedReviews() {
   const [page, setPage] = useState(1);
   const [tab, setTab] = useState<ReleaseTab>("all");
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [note, setNote] = useState("");
+  const [confirm, setConfirm] = useState<{ files: number; films: number; held: boolean } | null>(
+    null,
+  );
   const { data, isLoading } = useQuery(
     listUnresolvedOptions({
       query: {
@@ -267,9 +275,21 @@ export function UnresolvedReviews() {
     },
     onError,
   });
+  const preview = useMutation({
+    ...requeueOrganizeMutation(),
+    onSuccess: (res) => {
+      if (res.queued_files === 0) {
+        notifications.show({ message: t("unresolved.requeueNothing"), color: "gray" });
+        return;
+      }
+      setConfirm({ files: res.queued_files, films: res.films ?? 0, held: res.organize_held });
+    },
+    onError,
+  });
   const requeue = useMutation({
     ...requeueOrganizeMutation(),
     onSuccess: (res) => {
+      setConfirm(null);
       notifications.show({
         message: t("unresolved.requeued", { count: res.queued_files }),
         color: "teal",
@@ -335,36 +355,69 @@ export function UnresolvedReviews() {
           <Checkbox
             label={t("unresolved.selectPage")}
             checked={allOnPage}
-            onChange={(e) =>
+            onChange={(e) => {
+              const checked = e.currentTarget.checked;
               setSelected((prev) => {
                 const next = new Set(prev);
                 for (const id of pageIds) {
-                  if (e.currentTarget.checked) next.add(id);
+                  if (checked) next.add(id);
                   else next.delete(id);
                 }
                 return next;
-              })
-            }
+              });
+            }}
           />
           <Button
             size="xs"
             variant="light"
             disabled={selected.size === 0}
             loading={releaseMany.isPending}
-            onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected] } })}
+            onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected], note } })}
           >
             {t("unresolved.releaseSelected", { count: selected.size })}
           </Button>
           <Button
             size="xs"
             variant="default"
-            loading={requeue.isPending}
-            onClick={() => requeue.mutate({})}
+            loading={preview.isPending}
+            onClick={() => preview.mutate({ query: { dry_run: true } })}
           >
             {t("unresolved.requeueButton")}
           </Button>
         </Group>
       </Group>
+      <TextInput
+        size="xs"
+        value={note}
+        onChange={(e) => setNote(e.currentTarget.value)}
+        placeholder={t("unresolved.notePlaceholder")}
+        maxLength={200}
+      />
+      <Modal
+        opened={confirm != null}
+        onClose={() => setConfirm(null)}
+        title={t("unresolved.requeueButton")}
+      >
+        <Stack gap="sm">
+          <Text size="sm">
+            {t("unresolved.requeueConfirm", {
+              films: confirm?.films ?? 0,
+              files: confirm?.files ?? 0,
+            })}
+          </Text>
+          <Text size="sm" c={confirm?.held ? "yellow" : "red"}>
+            {confirm?.held ? t("unresolved.requeueConfirmHeld") : t("unresolved.requeueConfirmNow")}
+          </Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={() => setConfirm(null)}>
+              {t("common:actions.cancel")}
+            </Button>
+            <Button loading={requeue.isPending} onClick={() => requeue.mutate({})}>
+              {t("unresolved.requeueDo")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
       {films.length === 0 && !isLoading ? (
         <Text c="dimmed" ta="center" py="xl">
           {t("unresolved.empty")}
@@ -377,6 +430,7 @@ export function UnresolvedReviews() {
               film={film}
               selected={selected.has(film.metadata_id)}
               onSelect={(checked) => toggle(film.metadata_id, checked)}
+              note={note}
             />
           ))}
         </Stack>

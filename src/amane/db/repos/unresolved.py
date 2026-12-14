@@ -4,6 +4,9 @@
 变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
 """
 
+import hashlib
+import json
+import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
@@ -86,15 +89,25 @@ class UnresolvedItem:
     """对应审核行 id (``nfo_field_reviews.id`` 等); 跳转时定位到这一条."""
     subject: str | None = None
     """挂在实体上的待审: 演员 / 片商等的名字."""
+    key: str = ""
+    """按内容定的身份 (放行快照用): 不依赖审核行 id, 重刮 / 重新扫描换了行也认得出是同一个问题; 内容变了 (候选、取值变了) 就是新问题."""
 
     @property
     def tab(self) -> str:
         return TAB_BY_KIND[self.kind]
 
 
+def _digest(*parts: object) -> str:
+    return hashlib.sha1(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _norm_name(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).strip().casefold()
+
+
 def item_key(item: UnresolvedItem) -> list[object]:
-    """未决项在放行快照里的身份: 类别 + 审核行 id + 对象名 (演员资料未刮削没有行 id, 靠演员名区分)."""
-    return [item.kind.value, item.ref_id, item.subject]
+    """未决项在放行快照里的身份: 类别 + 按内容定的 key (各类的取法见 ``unresolved_items``)."""
+    return [item.kind.value, item.key]
 
 
 @dataclass(frozen=True)
@@ -512,6 +525,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                 f"旧 NFO 与网上的「{row.field.value}」不一致, 待人工选择",
                                 ref_id=row.id,
                                 subject=row.field.value,
+                                key=f"{row.field.value}|{_digest(row.nfo_value)}|{_digest(row.online_value)}",
                             )
                         )
             if UnresolvedKind.UNMASK in wanted:
@@ -524,6 +538,12 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                 f"「{row.field.value}」有 {row.pending} 处打码字词待审",
                                 ref_id=row.id,
                                 subject=row.field.value,
+                                key=f"{row.field.value}|{row.original_hash or _digest(row.original)}|"
+                                + ",".join(
+                                    f"{sp.get('start')}-{sp.get('end')}"
+                                    for sp in sorted(row.spans, key=lambda x: (x.get("start", 0), x.get("end", 0)))
+                                    if sp.get("status") == "review"
+                                ),
                             )
                         )
             if UnresolvedKind.COSTAR in wanted:
@@ -538,6 +558,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                 f"共演「{row.name}」待确认是否补进名单",
                                 ref_id=row.id,
                                 subject=row.name,
+                                key=_norm_name(row.name),
                             )
                         )
             if UnresolvedKind.IMAGE in wanted:
@@ -547,7 +568,12 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                     )
                     for row in (await session.exec(stmt)).all():
                         found[row.metadata_id].append(
-                            UnresolvedItem(UnresolvedKind.IMAGE, row.reason or "封面待审", ref_id=row.id)
+                            UnresolvedItem(
+                                UnresolvedKind.IMAGE,
+                                row.reason or "封面待审",
+                                ref_id=row.id,
+                                key=f"{row.kind.value}|{row.fingerprint}",
+                            )
                         )
             if wanted & {UnresolvedKind.ACTOR_FIELD, UnresolvedKind.ACTOR_UNVERIFIED}:
                 for part in chunks(ids):
@@ -567,14 +593,26 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                             else UnresolvedKind.ACTOR_FIELD
                         )
                         if kind in wanted:
+                            fingerprint = row.fingerprint or draft_fingerprint(
+                                ActorFieldReviewDraft(row.field, row.kind, row.candidates, row.kept_value, row.reason)
+                            )
                             found[metadata_id].append(
-                                UnresolvedItem(kind, _actor_field_detail(name, row), ref_id=row.id, subject=name)
+                                UnresolvedItem(
+                                    kind,
+                                    _actor_field_detail(name, row),
+                                    ref_id=row.id,
+                                    subject=name,
+                                    key=f"{row.actor_id}|{row.field}|{row.kind.value}|{fingerprint}",
+                                )
                             )
             if UnresolvedKind.ACTOR_UNSCRAPED in wanted:
-                for metadata_id, _, name in await self._unscraped_actors(session, ids):
+                for metadata_id, actor_id, name in await self._unscraped_actors(session, ids):
                     found[metadata_id].append(
                         UnresolvedItem(
-                            UnresolvedKind.ACTOR_UNSCRAPED, f"演员「{name}」还没刮削过演员资料", subject=name
+                            UnresolvedKind.ACTOR_UNSCRAPED,
+                            f"演员「{name}」还没刮削过演员资料",
+                            subject=name,
+                            key=str(actor_id),
                         )
                     )
             by_facet: dict[FacetKind, list[FacetDedupReview]] = defaultdict(list)
@@ -585,6 +623,13 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 film_names = await self._film_facet_names(session, facet, ids)
                 for review in reviews:
                     kind = self._facet_kind(review)
+                    if kind is UnresolvedKind.ACTOR_DUP:  # 站点 id 核对: 按演员 id 集合认 (同名也不混)
+                        actor_rows = (
+                            await session.exec(select(col(Actor.id)).where(col(Actor.name).in_(review.names)))
+                        ).all()
+                        review_key = ",".join(str(i) for i in sorted(i for i in actor_rows if i is not None))
+                    else:
+                        review_key = f"{facet.value}|" + "\x1f".join(sorted(review.names))
                     label = "疑似同一人" if kind is UnresolvedKind.ACTOR_DUP else f"{_FACET_LABEL[facet]}写法查重"
                     for metadata_id, names in film_names.items():
                         hit = [n for n in review.names if n in names]
@@ -595,6 +640,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                     f"{label}待审: {' / '.join(review.names)}",
                                     ref_id=review.id,
                                     subject=hit[0],
+                                    key=review_key,
                                 )
                             )
         return dict(found)
