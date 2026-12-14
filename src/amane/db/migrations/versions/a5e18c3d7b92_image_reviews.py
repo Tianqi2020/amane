@@ -29,7 +29,7 @@ def upgrade() -> None:
             sa.Enum("COVER_MISMATCH", "LOW_RESOLUTION", "LOCAL_DIFFERS", name="imagereviewkind"),
             nullable=False,
         ),
-        sa.Column("status", sa.Enum("PENDING", "RESOLVED", name="imagereviewstatus"), nullable=False),
+        sa.Column("status", sa.Enum("PENDING", "PROCESSING", "RESOLVED", name="imagereviewstatus"), nullable=False),
         sa.Column(
             "resolution",
             sa.Enum("CHOSEN", "KEPT", "KEEP_LOCAL", "SUPERSEDED", "CLEARED", name="imagereviewresolution"),
@@ -40,6 +40,7 @@ def upgrade() -> None:
         sa.Column("reason", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("chosen_url", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("note", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+        sa.Column("superseded_by", sa.Integer(), nullable=True),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("updated_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("resolved_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),

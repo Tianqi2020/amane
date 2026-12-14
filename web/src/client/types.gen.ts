@@ -5895,7 +5895,7 @@ export type ImageReviewResolveResponse = {
 /**
  * ImageReviewStatus
  */
-export type ImageReviewStatus = 'pending' | 'resolved';
+export type ImageReviewStatus = 'pending' | 'processing' | 'resolved';
 
 /**
  * ImageTrashListing
