@@ -115,3 +115,34 @@ async def test_rescrape_with_locked_cover_crops_from_the_locked_one_when_poster_
     assert after is not None and after.thumb_urls[0] == RIGHT and "poster_urls" not in after.locked_fields
     poster = await _path(resource_store, after.poster_urls[0])
     assert poster is not None and _is_blue(poster)
+
+
+def _hot(**scraping) -> HotSettings:
+    return HotSettings(scraping=ScrapingConfig(field_priority={}, verify_cover=False, **scraping))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_choose_crop_follows_the_scrape_conditions(repo, resource_store, tmp_path) -> None:
+    """选图后裁海报沿用刮削的条件: 关了裁切、类型不允许、封面不是封套图时都不裁 (也就不锁); 条件满足才裁."""
+    from amane.media.pipeline import crop_poster_from_cover
+
+    client = AsyncMock()
+    client.download = AsyncMock(side_effect=_download)
+
+    async def crop(hot, content_type=ContentType.CENSORED, url=RIGHT):
+        return await crop_poster_from_cover(url, resource_store, client, hot, content_type)
+
+    assert await crop(_hot()) is not None  # 条件满足
+    assert await crop(_hot(crop_poster=False)) is None
+    assert await crop(_hot(), ContentType.WESTERN) is None  # 不是自动裁切放行的类型
+    # 非封套图: 开着 verify_cover, 方图 (既不是正面也不是封套比例)
+    square = "https://img.example.com/square.jpg"
+
+    async def download(url, dest, **_):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (500, 500) if url == square else (800, 538), "blue").save(dest)
+        return True
+
+    client.download = AsyncMock(side_effect=download)
+    verifying = HotSettings(scraping=ScrapingConfig(field_priority={}, verify_cover=True))
+    assert await crop(verifying, url=square) is None
