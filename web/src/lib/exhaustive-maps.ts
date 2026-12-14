@@ -61,6 +61,7 @@ export type PanelOnlyTaskType =
   | "actor_dup_merge"
   | "performer_flag_sync"
   | "performer_flag_recompute"
+  | "javlibrary_sync"
   | "file_marks"
   | "nfo_tag_repair"
   | "genre_canonicalize"
@@ -151,6 +152,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "actor_dup_merge",
   "performer_flag_sync",
   "performer_flag_recompute",
+  "javlibrary_sync",
   "nfo_field_sync",
   "file_marks",
   "nfo_tag_repair",

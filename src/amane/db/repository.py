@@ -45,6 +45,7 @@ class Repository(
     repos.OrganizeHistoryRepoMixin,
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
+    repos.JavlibrarySyncRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,

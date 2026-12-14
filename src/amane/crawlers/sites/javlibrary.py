@@ -33,6 +33,14 @@ JAVLIBRARY_LOGIN_FORM = LoginForm(
 )
 
 _GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")
+#: 详情页脚本里的写接口影片 id (``var $ajaxid = "585446";``); 与 URL 里的站内编号 (``?v=javmembxy4``) 不是一回事.
+_AJAX_ID = re.compile(r'var\s+\$ajaxid\s*=\s*"(\d+)"')
+
+
+def parse_ajax_id(text: str) -> str | None:
+    """页面脚本里的写接口影片 id; 页面没有 (被拦截页、改版) 返回 ``None``. JavLibrary 状态同步 (``javlibrary_sync``) 共用."""
+    match = _AJAX_ID.search(text)
+    return match.group(1) if match else None
 
 
 class JavLibraryCrawler(Crawler):
@@ -126,6 +134,7 @@ class JavLibraryCrawler(Crawler):
             runtime=runtime,
             tags=tags,
             genre_codes=genre_codes,
+            ajax_id=parse_ajax_id(text),
             directors=directors,
             thumb_urls=[cover] if cover else [],
             score=score,

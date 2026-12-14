@@ -17,6 +17,7 @@ from .files import router as files_router
 from .genres import router as genres_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
+from .javlibrary_sync import router as javlibrary_sync_router  # (fork)
 from .legacy_cleanup import router as legacy_cleanup_router
 from .libraries import router as libraries_router
 from .lineage import router as lineage_router
@@ -77,6 +78,7 @@ router.include_router(lineage_router)
 router.include_router(sources_router)
 router.include_router(outputs_router)
 router.include_router(performer_flag_router)  # (fork)
+router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(network_router)
 router.include_router(playback_router)

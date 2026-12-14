@@ -1,0 +1,133 @@
+"""JavLibrary 站点读写: ``SyncGateway`` 协议与基于爬虫请求栈的实现.
+
+读取走 ``HttpClient.get_html`` (需要时经 solver 渲染); 写入走 ``HttpClient.post_form_via_solver`` (站点前有 Cloudflare,
+直连 POST 是 403). 每个请求前过一遍站点总闸 (账号停用 / 登录熔断 / 请求预算), 与刮削共用同一份预算.
+异常只有两种: ``SyncStopped`` (整体停) 与 ``ItemFailed`` (这部失败); 日志与异常里不含 cookie 与页面原文.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Protocol
+from urllib.parse import quote
+
+import structlog
+
+from ..crawlers.base import guard_site_access
+from ..net.errors import FailureReason, SourceError
+from ..net.site_session import BUDGET_EXHAUSTED_DETAIL
+from .errors import ItemFailed, StopReason, SyncStopped
+from .parse import (
+    DetailState,
+    ListKind,
+    ListPage,
+    NotAListPage,
+    SearchHit,
+    parse_detail_state,
+    parse_list_page,
+    parse_search_result,
+)
+from .plan import StateKind
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from ..crawlers.http import HttpClient
+
+logger = structlog.get_logger()
+
+#: 站点写接口的 ``type`` 参数与状态的对应. 待实测核对 (SSIS-961): 现在只是按页面上三个状态的排列顺序推断的, 没有验证过;
+#: 核对前总开关 (``javlibrary_sync.enabled``) 保持关闭.
+FAVORITE_TYPE: dict[str, int] = {"subscribed": 1, "watched": 2, "owned": 3}
+
+_ADD_PATH = "/ajax/ajax_cv_favoriteadd.php"
+_REMOVE_PATH = "/ajax/ajax_cv_favoriteremove.php"
+_REJECTED_STATUSES = frozenset({401, 403})
+
+_STOP_BY_REASON: dict[FailureReason, StopReason] = {
+    FailureReason.ACCOUNT_SUSPENDED: StopReason.ACCOUNT_SUSPENDED,
+    FailureReason.LOGIN_REQUIRED: StopReason.LOGIN_LOST,
+    FailureReason.RATE_LIMITED: StopReason.SITE_BLOCKED,
+    FailureReason.CLOUDFLARE_CHALLENGE: StopReason.SITE_BLOCKED,
+    FailureReason.CLOUDFLARE_BLOCKED: StopReason.SITE_BLOCKED,
+    FailureReason.IP_BANNED: StopReason.SITE_BLOCKED,
+    FailureReason.GEO_RESTRICTED: StopReason.SITE_BLOCKED,
+    FailureReason.AGE_VERIFICATION: StopReason.SITE_BLOCKED,
+    FailureReason.CRAWLER_UNAVAILABLE: StopReason.SOLVER_UNAVAILABLE,
+}
+
+
+class SyncGateway(Protocol):
+    async def fetch_list(self, kind: ListKind, page: int) -> ListPage: ...
+
+    async def fetch_detail(self, video_code: str) -> DetailState: ...
+
+    async def search(self, number: str) -> SearchHit: ...
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None: ...
+
+
+def translate_source_error(exc: SourceError) -> SyncStopped | ItemFailed:
+    """站点请求失败 → 整体停 / 单部失败. 预算用完 (没发请求) 单列一类, 其余 429 算站点限流."""
+    if exc.reason is FailureReason.RATE_LIMITED and exc.detail == BUDGET_EXHAUSTED_DETAIL:
+        return SyncStopped(StopReason.BUDGET_EXHAUSTED)
+    stop = _STOP_BY_REASON.get(exc.reason)
+    if stop is not None:
+        return SyncStopped(stop)
+    return ItemFailed(exc.reason.value)
+
+
+class HttpGateway:
+    def __init__(self, client: HttpClient, base_url: str) -> None:
+        self._client = client
+        self._base = base_url.rstrip("/")
+
+    async def _guarded[T](self, url: str, call: Callable[[], Awaitable[T]]) -> T:
+        probe = False
+        try:
+            probe = guard_site_access(self._client, url)
+            return await call()
+        except SourceError as exc:
+            raise translate_source_error(exc) from exc
+        finally:
+            if probe:
+                self._client.end_probe()
+
+    def _login_lost(self) -> SyncStopped:
+        """页面是登录页: 触发现有登录熔断 (之后刮削也跳过, 界面提示用「登录」按钮重新登录)."""
+        self._client.trip_login_circuit("login_required", strong=True)
+        return SyncStopped(StopReason.LOGIN_LOST)
+
+    async def fetch_list(self, kind: ListKind, page: int) -> ListPage:
+        url = f"{self._base}/cn/mv_{kind.value}.php?page={page}"
+        html = await self._guarded(url, lambda: self._client.get_html(url))
+        try:
+            return parse_list_page(html)
+        except NotAListPage as exc:
+            if exc.logged_out:
+                raise self._login_lost() from exc
+            raise SyncStopped(StopReason.PAGE_UNRECOGNIZED) from exc
+
+    async def fetch_detail(self, video_code: str) -> DetailState:
+        url = f"{self._base}/cn/?v={quote(video_code)}"
+        html = await self._guarded(url, lambda: self._client.get_html(url))
+        state = parse_detail_state(html)
+        if state is None:
+            raise ItemFailed("parse_error")
+        return state
+
+    async def search(self, number: str) -> SearchHit:
+        url = f"{self._base}/cn/vl_searchbyid.php?keyword={quote(number)}"
+        html = await self._guarded(url, lambda: self._client.get_html(url))
+        return parse_search_result(html, number)
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
+        url = f"{self._base}{_ADD_PATH if add else _REMOVE_PATH}"
+        data = {"type": str(FAVORITE_TYPE[kind.value]), "targetid": ajax_id}
+        result = await self._guarded(url, lambda: self._client.post_form_via_solver(url, data=data))
+        if result.status in _REJECTED_STATUSES:
+            raise SyncStopped(StopReason.WRITE_REJECTED)
+        if not 200 <= result.status < 300:
+            raise ItemFailed(f"http_{result.status}")
+        if 'type="password"' in result.body:
+            # 写接口应答成了登录页: 登录态已失效.
+            raise self._login_lost()
