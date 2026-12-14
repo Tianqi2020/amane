@@ -34,6 +34,7 @@ from ..handlers import (
     FacetNamesSyncHandler,
     FileMarksHandler,  # (fork)
     GenreCanonicalizeHandler,
+    JavlibrarySyncHandler,  # (fork)
     LegacyCleanupHandler,
     LegacyCleanupStore,
     LibraryTaskLocks,
@@ -614,6 +615,8 @@ class AppRuntime:
                 semantic=self.semantic,
                 ruling_store=self.ruling_store,
                 hot_source=self.hot_source,
+                sources_store=self.sources_store,
+                raw_page_store=self.raw_page_store,
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -921,6 +924,8 @@ def build_handlers(
     legacy_cleanup_store: LegacyCleanupStore | None = None,
     hot_source: HotSource | None = None,
     ruling_store: RulingStore | None = None,
+    sources_store: SourcesStore | None = None,
+    raw_page_store: RawPageStore | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -1026,6 +1031,9 @@ def build_handlers(
         ),
         TaskType.PERFORMER_FLAG_RECOMPUTE: PerformerFlagRecomputeHandler(  # (fork)
             repo, hot, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
+        ),
+        TaskType.JAVLIBRARY_SYNC: JavlibrarySyncHandler(  # (fork)
+            repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

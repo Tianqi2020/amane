@@ -1,0 +1,338 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html lang="zh-cn" dir="ltr">
+<head>
+<title>我想要的影片 - JAVLibrary</title>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<link rel="shortcut icon" href="/favicon.ico" />
+<link href="../js/main.css?1796407200" type="text/css" rel="stylesheet" />
+<script src="../js/jquerylibrary.min.js?1796407200" type="text/javascript"></script>
+<script src="../js/main.min.js?1796407200" type="text/javascript"></script>
+<script src="../js/locale_cn.js?1796407200" type="text/javascript" charset="UTF-8"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="Description" content="你的线上日本成人影片情报站。管理你的影片并分享你的想法。" />
+<!-- ********* Start of Custom Header *********  -->
+<script type="text/javascript">
+<!--
+
+	function selectcb() {
+		if (pmcounter > 0) {
+			if (document.getElementById("cb0").checked == true) {
+				for (var i = 1 ; i <= pmcounter ; i++) {
+					document.getElementById("cb" + i.toString()).checked = true;
+				}
+			} else {
+				for (var i = 1 ; i <= pmcounter ; i++) {
+					document.getElementById("cb" + i.toString()).checked = false;
+				}
+			}
+		}
+	}
+
+	function checkForm(item, finalSubmit) {
+		if (document.getElementById('edittype').value == 1) {
+			if (pmcounter > 0) {
+				for (var i = 1 ; i <= pmcounter ; i++) {
+					if(document.getElementById("cb" + i.toString()).checked == true) {
+						if (finalSubmit) {
+							return confirm('你确定要将所选取的影片移除？');
+						}
+					}
+				}
+			}
+		} else if (document.getElementById('edittype').value == 2) {
+			return confirm('你确定要将所有已看过的影片自这个清单移除？');
+		} else if (document.getElementById('edittype').value == 3) {			
+			return confirm('你确定要将所有已拥有的影片自这个清单移除？');
+		}
+		return false;
+	}
+
+$(document).ready(function() {
+	$('.sortby').change(function(event) {
+		window.location = "?&sort=" + $('.sortby').val();
+	});
+});
+
+//-->
+</script>
+<!-- ********* End of Custom Header *********  -->
+</head>
+<body class="main">
+<!-- ********* Start of Top Menu *********  -->
+<div id="topmenu">
+	<div class="searchbar">
+		<form name="searchbar" method="get" action="vl_searchbyid.php">
+		<table>
+		<tr>
+			<td>
+				<input type="text" name="keyword" id="idsearchbox" value="" />
+				<div id="idsearchboxmask" >&lt;例: TT-013&gt;</div>
+			</td>
+			<td><input type="button" value="识别码搜寻" id="idsearchbutton" /></td>
+			<td class="advsearch">&nbsp;&nbsp;[<a href="search.php">进阶搜寻</a>]</td>
+			<td>
+			</td>
+		</tr>
+		</table>
+		</form>
+	</div class="searchbar">
+	<div class="menutext">
+		<script type="text/javascript">
+		<!--
+		if (getCookie("session") == null || getCookie("userid") == null ) {
+			document.write('<a href="login.php">登入</a> | <a href="register.php">登录</a>');
+		} else {
+			if (getCookie("hasmsg") == null) {
+				document.write('<a href="myaccount.php">我的帐号</a> | <a href="pm_inbox.php">收件夹</a> | <a href="logout.php">登出</a>');
+			} else {
+				document.write('<a href="myaccount.php">我的帐号</a> | <img src="../img/img_star.gif" width="25" height="25" border="0" style="vertical-align: middle;"><a href="pm_inbox.php">收件夹</a> | <a href="logout.php">登出</a>');
+			}
+		}			
+		//-->
+		</script>
+	</div class="menutext">
+</div id="topmenu">
+<div id="toplogo">
+	<div class="sitelogo">
+		<a href="./main.php" rel='bookmark'><img src="../img/logo-top.png" width="350" height="50" border="0" title="Jav Library.com - Japanese Adult Video Library"></a>
+	</div class="sitelogo">
+	<div class="topbanner1" id="topbanner1a" style="position:absolute; left:380px; top:5px; width:728px; height:115px; overflow:hidden;">
+	<script type='text/javascript' src='../js/b3nr_lfya_1.js?1796407200'></script>	</div class="topbanner">
+		<div class="languagemenu">
+	Language:
+	<select onChange="if (document.location.href.toLowerCase().indexOf('e100k.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('e100k.com/cn/', 'e100k.com/'+this.options[selectedIndex].value+'/'));} else if (document.location.href.toLowerCase().indexOf('j106k.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('j106k.com/cn/', 'j106k.com/'+this.options[selectedIndex].value+'/'));} else if (document.location.href.toLowerCase().indexOf('k105h.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('k105h.com/cn/', 'k105h.com/'+this.options[selectedIndex].value+'/'));} else if (document.location.href.toLowerCase().indexOf('f101w.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('f101w.com/cn/', 'f101w.com/'+this.options[selectedIndex].value+'/'));} else {document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('javlibrary.com/cn/', 'javlibrary.com/'+this.options[selectedIndex].value+'/'));}">
+		<option value="en">English</option>
+		<option value="ja" >日本语</option>
+		<option value="cn" selected="selected">简体中文</option>
+		<option value="tw" >正體中文</option>
+	</select>
+	</div class="languagemenu">
+	</div id="toplogo">
+<!-- ********* End of Top Menu *********  -->
+
+<div id="content">
+<!-- ********* Start of Content *********  -->
+<div id="leftmenu">
+<div class="menul1"><div class="category">影片</div>
+<ul>
+	<li><a href="mv_visited.php">浏览过</a></li>
+	<li><a href="mv_wanted.php">想要的</a></li>
+	<li><a href="mv_watched.php">已看过</a></li>
+	<li><a href="mv_owned.php">已拥有</a></li>
+	<li><a href="mv_commented.php">讨论过</a></li>
+	<li><a href="mv_rated.php">评论过</a></li>
+</ul>
+<div class="category">喜爱的</div>
+<ul>
+	<li><a href="mv_favdirectors.php">导演</a></li>
+	<li><a href="mv_favmakers.php">制作商</a></li>
+	<li><a href="mv_favlabels.php">发行商</a></li>
+	<li><a href="mv_favstars.php">演员</a></li>
+	<li><a href="mv_favusers.php">用戶</a></li>
+</ul>
+<div class="category">讯息</div>
+<ul>
+	<li><a href="pm_send.php">发送</a></li>
+	<li><a href="pm_inbox.php">收件夹</a></li>
+	<li><a href="pm_outbox.php">寄件夹</a></li>
+</ul>
+<div class="category">设定</div>
+<ul>
+	<li><a href="myac_blacklist.php">黑名单</a></li>
+	<li><a href="myac_editdesc.php">自介</a></li>
+	<li><a href="myac_editemail.php">电邮</a></li>
+	<li><a href="myac_editlocation.php">区域</a></li>
+	<li><a href="myac_editoptions.php">选项</a></li>
+	<li><a href="myac_editpass.php">密码</a></li>
+	<li><a href="myac_editprofile.php">资料</a></li>
+	<li><a href="myac_editsign.php">签名</a></li>
+</ul></div><!-- end of menu -->
+
+<table><tr><td><!-- Begin: Black Label Ads, Generated: 2012-10-06 14:56:32  --
+
+<!-- End: Black Label Ads --></td></tr></table>
+
+</div>
+<div id="rightcolumn">
+	<div class="boxtitle">我想要的影片: 456</div>
+<br />
+<form method="post" action="mv_wanted.php?1797134969" onsubmit="return false;">
+<input type="hidden" id="edittype" name="edittype" />
+<table class="displaymode"><tr>
+	<td class="left">排序:
+	<select class="sortby">
+		<option value="update" >最后更新</option>
+		<option value="id" >识别码</option>
+		<option value="saledate" >发行日期</option>
+		<option value="added" >加入时间</option>
+	</select>
+	</td>
+	<td class="right"><a href="/cn/mv_wanted.php?thumb&sort=&page=1">缩图模式</a></td>
+</tr></table>
+<table class="videotextlist">
+<tr class="header">
+	<td style="width: 20px; padding-left: 0px;"><input type="checkbox" id="cb0" onclick="selectcb();"/></td>
+	<td class="title">标题</td>
+	<td class="datetime">最后更新</td>
+</tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb1" name="selectedVideos[]" value="100788733"/></td>
+<td class="title">
+<a href="./javmeyiyzi.html" title="SVCAO-020 催淫ミストの絶頂リラク効果でエロス覚醒！フットリラクゼーションCAテカテカ黒タイツエステ2 国際線CA編">SVCAO-020 催淫ミストの絶頂リラク効果でエロス覚醒！フットリラクゼーションCAテカテカ黒タイツエステ2 国際線CA編</a></td>
+<td>2026-12-12 23:25:04</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb2" name="selectedVideos[]" value="109109791"/></td>
+<td class="title">
+<a href="./javme3ztri.html" title="JQJ-007 Madonna専属『篠原いよ』×アイデアポケット専属『ひなの花音』最強美女がコラボ共演！！ 交換夫婦NTR ～田舎に帰省した1週間のダブル寝取られ不倫 編～">JQJ-007 Madonna専属『篠原いよ』×アイデアポケット専属『ひなの花音』最強美女がコラボ共演！！ 交換夫婦NTR ～田舎に帰省した1週間のダブル寝取られ不倫 編～</a></td>
+<td>2026-12-12 11:17:06</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb3" name="selectedVideos[]" value="101097569"/></td>
+<td class="title">
+<a href="./javmeyymz4.html" title="ADN-711 あなた、許して…。 濡れ堕ちた同情5 武藤あやか">ADN-711 あなた、許して…。 濡れ堕ちた同情5 武藤あやか</a></td>
+<td>2026-12-12 10:41:59</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb4" name="selectedVideos[]" value="100788693"/></td>
+<td class="title">
+<a href="./javmeylizq.html" title="ADN-727 夫の目の前で犯●れて― 義兄の欲望III 広瀬ゆり">ADN-727 夫の目の前で犯●れて― 義兄の欲望III 広瀬ゆり</a></td>
+<td>2026-12-12 04:58:16</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb5" name="selectedVideos[]" value="101101023"/></td>
+<td class="title">
+<a href="./javlilij2q.html" title="ADN-092 恥辱の館 石原莉奈">ADN-092 恥辱の館 石原莉奈</a></td>
+<td>2026-12-12 04:57:45</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb6" name="selectedVideos[]" value="107501956"/></td>
+<td class="title">
+<a href="./javme3qlte.html" title="FNS-228 ゴミ部屋に立ち退きを迫ったらキモおじが逆ギレ！ネチネチと性器をイジられてパンストから漏れ出すアクメ失禁させられ続けた不動産レディ 篠宮るい">FNS-228 ゴミ部屋に立ち退きを迫ったらキモおじが逆ギレ！ネチネチと性器をイジられてパンストから漏れ出すアクメ失禁させられ続けた不動産レディ 篠宮るい</a></td>
+<td>2026-12-11 22:26:12</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb7" name="selectedVideos[]" value="109397902"/></td>
+<td class="title">
+<a href="./javme33iqu.html" title="FSTU-036 美脚パンストCA ノーパンフライト 岬ひかり">FSTU-036 美脚パンストCA ノーパンフライト 岬ひかり</a></td>
+<td>2026-12-11 21:49:12</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb8" name="selectedVideos[]" value="98449188"/></td>
+<td class="title">
+<a href="./javmey3g7u.html" title="SONE-760 いつもと同じ通勤電車。いつもの見慣れた景色。 この女に出会うまで。 初老リーマン、定年間近にして、痴●狂い。 楓ふうあ">SONE-760 いつもと同じ通勤電車。いつもの見慣れた景色。 この女に出会うまで。 初老リーマン、定年間近にして、痴●狂い。 楓ふうあ</a></td>
+<td>2026-12-11 17:24:11</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb9" name="selectedVideos[]" value="103462646"/></td>
+<td class="title">
+<a href="./javmeflgqi.html" title="PRTD-035 緊縛麻薬捜査官～救出まで2時間、私は絶対に諦めない～ 宮西ひかる">PRTD-035 緊縛麻薬捜査官～救出まで2時間、私は絶対に諦めない～ 宮西ひかる</a></td>
+<td>2026-12-11 12:10:40</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb10" name="selectedVideos[]" value="100771039"/></td>
+<td class="title">
+<a href="./javme5t2yy.html" title="MIAB-147 睡姦キメセクレ×プ 僕が先に好きだったのに…思いを寄せていた幼馴染が親友と付き合ったことを知った僕は、彼女を眠らせ中出し15発OVER 柏木こなつ">MIAB-147 睡姦キメセクレ×プ 僕が先に好きだったのに…思いを寄せていた幼馴染が親友と付き合ったことを知った僕は、彼女を眠らせ中出し15発OVER 柏木こなつ</a></td>
+<td>2026-12-11 05:48:04</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb11" name="selectedVideos[]" value="104741729"/></td>
+<td class="title">
+<a href="./javme3ivra.html" title="MIDA-493 井上もも 奇跡のザ・原石 AV DEBUT">MIDA-493 井上もも 奇跡のザ・原石 AV DEBUT</a></td>
+<td>2026-12-11 05:14:21</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb12" name="selectedVideos[]" value="109397914"/></td>
+<td class="title">
+<a href="./javme3yxsi.html" title="SNOS-473 可愛すぎるバレー女子は真っ白スレンダーボディとおっとり天然な性格で無自覚に誘惑。 白上咲花">SNOS-473 可愛すぎるバレー女子は真っ白スレンダーボディとおっとり天然な性格で無自覚に誘惑。 白上咲花</a></td>
+<td>2026-12-11 03:43:06</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb13" name="selectedVideos[]" value="102171137"/></td>
+<td class="title">
+<a href="./javli6lr64.html" title="MEYD-530 スカートの下はノーパンパンスト状態で授業終わりにやってきた淫乱現役女教師とホテルで密会AV出演">MEYD-530 スカートの下はノーパンパンスト状態で授業終わりにやってきた淫乱現役女教師とホテルで密会AV出演</a></td>
+<td>2026-12-10 18:20:09</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb14" name="selectedVideos[]" value="98331308"/></td>
+<td class="title">
+<a href="./javmey3zry.html" title="START-361 本気の性欲解放宣言SPECIAL 過去最高の痙攣性交3本番「膣奥激ピス絶頂過多エビ反り痙攣・体液大放出」MINAMO">START-361 本気の性欲解放宣言SPECIAL 過去最高の痙攣性交3本番「膣奥激ピス絶頂過多エビ反り痙攣・体液大放出」MINAMO</a></td>
+<td>2026-12-10 17:54:34</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb15" name="selectedVideos[]" value="109109769"/></td>
+<td class="title">
+<a href="./javme3zrye.html" title="DLDSS-560 「もう何度も射精てますよ…。」 射精ボケした祖父と母の密かな絶倫性交。 谷原希美">DLDSS-560 「もう何度も射精てますよ…。」 射精ボケした祖父と母の密かな絶倫性交。 谷原希美</a></td>
+<td>2026-12-10 17:25:47</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb16" name="selectedVideos[]" value="101097502"/></td>
+<td class="title">
+<a href="./javme3ldri.html" title="ADN-707 あなた、許して…。 男やもめのブルース7 葉山さゆり">ADN-707 あなた、許して…。 男やもめのブルース7 葉山さゆり</a></td>
+<td>2026-12-10 17:25:07</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb17" name="selectedVideos[]" value="102190839"/></td>
+<td class="title">
+<a href="./javme3i46u.html" title="NHDTC-145 成人式羞恥 人生の晴れの日をぶっかけ精子で汚された振袖娘">NHDTC-145 成人式羞恥 人生の晴れの日をぶっかけ精子で汚された振袖娘</a></td>
+<td>2026-12-10 14:03:30</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb18" name="selectedVideos[]" value="103819954"/></td>
+<td class="title">
+<a href="./javmefixsi.html" title="SNOS-161 貧困問題に取り組むボランティア女子大生、支援先で性被害も体験しちゃう！ 白上咲花">SNOS-161 貧困問題に取り組むボランティア女子大生、支援先で性被害も体験しちゃう！ 白上咲花</a></td>
+<td>2026-12-10 09:44:21</td></tr>
+<tr>
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb19" name="selectedVideos[]" value="100610449"/></td>
+<td class="title">
+<a href="./javmeyj73y.html" title="WAAA-581 「もうイッてるってばぁ！」状態で何度も中出し！ 大槻ひびき">WAAA-581 「もうイッてるってばぁ！」状態で何度も中出し！ 大槻ひびき</a></td>
+<td>2026-12-10 05:46:27</td></tr>
+<tr class="dimrow">
+	<td style="padding-left: 0px;"><input type="checkbox" id="cb20" name="selectedVideos[]" value="102401737"/></td>
+<td class="title">
+<a href="./javme3jxz4.html" title="NHDTC-155 濡れ堕ちハメながら絶頂ピラティス 透けレギンスを穿かされた羞恥で下着を濡らす欲求不満な巨尻妻を喰いまくる悪徳トレーナー">NHDTC-155 濡れ堕ちハメながら絶頂ピラティス 透けレギンスを穿かされた羞恥で下着を濡らす欲求不満な巨尻妻を喰いまくる悪徳トレーナー</a></td>
+<td>2026-12-10 03:34:47</td></tr>
+</table><table style="width: 95%; margin: 10px auto;"><tr><td style="text-align: left;"><input type="button" value="将选择的删除" onclick="document.getElementById('edittype').value=1; if(checkForm(7, true)) {document.getElementById('mask').style.display='inline'; submit();}" class="smallbutton"/>&nbsp;&nbsp;<input type="button" value="移除已看过的影片" onclick="document.getElementById('edittype').value=2; if(checkForm(7, true)) {document.getElementById('mask').style.display='inline'; submit();}" class="smallbutton"/>&nbsp;&nbsp;<input type="button" value="移除已拥有的影片" onclick="document.getElementById('edittype').value=3; if(checkForm(7, true)) {document.getElementById('mask').style.display='inline'; submit();}" class="smallbutton"/></td></tr></table></form>
+
+<div class="page_selector"><span class="page first">|&lt;&lt;</span><span class="page prev">上一页</span><span class="page current">1</span><a class="page" href="/cn/mv_wanted.php?&sort=&page=2">2</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=3">3</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=4">4</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=5">5</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=6">6</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=7">7</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=8">8</a><a class="page" href="/cn/mv_wanted.php?&sort=&page=9">9</a><a class="page next" href="/cn/mv_wanted.php?&sort=&page=2">下一页</a><a class="page next10" href="/cn/mv_wanted.php?&sort=&page=11">下十页</a><a class="page last" href="/cn/mv_wanted.php?&sort=&page=23">>>|</a></div>
+
+</div>
+<script type="text/javascript">
+<!--
+	var pmcounter = 20;
+//-->
+</script>
+<br /><br />
+
+<div id="mask" class="mask"><div class="background"></div><div class="dialog"><h2>载入中...</h2><img src="../img/icn-loader2.gif" class="icn_loading" width="220" height="19"></div></div>
+
+<div class="bottombanner13" id="bottombanner1a" style="display:block; width:730px; height:123px; overflow:hidden; margin: 10px auto 0px auto; position:relative;">
+<script type='text/javascript' src='../js/b3nr_win18_1.js?1796407200'></script></div>
+
+<!-- ********** End of Content ********** -->
+</div>
+
+<div id="sder43f" style="position: relative; padding: 5px; margin: 0px auto 20px auto; background-color:#eeeeee; text-align:center;"><a href="./publictopic.php?id=13483">新的网址取得方法</a></div><div id="bottommenu">
+<a href="about.php">关于</a> | <a href="terms.php">条款</a> | <a href="privacy.php">隐私</a> | <a href="help.php">帮助</a> | <a href="contact.php">联络</a></div id="bottommenu">
+
+<div id="bottomcopyright">
+Copyright &copy; 2012-2026 JAVLibrary.com. All Rights Reserved. All other trademarks and copyrights are the property of their respective holders. The reviews and comments expressed at or through this website are the opinions of the individual author and do not reflect the opinions or views of JAVLibrary. JAVLibrary is not responsible for the accuracy of any of the information supplied here.<br />
+<table style="width:100%; margin:0px auto; border:0px; ">
+<tr>
+	<td style="width: 33%; text-align:left;">页面载入时间: 1.346 秒</td>
+	<td style="width: 34%; text-align:center;">
+	</td>
+	<td style="width: 33%; text-align:right;">
+	<!-- <script type="text/javascript">var sc_project=8499656; var sc_invisible=0; var sc_security="602af793"; var sc_text=2;</script>
+	<script type='text/javascript' src='http://www.statcounter.com/counter/counter.js'></script> -->
+	</td>
+</tr>
+</table>
+
+<div style="width:3px; height:3px; overflow:hidden; text-align:right;">
+</div><!-- end of trackers -->
+
+<script type='text/javascript' src='../js/advertisement.js?1796407200'></script><noscript><div class="javascript"><script type='text/javascript'><!-- /* example code, remember to change client id  
+
+
+
+
+<script type="text/javascript">google_ad_client = "pub-1017962899820371"; GS_googleAddAdSenseService("ca-pub-9182336129158669");</script>
+
+<iframe border=0 frameborder=0 marginheight=0 marginwidth=0 width=476 height=68 scrolling=no allowtransparency=true src=http://adserver.juicyads.com/adshow.php?adzone=146015></iframe>
+
+<script type="text/javascript" src="http://syndication.exoclick.com/ads.php?type=160x600&cat=99&idzone=435315&idsite=164976&login=oivelzpr"></script> */
+--></script>
+</div><div class="noscript">你所使用的浏览器不支援<strong>JavaScript</strong>或是并没有将<strong>JavaScript</strong>打开。所以本网站目前无法正常运作，并有可能对你造成伤害。为了保险起见，请换一个浏览器，或是将<strong>JavaScript</strong>支援打开。</div></noscript>
+
+
+
+
+</div id="bottomcopyright">
+
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"23e2453bb0584a87977c990297539e3d","r":1,"spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6921d293c87424c',t:'MTc5NzEzNDk3Mg=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6921d293c87424c',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>

@@ -30,6 +30,7 @@ from ...handlers import (
     FileMarksTaskResult,  # (fork)
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
+    JavlibrarySyncResult,  # (fork)
     LegacyCleanupPayload,
     LegacyCleanupResult,
     NfoFieldSyncResult,
@@ -108,6 +109,7 @@ TaskResultPayload = Annotated[
     | ActorDupMergeResult
     | PerformerFlagSyncResult  # (fork)
     | PerformerFlagRecomputeResult  # (fork)
+    | JavlibrarySyncResult  # (fork)
     | NfoFieldSyncResult
     | FileMarksTaskResult  # (fork)
     | NfoTagRepairResult

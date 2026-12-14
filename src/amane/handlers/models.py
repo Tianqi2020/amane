@@ -1954,3 +1954,38 @@ class ActorDupMergeResult(BaseModel):
     stale: int = 0
     nfo_sync_tasks: int = 0
     groups: list[ActorDupGroupItem] = Field(default_factory=list)
+
+
+# --- JAVLIBRARY SYNC (fork) ---
+
+
+class JavlibrarySyncPayload(BaseModel):
+    """同步 JavLibrary 账号上的「已拥有」「看过了」并读取「我想要」清单 (没有参数: 目标一律按片库现状与设置算)."""
+
+
+class JavlibrarySyncResult(BaseModel):
+    type: Literal[TaskType.JAVLIBRARY_SYNC] = TaskType.JAVLIBRARY_SYNC
+    skipped: str | None = None
+    """没有同步的原因 (如总开关关闭); 同步了为空."""
+    stopped: str | None = None
+    """中途停下的原因类别 (``javlibrary_sync.errors.StopReason``: 登录失效 / 预算用完 / 被拦 ...); 做完为空. 停下后下次运行接着做."""
+    owned_listed: int = 0
+    watched_listed: int = 0
+    wanted_listed: int = 0
+    """从账号读到的三份清单的条数."""
+    planned_add: int = 0
+    planned_remove: int = 0
+    """本次算出的要加 / 要撤的标记数 (一部片最多两个标记)."""
+    added: int = 0
+    removed: int = 0
+    """已完成的加 / 撤."""
+    failed: int = 0
+    failures: dict[str, int] = Field(default_factory=dict)
+    """单部失败的类别 -> 部数 (没找到 / 解析不了 / 站点错误码 ...)."""
+    deleted_pending: int = 0
+    """片库里已删、账号上仍有我们标过的标记, 而「删掉的片」设置未决定的片数 (待用户决定, 本次没处理)."""
+    wanted_added: int = 0
+    wanted_removed: int = 0
+    """想要清单本次新增 / 移除的条数."""
+    ajax_sources: dict[str, int] = Field(default_factory=dict)
+    """写接口影片 id 的来源 (账本 / 影片快照 / 留存页面 / 详情页 / 检索) -> 部数."""

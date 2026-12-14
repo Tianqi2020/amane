@@ -30,7 +30,8 @@
     "legacy_cleanup": "清除旧文件",
     "trash": "回收站",
     "sources": "来源库",
-    "r18": "r18.dev 数据库"
+    "r18": "r18.dev 数据库",
+    "javlibrary_sync": "JavLibrary 同步"
   },
   "layout": {
     "groups": {
@@ -67,7 +68,8 @@
       "tasks": "任务与文件监控",
       "data": "来源库与日志",
       "r18": "r18.dev 数据库",
-      "other": "其它（未分组）"
+      "other": "其它（未分组）",
+      "javlibrary_sync": "JavLibrary 同步"
     },
     "blocks": {
       "sourceOrder": "来源顺序与取值",
@@ -101,7 +103,8 @@
     "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
     "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 默认只在「数据管理」页手动清, 打开自动清理后每天最多自动清一次; 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围 (只删被替换的旧版本) 下当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
     "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
-    "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示"
+    "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示",
+    "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -1393,7 +1396,8 @@
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签",
-          "actor_overview_translate": "翻译演员简介"
+          "actor_overview_translate": "翻译演员简介",
+          "javlibrary_sync": "同步 JavLibrary 账号"
         },
         "$": {
           "options": {
@@ -1431,7 +1435,8 @@
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
             "nfo_tag_repair": "清理旧 NFO 标签",
-            "actor_overview_translate": "翻译演员简介"
+            "actor_overview_translate": "翻译演员简介",
+            "javlibrary_sync": "同步 JavLibrary 账号"
           }
         }
       },
@@ -1472,7 +1477,8 @@
           "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
-          "nfo_tag_repair": "清理旧 NFO 标签"
+          "nfo_tag_repair": "清理旧 NFO 标签",
+          "javlibrary_sync": "同步 JavLibrary 账号"
         }
       },
       "start_interval_exempt_types": {
@@ -1513,7 +1519,8 @@
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签",
-          "actor_overview_translate": "翻译演员简介"
+          "actor_overview_translate": "翻译演员简介",
+          "javlibrary_sync": "同步 JavLibrary 账号"
         },
         "$": {
           "options": {
@@ -1551,7 +1558,8 @@
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
             "nfo_tag_repair": "清理旧 NFO 标签",
-            "actor_overview_translate": "翻译演员简介"
+            "actor_overview_translate": "翻译演员简介",
+            "javlibrary_sync": "同步 JavLibrary 账号"
           }
         }
       },
@@ -2413,6 +2421,36 @@
         "label": "自动清理",
         "description": "开了每天最多自动清一次 (先打回收包); 关了 (默认) 只在「数据管理」页手动清. 清理范围与保留天数都按上面两项. 注意: 范围选「全部」时同时开着自动清理, 每天会自动清掉超期的当前版本, 不经预览和确认"
       }
+    },
+    "javlibrary_sync": {
+      "enabled": {
+        "label": "启用 JavLibrary 同步",
+        "description": "总开关 (在上方面板里改)"
+      },
+      "include_deleted": {
+        "label": "片库里删掉的片",
+        "description": "包括 / 不包括 / 未决定 (在上方面板里改)"
+      },
+      "interval_min_s": {
+        "label": "写入间隔下限 (秒)",
+        "description": "每部片写入前随机等待, 取值在下限与上限之间"
+      },
+      "interval_max_s": {
+        "label": "写入间隔上限 (秒)",
+        "description": "不能小于下限"
+      },
+      "list_interval_min_s": {
+        "label": "读清单翻页间隔下限 (秒)",
+        "description": "读取「已拥有」「看过了」「我想要」清单时, 翻页之间随机等待"
+      },
+      "list_interval_max_s": {
+        "label": "读清单翻页间隔上限 (秒)",
+        "description": "不能小于下限"
+      },
+      "cron": {
+        "label": "定时 (cron)",
+        "description": "5 段 cron, 本机时间, 默认每天凌晨 4 点. 总开关关着时不触发"
+      }
     }
   },
   "testMode": {
@@ -2619,5 +2657,29 @@
     "dialogTitle": "补写 movie.nfo",
     "running": "正在补写…",
     "failed": "任务失败"
+  },
+  "javlibrarySync": {
+    "enabled": {
+      "label": "启用 JavLibrary 同步",
+      "description": "关闭时不读也不写 JavLibrary, 定时同步也不跑"
+    },
+    "undecided": {
+      "title": "请决定删掉的片怎么处理",
+      "body": "片库里已有 {{count}} 部片被删除. 请在下面选择要不要把它们在账号上的标记撤掉; 选定之前同步不处理删除"
+    },
+    "includeDeleted": {
+      "label": "片库里删掉的片",
+      "description": "指彻底删除 (不是弃置) 的片: 包括 = 撤掉我们标过的「已拥有」「看过了」; 不包括 = 账号上保持原样",
+      "include": "包括",
+      "exclude": "不包括"
+    },
+    "runNow": "立即同步",
+    "running": "同步中...",
+    "submitted": "已提交 JavLibrary 同步",
+    "summary": "待办: 要加 {{add}}, 要撤 {{remove}}; 想要清单 {{wanted}} 部",
+    "deletedTotal": "片库里删掉的片: {{count}} 部",
+    "loginLost": "JavLibrary 登录已失效, 请到站点设置里重新登录",
+    "lastRun": "上次: {{status}}, 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
+    "lastFailed": "上次失败: {{error}}"
   }
 }

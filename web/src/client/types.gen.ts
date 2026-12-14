@@ -5572,6 +5572,7 @@ export type HotSettings = {
     trash?: TrashConfig;
     sources?: SourcesConfig;
     performer_flag?: PerformerFlagConfig;
+    javlibrary_sync?: JavlibrarySyncConfig;
     file_marks?: FileMarksConfig;
     /**
      * Plugins
@@ -5800,6 +5801,18 @@ export type ImageTrashRestoreResponse = {
 };
 
 /**
+ * IncludeDeletedRequest
+ */
+export type IncludeDeletedRequest = {
+    /**
+     * Value
+     *
+     * 真: 片库里删掉的片也撤掉账号上的标记; 假: 不动
+     */
+    value: boolean;
+};
+
+/**
  * Interrupt
  *
  * A pause carried inside ``RunFinishedEvent.outcome`` when the outcome is
@@ -5992,6 +6005,243 @@ export type InventorySummaryResponse = {
      * Last Scan Error
      */
     last_scan_error?: string | null;
+};
+
+/**
+ * JavlibrarySyncConfig
+ *
+ * (fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单.
+ */
+export type JavlibrarySyncConfig = {
+    /**
+     * Enabled
+     *
+     * 总开关. 关闭时不读也不写 JavLibrary (含定时同步); 写接口的参数对应关系实测核对之前保持关闭
+     */
+    enabled?: boolean;
+    /**
+     * Include Deleted
+     *
+     * 片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. 未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量
+     */
+    include_deleted?: boolean | null;
+    /**
+     * Interval Min S
+     *
+     * 写入时每部片之间间隔的下限 (秒, 随机取值)
+     */
+    interval_min_s?: number;
+    /**
+     * Interval Max S
+     *
+     * 写入时每部片之间间隔的上限 (秒, 随机取值)
+     */
+    interval_max_s?: number;
+    /**
+     * List Interval Min S
+     *
+     * 读取清单翻页的间隔下限 (秒, 随机取值)
+     */
+    list_interval_min_s?: number;
+    /**
+     * List Interval Max S
+     *
+     * 读取清单翻页的间隔上限 (秒, 随机取值)
+     */
+    list_interval_max_s?: number;
+    /**
+     * Cron
+     *
+     * 定时同步的 cron (本机时间, 5 段); 默认每天凌晨 4 点. 总开关关闭时不触发
+     */
+    cron?: string;
+};
+
+/**
+ * JavlibrarySyncLastRun
+ */
+export type JavlibrarySyncLastRun = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    status: TaskStatus;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    /**
+     * Error
+     *
+     * 失败原因 (已脱敏的中文说明)
+     */
+    error?: string | null;
+    /**
+     * 任务结果; 中途失败的任务可能只有已完成的部分
+     */
+    result?: JavlibrarySyncResult | null;
+};
+
+/**
+ * JavlibrarySyncResult
+ */
+export type JavlibrarySyncResult = {
+    /**
+     * Type
+     */
+    type?: 'javlibrary_sync';
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
+    /**
+     * Stopped
+     */
+    stopped?: string | null;
+    /**
+     * Owned Listed
+     */
+    owned_listed?: number;
+    /**
+     * Watched Listed
+     */
+    watched_listed?: number;
+    /**
+     * Wanted Listed
+     */
+    wanted_listed?: number;
+    /**
+     * Planned Add
+     */
+    planned_add?: number;
+    /**
+     * Planned Remove
+     */
+    planned_remove?: number;
+    /**
+     * Added
+     */
+    added?: number;
+    /**
+     * Removed
+     */
+    removed?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Failures
+     */
+    failures?: {
+        [key: string]: number;
+    };
+    /**
+     * Deleted Pending
+     */
+    deleted_pending?: number;
+    /**
+     * Wanted Added
+     */
+    wanted_added?: number;
+    /**
+     * Wanted Removed
+     */
+    wanted_removed?: number;
+    /**
+     * Ajax Sources
+     */
+    ajax_sources?: {
+        [key: string]: number;
+    };
+};
+
+/**
+ * JavlibrarySyncRunResponse
+ */
+export type JavlibrarySyncRunResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 JAVLIBRARY_SYNC 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * JavlibrarySyncStatus
+ */
+export type JavlibrarySyncStatus = {
+    /**
+     * Enabled
+     *
+     * 总开关
+     */
+    enabled: boolean;
+    /**
+     * Include Deleted
+     *
+     * 删掉的片是否一并从账号撤标记; 空 = 未决定
+     */
+    include_deleted: boolean | null;
+    /**
+     * Cron
+     *
+     * 定时同步的 cron (本机时间)
+     */
+    cron: string;
+    /**
+     * Running
+     *
+     * 有同步任务在排队或运行
+     */
+    running: boolean;
+    /**
+     * Login Circuit Open
+     *
+     * JavLibrary 登录失效熔断中 (同步不会发请求, 请用「登录」按钮重新登录)
+     */
+    login_circuit_open: boolean;
+    /**
+     * Ledger Total
+     *
+     * 账本里的片数 (同步碰过的片)
+     */
+    ledger_total: number;
+    /**
+     * Pending Add
+     *
+     * 估计还要加的标记数 (按账本里我们最后写入的状态与片库现状比, 不联网; 实际以下次同步读到的账号现状为准)
+     */
+    pending_add: number;
+    /**
+     * Pending Remove
+     *
+     * 估计还要撤的标记数 (同上)
+     */
+    pending_remove: number;
+    /**
+     * Deleted Total
+     *
+     * 账本里有、片库里已没有的片数
+     */
+    deleted_total: number;
+    /**
+     * Deleted Pending
+     *
+     * 删掉的片里待用户决定的片数: 仅当「删掉的片」未决定时有值, 否则为 0
+     */
+    deleted_pending: number;
+    /**
+     * Wanted Count
+     *
+     * 想要清单的条数
+     */
+    wanted_count: number;
+    /**
+     * 最近一次同步任务
+     */
+    last_run?: JavlibrarySyncLastRun | null;
 };
 
 export type JsonValue = unknown;
@@ -15704,6 +15954,8 @@ export type TaskResponse = {
     } & PerformerFlagSyncResult) | ({
         type: 'performer_flag_recompute';
     } & PerformerFlagRecomputeResult) | ({
+        type: 'javlibrary_sync';
+    } & JavlibrarySyncResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'file_marks';
@@ -15813,7 +16065,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'file_marks' | 'actor_dup_merge';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'file_marks' | 'actor_dup_merge';
 
 /**
  * TaskWorkerHoldRequest
@@ -17123,6 +17375,48 @@ export type VideoInfoConfig = {
      * 片长核对容差的绝对分钟数; 与比例算出的值取较大者
      */
     duration_tolerance_minutes?: number;
+};
+
+/**
+ * WantedItem
+ */
+export type WantedItem = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Video Code
+     *
+     * JavLibrary 站内编号 (详情页 /cn/?v=<编号>)
+     */
+    video_code: string;
+    /**
+     * Url
+     *
+     * 详情页地址
+     */
+    url: string;
+    /**
+     * First Seen At
+     *
+     * 首次在想要清单里看到的时间 (站点不给加入时间, 以首次同步看到为准)
+     */
+    first_seen_at: string;
+};
+
+/**
+ * WantedListResponse
+ */
+export type WantedListResponse = {
+    /**
+     * Items
+     */
+    items: Array<WantedItem>;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -20319,6 +20613,97 @@ export type PerformerFlagStatusResponses = {
 };
 
 export type PerformerFlagStatusResponse = PerformerFlagStatusResponses[keyof PerformerFlagStatusResponses];
+
+export type JavlibrarySyncStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/javlibrary-sync/status';
+};
+
+export type JavlibrarySyncStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: JavlibrarySyncStatus;
+};
+
+export type JavlibrarySyncStatusResponse = JavlibrarySyncStatusResponses[keyof JavlibrarySyncStatusResponses];
+
+export type RunJavlibrarySyncData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/javlibrary-sync/run';
+};
+
+export type RunJavlibrarySyncResponses = {
+    /**
+     * Successful Response
+     */
+    202: JavlibrarySyncRunResponse;
+};
+
+export type RunJavlibrarySyncResponse = RunJavlibrarySyncResponses[keyof RunJavlibrarySyncResponses];
+
+export type SetIncludeDeletedData = {
+    body: IncludeDeletedRequest;
+    path?: never;
+    query?: never;
+    url: '/api/javlibrary-sync/include-deleted';
+};
+
+export type SetIncludeDeletedErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetIncludeDeletedError = SetIncludeDeletedErrors[keyof SetIncludeDeletedErrors];
+
+export type SetIncludeDeletedResponses = {
+    /**
+     * Successful Response
+     */
+    200: JavlibrarySyncStatus;
+};
+
+export type SetIncludeDeletedResponse = SetIncludeDeletedResponses[keyof SetIncludeDeletedResponses];
+
+export type JavlibraryWantedData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/javlibrary-sync/wanted';
+};
+
+export type JavlibraryWantedErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type JavlibraryWantedError = JavlibraryWantedErrors[keyof JavlibraryWantedErrors];
+
+export type JavlibraryWantedResponses = {
+    /**
+     * Successful Response
+     */
+    200: WantedListResponse;
+};
+
+export type JavlibraryWantedResponse = JavlibraryWantedResponses[keyof JavlibraryWantedResponses];
 
 export type ListUnmaskRecordsData = {
     body?: never;
