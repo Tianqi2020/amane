@@ -1,4 +1,15 @@
-import { Badge, Box, Button, Collapse, Group, Paper, Stack, Text } from "@mantine/core";
+import {
+  Badge,
+  Box,
+  Button,
+  Checkbox,
+  Collapse,
+  Group,
+  Paper,
+  SegmentedControl,
+  Stack,
+  Text,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -8,9 +19,17 @@ import { useTranslation } from "react-i18next";
 import {
   listUnresolvedOptions,
   listUnresolvedQueryKey,
+  releaseUnresolvedMutation,
+  requeueOrganizeMutation,
   resolveActorFieldReviewMutation,
+  unreleaseUnresolvedMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { UnresolvedItemResponse, UnresolvedKind } from "@/client/types.gen";
+import type {
+  UnresolvedFilm,
+  UnresolvedItemResponse,
+  UnresolvedKind,
+  UnresolvedReleaseFilter,
+} from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -69,6 +88,11 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
       <Text size="sm" style={{ flex: 1, minWidth: 0 }}>
         {item.detail}
       </Text>
+      {item.after_release && (
+        <Badge color="red" variant="light" size="sm" tt="none" style={{ flexShrink: 0 }}>
+          {t("unresolved.afterRelease")}
+        </Badge>
+      )}
       {target != null ? (
         <Button
           size="compact-xs"
@@ -101,41 +125,87 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
 
 function FilmCard({
   film,
+  selected,
+  onSelect,
 }: {
-  film: {
-    metadata_id: number;
-    number: string;
-    title: string | null;
-    items: UnresolvedItemResponse[];
-  };
+  film: UnresolvedFilm;
+  selected: boolean;
+  onSelect: (checked: boolean) => void;
 }) {
-  const { t } = useTranslation("nfoReviews");
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+  const onError = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+  const release = useMutation({ ...releaseUnresolvedMutation(), onSuccess: refresh, onError });
+  const unrelease = useMutation({ ...unreleaseUnresolvedMutation(), onSuccess: refresh, onError });
+  const released = film.release === "released";
   return (
     <Paper withBorder p="sm" radius="md">
       <Group justify="space-between" wrap="nowrap">
-        <Box style={{ minWidth: 0 }}>
-          <Link
-            to="/meta/$metadataId"
-            params={{ metadataId: String(film.metadata_id) }}
-            style={{
-              color: "var(--mantine-color-anchor)",
-              fontWeight: 600,
-              fontSize: "var(--mantine-font-size-sm)",
-            }}
-          >
-            {film.number}
-          </Link>
-          {film.title != null && (
-            <Text size="xs" c="dimmed" lineClamp={1}>
-              {film.title}
-            </Text>
-          )}
-        </Box>
+        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+          <Checkbox
+            checked={selected}
+            onChange={(e) => onSelect(e.currentTarget.checked)}
+            aria-label={film.number}
+          />
+          <Box style={{ minWidth: 0 }}>
+            <Link
+              to="/meta/$metadataId"
+              params={{ metadataId: String(film.metadata_id) }}
+              style={{
+                color: "var(--mantine-color-anchor)",
+                fontWeight: 600,
+                fontSize: "var(--mantine-font-size-sm)",
+              }}
+            >
+              {film.number}
+            </Link>
+            {film.title != null && (
+              <Text size="xs" c="dimmed" lineClamp={1}>
+                {film.title}
+              </Text>
+            )}
+          </Box>
+        </Group>
         <Group gap="xs" wrap="nowrap">
+          {released && (
+            <Badge color="teal" variant="light">
+              {t("unresolved.releasedBadge")}
+            </Badge>
+          )}
+          {film.release === "reopened" && (
+            <Badge color="red" variant="light">
+              {t("unresolved.reopenedBadge")}
+            </Badge>
+          )}
           <Badge color="orange" variant="light">
             {t("unresolved.itemCount", { count: film.items.length })}
           </Badge>
+          {film.release === "none" || film.release === "reopened" ? (
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={release.isPending}
+              onClick={() => release.mutate({ body: { metadata_ids: [film.metadata_id] } })}
+            >
+              {t("unresolved.release")}
+            </Button>
+          ) : null}
+          {film.release !== "none" && (
+            <Button
+              size="compact-xs"
+              variant="default"
+              loading={unrelease.isPending}
+              onClick={() => unrelease.mutate({ path: { metadata_id: film.metadata_id } })}
+            >
+              {t("unresolved.unrelease")}
+            </Button>
+          )}
           <Button size="compact-xs" variant="default" onClick={() => setOpen((v) => !v)}>
             {open ? t("unresolved.collapse") : t("unresolved.expand")}
           </Button>
@@ -143,6 +213,11 @@ function FilmCard({
       </Group>
       <Collapse expanded={open}>
         <Stack gap="xs" pt="sm">
+          {film.release_note !== "" && (
+            <Text size="xs" c="dimmed">
+              {t("unresolved.releaseNote", { note: film.release_note })}
+            </Text>
+          )}
           {film.items.map((item, index) => (
             <ItemRow
               key={`${item.kind}-${item.ref_id ?? "x"}-${index}`}
@@ -156,16 +231,68 @@ function FilmCard({
   );
 }
 
-/** 落盘前确认: 整理时会被搁置的影片及其全部未决项; 每项可跳到对应标签处理. */
+type ReleaseTab = "all" | UnresolvedReleaseFilter;
+
+/** 落盘前确认: 整理时会被搁置的影片及其全部未决项; 每项可跳到对应标签处理, 也可人工放行 (单部或多选) 与重新整理已放行的片. */
 export function UnresolvedReviews() {
-  const { t } = useTranslation("nfoReviews");
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
+  const [tab, setTab] = useState<ReleaseTab>("all");
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const { data, isLoading } = useQuery(
-    listUnresolvedOptions({ query: { offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE } }),
+    listUnresolvedOptions({
+      query: {
+        offset: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+        ...(tab === "all" ? {} : { release: tab }),
+      },
+    }),
   );
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+  const onError = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+  const releaseMany = useMutation({
+    ...releaseUnresolvedMutation(),
+    onSuccess: (res) => {
+      notifications.show({
+        message: t("unresolved.releasedCount", { count: res.released.length }),
+        color: "teal",
+      });
+      setSelected(new Set());
+      refresh();
+    },
+    onError,
+  });
+  const requeue = useMutation({
+    ...requeueOrganizeMutation(),
+    onSuccess: (res) => {
+      notifications.show({
+        message: t("unresolved.requeued", { count: res.queued_files }),
+        color: "teal",
+      });
+      if (res.organize_held && res.queued_files > 0) {
+        notifications.show({ message: t("unresolved.requeuedHeld"), color: "yellow" });
+      }
+      refresh();
+    },
+    onError,
+  });
   const summary = data?.summary;
   const films = data?.films ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  const toggle = (id: number, checked: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  const pageIds = films.map((f) => f.metadata_id);
+  const allOnPage = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
   return (
     <Stack gap="md">
       <Text size="sm" c="dimmed">
@@ -179,6 +306,9 @@ export function UnresolvedReviews() {
           <Badge size="lg" color="orange" variant="light">
             {t("unresolved.blocked", { count: summary.blocked_films })}
           </Badge>
+          <Badge size="lg" color="gray" variant="light">
+            {t("unresolved.released", { count: summary.released_films })}
+          </Badge>
           {summary.gate_kinds.map((kind) => (
             <Badge key={kind} variant="outline" tt="none">
               {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
@@ -186,6 +316,55 @@ export function UnresolvedReviews() {
           ))}
         </Group>
       )}
+      <Group justify="space-between">
+        <SegmentedControl
+          size="xs"
+          value={tab}
+          onChange={(v) => {
+            setTab(v as ReleaseTab);
+            setPage(1);
+            setSelected(new Set());
+          }}
+          data={[
+            { value: "all", label: t("unresolved.filter.all") },
+            { value: "blocked", label: t("unresolved.filter.blocked") },
+            { value: "released", label: t("unresolved.filter.released") },
+          ]}
+        />
+        <Group gap="xs">
+          <Checkbox
+            label={t("unresolved.selectPage")}
+            checked={allOnPage}
+            onChange={(e) =>
+              setSelected((prev) => {
+                const next = new Set(prev);
+                for (const id of pageIds) {
+                  if (e.currentTarget.checked) next.add(id);
+                  else next.delete(id);
+                }
+                return next;
+              })
+            }
+          />
+          <Button
+            size="xs"
+            variant="light"
+            disabled={selected.size === 0}
+            loading={releaseMany.isPending}
+            onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected] } })}
+          >
+            {t("unresolved.releaseSelected", { count: selected.size })}
+          </Button>
+          <Button
+            size="xs"
+            variant="default"
+            loading={requeue.isPending}
+            onClick={() => requeue.mutate({})}
+          >
+            {t("unresolved.requeueButton")}
+          </Button>
+        </Group>
+      </Group>
       {films.length === 0 && !isLoading ? (
         <Text c="dimmed" ta="center" py="xl">
           {t("unresolved.empty")}
@@ -193,7 +372,12 @@ export function UnresolvedReviews() {
       ) : (
         <Stack gap="xs">
           {films.map((film) => (
-            <FilmCard key={film.metadata_id} film={film} />
+            <FilmCard
+              key={film.metadata_id}
+              film={film}
+              selected={selected.has(film.metadata_id)}
+              onSelect={(checked) => toggle(film.metadata_id, checked)}
+            />
           ))}
         </Stack>
       )}
