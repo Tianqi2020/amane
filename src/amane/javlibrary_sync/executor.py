@@ -7,27 +7,35 @@
 - 每部片写入前随机间隔 ``interval_min_s``..``interval_max_s`` 秒 (第一部不等); 同一部片的两次写入之间固定隔 ``WRITE_GAP_S`` 秒.
   睡眠与随机数都可注入, 测试不真等.
 - 取消 (``CancelledError``) 在任何 ``await`` 处生效; 每次成功写入立即写账本, 取消 / 中断都不丢进度.
+  例外: 每次运行的第一部片先不写账本, 写完后重开详情页核对按钮真的变了 (``WRITE_UNVERIFIED``), 核对过再一并写账本.
+- 写接口 id 只在页面番号与这部片对得上 (``is_same_number``) 时才用; 对不上的丢弃, 改走检索.
+- 「删掉的片」要有删除归档作正面证据; 一次要撤的太多 (超过 20 部或账本的 5%) 先停, 等用户确认这一批 (``DELETE_SPIKE``).
+- ``FAVORITE_TYPE_VERIFIED`` 为假时只读清单、存想要清单、算待办, 不写.
 - 日志只写番号、动作、结果类别; 不写页面原文, 更不写 cookie.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
+from ..crawlers.parsing import is_same_number
 from ..db.repos import LedgerEntry
-from .codes import number_key
+from . import gateway as gateway_module
+from .codes import fold_key
 from .errors import ItemFailed, StopReason, SyncStopped
-from .parse import ListEntry, ListKind
-from .plan import Action, FilmStatus, LibraryFilm, StateKind, plan_actions
+from .parse import DetailState, ListEntry, ListKind
+from .plan import Action, FilmStatus, LedgerMarks, LibraryFilm, StateKind, plan_actions
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
 
     from ..config import JavlibrarySyncConfig
     from ..db.repository import Repository
@@ -43,13 +51,26 @@ NOT_FOUND_RETRY = timedelta(days=7)
 """站点上没找到的片隔多久再搜一次 (每次搜索占一个请求预算)."""
 NOT_FOUND = "not_found"
 NO_AJAX_ID = "no_ajax_id"
+NUMBER_MISMATCH = "number_mismatch"
+SOFT_FAILURES = frozenset({NOT_FOUND, NO_AJAX_ID, NUMBER_MISMATCH})
+"""这些失败说明「这部片在站点上对不上」, 不是站点 / 网络出了问题, 不计入连续失败."""
+DELETE_SPIKE_MIN = 20
+DELETE_SPIKE_RATIO = 0.05
+"""一次运行要撤的「删掉的片」超过 ``max(20, 账本行数 * 5%)`` 就停, 等用户确认."""
 
 type Sleep = Callable[[float], Awaitable[None]]
 type Progress = Callable[[int, int, str], Awaitable[None]]
 
 
 class StoredAjaxIds(Protocol):
-    async def ajax_id(self, metadata_id: int) -> str | None: ...
+    async def ajax_id(self, metadata_id: int, number: str) -> tuple[str, str] | None: ...
+
+
+class Outcome(StrEnum):
+    OK = "ok"
+    SOFT = "soft"
+    """没找到 / 站点上对不上: 不算连续失败."""
+    FAILED = "failed"
 
 
 @dataclass(slots=True)
@@ -69,6 +90,10 @@ class SyncReport:
     wanted_removed: int = 0
     ajax_sources: dict[str, int] = field(default_factory=dict)
     """写接口 id 的来源 (账本 / 影片快照 / 留存页面 / 详情页 / 检索) -> 部数."""
+    ajax_discarded: int = 0
+    """番号对不上而丢弃重取的写接口 id 数."""
+    delete_spike: int = 0
+    """触发删除刹车时, 被拦下的「删掉的片」部数 (没触发为 0)."""
     stopped: StopReason | None = None
 
     def fail(self, category: str) -> None:
@@ -84,6 +109,8 @@ class SyncExecutor:
         cfg: JavlibrarySyncConfig,
         *,
         stored: StoredAjaxIds | None = None,
+        deleted_numbers: Callable[[], Awaitable[Collection[str]]] | None = None,
+        is_enabled: Callable[[], bool] | None = None,
         progress: Progress | None = None,
         sleep: Sleep = asyncio.sleep,
         uniform: Callable[[float, float], float] = random.uniform,
@@ -93,14 +120,18 @@ class SyncExecutor:
         self._gateway = gateway
         self._cfg = cfg
         self._stored = stored
+        self._deleted_numbers = deleted_numbers
+        self._is_enabled = is_enabled
         self._progress = progress
         self._sleep = sleep
         self._uniform = uniform
         self._now = now
         self.report = SyncReport()
         self._requests = 0
+        self._verified = False
+        """本次运行是否已核对过一次写入 (第一部写完后重开详情页看按钮变了没有)."""
         self._codes: dict[str, str] = {}
-        """账号清单里读到的 番号 → 站内编号 (免去搜索)."""
+        """账号清单里读到的 折叠番号 (``fold_key``) → 站内编号 (免去搜索)."""
 
     # --- 读 ---
 
@@ -145,45 +176,83 @@ class SyncExecutor:
         wanted = await self._read_list(ListKind.WANTED)
         report.owned_listed, report.watched_listed, report.wanted_listed = len(owned), len(watched), len(wanted)
         for entry in (*owned, *watched, *wanted):
-            self._codes.setdefault(number_key(entry.number), entry.video_code)
+            self._codes.setdefault(fold_key(entry.number), entry.video_code)
         # 清单完整读完才对账想要清单 (读了一半会把没读到的当成取消了想要).
         report.wanted_added, report.wanted_removed = await self._repo.javlibrary_wanted_replace(
             (e.number, e.video_code) for e in wanted
         )
 
-        marked = [key for key, row in ledger.items() if row.owned or row.watched]
+        evidence = await self._deleted_numbers() if self._deleted_numbers is not None else ()
         plan = plan_actions(
             view.films,
-            marked,
-            {number_key(e.number) for e in owned},
-            {number_key(e.number) for e in watched},
+            {key: LedgerMarks(row.owned, row.watched) for key, row in ledger.items()},
+            [e.number for e in owned],
+            [e.number for e in watched],
             self._cfg.include_deleted,
+            evidence,
         )
+        if plan.stale_ledger:
+            # 片已删、账号上也没有标记: 没有可撤的东西, 账本行不再需要.
+            await self._repo.javlibrary_ledger_drop(plan.stale_ledger)
         report.deleted_pending = plan.deleted_pending
-        report.planned_add = sum(1 for a in plan.actions if a.add)
-        report.planned_remove = sum(1 for a in plan.actions if not a.add)
+        actions = list(plan.actions)
+        spiking = self._delete_spike(actions, ledger)
+        if spiking:
+            report.delete_spike = len(spiking)
+            actions = [a for a in actions if a.status is not FilmStatus.DELETED]
+        report.planned_add = sum(1 for a in actions if a.add)
+        report.planned_remove = sum(1 for a in actions if not a.add)
         logger.info(
             "javlibrary sync planned",
             add=report.planned_add,
             remove=report.planned_remove,
             deleted_pending=plan.deleted_pending,
+            delete_spike=len(spiking),
         )
+        if actions and not gateway_module.FAVORITE_TYPE_VERIFIED:
+            # 写接口参数还没实测核对: 清单读了、想要清单存了、待办算了, 但不写.
+            raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
 
         by_film: dict[str, list[Action]] = {}
-        for action in plan.actions:
+        for action in actions:
             by_film.setdefault(action.number, []).append(action)
         total = len(by_film)
         consecutive = 0
-        for done, (key, actions) in enumerate(by_film.items()):
+        for done, (key, film_actions) in enumerate(by_film.items()):
+            if self._is_enabled is not None and not self._is_enabled():
+                raise SyncStopped(StopReason.DISABLED)
             if await self._skip_recent_not_found(ledger.get(key)):
                 continue
             if self._progress is not None:
                 await self._progress(done, total, key)
             await self._sleep_between_films()
-            ok = await self._sync_film(key, actions, view.films.get(key), view.ajax_ids.get(key), ledger.get(key))
-            consecutive = 0 if ok else consecutive + 1
+            folded = fold_key(key)
+            outcome = await self._sync_film(
+                key,
+                film_actions,
+                view.films.get(key),
+                (view.ajax_ids.get(key), view.page_numbers.get(key)),
+                ledger.get(key),
+                self._codes.get(folded),
+            )
+            if outcome is Outcome.OK:
+                consecutive = 0
+            elif outcome is Outcome.FAILED:
+                consecutive += 1
             if consecutive >= MAX_CONSECUTIVE_FAILURES:
                 raise SyncStopped(StopReason.TOO_MANY_FAILURES)
+        if spiking:
+            raise SyncStopped(StopReason.DELETE_SPIKE)
+
+    def _delete_spike(self, actions: list[Action], ledger: dict[str, LedgerEntry]) -> set[str]:
+        """要撤的「删掉的片」超过 ``max(20, 账本行数 * 5%)`` 且没有全部被用户确认过: 返回这批片的番号 (本次不动它们)."""
+        deleting = {a.number for a in actions if a.status is FilmStatus.DELETED}
+        limit = max(DELETE_SPIKE_MIN, math.ceil(len(ledger) * DELETE_SPIKE_RATIO))
+        if len(deleting) <= limit:
+            return set()
+        if all(ledger[key].delete_confirmed for key in deleting if key in ledger):
+            return set()
+        return deleting
 
     async def _sleep_between_films(self) -> None:
         cfg = self._cfg
@@ -202,22 +271,24 @@ class SyncExecutor:
         key: str,
         actions: list[Action],
         film: LibraryFilm | None,
-        raw_ajax_id: str | None,
+        snapshot: tuple[str | None, str | None],
         row: LedgerEntry | None,
-    ) -> bool:
-        """做完这部片的全部动作; 返回是否没出错. 站点级中断 (``SyncStopped``) 向上抛 (已完成的动作已写账本)."""
+        listed_code: str | None,
+    ) -> Outcome:
+        """做完这部片的全部动作. 站点级中断 (``SyncStopped``) 向上抛 (已完成并核对过的动作已写账本)."""
         current = row or LedgerEntry(number=key)
         try:
-            current, fetched = await self._resolve(key, film, raw_ajax_id, current)
+            current, fetched = await self._resolve(key, film, snapshot, current, listed_code)
         except ItemFailed as failure:
             await self._record_failure(current, failure.category)
-            return False
+            return Outcome.SOFT if failure.category in SOFT_FAILURES else Outcome.FAILED
         ajax_id = current.ajax_id
         if ajax_id is None:  # _resolve 成功时一定有; 守住类型
-            await self._record_failure(current, "no_ajax_id")
-            return False
+            await self._record_failure(current, NO_AJAX_ID)
+            return Outcome.SOFT
         if fetched:
             await self._sleep(WRITE_GAP_S)  # 刚请求过站点: 写入前再隔一会儿
+        unverified: list[Action] = []
         for index, action in enumerate(actions):
             if index:
                 await self._sleep(WRITE_GAP_S)
@@ -232,45 +303,105 @@ class SyncExecutor:
                     result=failure.category,
                 )
                 await self._record_failure(current, failure.category)
-                return False
+                return Outcome.FAILED
             current = _after_write(current, action, self._now())
-            await self._repo.javlibrary_ledger_save(current)
-            if action.add:
-                self.report.added += 1
+            if self._verified:
+                await self._repo.javlibrary_ledger_save(current)
+                self._count(action)
             else:
-                self.report.removed += 1
+                unverified.append(action)
             logger.info("javlibrary sync write", number=key, kind=action.kind.value, add=action.add, result="ok")
-        if actions[0].status is FilmStatus.DELETED and not current.owned and not current.watched:
-            # 删掉的片已撤干净: 账本行不再需要 (留着只会一直算作「已删除」).
+        if not self._verified:
+            await self._verify_first_write(key, actions, current)
+            self._verified = True
+            await self._repo.javlibrary_ledger_save(current)
+            for action in unverified:
+                self._count(action)
+        if actions[0].status is FilmStatus.DELETED:
+            # 删掉的片已撤完: 账本行不再需要 (留着只会一直算作「已删除」).
             await self._repo.javlibrary_ledger_drop([key])
-        return True
+        return Outcome.OK
+
+    def _count(self, action: Action) -> None:
+        if action.add:
+            self.report.added += 1
+        else:
+            self.report.removed += 1
+
+    async def _verify_first_write(self, key: str, actions: list[Action], row: LedgerEntry) -> None:
+        """本次运行第一部写完后重开详情页, 对应按钮必须真的变成写入的状态; 否则立即停 (写接口参数或应答判定有问题)."""
+        await self._sleep(WRITE_GAP_S)
+        try:
+            if row.video_code:
+                detail = await self._gateway.fetch_detail(row.video_code)
+            else:
+                detail = (await self._gateway.search(key)).detail
+        except ItemFailed as failure:
+            logger.warning("javlibrary sync verify failed", number=key, result=failure.category)
+            raise SyncStopped(StopReason.WRITE_UNVERIFIED) from failure
+        if detail is None or not detail.number or not is_same_number(detail.number, key):
+            logger.warning("javlibrary sync verify failed", number=key, result="page_mismatch")
+            raise SyncStopped(StopReason.WRITE_UNVERIFIED)
+        for action in actions:
+            shown = detail.owned if action.kind is StateKind.OWNED else detail.watched
+            if shown != action.add:
+                logger.warning(
+                    "javlibrary sync verify failed",
+                    number=key,
+                    kind=action.kind.value,
+                    add=action.add,
+                    result="unchanged",
+                )
+                raise SyncStopped(StopReason.WRITE_UNVERIFIED)
 
     async def _resolve(
-        self, key: str, film: LibraryFilm | None, raw_ajax_id: str | None, row: LedgerEntry
+        self,
+        key: str,
+        film: LibraryFilm | None,
+        snapshot: tuple[str | None, str | None],
+        row: LedgerEntry,
+        listed_code: str | None,
     ) -> tuple[LedgerEntry, bool]:
         """补全这部片的站内编号与写接口 id: 账本 → 影片快照 → 留存页面 → 详情页 / 检索 (网络, 每部至多取一次, 取到写账本).
 
+        每个来源的页面番号都要与 ``key`` 对得上 (``is_same_number``), 对不上的丢弃 (账本里已存的也一样, 会被新取到的替换).
         返回 (账本行, 是否请求过站点). 请求前不另等 (写入前每部片的间隔已等过), 检索与详情页之间隔 ``WRITE_GAP_S``.
         """
         sources = self.report.ajax_sources
-        code = row.video_code or (film.video_code if film else None) or self._codes.get(key)
+        code = row.video_code or (film.video_code if film else None) or listed_code
         if row.ajax_id:
-            sources["ledger"] = sources.get("ledger", 0) + 1
-            return replace(row, video_code=code), False
-        if raw_ajax_id:
-            sources["snapshot"] = sources.get("snapshot", 0) + 1
-            return await self._remember(row, code, raw_ajax_id), False
+            if row.page_number and is_same_number(row.page_number, key):
+                sources["ledger"] = sources.get("ledger", 0) + 1
+                return replace(row, video_code=code), False
+            # 账本里的 id 来历不明或对应的是别的片: 丢弃, 连同它带来的站内编号.
+            self.report.ajax_discarded += 1
+            logger.warning("javlibrary sync ajax id discarded", number=key, source="ledger")
+            row = replace(row, ajax_id=None, page_number=None, video_code=None)
+            code = (film.video_code if film else None) or listed_code
+        snap_id, snap_number = snapshot
+        if snap_id and snap_number:
+            if is_same_number(snap_number, key):
+                sources["snapshot"] = sources.get("snapshot", 0) + 1
+                return await self._remember(row, code, snap_id, snap_number), False
+            self.report.ajax_discarded += 1
+            logger.warning("javlibrary sync ajax id discarded", number=key, source="snapshot")
         if self._stored is not None and film is not None and film.metadata_id is not None:
-            found = await self._stored.ajax_id(film.metadata_id)
-            if found:
+            found = await self._stored.ajax_id(film.metadata_id, key)
+            if found is not None:
                 sources["stored_page"] = sources.get("stored_page", 0) + 1
-                return await self._remember(row, code, found), False
-        # 网络: 已知站内编号直接开详情页; 否则按番号检索 (唯一命中时检索结果就是详情页, 省一次请求).
-        detail = None
+                return await self._remember(row, code, found[0], found[1]), False
+        # 网络: 已知站内编号直接开详情页 (页面番号对不上就当这个编号错了, 改走检索); 否则按番号检索
+        # (唯一命中时检索结果就是详情页, 省一次请求).
+        detail: DetailState | None = None
+        source = "detail"
         if code is not None:
             detail = await self._gateway.fetch_detail(code)
-            source = "detail"
-        else:
+            if not _page_matches(detail, key):
+                detail, code = None, None
+                self.report.ajax_discarded += 1
+                logger.warning("javlibrary sync site code discarded", number=key)
+                await self._sleep(WRITE_GAP_S)
+        if detail is None:
             hit = await self._gateway.search(key)
             if hit.detail is not None:
                 detail, source = hit.detail, "search"
@@ -278,23 +409,28 @@ class SyncExecutor:
                 code = hit.video_code
                 await self._sleep(WRITE_GAP_S)
                 detail = await self._gateway.fetch_detail(code)
-                source = "detail"
             else:
                 raise ItemFailed(NOT_FOUND)
+            if not _page_matches(detail, key):
+                raise ItemFailed(NUMBER_MISMATCH)
         if detail.ajax_id is None:
             raise ItemFailed(NO_AJAX_ID)
         sources[source] = sources.get(source, 0) + 1
-        return await self._remember(row, detail.video_code or code, detail.ajax_id), True
+        return await self._remember(row, detail.video_code or code, detail.ajax_id, detail.number), True
 
-    async def _remember(self, row: LedgerEntry, code: str | None, ajax_id: str) -> LedgerEntry:
-        """取到写接口 id 就写账本, 下次不再取."""
-        updated = replace(row, video_code=code, ajax_id=ajax_id)
+    async def _remember(self, row: LedgerEntry, code: str | None, ajax_id: str, page_number: str | None) -> LedgerEntry:
+        """取到写接口 id 就写账本 (连同页面番号), 下次不再取."""
+        updated = replace(row, video_code=code, ajax_id=ajax_id, page_number=page_number)
         await self._repo.javlibrary_ledger_save(updated)
         return updated
 
     async def _record_failure(self, row: LedgerEntry, category: str) -> None:
         self.report.fail(category)
         await self._repo.javlibrary_ledger_save(replace(row, last_error=category))
+
+
+def _page_matches(detail: DetailState, key: str) -> bool:
+    return bool(detail.number) and is_same_number(detail.number or "", key)
 
 
 def _after_write(row: LedgerEntry, action: Action, now: datetime) -> LedgerEntry:

@@ -627,7 +627,7 @@
     "javlibrarySync": {
       "skipped": "Skipped: {{value}}",
       "stopped": {
-        "login_lost": "Stopped: JavLibrary login expired",
+        "login_lost": "Stopped: JavLibrary login expired, click Log in",
         "budget_exhausted": "Paused: request budget used up, continues next run",
         "account_suspended": "Stopped: account temporarily suspended by the site",
         "site_blocked": "Stopped: the site refused or throttled requests",
@@ -635,6 +635,10 @@
         "solver_unavailable": "Stopped: no solver configured, writing needs one",
         "page_unrecognized": "Stopped: list page not recognized (blocked or changed)",
         "too_many_failures": "Stopped: too many failures in a row",
+        "params_unverified": "Stopped: write parameters not verified yet; lists were read, nothing was written",
+        "write_unverified": "Stopped: the detail page showed no change after the first write",
+        "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
+        "disabled": "Stopped: the master switch was turned off",
         "cancelled": "Cancelled"
       },
       "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
