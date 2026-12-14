@@ -106,6 +106,7 @@
     "actor_dup_merge": "Merge duplicate actors by site ids",
     "performer_flag_sync": "Sync performer flag lists",
     "performer_flag_recompute": "Recompute performer flags",
+    "javlibrary_sync": "Sync JavLibrary account",
     "nfo_field_sync": "Sync NFO names",
     "file_marks": "Update file marks",
     "genre_canonicalize": "Canonicalize tags to genre table",
@@ -623,6 +624,31 @@
       "lists": "av-somurie posts {{posts}}, NHpedia pages fetched {{fetched}} ({{pending}} still to fetch), requests {{requests}}",
       "judged": "Recalculated {{films}} films, {{actors}} actors"
     },
+    "javlibrarySync": {
+      "skipped": "Skipped: {{value}}",
+      "stopped": {
+        "login_lost": "Stopped: JavLibrary login expired, click Log in",
+        "budget_exhausted": "Paused: request budget used up, continues next run",
+        "account_suspended": "Stopped: account temporarily suspended by the site",
+        "site_blocked": "Stopped: the site refused or throttled requests",
+        "write_rejected": "Stopped: the write endpoint rejected the request (401/403)",
+        "solver_unavailable": "Stopped: no solver configured, writing needs one",
+        "page_unrecognized": "Stopped: list page not recognized (blocked or changed)",
+        "too_many_failures": "Stopped: too many failures in a row",
+        "params_unverified": "Stopped: write parameters not verified yet; lists were read, nothing was written",
+        "write_unverified": "Stopped: the detail page showed no change after the first write",
+        "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
+        "disabled": "Stopped: the master switch was turned off",
+        "cancelled": "Cancelled"
+      },
+      "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
+      "planned": "Planned: {{add}} to add, {{remove}} to remove",
+      "done": "Done: {{added}} added, {{removed}} removed, {{failed}} failed",
+      "deletedPending_one": "{{count}} deleted film is waiting for your decision (Settings > JavLibrary sync)",
+      "deletedPending_other": "{{count}} deleted films are waiting for your decision (Settings > JavLibrary sync)",
+      "wanted": "Wanted list: {{added}} new, {{removed}} dropped",
+      "failures": "Failures: {{value}}"
+    },
     "sourcesBackfill": {
       "written": "{{value}} written",
       "duplicates": "{{value}} already present",
@@ -700,6 +726,7 @@
       "actor_dup_merge": "Merge duplicate actors by site ids",
       "performer_flag_sync": "Sync performer flag lists",
       "performer_flag_recompute": "Recompute performer flags",
+      "javlibrary_sync": "Sync JavLibrary account",
       "nfo_field_sync": "Sync NFO names",
       "file_marks": "Update file marks",
       "genre_canonicalize": "Canonicalize tags to genre table",

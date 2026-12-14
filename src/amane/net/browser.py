@@ -18,10 +18,11 @@ import shutil
 import time
 from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 import structlog
 from curl_cffi import CurlError
@@ -31,7 +32,15 @@ from ..secret_scrub import redact_proxy
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
 from .challenge import ChallengeMemory
-from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestError, RequestFailure, classify_block
+from .errors import (
+    SELECTOR_TIMEOUT,
+    FailureKind,
+    FailureReason,
+    RequestError,
+    RequestFailure,
+    SourceError,
+    classify_block,
+)
 from .recording import skip_body_recording
 
 if TYPE_CHECKING:
@@ -42,6 +51,16 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 BrowserPageResult = tuple[str | None, RequestFailure | None]
+
+
+@dataclass(frozen=True, slots=True)
+class FormPostResult:
+    """经 solver 提交表单的结果: 站点自己的 HTTP 状态与应答正文 (solver 本身出错不在这里, 抛 ``RequestError``)."""
+
+    status: int
+    body: str
+
+
 """(html, failure): 成功时 failure 为 None, 失败时 html 为 None."""
 
 # 挑战页轮询间隔与浏览器空闲关闭时限 (秒).
@@ -256,6 +275,16 @@ class BrowserClient(Protocol):
         proxy: str | None = None,
     ) -> BrowserPageResult: ...
 
+    async def post_form(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str],
+        cookies: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        proxy: str | None = None,
+    ) -> FormPostResult: ...
+
 
 class BrowserPool:
     """按配置解析并缓存后端实例; 引擎惰性启动, 空列表不产生任何实例.
@@ -382,6 +411,34 @@ class BrowserPool:
         if blocked_html is not None:
             return blocked_html, None
         return None, last_failure
+
+    async def post_form(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str],
+        cookies: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        proxy: str | None = None,
+    ) -> FormPostResult:
+        """经 solver 提交表单 (站点前有 Cloudflare 时直连 POST 会 403); 只有 solver 支持 POST, 本地浏览器后端不提供.
+
+        没配 solver 地址抛 ``SourceError(CRAWLER_UNAVAILABLE)``, 消息写明要配的设置; 池已关闭同理.
+        """
+        if not self._solver_url:
+            raise SourceError(
+                FailureReason.CRAWLER_UNAVAILABLE,
+                url=url,
+                detail="solver not configured (network.browser.solver_url): form POST needs a solver",
+            )
+        if self._closed:
+            raise RequestError(url, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed"))
+        backend = self._instance(BrowserBackendName.SOLVER)
+        if not isinstance(backend, SolverBackend):
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="solver backend unavailable")
+        return await backend.post_form(
+            url, data=data, cookies=cookies, timeout=timeout if timeout is not None else self._timeout_ms, proxy=proxy
+        )
 
     def _ordered(self, chain: tuple[BrowserBackendName, ...], scope: str) -> tuple[BrowserBackendName, ...]:
         preferred = self._preferred.get(scope)
@@ -788,7 +845,7 @@ class CamoufoxBackend(_LocalBackend):
 class SolverBackend:
     """FlareSolverr 兼容服务: HTML 取自 ``solution.response``, 会话按来源复用且同会话串行.
 
-    只支持 ``request.get``; 请求头与选择器等待由 solver 自行决定,
+    页面渲染只用 ``request.get`` (表单提交见 ``post_form``, ``request.post``, 不用会话); 请求头与选择器等待由 solver 自行决定,
     因此 ``headers`` / ``wait_for`` 不参与转发 (本地后端支持).
 
     服务拒绝建会话时 (不支持会话命令, 如 trawl 1.x; 或会话数已满, 如 trawl 2.x 默认 4 个),
@@ -919,6 +976,50 @@ class SolverBackend:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
         self._record_clearance(url, scope, solution)
         return html, None
+
+    async def post_form(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str],
+        cookies: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        proxy: str | None = None,
+    ) -> FormPostResult:
+        """``request.post``: 表单 (``application/x-www-form-urlencoded``) 经 solver 发往站点, 不用会话.
+
+        返回站点自己的状态与正文 (含 4xx / 5xx, 由调用方按业务判定); solver 出错 (连不上 / 业务状态非 ok / 缺 solution) 抛 ``RequestError``.
+        cookie 值是凭据: 只放进请求体, 日志与异常里不出现.
+        """
+        effective = timeout if timeout is not None else self._default_timeout
+        payload: dict[str, Any] = {
+            "cmd": "request.post",
+            "url": url,
+            "postData": urlencode(dict(data)),
+            "maxTimeout": int(effective),
+            # 部分 solver (trawl) 要求带 Content-Type, 否则 400 "body requires a Content-Type header"; FlareSolverr 自己会补, 多给无妨.
+            "headers": {"Content-Type": "application/x-www-form-urlencoded"},
+        }
+        if proxy:
+            payload["proxy"] = solver_proxy(proxy)
+        if cookies:
+            payload["cookies"] = [{"name": name, "value": value} for name, value in cookies.items()]
+        async with self._semaphore:
+            result = await self._post(payload, timeout_s=effective / 1000 + _SOLVER_HTTP_SLACK_S)
+        if not _solver_ok(result):
+            raise RequestError(url, _solver_failure(_solver_message(result)))
+        solution = result.get("solution")
+        if not isinstance(solution, dict):
+            raise RequestError(
+                url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response has no solution")
+            )
+        body = solution.get("response")
+        status = solution.get("status")
+        if not isinstance(body, str) or not isinstance(status, int) or isinstance(status, bool):
+            raise RequestError(
+                url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response or status")
+            )
+        return FormPostResult(status=status, body=body)
 
     def _record_clearance(self, url: str, scope: str, solution: dict[str, Any]) -> None:
         if not self._reuse_clearance:

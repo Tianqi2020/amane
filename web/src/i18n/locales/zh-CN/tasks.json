@@ -88,6 +88,7 @@
     "actor_dup_merge": "从站点 id 合并重复演员",
     "performer_flag_sync": "同步变性/伪娘类演员名单",
     "performer_flag_recompute": "重算变性/伪娘类演员标记",
+    "javlibrary_sync": "同步 JavLibrary 账号",
     "nfo_field_sync": "同步 NFO 名称",
     "file_marks": "更新文件标记",
     "genre_canonicalize": "按类别表收敛标签",
@@ -556,6 +557,30 @@
       "lists": "av-somurie 文章 {{posts}} 篇, NHpedia 取页 {{fetched}} 个 (还有 {{pending}} 个没取), 请求 {{requests}} 次",
       "judged": "重算影片 {{films}} 部, 演员 {{actors}} 位"
     },
+    "javlibrarySync": {
+      "skipped": "已跳过: {{value}}",
+      "stopped": {
+        "login_lost": "已停止: JavLibrary 登录已失效, 请点登录",
+        "budget_exhausted": "已暂停: 请求预算用完, 下次接着做",
+        "account_suspended": "已停止: 账号被站点临时停用",
+        "site_blocked": "已停止: 站点拒绝或限流",
+        "write_rejected": "已停止: 写接口拒绝了请求 (401/403)",
+        "solver_unavailable": "已停止: 没有配置过盾服务, 写入需要它",
+        "page_unrecognized": "已停止: 清单页认不出 (被拦截或改版)",
+        "too_many_failures": "已停止: 连续失败太多",
+        "params_unverified": "已停止: 写接口参数待实测核对, 只读了清单、没有写入",
+        "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
+        "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
+        "disabled": "已停止: 总开关被关掉",
+        "cancelled": "已取消"
+      },
+      "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
+      "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
+      "done": "完成: 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
+      "deletedPending": "有 {{count}} 部删掉的片待你决定 (设置 > JavLibrary 同步)",
+      "wanted": "想要清单: 新增 {{added}}, 移除 {{removed}}",
+      "failures": "失败: {{value}}"
+    },
     "sourcesBackfill": {
       "written": "新写入 {{value}}",
       "duplicates": "已有 {{value}}",
@@ -626,6 +651,7 @@
       "actor_dup_merge": "从站点 id 合并重复演员",
       "performer_flag_sync": "同步变性/伪娘类演员名单",
       "performer_flag_recompute": "重算变性/伪娘类演员标记",
+      "javlibrary_sync": "同步 JavLibrary 账号",
       "nfo_field_sync": "同步 NFO 名称",
       "file_marks": "更新文件标记",
       "genre_canonicalize": "按类别表收敛标签",

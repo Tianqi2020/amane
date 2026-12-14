@@ -261,3 +261,38 @@ async def test_proxy_swap_over_saved_credentials_needs_confirmation(client: Asyn
     confirmed = await client.patch("config", json={**patch, "_confirm_rebind": ["/scraping.site_config.javdb.proxy"]})
     assert confirmed.status_code == 200, confirmed.text
     assert _hot(app).scraping.site_config["javdb"].cookie == {"sid": SECRETS["cookie"]}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_credentials_are_masked_and_placeholder_keeps_them(client: AsyncClient, app: FastAPI) -> None:
+    """站点登录账号密码 (login_username / login_password) 同 cookie 一样: GET 遮蔽, 占位提交不覆盖原值."""
+    user, password = "FAKE-LOGIN-USER", "FAKE-LOGIN-PASSWORD"
+    site = _hot(app).scraping.site_config["javlibrary"]
+    entry = {**site.model_dump(mode="json"), "login_username": user, "login_password": password}
+    saved = await client.patch("config", json={"scraping": {"site_config": {"javlibrary": entry}}})
+    assert saved.status_code == 200, saved.text
+    assert user not in saved.text and password not in saved.text
+
+    resp = await client.get("config")
+    assert user not in resp.text and password not in resp.text
+    shown = resp.json()["scraping"]["site_config"]["javlibrary"]
+    assert shown["login_username"] == SECRET_PLACEHOLDER and shown["login_password"] == SECRET_PLACEHOLDER
+    assert resp.json()["scraping"]["site_config"]["javdb"]["login_password"] is None  # 没设置的不显示成已设置
+
+    again = await client.patch("config", json={"scraping": {"site_config": {"javlibrary": shown}}})
+    assert again.status_code == 200
+    kept = _hot(app).scraping.site_config["javlibrary"]
+    assert (kept.login_username, kept.login_password) == (user, password)
+
+
+def test_login_credentials_visible_only_for_sites_with_login_form() -> None:
+    """x-visible-keys 是写死的列表: 必须与各站 profile.login_form 的声明一致."""
+    from amane.config.manager import SiteConfig
+    from amane.crawlers.registry import registry
+
+    declared = {
+        str(site) for site in registry.sites() if (cls := registry.get(site)) and cls.profile().login_form is not None
+    }
+    props = SiteConfig.model_json_schema()["properties"]
+    for field in ("login_username", "login_password"):
+        assert {str(v) for v in props[field]["x-visible-keys"]} == declared

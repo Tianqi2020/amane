@@ -199,6 +199,7 @@ class TestSubmitTask:
                 TaskType.NFO_FIELD_SYNC,
                 TaskType.PERFORMER_FLAG_SYNC,
                 TaskType.PERFORMER_FLAG_RECOMPUTE,
+                TaskType.JAVLIBRARY_SYNC,
                 TaskType.FILE_MARKS,
             }
         )

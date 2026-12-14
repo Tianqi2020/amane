@@ -34,6 +34,7 @@ from ..handlers import (
     FacetNamesSyncHandler,
     FileMarksHandler,  # (fork)
     GenreCanonicalizeHandler,
+    JavlibrarySyncHandler,  # (fork)
     LegacyCleanupHandler,
     LegacyCleanupStore,
     LibraryTaskLocks,
@@ -74,6 +75,7 @@ from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.cookie_import import registered_domain
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
+from ..net.login_window import LoginWindowManager
 from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -433,6 +435,8 @@ class AppRuntime:
     r18_handle: R18Handle | None = None
     sessions: SessionStore | None = None
     """站点会话仓库 (回写的 cookie、登录熔断); 会话级, 热重载时复用同一实例."""
+    login_windows: LoginWindowManager = field(default_factory=LoginWindowManager)
+    """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
@@ -611,6 +615,8 @@ class AppRuntime:
                 semantic=self.semantic,
                 ruling_store=self.ruling_store,
                 hot_source=self.hot_source,
+                sources_store=self.sources_store,
+                raw_page_store=self.raw_page_store,
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -873,6 +879,8 @@ class AppRuntime:
                 self.r18_handle.closed = True
                 with suppress(Exception):
                     await self.r18_handle.engine.close()
+            with suppress(Exception):
+                await self.login_windows.close()
             self._stopped = True
             logger.info("workers stopped", requeued=requeued, marked_failed=failed)
 
@@ -916,6 +924,8 @@ def build_handlers(
     legacy_cleanup_store: LegacyCleanupStore | None = None,
     hot_source: HotSource | None = None,
     ruling_store: RulingStore | None = None,
+    sources_store: SourcesStore | None = None,
+    raw_page_store: RawPageStore | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -1021,6 +1031,9 @@ def build_handlers(
         ),
         TaskType.PERFORMER_FLAG_RECOMPUTE: PerformerFlagRecomputeHandler(  # (fork)
             repo, hot, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
+        ),
+        TaskType.JAVLIBRARY_SYNC: JavlibrarySyncHandler(  # (fork)
+            repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

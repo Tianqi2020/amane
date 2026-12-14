@@ -365,6 +365,131 @@
         }
       }
     },
+    "/api/config/sites/{site}/login": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Get Login Window",
+        "description": "登录窗口的当前状态 (界面每 2 秒轮询).",
+        "operationId": "get_login_window",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Start Login Window",
+        "description": "弹出浏览器窗口, 用设置里的账号密码自动填写并登录; 人机验证由用户在窗口里完成. 已有窗口在跑时返回它的状态.\n\n成功后该站 cookie 以合并方式存进设置并解除登录熔断. 只在用户点按钮时调用, 程序不会自动触发.",
+        "operationId": "start_login_window",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Cancel Login Window",
+        "description": "关闭登录窗口 (没有在跑的窗口时什么也不做).",
+        "operationId": "cancel_login_window",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/libraries/{library_id}/cleanup/inventory": {
       "get": {
         "tags": [
@@ -5229,6 +5354,170 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PerformerFlagStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/javlibrary-sync/status": {
+      "get": {
+        "tags": [
+          "javlibrary-sync"
+        ],
+        "summary": "Javlibrary Sync Status",
+        "operationId": "javlibrary_sync_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JavlibrarySyncStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/javlibrary-sync/run": {
+      "post": {
+        "tags": [
+          "javlibrary-sync"
+        ],
+        "summary": "Run Javlibrary Sync",
+        "description": "立即同步. 总开关关着 409; 已有同步任务在排队或运行时 409.",
+        "operationId": "run_javlibrary_sync",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JavlibrarySyncRunResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/javlibrary-sync/include-deleted": {
+      "put": {
+        "tags": [
+          "javlibrary-sync"
+        ],
+        "summary": "Set Include Deleted",
+        "description": "决定片库里删掉的片要不要一并从账号撤掉标记 (只能在 包括 / 不包括 之间选; 「未决定」是出厂状态).",
+        "operationId": "set_include_deleted",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncludeDeletedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JavlibrarySyncStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/javlibrary-sync/confirm-deletes": {
+      "post": {
+        "tags": [
+          "javlibrary-sync"
+        ],
+        "summary": "Confirm Deletes",
+        "description": "确认删除刹车拦下的这一批「删掉的片」: 标记它们, 下次同步才会撤它们账号上的标记. 只有选了「包括」时才有这一批.",
+        "operationId": "confirm_deletes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JavlibrarySyncStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/javlibrary-sync/wanted": {
+      "get": {
+        "tags": [
+          "javlibrary-sync"
+        ],
+        "summary": "Javlibrary Wanted",
+        "description": "账号上点了「我想要」的片 (番号、站内编号、首次看到的时间).",
+        "operationId": "javlibrary_wanted",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WantedListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -15703,6 +15992,11 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "has_login_form": {
+            "type": "boolean",
+            "title": "Has Login Form",
+            "default": false
           }
         },
         "type": "object",
@@ -23186,6 +23480,9 @@
           "performer_flag": {
             "$ref": "#/components/schemas/PerformerFlagConfig"
           },
+          "javlibrary_sync": {
+            "$ref": "#/components/schemas/JavlibrarySyncConfig"
+          },
           "file_marks": {
             "$ref": "#/components/schemas/FileMarksConfig"
           },
@@ -23890,6 +24187,20 @@
         ],
         "title": "ImageTrashRestoreResponse"
       },
+      "IncludeDeletedRequest": {
+        "properties": {
+          "value": {
+            "type": "boolean",
+            "title": "Value",
+            "description": "真: 片库里删掉的片也撤掉账号上的标记; 假: 不动"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "IncludeDeletedRequest"
+      },
       "Interrupt": {
         "properties": {
           "id": {
@@ -24221,6 +24532,355 @@
         ],
         "title": "InventorySummaryResponse",
         "description": "面板入口: 状态与范围. ``exists`` 为假时其余字段无意义; 节点一律经分页接口另取."
+      },
+      "JavlibrarySyncConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "总开关. 关闭时不读也不写 JavLibrary (含定时同步); 写接口的参数对应关系实测核对之前保持关闭",
+            "default": false,
+            "x-hidden": true
+          },
+          "include_deleted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Include Deleted",
+            "description": "片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. 未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量",
+            "x-hidden": true
+          },
+          "interval_min_s": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 5.0,
+            "title": "Interval Min S",
+            "description": "写入时每部片之间间隔的下限 (秒, 随机取值)",
+            "default": 15
+          },
+          "interval_max_s": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 5.0,
+            "title": "Interval Max S",
+            "description": "写入时每部片之间间隔的上限 (秒, 随机取值)",
+            "default": 30
+          },
+          "list_interval_min_s": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 2.0,
+            "title": "List Interval Min S",
+            "description": "读取清单翻页的间隔下限 (秒, 随机取值)",
+            "default": 5
+          },
+          "list_interval_max_s": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 2.0,
+            "title": "List Interval Max S",
+            "description": "读取清单翻页的间隔上限 (秒, 随机取值)",
+            "default": 10
+          },
+          "cron": {
+            "type": "string",
+            "title": "Cron",
+            "description": "定时同步的 cron (本机时间, 5 段); 默认每天凌晨 4 点. 总开关关闭时不触发",
+            "default": "0 4 * * *"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "JavlibrarySyncConfig",
+        "description": "(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单."
+      },
+      "JavlibrarySyncLastRun": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "失败原因 (已脱敏的中文说明)"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JavlibrarySyncResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "任务结果; 中途失败的任务可能只有已完成的部分"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status"
+        ],
+        "title": "JavlibrarySyncLastRun"
+      },
+      "JavlibrarySyncResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "javlibrary_sync",
+            "title": "Type",
+            "default": "javlibrary_sync"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "owned_listed": {
+            "type": "integer",
+            "title": "Owned Listed",
+            "default": 0
+          },
+          "watched_listed": {
+            "type": "integer",
+            "title": "Watched Listed",
+            "default": 0
+          },
+          "wanted_listed": {
+            "type": "integer",
+            "title": "Wanted Listed",
+            "default": 0
+          },
+          "planned_add": {
+            "type": "integer",
+            "title": "Planned Add",
+            "default": 0
+          },
+          "planned_remove": {
+            "type": "integer",
+            "title": "Planned Remove",
+            "default": 0
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added",
+            "default": 0
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "failures": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Failures"
+          },
+          "deleted_pending": {
+            "type": "integer",
+            "title": "Deleted Pending",
+            "default": 0
+          },
+          "wanted_added": {
+            "type": "integer",
+            "title": "Wanted Added",
+            "default": 0
+          },
+          "wanted_removed": {
+            "type": "integer",
+            "title": "Wanted Removed",
+            "default": 0
+          },
+          "ajax_sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Ajax Sources"
+          },
+          "ajax_discarded": {
+            "type": "integer",
+            "title": "Ajax Discarded",
+            "default": 0
+          },
+          "delete_spike": {
+            "type": "integer",
+            "title": "Delete Spike",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "JavlibrarySyncResult"
+      },
+      "JavlibrarySyncRunResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id",
+            "description": "提交的 JAVLIBRARY_SYNC 任务 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "JavlibrarySyncRunResponse"
+      },
+      "JavlibrarySyncStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "总开关"
+          },
+          "include_deleted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Include Deleted",
+            "description": "删掉的片是否一并从账号撤标记; 空 = 未决定"
+          },
+          "cron": {
+            "type": "string",
+            "title": "Cron",
+            "description": "定时同步的 cron (本机时间)"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "description": "有同步任务在排队或运行"
+          },
+          "write_locked": {
+            "type": "boolean",
+            "title": "Write Locked",
+            "description": "写接口参数还没实测核对 (硬闸 FAVORITE_TYPE_VERIFIED 为假): 同步只读不写, 界面开关禁用"
+          },
+          "test_mode": {
+            "type": "boolean",
+            "title": "Test Mode",
+            "description": "测试模式开着: 写外部账号不进测试模式记账, 无法一键还原 (只提示, 不拒绝运行)"
+          },
+          "delete_spike": {
+            "type": "integer",
+            "title": "Delete Spike",
+            "description": "删除刹车: 本次要撤标记的「删掉的片」超过 max(20, 账本行数的 5%) 且没确认过时的部数; 没有为 0"
+          },
+          "ledger_total": {
+            "type": "integer",
+            "title": "Ledger Total",
+            "description": "账本里的片数 (同步碰过的片)"
+          },
+          "pending_add": {
+            "type": "integer",
+            "title": "Pending Add",
+            "description": "估计还要加的标记数 (按账本里我们最后写入的状态与片库现状比, 不联网; 实际以下次同步读到的账号现状为准)"
+          },
+          "pending_remove": {
+            "type": "integer",
+            "title": "Pending Remove",
+            "description": "估计还要撤的标记数 (同上)"
+          },
+          "deleted_total": {
+            "type": "integer",
+            "title": "Deleted Total",
+            "description": "已删 (有删除归档)、账本里还记着标记的片数"
+          },
+          "deleted_pending": {
+            "type": "integer",
+            "title": "Deleted Pending",
+            "description": "删掉的片里待用户决定的片数: 仅当「删掉的片」未决定时有值, 否则为 0"
+          },
+          "wanted_count": {
+            "type": "integer",
+            "title": "Wanted Count",
+            "description": "想要清单的条数"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JavlibrarySyncLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最近一次同步任务"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "include_deleted",
+          "cron",
+          "running",
+          "write_locked",
+          "test_mode",
+          "delete_spike",
+          "ledger_total",
+          "pending_add",
+          "pending_remove",
+          "deleted_total",
+          "deleted_pending",
+          "wanted_count"
+        ],
+        "title": "JavlibrarySyncStatus"
       },
       "JsonValue": {},
       "LLMConfig": {
@@ -26989,6 +27649,77 @@
           "suspended"
         ],
         "title": "LoginUnknownReason"
+      },
+      "LoginWindowResponse": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "state": {
+            "$ref": "#/components/schemas/LoginWindowState"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "cookie_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cookie Names",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "state"
+        ],
+        "title": "LoginWindowResponse",
+        "description": "站点登录窗口的状态. 不含用户名、密码与 cookie 值."
+      },
+      "LoginWindowState": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "running",
+          "succeeded",
+          "failed",
+          "timeout",
+          "cancelled"
+        ],
+        "title": "LoginWindowState"
       },
       "Manufacturer": {
         "type": "string",
@@ -37621,6 +38352,48 @@
               "theporndb"
             ]
           },
+          "login_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Username",
+            "description": "登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ],
+            "x-visible-keys": [
+              "javlibrary"
+            ]
+          },
+          "login_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Password",
+            "description": "登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ],
+            "x-visible-keys": [
+              "javlibrary"
+            ]
+          },
           "official_routes": {
             "additionalProperties": {
               "$ref": "#/components/schemas/Manufacturer"
@@ -40629,6 +41402,9 @@
                     "$ref": "#/components/schemas/PerformerFlagRecomputeResult"
                   },
                   {
+                    "$ref": "#/components/schemas/JavlibrarySyncResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/NfoFieldSyncResult"
                   },
                   {
@@ -40666,6 +41442,7 @@
                     "facet_names_sync": "#/components/schemas/FacetNamesSyncResult",
                     "file_marks": "#/components/schemas/FileMarksTaskResult",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeResult",
+                    "javlibrary_sync": "#/components/schemas/JavlibrarySyncResult",
                     "legacy_cleanup": "#/components/schemas/LegacyCleanupResult",
                     "nfo_field_sync": "#/components/schemas/NfoFieldSyncResult",
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairResult",
@@ -40871,6 +41648,7 @@
           "outputs_check",
           "performer_flag_sync",
           "performer_flag_recompute",
+          "javlibrary_sync",
           "file_marks",
           "actor_dup_merge"
         ],
@@ -43145,6 +43923,59 @@
         "type": "object",
         "title": "VideoInfoConfig",
         "description": "视频文件信息 (画面大小、帧率、片长) 的补读与片长核对."
+      },
+      "WantedItem": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "video_code": {
+            "type": "string",
+            "title": "Video Code",
+            "description": "JavLibrary 站内编号 (详情页 /cn/?v=<编号>)"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "description": "详情页地址"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Seen At",
+            "description": "首次在想要清单里看到的时间 (站点不给加入时间, 以首次同步看到为准)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "video_code",
+          "url",
+          "first_seen_at"
+        ],
+        "title": "WantedItem"
+      },
+      "WantedListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WantedItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "WantedListResponse"
       },
       "WatcherConfig": {
         "properties": {

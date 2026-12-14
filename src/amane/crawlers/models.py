@@ -188,6 +188,9 @@ class MediaMetadata(BaseModel):
     # 来源作品页给出的类别 (代码, 当前语言页上的名字); 目前只有 JavLibrary. 只留在 raw 快照里供标签收敛认出
     # 类别页没列出的隐藏类别, 不进聚合.
     genre_codes: list[list[str]] = Field(default_factory=list)
+    # 来源详情页给出的站内写接口影片 id (目前只有 JavLibrary: 页面脚本的 ``$ajaxid``); 只留在 raw 快照里供 JavLibrary 状态同步取用
+    # (免得为了拿它再打开一次详情页), 不进聚合.
+    ajax_id: str | None = None
     plot: str | None = None
     poster_urls: list[str] = Field(default_factory=list)
     thumb_urls: list[str] = Field(default_factory=list)

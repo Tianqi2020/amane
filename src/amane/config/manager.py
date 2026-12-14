@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 import structlog
 import tomli_w
+from croniter import croniter
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -104,6 +105,9 @@ LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
 
 # json_schema_extra 需要 JsonValue 兼容类型, 使用 list[Any] 避免 pyright invariance 问题
 _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
+# 有「登录窗口」(profile.login_form) 的站才显示登录账号密码. x-visible-keys 只能是写死的列表, 新站声明 login_form 时同步加到这里
+# (测试里有一致性核对).
+_SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
@@ -533,6 +537,24 @@ class SiteConfig(SettingsModel):
             "x-secret": True,
             "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
             "x-visible-keys": _SITES_WITH_API_TOKEN,
+        },
+    )
+    login_username: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
+        json_schema_extra={
+            "x-secret": True,
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-visible-keys": _SITES_WITH_LOGIN_FORM,
+        },
+    )
+    login_password: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求",
+        json_schema_extra={
+            "x-secret": True,
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-visible-keys": _SITES_WITH_LOGIN_FORM,
         },
     )
     official_routes: dict[str, Manufacturer] = Field(
@@ -2408,6 +2430,47 @@ class PerformerFlagConfig(SettingsModel):
     )
 
 
+class JavlibrarySyncConfig(SettingsModel):
+    """(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单."""
+
+    enabled: bool = Field(
+        default=False,
+        json_schema_extra={"x-hidden": True},  # 在「JavLibrary 同步」面板里用开关改, 不进通用表单
+        description="总开关. 关闭时不读也不写 JavLibrary (含定时同步); 写接口的参数对应关系实测核对之前保持关闭",
+    )
+    include_deleted: bool | None = Field(
+        default=None,
+        json_schema_extra={"x-hidden": True},  # 在「JavLibrary 同步」面板里用专门的选择控件改, 不进通用表单
+        description=(
+            "片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. "
+            "未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量"
+        ),
+    )
+    interval_min_s: int = Field(default=15, ge=5, le=3600, description="写入时每部片之间间隔的下限 (秒, 随机取值)")
+    interval_max_s: int = Field(default=30, ge=5, le=3600, description="写入时每部片之间间隔的上限 (秒, 随机取值)")
+    list_interval_min_s: int = Field(default=5, ge=2, le=3600, description="读取清单翻页的间隔下限 (秒, 随机取值)")
+    list_interval_max_s: int = Field(default=10, ge=2, le=3600, description="读取清单翻页的间隔上限 (秒, 随机取值)")
+    cron: str = Field(
+        default="0 4 * * *", description="定时同步的 cron (本机时间, 5 段); 默认每天凌晨 4 点. 总开关关闭时不触发"
+    )
+
+    @field_validator("cron")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        text = value.strip()
+        if not croniter.is_valid(text):
+            raise ValueError(f"无效的 cron 表达式: {value}")
+        return text
+
+    @model_validator(mode="after")
+    def _ordered_intervals(self) -> Self:
+        if self.interval_max_s < self.interval_min_s:
+            raise ValueError("interval_max_s 不能小于 interval_min_s")
+        if self.list_interval_max_s < self.list_interval_min_s:
+            raise ValueError("list_interval_max_s 不能小于 list_interval_min_s")
+        return self
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -2482,6 +2545,7 @@ class HotSettings(SettingsModel):
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
+    javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
