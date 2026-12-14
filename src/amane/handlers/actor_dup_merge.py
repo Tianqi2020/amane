@@ -63,16 +63,14 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         self._sources = sources
 
     async def _load_credits(self, inputs: Sequence[ActorDupInput]) -> FilmCredits | None:
-        """站 id 判强的那些实体名下影片的各站署名 (交叉署名佐证; 弱组的署名只用于展示, 不取); 来源库不可用返回 ``None``.
+        """候选实体 (第一遍不带署名判出的所有组的成员, 含弱组: 弱组的交叉署名只用来列在依据里给人看) 名下影片的各站署名; 来源库不可用返回 ``None``.
 
-        名单已整理: 去掉男优, 名单被截断的 javlibrary 整站去掉 (它可能只列了一部分人, 不能当「只署了这一个人」).
+        名单已整理: 去掉男优; javlibrary 名单恰为展示上限 (可能被截断) 的站记进 ``capped``, 本身不产生交叉署名, 但照样参与合演排除与锚.
         """
-        candidates = {
-            m for g in judge_actor_duplicates(inputs) for m in g.members
-        }  # 不带署名判一遍: 此时的强组就是站 id 判强的
+        candidates = {m for g in judge_actor_duplicates(inputs) for m in g.members}  # 第一遍不带署名判, 只为找出候选
         film_ids = {f for a in inputs if a.id in candidates for f in a.films}
         if not film_ids:
-            return FilmCredits()  # 没有站 id 判强的组, 用不着来源库
+            return FilmCredits()  # 没有任何候选, 用不着来源库
         numbers = await self._repo.get_metadata_numbers(film_ids)
         store = self._sources or sources_runtime.get_store()
         if store is None:
@@ -84,14 +82,15 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             logger.warning("actor dup merge: sources db unavailable, cross credits not checked", error=str(exc))
             return None
         sites: dict[int, dict[str, tuple[str, ...]]] = {}
+        capped: dict[int, set[str]] = {}
         for film, by_site in raw.items():
             for site, credited in by_site.items():
                 if is_capped_javlibrary(site, credited):
-                    continue
+                    capped.setdefault(film, set()).add(site)
                 names = tuple(n for n, gender in credited if gender != ActorGender.MALE)
                 if names:
                     sites.setdefault(film, {})[site] = names
-        return FilmCredits(numbers=numbers, sites=sites)
+        return FilmCredits(numbers=numbers, sites=sites, capped={f: frozenset(v) for f, v in capped.items()})
 
     async def handle(self, payload: ActorDupMergePayload) -> TaskResult[ActorDupMergeResult]:
         inputs = await self._repo.list_actor_dup_inputs()

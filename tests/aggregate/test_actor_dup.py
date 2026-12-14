@@ -588,3 +588,41 @@ def test_other_sides_alias_holding_the_owners_name_is_not_a_co_appearance() -> N
         _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙", "别的演员")}))).verdict
         is Verdict.STRONG
     )
+
+
+def _capped(credits: FilmCredits, film: int, site: str = "javlibrary") -> FilmCredits:
+    return FilmCredits(numbers=credits.numbers, sites=credits.sites, capped={film: frozenset({site})})
+
+
+def test_capped_list_gives_no_credit_itself() -> None:
+    credits = _credits(f100={"javlibrary": ("测试乙",)})
+    assert _sole(judge_actor_duplicates(_pair(), credits)).verdict is Verdict.STRONG
+    assert _sole(judge_actor_duplicates(_pair(), _capped(credits, 100))).verdict is Verdict.WEAK
+
+
+def test_capped_list_still_takes_part_in_co_appearance() -> None:
+    """另一个站署成乙算佐证, 但被截断的 javlibrary 名单里同时有甲和乙 -> 合演排除."""
+    credits = _credits(f100={"javdb": ("测试乙",), "javlibrary": ("测试甲", "测试乙")})
+    assert _sole(judge_actor_duplicates(_pair(), credits)).verdict is Verdict.WEAK
+    assert _sole(judge_actor_duplicates(_pair(), _capped(credits, 100))).verdict is Verdict.WEAK
+
+
+def test_capped_list_can_serve_as_the_anchor() -> None:
+    credits = FilmCredits(
+        numbers={100: "N"},
+        sites={100: {"javlibrary": ("测试甲",), "javdb": ("测试乙",)}},
+        capped={100: frozenset({"javlibrary"})},
+    )
+    assert _sole(judge_actor_duplicates(_pair(), credits)).verdict is Verdict.STRONG
+
+
+def test_listing_owner_with_a_shared_alias_counts_as_co_appearance() -> None:
+    """旧 NFO 署 (甲, 共用别名), javbus 只署乙: 共用别名可能就是乙, 当作合演, 不算佐证."""
+    inputs = [
+        _a(1, "测试甲", ids=STRONG_IDS, aliases=("共用别名",)),
+        _a(2, "测试乙", ids=STRONG_IDS, aliases=("共用别名",)),
+    ]
+    credits = FilmCredits(numbers={100: "N"}, sites={100: {"local_nfo": ("测试甲", "共用别名"), "javbus": ("测试乙",)}})
+    assert _sole(judge_actor_duplicates(inputs, credits)).verdict is Verdict.WEAK
+    plain = FilmCredits(numbers={100: "N"}, sites={100: {"local_nfo": ("测试甲",), "javbus": ("测试乙",)}})
+    assert _sole(judge_actor_duplicates(inputs, plain)).verdict is Verdict.STRONG
