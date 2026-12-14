@@ -2984,6 +2984,11 @@ export const CookieListResponseSchema = {
             },
             type: 'array',
             title: 'Items'
+        },
+        has_login_form: {
+            type: 'boolean',
+            title: 'Has Login Form',
+            default: false
         }
     },
     type: 'object',
@@ -14238,6 +14243,79 @@ export const LoginUnknownReasonSchema = {
     title: 'LoginUnknownReason'
 } as const;
 
+export const LoginWindowResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        state: {
+            $ref: '#/components/schemas/LoginWindowState'
+        },
+        started_at: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Started At'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        cookie_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Cookie Names',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'state'
+    ],
+    title: 'LoginWindowResponse',
+    description: '站点登录窗口的状态. 不含用户名、密码与 cookie 值.'
+} as const;
+
+export const LoginWindowStateSchema = {
+    type: 'string',
+    enum: [
+        'idle',
+        'running',
+        'succeeded',
+        'failed',
+        'timeout',
+        'cancelled'
+    ],
+    title: 'LoginWindowState'
+} as const;
+
 export const ManufacturerSchema = {
     type: 'string',
     enum: [
@@ -25077,6 +25155,48 @@ export const SiteConfigSchema = {
             ],
             'x-visible-keys': [
                 'theporndb'
+            ]
+        },
+        login_username: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login Username',
+            description: '登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
+            ],
+            'x-visible-keys': [
+                'javlibrary'
+            ]
+        },
+        login_password: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login Password',
+            description: '登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy'
+            ],
+            'x-visible-keys': [
+                'javlibrary'
             ]
         },
         official_routes: {

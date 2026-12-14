@@ -1731,6 +1731,10 @@ export type CookieListResponse = {
      * Items
      */
     items: Array<CookieItemResponse>;
+    /**
+     * Has Login Form
+     */
+    has_login_form?: boolean;
 };
 
 /**
@@ -7505,6 +7509,40 @@ export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
  * LoginUnknownReason
  */
 export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported' | 'suspended';
+
+/**
+ * LoginWindowResponse
+ *
+ * 站点登录窗口的状态. 不含用户名、密码与 cookie 值.
+ */
+export type LoginWindowResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    state: LoginWindowState;
+    /**
+     * Started At
+     */
+    started_at?: number | null;
+    /**
+     * Finished At
+     */
+    finished_at?: number | null;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Cookie Names
+     */
+    cookie_names?: Array<string>;
+};
+
+/**
+ * LoginWindowState
+ */
+export type LoginWindowState = 'idle' | 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled';
 
 /**
  * Manufacturer
@@ -13858,6 +13896,18 @@ export type SiteConfig = {
      */
     api_token?: string | null;
     /**
+     * Login Username
+     *
+     * 登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求
+     */
+    login_username?: string | null;
+    /**
+     * Login Password
+     *
+     * 登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求
+     */
+    login_password?: string | null;
+    /**
      * Official Routes
      */
     official_routes?: {
@@ -17464,6 +17514,96 @@ export type RetryLoginCircuitResponses = {
 };
 
 export type RetryLoginCircuitResponse = RetryLoginCircuitResponses[keyof RetryLoginCircuitResponses];
+
+export type CancelLoginWindowData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login';
+};
+
+export type CancelLoginWindowErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CancelLoginWindowError = CancelLoginWindowErrors[keyof CancelLoginWindowErrors];
+
+export type CancelLoginWindowResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginWindowResponse;
+};
+
+export type CancelLoginWindowResponse = CancelLoginWindowResponses[keyof CancelLoginWindowResponses];
+
+export type GetLoginWindowData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login';
+};
+
+export type GetLoginWindowErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLoginWindowError = GetLoginWindowErrors[keyof GetLoginWindowErrors];
+
+export type GetLoginWindowResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginWindowResponse;
+};
+
+export type GetLoginWindowResponse = GetLoginWindowResponses[keyof GetLoginWindowResponses];
+
+export type StartLoginWindowData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/login';
+};
+
+export type StartLoginWindowErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartLoginWindowError = StartLoginWindowErrors[keyof StartLoginWindowErrors];
+
+export type StartLoginWindowResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginWindowResponse;
+};
+
+export type StartLoginWindowResponse = StartLoginWindowResponses[keyof StartLoginWindowResponses];
 
 export type GetCleanupInventoryData = {
     body?: never;

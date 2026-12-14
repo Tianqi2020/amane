@@ -1,0 +1,349 @@
+"""登录窗口: 全部用假浏览器 (注入的假 launcher), 不启动任何真实浏览器. 凭据与 cookie 值全是自造假值."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.crawlers.login_form import LoginForm
+from amane.crawlers.login_probe import LoginProbe
+from amane.net.login_window import (
+    REASON_NO_DISPLAY,
+    LoginCookie,
+    LoginWindowManager,
+    LoginWindowState,
+    filter_cookies,
+    has_desktop_display,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+USER = "FAKE-USER-NAME"
+PASSWORD = "FAKE-PASSWORD-VALUE"
+COOKIE_VALUE = "FAKE-COOKIE-VALUE"
+
+FORM = LoginForm(
+    path="/cn/login.php",
+    username_selector="#userid",
+    password_selector="#password",
+    remember_selector="#rememberme",
+    submit_selector="#btn_login",
+)
+PROBE = LoginProbe(path="/cn/", logged_in_markers=("logout.php",), logged_out_markers=("login.php",))
+LOGIN_URL = "https://www.javlibrary.com/cn/login.php"
+HOSTS = ("www.javlibrary.com",)
+
+LOGIN_PAGE = '<form><input id="userid"><a href="login.php">login</a></form>'
+HOME_PAGE = '<a href="logout.php">logout</a>'
+
+BROWSER_COOKIES = [
+    {"name": "userid", "value": COOKIE_VALUE, "domain": ".javlibrary.com", "expires": 1900000000.5},
+    {"name": "session", "value": COOKIE_VALUE, "domain": "www.javlibrary.com", "expires": -1},
+    {"name": "tracker", "value": COOKIE_VALUE, "domain": ".google.com", "expires": -1},
+    {"name": "evil", "value": COOKIE_VALUE, "domain": ".com", "expires": -1},
+]
+
+
+class FakePage:
+    def __init__(self, *, form_after_polls: int = 0, login_after_submit: bool = True) -> None:
+        self.url = LOGIN_URL
+        self.closed = False
+        self.actions: list[tuple[str, ...]] = []
+        self.filled: dict[str, str] = {}  # 选择器 -> 实际填入的值 (全是自造假值)
+        self._submitted = False
+        self._login_after_submit = login_after_submit
+        self._form_polls_left = form_after_polls  # 前几次等表单都超时 (模拟页面停在人机验证)
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+    async def goto(self, url: str, **_: Any) -> None:
+        self.actions.append(("goto", url))
+
+    async def content(self) -> str:
+        return HOME_PAGE if self._submitted and self._login_after_submit else LOGIN_PAGE
+
+    async def wait_for_selector(self, selector: str, **_: Any) -> None:
+        if self._form_polls_left > 0:
+            self._form_polls_left -= 1
+            raise TimeoutError
+        self.actions.append(("wait", selector))
+
+    async def fill(self, selector: str, value: str) -> None:
+        self.filled[selector] = value
+        self.actions.append(("fill", selector, "<" + ("user" if value == USER else "pass") + ">"))
+
+    async def check(self, selector: str) -> None:
+        self.actions.append(("check", selector))
+
+    async def click(self, selector: str) -> None:
+        self.actions.append(("click", selector))
+        self._submitted = True
+
+
+class FakeContext:
+    def __init__(self, page: FakePage) -> None:
+        self.pages = [page]
+        self.page = page
+
+    async def new_page(self) -> FakePage:
+        return self.page
+
+    async def cookies(self) -> list[dict[str, Any]]:
+        return list(BROWSER_COOKIES)
+
+
+class FakeLauncher:
+    def __init__(self, page: FakePage | None = None, *, fail_with: Exception | None = None) -> None:
+        self.page = page or FakePage()
+        self.fail_with = fail_with
+        self.launched: list[tuple[Path, str | None]] = []
+        self.closed = 0
+
+    def __call__(self, profile_dir: Path, proxy: str | None) -> Any:
+        @asynccontextmanager
+        async def cm() -> AsyncIterator[FakeContext]:
+            self.launched.append((profile_dir, proxy))
+            if self.fail_with is not None:
+                raise self.fail_with
+            try:
+                yield FakeContext(self.page)
+            finally:
+                self.closed += 1
+
+        return cm()
+
+
+def _manager(launcher: FakeLauncher, **kw: Any) -> LoginWindowManager:
+    options: dict[str, Any] = {
+        "launcher": launcher,
+        "timeout": 5,
+        "poll_interval": 0.01,
+        "form_wait": 1,
+        "display_check": lambda: True,
+    }
+    return LoginWindowManager(**{**options, **kw})
+
+
+def _start(manager: LoginWindowManager, tmp_path: Path, saved: list[list[LoginCookie]] | None = None) -> Any:
+    sink = saved if saved is not None else []
+
+    async def on_success(cookies: list[LoginCookie]) -> None:
+        sink.append(cookies)
+
+    return manager.start(
+        "javlibrary",
+        login_url=LOGIN_URL,
+        form=FORM,
+        probe=PROBE,
+        username=USER,
+        password=PASSWORD,
+        hosts=HOSTS,
+        profile_dir=tmp_path / "browser-profiles" / "javlibrary",
+        proxy="http://127.0.0.1:1",
+        on_success=on_success,
+    )
+
+
+async def _wait_done(manager: LoginWindowManager, site: str = "javlibrary") -> Any:
+    for _ in range(500):
+        if manager.status(site).state is not LoginWindowState.RUNNING:
+            break
+        await asyncio.sleep(0.01)
+    return manager.status(site)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_success_fills_form_once_and_saves_filtered_cookies(tmp_path: Path) -> None:
+    launcher = FakeLauncher(FakePage(form_after_polls=2))  # 前两轮表单还没出现 (人机验证中), 继续等
+    manager = _manager(launcher)
+    saved: list[list[LoginCookie]] = []
+    assert _start(manager, tmp_path, saved).state is LoginWindowState.RUNNING
+    status = await _wait_done(manager)
+
+    assert status.state is LoginWindowState.SUCCEEDED and status.reason is None
+    assert status.started_at is not None and status.finished_at is not None
+    assert set(status.cookie_names) == {"userid", "session"}  # 别的域名、公共后缀的 cookie 不收
+    assert saved == [[("userid", COOKIE_VALUE, 1900000000.5), ("session", COOKIE_VALUE, None)]]
+    assert launcher.closed == 1  # 窗口已关
+    assert (tmp_path / "browser-profiles" / "javlibrary").is_dir()
+    assert launcher.launched[0][1] == "http://127.0.0.1:1"
+    # 填一次、勾记住我、点一次登录
+    fills = [a for a in launcher.page.actions if a[0] in {"fill", "check", "click"}]
+    assert fills == [
+        ("fill", "#userid", "<user>"),
+        ("fill", "#password", "<pass>"),
+        ("check", "#rememberme"),
+        ("click", "#btn_login"),
+    ]
+    # 状态里没有凭据与 cookie 值
+    dump = repr(status)
+    assert USER not in dump and PASSWORD not in dump and COOKIE_VALUE not in dump
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_timeout_closes_window(tmp_path: Path) -> None:
+    launcher = FakeLauncher(FakePage(login_after_submit=False))  # 提交后一直是登录页 (验证没做完)
+    manager = _manager(launcher, timeout=0.2)
+    saved: list[list[LoginCookie]] = []
+    _start(manager, tmp_path, saved)
+    status = await _wait_done(manager)
+    assert status.state is LoginWindowState.TIMEOUT and saved == []
+    assert launcher.closed == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_closes_window_and_allows_restart(tmp_path: Path) -> None:
+    launcher = FakeLauncher(FakePage(login_after_submit=False))
+    manager = _manager(launcher)
+    _start(manager, tmp_path)
+    await asyncio.sleep(0.05)
+    status = await manager.cancel("javlibrary")
+    assert status.state is LoginWindowState.CANCELLED and launcher.closed == 1
+    # 取消后可以再开; 马上取消 (任务还没跑起来) 也要落成 cancelled
+    _start(manager, tmp_path)
+    assert (await manager.cancel("javlibrary")).state is LoginWindowState.CANCELLED
+    assert (await manager.cancel("javlibrary")).state is LoginWindowState.CANCELLED  # 没有在跑的: 不动
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_duplicate_start_returns_existing_task(tmp_path: Path) -> None:
+    launcher = FakeLauncher(FakePage(login_after_submit=False))
+    manager = _manager(launcher)
+    first = _start(manager, tmp_path)
+    again = _start(manager, tmp_path)
+    assert first.started_at == again.started_at and again.state is LoginWindowState.RUNNING
+    await asyncio.sleep(0.05)
+    assert len(launcher.launched) == 1
+    await manager.close()
+    assert manager.status("javlibrary").state is LoginWindowState.CANCELLED
+    assert launcher.closed == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_exception_reports_class_name_only(tmp_path: Path) -> None:
+    launcher = FakeLauncher(fail_with=RuntimeError(f"boom {USER} {PASSWORD}"))
+    manager = _manager(launcher)
+    _start(manager, tmp_path)
+    status = await _wait_done(manager)
+    assert status.state is LoginWindowState.FAILED and status.reason == "RuntimeError"
+    assert USER not in repr(status) and PASSWORD not in repr(status)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_on_success_failure_is_failed(tmp_path: Path) -> None:
+    manager = _manager(FakeLauncher())
+
+    async def on_success(_: list[LoginCookie]) -> None:
+        raise ValueError(COOKIE_VALUE)
+
+    manager.start(
+        "javlibrary",
+        login_url=LOGIN_URL,
+        form=FORM,
+        probe=PROBE,
+        username=USER,
+        password=PASSWORD,
+        hosts=HOSTS,
+        profile_dir=tmp_path / "p",
+        proxy=None,
+        on_success=on_success,
+    )
+    status = await _wait_done(manager)
+    assert status.state is LoginWindowState.FAILED and status.reason == "ValueError"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_window_closed_by_user_fails(tmp_path: Path) -> None:
+    page = FakePage(login_after_submit=False)
+    page.closed = True
+    manager = _manager(FakeLauncher(page))
+    _start(manager, tmp_path)
+    assert (await _wait_done(manager)).reason == "window_closed"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_form_never_appears_fails(tmp_path: Path) -> None:
+    manager = _manager(FakeLauncher(FakePage(form_after_polls=10**6)), form_wait=0.1)
+    _start(manager, tmp_path)
+    assert (await _wait_done(manager)).reason == "form_not_found"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_display_fails_without_launching(tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    manager = _manager(launcher, display_check=lambda: False)
+    status = _start(manager, tmp_path)
+    assert status.state is LoginWindowState.FAILED and status.reason == REASON_NO_DISPLAY
+    assert launcher.launched == []
+    assert manager.status("javlibrary").reason == REASON_NO_DISPLAY
+
+
+def test_has_desktop_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("amane.net.login_window.sys.platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert has_desktop_display() is False
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    assert has_desktop_display() is True
+    monkeypatch.delenv("WAYLAND_DISPLAY")
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert has_desktop_display() is True
+    monkeypatch.setattr("amane.net.login_window.sys.platform", "win32")
+    monkeypatch.delenv("DISPLAY")
+    assert has_desktop_display() is True
+
+
+def test_idle_status_for_unknown_site() -> None:
+    assert LoginWindowManager().status("nope").state is LoginWindowState.IDLE
+
+
+def test_filter_cookies_domain_rules_and_expiry() -> None:
+    out = filter_cookies(
+        [
+            {"name": "a", "value": "1", "domain": ".javlibrary.com", "expires": 1900000000},
+            {"name": "b", "value": "2", "domain": "www.javlibrary.com", "expires": -1},
+            {"name": "c", "value": "3", "domain": "sub.javlibrary.com", "expires": -1},  # 兄弟子域不收
+            {"name": "d", "value": "4", "domain": ".google.com"},
+            {"name": "", "value": "5", "domain": ".javlibrary.com"},
+        ],
+        HOSTS,
+    )
+    assert out == [("a", "1", 1900000000.0), ("b", "2", None)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_cookie_names_path_when_probe_declares_them(tmp_path: Path) -> None:
+    """probe 声明了 login_cookie_names 时: 页面离开登录页且这些 cookie 都在, 即使页面没有已登录标记也算成功."""
+    probe = LoginProbe(
+        path="/cn/", logged_in_markers=("never-present",), logged_out_markers=(), login_cookie_names=("userid",)
+    )
+    page = FakePage(login_after_submit=False)
+    manager = _manager(FakeLauncher(page))
+    saved: list[list[LoginCookie]] = []
+
+    async def on_success(cookies: list[LoginCookie]) -> None:
+        saved.append(cookies)
+
+    manager.start(
+        "javlibrary",
+        login_url=LOGIN_URL,
+        form=FORM,
+        probe=probe,
+        username=USER,
+        password=PASSWORD,
+        hosts=HOSTS,
+        profile_dir=tmp_path / "p",
+        proxy=None,
+        on_success=on_success,
+    )
+    await asyncio.sleep(0.1)
+    assert manager.status("javlibrary").state is LoginWindowState.RUNNING  # 还在登录页: 不算
+    page.url = "https://www.javlibrary.com/cn/"
+    status = await _wait_done(manager)
+    assert status.state is LoginWindowState.SUCCEEDED and saved
