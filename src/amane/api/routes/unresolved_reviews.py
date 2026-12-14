@@ -12,11 +12,14 @@ from ...db.models import (
     ImageReviewResolution,
     ImageReviewStatus,
     Metadata,
+    TaskType,
     UnresolvedKind,
 )
 from ...db.repo_types import WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewRow
+from ...db.repos.unresolved import ReleaseFilter
 from ...db.repository import Repository
+from ...handlers.actor_organize_followup import requeue_organize_released
 from ...handlers.unresolved import enabled_kinds
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import internal_url_hash
@@ -32,7 +35,13 @@ from ..models.unresolved_reviews import (
     UnresolvedFilm,
     UnresolvedItemResponse,
     UnresolvedListResponse,
+    UnresolvedReleaseFilter,
+    UnresolvedReleaseRequest,
+    UnresolvedReleaseResponse,
+    UnresolvedReleaseState,
+    UnresolvedRequeueResponse,
     UnresolvedSummaryResponse,
+    UnresolvedUnreleaseResponse,
 )
 
 logger = structlog.get_logger()
@@ -46,28 +55,51 @@ async def list_unresolved(
     config: ConfigDep,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    release: Annotated[UnresolvedReleaseFilter | None, Query(description="只看被挡的 / 已人工放行的")] = None,
 ) -> UnresolvedListResponse:
-    """有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_kinds`` 里会挡落盘的类别."""
+    """有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_disabled_kinds`` 以外会挡落盘的类别."""
     kinds = enabled_kinds(config.hot)
-    summary, page, total = await repo.unresolved_overview(kinds, offset=offset, limit=limit)
-    items = await repo.unresolved_items([row[0] for row in page], kinds)
-    films = [
-        UnresolvedFilm(
-            metadata_id=metadata_id,
-            number=number,
-            title=title,
-            items=[
-                UnresolvedItemResponse(
-                    kind=item.kind, detail=item.detail, tab=item.tab, ref_id=item.ref_id, subject=item.subject
-                )
-                for item in items.get(metadata_id, [])
-            ],
+    summary, page, total = await repo.unresolved_overview(
+        kinds, offset=offset, limit=limit, release=ReleaseFilter(release.value) if release else None
+    )
+    states = await repo.organize_gate_states([row[0] for row in page], kinds)
+    films = []
+    for metadata_id, number, title in page:
+        state = states.get(metadata_id)
+        items = state.items if state else []
+        new = {(i.kind, i.ref_id, i.subject) for i in state.new_items} if state else set()
+        override = state.override if state else None
+        films.append(
+            UnresolvedFilm(
+                metadata_id=metadata_id,
+                number=number,
+                title=title,
+                items=[
+                    UnresolvedItemResponse(
+                        kind=item.kind,
+                        detail=item.detail,
+                        tab=item.tab,
+                        ref_id=item.ref_id,
+                        subject=item.subject,
+                        after_release=(item.kind, item.ref_id, item.subject) in new,
+                    )
+                    for item in items
+                ],
+                release=(
+                    UnresolvedReleaseState.NONE
+                    if override is None
+                    else UnresolvedReleaseState.RELEASED
+                    if state and state.released
+                    else UnresolvedReleaseState.REOPENED
+                ),
+                release_note=override.note if override else "",
+                released_at=override.created_at if override else None,
+            )
         )
-        for metadata_id, number, title in page
-    ]
     return UnresolvedListResponse(
         summary=UnresolvedSummaryResponse(
             blocked_films=summary.blocked_films,
+            released_films=summary.released_films,
             ready_films=summary.ready_films,
             by_kind=summary.by_kind,
             gate_kinds=sorted(kinds, key=lambda k: list(UnresolvedKind).index(k)),
@@ -75,6 +107,33 @@ async def list_unresolved(
         films=films,
         total=total,
     )
+
+
+@router.post("/unresolved/release")
+async def release_unresolved(
+    req: UnresolvedReleaseRequest, repo: RepoDep, config: ConfigDep
+) -> UnresolvedReleaseResponse:
+    """人工放行 (单部或多选): 记下这些片当前的未决项, 整理时不再搁置; 放行后出现新的未决项就照样挡下."""
+    released, skipped = await repo.release_organize_gate(req.metadata_ids, enabled_kinds(config.hot), req.note)
+    return UnresolvedReleaseResponse(released=released, skipped=skipped)
+
+
+@router.delete("/unresolved/release/{metadata_id}")
+async def unrelease_unresolved(metadata_id: int, repo: RepoDep) -> UnresolvedUnreleaseResponse:
+    """撤销放行: 这部片的未决项重新挡落盘."""
+    if not await repo.unrelease_organize_gate(metadata_id):
+        raise HTTPException(status_code=404, detail="这部片没有放行记录")
+    return UnresolvedUnreleaseResponse(metadata_id=metadata_id)
+
+
+@router.post("/unresolved/requeue-organize")
+async def requeue_organize(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> UnresolvedRequeueResponse:
+    """重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
+
+    不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排."""
+    queued = await requeue_organize_released(repo, config.hot)
+    held = runtime.worker.is_paused or TaskType.ORGANIZE in config.hot.worker.held_types
+    return UnresolvedRequeueResponse(queued_files=queued, organize_held=held)
 
 
 @router.post("/actor-field/{review_id}/resolve")

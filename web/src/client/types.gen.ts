@@ -9145,7 +9145,7 @@ export type NfoConfig = {
     /**
      * Gate Disabled Kinds
      *
-     * 落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行
+     * 落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理
      */
     gate_disabled_kinds?: Array<UnresolvedGateKind>;
     /**
@@ -16959,6 +16959,15 @@ export type UnresolvedFilm = {
      * Items
      */
     items: Array<UnresolvedItemResponse>;
+    release?: UnresolvedReleaseState;
+    /**
+     * Release Note
+     */
+    release_note?: string;
+    /**
+     * Released At
+     */
+    released_at?: string | null;
 };
 
 export type UnresolvedGateKind = 'nfo_field' | 'actor_field' | 'actor_unverified' | 'actor_unscraped' | 'facet_dedup' | 'tag_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
@@ -16984,6 +16993,10 @@ export type UnresolvedItemResponse = {
      * Subject
      */
     subject?: string | null;
+    /**
+     * After Release
+     */
+    after_release?: boolean;
 };
 
 /**
@@ -17006,6 +17019,58 @@ export type UnresolvedListResponse = {
      * Total
      */
     total: number;
+};
+
+/**
+ * UnresolvedReleaseFilter
+ */
+export type UnresolvedReleaseFilter = 'blocked' | 'released';
+
+/**
+ * UnresolvedReleaseRequest
+ */
+export type UnresolvedReleaseRequest = {
+    /**
+     * Metadata Ids
+     */
+    metadata_ids: Array<number>;
+    /**
+     * Note
+     */
+    note?: string;
+};
+
+/**
+ * UnresolvedReleaseResponse
+ */
+export type UnresolvedReleaseResponse = {
+    /**
+     * Released
+     */
+    released: Array<number>;
+    /**
+     * Skipped
+     */
+    skipped: Array<number>;
+};
+
+/**
+ * UnresolvedReleaseState
+ */
+export type UnresolvedReleaseState = 'none' | 'released' | 'reopened';
+
+/**
+ * UnresolvedRequeueResponse
+ */
+export type UnresolvedRequeueResponse = {
+    /**
+     * Queued Files
+     */
+    queued_files: number;
+    /**
+     * Organize Held
+     */
+    organize_held: boolean;
 };
 
 /**
@@ -17034,6 +17099,10 @@ export type UnresolvedSummaryResponse = {
      */
     blocked_films: number;
     /**
+     * Released Films
+     */
+    released_films?: number;
+    /**
      * Ready Films
      */
     ready_films: number;
@@ -17047,6 +17116,16 @@ export type UnresolvedSummaryResponse = {
      * Gate Kinds
      */
     gate_kinds: Array<UnresolvedKind>;
+};
+
+/**
+ * UnresolvedUnreleaseResponse
+ */
+export type UnresolvedUnreleaseResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
 };
 
 /**
@@ -20541,6 +20620,12 @@ export type ListUnresolvedData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Release
+         *
+         * 只看被挡的 / 已人工放行的
+         */
+        release?: UnresolvedReleaseFilter | null;
     };
     url: '/api/reviews/unresolved';
 };
@@ -20562,6 +20647,77 @@ export type ListUnresolvedResponses = {
 };
 
 export type ListUnresolvedResponse = ListUnresolvedResponses[keyof ListUnresolvedResponses];
+
+export type ReleaseUnresolvedData = {
+    body: UnresolvedReleaseRequest;
+    path?: never;
+    query?: never;
+    url: '/api/reviews/unresolved/release';
+};
+
+export type ReleaseUnresolvedErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReleaseUnresolvedError = ReleaseUnresolvedErrors[keyof ReleaseUnresolvedErrors];
+
+export type ReleaseUnresolvedResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnresolvedReleaseResponse;
+};
+
+export type ReleaseUnresolvedResponse = ReleaseUnresolvedResponses[keyof ReleaseUnresolvedResponses];
+
+export type UnreleaseUnresolvedData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/unresolved/release/{metadata_id}';
+};
+
+export type UnreleaseUnresolvedErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UnreleaseUnresolvedError = UnreleaseUnresolvedErrors[keyof UnreleaseUnresolvedErrors];
+
+export type UnreleaseUnresolvedResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnresolvedUnreleaseResponse;
+};
+
+export type UnreleaseUnresolvedResponse = UnreleaseUnresolvedResponses[keyof UnreleaseUnresolvedResponses];
+
+export type RequeueOrganizeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/reviews/unresolved/requeue-organize';
+};
+
+export type RequeueOrganizeResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnresolvedRequeueResponse;
+};
+
+export type RequeueOrganizeResponse = RequeueOrganizeResponses[keyof RequeueOrganizeResponses];
 
 export type ResolveActorFieldReviewData = {
     body?: never;

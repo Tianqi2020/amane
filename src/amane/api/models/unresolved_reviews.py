@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
 
@@ -14,6 +14,22 @@ class UnresolvedItemResponse(BaseModel):
     ref_id: int | None = None
     """对应审核行的 id, 跳转后定位到这一条."""
     subject: str | None = None
+    after_release: bool = False
+    """放行之后才出现的未决项 (不在放行快照里), 有它整理就照样被搁置."""
+
+
+class UnresolvedReleaseState(StrEnum):
+    NONE = "none"
+    """没放行过: 有未决项就挡落盘."""
+    RELEASED = "released"
+    """已人工放行: 当前未决项都在放行快照里, 整理不会被搁置."""
+    REOPENED = "reopened"
+    """放行过, 但放行后出现了新的未决项, 照样挡落盘 (可以再放行一次)."""
+
+
+class UnresolvedReleaseFilter(StrEnum):
+    BLOCKED = "blocked"
+    RELEASED = "released"
 
 
 class UnresolvedFilm(BaseModel):
@@ -21,11 +37,16 @@ class UnresolvedFilm(BaseModel):
     number: str
     title: str | None
     items: list[UnresolvedItemResponse]
+    release: UnresolvedReleaseState = UnresolvedReleaseState.NONE
+    release_note: str = ""
+    released_at: datetime | None = None
 
 
 class UnresolvedSummaryResponse(BaseModel):
     blocked_films: int
-    """有未决项、整理时会被搁置的影片数."""
+    """有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""
+    released_films: int = 0
+    """有未决项、但已人工放行的影片数."""
     ready_films: int
     """有媒体文件、没有未决项的影片数 (可以落盘)."""
     by_kind: dict[UnresolvedKind, int]
@@ -38,6 +59,28 @@ class UnresolvedListResponse(BaseModel):
     summary: UnresolvedSummaryResponse
     films: list[UnresolvedFilm]
     total: int
+
+
+class UnresolvedReleaseRequest(BaseModel):
+    metadata_ids: list[int] = Field(min_length=1, max_length=2000)
+    note: str = ""
+
+
+class UnresolvedReleaseResponse(BaseModel):
+    released: list[int]
+    skipped: list[int]
+    """没有未决项 (现在就不挡) 或不存在的影片, 没记放行."""
+
+
+class UnresolvedUnreleaseResponse(BaseModel):
+    metadata_id: int
+
+
+class UnresolvedRequeueResponse(BaseModel):
+    queued_files: int
+    """新排进整理队列的文件数 (已被排队中的整理覆盖的不算)."""
+    organize_held: bool
+    """整理现在搁置着 (worker 暂停或 held_types 含 organize): 排进去的任务要到任务页放行才会跑."""
 
 
 class ImageCandidate(BaseModel):

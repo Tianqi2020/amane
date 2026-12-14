@@ -17268,7 +17268,7 @@ export const NfoConfigSchema = {
             },
             type: 'array',
             title: 'Gate Disabled Kinds',
-            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行'
+            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理'
         },
         lockdata: {
             type: 'boolean',
@@ -30318,6 +30318,27 @@ export const UnresolvedFilmSchema = {
             },
             type: 'array',
             title: 'Items'
+        },
+        release: {
+            $ref: '#/components/schemas/UnresolvedReleaseState',
+            default: 'none'
+        },
+        release_note: {
+            type: 'string',
+            title: 'Release Note',
+            default: ''
+        },
+        released_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Released At'
         }
     },
     type: 'object',
@@ -30380,6 +30401,11 @@ export const UnresolvedItemResponseSchema = {
                 }
             ],
             title: 'Subject'
+        },
+        after_release: {
+            type: 'boolean',
+            title: 'After Release',
+            default: false
         }
     },
     type: 'object',
@@ -30435,6 +30461,93 @@ export const UnresolvedListResponseSchema = {
     title: 'UnresolvedListResponse'
 } as const;
 
+export const UnresolvedReleaseFilterSchema = {
+    type: 'string',
+    enum: [
+        'blocked',
+        'released'
+    ],
+    title: 'UnresolvedReleaseFilter'
+} as const;
+
+export const UnresolvedReleaseRequestSchema = {
+    properties: {
+        metadata_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 2000,
+            minItems: 1,
+            title: 'Metadata Ids'
+        },
+        note: {
+            type: 'string',
+            title: 'Note',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_ids'
+    ],
+    title: 'UnresolvedReleaseRequest'
+} as const;
+
+export const UnresolvedReleaseResponseSchema = {
+    properties: {
+        released: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Released'
+        },
+        skipped: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    required: [
+        'released',
+        'skipped'
+    ],
+    title: 'UnresolvedReleaseResponse'
+} as const;
+
+export const UnresolvedReleaseStateSchema = {
+    type: 'string',
+    enum: [
+        'none',
+        'released',
+        'reopened'
+    ],
+    title: 'UnresolvedReleaseState'
+} as const;
+
+export const UnresolvedRequeueResponseSchema = {
+    properties: {
+        queued_files: {
+            type: 'integer',
+            title: 'Queued Files'
+        },
+        organize_held: {
+            type: 'boolean',
+            title: 'Organize Held'
+        }
+    },
+    type: 'object',
+    required: [
+        'queued_files',
+        'organize_held'
+    ],
+    title: 'UnresolvedRequeueResponse'
+} as const;
+
 export const UnresolvedSeriesItemSchema = {
     properties: {
         series: {
@@ -30466,6 +30579,11 @@ export const UnresolvedSummaryResponseSchema = {
             type: 'integer',
             title: 'Blocked Films'
         },
+        released_films: {
+            type: 'integer',
+            title: 'Released Films',
+            default: 0
+        },
         ready_films: {
             type: 'integer',
             title: 'Ready Films'
@@ -30496,6 +30614,20 @@ export const UnresolvedSummaryResponseSchema = {
         'gate_kinds'
     ],
     title: 'UnresolvedSummaryResponse'
+} as const;
+
+export const UnresolvedUnreleaseResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id'
+    ],
+    title: 'UnresolvedUnreleaseResponse'
 } as const;
 
 export const UpscaleResultSchema = {

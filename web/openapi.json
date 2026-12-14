@@ -5415,7 +5415,7 @@
           "reviews"
         ],
         "summary": "List Unresolved",
-        "description": "有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_kinds`` 里会挡落盘的类别.",
+        "description": "有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_disabled_kinds`` 以外会挡落盘的类别.",
         "operationId": "list_unresolved",
         "parameters": [
           {
@@ -5440,6 +5440,24 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "release",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UnresolvedReleaseFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看被挡的 / 已人工放行的",
+              "title": "Release"
+            },
+            "description": "只看被挡的 / 已人工放行的"
           }
         ],
         "responses": {
@@ -5459,6 +5477,113 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved/release": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Release Unresolved",
+        "description": "人工放行 (单部或多选): 记下这些片当前的未决项, 整理时不再搁置; 放行后出现新的未决项就照样挡下.",
+        "operationId": "release_unresolved",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnresolvedReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedReleaseResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved/release/{metadata_id}": {
+      "delete": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Unrelease Unresolved",
+        "description": "撤销放行: 这部片的未决项重新挡落盘.",
+        "operationId": "unrelease_unresolved",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedUnreleaseResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved/requeue-organize": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Requeue Organize",
+        "description": "重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.\n\n不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排.",
+        "operationId": "requeue_organize",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedRequeueResponse"
                 }
               }
             }
@@ -29511,7 +29636,7 @@
             },
             "type": "array",
             "title": "Gate Disabled Kinds",
-            "description": "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行"
+            "description": "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
           },
           "lockdata": {
             "type": "boolean",
@@ -42269,6 +42394,27 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "release": {
+            "$ref": "#/components/schemas/UnresolvedReleaseState",
+            "default": "none"
+          },
+          "release_note": {
+            "type": "string",
+            "title": "Release Note",
+            "default": ""
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
           }
         },
         "type": "object",
@@ -42329,6 +42475,11 @@
               }
             ],
             "title": "Subject"
+          },
+          "after_release": {
+            "type": "boolean",
+            "title": "After Release",
+            "default": false
           }
         },
         "type": "object",
@@ -42381,6 +42532,88 @@
         ],
         "title": "UnresolvedListResponse"
       },
+      "UnresolvedReleaseFilter": {
+        "type": "string",
+        "enum": [
+          "blocked",
+          "released"
+        ],
+        "title": "UnresolvedReleaseFilter"
+      },
+      "UnresolvedReleaseRequest": {
+        "properties": {
+          "metadata_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "minItems": 1,
+            "title": "Metadata Ids"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_ids"
+        ],
+        "title": "UnresolvedReleaseRequest"
+      },
+      "UnresolvedReleaseResponse": {
+        "properties": {
+          "released": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Released"
+          },
+          "skipped": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "released",
+          "skipped"
+        ],
+        "title": "UnresolvedReleaseResponse"
+      },
+      "UnresolvedReleaseState": {
+        "type": "string",
+        "enum": [
+          "none",
+          "released",
+          "reopened"
+        ],
+        "title": "UnresolvedReleaseState"
+      },
+      "UnresolvedRequeueResponse": {
+        "properties": {
+          "queued_files": {
+            "type": "integer",
+            "title": "Queued Files"
+          },
+          "organize_held": {
+            "type": "boolean",
+            "title": "Organize Held"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued_files",
+          "organize_held"
+        ],
+        "title": "UnresolvedRequeueResponse"
+      },
       "UnresolvedSeriesItem": {
         "properties": {
           "series": {
@@ -42410,6 +42643,11 @@
           "blocked_films": {
             "type": "integer",
             "title": "Blocked Films"
+          },
+          "released_films": {
+            "type": "integer",
+            "title": "Released Films",
+            "default": 0
           },
           "ready_films": {
             "type": "integer",
@@ -42441,6 +42679,19 @@
           "gate_kinds"
         ],
         "title": "UnresolvedSummaryResponse"
+      },
+      "UnresolvedUnreleaseResponse": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id"
+        ],
+        "title": "UnresolvedUnreleaseResponse"
       },
       "UpscaleResult": {
         "properties": {
