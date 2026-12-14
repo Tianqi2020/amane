@@ -213,6 +213,11 @@ export const ActorDupMergeResultSchema = {
             title: 'Actors Checked',
             default: 0
         },
+        credits_checked: {
+            type: 'boolean',
+            title: 'Credits Checked',
+            default: true
+        },
         strong: {
             type: 'integer',
             title: 'Strong',

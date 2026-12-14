@@ -1942,6 +1942,8 @@ class ActorDupMergeResult(BaseModel):
     type: Literal[TaskType.ACTOR_DUP_MERGE] = TaskType.ACTOR_DUP_MERGE
     dry_run: bool = False
     actors_checked: int = 0
+    credits_checked: bool = True
+    """是否核了交叉署名 (来源库可用). 预演时来源库不可用为 False: 强证据都因「未核」降为待审, 真跑这时直接失败."""
     strong: int = 0
     weak: int = 0
     merged_groups: int = 0
