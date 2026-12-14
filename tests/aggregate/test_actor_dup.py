@@ -547,11 +547,17 @@ def test_one_way_alias_listing_keeps_the_other_formal_name_in_own_keys() -> None
     assert _sole(judge_actor_duplicates(inputs, _credits(f100={"javbus": ("测试乙",)}))).verdict is Verdict.WEAK
 
 
-def test_multi_person_listing_is_not_a_credit() -> None:
-    """多人片: 去掉男优后该站署名不止一个名字 (这里列了乙和第三人, 没有甲) -> 不算; 只剩乙一个才算."""
-    group = _sole(judge_actor_duplicates(_pair(), _credits(f100={"javdb": ("测试乙", "别的演员")})))
-    assert group.verdict is Verdict.WEAK
-    assert _sole(judge_actor_duplicates(_pair(), _credits(f100={"javdb": ("测试乙",)}))).verdict is Verdict.STRONG
+def test_multi_person_listing_without_co_appearance_is_a_credit() -> None:
+    """多人片: 站点名单里有乙、没有甲 (还有别的演员), 且没有任何来源同时列出两人 -> 算佐证."""
+    credits = _credits(f100={"javdb": ("测试乙", "别的演员")})
+    assert _sole(judge_actor_duplicates(_pair(), credits)).verdict is Verdict.STRONG
+
+
+def test_film_where_any_source_lists_both_gives_no_credit() -> None:
+    """有一个来源同时列了甲和乙 (可能是合演, 站点漏了甲): 整部片不产生交叉署名, 含旧 NFO 与同源排除的站."""
+    for source in ("javbus", "local_nfo", "avbase"):
+        credits = _credits(f100={"javdb": ("测试乙", "别的演员"), source: ("测试甲", "测试乙")})
+        assert _sole(judge_actor_duplicates(_pair(), credits)).verdict is Verdict.WEAK, source
 
 
 def test_alias_link_still_uses_match_key_for_middle_dots() -> None:
@@ -573,3 +579,12 @@ def test_same_key_names_do_not_strip_the_own_name() -> None:
     credits = FilmCredits(numbers={100: "N"}, sites={100: {"local_nfo": ("测试甲",), "javbus": ("测试甲",)}})
     # 署名里仍是自己 (同键): 不算佐证
     assert _sole(judge_actor_duplicates(inputs, credits)).verdict is Verdict.WEAK
+
+
+def test_other_sides_alias_holding_the_owners_name_is_not_a_co_appearance() -> None:
+    """乙的别名表里收着甲的正式名 (旧名): 来源只列甲不算「同时列了两人」, 合演排除只看各自独有的名字."""
+    inputs = [_a(1, "测试甲", ids=STRONG_IDS), _a(2, "测试乙", ids=STRONG_IDS, aliases=("测试甲",))]
+    assert (
+        _sole(judge_actor_duplicates(inputs, _credits(f100={"javdb": ("测试乙", "别的演员")}))).verdict
+        is Verdict.STRONG
+    )
