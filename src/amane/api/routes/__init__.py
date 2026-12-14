@@ -49,6 +49,7 @@ from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
 from .unmask_records import router as unmask_records_router
+from .unresolved_reviews import router as unresolved_reviews_router
 from .webhooks import router as webhooks_router
 from .ws import router as ws_router
 
@@ -80,6 +81,7 @@ router.include_router(outputs_router)
 router.include_router(performer_flag_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(unmask_records_router)
+router.include_router(unresolved_reviews_router)
 router.include_router(network_router)
 router.include_router(playback_router)
 router.include_router(plugins_router)

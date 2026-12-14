@@ -1,0 +1,756 @@
+"""落盘前确认的未决项汇总 (只读): 把各审核表里的待审行按影片归拢, 不另存数据.
+
+每类的来源见 ``UnresolvedKind``. 演员类与分类类 (片商、发行商、系列、导演) 的待审挂在实体上: 挡住挂这个实体的全部影片.
+变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
+"""
+
+import hashlib
+import json
+import unicodedata
+from collections import defaultdict
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from sqlalchemy import bindparam, text
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import SelectOfScalar
+
+from ..models import (
+    Actor,
+    ActorFieldReview,
+    ActorFieldReviewKind,
+    ActorFieldReviewStatus,
+    CostarRecord,
+    CostarStatus,
+    Director,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetDedupStatus,
+    FacetKind,
+    ImageReview,
+    ImageReviewStatus,
+    MediaFile,
+    Metadata,
+    MetadataActor,
+    MetadataDirector,
+    MetadataTag,
+    NfoFieldReview,
+    NfoReviewStatus,
+    OrganizeGateOverride,
+    OrganizeHistory,
+    Tag,
+    TaskType,
+    UnmaskRecord,
+    UnresolvedKind,
+)
+from ..repo_types import _utcnow
+from .actor_field_reviews import ActorFieldReviewDraft, draft_fingerprint
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
+
+# 写法查重待审里会挡片的分类 (标签不挡).
+_BLOCKING_FACETS = (
+    FacetKind.ACTOR,
+    FacetKind.STUDIO,
+    FacetKind.PUBLISHER,
+    FacetKind.SERIES,
+    FacetKind.DIRECTOR,
+    FacetKind.TAG,
+)
+
+TAB_BY_KIND: dict[UnresolvedKind, str] = {
+    UnresolvedKind.NFO_FIELD: "nfo",
+    UnresolvedKind.ACTOR_FIELD: "unresolved",
+    UnresolvedKind.ACTOR_UNVERIFIED: "unresolved",
+    UnresolvedKind.ACTOR_UNSCRAPED: "unresolved",
+    UnresolvedKind.TAG_DEDUP: "facetDedup",
+    UnresolvedKind.FACET_DEDUP: "facetDedup",
+    UnresolvedKind.ACTOR_DUP: "facetDedup",
+    UnresolvedKind.UNMASK: "unmask",
+    UnresolvedKind.COSTAR: "costars",
+    UnresolvedKind.IMAGE: "images",
+}
+"""每类未决项的处理入口: 审核页的标签键 (演员字段、未核实、未刮削三类没有独立审核页: 前两类在「落盘前确认」里直接确认, 未刮削的等演员刮削完成)."""
+
+
+class ActorFieldAlreadyResolved(Exception):
+    """演员字段待审已经被处理过."""
+
+
+@dataclass(frozen=True)
+class UnresolvedItem:
+    kind: UnresolvedKind
+    detail: str
+    """一句话说明 (字段、演员名、写法等)."""
+    ref_id: int | None = None
+    """对应审核行 id (``nfo_field_reviews.id`` 等); 跳转时定位到这一条."""
+    subject: str | None = None
+    """挂在实体上的待审: 演员 / 片商等的名字."""
+    key: str = ""
+    """按内容定的身份 (放行快照用): 不依赖审核行 id, 重刮 / 重新扫描换了行也认得出是同一个问题; 内容变了 (候选、取值变了) 就是新问题."""
+
+    @property
+    def tab(self) -> str:
+        return TAB_BY_KIND[self.kind]
+
+
+def _digest(*parts: object) -> str:
+    return hashlib.sha1(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _norm_name(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).strip().casefold()
+
+
+def item_key(item: UnresolvedItem) -> list[object]:
+    """未决项在放行快照里的身份: 类别 + 按内容定的 key (各类的取法见 ``unresolved_items``)."""
+    return [item.kind.value, item.key]
+
+
+@dataclass(frozen=True)
+class GateState:
+    """一部片的落盘前确认状态: 当前未决项、人工放行记录、放行之后新出现的未决项."""
+
+    items: list[UnresolvedItem]
+    override: OrganizeGateOverride | None = None
+    new_items: list[UnresolvedItem] = field(default_factory=list)
+
+    @property
+    def released(self) -> bool:
+        """有未决项, 但已被人工放行 (当前未决项全在放行快照里)."""
+        return bool(self.items) and self.override is not None and not self.new_items
+
+    @property
+    def blocked(self) -> bool:
+        """整理时会被搁置: 有未决项, 且没有被放行 (或放行后又出现了新的)."""
+        return bool(self.items) and not self.released
+
+
+class ReleaseFilter(StrEnum):
+    BLOCKED = "blocked"
+    """现在会挡落盘的 (含放行后又出现新未决项的)."""
+    RELEASED = "released"
+    """有未决项但已人工放行的."""
+
+
+@dataclass
+class UnresolvedSummary:
+    blocked_films: int = 0
+    """有媒体文件、有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""
+    released_films: int = 0
+    """有未决项、但已人工放行的影片数 (有媒体文件的)."""
+    ready_films: int = 0
+    """有还没整理过的媒体文件、整理时不会被搁置 (没有未决项或已放行) 的影片数."""
+    by_kind: dict[UnresolvedKind, int] = field(default_factory=dict)
+    """各类影响的 (有媒体文件的) 影片数."""
+
+
+_FACET_LABEL = {
+    FacetKind.ACTOR: "演员",
+    FacetKind.STUDIO: "片商",
+    FacetKind.PUBLISHER: "发行商",
+    FacetKind.SERIES: "系列",
+    FacetKind.DIRECTOR: "导演",
+    FacetKind.TAG: "标签",
+}
+
+
+def _actor_field_detail(name: str, row: ActorFieldReview) -> str:
+    """演员字段待审的一句话: 候选取值 (各自的来源站) 与库里现值."""
+    candidates = "；".join(f"{value} ({'、'.join(sites)})" for value, sites in row.candidates.items())
+    kept = "" if row.kept_value in (None, "") else f"; 库里现值: {row.kept_value}"
+    reason = f" ({row.reason})" if row.reason else ""
+    return f"演员「{name}」的「{row.field}」{reason}: 候选 {candidates or '-'}{kept}"
+
+
+_OPEN_IMAGE = (ImageReviewStatus.PENDING, ImageReviewStatus.PROCESSING)
+"""仍挡落盘的封面待审状态: 待审, 以及已认领但还在写影片的."""
+
+
+def _unmask_pending():
+    return (col(UnmaskRecord.superseded_at).is_(None)) & (col(UnmaskRecord.pending) > 0)
+
+
+def _is_site_id(review: FacetDedupReview) -> bool:
+    return review.source is FacetDedupSource.SITE_ID
+
+
+class UnresolvedRepoMixin(RepositoryMixinBase):
+    async def _pending_facet_reviews(
+        self, session: AsyncSession, kinds: frozenset[UnresolvedKind]
+    ) -> list[FacetDedupReview]:
+        if not kinds & {UnresolvedKind.FACET_DEDUP, UnresolvedKind.ACTOR_DUP, UnresolvedKind.TAG_DEDUP}:
+            return []
+        stmt = select(FacetDedupReview).where(
+            col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+            col(FacetDedupReview.kind).in_(_BLOCKING_FACETS),
+        )
+        return [r for r in (await session.exec(stmt)).all() if self._facet_kind(r) in kinds]
+
+    @staticmethod
+    def _facet_kind(review: FacetDedupReview) -> UnresolvedKind:
+        if review.kind is FacetKind.TAG:
+            return UnresolvedKind.TAG_DEDUP
+        if review.kind is FacetKind.ACTOR and _is_site_id(review):
+            return UnresolvedKind.ACTOR_DUP
+        return UnresolvedKind.FACET_DEDUP
+
+    @staticmethod
+    async def _film_facet_names(
+        session: AsyncSession, facet: FacetKind, metadata_ids: Collection[int]
+    ) -> dict[int, set[str]]:
+        """这些影片各自挂的某一类名字 (片商 / 发行商 / 系列 / 演员 / 导演 / 标签)."""
+        names: dict[int, set[str]] = defaultdict(set)
+        for part in chunks(sorted(metadata_ids)):
+            if facet in (FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES):
+                column = {
+                    FacetKind.STUDIO: Metadata.studio,
+                    FacetKind.PUBLISHER: Metadata.publisher,
+                    FacetKind.SERIES: Metadata.series,
+                }[facet]
+                stmt = select(col(Metadata.id), col(column)).where(col(Metadata.id).in_(part))
+            elif facet is FacetKind.ACTOR:
+                stmt = (
+                    select(col(MetadataActor.metadata_id), col(Actor.name))
+                    .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+                    .where(col(MetadataActor.metadata_id).in_(part))
+                )
+            elif facet is FacetKind.TAG:
+                stmt = (
+                    select(col(MetadataTag.metadata_id), col(Tag.name))
+                    .join(Tag, col(Tag.id) == col(MetadataTag.tag_id))
+                    .where(col(MetadataTag.metadata_id).in_(part))
+                )
+            else:
+                stmt = (
+                    select(col(MetadataDirector.metadata_id), col(Director.name))
+                    .join(Director, col(Director.id) == col(MetadataDirector.director_id))
+                    .where(col(MetadataDirector.metadata_id).in_(part))
+                )
+            for metadata_id, name in (await session.exec(stmt)).all():
+                if metadata_id is not None and name:
+                    names[metadata_id].add(name)
+        return names
+
+    async def _facet_entity_films(
+        self,
+        session: AsyncSession,
+        facet: FacetKind,
+        names: Collection[str],
+        restrict: Collection[int] | None,
+    ) -> dict[str, set[int]]:
+        """分类下这些名字挂的影片 id (``restrict`` 非空时只看这些影片)."""
+        found: dict[str, set[int]] = defaultdict(set)
+        name_list = sorted(set(names))
+        for part in chunks(name_list):
+            if facet in (FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES):
+                column = {
+                    FacetKind.STUDIO: Metadata.studio,
+                    FacetKind.PUBLISHER: Metadata.publisher,
+                    FacetKind.SERIES: Metadata.series,
+                }[facet]
+                stmt = select(col(column), col(Metadata.id)).where(col(column).in_(part))
+            elif facet is FacetKind.ACTOR:
+                stmt = (
+                    select(col(Actor.name), col(MetadataActor.metadata_id))
+                    .join(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+                    .where(col(Actor.name).in_(part))
+                )
+            elif facet is FacetKind.TAG:
+                stmt = (
+                    select(col(Tag.name), col(MetadataTag.metadata_id))
+                    .join(MetadataTag, col(MetadataTag.tag_id) == col(Tag.id))
+                    .where(col(Tag.name).in_(part))
+                )
+            else:
+                stmt = (
+                    select(col(Director.name), col(MetadataDirector.metadata_id))
+                    .join(MetadataDirector, col(MetadataDirector.director_id) == col(Director.id))
+                    .where(col(Director.name).in_(part))
+                )
+            for name, metadata_id in (await session.exec(stmt)).all():
+                if name is not None and metadata_id is not None and (restrict is None or metadata_id in restrict):
+                    found[name].add(metadata_id)
+        return found
+
+    @staticmethod
+    async def _unscraped_actors(session: AsyncSession, restrict: Collection[int] | None) -> list[tuple[int, int, str]]:
+        """还没刮削过演员资料的演员挂的影片: (影片 id, 演员 id, 演员名).
+
+        「刮削过」看 ``Actor.last_scraped_at`` (每次演员刮削结束写入, 成功失败都算, 任务记录被清掉也不丢). 按影片 id
+        取时只查这些影片挂的演员, 不扫全表."""
+        base = (
+            select(col(MetadataActor.metadata_id), col(Actor.id), col(Actor.name))
+            .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+            .where(col(Actor.last_scraped_at).is_(None))
+        )
+        rows: list[tuple[int, int, str]] = []
+        if restrict is None:
+            rows = [(m, a, n) for m, a, n in (await session.exec(base)).all() if a is not None]
+        else:
+            for part in chunks(sorted(restrict)):
+                stmt = base.where(col(MetadataActor.metadata_id).in_(part))
+                rows.extend((m, a, n) for m, a, n in (await session.exec(stmt)).all() if a is not None)
+        return rows
+
+    async def blocked_metadata_by_kind(
+        self, kinds: Collection[UnresolvedKind] | None = None
+    ) -> dict[UnresolvedKind, set[int]]:
+        """每类未决项影响的影片 id 集合 (只含非空的类)."""
+        wanted = ALL_KINDS if kinds is None else frozenset(kinds)
+        result: dict[UnresolvedKind, set[int]] = {}
+        async with self._session() as session:
+            simple: dict[UnresolvedKind, SelectOfScalar[int]] = {}
+            if UnresolvedKind.NFO_FIELD in wanted:
+                simple[UnresolvedKind.NFO_FIELD] = (
+                    select(col(NfoFieldReview.metadata_id))
+                    .where(col(NfoFieldReview.status) == NfoReviewStatus.PENDING)
+                    .distinct()
+                )
+            if UnresolvedKind.UNMASK in wanted:
+                simple[UnresolvedKind.UNMASK] = select(col(UnmaskRecord.metadata_id)).where(_unmask_pending())
+            if UnresolvedKind.COSTAR in wanted:
+                simple[UnresolvedKind.COSTAR] = (
+                    select(col(CostarRecord.metadata_id))
+                    .where(col(CostarRecord.status) == CostarStatus.PENDING)
+                    .distinct()
+                )
+            if UnresolvedKind.IMAGE in wanted:
+                simple[UnresolvedKind.IMAGE] = (
+                    select(col(ImageReview.metadata_id)).where(col(ImageReview.status).in_(_OPEN_IMAGE)).distinct()
+                )
+            for kind, unverified in (
+                (UnresolvedKind.ACTOR_FIELD, False),
+                (UnresolvedKind.ACTOR_UNVERIFIED, True),
+            ):
+                if kind in wanted:
+                    simple[kind] = (
+                        select(col(MetadataActor.metadata_id))
+                        .join(ActorFieldReview, col(ActorFieldReview.actor_id) == col(MetadataActor.actor_id))
+                        .where(
+                            col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+                            (col(ActorFieldReview.kind) == ActorFieldReviewKind.UNVERIFIED)
+                            if unverified
+                            else (col(ActorFieldReview.kind) != ActorFieldReviewKind.UNVERIFIED),
+                        )
+                        .distinct()
+                    )
+            for kind, stmt in simple.items():
+                ids = set((await session.exec(stmt)).all())
+                if ids:
+                    result[kind] = ids
+            if UnresolvedKind.ACTOR_UNSCRAPED in wanted:
+                ids = {m for m, _, _ in await self._unscraped_actors(session, None)}
+                if ids:
+                    result[UnresolvedKind.ACTOR_UNSCRAPED] = ids
+            by_facet: dict[FacetKind, list[FacetDedupReview]] = defaultdict(list)
+            for review in await self._pending_facet_reviews(session, wanted):
+                by_facet[review.kind].append(review)
+            for facet, reviews in by_facet.items():
+                films = await self._facet_entity_films(session, facet, {n for r in reviews for n in r.names}, None)
+                for review in reviews:
+                    ids = set().union(*(films.get(n, set()) for n in review.names))
+                    if ids:
+                        result.setdefault(self._facet_kind(review), set()).update(ids)
+        return result
+
+    async def unresolved_overview(
+        self,
+        kinds: Collection[UnresolvedKind] | None,
+        *,
+        offset: int,
+        limit: int,
+        release: ReleaseFilter | None = None,
+    ) -> tuple[UnresolvedSummary, list[tuple[int, str, str | None]], int]:
+        """汇总与分页的影片 (id、番号、标题; 按番号排序) 一次算出, 未决项只查一遍.
+
+        只算有媒体文件的影片: ``blocked_films`` 是其中有未决项且没被人工放行的, ``released_films`` 是已放行的,
+        ``ready_films`` 是还有没整理过的文件且整理不会被搁置的. ``release`` 只留被挡 / 已放行的行."""
+        blocked = await self.blocked_metadata_by_kind(kinds)
+        async with self._session() as session:
+            with_files = set(
+                (
+                    await session.exec(
+                        select(col(MediaFile.metadata_id)).where(col(MediaFile.metadata_id).is_not(None)).distinct()
+                    )
+                ).all()
+            )
+            organized_files = set((await session.exec(select(col(OrganizeHistory.media_file_id)))).all())
+            pending_files = {
+                m
+                for m, f in (
+                    await session.exec(
+                        select(col(MediaFile.metadata_id), col(MediaFile.id)).where(
+                            col(MediaFile.metadata_id).is_not(None)
+                        )
+                    )
+                ).all()
+                if f not in organized_files
+            }
+        by_kind = {kind: ids & with_files for kind, ids in blocked.items()}
+        by_kind = {kind: ids for kind, ids in by_kind.items() if ids}
+        with_items = set().union(*by_kind.values()) if by_kind else set()
+        # 只有放行过的片才要逐片比对快照, 其余不查.
+        overridden = await self._overridden_ids(with_items)
+        states = await self.organize_gate_states(overridden, kinds) if overridden else {}
+        released = {m for m, st in states.items() if st.released}
+        all_blocked = with_items - released
+        by_kind = {kind: ids - released for kind, ids in by_kind.items()}
+        by_kind = {kind: ids for kind, ids in by_kind.items() if ids}
+        summary = UnresolvedSummary(
+            blocked_films=len(all_blocked),
+            released_films=len(released),
+            ready_films=len(pending_files - all_blocked),
+            by_kind={kind: len(ids) for kind, ids in by_kind.items()},
+        )
+        shown = {None: with_items, ReleaseFilter.BLOCKED: all_blocked, ReleaseFilter.RELEASED: released}[release]
+        rows: list[tuple[int, str, str | None]] = []
+        async with self._session() as session:
+            for part in chunks(sorted(shown)):
+                stmt = select(col(Metadata.id), col(Metadata.number), col(Metadata.title)).where(
+                    col(Metadata.id).in_(part)
+                )
+                rows.extend((i, n, t) for i, n, t in (await session.exec(stmt)).all() if i is not None)
+        rows.sort(key=lambda r: (r[1].lower(), r[0]))
+        return summary, rows[offset : offset + limit], len(rows)
+
+    async def _overridden_ids(self, metadata_ids: Collection[int]) -> set[int]:
+        found: set[int] = set()
+        async with self._session() as session:
+            for part in chunks(sorted(metadata_ids)):
+                stmt = select(col(OrganizeGateOverride.metadata_id)).where(
+                    col(OrganizeGateOverride.metadata_id).in_(part)
+                )
+                found.update((await session.exec(stmt)).all())
+        return found
+
+    async def organize_gate_states(
+        self, metadata_ids: Iterable[int], kinds: Collection[UnresolvedKind] | None = None
+    ) -> dict[int, GateState]:
+        """这些影片的落盘前确认状态 (没有未决项也没放行记录的片不出现); 门槛、列表、补排整理都用它."""
+        ids = sorted(set(metadata_ids))
+        if not ids:
+            return {}
+        items = await self.unresolved_items(ids, kinds)
+        overrides: dict[int, OrganizeGateOverride] = {}
+        async with self._session() as session:
+            for part in chunks(ids):
+                stmt = select(OrganizeGateOverride).where(col(OrganizeGateOverride.metadata_id).in_(part))
+                for row in (await session.exec(stmt)).all():
+                    overrides[row.metadata_id] = row
+        states: dict[int, GateState] = {}
+        for metadata_id in set(items) | set(overrides):
+            current = items.get(metadata_id, [])
+            override = overrides.get(metadata_id)
+            if override is None:
+                new: list[UnresolvedItem] = []
+            else:
+                known = {tuple(k) for k in override.snapshot}
+                new = [i for i in current if tuple(item_key(i)) not in known]
+            states[metadata_id] = GateState(current, override, new)
+        return states
+
+    async def release_organize_gate(
+        self, metadata_ids: Iterable[int], kinds: Collection[UnresolvedKind] | None, note: str = ""
+    ) -> tuple[list[int], list[int]]:
+        """人工放行: 给有未决项的片记下放行快照 (已放行过的换成新快照). 返回 (放行的, 跳过的: 没有未决项或影片不存在)."""
+        ids = sorted(set(metadata_ids))
+        items = await self.unresolved_items(ids, kinds)
+        released = [i for i in ids if items.get(i)]
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            now = _utcnow()
+            for metadata_id in released:
+                row = (
+                    await session.exec(
+                        select(OrganizeGateOverride).where(col(OrganizeGateOverride.metadata_id) == metadata_id)
+                    )
+                ).first()
+                if row is None:
+                    row = OrganizeGateOverride(metadata_id=metadata_id)
+                row.snapshot = [item_key(i) for i in items[metadata_id]]
+                row.note = note
+                row.created_at = now
+                session.add(row)
+            await session.commit()
+        return released, [i for i in ids if i not in set(released)]
+
+    async def unrelease_organize_gate(self, metadata_id: int) -> bool:
+        """撤销放行; 没有放行记录返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(
+                    select(OrganizeGateOverride).where(col(OrganizeGateOverride.metadata_id) == metadata_id)
+                )
+            ).first()
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True
+
+    async def unresolved_summary(self, kinds: Collection[UnresolvedKind] | None = None) -> UnresolvedSummary:
+        return (await self.unresolved_overview(kinds, offset=0, limit=0))[0]
+
+    async def page_unresolved_metadata(
+        self, kinds: Collection[UnresolvedKind] | None, *, offset: int, limit: int
+    ) -> tuple[list[tuple[int, str, str | None]], int]:
+        _, rows, total = await self.unresolved_overview(kinds, offset=offset, limit=limit)
+        return rows, total
+
+    async def unresolved_items(
+        self, metadata_ids: Iterable[int], kinds: Collection[UnresolvedKind] | None = None
+    ) -> dict[int, list[UnresolvedItem]]:
+        """这些影片各自的未决项 (没有的不出现在结果里); 整批一次查, 不按片发查询."""
+        wanted = ALL_KINDS if kinds is None else frozenset(kinds)
+        ids = sorted(set(metadata_ids))
+        found: dict[int, list[UnresolvedItem]] = defaultdict(list)
+        if not ids or not wanted:
+            return {}
+        async with self._session() as session:
+            if UnresolvedKind.NFO_FIELD in wanted:
+                for part in chunks(ids):
+                    stmt = select(NfoFieldReview).where(
+                        col(NfoFieldReview.metadata_id).in_(part),
+                        col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
+                    )
+                    for row in (await session.exec(stmt)).all():
+                        found[row.metadata_id].append(
+                            UnresolvedItem(
+                                UnresolvedKind.NFO_FIELD,
+                                f"旧 NFO 与网上的「{row.field.value}」不一致, 待人工选择",
+                                ref_id=row.id,
+                                subject=row.field.value,
+                                key=f"{row.field.value}|{_digest(row.nfo_value)}|{_digest(row.online_value)}",
+                            )
+                        )
+            if UnresolvedKind.UNMASK in wanted:
+                for part in chunks(ids):
+                    stmt = select(UnmaskRecord).where(col(UnmaskRecord.metadata_id).in_(part), _unmask_pending())
+                    for row in (await session.exec(stmt)).all():
+                        found[row.metadata_id].append(
+                            UnresolvedItem(
+                                UnresolvedKind.UNMASK,
+                                f"「{row.field.value}」有 {row.pending} 处打码字词待审",
+                                ref_id=row.id,
+                                subject=row.field.value,
+                                key=f"{row.field.value}|{row.original_hash or _digest(row.original)}|"
+                                + ",".join(
+                                    f"{sp.get('start')}-{sp.get('end')}"
+                                    for sp in sorted(row.spans, key=lambda x: (x.get("start", 0), x.get("end", 0)))
+                                    if sp.get("status") == "review"
+                                ),
+                            )
+                        )
+            if UnresolvedKind.COSTAR in wanted:
+                for part in chunks(ids):
+                    stmt = select(CostarRecord).where(
+                        col(CostarRecord.metadata_id).in_(part), col(CostarRecord.status) == CostarStatus.PENDING
+                    )
+                    for row in (await session.exec(stmt)).all():
+                        found[row.metadata_id].append(
+                            UnresolvedItem(
+                                UnresolvedKind.COSTAR,
+                                f"共演「{row.name}」待确认是否补进名单",
+                                ref_id=row.id,
+                                subject=row.name,
+                                key=_norm_name(row.name),
+                            )
+                        )
+            if UnresolvedKind.IMAGE in wanted:
+                for part in chunks(ids):
+                    stmt = select(ImageReview).where(
+                        col(ImageReview.metadata_id).in_(part), col(ImageReview.status).in_(_OPEN_IMAGE)
+                    )
+                    for row in (await session.exec(stmt)).all():
+                        found[row.metadata_id].append(
+                            UnresolvedItem(
+                                UnresolvedKind.IMAGE,
+                                row.reason or "封面待审",
+                                ref_id=row.id,
+                                key=f"{row.kind.value}|{row.fingerprint}",
+                            )
+                        )
+            if wanted & {UnresolvedKind.ACTOR_FIELD, UnresolvedKind.ACTOR_UNVERIFIED}:
+                for part in chunks(ids):
+                    stmt = (
+                        select(col(MetadataActor.metadata_id), ActorFieldReview, col(Actor.name))
+                        .join(ActorFieldReview, col(ActorFieldReview.actor_id) == col(MetadataActor.actor_id))
+                        .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+                        .where(
+                            col(MetadataActor.metadata_id).in_(part),
+                            col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+                        )
+                    )
+                    for metadata_id, row, name in (await session.exec(stmt)).all():
+                        kind = (
+                            UnresolvedKind.ACTOR_UNVERIFIED
+                            if row.kind is ActorFieldReviewKind.UNVERIFIED
+                            else UnresolvedKind.ACTOR_FIELD
+                        )
+                        if kind in wanted:
+                            fingerprint = row.fingerprint or draft_fingerprint(
+                                ActorFieldReviewDraft(row.field, row.kind, row.candidates, row.kept_value, row.reason)
+                            )
+                            found[metadata_id].append(
+                                UnresolvedItem(
+                                    kind,
+                                    _actor_field_detail(name, row),
+                                    ref_id=row.id,
+                                    subject=name,
+                                    key=f"{row.actor_id}|{row.field}|{row.kind.value}|{fingerprint}",
+                                )
+                            )
+            if UnresolvedKind.ACTOR_UNSCRAPED in wanted:
+                for metadata_id, actor_id, name in await self._unscraped_actors(session, ids):
+                    found[metadata_id].append(
+                        UnresolvedItem(
+                            UnresolvedKind.ACTOR_UNSCRAPED,
+                            f"演员「{name}」还没刮削过演员资料",
+                            subject=name,
+                            key=str(actor_id),
+                        )
+                    )
+            by_facet: dict[FacetKind, list[FacetDedupReview]] = defaultdict(list)
+            for review in await self._pending_facet_reviews(session, wanted):
+                by_facet[review.kind].append(review)
+            for facet, reviews in by_facet.items():
+                # 方向反过来: 只取这些影片自己挂的名字, 再对待审里的写法, 不按全部待审的名字去找影片.
+                film_names = await self._film_facet_names(session, facet, ids)
+                for review in reviews:
+                    kind = self._facet_kind(review)
+                    if kind is UnresolvedKind.ACTOR_DUP:  # 站点 id 核对: 按演员 id 集合认 (同名也不混)
+                        actor_rows = (
+                            await session.exec(select(col(Actor.id)).where(col(Actor.name).in_(review.names)))
+                        ).all()
+                        review_key = ",".join(str(i) for i in sorted(i for i in actor_rows if i is not None))
+                    else:
+                        review_key = f"{facet.value}|" + "\x1f".join(sorted(review.names))
+                    label = "疑似同一人" if kind is UnresolvedKind.ACTOR_DUP else f"{_FACET_LABEL[facet]}写法查重"
+                    for metadata_id, names in film_names.items():
+                        hit = [n for n in review.names if n in names]
+                        if hit:
+                            found[metadata_id].append(
+                                UnresolvedItem(
+                                    kind,
+                                    f"{label}待审: {' / '.join(review.names)}",
+                                    ref_id=review.id,
+                                    subject=hit[0],
+                                    key=review_key,
+                                )
+                            )
+        return dict(found)
+
+    async def mark_actor_scraped(self, actor_id: int) -> bool:
+        """演员刮削结束 (成功失败都算) 时记下时间; 演员不存在返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return False
+            actor.last_scraped_at = _utcnow()
+            session.add(actor)
+            await session.commit()
+            return True
+
+    async def organize_candidates_of_actor(self, actor_id: int) -> list[MediaFile]:
+        """挂着这个演员、还没整理过、且上次整理因「待审项待处理」被挡下的视频文件 (补排整理用)."""
+        async with self._session() as session:
+            films = set(
+                (
+                    await session.exec(
+                        select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id) == actor_id)
+                    )
+                ).all()
+            )
+            files: list[MediaFile] = []
+            for part in chunks(sorted(films)):
+                stmt = select(MediaFile).where(col(MediaFile.metadata_id).in_(part))
+                files.extend((await session.exec(stmt)).all())
+            return await self._held_unorganized(session, files)
+
+    async def organize_candidates_held(self) -> list[MediaFile]:
+        """全库: 还没整理过、且上次整理因「待审项待处理」被挡下的视频文件 (用户点「重新整理已放行的片」用)."""
+        async with self._session() as session:
+            conn = await session.connection()
+            rows = await conn.execute(
+                text(
+                    "SELECT DISTINCT json_extract(je.value, '$.path') FROM tasks t, json_each(t.result, '$.conflicts') je "
+                    "WHERE t.type = :type AND json_extract(je.value, '$.reason') = 'unresolved_reviews'"
+                ),
+                {"type": TaskType.ORGANIZE.name},
+            )
+            paths = [r[0] for r in rows.all() if r[0]]
+            files: list[MediaFile] = []
+            for part in chunks(paths):
+                stmt = select(MediaFile).where(col(MediaFile.path).in_(part), col(MediaFile.metadata_id).is_not(None))
+                files.extend((await session.exec(stmt)).all())
+            return await self._held_unorganized(session, files)
+
+    @staticmethod
+    async def _held_unorganized(session: AsyncSession, files: list[MediaFile]) -> list[MediaFile]:
+        """``files`` 里没整理过 (看 ``organize_history``) 且上次整理因 ``unresolved_reviews`` 被挡下 (看 ORGANIZE 任务结果) 的."""
+        if not files:
+            return []
+        done: set[int] = set()
+        for part in chunks([f.id for f in files if f.id is not None]):
+            done.update(
+                (
+                    await session.exec(
+                        select(col(OrganizeHistory.media_file_id)).where(col(OrganizeHistory.media_file_id).in_(part))
+                    )
+                ).all()
+            )
+        files = [f for f in files if f.id not in done]
+        blocked: set[str] = set()
+        conn = await session.connection()
+        stmt = text(
+            "SELECT DISTINCT json_extract(je.value, '$.path') FROM tasks t, json_each(t.result, '$.conflicts') je "
+            "WHERE t.type = :type AND json_extract(je.value, '$.reason') = 'unresolved_reviews' "
+            "AND json_extract(je.value, '$.path') IN :paths"
+        ).bindparams(bindparam("paths", expanding=True))
+        for part in chunks([f.path for f in files]):
+            rows = await conn.execute(stmt, {"type": TaskType.ORGANIZE.name, "paths": part})
+            blocked.update(r[0] for r in rows.all())
+        return [f for f in files if f.path in blocked]
+
+    async def resolve_actor_field_review(self, review_id: int) -> ActorFieldReview | None:
+        """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
+
+        不存在返回 ``None``; 已经不是待审抛 ``ActorFieldAlreadyResolved`` (并发重复点击在写事务里判, 不重复写)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(ActorFieldReview, review_id)
+            if row is None:
+                return None
+            if row.status is not ActorFieldReviewStatus.PENDING:
+                raise ActorFieldAlreadyResolved(review_id)
+            now = _utcnow()
+            if not row.fingerprint:  # 旧行没有指纹: 按这一行当前的候选当场算出来存上, 之后候选变了才会重开
+                row.fingerprint = draft_fingerprint(
+                    ActorFieldReviewDraft(row.field, row.kind, row.candidates, row.kept_value, row.reason)
+                )
+            row.status = ActorFieldReviewStatus.RESOLVED
+            row.resolution = "kept"
+            row.resolved_at = now
+            row.updated_at = now
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+
+__all__ = [
+    "ALL_KINDS",
+    "TAB_BY_KIND",
+    "ActorFieldAlreadyResolved",
+    "GateState",
+    "ReleaseFilter",
+    "UnresolvedItem",
+    "UnresolvedRepoMixin",
+    "UnresolvedSummary",
+]
