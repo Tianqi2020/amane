@@ -8,6 +8,7 @@
 ``Actor.last_scraped_at`` (演员刮削结束时写, 成功失败都算, 不靠任务记录). 演员刮削结束后 ``handlers/actor_organize_followup.py``
 会给挂着这个演员、还没整理过、上次整理因待审项被挡而现在已放行的影片补排整理 (只补开了自动整理的库, 已有排队中的整理不重复排,
 照常受 ``held_types`` 约束); ``actor_scraping.auto_scrape`` 关着时没有人会去刮演员, 这一类不挡.
+人工放行 (``organize_gate_overrides``): 放行时记下当时的未决项, 之后当前未决项全在快照里才继续放行, 出现新的就照样挡.
 变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
 """
 
@@ -51,7 +52,15 @@ async def unresolved_gate(
     """这部片挡落盘的未决项 (只算 ``kinds`` 里的类别); 空表示可以整理."""
     if metadata_id is None or not kinds:
         return []
-    return (await repo.unresolved_items([metadata_id], kinds)).get(metadata_id, [])
+    state = (await repo.organize_gate_states([metadata_id], kinds)).get(metadata_id)
+    return state.items if state is not None and state.blocked else []
+
+
+async def blocked_film_ids(repo: Repository, metadata_ids: Iterable[int], kinds: frozenset[UnresolvedKind]) -> set[int]:
+    """这些影片里整理时现在会被搁置的 (有未决项, 且没有被人工放行或放行后又有新的)."""
+    if not kinds:
+        return set()
+    return {m for m, st in (await repo.organize_gate_states(metadata_ids, kinds)).items() if st.blocked}
 
 
 def describe(held: Iterable[UnresolvedItem]) -> str:

@@ -449,7 +449,29 @@
     "ready_one": "{{count}} film ready to organize",
     "ready_other": "{{count}} films ready to organize",
     "blocked_one": "{{count}} film needs attention",
-    "blocked_other": "{{count}} films need attention"
+    "blocked_other": "{{count}} films need attention",
+    "releasedBadge": "Released",
+    "reopenedBadge": "New items after release",
+    "afterRelease": "New after release",
+    "release": "Release",
+    "unrelease": "Undo release",
+    "releaseNote": "Release note: {{note}}",
+    "releasedCount_one": "{{count}} film released",
+    "releasedCount_other": "{{count}} films released",
+    "selectPage": "Select page",
+    "requeueButton": "Re-organize released films",
+    "requeued_one": "{{count}} organize file queued",
+    "requeued_other": "{{count}} organize files queued",
+    "requeuedHeld": "Organizing is paused or held; release it on the Tasks page to start",
+    "filter": {
+      "all": "All",
+      "blocked": "Blocked",
+      "released": "Released"
+    },
+    "released_one": "{{count}} released",
+    "released_other": "{{count}} released",
+    "releaseSelected_one": "Release selected ({{count}})",
+    "releaseSelected_other": "Release selected ({{count}})"
   },
   "images": {
     "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image), only a low-resolution cover exists, or the existing local image differs. Pick one as the cover (the cover field is locked, rescrapes keep it) or keep things as they are. Existing films need a rescrape (without organizing) to get reviews here.",

@@ -7,6 +7,7 @@
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from sqlalchemy import bindparam, text
 from sqlmodel import col, select
@@ -34,6 +35,7 @@ from ..models import (
     MetadataTag,
     NfoFieldReview,
     NfoReviewStatus,
+    OrganizeGateOverride,
     OrganizeHistory,
     Tag,
     TaskType,
@@ -90,12 +92,45 @@ class UnresolvedItem:
         return TAB_BY_KIND[self.kind]
 
 
+def item_key(item: UnresolvedItem) -> list[object]:
+    """未决项在放行快照里的身份: 类别 + 审核行 id + 对象名 (演员资料未刮削没有行 id, 靠演员名区分)."""
+    return [item.kind.value, item.ref_id, item.subject]
+
+
+@dataclass(frozen=True)
+class GateState:
+    """一部片的落盘前确认状态: 当前未决项、人工放行记录、放行之后新出现的未决项."""
+
+    items: list[UnresolvedItem]
+    override: OrganizeGateOverride | None = None
+    new_items: list[UnresolvedItem] = field(default_factory=list)
+
+    @property
+    def released(self) -> bool:
+        """有未决项, 但已被人工放行 (当前未决项全在放行快照里)."""
+        return bool(self.items) and self.override is not None and not self.new_items
+
+    @property
+    def blocked(self) -> bool:
+        """整理时会被搁置: 有未决项, 且没有被放行 (或放行后又出现了新的)."""
+        return bool(self.items) and not self.released
+
+
+class ReleaseFilter(StrEnum):
+    BLOCKED = "blocked"
+    """现在会挡落盘的 (含放行后又出现新未决项的)."""
+    RELEASED = "released"
+    """有未决项但已人工放行的."""
+
+
 @dataclass
 class UnresolvedSummary:
     blocked_films: int = 0
-    """有媒体文件、有未决项 (整理时会被搁置) 的影片数."""
+    """有媒体文件、有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""
+    released_films: int = 0
+    """有未决项、但已人工放行的影片数 (有媒体文件的)."""
     ready_films: int = 0
-    """有还没整理过的媒体文件、没有未决项的影片数."""
+    """有还没整理过的媒体文件、整理时不会被搁置 (没有未决项或已放行) 的影片数."""
     by_kind: dict[UnresolvedKind, int] = field(default_factory=dict)
     """各类影响的 (有媒体文件的) 影片数."""
 
@@ -310,11 +345,17 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         return result
 
     async def unresolved_overview(
-        self, kinds: Collection[UnresolvedKind] | None, *, offset: int, limit: int
+        self,
+        kinds: Collection[UnresolvedKind] | None,
+        *,
+        offset: int,
+        limit: int,
+        release: ReleaseFilter | None = None,
     ) -> tuple[UnresolvedSummary, list[tuple[int, str, str | None]], int]:
         """汇总与分页的影片 (id、番号、标题; 按番号排序) 一次算出, 未决项只查一遍.
 
-        只算有媒体文件的影片: ``blocked_films`` 是其中有未决项的, ``ready_films`` 是还有没整理过的文件且没有未决项的."""
+        只算有媒体文件的影片: ``blocked_films`` 是其中有未决项且没被人工放行的, ``released_films`` 是已放行的,
+        ``ready_films`` 是还有没整理过的文件且整理不会被搁置的. ``release`` 只留被挡 / 已放行的行."""
         blocked = await self.blocked_metadata_by_kind(kinds)
         async with self._session() as session:
             with_files = set(
@@ -336,23 +377,108 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 ).all()
                 if f not in organized_files
             }
-            by_kind = {kind: ids & with_files for kind, ids in blocked.items()}
-            by_kind = {kind: ids for kind, ids in by_kind.items() if ids}
-            all_blocked = set().union(*by_kind.values()) if by_kind else set()
-            summary = UnresolvedSummary(
-                blocked_films=len(all_blocked),
-                ready_films=len(pending_files - all_blocked),
-                by_kind={kind: len(ids) for kind, ids in by_kind.items()},
-            )
-            ids = sorted(all_blocked)
-            rows: list[tuple[int, str, str | None]] = []
-            for part in chunks(ids):
+        by_kind = {kind: ids & with_files for kind, ids in blocked.items()}
+        by_kind = {kind: ids for kind, ids in by_kind.items() if ids}
+        with_items = set().union(*by_kind.values()) if by_kind else set()
+        # 只有放行过的片才要逐片比对快照, 其余不查.
+        overridden = await self._overridden_ids(with_items)
+        states = await self.organize_gate_states(overridden, kinds) if overridden else {}
+        released = {m for m, st in states.items() if st.released}
+        all_blocked = with_items - released
+        by_kind = {kind: ids - released for kind, ids in by_kind.items()}
+        by_kind = {kind: ids for kind, ids in by_kind.items() if ids}
+        summary = UnresolvedSummary(
+            blocked_films=len(all_blocked),
+            released_films=len(released),
+            ready_films=len(pending_files - all_blocked),
+            by_kind={kind: len(ids) for kind, ids in by_kind.items()},
+        )
+        shown = {None: with_items, ReleaseFilter.BLOCKED: all_blocked, ReleaseFilter.RELEASED: released}[release]
+        rows: list[tuple[int, str, str | None]] = []
+        async with self._session() as session:
+            for part in chunks(sorted(shown)):
                 stmt = select(col(Metadata.id), col(Metadata.number), col(Metadata.title)).where(
                     col(Metadata.id).in_(part)
                 )
                 rows.extend((i, n, t) for i, n, t in (await session.exec(stmt)).all() if i is not None)
         rows.sort(key=lambda r: (r[1].lower(), r[0]))
         return summary, rows[offset : offset + limit], len(rows)
+
+    async def _overridden_ids(self, metadata_ids: Collection[int]) -> set[int]:
+        found: set[int] = set()
+        async with self._session() as session:
+            for part in chunks(sorted(metadata_ids)):
+                stmt = select(col(OrganizeGateOverride.metadata_id)).where(
+                    col(OrganizeGateOverride.metadata_id).in_(part)
+                )
+                found.update((await session.exec(stmt)).all())
+        return found
+
+    async def organize_gate_states(
+        self, metadata_ids: Iterable[int], kinds: Collection[UnresolvedKind] | None = None
+    ) -> dict[int, GateState]:
+        """这些影片的落盘前确认状态 (没有未决项也没放行记录的片不出现); 门槛、列表、补排整理都用它."""
+        ids = sorted(set(metadata_ids))
+        if not ids:
+            return {}
+        items = await self.unresolved_items(ids, kinds)
+        overrides: dict[int, OrganizeGateOverride] = {}
+        async with self._session() as session:
+            for part in chunks(ids):
+                stmt = select(OrganizeGateOverride).where(col(OrganizeGateOverride.metadata_id).in_(part))
+                for row in (await session.exec(stmt)).all():
+                    overrides[row.metadata_id] = row
+        states: dict[int, GateState] = {}
+        for metadata_id in set(items) | set(overrides):
+            current = items.get(metadata_id, [])
+            override = overrides.get(metadata_id)
+            if override is None:
+                new: list[UnresolvedItem] = []
+            else:
+                known = {tuple(k) for k in override.snapshot}
+                new = [i for i in current if tuple(item_key(i)) not in known]
+            states[metadata_id] = GateState(current, override, new)
+        return states
+
+    async def release_organize_gate(
+        self, metadata_ids: Iterable[int], kinds: Collection[UnresolvedKind] | None, note: str = ""
+    ) -> tuple[list[int], list[int]]:
+        """人工放行: 给有未决项的片记下放行快照 (已放行过的换成新快照). 返回 (放行的, 跳过的: 没有未决项或影片不存在)."""
+        ids = sorted(set(metadata_ids))
+        items = await self.unresolved_items(ids, kinds)
+        released = [i for i in ids if items.get(i)]
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            now = _utcnow()
+            for metadata_id in released:
+                row = (
+                    await session.exec(
+                        select(OrganizeGateOverride).where(col(OrganizeGateOverride.metadata_id) == metadata_id)
+                    )
+                ).first()
+                if row is None:
+                    row = OrganizeGateOverride(metadata_id=metadata_id)
+                row.snapshot = [item_key(i) for i in items[metadata_id]]
+                row.note = note
+                row.created_at = now
+                session.add(row)
+            await session.commit()
+        return released, [i for i in ids if i not in set(released)]
+
+    async def unrelease_organize_gate(self, metadata_id: int) -> bool:
+        """撤销放行; 没有放行记录返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(
+                    select(OrganizeGateOverride).where(col(OrganizeGateOverride.metadata_id) == metadata_id)
+                )
+            ).first()
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True
 
     async def unresolved_summary(self, kinds: Collection[UnresolvedKind] | None = None) -> UnresolvedSummary:
         return (await self.unresolved_overview(kinds, offset=0, limit=0))[0]
@@ -486,9 +612,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             return True
 
     async def organize_candidates_of_actor(self, actor_id: int) -> list[MediaFile]:
-        """挂着这个演员、还没整理过、且上次整理因「待审项待处理」被挡下的视频文件 (补排整理用).
-
-        「没整理过」看 ``organize_history``; 「被挡下」看 ORGANIZE 任务结果里 ``unresolved_reviews`` 冲突的源路径."""
+        """挂着这个演员、还没整理过、且上次整理因「待审项待处理」被挡下的视频文件 (补排整理用)."""
         async with self._session() as session:
             films = set(
                 (
@@ -501,31 +625,52 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             for part in chunks(sorted(films)):
                 stmt = select(MediaFile).where(col(MediaFile.metadata_id).in_(part))
                 files.extend((await session.exec(stmt)).all())
-            if not files:
-                return []
-            done: set[int] = set()
-            for part in chunks([f.id for f in files if f.id is not None]):
-                done.update(
-                    (
-                        await session.exec(
-                            select(col(OrganizeHistory.media_file_id)).where(
-                                col(OrganizeHistory.media_file_id).in_(part)
-                            )
-                        )
-                    ).all()
-                )
-            files = [f for f in files if f.id not in done]
-            blocked: set[str] = set()
+            return await self._held_unorganized(session, files)
+
+    async def organize_candidates_held(self) -> list[MediaFile]:
+        """全库: 还没整理过、且上次整理因「待审项待处理」被挡下的视频文件 (用户点「重新整理已放行的片」用)."""
+        async with self._session() as session:
             conn = await session.connection()
-            stmt = text(
-                "SELECT DISTINCT json_extract(je.value, '$.path') FROM tasks t, json_each(t.result, '$.conflicts') je "
-                "WHERE t.type = :type AND json_extract(je.value, '$.reason') = 'unresolved_reviews' "
-                "AND json_extract(je.value, '$.path') IN :paths"
-            ).bindparams(bindparam("paths", expanding=True))
-            for part in chunks([f.path for f in files]):
-                rows = await conn.execute(stmt, {"type": TaskType.ORGANIZE.name, "paths": part})
-                blocked.update(r[0] for r in rows.all())
-            return [f for f in files if f.path in blocked]
+            rows = await conn.execute(
+                text(
+                    "SELECT DISTINCT json_extract(je.value, '$.path') FROM tasks t, json_each(t.result, '$.conflicts') je "
+                    "WHERE t.type = :type AND json_extract(je.value, '$.reason') = 'unresolved_reviews'"
+                ),
+                {"type": TaskType.ORGANIZE.name},
+            )
+            paths = [r[0] for r in rows.all() if r[0]]
+            files: list[MediaFile] = []
+            for part in chunks(paths):
+                stmt = select(MediaFile).where(col(MediaFile.path).in_(part), col(MediaFile.metadata_id).is_not(None))
+                files.extend((await session.exec(stmt)).all())
+            return await self._held_unorganized(session, files)
+
+    @staticmethod
+    async def _held_unorganized(session: AsyncSession, files: list[MediaFile]) -> list[MediaFile]:
+        """``files`` 里没整理过 (看 ``organize_history``) 且上次整理因 ``unresolved_reviews`` 被挡下 (看 ORGANIZE 任务结果) 的."""
+        if not files:
+            return []
+        done: set[int] = set()
+        for part in chunks([f.id for f in files if f.id is not None]):
+            done.update(
+                (
+                    await session.exec(
+                        select(col(OrganizeHistory.media_file_id)).where(col(OrganizeHistory.media_file_id).in_(part))
+                    )
+                ).all()
+            )
+        files = [f for f in files if f.id not in done]
+        blocked: set[str] = set()
+        conn = await session.connection()
+        stmt = text(
+            "SELECT DISTINCT json_extract(je.value, '$.path') FROM tasks t, json_each(t.result, '$.conflicts') je "
+            "WHERE t.type = :type AND json_extract(je.value, '$.reason') = 'unresolved_reviews' "
+            "AND json_extract(je.value, '$.path') IN :paths"
+        ).bindparams(bindparam("paths", expanding=True))
+        for part in chunks([f.path for f in files]):
+            rows = await conn.execute(stmt, {"type": TaskType.ORGANIZE.name, "paths": part})
+            blocked.update(r[0] for r in rows.all())
+        return [f for f in files if f.path in blocked]
 
     async def resolve_actor_field_review(self, review_id: int) -> ActorFieldReview | None:
         """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
@@ -557,6 +702,8 @@ __all__ = [
     "ALL_KINDS",
     "TAB_BY_KIND",
     "ActorFieldAlreadyResolved",
+    "GateState",
+    "ReleaseFilter",
     "UnresolvedItem",
     "UnresolvedRepoMixin",
     "UnresolvedSummary",

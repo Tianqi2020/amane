@@ -13,6 +13,7 @@ from amane.db.models import (
     ActorFieldReviewStatus,
     ImageReviewKind,
     ImageReviewResolution,
+    Library,
     MediaFileStatus,
     NfoFieldReview,
     NfoReviewStatus,
@@ -342,3 +343,129 @@ async def test_confirm_computes_missing_fingerprint(client: AsyncClient, repo: R
     async with repo._session() as session:
         stored = await session.get(ActorFieldReview, review.id)
     assert stored is not None and stored.fingerprint != ""
+
+
+async def _blocked_film(repo: Repository, number: str, *, with_file: bool = True) -> tuple[int, int | None]:
+    """一部有「NFO 字段冲突」待审的影片; 返回 (影片 id, 文件 id)."""
+    meta_id = await _film(repo, number)
+    await repo.replace_nfo_reviews(
+        meta_id,
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField.TITLE,
+                status=NfoReviewStatus.PENDING,
+                nfo_value="x",
+                online_value="y",
+            )
+        ],
+    )
+    if not with_file:
+        return meta_id, None
+    async with repo._session() as session:
+        lib = (await session.exec(select(Library).where(col(Library.name) == "l"))).first()
+    lib_id = lib.id if lib is not None else (await repo.create_library(name="l", path="/l")).id
+    assert lib_id is not None
+    media = await repo.create_media_file(
+        lib_id, path=f"/l/{number}.mp4", number=number, status=MediaFileStatus.SCRAPED, metadata_id=meta_id
+    )
+    return meta_id, media.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_release_gate_and_reblock_on_new_item(client: AsyncClient, repo: Repository) -> None:
+    from amane.handlers.unresolved import unresolved_gate
+
+    a, _ = await _blocked_film(repo, "REL-001")
+    kinds = frozenset(UnresolvedKind)
+    assert await unresolved_gate(repo, a, kinds) != []
+    r = await client.post("reviews/unresolved/release", json={"metadata_ids": [a], "note": "看过了"})
+    assert r.json() == {"released": [a], "skipped": []}
+    assert await unresolved_gate(repo, a, kinds) == []  # 放行
+    body = (await client.get("reviews/unresolved")).json()
+    assert body["summary"]["blocked_films"] == 0 and body["summary"]["released_films"] == 1
+    film = body["films"][0]
+    assert (film["release"], film["release_note"]) == ("released", "看过了")
+    assert (await client.get("reviews/unresolved", params={"release": "blocked"})).json()["total"] == 0
+    assert (await client.get("reviews/unresolved", params={"release": "released"})).json()["total"] == 1
+    # 放行后出现新的未决项: 照样挡下, 界面标出新出现的
+    await repo.replace_image_reviews(
+        a,
+        [ImageFinding(ImageReviewKind.LOW_RESOLUTION, "低清", [{"url": "u", "site": "dmm", "role": "primary"}])],
+        checked=[ImageReviewKind.LOW_RESOLUTION],
+    )
+    assert [i.kind for i in await unresolved_gate(repo, a, kinds)] == [UnresolvedKind.NFO_FIELD, UnresolvedKind.IMAGE]
+    body = (await client.get("reviews/unresolved", params={"release": "blocked"})).json()
+    assert body["total"] == 1 and body["films"][0]["release"] == "reopened"
+    assert {i["kind"]: i["after_release"] for i in body["films"][0]["items"]} == {"nfo_field": False, "image": True}
+    # 再放行一次换成新快照
+    assert (await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})).json()["released"] == [a]
+    assert await unresolved_gate(repo, a, kinds) == []
+    # 撤销放行: 又挡下
+    assert (await client.delete(f"reviews/unresolved/release/{a}")).status_code == 200
+    assert await unresolved_gate(repo, a, kinds) != []
+    assert (await client.delete(f"reviews/unresolved/release/{a}")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_release_many_at_once(client: AsyncClient, repo: Repository) -> None:
+    a, _ = await _blocked_film(repo, "REL-001")
+    b, _ = await _blocked_film(repo, "REL-002")
+    clean = await _film(repo, "REL-003")
+    r = await client.post("reviews/unresolved/release", json={"metadata_ids": [a, b, clean, 99999]})
+    assert r.json() == {"released": [a, b], "skipped": sorted([clean, 99999])}
+    body = (await client.get("reviews/unresolved")).json()
+    assert (body["summary"]["blocked_films"], body["summary"]["released_films"]) == (0, 2)
+
+
+async def _record_blocked_organize(repo: Repository, *paths: str) -> None:
+    from amane.db.models import Task, TaskStatus, TaskType
+
+    conflicts = [{"path": p, "target": "", "reason": "unresolved_reviews", "detail": "x"} for p in paths]
+    async with repo._write_session() as session:
+        session.add(Task(type=TaskType.ORGANIZE, status=TaskStatus.DONE, payload={}, result={"conflicts": conflicts}))
+        await session.commit()
+
+
+async def _queued_files(repo: Repository) -> list[int]:
+    from amane.db.models import TaskStatus, TaskType
+
+    tasks = await repo.list_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.ORGANIZE])
+    return sorted(i for t in tasks for i in t.payload["media_file_ids"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requeue_after_settings_change_and_manual_release(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """改设置关掉一类后、或人工放行后, 点「重新整理」排上被挡过的文件; 仍被挡的不排; 重复点不重复排; 不看库的自动整理开关."""
+    await client.post("tasks/worker/hold", json={"types": ["organize"]})  # 排进去的整理留在队列里, 不被 worker 认领
+    a, fa = await _blocked_film(repo, "REQ-001")
+    _, fb = await _blocked_film(repo, "REQ-002")
+    assert fa is not None and fb is not None
+    await _record_blocked_organize(repo, "/l/REQ-001.mp4", "/l/REQ-002.mp4")
+    r = await client.post("reviews/unresolved/requeue-organize")
+    assert r.json()["queued_files"] == 0 and await _queued_files(repo) == []  # 都还挡着
+    # 人工放行 a
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    r = await client.post("reviews/unresolved/requeue-organize")
+    assert r.json()["queued_files"] == 1 and await _queued_files(repo) == [fa]
+    assert (await client.post("reviews/unresolved/requeue-organize")).json()["queued_files"] == 0  # 去重
+    # 改设置关掉「NFO 字段冲突」: b 也放行
+    assert (await client.patch("config", json={"nfo": {"gate_disabled_kinds": ["nfo_field"]}})).status_code == 200
+    r = await client.post("reviews/unresolved/requeue-organize")
+    assert r.json()["queued_files"] == 1 and await _queued_files(repo) == sorted([fa, fb])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requeue_reports_held_organize(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    """整理被搁置 (held_types 含 organize) 时照样排进队列, 但提示要到任务页放行."""
+    a, fa = await _blocked_film(repo, "REQ-001")
+    await _record_blocked_organize(repo, "/l/REQ-001.mp4")
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    await client.post("tasks/worker/hold", json={"types": ["organize"]})
+    body = (await client.post("reviews/unresolved/requeue-organize")).json()
+    assert body["queued_files"] == 1 and body["organize_held"] is True
+    assert await _queued_files(repo) == [fa]
+    await client.post("tasks/worker/release", json={"types": ["organize"]})
+    assert (await client.post("reviews/unresolved/requeue-organize")).json()["organize_held"] is False

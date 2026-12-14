@@ -442,7 +442,25 @@
       "actor_unscraped": "演员资料未刮削",
       "tag_dedup": "标签写法查重"
     },
-    "itemCount": "{{count}} 项待处理"
+    "itemCount": "{{count}} 项待处理",
+    "released": "已放行 {{count}} 部",
+    "releasedBadge": "已放行",
+    "reopenedBadge": "放行后出现新项",
+    "afterRelease": "放行后新出现",
+    "release": "放行",
+    "unrelease": "撤销放行",
+    "releaseNote": "放行备注: {{note}}",
+    "releasedCount": "已放行 {{count}} 部",
+    "selectPage": "全选本页",
+    "releaseSelected": "放行所选 ({{count}})",
+    "requeueButton": "重新整理已放行的片",
+    "requeued": "已排 {{count}} 条整理",
+    "requeuedHeld": "整理处于暂停 / 搁置状态, 需要在任务页放行才会开始",
+    "filter": {
+      "all": "全部",
+      "blocked": "被挡",
+      "released": "已放行"
+    }
   },
   "images": {
     "hint": "刮削时发现封面可能有问题: 各站封面差别太大 (多半是别的片的图)、只有低清图、或与已有本地图片不同. 点一张作封面 (封面字段随之锁定, 重刮不再换, 旧封面裁的海报会清掉、整理时重裁), 或保持现状; 「与已有图片不同」要选「用新图」(整理会替换本地图) 或「保留本地图」. 已有的片要重刮 (不带整理) 才会生成这里的待审.",

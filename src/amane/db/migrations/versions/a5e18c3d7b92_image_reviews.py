@@ -66,9 +66,21 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_image_reviews_metadata_id"), "image_reviews", ["metadata_id"], unique=False)
     op.create_index(op.f("ix_image_reviews_status"), "image_reviews", ["status"], unique=False)
+    op.create_table(
+        "organize_gate_overrides",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("metadata_id", sa.Integer(), nullable=False),
+        sa.Column("snapshot", sa.JSON(), nullable=False),
+        sa.Column("note", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+        sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(["metadata_id"], ["metadata.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("metadata_id"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("organize_gate_overrides")
     with op.batch_alter_table("actors") as batch_op:
         batch_op.drop_column("last_scraped_at")
     with op.batch_alter_table("actor_field_reviews") as batch_op:
