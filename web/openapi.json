@@ -365,6 +365,131 @@
         }
       }
     },
+    "/api/config/sites/{site}/login": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Get Login Window",
+        "description": "登录窗口的当前状态 (界面每 2 秒轮询).",
+        "operationId": "get_login_window",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Start Login Window",
+        "description": "弹出浏览器窗口, 用设置里的账号密码自动填写并登录; 人机验证由用户在窗口里完成. 已有窗口在跑时返回它的状态.\n\n成功后该站 cookie 以合并方式存进设置并解除登录熔断. 只在用户点按钮时调用, 程序不会自动触发.",
+        "operationId": "start_login_window",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Cancel Login Window",
+        "description": "关闭登录窗口 (没有在跑的窗口时什么也不做).",
+        "operationId": "cancel_login_window",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/libraries/{library_id}/cleanup/inventory": {
       "get": {
         "tags": [
@@ -15254,6 +15379,11 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "has_login_form": {
+            "type": "boolean",
+            "title": "Has Login Form",
+            "default": false
           }
         },
         "type": "object",
@@ -26284,6 +26414,77 @@
         ],
         "title": "LoginUnknownReason"
       },
+      "LoginWindowResponse": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "state": {
+            "$ref": "#/components/schemas/LoginWindowState"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "cookie_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cookie Names",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "state"
+        ],
+        "title": "LoginWindowResponse",
+        "description": "站点登录窗口的状态. 不含用户名、密码与 cookie 值."
+      },
+      "LoginWindowState": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "running",
+          "succeeded",
+          "failed",
+          "timeout",
+          "cancelled"
+        ],
+        "title": "LoginWindowState"
+      },
       "Manufacturer": {
         "type": "string",
         "enum": [
@@ -36899,6 +37100,48 @@
             ],
             "x-visible-keys": [
               "theporndb"
+            ]
+          },
+          "login_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Username",
+            "description": "登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ],
+            "x-visible-keys": [
+              "javlibrary"
+            ]
+          },
+          "login_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Password",
+            "description": "登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "/network.proxy",
+              "/scraping.site_config.*.proxy"
+            ],
+            "x-visible-keys": [
+              "javlibrary"
             ]
           },
           "official_routes": {

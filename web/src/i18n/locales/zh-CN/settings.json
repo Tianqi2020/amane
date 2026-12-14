@@ -601,6 +601,14 @@
             "label": "API Token",
             "description": "该站点专用的访问凭据"
           },
+          "login_username": {
+            "label": "登录用户名",
+            "description": "登录窗口自动填写用; 只在点「登录」时使用, 不用于后台请求"
+          },
+          "login_password": {
+            "label": "登录密码",
+            "description": "登录窗口自动填写用; 只在点「登录」时使用, 不用于后台请求"
+          },
           "route_by_number": {
             "label": "按番号路由",
             "description": "只有番号前缀落在内置前缀表或下方补充前缀内才查该站; 关闭则每部片都查"
@@ -2473,6 +2481,25 @@
     "testFailed": "测试登录失败",
     "expired": "以下 Cookie 已过期, 不再发送, 请重新导入: {{names}}",
     "expiring": "以下 Cookie 将在 7 天内过期, 请尽快重新导入: {{names}}",
+    "login": {
+      "title": "登录窗口",
+      "hint": "该站登录前有人机验证, 程序不能后台登录. 先在上面填好用户名和密码并保存, 再点「登录」: 程序会弹出浏览器窗口、自动填好账号密码并点一次登录; 出现人机验证请你本人在窗口里完成. 登录成功后 Cookie 自动保存并关闭窗口.",
+      "button": "登录",
+      "cancel": "取消",
+      "running": "请在弹出的窗口里完成验证和登录 (10 分钟内有效)",
+      "succeeded": "登录成功, 已保存 Cookie: {{names}}",
+      "timeout": "超时未登录, 窗口已关闭",
+      "cancelled": "已取消, 窗口已关闭",
+      "failed": "登录失败: {{reason}}",
+      "reason": {
+        "no_display": "本机没有桌面环境, 无法弹出窗口",
+        "form_not_found": "没有找到登录表单 (可能一直停在人机验证, 或站点页面已改版)",
+        "window_closed": "窗口被关闭了"
+      },
+      "missingCredentials": "请先在上面填写用户名和密码并保存",
+      "suspended": "账号被站点临时停用, 期间不能登录",
+      "startFailed": "无法打开登录窗口"
+    },
     "test": {
       "loggedIn": "已登录 (页面出现标记 {{marker}})",
       "loggedOut": "未登录: Cookie 可能已失效或被站点拒绝 (页面出现标记 {{marker}})",
