@@ -13,6 +13,12 @@ def number_key(number: str) -> str:
     return number.strip().upper()
 
 
+def fold_key(number: str) -> str:
+    """跨来源比对番号用的折叠键: 大小写、短横线、空格视为同一番号 (与 ``crawlers.parsing.fold_number`` 同口径, 测试守着一致;
+    这里不能直接引用它, 数据库层用本模块, 不能牵出爬虫包). 账号清单、片库与账本的番号用它对上, 存储用的主键仍是 ``number_key``."""
+    return number.casefold().replace("-", "").replace(" ", "")
+
+
 def video_code_from_url(url: str) -> str | None:
     """站内编号: 兼容 ``?v=<编号>`` 与 ``/<编号>.html`` / ``./<编号>.html`` 两种地址."""
     match = _VIDEO_CODE_QUERY.search(url)

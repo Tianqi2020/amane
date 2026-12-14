@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  confirmDeletesMutation,
   getConfigQueryKey,
   javlibrarySyncStatusOptions,
   javlibrarySyncStatusQueryKey,
@@ -13,11 +14,23 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
+/** 最近一次运行的停止原因里要醒目显示的几种 (告警态). */
+const ALERT_STOPS = new Set([
+  "site_blocked",
+  "too_many_failures",
+  "write_unverified",
+  "delete_spike",
+]);
+
 /** 设置页「JavLibrary 同步」顶部: 总开关、删掉的片怎么处理、立即同步与当前状态. */
 export function JavlibrarySyncCard() {
-  const { t } = useTranslation(["settings", "common"]);
+  const { t } = useTranslation(["settings", "common", "tasks"]);
   const queryClient = useQueryClient();
-  const status = useQuery({ ...javlibrarySyncStatusOptions(), refetchInterval: 5_000 });
+  // 运行中每 5 秒看一次进度, 平时 60 秒一次 (不在后台空转).
+  const status = useQuery({
+    ...javlibrarySyncStatusOptions(),
+    refetchInterval: (query) => (query.state.data?.running ? 5_000 : 60_000),
+  });
   const data = status.data;
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: javlibrarySyncStatusQueryKey() });
@@ -37,6 +50,7 @@ export function JavlibrarySyncCard() {
     onError,
   });
   const decide = useMutation({ ...setIncludeDeletedMutation(), onSuccess: refresh, onError });
+  const confirmDeletes = useMutation({ ...confirmDeletesMutation(), onSuccess: refresh, onError });
   const run = useMutation({
     ...runJavlibrarySyncMutation(),
     onSuccess: () => {
@@ -47,17 +61,52 @@ export function JavlibrarySyncCard() {
   });
   const undecided = data !== undefined && data.include_deleted === null;
   const last = data?.last_run;
+  const stopped = last?.result?.stopped ?? undefined;
   return (
     <Stack gap="xs" mb="md">
       <Switch
         label={t("javlibrarySync.enabled.label")}
         description={t("javlibrarySync.enabled.description")}
         checked={data?.enabled ?? false}
-        disabled={data === undefined || toggle.isPending}
+        disabled={data === undefined || toggle.isPending || (data.write_locked && !data.enabled)}
         onChange={(event) =>
           toggle.mutate({ body: { javlibrary_sync: { enabled: event.currentTarget.checked } } })
         }
       />
+      {data?.write_locked && (
+        <Alert color="yellow" title={t("javlibrarySync.writeLocked.title")}>
+          {t("javlibrarySync.writeLocked.body")}
+        </Alert>
+      )}
+      {data?.test_mode && (
+        <Alert color="blue" title={t("javlibrarySync.testMode.title")}>
+          {t("javlibrarySync.testMode.body")}
+        </Alert>
+      )}
+      {stopped !== undefined && ALERT_STOPS.has(stopped) && (
+        <Alert color="red" variant="filled" title={t("javlibrarySync.alert.title")}>
+          {t(`tasks:result.javlibrarySync.stopped.${stopped}` as never)}
+        </Alert>
+      )}
+      {data !== undefined && data.delete_spike > 0 && (
+        <Alert color="orange" variant="filled" title={t("javlibrarySync.deleteSpike.title")}>
+          <Stack gap="xs">
+            <Text size="sm">
+              {t("javlibrarySync.deleteSpike.body", { count: data.delete_spike })}
+            </Text>
+            <Group>
+              <Button
+                size="xs"
+                color="dark"
+                loading={confirmDeletes.isPending}
+                onClick={() => confirmDeletes.mutate({})}
+              >
+                {t("javlibrarySync.deleteSpike.confirm")}
+              </Button>
+            </Group>
+          </Stack>
+        </Alert>
+      )}
       {undecided && (
         <Alert color="orange" variant="filled" title={t("javlibrarySync.undecided.title")}>
           {t("javlibrarySync.undecided.body", { count: data.deleted_pending })}
@@ -113,11 +162,6 @@ export function JavlibrarySyncCard() {
           {data.include_deleted !== null && data.deleted_total > 0 && (
             <Text size="xs" c="dimmed">
               {t("javlibrarySync.deletedTotal", { count: data.deleted_total })}
-            </Text>
-          )}
-          {data.login_circuit_open && (
-            <Text size="xs" c="red">
-              {t("javlibrarySync.loginLost")}
             </Text>
           )}
           {last && (

@@ -1989,3 +1989,7 @@ class JavlibrarySyncResult(BaseModel):
     """想要清单本次新增 / 移除的条数."""
     ajax_sources: dict[str, int] = Field(default_factory=dict)
     """写接口影片 id 的来源 (账本 / 影片快照 / 留存页面 / 详情页 / 检索) -> 部数."""
+    ajax_discarded: int = 0
+    """页面番号与这部片对不上而丢弃的写接口 id / 站内编号数."""
+    delete_spike: int = 0
+    """删除刹车拦下的「删掉的片」部数 (本次没处理, 等用户确认); 没触发为 0."""

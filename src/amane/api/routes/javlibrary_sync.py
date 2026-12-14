@@ -1,5 +1,7 @@
 """JavLibrary 状态同步 (fork): 状态、手动触发、「删掉的片」设置、想要清单."""
 
+import asyncio
+import math
 from typing import Annotated
 
 import structlog
@@ -8,8 +10,13 @@ from fastapi import APIRouter, HTTPException, Query
 from ...crawlers.registry import registry
 from ...db import TaskStatus
 from ...db.models import TaskType
+from ...db.repos import LedgerEntry
 from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
-from ...javlibrary_sync.plan import plan_actions
+from ...javlibrary_sync import gateway as sync_gateway
+from ...javlibrary_sync.codes import fold_key
+from ...javlibrary_sync.evidence import deleted_numbers
+from ...javlibrary_sync.executor import DELETE_SPIKE_MIN, DELETE_SPIKE_RATIO
+from ...javlibrary_sync.plan import FilmStatus, LedgerMarks, Plan, plan_actions
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.javlibrary_sync import (
     IncludeDeletedRequest,
@@ -37,20 +44,35 @@ def _base_url(config: ConfigDep) -> str:
     return cls.profile().base_url.rstrip("/") if cls is not None else "https://www.javlibrary.com"
 
 
-@router.get("/status")
-async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> JavlibrarySyncStatus:
-    cfg = config.hot.javlibrary_sync
+async def _plan(repo: RepoDep, include_deleted: bool | None) -> tuple[Plan, dict[str, LedgerEntry]]:
+    """按「账本里我们最后写入的状态」代替账号现状估算动作 (不联网); 删掉的片的归档只在确有候选时才读."""
     view = await repo.javlibrary_library_view()
     ledger = await repo.javlibrary_ledger()
-    # 账号现状没法不联网知道: 用「我们最后写入的状态」当替身估算还差多少 (真正的动作在同步时按读到的清单算).
-    marked = [key for key, row in ledger.items() if row.owned or row.watched]
+    in_library = {fold_key(key) for key in view.films}
+    candidates = [key for key in ledger if fold_key(key) not in in_library]
+    evidence = await asyncio.to_thread(deleted_numbers) if candidates else set()
     plan = plan_actions(
         view.films,
-        marked,
-        {key for key, row in ledger.items() if row.owned},
-        {key for key, row in ledger.items() if row.watched},
-        cfg.include_deleted,
+        {key: LedgerMarks(row.owned, row.watched) for key, row in ledger.items()},
+        [key for key, row in ledger.items() if row.owned],
+        [key for key, row in ledger.items() if row.watched],
+        include_deleted,
+        evidence,
     )
+    return plan, ledger
+
+
+def _spiking(plan: Plan, ledger: dict[str, LedgerEntry]) -> set[str]:
+    deleting = {a.number for a in plan.actions if a.status is FilmStatus.DELETED}
+    limit = max(DELETE_SPIKE_MIN, math.ceil(len(ledger) * DELETE_SPIKE_RATIO))
+    if len(deleting) <= limit or all(ledger[key].delete_confirmed for key in deleting if key in ledger):
+        return set()
+    return deleting
+
+
+async def _status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
+    cfg = config.hot.javlibrary_sync
+    plan, ledger = await _plan(repo, cfg.include_deleted)
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
     latest = await repo.list_tasks(task_types=[TaskType.JAVLIBRARY_SYNC], limit=1)
     last_run: JavlibrarySyncLastRun | None = None
@@ -64,13 +86,14 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep, runtime: Runt
             error=task.error,
             result=result,
         )
-    session = runtime.sessions.get(SITE) if runtime.sessions is not None else None
     return JavlibrarySyncStatus(
         enabled=cfg.enabled,
         include_deleted=cfg.include_deleted,
         cron=cfg.cron,
         running=bool(active),
-        login_circuit_open=session is not None and session.circuit_open(),
+        write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
+        test_mode=config.hot.test_mode.enabled,
+        delete_spike=len(_spiking(plan, ledger)),
         ledger_total=len(ledger),
         pending_add=sum(1 for a in plan.actions if a.add),
         pending_remove=sum(1 for a in plan.actions if not a.add),
@@ -79,6 +102,11 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep, runtime: Runt
         wanted_count=await repo.javlibrary_wanted_count(),
         last_run=last_run,
     )
+
+
+@router.get("/status")
+async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
+    return await _status(repo, config)
 
 
 @router.post("/run", status_code=202)
@@ -100,7 +128,19 @@ async def set_include_deleted(
     """决定片库里删掉的片要不要一并从账号撤掉标记 (只能在 包括 / 不包括 之间选; 「未决定」是出厂状态)."""
     await save_config_patch({"javlibrary_sync": {"include_deleted": req.value}}, config, runtime, repo)
     logger.info("javlibrary sync include_deleted set", value=req.value)
-    return await javlibrary_sync_status(repo, config, runtime)
+    return await _status(repo, config)
+
+
+@router.post("/confirm-deletes")
+async def confirm_deletes(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
+    """确认删除刹车拦下的这一批「删掉的片」: 标记它们, 下次同步才会撤它们账号上的标记. 只有选了「包括」时才有这一批."""
+    if config.hot.javlibrary_sync.include_deleted is not True:
+        raise HTTPException(status_code=409, detail="「删掉的片」没有选「包括」, 没有要确认的批次")
+    plan, ledger = await _plan(repo, True)
+    batch = _spiking(plan, ledger)
+    changed = await repo.javlibrary_ledger_confirm_deletes(batch)
+    logger.info("javlibrary sync deletes confirmed", batch=len(batch), changed=changed)
+    return await _status(repo, config)
 
 
 @router.get("/wanted")

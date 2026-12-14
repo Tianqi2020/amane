@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
-from amane.javlibrary_sync.gateway import FAVORITE_TYPE, HttpGateway, translate_source_error
+from amane.javlibrary_sync.gateway import FAVORITE_TYPE, HttpGateway, translate_source_error, write_succeeded
 from amane.javlibrary_sync.parse import ListKind
 from amane.javlibrary_sync.plan import StateKind
 from amane.net.browser import FormPostResult
@@ -212,3 +212,30 @@ async def test_detail_and_search_use_site_urls() -> None:
     with pytest.raises(ItemFailed) as failed:
         await gateway.fetch_detail("broken")
     assert failed.value.category == "parse_error"
+
+
+async def test_write_is_refused_while_the_type_mapping_is_unverified(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("amane.javlibrary_sync.gateway.FAVORITE_TYPE_VERIFIED", False)
+    client = FakeClient()
+
+    with pytest.raises(SyncStopped) as stopped:
+        await _gateway(client).write(StateKind.OWNED, "1", add=True)
+
+    assert stopped.value.reason is StopReason.PARAMS_UNVERIFIED
+    assert client.posts == []  # 一个请求也没发
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, "ok", True),
+        (204, "", True),
+        (299, "x", True),
+        (199, "", False),
+        (300, "", False),
+        (500, "boom", False),
+        (200, _LOGIN_PAGE.replace("id=", 'type="password" id='), False),
+    ],
+)
+def test_write_succeeded_requires_2xx_and_not_a_login_page(status: int, body: str, expected: bool) -> None:
+    assert write_succeeded(status, body) is expected

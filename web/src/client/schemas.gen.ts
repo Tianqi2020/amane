@@ -11960,6 +11960,16 @@ export const JavlibrarySyncResultSchema = {
             },
             type: 'object',
             title: 'Ajax Sources'
+        },
+        ajax_discarded: {
+            type: 'integer',
+            title: 'Ajax Discarded',
+            default: 0
+        },
+        delete_spike: {
+            type: 'integer',
+            title: 'Delete Spike',
+            default: 0
         }
     },
     type: 'object',
@@ -12010,10 +12020,20 @@ export const JavlibrarySyncStatusSchema = {
             title: 'Running',
             description: '有同步任务在排队或运行'
         },
-        login_circuit_open: {
+        write_locked: {
             type: 'boolean',
-            title: 'Login Circuit Open',
-            description: 'JavLibrary 登录失效熔断中 (同步不会发请求, 请用「登录」按钮重新登录)'
+            title: 'Write Locked',
+            description: '写接口参数还没实测核对 (硬闸 FAVORITE_TYPE_VERIFIED 为假): 同步只读不写, 界面开关禁用'
+        },
+        test_mode: {
+            type: 'boolean',
+            title: 'Test Mode',
+            description: '测试模式开着: 写外部账号不进测试模式记账, 无法一键还原 (只提示, 不拒绝运行)'
+        },
+        delete_spike: {
+            type: 'integer',
+            title: 'Delete Spike',
+            description: '删除刹车: 本次要撤标记的「删掉的片」超过 max(20, 账本行数的 5%) 且没确认过时的部数; 没有为 0'
         },
         ledger_total: {
             type: 'integer',
@@ -12033,7 +12053,7 @@ export const JavlibrarySyncStatusSchema = {
         deleted_total: {
             type: 'integer',
             title: 'Deleted Total',
-            description: '账本里有、片库里已没有的片数'
+            description: '已删 (有删除归档)、账本里还记着标记的片数'
         },
         deleted_pending: {
             type: 'integer',
@@ -12063,7 +12083,9 @@ export const JavlibrarySyncStatusSchema = {
         'include_deleted',
         'cron',
         'running',
-        'login_circuit_open',
+        'write_locked',
+        'test_mode',
+        'delete_spike',
         'ledger_total',
         'pending_add',
         'pending_remove',

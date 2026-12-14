@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func
+from sqlalchemy import and_, case, delete, func, or_
 from sqlmodel import col, select
 
 from ...javlibrary_sync.codes import number_key, video_code_from_url
@@ -18,8 +18,24 @@ from .base import RepositoryMixinBase, chunks
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
 
-_JAVLIBRARY_SOURCE_URL = func.json_extract(Metadata.raw, "$.javlibrary.source_url")
-_JAVLIBRARY_AJAX_ID = func.json_extract(Metadata.raw, "$.javlibrary.ajax_id")
+# 该站快照只在「不是旧快照 (_stale) 且身份核对没把它排除 (_identity 缺省或 released)」时才当证据 (口径同 facets.py 的标题证据):
+# 被排除的快照可能是另一部片的页面, 它的站内编号 / 写接口 id 不能拿来写账号.
+_JAVLIBRARY_USABLE = and_(
+    func.json_extract(Metadata.raw, "$.javlibrary._stale").is_(None),
+    or_(
+        func.json_extract(Metadata.raw, "$.javlibrary._identity").is_(None),
+        func.json_extract(Metadata.raw, "$.javlibrary._identity.state") == "released",
+    ),
+)
+
+
+def _usable(path: str) -> Any:
+    return case((_JAVLIBRARY_USABLE, func.json_extract(Metadata.raw, path)), else_=None)
+
+
+_JAVLIBRARY_SOURCE_URL = _usable("$.javlibrary.source_url")
+_JAVLIBRARY_AJAX_ID = _usable("$.javlibrary.ajax_id")
+_JAVLIBRARY_NUMBER = _usable("$.javlibrary.number")
 _PAGE = 2000
 
 
@@ -28,10 +44,12 @@ class LedgerEntry:
     number: str
     video_code: str | None = None
     ajax_id: str | None = None
+    page_number: str | None = None
     owned: bool | None = None
     watched: bool | None = None
     synced_at: datetime | None = None
     last_error: str | None = None
+    delete_confirmed: bool = False
     updated_at: datetime | None = None
 
 
@@ -50,6 +68,8 @@ class LibrarySyncView:
     films: dict[str, LibraryFilm]
     ajax_ids: dict[str, str]
     """影片 raw 快照里记着的写接口 id (新刮削才有)."""
+    page_numbers: dict[str, str]
+    """同一份快照上的番号 (页面自报的); 与 ``ajax_ids`` 的键一一对应, 用前要核对."""
 
 
 def _entry(row: JavlibrarySyncEntry) -> LedgerEntry:
@@ -57,10 +77,12 @@ def _entry(row: JavlibrarySyncEntry) -> LedgerEntry:
         number=row.number,
         video_code=row.video_code,
         ajax_id=row.ajax_id,
+        page_number=row.page_number,
         owned=row.owned,
         watched=row.watched,
         synced_at=row.synced_at,
         last_error=row.last_error,
+        delete_confirmed=row.delete_confirmed,
         updated_at=row.updated_at,
     )
 
@@ -70,6 +92,7 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
         """全部影片的 (番号, 是否弃置, JavLibrary 站内编号, 写接口 id); 不取整份 ``raw`` (只用 SQL 抽两个键)."""
         films: dict[str, LibraryFilm] = {}
         ajax_ids: dict[str, str] = {}
+        page_numbers: dict[str, str] = {}
         after = 0
         while True:
             async with self._session() as session:
@@ -80,13 +103,14 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     col(Metadata.discarded_at),
                     _JAVLIBRARY_SOURCE_URL,
                     _JAVLIBRARY_AJAX_ID,
+                    _JAVLIBRARY_NUMBER,
                 )
                 stmt = select(*columns).where(col(Metadata.id) > after).order_by(col(Metadata.id)).limit(_PAGE)  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
                 rows = (await session.exec(stmt)).all()
             if not rows:
                 break
             after = rows[-1][0]
-            for metadata_id, number, discarded_at, source_url, ajax_id in rows:
+            for metadata_id, number, discarded_at, source_url, ajax_id, page_number in rows:
                 key = number_key(number)
                 code = video_code_from_url(source_url) if isinstance(source_url, str) else None
                 old = films.get(key)
@@ -98,9 +122,15 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     video_code=code or (old.video_code if old else None),
                     metadata_id=old.metadata_id if old is not None and old.metadata_id is not None else metadata_id,
                 )
-                if isinstance(ajax_id, str) and ajax_id.isdigit():
-                    ajax_ids.setdefault(key, ajax_id)
-        return LibrarySyncView(films=films, ajax_ids=ajax_ids)
+                if (
+                    isinstance(ajax_id, str)
+                    and ajax_id.isdigit()
+                    and isinstance(page_number, str)
+                    and key not in ajax_ids
+                ):
+                    ajax_ids[key] = ajax_id
+                    page_numbers[key] = page_number
+        return LibrarySyncView(films=films, ajax_ids=ajax_ids, page_numbers=page_numbers)
 
     async def javlibrary_ledger(self) -> dict[str, LedgerEntry]:
         async with self._session() as session:
@@ -115,13 +145,31 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                 row = JavlibrarySyncEntry(number=entry.number)
             row.video_code = entry.video_code
             row.ajax_id = entry.ajax_id
+            row.page_number = entry.page_number
             row.owned = entry.owned
             row.watched = entry.watched
             row.synced_at = entry.synced_at
             row.last_error = entry.last_error
+            row.delete_confirmed = entry.delete_confirmed
             row.updated_at = datetime.now(UTC)
             session.add(row)
             await session.commit()
+
+    async def javlibrary_ledger_confirm_deletes(self, numbers: Collection[str]) -> int:
+        """把这些番号的账本行标成「用户已确认撤掉标记」 (删除刹车放行); 返回改动的行数."""
+        keys = sorted(set(numbers))
+        changed = 0
+        async with self._write_session() as session:
+            for chunk in chunks(keys):
+                for row in (
+                    await session.exec(select(JavlibrarySyncEntry).where(col(JavlibrarySyncEntry.number).in_(chunk)))
+                ).all():
+                    if not row.delete_confirmed:
+                        row.delete_confirmed = True
+                        session.add(row)
+                        changed += 1
+            await session.commit()
+        return changed
 
     async def javlibrary_ledger_drop(self, numbers: Collection[str]) -> int:
         """账本里删掉这些番号 (已撤干净的删掉的片)."""

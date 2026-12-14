@@ -6304,6 +6304,14 @@ export type JavlibrarySyncResult = {
     ajax_sources?: {
         [key: string]: number;
     };
+    /**
+     * Ajax Discarded
+     */
+    ajax_discarded?: number;
+    /**
+     * Delete Spike
+     */
+    delete_spike?: number;
 };
 
 /**
@@ -6347,11 +6355,23 @@ export type JavlibrarySyncStatus = {
      */
     running: boolean;
     /**
-     * Login Circuit Open
+     * Write Locked
      *
-     * JavLibrary 登录失效熔断中 (同步不会发请求, 请用「登录」按钮重新登录)
+     * 写接口参数还没实测核对 (硬闸 FAVORITE_TYPE_VERIFIED 为假): 同步只读不写, 界面开关禁用
      */
-    login_circuit_open: boolean;
+    write_locked: boolean;
+    /**
+     * Test Mode
+     *
+     * 测试模式开着: 写外部账号不进测试模式记账, 无法一键还原 (只提示, 不拒绝运行)
+     */
+    test_mode: boolean;
+    /**
+     * Delete Spike
+     *
+     * 删除刹车: 本次要撤标记的「删掉的片」超过 max(20, 账本行数的 5%) 且没确认过时的部数; 没有为 0
+     */
+    delete_spike: number;
     /**
      * Ledger Total
      *
@@ -6373,7 +6393,7 @@ export type JavlibrarySyncStatus = {
     /**
      * Deleted Total
      *
-     * 账本里有、片库里已没有的片数
+     * 已删 (有删除归档)、账本里还记着标记的片数
      */
     deleted_total: number;
     /**
@@ -21014,6 +21034,22 @@ export type SetIncludeDeletedResponses = {
 };
 
 export type SetIncludeDeletedResponse = SetIncludeDeletedResponses[keyof SetIncludeDeletedResponses];
+
+export type ConfirmDeletesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/javlibrary-sync/confirm-deletes';
+};
+
+export type ConfirmDeletesResponses = {
+    /**
+     * Successful Response
+     */
+    200: JavlibrarySyncStatus;
+};
+
+export type ConfirmDeletesResponse = ConfirmDeletesResponses[keyof ConfirmDeletesResponses];
 
 export type JavlibraryWantedData = {
     body?: never;

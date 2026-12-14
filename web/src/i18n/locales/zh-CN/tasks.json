@@ -560,7 +560,7 @@
     "javlibrarySync": {
       "skipped": "已跳过: {{value}}",
       "stopped": {
-        "login_lost": "已停止: JavLibrary 登录已失效",
+        "login_lost": "已停止: JavLibrary 登录已失效, 请点登录",
         "budget_exhausted": "已暂停: 请求预算用完, 下次接着做",
         "account_suspended": "已停止: 账号被站点临时停用",
         "site_blocked": "已停止: 站点拒绝或限流",
@@ -568,6 +568,10 @@
         "solver_unavailable": "已停止: 没有配置过盾服务, 写入需要它",
         "page_unrecognized": "已停止: 清单页认不出 (被拦截或改版)",
         "too_many_failures": "已停止: 连续失败太多",
+        "params_unverified": "已停止: 写接口参数待实测核对, 只读了清单、没有写入",
+        "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
+        "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
+        "disabled": "已停止: 总开关被关掉",
         "cancelled": "已取消"
       },
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
