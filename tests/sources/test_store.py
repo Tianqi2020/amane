@@ -741,3 +741,42 @@ async def test_close_without_open_then_reuse_raises(tmp_path: Path) -> None:
     assert not (tmp_path / SOURCES_DB_NAME).exists()
     with pytest.raises(StoreClosedError):
         await store.connection()
+
+
+@pytest.mark.asyncio
+async def test_movie_actor_credits_reads_the_latest_snapshot_per_site(stores) -> None:
+    store, _ = stores
+    kinds = {"subject_kind": "movie", "subject_key": "AAA-001"}
+    first = _obs(key="javdb", actors=[{"name": "旧名", "gender": "female"}])
+    await store.record_observations(**kinds, metadata_id=7, observations=[first])
+    second = _obs(key="javdb", actors=[{"name": "新名", "gender": "female"}, {"name": "另一人", "gender": "male"}])
+    await store.record_observations(
+        **kinds, metadata_id=7, observations=[second, _obs(key="dmm", actors=["字符串名"]), _obs(key="r18dev")]
+    )
+    other = {"subject_kind": "actor", "subject_key": "AAA-001"}
+    await store.record_observations(**other, observations=[_obs(key="minnano", actors=[{"name": "x"}])])
+    credits = await store.movie_actor_credits({7: "AAA-001", 8: "NONE-001"})
+    assert credits == {7: {"javdb": (("新名", "female"), ("另一人", "male")), "dmm": (("字符串名", None),)}}
+    assert await store.movie_actor_credits({}) == {}
+
+
+@pytest.mark.asyncio
+async def test_movie_actor_credits_falls_back_to_the_number_when_metadata_id_was_not_recorded(stores) -> None:
+    store, _ = stores
+    await store.record_observations(
+        subject_kind="movie", subject_key="AAA-002", observations=[_obs(key="javdb", actors=[{"name": "某人"}])]
+    )
+    credits = await store.movie_actor_credits({9: "AAA-002"})
+    assert credits == {9: {"javdb": (("某人", None),)}}
+
+
+@pytest.mark.asyncio
+async def test_movie_actor_credits_merges_sites_with_and_without_metadata_id(stores) -> None:
+    """同一部片: 有的站快照记了 metadata_id, 有的站是 NULL, 两边都取到; 记着别的影片 id 的行不取."""
+    store, _ = stores
+    kinds = {"subject_kind": "movie", "subject_key": "AAA-003"}
+    await store.record_observations(**kinds, metadata_id=5, observations=[_obs(key="javdb", actors=[{"name": "甲"}])])
+    await store.record_observations(**kinds, observations=[_obs(key="javbus", actors=[{"name": "乙"}])])
+    await store.record_observations(**kinds, metadata_id=99, observations=[_obs(key="dmm", actors=[{"name": "别片"}])])
+    credits = await store.movie_actor_credits({5: "AAA-003"})
+    assert credits == {5: {"javdb": (("甲", None),), "javbus": (("乙", None),)}}

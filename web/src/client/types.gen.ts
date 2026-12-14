@@ -151,6 +151,10 @@ export type ActorDupMergeResult = {
      */
     actors_checked?: number;
     /**
+     * Credits Checked
+     */
+    credits_checked?: boolean;
+    /**
      * Strong
      */
     strong?: number;
