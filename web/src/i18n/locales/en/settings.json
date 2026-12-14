@@ -30,7 +30,8 @@
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
     "sources": "Sources",
-    "r18": "r18.dev database"
+    "r18": "r18.dev database",
+    "javlibrary_sync": "JavLibrary sync"
   },
   "layout": {
     "groups": {
@@ -67,7 +68,8 @@
       "tasks": "Tasks & file monitoring",
       "data": "Sources DB & logs",
       "r18": "r18.dev database",
-      "other": "Other (ungrouped)"
+      "other": "Other (ungrouped)",
+      "javlibrary_sync": "JavLibrary sync"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -101,7 +103,8 @@
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand on the Data page (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
-    "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown"
+    "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
+    "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -600,6 +603,14 @@
           "api_token": {
             "label": "API Token",
             "description": "Access token for this site"
+          },
+          "login_username": {
+            "label": "Login username",
+            "description": "Filled in by the login window; used only when you click Login, never for background requests"
+          },
+          "login_password": {
+            "label": "Login password",
+            "description": "Filled in by the login window; used only when you click Login, never for background requests"
           },
           "route_by_number": {
             "label": "Route by number",
@@ -1403,7 +1414,8 @@
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
-          "actor_overview_translate": "Translate actor bios"
+          "actor_overview_translate": "Translate actor bios",
+          "javlibrary_sync": "Sync JavLibrary account"
         },
         "$": {
           "options": {
@@ -1441,7 +1453,8 @@
             "video_info_backfill": "Video info backfill",
             "tag_translate_leftover": "Translate leftover tags",
             "nfo_tag_repair": "Clean legacy NFO tags",
-            "actor_overview_translate": "Translate actor bios"
+            "actor_overview_translate": "Translate actor bios",
+            "javlibrary_sync": "Sync JavLibrary account"
           }
         }
       },
@@ -1482,7 +1495,8 @@
           "genre_canonicalize": "Canonicalize tags",
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
-          "nfo_tag_repair": "Clean legacy NFO tags"
+          "nfo_tag_repair": "Clean legacy NFO tags",
+          "javlibrary_sync": "Sync JavLibrary account"
         }
       },
       "start_interval_exempt_types": {
@@ -1523,7 +1537,8 @@
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
-          "actor_overview_translate": "Translate actor overview"
+          "actor_overview_translate": "Translate actor overview",
+          "javlibrary_sync": "Sync JavLibrary account"
         },
         "$": {
           "options": {
@@ -1561,7 +1576,8 @@
             "video_info_backfill": "Video info backfill",
             "tag_translate_leftover": "Translate leftover tags",
             "nfo_tag_repair": "Clean legacy NFO tags",
-            "actor_overview_translate": "Translate actor overview"
+            "actor_overview_translate": "Translate actor overview",
+            "javlibrary_sync": "Sync JavLibrary account"
           }
         }
       },
@@ -2423,6 +2439,36 @@
         "label": "Automatic cleanup",
         "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand on the Data management page. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
       }
+    },
+    "javlibrary_sync": {
+      "enabled": {
+        "label": "Enable JavLibrary sync",
+        "description": "Master switch (set in the panel above)"
+      },
+      "include_deleted": {
+        "label": "Films deleted from the library",
+        "description": "Include / Exclude / undecided (set in the panel above)"
+      },
+      "interval_min_s": {
+        "label": "Write interval, lower bound (s)",
+        "description": "Each film's writes are preceded by a random wait between the lower and upper bound"
+      },
+      "interval_max_s": {
+        "label": "Write interval, upper bound (s)",
+        "description": "Must not be below the lower bound"
+      },
+      "list_interval_min_s": {
+        "label": "List paging interval, lower bound (s)",
+        "description": "Random wait between pages when reading the Owned / Watched / Wanted lists"
+      },
+      "list_interval_max_s": {
+        "label": "List paging interval, upper bound (s)",
+        "description": "Must not be below the lower bound"
+      },
+      "cron": {
+        "label": "Schedule (cron)",
+        "description": "Five-field cron in local time, default 04:00 daily. Does nothing while the master switch is off"
+      }
     }
   },
   "testMode": {
@@ -2499,6 +2545,25 @@
     "testFailed": "Login test failed",
     "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
     "expiring": "These cookies expire within 7 days; import them again soon: {{names}}",
+    "login": {
+      "title": "Login window",
+      "hint": "This site shows a human check before login, so the app cannot log in in the background. Save your username and password above, then click Login: the app opens a browser window, fills in your credentials and clicks login once; complete any human check yourself in that window. On success the cookies are saved and the window closes.",
+      "button": "Login",
+      "cancel": "Cancel",
+      "running": "Complete the verification and login in the window that opened (valid for 10 minutes)",
+      "succeeded": "Logged in, cookies saved: {{names}}",
+      "timeout": "Timed out without logging in; the window was closed",
+      "cancelled": "Cancelled; the window was closed",
+      "failed": "Login failed: {{reason}}",
+      "reason": {
+        "no_display": "This machine has no desktop environment, cannot open a window",
+        "form_not_found": "Login form not found (stuck on the human check, or the site page changed)",
+        "window_closed": "The window was closed"
+      },
+      "missingCredentials": "Fill in and save the username and password above first",
+      "suspended": "The account is temporarily suspended by the site; login is unavailable",
+      "startFailed": "Could not open the login window"
+    },
     "test": {
       "loggedIn": "Logged in (page contains marker {{marker}})",
       "loggedOut": "Not logged in: the cookies may have expired or been rejected (page contains marker {{marker}})",
@@ -2634,5 +2699,47 @@
     "dialogTitle": "Write movie.nfo",
     "running": "Working…",
     "failed": "Task failed"
+  },
+  "javlibrarySync": {
+    "enabled": {
+      "label": "Enable JavLibrary sync",
+      "description": "Off: nothing is read from or written to JavLibrary, including the schedule"
+    },
+    "undecided": {
+      "title": "Decide what to do with deleted films",
+      "body_one": "{{count}} film was removed from the library. Choose below whether its marks are removed from the account; until then deletions are left alone",
+      "body_other": "{{count}} films were removed from the library. Choose below whether their marks are removed from the account; until then deletions are left alone"
+    },
+    "includeDeleted": {
+      "label": "Films deleted from the library",
+      "description": "Deleted (not discarded) films: Include = remove the Owned / Watched marks we set; Exclude = leave them on the account",
+      "include": "Include",
+      "exclude": "Exclude"
+    },
+    "runNow": "Sync now",
+    "running": "Syncing...",
+    "submitted": "JavLibrary sync queued",
+    "summary": "Pending: {{add}} to add, {{remove}} to remove; Wanted list: {{wanted}}",
+    "writeLocked": {
+      "title": "Writing is unavailable",
+      "body": "Write parameters are not verified yet: sync only reads the lists, stores the wanted list and computes the to-do; nothing is written to the account"
+    },
+    "testMode": {
+      "title": "Test mode is on",
+      "body": "Writes to an external account are not recorded by test mode and cannot be restored in one click; sync still runs"
+    },
+    "alert": {
+      "title": "The last sync was stopped"
+    },
+    "deleteSpike": {
+      "title": "Unusually many deleted films to undo",
+      "body_one": "{{count}} deleted film would be undone this time, above the safety limit (20 films or 5% of the ledger). Confirm the batch and the next sync will handle it",
+      "body_other": "{{count}} deleted films would be undone this time, above the safety limit (20 films or 5% of the ledger). Confirm the batch and the next sync will handle it",
+      "confirm": "Confirm this batch"
+    },
+    "lastRun": "Last run: {{status}}, added {{added}}, removed {{removed}}, failed {{failed}}",
+    "lastFailed": "Last run failed: {{error}}",
+    "deletedTotal_one": "{{count}} film deleted from the library",
+    "deletedTotal_other": "{{count}} films deleted from the library"
   }
 }
