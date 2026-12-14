@@ -64,7 +64,9 @@
     "identity": "Video identity",
     "facetDedup": "Duplicate names",
     "costars": "Co-stars",
-    "unmask": "Unmask"
+    "unmask": "Unmask",
+    "unresolved": "Pre-organize check",
+    "images": "Images"
   },
   "series": {
     "empty": "No series folders to confirm",
@@ -421,5 +423,89 @@
     "empty": "No records",
     "emptyForTitle": "No unmask records for this title",
     "cardTitle": "Unmask evidence"
-  }
+  },
+  "unresolved": {
+    "hint": "Before organizing, these films still have unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images). Organize leaves them in place: the video is not moved and no NFO or images are written. Handle the items and the next organize lets them through; to stop one category from blocking, remove it in Settings > Pre-organize checks.",
+    "empty": "No films need confirmation",
+    "itemCount_one": "{{count}} item",
+    "itemCount_other": "{{count}} items",
+    "expand": "Expand",
+    "collapse": "Collapse",
+    "go": "Handle",
+    "confirmKeep": "Keep current value",
+    "actorResolved": "Confirmed",
+    "kind": {
+      "nfo_field": "NFO field conflict",
+      "actor_field": "Actor field",
+      "facet_dedup": "Spelling dedup",
+      "actor_dup": "Duplicate actor",
+      "unmask": "Unmasking",
+      "costar": "Co-star",
+      "image": "Image",
+      "actor_unverified": "Actor not verified",
+      "actor_unscraped": "Actor profile not scraped",
+      "tag_dedup": "Tag spelling dedup"
+    },
+    "ready_one": "{{count}} film ready to organize",
+    "ready_other": "{{count}} films ready to organize",
+    "blocked_one": "{{count}} film needs attention",
+    "blocked_other": "{{count}} films need attention",
+    "releasedBadge": "Released",
+    "reopenedBadge": "New items after release",
+    "afterRelease": "New after release",
+    "release": "Release",
+    "unrelease": "Undo release",
+    "releaseNote": "Release note: {{note}}",
+    "releasedCount_one": "{{count}} film released",
+    "releasedCount_other": "{{count}} films released",
+    "selectPage": "Select page",
+    "requeueButton": "Re-organize released films",
+    "requeued_one": "{{count}} organize file queued",
+    "requeued_other": "{{count}} organize files queued",
+    "requeuedHeld": "Organizing is paused or held; release it on the Tasks page to start",
+    "filter": {
+      "all": "All",
+      "blocked": "Blocked",
+      "released": "Released"
+    },
+    "released_one": "{{count}} released",
+    "released_other": "{{count}} released",
+    "releaseSelected_one": "Release selected ({{count}})",
+    "releaseSelected_other": "Release selected ({{count}})",
+    "notePlaceholder": "Release note (optional, saved with the release)",
+    "requeueNothing": "No files to re-organize",
+    "requeueConfirm": "Organize will be queued for {{files}} file(s) of {{films}} film(s) that were held earlier and are now released.",
+    "requeueConfirmHeld": "Organizing is paused or held: tasks only enter the queue and start after you release them on the Tasks page.",
+    "requeueConfirmNow": "Organizing is not held: confirming starts writing to the library right away (moving videos, writing NFO, handling images).",
+    "requeueDo": "Queue organize"
+  },
+  "images": {
+    "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image), only a low-resolution cover exists, or the existing local image differs. Pick one as the cover (the cover field is locked, rescrapes keep it) or keep things as they are. Existing films need a rescrape (without organizing) to get reviews here.",
+    "empty": "No image reviews",
+    "done": "Done",
+    "choose": "Use this",
+    "keep": "Keep as is",
+    "distance": "diff {{value}}",
+    "kind": {
+      "cover_mismatch": "Covers differ a lot",
+      "low_resolution": "Low resolution only",
+      "local_differs": "Differs from existing image"
+    },
+    "role": {
+      "primary": "Chosen cover",
+      "other": "Other site",
+      "local": "Existing local"
+    },
+    "resolution": {
+      "chosen": "Chosen",
+      "kept": "Kept",
+      "cleared": "Auto-closed",
+      "keep_local": "Kept local image",
+      "superseded": "Closed with the film's cover choice"
+    },
+    "useNew": "Use new image",
+    "keepLocal": "Keep local image"
+  },
+  "filmFilter": "Only entries of film #{{id}}",
+  "filmFilterClear": "Show all"
 }

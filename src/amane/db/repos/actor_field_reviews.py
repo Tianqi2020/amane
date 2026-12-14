@@ -1,5 +1,6 @@
 """演员刮削多来源取值无法定论的待审记录."""
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -64,6 +65,12 @@ class ActorCorrectionResult:
     """没有执行 (或没有还原) 的项及原因."""
 
 
+def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
+    """候选取值集合 (不含站点归属与库里现值) 的摘要: 候选变了才算新的待审."""
+    values = sorted(str(v) for v in draft.candidates)
+    return hashlib.sha256((f"{draft.kind.value}\n{draft.field}\n" + "\n".join(values)).encode()).hexdigest()[:16]
+
+
 class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
     async def replace_actor_field_reviews(self, actor_id: int, drafts: Sequence[ActorFieldReviewDraft]) -> int:
         """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数."""
@@ -79,12 +86,21 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     await session.delete(row)
             for draft in drafts:
                 row = by_field.get(draft.field)
-                if row is not None and row.status is ActorFieldReviewStatus.RESOLVED:
-                    continue
+                fingerprint = draft_fingerprint(draft)
+                if (
+                    row is not None
+                    and row.status is ActorFieldReviewStatus.RESOLVED
+                    and row.fingerprint in ("", fingerprint)
+                ):
+                    continue  # 用户已处理且候选没变 (旧行没有指纹: 不重开)
                 if row is None:
                     row = ActorFieldReview(
                         actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
                     )
+                row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
+                row.resolution = None
+                row.resolved_at = None
+                row.fingerprint = fingerprint
                 row.kind = draft.kind
                 row.candidates = draft.candidates
                 row.kept_value = draft.kept_value

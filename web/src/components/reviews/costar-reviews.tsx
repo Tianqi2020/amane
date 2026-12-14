@@ -33,7 +33,7 @@ export function useCostarPendingCount(): number {
 }
 
 /** 共演待审: 名单不空时漏掉的共演里, 只有一个独立来源列了、或身份定不下的, 逐条采纳或驳回. */
-export function CostarReviews() {
+export function CostarReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<(typeof STATUSES)[number]>("pending");
@@ -41,7 +41,12 @@ export function CostarReviews() {
 
   const { data, isLoading } = useQuery(
     listCostarRecordsOptions({
-      query: { status: STATUS_VALUE[status], offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+      query: {
+        status: STATUS_VALUE[status],
+        offset: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+        ...(film != null ? { metadata_id: film } : {}),
+      },
     }),
   );
   const items = data?.items ?? [];
@@ -136,7 +141,7 @@ export function CostarReviews() {
             </Table.Thead>
             <Table.Tbody>
               {items.map((item) => (
-                <Table.Tr key={item.id}>
+                <Table.Tr key={item.id} id={`review-costars-${item.id}`}>
                   <Table.Td>
                     <Link
                       to="/meta/$metadataId"

@@ -38,6 +38,7 @@ class Repository(
     repos.FeedsRepoMixin,
     repos.GenresRepoMixin,
     repos.IdentityReviewsRepoMixin,
+    repos.ImageReviewsRepoMixin,
     repos.LibrariesRepoMixin,
     repos.MediaRepoMixin,
     repos.MetadataRepoMixin,
@@ -57,6 +58,7 @@ class Repository(
     repos.TasksRepoMixin,
     repos.CostarsRepoMixin,
     repos.UnmaskRepoMixin,
+    repos.UnresolvedRepoMixin,
 ):
     def __init__(
         self,
