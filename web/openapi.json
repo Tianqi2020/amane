@@ -4201,6 +4201,22 @@
             }
           },
           {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -5376,6 +5392,409 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnmaskResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved": {
+      "get": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "List Unresolved",
+        "description": "有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_disabled_kinds`` 以外会挡落盘的类别.",
+        "operationId": "list_unresolved",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "release",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UnresolvedReleaseFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看被挡的 / 已人工放行的",
+              "title": "Release"
+            },
+            "description": "只看被挡的 / 已人工放行的"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved/release": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Release Unresolved",
+        "description": "人工放行 (单部或多选): 记下这些片当前的未决项, 整理时不再搁置; 放行后出现新的未决项就照样挡下.",
+        "operationId": "release_unresolved",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnresolvedReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedReleaseResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved/release/{metadata_id}": {
+      "delete": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Unrelease Unresolved",
+        "description": "撤销放行: 这部片的未决项重新挡落盘.",
+        "operationId": "unrelease_unresolved",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedUnreleaseResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/unresolved/requeue-organize": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Requeue Organize",
+        "description": "重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.\n\n不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. 默认 ``dry_run=true`` 只数不排; 真排须 ``dry_run=false&confirm=true`` (前端确认框之后才传).\n排整理只由用户本人发起: 任何线程、脚本都不得调用真排, 预演可以调.",
+        "operationId": "requeue_organize",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true",
+              "default": true,
+              "title": "Dry Run"
+            },
+            "description": "默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true"
+          },
+          {
+            "name": "confirm",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传",
+              "default": false,
+              "title": "Confirm"
+            },
+            "description": "真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnresolvedRequeueResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/actor-field/{review_id}/resolve": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Resolve Actor Field Review",
+        "description": "确认演员字段待审「保留库里现值」: 结案并记下时间; 之后的演员刮削候选没变就不重开这一行.",
+        "operationId": "resolve_actor_field_review",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorFieldResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/images": {
+      "get": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "List Image Reviews",
+        "operationId": "list_image_reviews",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ImageReviewStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "pending",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageReviewListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/images/{review_id}/resolve": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Resolve Image Review",
+        "description": "选定一张封面 (写进影片并锁定封面字段, 海报按新封面重裁), 或保持现状 / 保留本地图; 都结案.\n\n先在事务里认领这条待审 (还是待审才行, 并发的第二次得 409; 认领后是仍挡落盘的「处理中」), 再写影片数据, 最后结案; 写影片失败就把这条重开.",
+        "operationId": "resolve_image_review",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageReviewResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageReviewResolveResponse"
                 }
               }
             }
@@ -12658,6 +13077,24 @@
         "title": "ActorField",
         "description": "演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形."
       },
+      "ActorFieldResolveResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "ActorFieldResolveResponse"
+      },
       "ActorFieldReviewResponse": {
         "properties": {
           "field": {
@@ -13908,6 +14345,18 @@
               }
             ],
             "title": "Source Urls"
+          },
+          "last_scraped_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Scraped At"
           },
           "aliases": {
             "anyOf": [
@@ -22478,6 +22927,7 @@
               "male_actors": false,
               "series_folder_check": false,
               "duplicate_check": true,
+              "gate_disabled_kinds": [],
               "lockdata": false,
               "mpaa": "JP-18+",
               "backup_existing": true
@@ -23112,6 +23562,262 @@
         ],
         "title": "IdentityVerdict",
         "description": "为什么旧 NFO 导入没能确认「视频就是刮到的这部片」."
+      },
+      "ImageCandidate": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "distance": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "site",
+          "role"
+        ],
+        "title": "ImageCandidate"
+      },
+      "ImageReviewAction": {
+        "type": "string",
+        "enum": [
+          "choose",
+          "keep",
+          "keep_local"
+        ],
+        "title": "ImageReviewAction"
+      },
+      "ImageReviewItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ImageReviewKind"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImageReviewStatus"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageReviewResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ImageCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "chosen_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Url"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metadata_id",
+          "number",
+          "title",
+          "kind",
+          "status",
+          "resolution",
+          "reason",
+          "candidates",
+          "chosen_url",
+          "note",
+          "updated_at"
+        ],
+        "title": "ImageReviewItem"
+      },
+      "ImageReviewKind": {
+        "type": "string",
+        "enum": [
+          "cover_mismatch",
+          "low_resolution",
+          "local_differs"
+        ],
+        "title": "ImageReviewKind"
+      },
+      "ImageReviewListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImageReviewItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ImageReviewListResponse"
+      },
+      "ImageReviewResolution": {
+        "type": "string",
+        "enum": [
+          "chosen",
+          "kept",
+          "keep_local",
+          "superseded",
+          "cleared"
+        ],
+        "title": "ImageReviewResolution"
+      },
+      "ImageReviewResolveRequest": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ImageReviewAction"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "ImageReviewResolveRequest"
+      },
+      "ImageReviewResolveResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImageReviewStatus"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageReviewResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "resolution"
+        ],
+        "title": "ImageReviewResolveResponse"
+      },
+      "ImageReviewStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "processing",
+          "resolved"
+        ],
+        "title": "ImageReviewStatus"
       },
       "ImageTrashListing": {
         "properties": {
@@ -28960,6 +29666,14 @@
             "description": "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留",
             "default": true
           },
+          "gate_disabled_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/UnresolvedGateKind"
+            },
+            "type": "array",
+            "title": "Gate Disabled Kinds",
+            "description": "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
+          },
           "lockdata": {
             "type": "boolean",
             "title": "Lockdata",
@@ -30077,6 +30791,11 @@
           },
           "reason": {
             "$ref": "#/components/schemas/OrganizeConflictReason"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
           }
         },
         "type": "object",
@@ -30096,6 +30815,7 @@
           "series_mismatch",
           "duplicate",
           "identity_unconfirmed",
+          "unresolved_reviews",
           "segments_pending"
         ],
         "title": "OrganizeConflictReason",
@@ -41683,6 +42403,263 @@
         ],
         "title": "UnreachableCause"
       },
+      "UnresolvedFilm": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnresolvedItemResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "release": {
+            "$ref": "#/components/schemas/UnresolvedReleaseState",
+            "default": "none"
+          },
+          "release_note": {
+            "type": "string",
+            "title": "Release Note",
+            "default": ""
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "title",
+          "items"
+        ],
+        "title": "UnresolvedFilm"
+      },
+      "UnresolvedGateKind": {
+        "type": "string",
+        "enum": [
+          "nfo_field",
+          "actor_field",
+          "actor_unverified",
+          "actor_unscraped",
+          "facet_dedup",
+          "tag_dedup",
+          "actor_dup",
+          "unmask",
+          "costar",
+          "image"
+        ]
+      },
+      "UnresolvedItemResponse": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/UnresolvedKind"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "tab": {
+            "type": "string",
+            "title": "Tab"
+          },
+          "ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Id"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "after_release": {
+            "type": "boolean",
+            "title": "After Release",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "detail",
+          "tab"
+        ],
+        "title": "UnresolvedItemResponse"
+      },
+      "UnresolvedKind": {
+        "type": "string",
+        "enum": [
+          "nfo_field",
+          "actor_field",
+          "actor_unverified",
+          "actor_unscraped",
+          "facet_dedup",
+          "tag_dedup",
+          "actor_dup",
+          "unmask",
+          "costar",
+          "image"
+        ],
+        "title": "UnresolvedKind",
+        "description": "落盘前确认的未决项类别 (``aggregate/unresolved.py``): 每类对应一张审核表里的待审行; 整理时有任一类未决就暂不落盘."
+      },
+      "UnresolvedListResponse": {
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/UnresolvedSummaryResponse"
+          },
+          "films": {
+            "items": {
+              "$ref": "#/components/schemas/UnresolvedFilm"
+            },
+            "type": "array",
+            "title": "Films"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary",
+          "films",
+          "total"
+        ],
+        "title": "UnresolvedListResponse"
+      },
+      "UnresolvedReleaseFilter": {
+        "type": "string",
+        "enum": [
+          "blocked",
+          "released"
+        ],
+        "title": "UnresolvedReleaseFilter"
+      },
+      "UnresolvedReleaseRequest": {
+        "properties": {
+          "metadata_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "minItems": 1,
+            "title": "Metadata Ids"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_ids"
+        ],
+        "title": "UnresolvedReleaseRequest"
+      },
+      "UnresolvedReleaseResponse": {
+        "properties": {
+          "released": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Released"
+          },
+          "skipped": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "released",
+          "skipped"
+        ],
+        "title": "UnresolvedReleaseResponse"
+      },
+      "UnresolvedReleaseState": {
+        "type": "string",
+        "enum": [
+          "none",
+          "released",
+          "reopened"
+        ],
+        "title": "UnresolvedReleaseState"
+      },
+      "UnresolvedRequeueResponse": {
+        "properties": {
+          "queued_files": {
+            "type": "integer",
+            "title": "Queued Files"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "default": 0
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "organize_held": {
+            "type": "boolean",
+            "title": "Organize Held"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued_files",
+          "organize_held"
+        ],
+        "title": "UnresolvedRequeueResponse"
+      },
       "UnresolvedSeriesItem": {
         "properties": {
           "series": {
@@ -41706,6 +42683,61 @@
         ],
         "title": "UnresolvedSeriesItem",
         "description": "名下有影片、却未找到 DMM 系列 ID 的本地系列."
+      },
+      "UnresolvedSummaryResponse": {
+        "properties": {
+          "blocked_films": {
+            "type": "integer",
+            "title": "Blocked Films"
+          },
+          "released_films": {
+            "type": "integer",
+            "title": "Released Films",
+            "default": 0
+          },
+          "ready_films": {
+            "type": "integer",
+            "title": "Ready Films"
+          },
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/UnresolvedKind"
+            },
+            "type": "object",
+            "title": "By Kind"
+          },
+          "gate_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/UnresolvedKind"
+            },
+            "type": "array",
+            "title": "Gate Kinds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "blocked_films",
+          "ready_films",
+          "by_kind",
+          "gate_kinds"
+        ],
+        "title": "UnresolvedSummaryResponse"
+      },
+      "UnresolvedUnreleaseResponse": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id"
+        ],
+        "title": "UnresolvedUnreleaseResponse"
       },
       "UpscaleResult": {
         "properties": {

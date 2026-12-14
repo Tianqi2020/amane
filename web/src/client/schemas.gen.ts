@@ -318,6 +318,25 @@ export const ActorFieldSchema = {
     description: '演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形.'
 } as const;
 
+export const ActorFieldResolveResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'status'
+    ],
+    title: 'ActorFieldResolveResponse'
+} as const;
+
 export const ActorFieldReviewResponseSchema = {
     properties: {
         field: {
@@ -1589,6 +1608,18 @@ export const ActorUpdateRequestSchema = {
                 }
             ],
             title: 'Source Urls'
+        },
+        last_scraped_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Scraped At'
         },
         aliases: {
             anyOf: [
@@ -10363,6 +10394,7 @@ export const HotSettingsSchema = {
                 male_actors: false,
                 series_folder_check: false,
                 duplicate_check: true,
+                gate_disabled_kinds: [],
                 lockdata: false,
                 mpaa: 'JP-18+',
                 backup_existing: true
@@ -11008,6 +11040,271 @@ export const IdentityVerdictSchema = {
     ],
     title: 'IdentityVerdict',
     description: '为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.'
+} as const;
+
+export const ImageCandidateSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        role: {
+            type: 'string',
+            title: 'Role'
+        },
+        width: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Width'
+        },
+        height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Height'
+        },
+        distance: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Distance'
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'site',
+        'role'
+    ],
+    title: 'ImageCandidate'
+} as const;
+
+export const ImageReviewActionSchema = {
+    type: 'string',
+    enum: [
+        'choose',
+        'keep',
+        'keep_local'
+    ],
+    title: 'ImageReviewAction'
+} as const;
+
+export const ImageReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        kind: {
+            $ref: '#/components/schemas/ImageReviewKind'
+        },
+        status: {
+            $ref: '#/components/schemas/ImageReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ImageReviewResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        candidates: {
+            items: {
+                $ref: '#/components/schemas/ImageCandidate'
+            },
+            type: 'array',
+            title: 'Candidates'
+        },
+        chosen_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chosen Url'
+        },
+        note: {
+            type: 'string',
+            title: 'Note'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'number',
+        'title',
+        'kind',
+        'status',
+        'resolution',
+        'reason',
+        'candidates',
+        'chosen_url',
+        'note',
+        'updated_at'
+    ],
+    title: 'ImageReviewItem'
+} as const;
+
+export const ImageReviewKindSchema = {
+    type: 'string',
+    enum: [
+        'cover_mismatch',
+        'low_resolution',
+        'local_differs'
+    ],
+    title: 'ImageReviewKind'
+} as const;
+
+export const ImageReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/ImageReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'ImageReviewListResponse'
+} as const;
+
+export const ImageReviewResolutionSchema = {
+    type: 'string',
+    enum: [
+        'chosen',
+        'kept',
+        'keep_local',
+        'superseded',
+        'cleared'
+    ],
+    title: 'ImageReviewResolution'
+} as const;
+
+export const ImageReviewResolveRequestSchema = {
+    properties: {
+        action: {
+            $ref: '#/components/schemas/ImageReviewAction'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        }
+    },
+    type: 'object',
+    required: [
+        'action'
+    ],
+    title: 'ImageReviewResolveRequest'
+} as const;
+
+export const ImageReviewResolveResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        status: {
+            $ref: '#/components/schemas/ImageReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ImageReviewResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'status',
+        'resolution'
+    ],
+    title: 'ImageReviewResolveResponse'
+} as const;
+
+export const ImageReviewStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'processing',
+        'resolved'
+    ],
+    title: 'ImageReviewStatus'
 } as const;
 
 export const ImageTrashListingSchema = {
@@ -16965,6 +17262,14 @@ export const NfoConfigSchema = {
             description: '整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留',
             default: true
         },
+        gate_disabled_kinds: {
+            items: {
+                $ref: '#/components/schemas/UnresolvedGateKind'
+            },
+            type: 'array',
+            title: 'Gate Disabled Kinds',
+            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理'
+        },
         lockdata: {
             type: 'boolean',
             title: 'Lockdata',
@@ -18110,6 +18415,11 @@ export const OrganizeConflictSchema = {
         },
         reason: {
             $ref: '#/components/schemas/OrganizeConflictReason'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            default: ''
         }
     },
     type: 'object',
@@ -18130,6 +18440,7 @@ export const OrganizeConflictReasonSchema = {
         'series_mismatch',
         'duplicate',
         'identity_unconfirmed',
+        'unresolved_reviews',
         'segments_pending'
     ],
     title: 'OrganizeConflictReason',
@@ -29980,6 +30291,273 @@ export const UnreachableCauseSchema = {
     title: 'UnreachableCause'
 } as const;
 
+export const UnresolvedFilmSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnresolvedItemResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        release: {
+            $ref: '#/components/schemas/UnresolvedReleaseState',
+            default: 'none'
+        },
+        release_note: {
+            type: 'string',
+            title: 'Release Note',
+            default: ''
+        },
+        released_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Released At'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'title',
+        'items'
+    ],
+    title: 'UnresolvedFilm'
+} as const;
+
+export const UnresolvedGateKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo_field',
+        'actor_field',
+        'actor_unverified',
+        'actor_unscraped',
+        'facet_dedup',
+        'tag_dedup',
+        'actor_dup',
+        'unmask',
+        'costar',
+        'image'
+    ]
+} as const;
+
+export const UnresolvedItemResponseSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/UnresolvedKind'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail'
+        },
+        tab: {
+            type: 'string',
+            title: 'Tab'
+        },
+        ref_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ref Id'
+        },
+        subject: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subject'
+        },
+        after_release: {
+            type: 'boolean',
+            title: 'After Release',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'detail',
+        'tab'
+    ],
+    title: 'UnresolvedItemResponse'
+} as const;
+
+export const UnresolvedKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo_field',
+        'actor_field',
+        'actor_unverified',
+        'actor_unscraped',
+        'facet_dedup',
+        'tag_dedup',
+        'actor_dup',
+        'unmask',
+        'costar',
+        'image'
+    ],
+    title: 'UnresolvedKind',
+    description: '落盘前确认的未决项类别 (``aggregate/unresolved.py``): 每类对应一张审核表里的待审行; 整理时有任一类未决就暂不落盘.'
+} as const;
+
+export const UnresolvedListResponseSchema = {
+    properties: {
+        summary: {
+            $ref: '#/components/schemas/UnresolvedSummaryResponse'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/UnresolvedFilm'
+            },
+            type: 'array',
+            title: 'Films'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'summary',
+        'films',
+        'total'
+    ],
+    title: 'UnresolvedListResponse'
+} as const;
+
+export const UnresolvedReleaseFilterSchema = {
+    type: 'string',
+    enum: [
+        'blocked',
+        'released'
+    ],
+    title: 'UnresolvedReleaseFilter'
+} as const;
+
+export const UnresolvedReleaseRequestSchema = {
+    properties: {
+        metadata_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 2000,
+            minItems: 1,
+            title: 'Metadata Ids'
+        },
+        note: {
+            type: 'string',
+            title: 'Note',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_ids'
+    ],
+    title: 'UnresolvedReleaseRequest'
+} as const;
+
+export const UnresolvedReleaseResponseSchema = {
+    properties: {
+        released: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Released'
+        },
+        skipped: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    required: [
+        'released',
+        'skipped'
+    ],
+    title: 'UnresolvedReleaseResponse'
+} as const;
+
+export const UnresolvedReleaseStateSchema = {
+    type: 'string',
+    enum: [
+        'none',
+        'released',
+        'reopened'
+    ],
+    title: 'UnresolvedReleaseState'
+} as const;
+
+export const UnresolvedRequeueResponseSchema = {
+    properties: {
+        queued_files: {
+            type: 'integer',
+            title: 'Queued Files'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        organize_held: {
+            type: 'boolean',
+            title: 'Organize Held'
+        }
+    },
+    type: 'object',
+    required: [
+        'queued_files',
+        'organize_held'
+    ],
+    title: 'UnresolvedRequeueResponse'
+} as const;
+
 export const UnresolvedSeriesItemSchema = {
     properties: {
         series: {
@@ -30003,6 +30581,63 @@ export const UnresolvedSeriesItemSchema = {
     ],
     title: 'UnresolvedSeriesItem',
     description: '名下有影片、却未找到 DMM 系列 ID 的本地系列.'
+} as const;
+
+export const UnresolvedSummaryResponseSchema = {
+    properties: {
+        blocked_films: {
+            type: 'integer',
+            title: 'Blocked Films'
+        },
+        released_films: {
+            type: 'integer',
+            title: 'Released Films',
+            default: 0
+        },
+        ready_films: {
+            type: 'integer',
+            title: 'Ready Films'
+        },
+        by_kind: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/UnresolvedKind'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        gate_kinds: {
+            items: {
+                $ref: '#/components/schemas/UnresolvedKind'
+            },
+            type: 'array',
+            title: 'Gate Kinds'
+        }
+    },
+    type: 'object',
+    required: [
+        'blocked_films',
+        'ready_films',
+        'by_kind',
+        'gate_kinds'
+    ],
+    title: 'UnresolvedSummaryResponse'
+} as const;
+
+export const UnresolvedUnreleaseResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id'
+    ],
+    title: 'UnresolvedUnreleaseResponse'
 } as const;
 
 export const UpscaleResultSchema = {

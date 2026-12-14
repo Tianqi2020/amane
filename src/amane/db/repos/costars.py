@@ -207,7 +207,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             )
 
     async def list_costar_rows(
-        self, *, status: CostarStatus | None, offset: int, limit: int
+        self, *, status: CostarStatus | None, offset: int, limit: int, metadata_id: int | None = None
     ) -> tuple[list[CostarRow], int]:
         """跨片的共演处置记录 (待审列表用), 按影片番号与记录 id 排; 返回 (本页, 总数)."""
         base = select(CostarRecord, Metadata.number, Metadata.title).join(
@@ -217,6 +217,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
         if status is not None:
             base = base.where(col(CostarRecord.status) == status)
             count = count.where(col(CostarRecord.status) == status)
+        if metadata_id is not None:
+            base = base.where(col(CostarRecord.metadata_id) == metadata_id)
+            count = count.where(col(CostarRecord.metadata_id) == metadata_id)
         async with self._session() as session:
             total = (await session.exec(count)).one()
             rows = await session.exec(
