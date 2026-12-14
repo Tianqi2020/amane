@@ -368,6 +368,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    reopened_images = await repo.recover_processing_image_reviews()
+    if reopened_images:
+        logger.warning("image reviews left processing reopened", count=reopened_images)
 
     # 评分是派生列: 升级迁移只回填旧口径, 这里按当前配置重算一次; 须先于 worker, 避免与抓取写入交错.
     try:
