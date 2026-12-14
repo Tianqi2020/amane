@@ -92,6 +92,8 @@ class OrganizeConflictReason(StrEnum):
     """库里已有同番号同版本的文件, 待人工确认."""
     identity_unconfirmed = "identity_unconfirmed"
     """旧 NFO 与网上数据差别很大、或实际片长与标称片长不符, 视频是不是刮到的这部片没能确认, 待人工确认."""
+    unresolved_reviews = "unresolved_reviews"
+    """影片 / 演员 / 片商 / 封面等还有待审项 (落盘前确认), 处理完后放行; 说明里列出未决项的类别."""
     segments_pending = "segments_pending"
     """多段副本还有分段没刮削 (没挂上影片): 自动整理暂缓, 凑齐后自动补排; 手动整理不受限."""
 
@@ -102,6 +104,8 @@ class OrganizeConflict(BaseModel):
     path: str
     target: str
     reason: OrganizeConflictReason
+    detail: str = ""
+    """补充说明; ``unresolved_reviews`` 时列出未决项的类别."""
 
 
 OUTCOME_DETAIL_LIMIT = 200

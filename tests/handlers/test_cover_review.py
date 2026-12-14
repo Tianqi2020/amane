@@ -1,0 +1,134 @@
+"""封面核对 (落盘前确认): 各站封面差别太大、低清、与已有本地图片不同."""
+
+import random
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from amane.db.models import ImageReviewKind
+from amane.handlers.cover_review import check_covers
+
+
+def _picture(seed: int, size: tuple[int, int] = (800, 538)) -> Image.Image:
+    rng = random.Random(seed)
+    image = Image.new("RGB", size)
+    for x in range(0, size[0], 16):
+        for y in range(0, size[1], 16):
+            image.paste((rng.randrange(256), rng.randrange(256), rng.randrange(256)), (x, y, x + 16, y + 16))
+    return image
+
+
+class _Fetcher:
+    """按网址给本地文件的假下载: 网址 -> 图片 (None 表示下载失败)."""
+
+    def __init__(self, tmp_path: Path, pictures: dict[str, Image.Image | None]) -> None:
+        self._dir = tmp_path
+        self._pictures = pictures
+        self.calls: list[str] = []
+
+    async def __call__(self, url: str) -> Path | None:
+        self.calls.append(url)
+        picture = self._pictures.get(url)
+        if picture is None:
+            return None
+        path = self._dir / f"{abs(hash(url))}.jpg"
+        picture.save(path, "JPEG", quality=92)
+        return path
+
+
+def _kinds(check) -> set[ImageReviewKind]:
+    return {f.kind for f in check.findings}
+
+
+@pytest.mark.asyncio
+async def test_agreeing_covers_have_no_findings(tmp_path: Path) -> None:
+    base = _picture(1)
+    fetch = _Fetcher(tmp_path, {"a": base, "b": base.resize((640, 430))})
+    check = await check_covers(["a", "b"], {"a": "dmm", "b": "javdb"}, fetch)
+    assert check.findings == []
+    assert check.checked == {*ImageReviewKind}
+
+
+@pytest.mark.asyncio
+async def test_primary_differing_from_every_other_site_is_a_mismatch(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": _picture(1), "b": _picture(2), "c": _picture(3)})
+    check = await check_covers(["a", "b", "c"], {"a": "dmm", "b": "javdb", "c": "javbus"}, fetch)
+    assert _kinds(check) == {ImageReviewKind.COVER_MISMATCH}
+    finding = check.findings[0]
+    assert [c["role"] for c in finding.candidates] == ["primary", "other", "other"]
+    assert {c["site"] for c in finding.candidates} == {"dmm", "javdb", "javbus"}
+
+
+@pytest.mark.asyncio
+async def test_one_agreeing_site_is_enough(tmp_path: Path) -> None:
+    base = _picture(1)
+    fetch = _Fetcher(tmp_path, {"a": base, "b": _picture(2), "c": base})
+    check = await check_covers(["a", "b", "c"], {"a": "dmm", "b": "javdb", "c": "javbus"}, fetch)
+    assert check.findings == []
+
+
+@pytest.mark.asyncio
+async def test_single_site_is_not_compared(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": _picture(1), "b": _picture(2)})
+    # 两个网址同一个站: 只有一个站给了封面, 不比.
+    check = await check_covers(["a", "b"], {"a": "dmm", "b": "dmm"}, fetch)
+    # 没有别的站给封面, 无从比对: 没有发现, 旧的「差别太大」待审随之结案 (COVER_MISMATCH 在已核对之列).
+    assert check.findings == [] and ImageReviewKind.COVER_MISMATCH in check.checked
+    assert fetch.calls == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_low_resolution_primary(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": _picture(1, (320, 200))})
+    check = await check_covers(["a"], {"a": "dmm"}, fetch)
+    assert _kinds(check) == {ImageReviewKind.LOW_RESOLUTION}
+    assert (check.findings[0].candidates[0]["width"], check.findings[0].candidates[0]["height"]) == (320, 200)
+
+
+@pytest.mark.asyncio
+async def test_unreachable_primary_checks_nothing(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": None, "b": _picture(2)})
+    check = await check_covers(["a", "b"], {"a": "dmm", "b": "javdb"}, fetch)
+    assert check.findings == [] and check.checked == set()
+
+
+@pytest.mark.asyncio
+async def test_local_cover_differs_only_when_keep_existing_is_off(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": _picture(1)})
+    local = tmp_path / "fanart.jpg"
+    _picture(2).save(local, "JPEG")
+    off = await check_covers(["a"], {"a": "dmm"}, fetch, local_cover=local, keep_existing=False)
+    assert _kinds(off) == {ImageReviewKind.LOCAL_DIFFERS}
+    assert [c["role"] for c in off.findings[0].candidates] == ["primary", "local"]
+    kept = await check_covers(["a"], {"a": "dmm"}, fetch, local_cover=local, keep_existing=True)
+    # 「保留已有图片」开着: 没有这个问题, 已核对 (旧待审结案) 但不产生新发现.
+    assert kept.findings == [] and ImageReviewKind.LOCAL_DIFFERS in kept.checked
+    same = tmp_path / "same.jpg"
+    _picture(1).save(same, "JPEG")
+    assert (await check_covers(["a"], {"a": "dmm"}, fetch, local_cover=same, keep_existing=False)).findings == []
+
+
+@pytest.mark.asyncio
+async def test_low_resolution_lists_other_sites_with_unscaled_sizes(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": _picture(1, (320, 200)), "b": _picture(1, (800, 538))})
+    seen: list[str] = []
+
+    async def unscaled(url: str, path: Path, facts) -> tuple[int, int]:
+        seen.append(url)
+        return (facts.width // 2, facts.height // 2) if url == "b" else (facts.width, facts.height)
+
+    check = await check_covers(["a", "b"], {"a": "dmm", "b": "javdb"}, fetch, unscaled=unscaled)
+    low = next(f for f in check.findings if f.kind is ImageReviewKind.LOW_RESOLUTION)
+    sizes = {c["site"]: (c["width"], c["height"]) for c in low.candidates}
+    assert sizes == {"dmm": (320, 200), "javdb": (400, 269)}  # 别的站的尺寸取超分之前的
+    assert "别的站" in low.reason
+    assert set(seen) == {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_other_sites_use_their_own_fetcher(tmp_path: Path) -> None:
+    primary = _Fetcher(tmp_path, {"a": _picture(1)})
+    other = _Fetcher(tmp_path, {"b": _picture(1)})
+    await check_covers(["a", "b"], {"a": "dmm", "b": "javdb"}, primary, fetch_other=other)
+    assert (primary.calls, other.calls) == (["a"], ["b"])
