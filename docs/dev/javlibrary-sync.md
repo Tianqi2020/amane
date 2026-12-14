@@ -1,6 +1,6 @@
 # JavLibrary 状态同步
 
-(fork) 把片库状态写到 JavLibrary 账号, 并存下账号上的「我想要」清单. 总开关 `javlibrary_sync.enabled` 默认关: 写接口的 `type` 对应关系 (`javlibrary_sync/gateway.py::FAVORITE_TYPE`) 与表单头还没实测核对, 核对前不要打开.
+(fork) 把片库状态写到 JavLibrary 账号, 并存下账号上的「我想要」清单. 总开关 `javlibrary_sync.enabled` 默认关. 写接口的 `type` 对应关系 (`javlibrary_sync/gateway.py::FAVORITE_TYPE`) 与表单头还没实测核对, 所以有硬闸 `FAVORITE_TYPE_VERIFIED = False`: 为假时任务照常读三份清单、存想要清单、算待办, 但拒绝写入 (停止原因 `params_unverified`, 不算失败), `HttpGateway.write` 自己也拒绝, 界面开关禁用并写明「写接口参数待实测核对」. 实测核对后把它改为真 (同时补 `write_succeeded` 的业务应答判定).
 
 ## 规则
 
@@ -8,27 +8,39 @@
 |-----------|-----------|
 | 在库 | 已拥有 + 看过了 |
 | 弃置 (`Metadata.discarded_at` 有值) | 只有已拥有 (撤掉看过了) |
-| 彻底删除 (账本里有、库里没有) | 由 `javlibrary_sync.include_deleted` 定: 真 = 撤掉两个标记; 假 = 不动; 空 (默认) = 不处理, 结果里报待决定的数量 |
+| 彻底删除 (账本里有、库里没有、且删除归档里有 `film_deleted` 记录) | 由 `javlibrary_sync.include_deleted` 定: 真 = 只撤账本里记着我们标过、账号上确实还在的那一项; 假 = 不动; 空 (默认) = 不处理, 结果里报待决定的数量 |
 
 「我想要」清单只存 (`javlibrary_wanted`), 以账号现状整体对账 (新增记首次看到时间, 不在清单里的删), 只在三份清单都读完后才对账.
 
 ## 读与写
 
-- 读: `mv_owned.php` / `mv_watched.php` / `mv_wanted.php`, 每页 20 条, 走 `HttpClient.get_html`, 翻页间隔 `list_interval_*`. 清单页是登录页时停并触发登录熔断.
-- 写: `POST /ajax/ajax_cv_favoriteadd.php` / `ajax_cv_favoriteremove.php`, 表单 `type`、`targetid` (详情页脚本里的 `$ajaxid`). 站点有 Cloudflare, 必须经过滤服务: `SolverBackend.post_form` (FlareSolverr `request.post`, 不用会话), 入口 `HttpClient.post_form_via_solver`; 没配 `network.browser.solver_url` 报 `CRAWLER_UNAVAILABLE`.
+- 读: `mv_owned.php` / `mv_watched.php` / `mv_wanted.php`, 每页 20 条, 走 `HttpClient.get_html`, 翻页间隔 `list_interval_*`. 清单页是登录页时停 (`login_lost`). JavLibrary 没声明 `login_cookie_names`, 登录熔断对它不一定生效 (不去猜 cookie 名), 可靠的提示只有任务结果里的「登录已失效, 请点登录」; `release_login` / `trip_login_circuit` 的调用保留, 无害.
+- 写: `POST /ajax/ajax_cv_favoriteadd.php` / `ajax_cv_favoriteremove.php`, 表单 `type`、`targetid` (详情页脚本里的 `$ajaxid`). 站点有 Cloudflare, 必须经过滤服务: `SolverBackend.post_form` (FlareSolverr `request.post`, 不用会话), 入口 `HttpClient.post_form_via_solver` (返回前对非空正文跑 `classify_block`, 挑战页 / 封禁页抛 `SourceError`); 没配 `network.browser.solver_url` 报 `CRAWLER_UNAVAILABLE`.
 - 请求预算与刮削共用 (每小时 / 每天的站点上限, 经 `web.acquire`); 预算用完停在当前位置, 下次接着做.
-- 每部片写入前随机等 `interval_min_s`~`interval_max_s`, 同一部的两次写入间隔固定 3 秒. 连续 5 部失败即停.
+- 每部片写入前随机等 `interval_min_s`~`interval_max_s`, 同一部的两次写入间隔固定 3 秒. 连续 5 部失败即停 (只数 HTTP / 站点类错误; 「没找到」「站内编号取不到」「番号对不上」不计也不清零). 总开关每部片之间重读, 运行中被关掉就停 (`disabled`).
 
 ## ajaxid 的来源
 
-按顺序取, 取到即写账本: 账本 -> `Metadata.raw.javlibrary.ajax_id` (爬虫解析详情页时顺手记, 不进聚合) -> 第一层 `sources.db` 页面观测关联的 `raw-pages.db` 详情页原文 -> 网络 (已知站内编号开详情页, 否则按番号检索). 站点上找不到的片 7 天内不再搜.
+按顺序取, 取到即写账本: 账本 -> `Metadata.raw.javlibrary.ajax_id` (爬虫解析详情页时顺手记, 不进聚合) -> 第一层 `sources.db` 页面观测关联的 `raw-pages.db` 详情页原文 (只取没被取代的快照) -> 网络 (已知站内编号开详情页, 否则按番号检索). 站点上找不到的片 7 天内不再搜.
+
+**番号核对**: 写接口只认 id, id 对错片会写到别人身上. 所以除检索结果外, 每个来源的 id 都要连同「取到它的详情页上显示的番号」(`#video_id` 下的 `.text`) 一起用 `is_same_number` 口径 (`codes.fold_key`, 与 `crawlers.parsing.fold_number` 一致) 核对: 账本存 `page_number`, 快照取 `raw.javlibrary.number` (片库视图 SQL 与 `facets.py` 一样过滤 `_stale` 与非 released 的 `_identity`), 留存页面与按站内编号开的详情页直接读页面番号. 对不上或缺失就丢弃 (计入 `ajax_discarded`, 账本里的旧 id 会被替换) 并改走检索.
+
+**写后核对**: 每次运行第一部写完后重新打开详情页, 用 `DetailState` 核对对应按钮确实变了、番号也对, 不对停 (`write_unverified`); 核对前不写账本.
+
+**删除刹车**: 一次运行要撤的「删掉的片」超过 `max(20, 账本行数的 5%)` 部就不执行删除, 其余动作照做, 最后以 `delete_spike` 停 (任务失败, 面板告警); 用户在面板点「确认这一批」(`POST /javlibrary-sync/confirm-deletes`, 给这批账本行打 `delete_confirmed`) 后下次才放行. 「删除」的正面证据只认删除归档 (`archive/raw-snapshots-*.jsonl` 里 `reason == film_deleted`, 见 `javlibrary_sync/evidence.py`), 没有归档记录的不算删除. 片已删、账号上也没有标记的账本行在计算动作时清掉 (`Plan.stale_ledger`).
 
 ## 存储与任务
 
-- 主库两张表 (迁移 `64785162b6ad`): `javlibrary_sync_entries` (账本: 番号、站内编号、ajaxid、我们最后写入的 owned / watched、最后同步时间与错误类别; 不对 `metadata` 建外键) 与 `javlibrary_wanted`.
+- 主库两张表 (迁移 `64785162b6ad`): `javlibrary_sync_entries` (账本: 番号、站内编号、ajaxid 与它的页面番号 `page_number`、我们最后写入的 owned / watched、删除批次确认 `delete_confirmed`、最后同步时间与错误类别; 不对 `metadata` 建外键) 与 `javlibrary_wanted`.
 - 任务 `JAVLIBRARY_SYNC` (`handlers/javlibrary_sync.py`, 逻辑在 `javlibrary_sync/executor.py`), 并发 1. 定时由 `javlibrary_sync/auto.py` 按设置 `cron` 入队 (本机时间, 重启不补跑); 已有同类任务时不重复入队.
 - 日志只写番号、动作、结果类别, 不写 cookie 与页面内容.
 
 ## 接口与界面
 
-`/api/javlibrary-sync/`: `GET status`、`POST run` (关闭或已有任务返回 409)、`PUT include-deleted`、`GET wanted`. 设置页「JavLibrary 同步」面板 `web/src/components/javlibrary-sync/javlibrary-sync-card.tsx` (总开关与「删掉的片」选择在面板里, 对应字段在通用表单中隐藏).
+`/api/javlibrary-sync/`: `GET status` (含 `write_locked`、`test_mode`、`delete_spike`)、`POST run` (关闭或已有任务返回 409)、`PUT include-deleted`、`POST confirm-deletes`、`GET wanted`. 设置页「JavLibrary 同步」面板 `web/src/components/javlibrary-sync/javlibrary-sync-card.tsx` (总开关与「删掉的片」选择在面板里, 对应字段在通用表单中隐藏).
+
+面板只在任务运行时每 5 秒轮询状态, 否则 60 秒; `site_blocked` / `too_many_failures` / `write_unverified` / `delete_spike` 在面板上用醒目告警显示; 测试模式开着时提示「写入外部账号不进测试模式记账, 无法一键还原」(不拒绝运行).
+
+## 登录窗口 (`net/login_window.py`)
+
+站点设置里的「登录」用 camoufox 持久配置目录 (`browser-profiles/<站>`). **该目录里存着登录会话, 等同登录凭据, 不要拷贝或分享.** 已用 `firefox_user_prefs` 关掉保存密码与表单自动填充 (`BROWSER_PREFS`); 取回的 cookie 排除 Cloudflare 自家的 (`cf_*`、`__cf*`、`_cf*`); 用户自己关窗时退出上下文抛的 `TargetClosedError` 不会盖掉 `window_closed`; Playwright 错误的首行经 `secret_scrub` 只写进 debug 日志.

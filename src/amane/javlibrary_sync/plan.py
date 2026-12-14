@@ -4,7 +4,7 @@
 
 - 在库: 已拥有 + 看过了
 - 弃置 (``Metadata.discarded_at`` 有值): 只已拥有, 撤掉看过了
-- 删掉 (账本里有、片库里已没有): 由 ``include_deleted`` 决定 -- 真: 撤掉已拥有与看过了; 假: 不动; 未决定 (``None``): 不动, 只报待决定数量
+- 删掉 (账本里有、片库里已没有、且有删除归档作正面证据): 由 ``include_deleted`` 决定 -- 真: 撤掉账本里为真的那几项; 假: 不动; 未决定 (``None``): 不动, 只报待决定数量
 """
 
 from __future__ import annotations
@@ -13,8 +13,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from .codes import fold_key
+
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Collection, Mapping
 
 
 class StateKind(StrEnum):
@@ -50,12 +52,25 @@ class Action:
 
 
 @dataclass(frozen=True, slots=True)
+class LedgerMarks:
+    """账本里记着的、我们最后写入的状态 (``None`` = 从没写过)."""
+
+    owned: bool | None
+    watched: bool | None
+
+    def get(self, kind: StateKind) -> bool:
+        return bool(self.owned if kind is StateKind.OWNED else self.watched)
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     actions: tuple[Action, ...]
     deleted_pending: int
-    """片库里已删、账号上仍有我们标过的标记, 且 ``include_deleted`` 未决定的片数."""
+    """已删 (有删除归档)、账号上仍有我们标过的标记, 而 ``include_deleted`` 未决定的片数."""
     deleted_total: int
-    """账本里有、片库里已没有的片数 (不论账号上现在的标记)."""
+    """已删 (有删除归档)、账本里还记着标记的片数 (不论账号上现在的标记)."""
+    stale_ledger: tuple[str, ...] = ()
+    """片库里已没有、账号上也没有这两个标记的账本行: 没有可撤的东西, 计算时清掉."""
 
 
 def target_state(status: FilmStatus, include_deleted: bool | None) -> tuple[bool, bool] | None:
@@ -71,37 +86,62 @@ def target_state(status: FilmStatus, include_deleted: bool | None) -> tuple[bool
 
 def plan_actions(
     library: Mapping[str, LibraryFilm],
-    ledger_numbers: Iterable[str],
+    ledger: Mapping[str, LedgerMarks],
     jl_owned: Collection[str],
     jl_watched: Collection[str],
     include_deleted: bool | None,
+    deleted_evidence: Collection[str] = (),
 ) -> Plan:
-    """所有键 (``library`` 的键、``ledger_numbers``、``jl_*`` 的元素) 都须是 ``number_key`` 规范化后的. 动作按番号、状态排序, 结果稳定.
+    """键 (``library`` 与 ``ledger`` 的键、``jl_*`` 与 ``deleted_evidence`` 的元素) 比对时都按 ``fold_key`` 折叠, 与 ``is_same_number`` 口径一致.
+    动作按番号、状态排序, 结果稳定. 账号上有而片库与账本都没有的片不管 (用户自己标的, 不是我们写的).
 
-    账号上有而片库与账本都没有的片不管 (用户自己标的, 不是我们写的).
+    「删掉」要有正面证据 (``deleted_evidence``: 删除影片时留下的归档里的番号); 账本里有、片库里没有、却没有删除归档的
+    (比如合并走了、或归档没写) 不算删除. 删掉的片只撤**账本里记着为真**的那一项 (没写过的项目不动).
     """
+    owned_keys = {fold_key(k) for k in jl_owned}
+    watched_keys = {fold_key(k) for k in jl_watched}
+    in_library = {fold_key(k) for k in library}
+    evidence = {fold_key(k) for k in deleted_evidence}
     actions: list[Action] = []
-    deleted = sorted(set(ledger_numbers) - library.keys())
     pending = 0
+    total = 0
+    stale: list[str] = []
     for key in sorted(library):
         status = FilmStatus.DISCARDED if library[key].discarded else FilmStatus.PRESENT
-        _diff(actions, key, status, include_deleted, key in jl_owned, key in jl_watched)
-    for key in deleted:
-        on_owned, on_watched = key in jl_owned, key in jl_watched
-        if include_deleted is None and (on_owned or on_watched):
+        folded = fold_key(key)
+        _diff(actions, key, status, include_deleted, folded in owned_keys, folded in watched_keys, None)
+    for key in sorted(ledger):
+        folded = fold_key(key)
+        if folded in in_library:
+            continue
+        on_owned, on_watched = folded in owned_keys, folded in watched_keys
+        if not on_owned and not on_watched:
+            stale.append(key)
+            continue
+        marks = ledger[key]
+        if folded not in evidence or not (marks.owned or marks.watched):
+            continue
+        total += 1
+        if include_deleted is None and ((marks.owned and on_owned) or (marks.watched and on_watched)):
             pending += 1
-        _diff(actions, key, FilmStatus.DELETED, include_deleted, on_owned, on_watched)
-    return Plan(actions=tuple(actions), deleted_pending=pending, deleted_total=len(deleted))
+        _diff(actions, key, FilmStatus.DELETED, include_deleted, on_owned, on_watched, marks)
+    return Plan(actions=tuple(actions), deleted_pending=pending, deleted_total=total, stale_ledger=tuple(stale))
 
 
 def _diff(
-    out: list[Action], key: str, status: FilmStatus, include_deleted: bool | None, on_owned: bool, on_watched: bool
+    out: list[Action],
+    key: str,
+    status: FilmStatus,
+    include_deleted: bool | None,
+    on_owned: bool,
+    on_watched: bool,
+    marks: LedgerMarks | None,
 ) -> None:
     target = target_state(status, include_deleted)
     if target is None:
         return
     want_owned, want_watched = target
-    if want_owned != on_owned:
+    if want_owned != on_owned and (marks is None or marks.get(StateKind.OWNED)):
         out.append(Action(key, StateKind.OWNED, want_owned, status))
-    if want_watched != on_watched:
+    if want_watched != on_watched and (marks is None or marks.get(StateKind.WATCHED)):
         out.append(Action(key, StateKind.WATCHED, want_watched, status))

@@ -2720,7 +2720,23 @@
     "running": "Syncing...",
     "submitted": "JavLibrary sync queued",
     "summary": "Pending: {{add}} to add, {{remove}} to remove; Wanted list: {{wanted}}",
-    "loginLost": "JavLibrary login has expired; log in again in the site settings",
+    "writeLocked": {
+      "title": "Writing is unavailable",
+      "body": "Write parameters are not verified yet: sync only reads the lists, stores the wanted list and computes the to-do; nothing is written to the account"
+    },
+    "testMode": {
+      "title": "Test mode is on",
+      "body": "Writes to an external account are not recorded by test mode and cannot be restored in one click; sync still runs"
+    },
+    "alert": {
+      "title": "The last sync was stopped"
+    },
+    "deleteSpike": {
+      "title": "Unusually many deleted films to undo",
+      "body_one": "{{count}} deleted film would be undone this time, above the safety limit (20 films or 5% of the ledger). Confirm the batch and the next sync will handle it",
+      "body_other": "{{count}} deleted films would be undone this time, above the safety limit (20 films or 5% of the ledger). Confirm the batch and the next sync will handle it",
+      "confirm": "Confirm this batch"
+    },
     "lastRun": "Last run: {{status}}, added {{added}}, removed {{removed}}, failed {{failed}}",
     "lastFailed": "Last run failed: {{error}}",
     "deletedTotal_one": "{{count}} film deleted from the library",

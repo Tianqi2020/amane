@@ -2696,7 +2696,22 @@
     "submitted": "已提交 JavLibrary 同步",
     "summary": "待办: 要加 {{add}}, 要撤 {{remove}}; 想要清单 {{wanted}} 部",
     "deletedTotal": "片库里删掉的片: {{count}} 部",
-    "loginLost": "JavLibrary 登录已失效, 请到站点设置里重新登录",
+    "writeLocked": {
+      "title": "写入暂不可用",
+      "body": "写接口参数待实测核对: 现在只读清单、存想要清单、算待办, 不会写入账号"
+    },
+    "testMode": {
+      "title": "测试模式开着",
+      "body": "写入外部账号不进测试模式记账, 无法一键还原; 同步仍会照常运行"
+    },
+    "alert": {
+      "title": "上次同步被拦下"
+    },
+    "deleteSpike": {
+      "title": "要撤的「删掉的片」数量异常",
+      "body": "这次要撤标记的删掉的片有 {{count}} 部, 超过了安全上限 (20 部或账本的 5%). 确认无误后点「确认这一批」, 下次同步才会处理",
+      "confirm": "确认这一批"
+    },
     "lastRun": "上次: {{status}}, 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
     "lastFailed": "上次失败: {{error}}"
   }

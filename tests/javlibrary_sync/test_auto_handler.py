@@ -100,7 +100,12 @@ async def test_handler_without_site_fails_clearly(repo: Repository) -> None:
     [
         (None, True),
         (StopReason.BUDGET_EXHAUSTED, True),
-        (StopReason.TOO_MANY_FAILURES, True),
+        (StopReason.PARAMS_UNVERIFIED, True),
+        (StopReason.DISABLED, True),
+        (StopReason.TOO_MANY_FAILURES, False),
+        (StopReason.SITE_BLOCKED, False),
+        (StopReason.WRITE_UNVERIFIED, False),
+        (StopReason.DELETE_SPIKE, False),
         (StopReason.LOGIN_LOST, False),
         (StopReason.WRITE_REJECTED, False),
         (StopReason.SOLVER_UNAVAILABLE, False),

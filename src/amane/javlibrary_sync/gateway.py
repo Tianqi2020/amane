@@ -39,6 +39,10 @@ logger = structlog.get_logger()
 #: 核对前总开关 (``javlibrary_sync.enabled``) 保持关闭.
 FAVORITE_TYPE: dict[str, int] = {"subscribed": 1, "watched": 2, "owned": 3}
 
+#: 硬闸: ``FAVORITE_TYPE`` 与表单头实测核对过才改为真. 为假时同步任务拒绝写入 (照常读清单、存想要清单、算待办),
+#: 界面开关禁用并提示「写接口参数待实测核对」; ``HttpGateway.write`` 本身也拒绝, 不依赖调用方自觉.
+FAVORITE_TYPE_VERIFIED = False
+
 _ADD_PATH = "/ajax/ajax_cv_favoriteadd.php"
 _REMOVE_PATH = "/ajax/ajax_cv_favoriteremove.php"
 _REJECTED_STATUSES = frozenset({401, 403})
@@ -54,6 +58,15 @@ _STOP_BY_REASON: dict[FailureReason, StopReason] = {
     FailureReason.AGE_VERIFICATION: StopReason.SITE_BLOCKED,
     FailureReason.CRAWLER_UNAVAILABLE: StopReason.SOLVER_UNAVAILABLE,
 }
+
+
+def write_succeeded(status: int, body: str) -> bool:
+    """写接口应答算不算业务成功. 现在只按「2xx 且正文不是登录页」判 (拦截页在更下层的 ``post_form_via_solver`` 已判掉);
+    站点真实的应答格式还在实测.
+
+    TODO: 实测写接口的应答格式 (成功 / 重复添加 / 参数错误各长什么样) 后在这里补上业务判定, 并更新测试里的应答样本.
+    """
+    return 200 <= status < 300 and 'type="password"' not in body
 
 
 class SyncGateway(Protocol):
@@ -93,7 +106,8 @@ class HttpGateway:
                 self._client.end_probe()
 
     def _login_lost(self) -> SyncStopped:
-        """页面是登录页: 触发现有登录熔断 (之后刮削也跳过, 界面提示用「登录」按钮重新登录)."""
+        """页面是登录页. 触发登录熔断的调用保留 (无害), 但 JavLibrary 没声明登录 cookie 名 (不去猜), 熔断对它不一定生效;
+        可靠的提示只有任务结果里的「登录已失效, 请点登录」."""
         self._client.trip_login_circuit("login_required", strong=True)
         return SyncStopped(StopReason.LOGIN_LOST)
 
@@ -121,13 +135,15 @@ class HttpGateway:
         return parse_search_result(html, number)
 
     async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
+        if not FAVORITE_TYPE_VERIFIED:
+            raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
         url = f"{self._base}{_ADD_PATH if add else _REMOVE_PATH}"
         data = {"type": str(FAVORITE_TYPE[kind.value]), "targetid": ajax_id}
         result = await self._guarded(url, lambda: self._client.post_form_via_solver(url, data=data))
         if result.status in _REJECTED_STATUSES:
             raise SyncStopped(StopReason.WRITE_REJECTED)
-        if not 200 <= result.status < 300:
-            raise ItemFailed(f"http_{result.status}")
         if 'type="password"' in result.body:
             # 写接口应答成了登录页: 登录态已失效.
             raise self._login_lost()
+        if not write_succeeded(result.status, result.body):
+            raise ItemFailed(f"http_{result.status}")

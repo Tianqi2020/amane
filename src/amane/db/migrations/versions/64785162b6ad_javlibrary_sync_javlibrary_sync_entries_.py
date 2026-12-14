@@ -24,10 +24,12 @@ def upgrade() -> None:
         sa.Column("number", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("video_code", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("ajax_id", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+        sa.Column("page_number", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("owned", sa.Boolean(), nullable=True),
         sa.Column("watched", sa.Boolean(), nullable=True),
         sa.Column("synced_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),
         sa.Column("last_error", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+        sa.Column("delete_confirmed", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("updated_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("number"),
     )

@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import structlog
 
 from ..crawlers.login_probe import LoginState, detect_login_state
+from ..secret_scrub import scrub_text
 from .browser import playwright_proxy
 from .cookie_import import domain_matches
 
@@ -44,6 +45,20 @@ FORM_WAIT_S = 60.0
 REASON_NO_DISPLAY = "no_display"
 REASON_NO_FORM = "form_not_found"
 REASON_WINDOW_CLOSED = "window_closed"
+_TARGET_CLOSED = "TargetClosedError"
+"""Playwright 在用户关掉窗口后再操作页面 / 关闭上下文时抛的异常类名 (按类名比对, 不导入 playwright)."""
+
+#: 不进设置的 Cloudflare 自家 cookie (过盾用, 与登录态无关; 存进设置只会过期后误导).
+_CLOUDFLARE_COOKIE_PREFIXES = ("cf_", "__cf", "_cf")
+
+#: camoufox 的 Firefox 偏好: 关掉保存密码与表单自动填充, 免得账号密码留在持久配置目录里.
+BROWSER_PREFS: dict[str, bool] = {
+    "signon.rememberSignons": False,
+    "signon.autofillForms": False,
+    "signon.generation.enabled": False,
+    "extensions.formautofill.addresses.enabled": False,
+    "extensions.formautofill.creditCards.enabled": False,
+}
 
 
 class LoginWindowState(StrEnum):
@@ -77,7 +92,10 @@ LoginLauncher = Callable[["Path", str | None], "AbstractAsyncContextManager[Any]
 
 
 def default_launcher(profile_dir: Path, proxy: str | None) -> AbstractAsyncContextManager[Any]:
-    """有界面的 camoufox, 用该站专属的持久配置目录 (cookie / localStorage 跨次保留, 减少重复验证)."""
+    """有界面的 camoufox, 用该站专属的持久配置目录 (cookie / localStorage 跨次保留, 减少重复验证).
+
+    注意: 持久配置目录里存着该站的登录会话 (cookie 等), 等同登录凭据, 不要拷贝或分享; 保存密码与表单自动填充已关掉.
+    """
     from camoufox.async_api import AsyncCamoufox
 
     options: dict[str, Any] = {
@@ -86,6 +104,7 @@ def default_launcher(profile_dir: Path, proxy: str | None) -> AbstractAsyncConte
         "user_data_dir": str(profile_dir),
         "humanize": True,
         "locale": "ja-JP",
+        "firefox_user_prefs": dict(BROWSER_PREFS),
     }
     if proxy:
         options["proxy"] = playwright_proxy(proxy)
@@ -107,7 +126,7 @@ def filter_cookies(raw: Iterable[Any], hosts: Iterable[str]) -> list[LoginCookie
         name, value = item.get("name"), item.get("value")
         if not isinstance(name, str) or not name or not isinstance(value, str):
             continue
-        if not domain_matches(item.get("domain"), hosts):
+        if not domain_matches(item.get("domain"), hosts) or name.lower().startswith(_CLOUDFLARE_COOKIE_PREFIXES):
             continue
         expires = item.get("expires")
         stamp = float(expires) if isinstance(expires, int | float) and expires > 0 else None  # -1 = 会话 cookie
@@ -224,20 +243,27 @@ class LoginWindowManager:
         proxy: str | None,
         on_success: OnSuccess,
     ) -> None:
+        failure: _LoginFailure | None = None
+        names: tuple[str, ...] | None = None
         try:
             profile_dir.mkdir(parents=True, exist_ok=True)
             async with asyncio.timeout(self._timeout), self._launcher(profile_dir, proxy) as context:
-                names = await self._login(
-                    context,
-                    login_url=login_url,
-                    form=form,
-                    probe=probe,
-                    username=username,
-                    password=password,
-                    hosts=hosts,
-                    on_success=on_success,
-                )
-            self._finish(site, LoginWindowState.SUCCEEDED, cookie_names=names)
+                try:
+                    names = await self._login(
+                        context,
+                        login_url=login_url,
+                        form=form,
+                        probe=probe,
+                        username=username,
+                        password=password,
+                        hosts=hosts,
+                        on_success=on_success,
+                    )
+                except _LoginFailure as exc:
+                    failure = exc  # 先记下, 让上下文正常退出: 用户已关窗时退出会抛 TargetClosedError, 不能盖掉它
+            if failure is not None:
+                raise failure
+            self._finish(site, LoginWindowState.SUCCEEDED, cookie_names=names or ())
         except asyncio.CancelledError:
             self._finish(site, LoginWindowState.CANCELLED)
             raise
@@ -246,8 +272,18 @@ class LoginWindowManager:
         except _LoginFailure as exc:
             self._finish(site, LoginWindowState.FAILED, reason=exc.reason)
         except Exception as exc:
-            # 只记异常类名: 异常文本可能带页面内容或请求里的值.
-            self._finish(site, LoginWindowState.FAILED, reason=type(exc).__name__)
+            name = type(exc).__name__
+            # debug 级别只记 Playwright 错误的首行 (过一遍密钥脱敏), 方便排查; 状态里仍只有类名.
+            logger.debug("login window error", site=site, error_class=name, first_line=_first_line(exc))
+            if names is not None:
+                # 登录已成功并交出 cookie, 只是退出上下文时窗口已被关掉: 仍算成功.
+                self._finish(site, LoginWindowState.SUCCEEDED, cookie_names=names)
+            elif failure is not None:
+                self._finish(site, LoginWindowState.FAILED, reason=failure.reason)
+            elif name == _TARGET_CLOSED:
+                self._finish(site, LoginWindowState.FAILED, reason=REASON_WINDOW_CLOSED)
+            else:
+                self._finish(site, LoginWindowState.FAILED, reason=name)
 
     async def _login(
         self,
@@ -319,6 +355,11 @@ class LoginWindowManager:
         except Exception:
             return False
         return False
+
+
+def _first_line(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return scrub_text(text.splitlines()[0][:300]) if text else ""
 
 
 class _LoginFailure(Exception):
