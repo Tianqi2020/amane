@@ -1,7 +1,7 @@
 """javlibrary sync: javlibrary_sync_entries / javlibrary_wanted (JavLibrary 状态同步的账本与想要清单)
 
 Revision ID: 64785162b6ad
-Revises: c7a3e5b19d40
+Revises: a5e18c3d7b92
 Create Date: 2026-12-13 23:42:28.734032
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "64785162b6ad"
-down_revision: str | None = "c7a3e5b19d40"
+down_revision: str | None = "a5e18c3d7b92"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

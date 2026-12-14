@@ -373,7 +373,11 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
             </Table.Thead>
             <Table.Tbody>
               {items.map((record) => (
-                <Table.Tr key={record.id} style={{ verticalAlign: "top" }}>
+                <Table.Tr
+                  key={record.id}
+                  id={`review-unmask-${record.id}`}
+                  style={{ verticalAlign: "top" }}
+                >
                   {!single && (
                     <Table.Td>
                       <Link

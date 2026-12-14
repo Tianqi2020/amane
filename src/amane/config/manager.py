@@ -1820,6 +1820,21 @@ def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
     }
 
 
+type UnresolvedGateKind = Literal[
+    "nfo_field",
+    "actor_field",
+    "actor_unverified",
+    "actor_unscraped",
+    "facet_dedup",
+    "tag_dedup",
+    "actor_dup",
+    "unmask",
+    "costar",
+    "image",
+]
+"""落盘前确认可以单独关掉的未决项类别, 取值同 ``UnresolvedKind``; 配置层不依赖数据库模型, 故用字面量 (测试核对两边一致)."""
+
+
 class NfoConfig(SettingsModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
@@ -1857,6 +1872,14 @@ class NfoConfig(SettingsModel):
         description=(
             "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
             "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
+        ),
+    )
+    gate_disabled_kinds: list[UnresolvedGateKind] = Field(
+        default_factory=list,
+        description=(
+            "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 "
+            "(字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、"
+            "不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
         ),
     )
     lockdata: bool = Field(

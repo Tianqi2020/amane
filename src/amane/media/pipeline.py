@@ -607,3 +607,29 @@ async def manual_crop_image(
         raise ValueError("裁切失败")
 
     return _internal_url(store, crop_res.url)
+
+
+async def crop_poster_from_cover(
+    cover_url: str, store: ResourceStore, client: WebClient, config: HotSettings, content_type: ContentType
+) -> str | None:
+    """按设置里的海报比例从封面自动裁出海报 (同刮削时的裁切, 同一份派生缓存), 返回内部 URL.
+
+    沿用刮削时的判断: 关了 ``scraping.crop_poster``、类型不是 ``allows_poster_crop`` 放行的、开着 ``verify_cover`` 而封面
+    不是封套扫描图 (``NOT_JACKET``) 时都不裁; 取不到图或裁不出也返回 ``None``."""
+    if not (config.scraping.crop_poster and allows_poster_crop(content_type)):
+        return None
+    source = await store.resolve_source(cover_url, client)
+    if source is None:
+        return None
+    ratio = config.scraping.poster_ratio
+    quality = config.scraping.jpeg_quality
+    if config.scraping.verify_cover and await asyncio.to_thread(assess_cover, source.path, poster_ratio=ratio) is (
+        CoverKind.NOT_JACKET
+    ):
+        return None
+
+    async def producer(dest: Path) -> bool:
+        return crop_poster(source.path, dest, poster_ratio=ratio, jpeg_quality=quality)
+
+    crop_res = await store.acquire_derived(source.locator, "crop", f"{ratio:.4f}", producer)
+    return _internal_url(store, crop_res.url) if crop_res else None
