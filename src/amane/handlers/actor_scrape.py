@@ -45,6 +45,7 @@ from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
+from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
@@ -104,6 +105,25 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
 
     async def handle(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
+        """刮削一个演员; 结束时 (成功、失败、抛错都算, 取消不算) 记下刮削时间, 并给被「演员资料未刮削」挡住的影片补排整理."""
+        try:
+            result = await self._scrape(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await self._finished(payload.actor_id)
+            raise
+        await self._finished(payload.actor_id)
+        return result
+
+    async def _finished(self, actor_id: int) -> None:
+        try:
+            if await self._repo.mark_actor_scraped(actor_id):
+                await requeue_organize_for_actor(self._repo, self._config, actor_id)
+        except Exception:
+            current().warning("actor scrape follow-up failed", actor_id=actor_id, exc_info=True)
+
+    async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         bind_contextvars(actor_id=payload.actor_id)
         rec = current()
 

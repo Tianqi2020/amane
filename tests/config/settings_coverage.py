@@ -218,6 +218,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_duplicate_organize.py::test_switch_off_organizes_as_usual",
         "tests/handlers/test_duplicate_organize.py::test_duplicate_holds_file",
     ),
+    "nfo.gate_disabled_kinds": (
+        "tests/handlers/test_unresolved_organize.py::test_gate_kind_removed_lets_file_through",
+        "tests/handlers/test_unresolved_organize.py::test_unresolved_holds_file",
+    ),
     "nfo.lockdata": (
         f"{_NFO_WRITE}::test_write_nfo_defaults_keep_kodi_layout",
         f"{_NFO_WRITE}::test_write_nfo_emby_options",

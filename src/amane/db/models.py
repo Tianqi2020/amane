@@ -690,6 +690,9 @@ class Actor(SQLModel, table=True):
         default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
     )
 
+    last_scraped_at: datetime | None = None
+    """最近一次演员刮削结束的时间 (成功或失败都写, 任务记录被清掉也不丢); 空 = 从没刮削过. 落盘前确认的「演员资料未刮削」据此判断."""
+
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -809,6 +812,11 @@ class ActorFieldReview(SQLModel, table=True):
     kept_value: str | int | None = Field(default=None, sa_column=Column(JSON))
     """刮削之后库里留着的值."""
     reason: str = ""
+    fingerprint: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """候选取值集合的摘要; 已处理的行在重刮得到同一集合时不重开, 集合变了就重开 (空串: 旧行, 不重开)."""
+    resolution: str | None = None
+    """人工结论: ``kept`` 保留库里现值."""
+    resolved_at: datetime | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -1661,6 +1669,101 @@ class FacetDedupReview(SQLModel, table=True):
     """合并时被改写的影片与旧值 / 新值, 以及写下的别名来源, 供撤销; 形状见 ``db/repo_types.py::MergeRecord``."""
     created_at: datetime = Field(default_factory=_utcnow)
     decided_at: datetime | None = None
+
+
+class UnresolvedKind(StrEnum):
+    """落盘前确认的未决项类别 (``aggregate/unresolved.py``): 每类对应一张审核表里的待审行; 整理时有任一类未决就暂不落盘."""
+
+    NFO_FIELD = "nfo_field"
+    """旧 NFO 导入的字段冲突待审 (``nfo_field_reviews``)."""
+    ACTOR_FIELD = "actor_field"
+    """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``)."""
+    ACTOR_UNVERIFIED = "actor_unverified"
+    """演员的站点结果已采用、但页面主名不是这个演员、身份未核实 (``actor_field_reviews`` 里 ``kind=unverified``); 只是提示."""
+    ACTOR_UNSCRAPED = "actor_unscraped"
+    """这部片挂的演员还没刮削过演员资料 (没有站点快照, 也没有完成的演员刮削任务)."""
+    FACET_DEDUP = "facet_dedup"
+    """演员 / 片商 / 发行商 / 系列 / 导演的写法查重待审 (``facet_dedup_reviews``)."""
+    TAG_DEDUP = "tag_dedup"
+    """标签的写法查重待审 (``facet_dedup_reviews`` 里 ``kind=tag``)."""
+    ACTOR_DUP = "actor_dup"
+    """演员库里两条实体疑似同一人 (``facet_dedup_reviews`` 里 ``source=site_id`` 的待审)."""
+    UNMASK = "unmask"
+    """打码 (和谐) 字词还原有待审处 (``unmask_records``)."""
+    COSTAR = "costar"
+    """共演提示待审 (``costar_records``)."""
+    IMAGE = "image"
+    """封面待审 (``image_reviews``)."""
+
+
+class ImageReviewKind(StrEnum):
+    COVER_MISMATCH = "cover_mismatch"
+    """各站封面差别太大: 主选封面与别的站的封面都对不上, 多半是别的片的图."""
+    LOW_RESOLUTION = "low_resolution"
+    """主选封面分辨率过低."""
+    LOCAL_DIFFERS = "local_differs"
+    """已有本地图片与新图差别很大, 而「保留已有图片」关着: 整理会换掉它."""
+
+
+class ImageReviewStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    """已被认领、正在写影片数据 (选定封面): 仍然挡落盘, 写完才结案, 写失败退回待审."""
+    RESOLVED = "resolved"
+
+
+class ImageReviewResolution(StrEnum):
+    CHOSEN = "chosen"
+    """用户选了一张作封面 (封面字段随之锁定)."""
+    KEPT = "kept"
+    """用户选「保持现状」."""
+    KEEP_LOCAL = "keep_local"
+    """「与已有图片不同」: 用户选保留本地图; 整理这部片时按「保留已有图片」处理 (不替换本地图)."""
+    SUPERSEDED = "superseded"
+    """同一部片在别的待审上选定了封面, 这条随之结案 (原因见 ``note``)."""
+    CLEARED = "cleared"
+    """重刮后不再有这个问题, 自动结案."""
+
+
+class ImageReview(SQLModel, table=True):
+    """封面待审: 每部片每种问题至多一行; 重刮时按当时的结果刷新 (用户已处理且候选没变的不重开)."""
+
+    __tablename__ = "image_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "kind", name="uq_image_reviews_metadata_kind"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    kind: ImageReviewKind
+    status: ImageReviewStatus = Field(index=True)
+    resolution: ImageReviewResolution | None = None
+    candidates: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """候选封面: ``{url, site, role (primary / other / local), width, height, distance}``; ``local`` 是本地已有的图 (url 为路径)."""
+    fingerprint: str = ""
+    """候选网址集合的摘要; 重刮得到同一集合且用户已处理时不重开."""
+    reason: str = ""
+    chosen_url: str | None = None
+    note: str = ""
+    """结案原因 (自动结案、随别的待审结案时写明)."""
+    superseded_by: int | None = None
+    """随哪一条待审的选图一起结案的 (那条的 id); 只用于选图写失败时精确退回这一批."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+    resolved_at: datetime | None = None
+
+
+class OrganizeGateOverride(SQLModel, table=True):
+    """落盘前确认: 人工放行一部片 (不管它当时有哪些未决项, 先整理). 每部片至多一行.
+
+    ``snapshot`` 是放行那一刻的未决项 (``[kind, ref_id, subject]`` 列表); 之后当前未决项全都在快照里才继续放行,
+    出现快照里没有的新未决项就照样挡下 (再放行一次会换成新的快照)."""
+
+    __tablename__ = "organize_gate_overrides"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", unique=True, ondelete="CASCADE")
+    snapshot: list[list[Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    note: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
 
 
 class AgentSessionStatus(StrEnum):

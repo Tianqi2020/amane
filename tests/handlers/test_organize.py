@@ -86,7 +86,7 @@ async def test_organize_target_occupied_skips_and_reports(
     assert result.result is not None
     assert (result.result.organized, result.result.conflicted, result.result.failed) == (0, 1, 0)
     assert [c.model_dump() for c in result.result.conflicts] == [
-        {"path": str(src), "target": str(dest), "reason": OrganizeConflictReason.target_exists}
+        {"path": str(src), "target": str(dest), "reason": OrganizeConflictReason.target_exists, "detail": ""}
     ]
 
     assert dest.read_bytes() == b"first"
@@ -175,7 +175,12 @@ async def test_organize_subtitle_target_occupied_is_reported(
     assert (result.result.organized, result.result.conflicted, result.result.failed) == (1, 1, 0)
     # path 是留在原处的那条字幕, 而不是已经搬走的视频源路径.
     assert [c.model_dump() for c in result.result.conflicts] == [
-        {"path": str(sub), "target": str(occupied_sub), "reason": OrganizeConflictReason.subtitle_target_exists}
+        {
+            "path": str(sub),
+            "target": str(occupied_sub),
+            "reason": OrganizeConflictReason.subtitle_target_exists,
+            "detail": "",
+        }
     ]
 
     dest = dest_dir / "NSFS-039.mp4"

@@ -2074,6 +2074,11 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
             <Text size="xs" c="orange">
               {t(`result.organize.reason.${conflict.reason}`)}
             </Text>
+            {conflict.detail ? (
+              <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+                {conflict.detail}
+              </Text>
+            ) : null}
           </div>
         ))}
       </Stack>
