@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect
 
 from amane.db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus
 from amane.db.repos import ImageFinding
@@ -84,7 +84,10 @@ def test_migration_creates_table_and_downgrades(alembic_cfg) -> None:
         assert columns["candidates"]["nullable"] is False
         uniques = inspect(conn).get_unique_constraints("image_reviews")
         assert [u["name"] for u in uniques] == ["uq_image_reviews_metadata_kind"]
+        assert {"fingerprint", "resolution", "resolved_at"} <= {
+            c["name"] for c in inspect(conn).get_columns("actor_field_reviews")
+        }
     command.downgrade(alembic_cfg, "c7a3e5b19d40")
     with engine.connect() as conn:
         assert "image_reviews" not in inspect(conn).get_table_names()
-        assert conn.execute(text("SELECT 1")).scalar_one() == 1
+        assert "resolution" not in {c["name"] for c in inspect(conn).get_columns("actor_field_reviews")}

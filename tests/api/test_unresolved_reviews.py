@@ -9,6 +9,7 @@ from amane.db.models import (
     Actor,
     ActorFieldReviewKind,
     ImageReviewKind,
+    ImageReviewResolution,
     MediaFileStatus,
     NfoFieldReview,
     NfoReviewStatus,
@@ -29,11 +30,21 @@ async def _film(repo: Repository, number: str, **fields) -> int:
     return meta.id
 
 
+async def _scraped(repo: Repository) -> None:
+    """演员都当作刮削过, 免得 ``actor_unscraped`` 干扰别的断言."""
+    async with repo._write_session() as session:
+        for actor in (await session.exec(select(Actor))).all():
+            actor.raw = {"javdb": {}}
+            session.add(actor)
+        await session.commit()
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unresolved_list_and_summary(client: AsyncClient, repo: Repository) -> None:
     a = await _film(repo, "AAA-001", actors=["甲"])
     b = await _film(repo, "AAA-002")
     c = await _film(repo, "AAA-003")
+    await _scraped(repo)
     lib = await repo.create_library(name="l", path="/l")
     assert lib.id is not None
     for number, meta_id in (("AAA-001", a), ("AAA-002", b), ("AAA-003", c)):
@@ -127,7 +138,13 @@ async def test_image_review_keep_and_missing(client: AsyncClient, repo: Reposito
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_field_resolve(client: AsyncClient, repo: Repository) -> None:
-    await _film(repo, "AAA-001", actors=["甲"])
+    film = await _film(repo, "AAA-001", actors=["甲"])
+    await _scraped(repo)
+    lib = await repo.create_library(name="l", path="/l")
+    assert lib.id is not None
+    await repo.create_media_file(
+        lib.id, path="/l/AAA-001.mp4", number="AAA-001", status=MediaFileStatus.SCRAPED, metadata_id=film
+    )
     async with repo._session() as session:
         actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
     assert actor_id is not None
@@ -142,3 +159,68 @@ async def test_actor_field_resolve(client: AsyncClient, repo: Repository) -> Non
     assert resp.status_code == 200 and resp.json()["status"] == "resolved"
     assert (await client.get("reviews/unresolved")).json()["total"] == 0
     assert (await client.post("reviews/actor-field/9999/resolve")).status_code == 404
+    assert (await client.post(f"reviews/actor-field/{item['ref_id']}/resolve")).status_code == 409
+
+
+def _finding(kind: ImageReviewKind, *urls: str) -> ImageFinding:
+    return ImageFinding(
+        kind, "r", [{"url": u, "site": "s", "role": "primary" if i == 0 else "other"} for i, u in enumerate(urls)]
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_choose_drops_posters_derived_from_old_cover_and_settles_siblings(
+    client: AsyncClient, repo: Repository
+) -> None:
+    derived = "/api/resources/abcdef0123456789"  # 旧封面裁出来的内部海报
+    remote = "http://site/poster.jpg"
+    meta = await repo.upsert_metadata(
+        number="IMG-003", thumb_urls=["http://a/1.jpg", "http://b/2.jpg"], poster_urls=[derived, remote]
+    )
+    assert meta.id is not None
+    await repo.replace_image_reviews(
+        meta.id,
+        [
+            _finding(ImageReviewKind.COVER_MISMATCH, "http://a/1.jpg", "http://b/2.jpg"),
+            _finding(ImageReviewKind.LOW_RESOLUTION, "http://a/1.jpg", "http://b/2.jpg"),
+        ],
+        checked=[ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOW_RESOLUTION],
+    )
+    items = (await client.get("reviews/images")).json()["items"]
+    first = next(i for i in items if i["kind"] == "cover_mismatch")
+    resp = await client.post(
+        f"reviews/images/{first['id']}/resolve", json={"action": "choose", "url": "http://b/2.jpg"}
+    )
+    assert resp.status_code == 200
+    after = await repo.get_metadata(meta.id)
+    assert after is not None
+    assert after.poster_urls == [remote]  # 内部派生的海报清掉, 整理时从新封面重裁
+    assert "poster_urls" not in after.locked_fields
+    # 同一部片的另一条待审随之结案, 记原因
+    assert (await client.get("reviews/images")).json()["total"] == 0
+    other = await repo.get_image_review(next(i["id"] for i in items if i["kind"] == "low_resolution"))
+    assert other is not None and other.resolution is ImageReviewResolution.SUPERSEDED and other.note
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_local_differs_actions(client: AsyncClient, repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="IMG-004", thumb_urls=["http://a/1.jpg"])
+    assert meta.id is not None
+    await repo.replace_image_reviews(
+        meta.id,
+        [_finding(ImageReviewKind.LOCAL_DIFFERS, "http://a/1.jpg", "/local/fanart.jpg")],
+        checked=[ImageReviewKind.LOCAL_DIFFERS],
+    )
+    review_id = (await client.get("reviews/images")).json()["items"][0]["id"]
+    # 「保持现状」对这一类意思含糊 (整理会换掉本地图), 不再接受; 低清等别的类不能选保留本地图
+    assert (await client.post(f"reviews/images/{review_id}/resolve", json={"action": "keep"})).status_code == 422
+    resp = await client.post(f"reviews/images/{review_id}/resolve", json={"action": "keep_local"})
+    assert resp.status_code == 200 and resp.json()["resolution"] == "keep_local"
+    assert await repo.keeps_local_image(meta.id)
+    other = await repo.upsert_metadata(number="IMG-005", thumb_urls=["http://a/1.jpg"])
+    assert other.id is not None
+    await repo.replace_image_reviews(
+        other.id, [_finding(ImageReviewKind.LOW_RESOLUTION, "http://a/1.jpg")], checked=[ImageReviewKind.LOW_RESOLUTION]
+    )
+    rid = (await client.get("reviews/images")).json()["items"][0]["id"]
+    assert (await client.post(f"reviews/images/{rid}/resolve", json={"action": "keep_local"})).status_code == 422

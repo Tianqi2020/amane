@@ -5790,7 +5790,7 @@ export type ImageCandidate = {
 /**
  * ImageReviewAction
  */
-export type ImageReviewAction = 'choose' | 'keep';
+export type ImageReviewAction = 'choose' | 'keep' | 'keep_local';
 
 /**
  * ImageReviewItem
@@ -5828,6 +5828,10 @@ export type ImageReviewItem = {
      */
     chosen_url: string | null;
     /**
+     * Note
+     */
+    note: string;
+    /**
      * Updated At
      */
     updated_at: string;
@@ -5855,7 +5859,7 @@ export type ImageReviewListResponse = {
 /**
  * ImageReviewResolution
  */
-export type ImageReviewResolution = 'chosen' | 'kept' | 'cleared';
+export type ImageReviewResolution = 'chosen' | 'kept' | 'keep_local' | 'superseded' | 'cleared';
 
 /**
  * ImageReviewResolveRequest
@@ -9131,11 +9135,11 @@ export type NfoConfig = {
      */
     duplicate_check?: boolean;
     /**
-     * Gate Kinds
+     * Gate Disabled Kinds
      *
-     * 整理前有这些类别的待审项 (字段冲突、演员 / 片商写法查重、打码还原、共演、封面等) 的影片暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理; 处理完下次整理自动放行. 不在其中的类别不挡落盘
+     * 落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行
      */
-    gate_kinds?: Array<UnresolvedGateKind>;
+    gate_disabled_kinds?: Array<UnresolvedGateKind>;
     /**
      * Lockdata
      *
@@ -16949,7 +16953,7 @@ export type UnresolvedFilm = {
     items: Array<UnresolvedItemResponse>;
 };
 
-export type UnresolvedGateKind = 'nfo_field' | 'actor_field' | 'facet_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
+export type UnresolvedGateKind = 'nfo_field' | 'actor_field' | 'actor_unverified' | 'actor_unscraped' | 'facet_dedup' | 'tag_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
 
 /**
  * UnresolvedItemResponse
@@ -16979,7 +16983,7 @@ export type UnresolvedItemResponse = {
  *
  * 落盘前确认的未决项类别 (``aggregate/unresolved.py``): 每类对应一张审核表里的待审行; 整理时有任一类未决就暂不落盘.
  */
-export type UnresolvedKind = 'nfo_field' | 'actor_field' | 'facet_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
+export type UnresolvedKind = 'nfo_field' | 'actor_field' | 'actor_unverified' | 'actor_unscraped' | 'facet_dedup' | 'tag_dedup' | 'actor_dup' | 'unmask' | 'costar' | 'image';
 
 /**
  * UnresolvedListResponse
@@ -19819,6 +19823,10 @@ export type ListCostarRecordsData = {
          */
         status?: CostarStatus | null;
         /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
          * Offset
          */
         offset?: number;
@@ -20585,6 +20593,10 @@ export type ListImageReviewsData = {
          * Status
          */
         status?: ImageReviewStatus | null;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
         /**
          * Offset
          */

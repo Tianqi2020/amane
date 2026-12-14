@@ -23,7 +23,7 @@ from .identity_reviews import (
     IdentityReviewRow,
     IdentityReviewsRepoMixin,
 )
-from .image_reviews import ImageFinding, ImageReviewRow, ImageReviewsRepoMixin
+from .image_reviews import ImageAlreadyResolved, ImageFinding, ImageReviewRow, ImageReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
@@ -49,13 +49,14 @@ from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
-from .unresolved import UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
+from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
 
 __all__ = [
     "DEDUP_KINDS",
     "ORPHAN_KINDS",
     "ActorCorrectionDraft",
     "ActorCorrectionResult",
+    "ActorFieldAlreadyResolved",
     "ActorFieldReviewDraft",
     "ActorFieldReviewsRepoMixin",
     "ActorIdentityDraft",
@@ -75,6 +76,7 @@ __all__ = [
     "IdentityNotRejudgeable",
     "IdentityReviewRow",
     "IdentityReviewsRepoMixin",
+    "ImageAlreadyResolved",
     "ImageFinding",
     "ImageReviewRow",
     "ImageReviewsRepoMixin",
