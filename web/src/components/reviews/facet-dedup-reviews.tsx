@@ -413,7 +413,7 @@ function PendingRow({
   }
 
   return (
-    <Table.Tr>
+    <Table.Tr id={`review-facetDedup-${item.id}`}>
       <Table.Td>
         <Text size="sm">{t(KIND_I18N_KEY[item.kind])}</Text>
       </Table.Td>
