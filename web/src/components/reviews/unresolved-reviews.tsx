@@ -412,7 +412,10 @@ export function UnresolvedReviews() {
             <Button variant="default" onClick={() => setConfirm(null)}>
               {t("common:actions.cancel")}
             </Button>
-            <Button loading={requeue.isPending} onClick={() => requeue.mutate({})}>
+            <Button
+              loading={requeue.isPending}
+              onClick={() => requeue.mutate({ query: { dry_run: false, confirm: true } })}
+            >
               {t("unresolved.requeueDo")}
             </Button>
           </Group>
